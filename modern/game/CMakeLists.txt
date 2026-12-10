@@ -1,0 +1,27 @@
+# The full game is an explicit target while platform migrations remain in flight.
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    return()
+endif()
+
+enable_language(RC)
+file(GLOB_RECURSE game_sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/src/*.cpp")
+# These complete translation units already have native implementations in the core.
+list(REMOVE_ITEM game_sources
+    "${PROJECT_SOURCE_DIR}/src/getcpu.cpp"
+    "${PROJECT_SOURCE_DIR}/src/mpu.cpp"
+    "${PROJECT_SOURCE_DIR}/src/lcw.cpp"
+    "${PROJECT_SOURCE_DIR}/src/lcwuncmp.cpp")
+
+add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
+    ${game_sources}
+    "${PROJECT_SOURCE_DIR}/src/resources/gamemd.rc")
+set_target_properties(yr_game_x64 PROPERTIES OUTPUT_NAME gamemd_x64)
+target_compile_features(yr_game_x64 PRIVATE cxx_std_20)
+target_compile_definitions(yr_game_x64 PRIVATE
+    WIN32 YR_MODERN_BUILD _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
+target_compile_options(yr_game_x64 PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/Zc:strictStrings->")
+target_include_directories(yr_game_x64 PRIVATE
+    "${legacy_headers}" "${legacy_headers}/vqalib" "${PROJECT_SOURCE_DIR}/src/resources")
+target_link_libraries(yr_game_x64 PRIVATE yr_modern_core
+    kernel32 user32 gdi32 winmm ole32 oleaut32 uuid comsuppw comctl32
+    shell32 advapi32 version ws2_32 ddraw dxguid dsound imm32)

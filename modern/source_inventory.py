@@ -53,6 +53,10 @@ REPLACEMENTS = {
         "modern_sources": ["modern/cpu_probe.cpp"],
         "scope": "The x64 MMX detection entry point and CPU identity.",
     },
+    "src/ra2asm/winasm.asm": {
+        "modern_sources": ["modern/voxel_raster.cpp"],
+        "scope": "Six x64 voxel raster entry points used by the game's dispatch table.",
+    },
     "src/startup.cpp": {
         "modern_sources": ["modern/game_exit.cpp"],
         "scope": "The x64 game entry exception boundary and synchronous window close. Startup still uses startup.cpp.",
@@ -74,8 +78,8 @@ REPLACEMENTS = {
         "scope": "VQA image chunk LCW and VQA SND1/SNA1 AudioUnzap paths.",
     },
     "src/winasm.asm": {
-        "modern_sources": ["modern/palette_tint.cpp", "modern/spotlight_brighten.cpp"],
-        "scope": "The four Adjust_Color and eight spotlight brighten entry points.",
+        "modern_sources": ["modern/palette_tint.cpp", "modern/spotlight_brighten.cpp", "modern/voxel_raster.cpp"],
+        "scope": "The Adjust_Color, spotlight brighten, and active voxel raster entry points.",
     },
 }
 

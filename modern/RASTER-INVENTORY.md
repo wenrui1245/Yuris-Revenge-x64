@@ -1,6 +1,6 @@
 # X03-01 绘制汇编与 x64 调用链
 
-初次盘点基线是 `38271309`，现已同步 `modern/x64` 的 `ce230928`。工程有独立软件绘制测试和默认构建之外的整机目标 `yr_game_x64`。光照调色板、战场遮罩和探照灯已接入 x64，这次盘点的四组绘制入口还剩体素待移植。
+初次盘点基线是 `38271309`，现已同步 `modern/x64` 的 `6419caa9`。工程有独立软件绘制测试和默认构建之外的整机目标 `yr_game_x64`。光照调色板、战场遮罩、探照灯和体素的绘制入口均已接入 x64。
 
 ## 现有 C++ 路径
 
@@ -9,9 +9,10 @@
 | X03-02a 光照调色板 | [`LightConvertClass::Apply_Tint`](../src/lightcon.cpp) 调用四种像素格式的 `Adjust_Color_*`。[`palette_tint.cpp`](palette_tint.cpp) 提供同名 x64 入口，由游戏目标链接使用。索引 0 输出透明色，遮罩决定使用 RGB 系数或亮度系数。 | 四种格式各 4,096 行逐字节对照 x86 MASM。x64 输出分别等同于原 MMX 和原标量路径，原标量与 CMOV 输出相同。回归测试覆盖舍入差异、通道饱和、首末索引和目标行边界。 |
 | X03-02c 战争迷雾与黑幕 | [`CellClass::Draw_Shroud_Or_Fog_Shape`](game/shroud.cpp) 保留 `0047EFE0` 的资源选择，由 [`Draw_Shroud_And_Fog`](../src/cell.cpp) 调用。全量绘制与局部重绘共享 [x64 写入内核](shroud_blit.cpp)，按帧偏移裁剪并将 8 位像素写入 16 位 Alpha 缓冲，`0xFE` 保留原值。 | 16,384 组裁剪、帧和滚动位置与 [x86 MASM](../src/ra2asm/cell.asm) 的完整缓冲逐字节一致。专项测试覆盖横向跨环、换行回绕及空交集和缺失像素数据。 |
 | X03-02d 探照灯 | [`SpotLightClass::Draw_It`](../src/ovrlight.cpp) 链接 [八个 x64 增亮入口](spotlight_brighten.cpp)。原入口按独立字节行距读取 8 位亮度并就地更新 16 位画面。四色查表路径保留原版计算，包括 RGB556、RGB655 的 MMX 绿色打包差异。 | 四种格式各自的标量和查表路径覆盖全部 65,536 个像素值和 256 档亮度，与 [x86 MASM](../src/winasm.asm) 逐字节一致。另比对了 2,048 组独立行距、非对齐偏移和正反行向的矩形。 |
+| X03-02e 体素绘制 | [`VoxelLibrary::Render_Object`](../src/voxlib.cpp) 的原调度表通过六个同名入口链接 [x64 绘制器](voxel_raster.cpp)。保留正反向遍历、单字节颜色和双字节颜色/法线、定点坐标的进位及单像素写入。带深度的入口继续使用现有 C++ 绘制器。 | 用 1,054 个 VXL 层和去掉法线的对应测试数据遍历实际调度表的 16 个槽位。16,864 次绘制的画面、深度及投影状态与 x86 对照逐字节一致。专项测试还覆盖空列、截断跨度和亮度表边界。 |
 | X03-02b 地形跨度调用方 | B 方在 `05bb7072` 修复 [`IsometricTileTypeClass::Draw_Tile`](../src/isotype.cpp) 第二段跨度循环的变量作用域。 | 仍待结合完整场景对照基础菱形四边裁剪、附加块深度相等和两张缓冲回绕。 |
 | [`convert.asm`](../src/ra2asm/convert.asm) 的 `BlitTransLucent50<unsigned short>::BlitForward`（`00492830`） | [`ConvertClass::Create_Blitters`](../src/convert.cpp) 初始化 16 位 `Translucent2Blitter`。原版通过虚表调用，输入为 8 位索引、16 位转换表和混合掩码，输出为 16 位画面。索引 0 保留目标像素，其余像素分别移位、掩码后相加。 | [C++ 模板](../include/blitblit.h)已提供实现。v145 编译的 `convert.obj` 定义了 x64 方法。4,096 组正长度行对照使用仓库的 x86 MASM 例程，输出逐字节一致，含四种掩码和行两侧的保护像素。 |
-| [`Iso_Blit_Asm2`](../src/isoasm.asm)（`007C61CF`） | [`IsometricTileTypeClass::Draw_Tile`](../src/isotype.cpp) 的附加图块带深度路径。输入是源索引、源深度、着色查表、跨度与行距，以及 Alpha 和深度环形缓冲。输出为通过深度比较的 16 位像素与新深度。 | [`Raster::DrawIsoExtraWithDepth`](iso_extra_blit.cpp)已接入现代源码分支。独立测试通过，覆盖两张缓冲分别回绕和深度边界。调用方的现存编译问题见下文。 |
+| [`Iso_Blit_Asm2`](../src/isoasm.asm)（`007C61CF`） | [`IsometricTileTypeClass::Draw_Tile`](../src/isotype.cpp) 的附加图块带深度路径。输入是源索引、源深度、着色查表、跨度与行距，以及 Alpha 和深度环形缓冲。输出为通过深度比较的 16 位像素与新深度。 | [`Raster::DrawIsoExtraWithDepth`](iso_extra_blit.cpp)已接入现代源码分支。独立测试覆盖两张缓冲分别回绕和深度边界。 |
 | 软件填充、透明复制、调色板映射与 Alpha/深度绘制 | [`XSurface`](../src/xsurface.cpp)、[`blit.cpp`](../src/blit.cpp)及[软件逐行填充](raster_rows.h)已使用 C++ 路径。填充接收目标地址、字节行距、宽高和像素值。透明复制和映射按源行长度处理，Alpha 与深度路径按各自缓冲宽度和地址回绕。 | `yr_raster_check` 在 x64 和 Win32 对照构建均通过，覆盖未对齐填充、负行距、透明索引、映射及跨缓冲边界。 |
 | 游戏表面的矩形裁剪 | [`DSurface::Blit_From`](../src/dsurface.cpp)、`XSurface::Blit_From`、`XSurface::Prep_For_Blit`、`RLE_Blit` 调用 C++ `Blit_Clip`。它按源与目标裁剪窗同步裁剪等尺寸矩形并返回可见性。不同尺寸的输入走各自求交。 | 原版直接调用与 x64 对象文件的符号一致。`dsurface.cpp`、`xsurface.cpp`、`blit.cpp` 均可单文件编译。成对裁剪与同一表面重叠复制仍需对照。 |
 
@@ -21,7 +22,6 @@
 
 | 工作 | 函数和实际调用者 | 输入、输出与对照重点 |
 | --- | --- | --- |
-| X03-02e 体素普通与反向绘制 | [`VoxelLibrary::Render_Object`](../src/voxlib.cpp) 通过 `VoxelDrawFunctions` 的索引 0、1、4、5、8、9、12、13 间接引用六个 `Draw_Voxel_*_ASM`。索引从方向、深度、灯光和法线计算，使用前 16 项。 | 每个函数接收体素尺寸、RLE 偏移、步长和定点变换，读取法线/调色表并写入体素绘制缓冲。后 16 项已有对应 C++ 绘制器，x64 应在编译期使用它们，避免前半张表残留汇编符号。逐一对照普通和逆向三组绘制器，以及原有的深度变体。 |
 | X03-02f 矩形裁剪和软件复制回归 | 现有 `Blit_Clip` 及 `Bit_Blit` 软件入口。 | 验证空矩形、恰好触边、非零裁剪窗原点、未对齐缓冲和同表面正反方向重叠。还需核对 `DSurface` 降级到软件的短重载时，显式源与目标裁剪窗的处理。 |
 
 体素的六个原版汇编指针分别位于 `007DF7C0`、`007DF8C0`、`007DF9C0`、`007DFAE0`、`007DFC00`、`007DFD00`。原版 `VoxelDrawFunctions` 表位于 `00846840`。`Draw_Voxel_Regular_UNUSED_ASM` 和 `Draw_Voxel_Reverse_UNUSED_ASM` 不在该表中，未找到其他调用。

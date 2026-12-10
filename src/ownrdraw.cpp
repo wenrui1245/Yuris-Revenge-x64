@@ -11082,7 +11082,11 @@ void __fastcall Title_Screen_Restore(bool force);
 // FUNCTION: GAMEMD 0x006241F0
 int __fastcall Run_Dialog_Control(int resource, DLGPROC proc, OwnerDraw::DialogControl *control)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HWND dialog = UI::BeginDialogWithContext(resource, proc, 0, control);
+#else
 	HWND dialog = UI::BeginDialog(resource, proc, (int)control);
+#endif
 	if (dialog == NULL) {
 		control->F1(NULL, 0);
 		return 0;

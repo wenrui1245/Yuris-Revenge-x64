@@ -142,6 +142,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
 endif()
 
 include(CTest)
+include(modern/fastmath_tables.cmake)
 add_subdirectory(modern/game)
 add_subdirectory(modern/persistence)
 if(BUILD_TESTING)

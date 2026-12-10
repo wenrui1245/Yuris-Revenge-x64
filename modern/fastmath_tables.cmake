@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    return()
+endif()
+
+# The original file contains only DWORD data. Preserve every bit and padding
+# entry; adapt only the assembler's architecture and public-symbol directives.
+enable_language(ASM_MASM)
+set(table_source "${PROJECT_SOURCE_DIR}/src/asmdata/fastmathtab.asm")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${table_source}")
+file(READ "${table_source}" table_data)
+string(REPLACE "\r\n" "\n" table_data "${table_data}")
+foreach(directive IN ITEMS ".586" ".model flat, C" "OPTION LANGUAGE:C")
+    string(FIND "${table_data}" "${directive}\n" position)
+    if(position EQUAL -1)
+        message(FATAL_ERROR "Missing expected fastmathtab directive: ${directive}")
+    endif()
+    string(REPLACE "${directive}\n" "" table_data "${table_data}")
+endforeach()
+foreach(symbol IN ITEMS sin_tab asin_tab tan_tab atan_tab sqrt_tab)
+    string(FIND "${table_data}" "externdef C ${symbol}:dword" position)
+    if(position EQUAL -1)
+        message(FATAL_ERROR "Missing fastmathtab symbol: ${symbol}")
+    endif()
+    string(REPLACE "externdef C ${symbol}:dword" "PUBLIC ${symbol}" table_data "${table_data}")
+endforeach()
+set(native_tables "${CMAKE_CURRENT_BINARY_DIR}/fastmathtab_x64.asm")
+file(CONFIGURE OUTPUT "${native_tables}" CONTENT "${table_data}" @ONLY)
+target_sources(yr_modern_core PRIVATE "${native_tables}")
+
+if(BUILD_TESTING)
+    add_executable(yr_fastmath_check modern/fastmath_check.cpp src/fastmath.cpp)
+    target_compile_features(yr_fastmath_check PRIVATE cxx_std_20)
+    target_compile_definitions(yr_fastmath_check PRIVATE WIN32 YR_MODERN_BUILD)
+    target_include_directories(yr_fastmath_check PRIVATE "${legacy_headers}")
+    # Exercise the real math functions without pulling in the unused executable
+    # patching/debug routines from this legacy translation unit.
+    target_compile_options(yr_fastmath_check PRIVATE /Gy)
+    target_link_options(yr_fastmath_check PRIVATE /OPT:REF)
+    target_link_libraries(yr_fastmath_check PRIVATE yr_modern_core)
+    add_test(NAME yr_fastmath_check COMMAND yr_fastmath_check)
+endif()

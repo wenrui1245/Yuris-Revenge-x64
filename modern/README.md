@@ -32,7 +32,8 @@ transparency, lighting, equal-depth pixels and independent buffer wraps.
 The TMP file check covers 32-bit offset tables, missing subtiles,
 unaligned records, and truncated image or depth data.
 `yr_vqa_audio_check.exe` exercises the WinMM timer start and stop and the
-VQA audio submission and completion callbacks.
+VQA audio submission and completion callbacks. It also checks mono and stereo
+SND2 PCM output, predictor state, and overlapping compressed and PCM buffers.
 The CMake targets require no game EXE, assets, or Syringe. The original
 VC6 source-matching and link commands still select the original LCW code.
 

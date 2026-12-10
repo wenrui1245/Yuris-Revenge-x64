@@ -43,6 +43,7 @@ add_library(yr_modern_core STATIC
     modern/iso_extra_blit.cpp
     modern/iso_tile_file.cpp
     modern/lcw_codec.cpp
+    modern/vqa_sos_codec.cpp
     src/_alpha.cpp
     src/abuffer.cpp
     src/alphalighting.cpp
@@ -79,6 +80,6 @@ if(BUILD_TESTING)
     target_compile_features(yr_vqa_audio_check PRIVATE cxx_std_20)
     target_compile_definitions(yr_vqa_audio_check PRIVATE WIN32 YR_MODERN_BUILD)
     target_include_directories(yr_vqa_audio_check PRIVATE modern "${legacy_headers}" "${legacy_headers}/vqalib")
-    target_link_libraries(yr_vqa_audio_check PRIVATE winmm)
+    target_link_libraries(yr_vqa_audio_check PRIVATE yr_modern_core winmm)
     add_test(NAME yr_vqa_audio_check COMMAND yr_vqa_audio_check)
 endif()

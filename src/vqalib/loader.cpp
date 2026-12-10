@@ -8,6 +8,11 @@
 #include <memory.h>
 #include "vqaplayp.h"
 
+#ifdef YR_MODERN_BUILD
+#include <climits>
+#include "vqa_sos_codec.h"
+#endif
+
 long Load_FINF(VQAHandleP *vqap, unsigned long iffsize);
 
 long Load_CINF(VQAHandleP *vqap);
@@ -1022,6 +1027,11 @@ long Load_SN2J(VQAHandleP *vqap, unsigned long iffsize)
 	config = &vqap->Config;
 
 	padsize = PADSIZE(iffsize);
+#ifdef YR_MODERN_BUILD
+	if (padsize < iffsize) {
+		return VQAERR_READ;
+	}
+#endif
 
 	#pragma pack(push,1)
 	struct SNJ2Struct {
@@ -1047,6 +1057,11 @@ long Load_SN2J(VQAHandleP *vqap, unsigned long iffsize)
 		return(VQAERR_NONE);
 	}
 
+#ifdef YR_MODERN_BUILD
+	if (iffsize < (vqap->Channels == 2 ? sizeof(data) : sizeof(data) / 2)) {
+		return VQAERR_READ;
+	}
+#endif
 	if (padsize <= sizeof(data)) {
 		if (config->StreamHandler((VQAHandle *)vqap, VQACMD_READ, &data,
 			padsize)) {
@@ -2486,6 +2501,11 @@ long Load_SND2(VQAHandleP *vqap, unsigned long iffsize)
 	audio = &vqap->Audio;
 	config = &vqap->Config;
 	padsize = PADSIZE(iffsize);
+#ifdef YR_MODERN_BUILD
+	if (padsize < iffsize) {
+		return VQAERR_READ;
+	}
+#endif
 
 	#if(VQAVOC_ON && VQAAUDIO_ON)
 	if (((config->OptionFlags & VQAOPTF_AUDIO) == 0)
@@ -2503,20 +2523,48 @@ long Load_SND2(VQAHandleP *vqap, unsigned long iffsize)
 		}
 	}
 
+#ifdef YR_MODERN_BUILD
+	if (vqap->BitsPerSample != 16 || (vqap->Channels != 1 && vqap->Channels != 2)
+		|| (vqap->Channels == 2 && iffsize % 2 != 0) || iffsize > ULONG_MAX / 4) {
+		return VQAERR_AUDIO;
+	}
+	uncomp_size = iffsize * 4;
+	if (audio->BufferOffset > uncomp_size) {
+		return VQAERR_AUDIO;
+	}
+#else
 	uncomp_size = iffsize * (vqap->BitsPerSample / 4);
+#endif
 
 	if ((uncomp_size > audio->TempBufSize) && (audio->AudBufPos == 0)) {
+#ifdef YR_MODERN_BUILD
+		if (config->AudioBufSize <= 0 || uncomp_size > static_cast<unsigned long>(config->AudioBufSize)
+			|| config->HMIBufSize <= 0 || !audio->IsLoaded
+			|| (uncomp_size - audio->BufferOffset) / config->HMIBufSize > audio->NumAudBlocks) {
+			return VQAERR_AUDIO;
+		}
+#endif
 		loadbuf = (audio->Buffer + config->AudioBufSize) - padsize;
 
 		if (config->StreamHandler((VQAHandle *)vqap, VQACMD_READ, loadbuf, padsize)) {
 			return(VQAERR_READ);
 		}
 
+#ifdef YR_MODERN_BUILD
+		if (!VqaAudio::Decode_SOS({loadbuf, iffsize}, {audio->Buffer, uncomp_size}, vqap->Channels, audio->ADPCM_Info)) {
+			return VQAERR_AUDIO;
+		}
+#else
 		VQA_sosCODECDecompressData(loadbuf, (char *)audio->Buffer, vqap->BitsPerSample, vqap->Channels, uncomp_size, &audio->ADPCM_Info);
+#endif
 
 		if (audio->BufferOffset) {
 			uncomp_size -= audio->BufferOffset;
+#ifdef YR_MODERN_BUILD
+			memmove(audio->Buffer, audio->Buffer + audio->BufferOffset, uncomp_size);
+#else
 			memcpy(audio->Buffer, audio->Buffer + audio->BufferOffset, uncomp_size);
+#endif
 			audio->BufferOffset = 0;
 		}
 
@@ -2529,13 +2577,24 @@ long Load_SND2(VQAHandleP *vqap, unsigned long iffsize)
 		return(VQAERR_NONE);
 	}
 
+#ifdef YR_MODERN_BUILD
+	if (!audio->TempBuf || uncomp_size > audio->TempBufSize || padsize > audio->TempBufSize) {
+		return VQAERR_AUDIO;
+	}
+#endif
 	loadbuf = ((audio->TempBuf + audio->TempBufSize) - padsize);
 
 	if (config->StreamHandler((VQAHandle *)vqap, VQACMD_READ, loadbuf, padsize)) {
 		return(VQAERR_READ);
 	}
 
+#ifdef YR_MODERN_BUILD
+	if (!VqaAudio::Decode_SOS({loadbuf, iffsize}, {audio->TempBuf, uncomp_size}, vqap->Channels, audio->ADPCM_Info)) {
+		return VQAERR_AUDIO;
+	}
+#else
 	VQA_sosCODECDecompressData(loadbuf, (char *)audio->TempBuf, vqap->BitsPerSample, vqap->Channels, uncomp_size, &audio->ADPCM_Info);
+#endif
 
 	audio->TempBufLen = uncomp_size;
 

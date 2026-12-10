@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vqa_audio_timer.h"
+#include "vqa_sos_codec.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <iostream>
@@ -96,6 +98,39 @@ void CheckVqaCallbacks()
     std::cout << "PCM buffer: " << static_cast<void*>(pcm.data()) << '\n';
 }
 
+void CheckSosDecoder()
+{
+    constexpr std::array<unsigned char, 4> stereo{0x71, 0x8f, 0x00, 0x7f};
+    constexpr std::array<unsigned char, 8> monoPcm{1, 0, 12, 0, 0xee, 0xff, 0xea, 0xff};
+    constexpr std::array<unsigned char, 16> stereoPcm{
+        1, 0, 0, 0, 12, 0, 0, 0, 0xee, 0xff, 0xf5, 0xff, 0xea, 0xff, 19, 0
+    };
+    VQASOS state{1, 2, 3, 4};
+    VQA_sosCODECInitStream(&state);
+    Require(state.dwPredicted == 0 && state.wIndex == 0 && state.dwPredicted2 == 0 && state.wIndex2 == 0,
+        "SOS predictor initialization");
+    std::array<unsigned char, 8> mono{};
+    Require(VqaAudio::Decode_SOS(std::span(stereo).first(1), std::span(mono).first(4), 1, state)
+        && VqaAudio::Decode_SOS(std::span(stereo).subspan(1, 1), std::span(mono).last(4), 1, state)
+        && mono == monoPcm && state.dwPredicted == -22 && state.wIndex == 480,
+        "mono SOS PCM and state across packets");
+
+    VQA_sosCODECInitStream(&state);
+    std::array<unsigned char, 16> output{};
+    std::copy(stereo.begin(), stereo.end(), output.end() - stereo.size());
+    Require(VqaAudio::Decode_SOS(std::span(output).last(stereo.size()), output, 2, state)
+        && output == stereoPcm && state.dwPredicted == -22 && state.wIndex == 480
+        && state.dwPredicted2 == 19 && state.wIndex2 == 512,
+        "SOS reads both stereo planes before overlapping PCM writes");
+
+    Require(!VqaAudio::Decode_SOS(stereo, std::span(output).first(12), 2, state),
+        "SOS rejects inconsistent compressed and PCM lengths");
+    state.wIndex2 = 1;
+    Require(!VqaAudio::Decode_SOS(stereo, output, 2, state) && output == stereoPcm
+        && state.dwPredicted == -22 && state.dwPredicted2 == 19,
+        "SOS rejects an invalid right channel index before writing PCM");
+}
+
 } // namespace
 
 int main()
@@ -103,6 +138,7 @@ int main()
     try {
         CheckTimer();
         CheckVqaCallbacks();
+        CheckSosDecoder();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

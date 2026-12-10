@@ -8,6 +8,9 @@
 #include "object.h"
 #include "layer.h"
 #include "swizzle.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "persiststream.h"
+#endif
 
 // SYNTHETIC: GAMEMD 0x005517A0 SYMBOL
 // _$E2
@@ -93,6 +96,9 @@ int LayerClass::Sorted_Add(ObjectClass const * const object)
 // FUNCTION: GAMEMD 0x00551B20
 HRESULT LayerClass::Save(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Save_Reference_Vector(stream, *this);
+#else
 	if (stream == NULL) {
 		return(E_POINTER);
 	}
@@ -110,11 +116,15 @@ HRESULT LayerClass::Save(IStream * stream)
 		return(S_OK);
 	}
 	return(result);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00551B90
 HRESULT LayerClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Load_Reference_Vector(stream, *this);
+#else
 	if (stream == NULL) {
 		return(E_POINTER);
 	}
@@ -140,4 +150,5 @@ HRESULT LayerClass::Load(IStream * stream)
 		return(S_OK);
 	}
 	return(result);
+#endif
 }

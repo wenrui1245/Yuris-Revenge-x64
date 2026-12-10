@@ -107,12 +107,12 @@ HRESULT Load_Reference_Vector(IStream *stream, DynamicVectorClass<T*> &list)
 	int count;
 	HRESULT result = Read_Object_Count(stream, count);
 	if (FAILED(result)) return result;
-	for (int i = 0; i < count; ++i) {
+	try { for (int i = 0; i < count; ++i) {
 		T *pointer;
 		result = Read_Exact(stream, &pointer, sizeof(pointer));
-		if (FAILED(result)) return result;
-		if (!list.Add(pointer)) return E_OUTOFMEMORY;
-	}
+		if (FAILED(result)) { list.Clear(); return result; }
+		if (!list.Add(pointer)) { list.Clear(); return E_OUTOFMEMORY; }
+	} } catch (const std::bad_alloc &) { list.Clear(); return E_OUTOFMEMORY; }
 	// Queue slots only after growth has finished and their addresses are stable.
 	for (int i = 0; i < list.Count(); ++i) {
 		result = Swizzler.Swizzle(static_cast<void **>(static_cast<void *>(&list[i])));

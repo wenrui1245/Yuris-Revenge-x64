@@ -2821,6 +2821,9 @@ HRESULT DisplayClass::Load(IStream * stream)
 	HRESULT result = S_OK;
 	for (LayerType layer = LAYER_FIRST; layer < LAYER_COUNT; layer++) {
 		result = Layer[layer].Load(stream);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (FAILED(result)) return result;
+#endif
 	}
 	return(result);
 }

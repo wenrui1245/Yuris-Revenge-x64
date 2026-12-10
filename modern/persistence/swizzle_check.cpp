@@ -4,6 +4,7 @@
 #include "saveformat.h"
 #include "persiststream.h"
 #include "typelist.h"
+#include "layer.h"
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
@@ -106,15 +107,41 @@ void CheckTypeLists()
 	}
 }
 
+void CheckLayers()
+{
+	DynamicVectorClass<ObjectClass*> source;
+	auto oldObject = reinterpret_cast<ObjectClass*>(0x123400001010ULL);
+	auto newObject = reinterpret_cast<ObjectClass*>(0x567800002020ULL);
+	Require(source.Add(oldObject) && source.Add(nullptr), "layer fixture");
+	StreamFixture stream;
+	Require(Save_Reference_Vector(&stream, source) == S_OK, "save layer references");
+	STATSTG stats{}; stream.Stat(&stats, STATFLAG_NONAME);
+	Require(stats.cbSize.QuadPart == sizeof(int) + 2 * sizeof(void*), "layer writes full pointer widths");
+	LARGE_INTEGER zero{}; stream.Seek(zero, STREAM_SEEK_SET, nullptr);
+	DynamicVectorClass<ObjectClass*> loaded;
+	SwizzleLoadScope scope;
+	Require(Load_Reference_Vector(&stream, loaded) == S_OK, "load layer references");
+	Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(oldObject), newObject);
+	Require(Swizzler.Reset() == S_OK && loaded.Count() == 2 && loaded[0] == newObject && !loaded[1], "layer high addresses and null restore");
+	for (ULONG size = 0; size < stats.cbSize.QuadPart; ++size) {
+		StreamFixture truncated; Save_Reference_Vector(&truncated, source);
+		ULARGE_INTEGER length{}; length.QuadPart = size;
+		truncated.SetSize(length); truncated.Seek(zero, STREAM_SEEK_SET, nullptr);
+		DynamicVectorClass<ObjectClass*> rejected;
+		Require(FAILED(Load_Reference_Vector(&truncated, rejected)) && rejected.Count() == 0, "partial layer fails empty");
+	}
+}
+
 int main()
 {
+	CheckLayers();
 	CheckTypeLists();
 	CheckObjectSaves();
 	auto token = [](ULONG_PTR id) { return reinterpret_cast<void*>(id); };
 	SwizzleManagerClass manager;
-	static_assert(SaveFormat::Accepts(2, 0x64000001));
+	static_assert(SaveFormat::Accepts(2, 0x64000002));
 	static_assert(!SaveFormat::Accepts(1, 178328));
-	static_assert(!SaveFormat::Accepts(2, 0x64000002));
+	static_assert(!SaveFormat::Accepts(2, 0x64000001));
 	Require(manager.Reset() == S_OK, "empty reset");
 	void* empty = nullptr;
 	Require(manager.Swizzle(&empty) == S_OK && manager.Reset() == S_OK, "null reference");

@@ -1,5 +1,8 @@
 # Modern Windows build baseline
 
+The game port targets x64. The original x86 engine is the behavioral
+reference. The Win32 CMake preset runs the existing standalone comparisons.
+
 Install Visual Studio 2026 with the Desktop development with C++ workload,
 the v145 toolset for x86 and x64, and a Windows SDK. Use CMake 4.2 or newer.
 The x64 preset builds the Bink helper with the x86 toolset, so it needs both

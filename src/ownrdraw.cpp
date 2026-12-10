@@ -10,7 +10,8 @@
 #include "movies.h"
 #include "shapeset.h"
 
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "dialog_data.h"
 #include "window_data.h"
 #endif
 
@@ -256,7 +257,11 @@ int _mouse_counter;
 bool Is_Owner_Draw_Message(unsigned int msg);
 bool Is_Owner_Draw_Subset_Message(int type);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Custom_Message_Box_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 LRESULT CALLBACK Custom_Message_Box_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 
 MovieHandle *__fastcall OwnerDraw_InitMovieHandle(char const *, Surface *, Rect *);
 
@@ -368,7 +373,7 @@ OwnerDraw::CellData::CellData(void)
 // FUNCTION: GAMEMD 0x00600660
 unsigned int Hash_HWND(HWND &key)
 {
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	return static_cast<unsigned int>(reinterpret_cast<UINT_PTR>(key));
 #else
 	return(*(unsigned int*)&key);
@@ -378,7 +383,7 @@ unsigned int Hash_HWND(HWND &key)
 // FUNCTION: GAMEMD 0x00600670
 unsigned int Hash_CtrlMsg(OwnerDraw::CtrlMsgData &key)
 {
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	return Hash_HWND(key.window) * key.message;
 #else
 	return((unsigned int)((int)key.message * (int)key.window));
@@ -5121,6 +5126,13 @@ namespace UI {
 }
 
 // FUNCTION: GAMEMD 0x0060D380
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR __fastcall FUN_0060D380(int resource, DLGPROC proc, bool focus)
+{
+	INT_PTR result = 0;
+	HWND dialog = UI::BeginDialogWithContext(resource, proc, 0, &result);
+	if (dialog != nullptr) {
+#else
 int __fastcall FUN_0060D380(int resource, DLGPROC proc, bool focus)
 {
 	int result;
@@ -5128,6 +5140,7 @@ int __fastcall FUN_0060D380(int resource, DLGPROC proc, bool focus)
 	result = 0;
 	if (dialog != NULL) {
 		SetWindowLong(dialog, 8, (LONG)&result);
+#endif
 		ShowWindow(dialog, 1);
 		SetForegroundWindow(dialog);
 		Keyboard->Clear();
@@ -5212,7 +5225,7 @@ struct NewEditLink {
 BOOL CALLBACK FUN_0060F320(HWND edit, LPARAM lparam)
 {
 	LONG style = GetWindowLong(edit, GWL_STYLE);
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	SetWindowLongPtr(edit, GWLP_USERDATA, 0);
 #else
 	SetWindowLong(edit, GWL_USERDATA, 0);
@@ -5233,13 +5246,13 @@ BOOL CALLBACK FUN_0060F320(HWND edit, LPARAM lparam)
 				flags = 0x40010110;
 			}
 			HWND list = CreateWindowEx(0, "ListBox", NULL, flags, x, y, rect.right - rect.left, rect.bottom - rect.top, parent, NULL, ProgramInstance, NULL);
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (!list) return TRUE;
 #endif
 			NewEditLink *link = new NewEditLink;
 			link->className = "NewEdit";
 			link->style = GetWindowLong(edit, GWL_STYLE);
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			SetLastError(ERROR_SUCCESS);
 			if (!WindowData::Write_Pointer(list, GWLP_USERDATA, link) && GetLastError() != ERROR_SUCCESS) {
 				delete link;
@@ -5331,7 +5344,7 @@ BOOL CALLBACK InitializeCtrl(HWND window, LPARAM lparam)
 	}
 	WNDPROC customProc = NULL;
 	int controlType = 11;
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	NewEditLink *link = WindowData::Read_Pointer<NewEditLink*>(window, GWLP_USERDATA);
 #else
 	NewEditLink *link = (NewEditLink *)GetWindowLong(window, GWL_USERDATA);
@@ -5388,7 +5401,7 @@ BOOL CALLBACK InitializeCtrl(HWND window, LPARAM lparam)
 	} else {
 		customProc = SysListViewHandler;
 	}
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!DialogProcs.contains(window)) {
 		auto originalProc = reinterpret_cast<WNDPROC>(WindowData::Write_Pointer(window, GWLP_WNDPROC, DefaultHandler));
 		if (!originalProc) return TRUE;
@@ -5454,7 +5467,7 @@ BOOL __fastcall ODCleanupDicts(HWND window)
 // FUNCTION: GAMEMD 0x00610570
 BOOL CALLBACK ODRemoveFromDict(HWND window, LPARAM lparam)
 {
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	WNDPROC original = nullptr;
 	if (IsWindow(window) && OwnerDraw::DialogProcs.getValue(window, original)
 		&& !WindowData::Restore_Window_Proc(window, OwnerDraw::DefaultHandler, original) && !lparam) {
@@ -5466,7 +5479,7 @@ BOOL CALLBACK ODRemoveFromDict(HWND window, LPARAM lparam)
 	OwnerDraw::Dialogs.remove(window);
 	OwnerDraw::SubclassProcs.remove(window);
 
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	auto *userdata = WindowData::Read_Pointer<NewEditLink*>(window, GWLP_USERDATA);
 	SetWindowLongPtr(window, GWLP_USERDATA, 0);
 	delete userdata;
@@ -6043,7 +6056,7 @@ LRESULT CALLBACK OwnerDraw::DefaultHandler(HWND window, UINT message, WPARAM wpa
 
 						HWND owner = window;
 						while (owner) {
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 							if (GetWindowLongPtr(owner, DWLP_DLGPROC) != 0) {
 #else
 							if (GetWindowLong(owner, DWL_DLGPROC) != 0) {
@@ -6121,7 +6134,7 @@ LRESULT CALLBACK OwnerDraw::DefaultHandler(HWND window, UINT message, WPARAM wpa
 								if (sibling == NULL) {
 									break;
 								}
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 								if (GetWindowLongPtr(sibling, DWLP_DLGPROC)) {
 #else
 								if (GetWindowLong(sibling, DWL_DLGPROC)) {
@@ -6150,7 +6163,7 @@ LRESULT CALLBACK OwnerDraw::DefaultHandler(HWND window, UINT message, WPARAM wpa
 
 	if (message == WM_NCDESTROY) {
 		On_WM_NCDESTROY(window);
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		ODRemoveFromDict(window, TRUE);
 #else
 		ODRemoveFromDict(window, 0);
@@ -6160,7 +6173,7 @@ LRESULT CALLBACK OwnerDraw::DefaultHandler(HWND window, UINT message, WPARAM wpa
 	ctrlmessages.remove(key);
 
 	if (data && is_paint) {
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (GetWindowLongPtr(window, DWLP_DLGPROC)) {
 #else
 		if (GetWindowLong(window, DWL_DLGPROC)) {
@@ -6179,7 +6192,7 @@ LRESULT CALLBACK OwnerDraw::DefaultHandler(HWND window, UINT message, WPARAM wpa
 
 				if (data->animState == 1) {
 					data->animState = 2;
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					if (GetWindowLongPtr(window, DWLP_DLGPROC) && RunOpenAnimationIfNeeded(window)) {
 #else
 					if (GetWindowLong(window, DWL_DLGPROC) && RunOpenAnimationIfNeeded(window)) {
@@ -7050,7 +7063,7 @@ LRESULT CALLBACK OwnerDraw::NewEditHandler(HWND window, UINT message, WPARAM wpa
 	} else if (message == EM_LIMITTEXT) {
 		data->textLimit = wparam;
 		if (wparam) {
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			data->editText->truncate(static_cast<unsigned int>(data->textLimit));
 #else
 			data->editText->truncate(wparam);
@@ -8102,7 +8115,7 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 			HWND owner = window;
 			WNDPROC item_proc = Find_Original_Proc(owner);
 			_buffer[0] = 0;
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			LRESULT item = CallWindowProc(item_proc, owner, 0x199, sel, 0);
 #else
 			int item = CallWindowProc(item_proc, owner, 0x199, sel, 0);
@@ -10185,9 +10198,20 @@ int OwnerDraw::Release_Mouse(void)
 void __fastcall Add_Modeless_Dialog(HWND dialog);
 
 // FUNCTION: GAMEMD 0x00622650
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+HWND __fastcall UI::BeginDialog(int resource, DLGPROC proc, int param)
+{
+	return BeginDialogWithContext(resource, proc, param, nullptr);
+}
+
+HWND __fastcall UI::BeginDialogWithContext(int resource, DLGPROC proc, int param, void* context)
+{
+	auto templ = static_cast<LPCDLGTEMPLATE>(Fetch_Resource(MAKEINTRESOURCE(resource), RT_DIALOG));
+#else
 HWND __fastcall UI::BeginDialog(int resource, DLGPROC proc, int param)
 {
 	LPCDLGTEMPLATE templ = (LPCDLGTEMPLATE)Fetch_Resource((LPCSTR)(int)MAKEINTRESOURCE(resource), RT_DIALOG);
+#endif
 	if (templ == NULL) {
 		return NULL;
 	}
@@ -10204,19 +10228,33 @@ HWND __fastcall UI::BeginDialog(int resource, DLGPROC proc, int param)
 	init.id = (unsigned short)resource;
 	init.param = param;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HWND dialog = context
+		? DialogData::Create_With_Context(ProgramInstance, templ, MainWindow, proc, reinterpret_cast<LPARAM>(&init), context)
+		: CreateDialogIndirectParam(ProgramInstance, templ, MainWindow, proc, reinterpret_cast<LPARAM>(&init));
+#else
 	HWND dialog = CreateDialogIndirectParam(ProgramInstance, templ, MainWindow, proc, (LPARAM)&init);
+#endif
 	if (dialog == NULL) {
 		g_DialogCount--;
 		return NULL;
 	}
 
 	g_Dialogs[index].handle = dialog;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	g_Dialogs[index].id = init.id;
+#else
 	g_Dialogs[index].id = (int)MAKEINTRESOURCE(resource);
+#endif
 
 	Add_Modeless_Dialog(dialog);
 
 	g_TopWindow = dialog;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	g_TopWindowID = init.id;
+#else
 	g_TopWindowID = (int)MAKEINTRESOURCE(resource);
+#endif
 	return dialog;
 }
 
@@ -10305,7 +10343,16 @@ void __fastcall UI::RegisterWindow(HWND window, int type)
 namespace UI { int __fastcall StandardWndProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam); }
 
 // FUNCTION: GAMEMD 0x00622B50
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 int __fastcall UI::StandardWndProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	return static_cast<int>(StandardDialogProc(window, message, wparam, lparam));
+}
+
+INT_PTR __fastcall UI::StandardDialogProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
+int __fastcall UI::StandardWndProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
 	switch (message) {
 		case WM_DESTROY:
@@ -10352,7 +10399,11 @@ int __fastcall UI::StandardWndProc(HWND window, UINT message, WPARAM wparam, LPA
 		case WM_CTLCOLORDLG:
 		case WM_CTLCOLORSCROLLBAR:
 		case WM_CTLCOLORSTATIC:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			return reinterpret_cast<INT_PTR>(GetStockObject(BLACK_BRUSH));
+#else
 			return (int)GetStockObject(BLACK_BRUSH);
+#endif
 
 		case WM_NCHITTEST: {
 			HWND tip = GetDlgItem(window, 0x695);
@@ -10451,9 +10502,14 @@ namespace UI { int __fastcall StandardWndProc(HWND window, UINT message, WPARAM 
 // FUNCTION: GAMEMD 0x00623230
 HWND OwnerDraw::Custom_Message_Box(wchar_t const * btn1txt, wchar_t const * btn2txt, bool * cancelled)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HWND dlg = UI::BeginDialogWithContext(0xF0, Custom_Message_Box_Proc, 0, cancelled);
+	if (dlg != nullptr) {
+#else
 	HWND dlg = UI::BeginDialog(0xF0, (DLGPROC)Custom_Message_Box_Proc, 0);
 	if (dlg != NULL) {
 		SetWindowLong(dlg, 8, (LONG)cancelled);
+#endif
 		HWND label = GetDlgItem(dlg, 0x5B0);
 		SendMessage(label, WM_USER + 178, 0, (LPARAM)btn1txt);
 		if (btn2txt) {
@@ -10467,12 +10523,24 @@ HWND OwnerDraw::Custom_Message_Box(wchar_t const * btn1txt, wchar_t const * btn2
 }
 
 // FUNCTION: GAMEMD 0x006232B0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Custom_Message_Box_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 LRESULT CALLBACK Custom_Message_Box_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	bool * cancelled = DialogData::Context<bool>(window);
+	if (cancelled && DialogData::Handle_Close_Command(window, message, wparam, 0x5C0)) return TRUE;
+	LRESULT res = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	LRESULT res = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 	if (res == 0) {
 		if (message == WM_COMMAND && wparam == 0x5C0) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			bool * cancelled = (bool *)GetWindowLong(window, 8);
+#endif
 			if (cancelled) {
 				Keyboard->Put(KN_ESC);
 				*cancelled = true;
@@ -10626,7 +10694,11 @@ int __fastcall FUN_00623840(HWND list)
 	return 0;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK FUN_00623DA0(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 int CALLBACK FUN_00623DA0(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 namespace UI { int __fastcall StandardWndProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam); }
 
 namespace OwnerDraw {
@@ -10794,11 +10866,17 @@ void __fastcall FUN_00623880(
 bool __fastcall FUN_00623CD0(wchar_t const * text)
 {
 	int result = -1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HWND dialog = UI::BeginDialogWithContext(0x10d, FUN_00623DA0, 0, &result);
+#else
 	HWND dialog = UI::BeginDialog(0x10d, (DLGPROC)FUN_00623DA0, 0);
+#endif
 	if (dialog != NULL) {
 		HWND item = GetDlgItem(dialog, 0x5b0);
 		SendMessage(item, 0x4b2, 0, (LPARAM)text);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		SetWindowLong(dialog, 8, (LONG)&result);
+#endif
 		ShowWindow(dialog, 1);
 		SetForegroundWindow(dialog);
 		Keyboard->Clear();
@@ -10816,14 +10894,26 @@ bool __fastcall FUN_00623CD0(wchar_t const * text)
 }
 
 // FUNCTION: GAMEMD 0x00623DA0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK FUN_00623DA0(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	if (DialogData::Handle_Close_Command(window, message, wparam, 0x5c0)) return TRUE;
+	INT_PTR handled = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 int CALLBACK FUN_00623DA0(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	int handled = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 	if (handled) {
 		return handled;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int *result = DialogData::Context<int>(window);
+	if (message == WM_COMMAND && result) {
+#else
 	int *result = (int *)GetWindowLong(window, 8);
 	if (message == WM_COMMAND) {
+#endif
 		int id = wparam & 0xffff;
 		if (id >= 0x5c0 && id <= 0x5c1) {
 			*result = id;
@@ -11216,7 +11306,7 @@ LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WP
 		need_scrollbar = item_count * item_height > client.bottom - client.top;
 		max_top = item_count - (client.bottom - client.top) / item_height;
 		if (data) {
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (reinterpret_cast<UINT_PTR>(data->attachedWindow) > 1) {
 #else
 			if ((unsigned int)data->attachedWindow > 1) {
@@ -12049,7 +12139,7 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 		}
 		needs_scrollbar = (count * item_height > client_rect.bottom - client_rect.top);
 		max_position = count - (client_rect.bottom - client_rect.top) / item_height;
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (reinterpret_cast<UINT_PTR>(data->attachedWindow) > 1) {
 #else
 		if ((unsigned int)data->attachedWindow > 1) {
@@ -12611,7 +12701,7 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 			return (LRESULT)data->attachedWindow;
 
 		case WM_SIZE: {
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (reinterpret_cast<INT_PTR>(data->attachedWindow) > 1) {
 #else
 			if ((int)data->attachedWindow > 1) {

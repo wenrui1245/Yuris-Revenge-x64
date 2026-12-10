@@ -12,7 +12,7 @@
 #include "xmouse.h"
 #include <commctrl.h>
 
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "window_data.h"
 #endif
 
@@ -123,7 +123,7 @@ item_data TreeView_get_item_data(DWORD xy)
 	point.x = LOWORD(xy);
 	point.y = HIWORD(xy);
 
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	HWND parent = WindowData::Read_Pointer<HWND>(TreeView_LastHandle, GWLP_HWNDPARENT);
 	HWND hwnd1 = ChildWindowFromPoint(parent, point);
 	HWND hwnd2 = WindowData::Read_Pointer<HWND>(hwnd1, GWLP_HWNDPARENT);
@@ -177,7 +177,7 @@ void TreeView_handle_item_drag(int timer_id)
 		if (i3 > 0) {
 			int time = 500 - 40 * i3;
 			time = MAX(time, 5);
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			SetTimer(WindowData::Read_Pointer<HWND>(TreeView_LastHandle, GWLP_HWNDPARENT), 1, time, NULL);
 #else
 			SetTimer((HWND)GetWindowLong(TreeView_LastHandle, GWL_HWNDPARENT), 1, time, NULL);
@@ -303,7 +303,7 @@ BOOL On_WM_CONTEXTMENU(WPARAM window)
 
 	identifiers[0] = GetWindowLong((HWND)window, GWL_ID);
 	identifiers[1] = GetWindowContextHelpId((HWND)window);
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	return WinHelp((HWND)window, "SUN.HLP", HELP_CONTEXTMENU, reinterpret_cast<ULONG_PTR>(identifiers));
 #else
 	return(WinHelp((HWND)window, "SUN.HLP", HELP_CONTEXTMENU, (ULONG)identifiers));
@@ -608,7 +608,7 @@ char *WindowsVersionInfo::Version_String(void)
 // FUNCTION: GAMEMD 0x00777060
 void Center_Window_Within_Window(HWND window)
 {
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	HWND parent = WindowData::Read_Pointer<HWND>(window, GWLP_HWNDPARENT);
 #else
 	HWND parent = (HWND)GetWindowLong(window, GWL_HWNDPARENT);

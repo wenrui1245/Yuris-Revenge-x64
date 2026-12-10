@@ -3,7 +3,8 @@
 The Visual Studio 2026 presets use the v145 toolset. The default x64
 target builds the LCW block codec, the existing Pipe and Straw
 stream classes, the CRC implementation, and XSurface software drawing with
-Alpha and depth buffers. The Win32 preset builds the same code for comparison.
+Alpha and depth buffers. The Win32 preset is for standalone comparison
+tests. Game-port changes target x64.
 
 Use Visual Studio 2026 with the Desktop development with C++ workload,
 MSVC v145, a Windows SDK, and CMake 4.2 or newer. The default header

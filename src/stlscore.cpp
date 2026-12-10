@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "dialog_data.h"
+#endif
 #include "house.h"
 #include "geometry.h"
 #include "rect.h"
@@ -58,8 +61,14 @@ void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *
 void __fastcall FUN_0072D300(int side);
 void FUN_0072D350(void);
 void __fastcall FUN_0072E9F0(Surface * surface, Rect const * rect);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 int __fastcall FUN_0060D380(int resource, DLGPROC proc, bool focus);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Score_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 int CALLBACK Score_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 namespace UI { int __fastcall StandardWndProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam); }
 
 // SYNTHETIC: GAMEMD 0x006C8E50 SYMBOL
@@ -83,10 +92,18 @@ void STLScoreScreen::Present(void)
 	FUN_0072D300(Scen->PlayerSideIndex);
 	Rect rect(0, 0, VideoModeWidth, VideoModeHeight);
 	FUN_0072E9F0(HiddenSurface, &rect);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Update_Visible_Surface(true, HiddenSurface, nullptr);
+#else
 	Update_Visible_Surface(true, HiddenSurface, false);
+#endif
 	FUN_0060D380(0x103, Score_Dialog_Proc, false);
 	FUN_0072E9F0(HiddenSurface, &rect);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Update_Visible_Surface(true, HiddenSurface, nullptr);
+#else
 	Update_Visible_Surface(true, HiddenSurface, false);
+#endif
 	FUN_0072D350();
 }
 
@@ -116,13 +133,27 @@ extern HouseClass ** DAT_00A8022C;
 extern int DAT_00A80238;
 
 // FUNCTION: GAMEMD 0x006C8FF0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Score_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 int CALLBACK Score_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, 0x423)) return TRUE;
+	INT_PTR handled = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	int handled = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 	if (handled) {
 		return handled;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto* result = DialogData::Context<INT_PTR>(window);
+	if (message == WM_COMMAND && !result) return FALSE;
+#else
 	int * result = (int *)GetWindowLong(window, 8);
+#endif
 	switch (message) {
 	case WM_COMMAND:
 		if (LOWORD(wparam) == 0x423) {

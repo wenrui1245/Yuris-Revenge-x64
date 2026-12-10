@@ -22,6 +22,31 @@ and forwards a message through the saved window procedure before restoring
 it. On x64 the pointer is backed by memory above 4 GiB with its low 32 bits
 zero. It also checks cleanup with a later subclass still attached.
 
-`winfix.cpp` and `ownrdraw.cpp` compile as individual files with the x64
-v145 toolset. See [Dialog context and results](DIALOG-DATA.md) for dialog
-state. The full game window lifecycle still needs runtime validation.
+## x64 main window lifecycle
+
+The main window and tactical message handlers carry native `WPARAM` and
+`LPARAM` values. This preserves the moving rectangle pointer and the capture
+window handle. Focus changes apply once per transition and are ignored during
+shutdown. A failed main-window creation returns through startup cleanup.
+
+Startup signals and joins the mouse polling thread before releasing capture or
+closing the main window. The worker waits on a stop event between polls. A
+shutdown timeout ends the process before the window and cursor can be released
+under an active callback. Synchronous window destruction also removes timers
+owned by the destroyed windows. [DestroyWindow](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-destroywindow)
+
+The x64 CTest targets cover window data, [dialog context and results](DIALOG-DATA.md),
+and repeated creation of hidden parent and child windows. The lifecycle test
+sends focus messages, carries a pointer above 4 GiB through the window procedure,
+and confirms the timer and polling counts stay unchanged after closure. It also
+checks that an in-flight mouse callback can finish before a timed-out join is
+retried, and that polling can restart.
+
+```powershell
+cmake --preset v145-x64
+cmake --build --preset v145-x64
+ctest --preset v145-x64 -R 'yr_(window|dialog)'
+```
+
+Fullscreen surface restoration and the active movie window require the full game
+runtime to validate.

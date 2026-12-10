@@ -49,6 +49,10 @@ REPLACEMENTS = {
         "modern_sources": ["modern/game_exit.cpp"],
         "scope": "The x64 game entry exception boundary and synchronous window close. Startup still uses startup.cpp.",
     },
+    "src/wwmous.cpp": {
+        "modern_sources": ["modern/mouse_worker.cpp"],
+        "scope": "The x64 polling thread and its stop event. Cursor and surface operations still use wwmous.cpp.",
+    },
     "src/unvq_asm.asm": {
         "modern_sources": ["modern/vqa_full_frame.cpp"],
         "scope": "The ported indexed, half-size, RGB555, and table-backed full-frame decoders.",

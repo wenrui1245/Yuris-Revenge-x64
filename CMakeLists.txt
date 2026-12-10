@@ -124,6 +124,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
         modern/cpu_probe.cpp
         modern/exception_report.cpp
         modern/game_exit.cpp
+        modern/mouse_worker.cpp
         src/bfiofile2.cpp
         src/movies.cpp
         src/msanim.cpp)
@@ -151,6 +152,12 @@ if(BUILD_TESTING)
         add_executable(yr_game_exit_check modern/game_exit_check.cpp)
         target_link_libraries(yr_game_exit_check PRIVATE yr_modern_core)
         add_test(NAME yr_game_exit_check COMMAND yr_game_exit_check)
+
+        foreach(check IN ITEMS window_data dialog_data window_lifecycle)
+            add_executable(yr_${check}_check modern/${check}_check.cpp)
+            target_link_libraries(yr_${check}_check PRIVATE yr_modern_core user32)
+            add_test(NAME yr_${check}_check COMMAND yr_${check}_check)
+        endforeach()
     endif()
 
     add_executable(yr_modern_check modern/core_check.cpp)

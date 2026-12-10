@@ -16,12 +16,26 @@
 #include "_rect.h"
 #include "surface.h"
 #include "win.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "mouse_worker.h"
+#include <atomic>
+#include <chrono>
+#include <mutex>
+#endif
 
 // SYNTHETIC: GAMEMD 0x007B84B0 SYMBOL
 // _$E2
 
 void __cdecl FUN_004068E0(char const * format, ...);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static MouseWorker MousePollingThread;
+static std::timed_mutex MouseFallbackLock;
+static std::atomic<bool> MousePollingFallback{false};
+static std::atomic<bool> MouseInFocus{false};
+WWMouseClass * _Mouse;
+HANDLE DAT_00B78168;
+#else
 struct MouseThreadInfo {
 	volatile int Stop;
 	volatile int Count;
@@ -46,6 +60,7 @@ HANDLE DAT_00B78168;
 int MouseThreadActive;
 HANDLE MouseThread;
 DWORD DAT_00B78158;
+#endif
 #include "_surface.h"
 extern ConvertClass * MouseDrawer;
 
@@ -62,6 +77,50 @@ static inline void Unblock_Mouse(void)
 	ReleaseMutex(DAT_00B78168);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static void Poll_Mouse_Once(void *)
+{
+	Block_Mouse();
+	if (_Mouse) _Mouse->Process_Mouse();
+	Unblock_Mouse();
+}
+
+void __cdecl Process_Mouse_Unthreaded(void)
+{
+	if (!MousePollingFallback.load()) return;
+	const std::lock_guard lock(MouseFallbackLock);
+	if (MousePollingFallback.load()) Poll_Mouse_Once(nullptr);
+}
+
+void __cdecl Start_Mouse_Thread(void)
+{
+	const std::lock_guard lock(MouseFallbackLock);
+	if (!DAT_00B78168) DAT_00B78168 = CreateMutexA(nullptr, FALSE, nullptr);
+	MousePollingFallback.store(DAT_00B78168 && !MousePollingThread.Start(Poll_Mouse_Once, nullptr));
+}
+
+void Set_Mouse_Focus(bool focused)
+{
+	MouseInFocus.store(focused, std::memory_order_relaxed);
+}
+
+bool Stop_Mouse_Polling(void)
+{
+	std::unique_lock lock(MouseFallbackLock, std::defer_lock);
+	if (!lock.try_lock_for(std::chrono::seconds(10))) return false;
+	MousePollingFallback.store(false);
+	return MousePollingThread.Stop(10000);
+}
+
+void FUN_007B86B0(void)
+{
+	// Startup has stopped polling before releasing the window and cursor.
+	if (DAT_00B78168) {
+		CloseHandle(DAT_00B78168);
+		DAT_00B78168 = nullptr;
+	}
+}
+#else
 // FUNCTION: GAMEMD 0x007B84D0
 void __cdecl Process_Mouse_Unthreaded(void)
 {
@@ -138,6 +197,7 @@ void FUN_007B86B0(void)
 	}
 }
 
+#endif
 // FUNCTION: GAMEMD 0x007B8730
 WWMouseClass::WWMouseClass(DSurface * surface, HWND window) :
 	Image(0),
@@ -533,12 +593,21 @@ void WWMouseClass::Update_Mouse_Position(int x, int y, bool forced)
 {
 	Block_Mouse();
 	if (x != MouseX || y != MouseY || forced) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const bool has_focus = MouseInFocus.load(std::memory_order_relaxed);
+		if (Is_Captured() && !Is_Hidden() && has_focus) {
+#else
 		if (Is_Captured() && !Is_Hidden() && GameInFocus) {
+#endif
 			Low_Hide_Mouse();
 		}
 		MouseX = x;
 		MouseY = y;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Is_Captured() && !Is_Hidden() && has_focus) {
+#else
 		if (Is_Captured() && !Is_Hidden() && GameInFocus) {
+#endif
 			Low_Show_Mouse();
 		}
 	}

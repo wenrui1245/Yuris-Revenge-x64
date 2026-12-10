@@ -635,7 +635,12 @@ static int Finish_Startup(int exit_status)
 	if (!Startup_Ole_Initialized) return exit_status;
 	Startup_Ole_Initialized = false;
 
+	ReadyToQuit = 1;
 	GameActive = false;
+	if (!Stop_Mouse_Polling()) {
+		OutputDebugStringA("Mouse polling did not stop during shutdown.\n");
+		GameExit::Terminate(ERROR_TIMEOUT);
+	}
 	if (MouseCursor) MouseCursor->Release_Mouse();
 	Audio_File_Shutdown();
 	Theme.Free_Themes();
@@ -873,8 +878,18 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 			}
 		}
 		BOOL video_success = FALSE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Create_Main_Window(instance, command_show, Debug_IngameModeChange ? 640 : Options.ShellWidth,
+			Debug_IngameModeChange ? 480 : Options.ShellHeight);
+		if (!MainWindow) {
+			delete cfile;
+			return Finish_Startup(EXIT_FAILURE);
+		}
+#endif
 		if (Debug_IngameModeChange) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			Create_Main_Window(instance, command_show, 640, 480);
+#endif
 			Prep_Direct_Draw();
 			if (WindowedMode) {
 				Rect rect(0, 0, 640, 480);
@@ -893,7 +908,9 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 				}
 			}
 		} else {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			Create_Main_Window(instance, command_show, Options.ShellWidth, Options.ShellHeight);
+#endif
 			Prep_Direct_Draw();
 			if (WindowedMode) {
 				Rect rect(0, 0, Options.ShellWidth, Options.ShellHeight);

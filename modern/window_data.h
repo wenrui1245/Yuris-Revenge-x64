@@ -24,4 +24,12 @@ inline bool Restore_Window_Proc(HWND window, WNDPROC replacement, WNDPROC origin
     return current == replacement && Write_Pointer(window, GWLP_WNDPROC, original) != 0;
 }
 
+inline bool Update_Activation(HWND window, HWND mainWindow, WPARAM activation, int readyToQuit, bool& focused)
+{
+    const bool active = activation != 0;
+    if (!mainWindow || window != mainWindow || readyToQuit || focused == active) return false;
+    focused = active;
+    return true;
+}
+
 } // namespace WindowData

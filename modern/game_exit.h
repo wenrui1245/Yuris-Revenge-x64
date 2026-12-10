@@ -10,6 +10,7 @@ using ExceptionReporter = void (*)(EXCEPTION_POINTERS*);
 
 int Run(GameEntry entry, int argc, char** argv, ExceptionReporter report);
 [[noreturn]] void Abort(EXCEPTION_POINTERS* exception, ExceptionReporter report);
+[[noreturn]] void Terminate(UINT code);
 bool Close_Window(HWND window, int& readyToQuit);
 
 } // namespace GameExit

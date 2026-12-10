@@ -25,6 +25,11 @@ int GameExit::Run(GameEntry entry, int argc, char** argv, ExceptionReporter repo
         // The original exception code remains available if report generation faults.
     }
     // Terminate from the filter before unwinding through the faulted game state.
+    Terminate(code);
+}
+
+[[noreturn]] void GameExit::Terminate(UINT code)
+{
     TerminateProcess(GetCurrentProcess(), code);
     __fastfail(FAST_FAIL_FATAL_APP_EXIT);
 }

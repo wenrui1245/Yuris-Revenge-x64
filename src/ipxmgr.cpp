@@ -1150,19 +1150,46 @@ void IPXManagerClass::Multiplayer_Debug_Print(void)
 {
 	wchar_t buffer[256];
 	Surface * surface = CompositeSurface;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto print = [surface](wchar_t *text, int x, int y, auto scheme) {
+		Rect clip = surface->Get_Rect();
+		Point2D position(x, y);
+		Fancy_Text_Print_Wide(text, surface, &clip, &position, scheme, 0, TextPrintType(0x19));
+	};
+#endif
 
 	swprintf(buffer, L"Rtry delta: %d", 1000 * RetryDelta / TIMER_SECOND);
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	print(buffer, 0, 402, Fetch_Scheme_By_Name("Grey"));
+#else
 	Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(0, 402), Fetch_Scheme_By_Name("Grey"), 0, TextPrintType(0x19));
+#endif
 
 	swprintf(buffer, L"Rtry timeout: %d", 1000 * Timeout / TIMER_SECOND);
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	print(buffer, 0, 412, Fetch_Scheme_By_Name("Grey"));
+#else
 	Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(0, 412), Fetch_Scheme_By_Name("Grey"), 0, TextPrintType(0x19));
+#endif
 
 	swprintf(buffer, L"Lat Fudge : %d", Session.LatencyFudge);
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	print(buffer, 0, 422, Fetch_Scheme_By_Name("Grey"));
+#else
 	Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(0, 422), Fetch_Scheme_By_Name("Grey"), 0, TextPrintType(0x19));
+#endif
 
 	if (SentFrameSyncTimer / TIMER_SECOND) {
 		swprintf(buffer, L"FSPS : %d", SentFrameSyncCount / (SentFrameSyncTimer / TIMER_SECOND));
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	print(buffer, 0, 432, Fetch_Scheme_By_Name("Grey"));
+#else
 		Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(0, 432), Fetch_Scheme_By_Name("Grey"), 0, TextPrintType(0x19));
+#endif
 		if ((Frame & 0x7F) == 0x7F) {
 			SentFrameSyncTimer = 0;
 			SentFrameSyncCount = 0;
@@ -1171,7 +1198,12 @@ void IPXManagerClass::Multiplayer_Debug_Print(void)
 
 	if (Session.Type == GAME_INTERNET && Session.ViaPacketRouter) {
 		swprintf(buffer, L"MC resp: %d", 1000 * Ipx.Multicast_Response_Time() / TIMER_SECOND);
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	print(buffer, 0, 442, Fetch_Scheme_By_Name("Grey"));
+#else
 		Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(0, 442), Fetch_Scheme_By_Name("Grey"), 0, TextPrintType(0x19));
+#endif
 	}
 
 	for (int i = 0; i < NumConnections; i++) {
@@ -1182,27 +1214,57 @@ void IPXManagerClass::Multiplayer_Debug_Print(void)
 			wchar_t name[200];
 
 			swprintf(name, L"%s", Connection[i]->Name);
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	print(name, x, 302, ColorSchemes[scheme]);
+#else
 			Fancy_Text_Print_Wide(name, surface, &surface->Get_Rect(), &Point2D(x, 302), ColorSchemes[scheme], 0, TextPrintType(0x19));
+#endif
 
 			int avg = Connection[i]->Queue->Avg_Response_Time();
 			swprintf(buffer, L"Average  : %d", 1000 * avg / TIMER_SECOND);
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	print(buffer, x, 311, ColorSchemes[scheme]);
+#else
 			Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(x, 311), ColorSchemes[scheme], 0, TextPrintType(0x19));
+#endif
 
 			int max = Connection[i]->Queue->Max_Response_Time();
 			swprintf(buffer, L"Max      : %d", 1000 * max / TIMER_SECOND);
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	print(buffer, x, 319, ColorSchemes[scheme]);
+#else
 			Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(x, 319), ColorSchemes[scheme], 0, TextPrintType(0x19));
+#endif
 
 			int resends = Connection[i]->Num_Resends();
 			swprintf(buffer, L"Resends  : %d", resends);
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	print(buffer, x, 327, ColorSchemes[scheme]);
+#else
 			Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(x, 327), ColorSchemes[scheme], 0, TextPrintType(0x19));
+#endif
 
 			int numlost = MAX(0, Connection[i]->Num_Lost());
 			swprintf(buffer, L"Num lost : %d", numlost);
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	print(buffer, x, 335, ColorSchemes[scheme]);
+#else
 			Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(x, 335), ColorSchemes[scheme], 0, TextPrintType(0x19));
+#endif
 
 			int pcnt_lost = Connection[i]->Percent_Lost();
 			swprintf(buffer, L"Pcnt lost: %d", pcnt_lost);
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	print(buffer, x, 343, ColorSchemes[scheme]);
+#else
 			Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(x, 343), ColorSchemes[scheme], 0, TextPrintType(0x19));
+#endif
 
 			int process_time = 0;
 			for (int j = 0; j < Session.Players.Count(); ++j) {
@@ -1212,20 +1274,45 @@ void IPXManagerClass::Multiplayer_Debug_Print(void)
 				}
 			}
 			swprintf(buffer, L"Process : %d", process_time);
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	print(buffer, x, 351, ColorSchemes[scheme]);
+#else
 			Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(x, 351), ColorSchemes[scheme], 0, TextPrintType(0x19));
+#endif
 
 			swprintf(buffer, L"Frame   : %d", -Session.PlayerLatency[i]);
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	print(buffer, x, 359, ColorSchemes[scheme]);
+#else
 			Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(x, 359), ColorSchemes[scheme], 0, TextPrintType(0x19));
+#endif
 
 			swprintf(buffer, L"Queue s/r: %d/%d", Connection[i]->Queue->Num_Send(), Connection[i]->Queue->Num_Receive());
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	print(buffer, x, 367, ColorSchemes[scheme]);
+#else
 			Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(x, 367), ColorSchemes[scheme], 0, TextPrintType(0x19));
+#endif
 
 			swprintf(buffer, L"Missed o/m: %d/%d", Connection[i]->Missed_Overall(), Connection[i]->Missed_Magic());
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	print(buffer, x, 375, ColorSchemes[scheme]);
+#else
 			Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(x, 375), ColorSchemes[scheme], 0, TextPrintType(0x19));
+#endif
 
 			if (Session.Type == GAME_INTERNET && Session.ViaPacketRouter) {
 				swprintf(buffer, L"Rout resp: %d", 1000 * DAT_00AC5210[i] / TIMER_SECOND);
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	print(buffer, x, 383, ColorSchemes[scheme]);
+#else
 				Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(x, 383), ColorSchemes[scheme], 0, TextPrintType(0x19));
+#endif
 			}
 		}
 	}

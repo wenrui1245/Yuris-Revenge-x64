@@ -51,6 +51,9 @@
 #include "dsurface.h"
 #include "empulse.h"
 #include "except.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game_exit.h"
+#endif
 #include "factory.h"
 #include "fly.h"
 #include "fog.h"
@@ -343,11 +346,23 @@ void DirectDrawWrap::DisposeOfStuff(void)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static void Report_Startup_Exception(EXCEPTION_POINTERS *e_info)
+{
+	Exception_Handler(e_info && e_info->ExceptionRecord ? e_info->ExceptionRecord->ExceptionCode : 0, e_info);
+}
+
+LONG WINAPI Top_Level_Exception_Filter(EXCEPTION_POINTERS *e_info)
+{
+	GameExit::Abort(e_info, Report_Startup_Exception);
+}
+#else
 // FUNCTION: GAMEMD 0x006BB990
 LONG Top_Level_Exception_Filter(EXCEPTION_POINTERS *e_info)
 {
 	return(Exception_Handler(e_info->ExceptionRecord->ExceptionCode, e_info));
 }
+#endif
 
 struct VirtualObject { virtual ~VirtualObject(); };
 #include "bitfont.h"
@@ -610,6 +625,45 @@ void FUN_0052CB80(void);
 int FUN_004C1600(void);
 int FUN_004C16A0(void);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void Audio_File_Shutdown(void);
+static bool Startup_Ole_Initialized = false;
+
+static int Finish_Startup(int exit_status)
+{
+	// The same cleanup is registered for startup paths that call exit().
+	if (!Startup_Ole_Initialized) return exit_status;
+	Startup_Ole_Initialized = false;
+
+	ReadyToQuit = 1;
+	GameActive = false;
+	if (!Stop_Mouse_Polling()) {
+		OutputDebugStringA("Mouse polling did not stop during shutdown.\n");
+		GameExit::Terminate(ERROR_TIMEOUT);
+	}
+	if (MouseCursor) MouseCursor->Release_Mouse();
+	Audio_File_Shutdown();
+	Theme.Free_Themes();
+	Audio_Shutdown();
+	if (!GameExit::Close_Window(MainWindow, ReadyToQuit)) exit_status = EXIT_FAILURE;
+
+	Free_Game_Modes();
+	if (dwRegisterMap != -1) {
+		RevokeActiveObject(dwRegisterMap, NULL);
+		dwRegisterMap = -1;
+	}
+	Prog_End();
+	CoDisconnectObject((LPUNKNOWN)&ApplicationInstance, 0);
+	OleUninitialize();
+	return exit_status;
+}
+
+static void __cdecl Finish_Startup_At_Exit(void)
+{
+	Finish_Startup(EXIT_SUCCESS);
+}
+
+#endif
 // FUNCTION: GAMEMD 0x006BB9A0
 int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int command_show)
 {
@@ -618,7 +672,11 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 	char path_to_exe[132];
 	wchar_t buffer[512];
 	ProgramInstance = instance;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	MainThread = reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(GetCurrentThreadId()));
+#else
 	MainThread = (HANDLE)GetCurrentThreadId();
+#endif
 	FUN_004068E0("%d-%d\n", 1660, sizeof(CrateData));
 	FUN_004068E0("%d-%d\n", 1661, sizeof(CrateShares));
 	FUN_004068E0("%d-%d\n", 1662, sizeof(CrateAnims));
@@ -735,6 +793,9 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 	SetCurrentDirectory(path);
 	int retval = EXIT_FAILURE;
 	if (Parse_Command_Line(argc, argv)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!NoExceptionHandler) SetUnhandledExceptionFilter(Top_Level_Exception_Filter);
+#endif
 		HRESULT result;
 		RawFileClass *cfile = new RawFileClass("RA2MD.INI");
 		Read_Setup_Options(cfile);
@@ -743,11 +804,27 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 			swprintf(buffer, START_TEXT("TXT_CRITICALLY_LOW", 0x78b), INIT_FREE_DISK_SPACE / (1024 * 1024));
 			int reply = Wide_Message_Box(NULL, buffer, START_TEXT("TXT_SHORT_TITLE", 0x78c), MB_ICONQUESTION | MB_YESNO);
 			if (reply == IDNO) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				delete cfile;
+				delete Keyboard;
+				Keyboard = NULL;
+#else
 				OleUninitialize();
+#endif
 				return(EXIT_FAILURE);
 			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (FAILED(OleInitialize(NULL))) {
+			delete cfile;
+			delete Keyboard;
+			Keyboard = NULL;
+			return EXIT_FAILURE;
+		}
+		Startup_Ole_Initialized = true;
+#else
 		OleInitialize(NULL);
+#endif
 		if (RegisterClasses()) {
 			exit(EXIT_FAILURE);
 		}
@@ -758,14 +835,28 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		DAT_00884E04 = new MixFileClass("LANGMD.MIX", &FastKey);
 		DAT_00884E00 = new MixFileClass("LANGUAGE.MIX", &FastKey);
 		CD::Set_Required_Disk(cur_cd);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		atexit(Finish_Startup_At_Exit);
+#else
 		atexit(Prog_End);
+#endif
 		Start_Mouse_Thread();
 		if (!StringTable::LoadFile("ra2md.str")) {
 			MessageBoxA(NULL, "Unable to initialize 'ra2.csf', please reinstall Red Alert.\nKeine Initialisierung von 'ra2.csf' m\xf6glich. Bitte installieren Sie Red Alert erneut.\nInitialisation de 'ra2.csf' impossible. Veuillez r\xe9installer Red Alert.", "Red Alert 2", MB_ICONERROR);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			delete cfile;
+			return Finish_Startup(EXIT_FAILURE);
+#else
 			return(EXIT_SUCCESS);
+#endif
 		}
 		if (!Init_Language_Resources(true)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			delete cfile;
+			return Finish_Startup(EXIT_FAILURE);
+#else
 			return(EXIT_SUCCESS);
+#endif
 		}
 		if (!GetSystemMetrics(SM_MOUSEPRESENT) || !GetSystemMetrics(SM_CMOUSEBUTTONS)) {
 			Wide_Message_Box(NULL, START_TEXT("TXT_MOUSE_REQUIRED", 0x7cf), START_TEXT("TXT_SHORT_TITLE", 0x7cf), MB_ICONERROR);
@@ -787,8 +878,18 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 			}
 		}
 		BOOL video_success = FALSE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Create_Main_Window(instance, command_show, Debug_IngameModeChange ? 640 : Options.ShellWidth,
+			Debug_IngameModeChange ? 480 : Options.ShellHeight);
+		if (!MainWindow) {
+			delete cfile;
+			return Finish_Startup(EXIT_FAILURE);
+		}
+#endif
 		if (Debug_IngameModeChange) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			Create_Main_Window(instance, command_show, 640, 480);
+#endif
 			Prep_Direct_Draw();
 			if (WindowedMode) {
 				Rect rect(0, 0, 640, 480);
@@ -807,7 +908,9 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 				}
 			}
 		} else {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			Create_Main_Window(instance, command_show, Options.ShellWidth, Options.ShellHeight);
+#endif
 			Prep_Direct_Draw();
 			if (WindowedMode) {
 				Rect rect(0, 0, Options.ShellWidth, Options.ShellHeight);
@@ -847,7 +950,12 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		HicolorFlag = bpp == 2;
 		if (!HicolorFlag) {
 			Wide_Message_Box(MainWindow, START_TEXT("TXT_INVALIDMODE", 0x8c5), START_TEXT("TXT_SHORT_TITLE", 0x8c5), MB_ICONEXCLAMATION);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		delete cfile;
+		return Finish_Startup(EXIT_FAILURE);
+#else
 			Emergency_Exit();
+#endif
 		}
 		for (;;) {
 			Windows_Message_Handler();
@@ -913,6 +1021,15 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		}
 		cfile->Close();
 		delete cfile;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		retval = GameExit::Run(Main_Game, argc, argv, NoExceptionHandler ? nullptr : Report_Startup_Exception);
+		if (retval == EXIT_SUCCESS && MainWindow && MouseCursor && HiddenSurface && VisibleSurface) {
+			Hide_Mouse();
+			HiddenSurface->Fill(0);
+			Update_Visible_Surface(true, HiddenSurface);
+		}
+		return Finish_Startup(retval);
+#else
 		if (NoExceptionHandler) {
 			Main_Game(argc, argv);
 		} else {
@@ -931,7 +1048,9 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		PostMessage(MainWindow, WM_DESTROY, 0, 0);
 		do { Windows_Message_Handler(); } while (ReadyToQuit == 1);
 		retval = EXIT_SUCCESS;
+#endif
 	}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	Free_Game_Modes();
 	RadarEventClass::Clear();
 	Map.TabClass::DisposeOfArt();
@@ -951,6 +1070,7 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 	}
 	CoDisconnectObject((LPUNKNOWN)&ApplicationInstance, 0);
 	OleUninitialize();
+#endif
 	return(retval);
 }
 
@@ -1376,9 +1496,11 @@ void __cdecl Prog_End(void)
 		Unsorted::AppMutex = NULL;
 	}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	Audio_File_Shutdown();
 	Theme.Free_Themes();
 	Audio_Shutdown();
+#endif
 	StringTable::Unload();
 	CopyProtection::ShutDown();
 	FUN_007B86B0();
@@ -1396,6 +1518,9 @@ bool DAT_00B0BCF4;
 // FUNCTION: GAMEMD 0x006BEC60
 void Emergency_Exit(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Finish_Startup(EXIT_FAILURE);
+#else
 	ReadyToQuit = 1;
 
 	PostMessage(MainWindow, WM_DESTROY, 0, 0);
@@ -1434,6 +1559,7 @@ void Emergency_Exit(void)
 	Shutdown_Network();
 
 	Prog_End();
+#endif
 }
 
 // TEMPLATE: GAMEMD 0x006BED50

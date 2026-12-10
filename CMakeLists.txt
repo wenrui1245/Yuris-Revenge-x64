@@ -130,6 +130,10 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
         modern/bink/client.cpp
         modern/cpu_clock.cpp
         modern/network/protocol.cpp
+        modern/cpu_probe.cpp
+        modern/exception_report.cpp
+        modern/game_exit.cpp
+        modern/mouse_worker.cpp
         src/bfiofile2.cpp
         src/movies.cpp
         src/msanim.cpp)
@@ -145,6 +149,25 @@ if(BUILD_TESTING)
         target_link_libraries(yr_cpu_clock_check PRIVATE yr_modern_core)
         target_include_directories(yr_cpu_clock_check PRIVATE "${legacy_headers}")
         add_test(NAME yr_cpu_clock_check COMMAND yr_cpu_clock_check)
+
+        add_executable(yr_cpu_probe_check modern/cpu_probe_check.cpp)
+        target_link_libraries(yr_cpu_probe_check PRIVATE yr_modern_core)
+        target_include_directories(yr_cpu_probe_check PRIVATE "${legacy_headers}")
+        add_test(NAME yr_cpu_probe_check COMMAND yr_cpu_probe_check)
+
+        add_executable(yr_exception_report_check modern/exception_report_check.cpp)
+        target_link_libraries(yr_exception_report_check PRIVATE yr_modern_core)
+        add_test(NAME yr_exception_report_check COMMAND yr_exception_report_check)
+
+        add_executable(yr_game_exit_check modern/game_exit_check.cpp)
+        target_link_libraries(yr_game_exit_check PRIVATE yr_modern_core)
+        add_test(NAME yr_game_exit_check COMMAND yr_game_exit_check)
+
+        foreach(check IN ITEMS window_data dialog_data window_lifecycle)
+            add_executable(yr_${check}_check modern/${check}_check.cpp)
+            target_link_libraries(yr_${check}_check PRIVATE yr_modern_core user32)
+            add_test(NAME yr_${check}_check COMMAND yr_${check}_check)
+        endforeach()
     endif()
 
     add_executable(yr_modern_check modern/core_check.cpp)

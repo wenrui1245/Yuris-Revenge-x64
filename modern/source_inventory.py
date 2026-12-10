@@ -13,9 +13,21 @@ SOURCE_KINDS = {".cpp": "C++", ".asm": "assembly", ".rc": "Windows resource"}
 
 # These are replacements for individual paths, not exclusions from the game.
 REPLACEMENTS = {
+    "src/conquer.cpp": {
+        "modern_sources": ["modern/game_exit.cpp"],
+        "scope": "Native x64 exit handling replaces the old saved stack and jump address. Main_Game still uses conquer.cpp.",
+    },
     "src/detproc.asm": {
-        "modern_sources": ["modern/cpu_clock.cpp"],
-        "scope": "The x64 Get_CPU_Clock entry point. The CPU feature flags remain separate.",
+        "modern_sources": ["modern/cpu_clock.cpp", "modern/cpu_probe.cpp"],
+        "scope": "The x64 clock, MMX and CMOV entry points, and CPUType. Processor has no game caller.",
+    },
+    "src/facing.cpp": {
+        "modern_sources": ["modern/exception_report.cpp"],
+        "scope": "The x64 exception report used by Dump_Exception_Info. The other functions still require facing.cpp.",
+    },
+    "src/getcpu.cpp": {
+        "modern_sources": ["modern/cpu_probe.cpp"],
+        "scope": "The x64 CPU identification, profile, and diagnostic name entry points.",
     },
     "src/lcw.cpp": {
         "modern_sources": ["modern/lcw_codec.cpp"],
@@ -28,6 +40,18 @@ REPLACEMENTS = {
     "src/mpu.cpp": {
         "modern_sources": ["modern/cpu_clock.cpp"],
         "scope": "The x64 QPC frequency and timestamp rate entry points.",
+    },
+    "src/ra2asm/detproc.asm": {
+        "modern_sources": ["modern/cpu_probe.cpp"],
+        "scope": "The x64 MMX detection entry point and CPU identity.",
+    },
+    "src/startup.cpp": {
+        "modern_sources": ["modern/game_exit.cpp"],
+        "scope": "The x64 game entry exception boundary and synchronous window close. Startup still uses startup.cpp.",
+    },
+    "src/wwmous.cpp": {
+        "modern_sources": ["modern/mouse_worker.cpp"],
+        "scope": "The x64 polling thread and its stop event. Cursor and surface operations still use wwmous.cpp.",
     },
     "src/unvq_asm.asm": {
         "modern_sources": ["modern/vqa_full_frame.cpp"],

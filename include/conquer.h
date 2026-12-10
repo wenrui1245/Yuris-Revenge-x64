@@ -40,7 +40,11 @@ unsigned int Disk_Space_Available(void);
 
 void Emergency_Exit(void);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+int Main_Game(int argc, char * argv[]);
+#else
 void Main_Game(int argc, char * argv[]);
+#endif
 void Ingame_Menu_Dialog(void);
 
 void Special_Dialog(void);

@@ -62,6 +62,7 @@ void __fastcall FUN_0053E420(HWND window);
 void __fastcall StreamerThreadFlush(void);
 
 static char ExceptionText[EH_BUFFER_SIZE];
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 int ExceptionRecursions = -1;
 bool UnusedEHBool = true;
 
@@ -173,13 +174,45 @@ int Exception_Dialog(void)
 	return(retval);
 }
 
+#endif
 
 #include "getcpu.h"
 #include "winstub.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "exception_report.h"
+#include <cstdio>
+#include <cstring>
+#else
 #include <imagehlp.h>
+#endif
 
 const char * Get_CPU_Type_Name(void);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void Dump_Exception_Info(EXCEPTION_POINTERS *e_info)
+{
+	ExceptionReport::Format(ExceptionText, sizeof(ExceptionText), e_info);
+
+	char build_date[128] = {};
+	char build_number[128] = {};
+	char build_name[128] = {};
+	Build_Date_String(build_date, sizeof(build_date));
+	Build_Number_String(build_number, sizeof(build_number));
+	Build_By_String(build_name, sizeof(build_name));
+
+	int cpu_type = 0;
+	bool mmx = false;
+	char vendor[13] = {};
+	Get_CPU_Type(cpu_type, mmx, vendor, sizeof(vendor));
+
+	const auto used = std::strlen(ExceptionText);
+	std::snprintf(ExceptionText + used, sizeof(ExceptionText) - used,
+		"\r\nVersion %s\r\nInternal Version %s\r\nRelease Build: %s by %s - %s\r\n"
+		"CPU %s, MMX %s, Vendor: %s\r\n",
+		Version_Name(), VerNum.Version_Name(), build_number, build_name, build_date,
+		Get_CPU_Type_Name(), mmx ? "Yes" : "No", vendor);
+}
+#else
 typedef BOOL  (WINAPI *SymCleanupType) (HANDLE hProcess);
 typedef BOOL  (WINAPI *SymGetSymFromAddrType) (HANDLE hProcess, DWORD Address, LPDWORD Displacement, PIMAGEHLP_SYMBOL Symbol);
 typedef BOOL  (WINAPI *SymInitializeType) (HANDLE hProcess, LPSTR UserSearchPath, BOOL fInvadeProcess);
@@ -497,11 +530,16 @@ void Dump_Exception_Info(EXCEPTION_POINTERS *e_info)
 
 	Add_Txt("\r\n\r\n");
 }
+#endif
 
 
 // FUNCTION: GAMEMD 0x004C8FE0
 int Exception_Handler(int exception_code, EXCEPTION_POINTERS *e_info)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	static LONG reporting = 0;
+	if (InterlockedCompareExchange(&reporting, 1, 0) == 0) {
+#else
 	DebugString("Exception!\n");
 
 	StreamerThreadFlush();
@@ -510,6 +548,7 @@ int Exception_Handler(int exception_code, EXCEPTION_POINTERS *e_info)
 	exception_code = exception_code;
 
 	if (ExceptionRecursions == 0) {
+#endif
 		Dump_Exception_Info(e_info);
 
 		HANDLE debug_file;
@@ -521,6 +560,9 @@ int Exception_Handler(int exception_code, EXCEPTION_POINTERS *e_info)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return EXCEPTION_EXECUTE_HANDLER;
+#else
 	if (Any_Locked() && WinVersion.Is_Win9x() || GetCurrentThreadId() != (DWORD)MainThread) {
 		DebugString("Can't bring up exception dialog due to Win16 mutex or threading issues\n");
 		return(EXCEPTION_CONTINUE_SEARCH);
@@ -543,6 +585,7 @@ int Exception_Handler(int exception_code, EXCEPTION_POINTERS *e_info)
 	}
 
 	return(EXCEPTION_EXECUTE_HANDLER);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004C9150

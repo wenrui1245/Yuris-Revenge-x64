@@ -1,4 +1,4 @@
-# x64 diagnostic clock
+# x64 diagnostic clock and CPU identification
 
 The x64 build links `modern/cpu_clock.cpp` for the active clock entry points.
 `Get_CPU_Clock` returns the Windows performance counter and
@@ -21,5 +21,19 @@ cmake --build --preset v145-x64
 ctest --preset v145-x64 -R yr_cpu_clock_check
 ```
 
+`modern/cpu_probe.cpp` caches the CPUID vendor, base family, base model and
+MMX/CMOV capabilities. `Get_CPU_Type` and the statistics field retain the
+base family used by the engine. `FUN_004E6190` retains the original numeric
+performance profile categories. `Get_CPU_Type_Name` uses the CPUID brand
+string, with the vendor ID as a fallback. `Get_CPU_Type` terminates the
+optional vendor string within the supplied capacity.
+
+`yr_cpu_probe_check.exe` runs only in the x64 configuration. It checks the
+legacy profile categories using synthetic CPUID values, feature flags
+against the host CPU, and the optional vendor buffer boundaries.
+
+```powershell
+ctest --preset v145-x64 -R yr_cpu_probe_check
+```
+
 The original x86 source and assembly provide the behavioral reference.
-CPU identification and feature flags require a separate x64 migration.

@@ -14,6 +14,11 @@
 class DSurface;
 class BSurface;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void Set_Mouse_Focus(bool focused);
+bool Stop_Mouse_Polling(void);
+
+#endif
 class WWMouseClass : public Mouse {
 	public:
 		WWMouseClass(DSurface * surface, HWND window);

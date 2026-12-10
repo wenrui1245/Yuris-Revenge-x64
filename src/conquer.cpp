@@ -254,7 +254,11 @@ void Ingame_Menu_Dialog(void)
 }
 
 // FUNCTION: GAMEMD 0x0048CCC0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+int Main_Game(int argc, char * argv[])
+#else
 void Main_Game(int argc, char * argv[])
+#endif
 {
 	static bool fade = true;
 
@@ -278,9 +282,14 @@ void Main_Game(int argc, char * argv[])
 			params.dwLanguageId = MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT);
 			MessageBoxIndirect(&params);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		return EXIT_FAILURE;
+#else
 		return;
+#endif
 	}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	__asm {
 		mov ExceptionReturnStack, esp
 		mov ExceptionReturnFrame, ebp
@@ -291,6 +300,7 @@ void Main_Game(int argc, char * argv[])
 ret_addr:
 	DebugString("ExceptionReturnStack = %08X\n", ExceptionReturnStack);
 	DebugString("ExceptionReturnAddress = %08X\n", ExceptionReturnAddress);
+#endif
 
 	while (Select_Game(fade)) {
 		ScenarioInit = 0;
@@ -377,6 +387,9 @@ ret_addr:
 	if (MouseCursor != NULL) {
 		MouseCursor->Release_Mouse();
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return EXIT_SUCCESS;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0048CFD0
@@ -1023,6 +1036,8 @@ char const * LayerName[LAYER_COUNT] = {
 	"Underground", "Surface", "Ground", "Air", "Top",
 };
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 unsigned int ExceptionReturnStack;
 unsigned int ExceptionReturnAddress;
 unsigned int ExceptionReturnFrame;
+#endif

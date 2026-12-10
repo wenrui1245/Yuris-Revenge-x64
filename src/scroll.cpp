@@ -441,7 +441,11 @@ bool ScrollClass::Is_Scrolling(void) const
 }
 
 // FUNCTION: GAMEMD 0x006930A0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void ScrollClass::Message_Handler(HWND hwnd, UINT & message, WPARAM & wParam, LPARAM & lParam)
+#else
 void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG & lParam)
+#endif
 {
 	if (TacticalActive == false) {
 		return;
@@ -539,7 +543,11 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 		}
 
 		case WM_CAPTURECHANGED:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (reinterpret_cast<HWND>(lParam) != MainWindow && IsMouseDown == true) {
+#else
 			if (((HWND &)lParam) != MainWindow && IsMouseDown == true) {
+#endif
 				Abort_Drag_Select();
 			}
 			break;

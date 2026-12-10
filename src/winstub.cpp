@@ -41,6 +41,9 @@
 #include <commctrl.h>
 #include <math.h>
 #include "geometry.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "window_data.h"
+#endif
 
 HINSTANCE ProgramInstance;
 
@@ -164,8 +167,15 @@ extern Mouse * MouseCursor;
 namespace OwnerDraw { int __fastcall ServiceIMEMessage(HWND window, UINT message, WPARAM wparam, LPARAM lparam); }
 
 // FUNCTION: GAMEMD 0x007775C0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+#else
 LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lParam)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (ReadyToQuit && message != WM_DESTROY) return DefWindowProc(hwnd, message, wParam, lParam);
+#endif
 	if (PacketTransport) {
 		if (message == (UINT) PacketTransport->Protocol_Event_Message(INVALID_SOCKET) || message == 0x475) {
 			if (PacketTransport->Message_Handler(hwnd, message, wParam, lParam)) {
@@ -227,6 +237,14 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			break;
 
 		case WM_DESTROY:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (MainWindow && hwnd != MainWindow) return DefWindowProc(hwnd, message, wParam, lParam);
+			UnregisterHotKey(hwnd, 1);
+			Game::hIMC = nullptr;
+			DAT_00B73560 = false;
+			GameInFocus = false;
+			Set_Mouse_Focus(false);
+#endif
 			if (ToolTips != NULL) {
 				delete ToolTips;
 				ToolTips = NULL;
@@ -262,8 +280,13 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			break;
 
 		case WM_ACTIVATEAPP:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (WindowData::Update_Activation(hwnd, MainWindow, wParam, ReadyToQuit, GameInFocus)) {
+				Set_Mouse_Focus(GameInFocus);
+#else
 			if (hwnd == MainWindow && GameInFocus != (wParam != 0)) {
 				GameInFocus = (wParam != 0);
+#endif
 				if (!GameInFocus) {
 					Focus_Loss();
 					FUN_004068E0("Focus lost\n");
@@ -295,7 +318,11 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			break;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Keyboard && Keyboard->Message_Handler(hwnd, message, static_cast<UINT>(wParam), static_cast<LONG>(lParam))) {
+#else
 	if (Keyboard->Message_Handler(hwnd, message, wParam, lParam)) {
+#endif
 		return(0);
 	}
 
@@ -398,6 +425,13 @@ namespace OwnerDraw {
 // FUNCTION: GAMEMD 0x00777C30
 void Create_Main_Window(HINSTANCE instance, int command_show, int width, int height)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (MainWindow) return;
+	ReadyToQuit = 0;
+	GameInFocus = false;
+	Set_Mouse_Focus(false);
+	SurfacesRestored = false;
+#endif
 	InitCommonControls();
 
 	ProgramIcon = LoadIcon(instance, MAKEINTRESOURCE(93));
@@ -415,10 +449,17 @@ void Create_Main_Window(HINSTANCE instance, int command_show, int width, int hei
 	wndclass.lpszMenuName = NULL;
 	wndclass.lpszClassName = "Yuri's Revenge";
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!RegisterClass(&wndclass) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return;
+#else
 	RegisterClass(&wndclass);
+#endif
 
 	if (WindowedMode) {
 		MainWindow = CreateWindowEx(0, "Yuri's Revenge", "Yuri's Revenge", WS_SYSMENU|WS_CAPTION|WS_MINIMIZEBOX|WS_CLIPCHILDREN, 0, 0, 0, 0, NULL, NULL, instance, NULL);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!MainWindow) return;
+#endif
 
 		RECT rect;
 		SetRect(&rect, 0, 0, width, height);
@@ -428,8 +469,13 @@ void Create_Main_Window(HINSTANCE instance, int command_show, int width, int hei
 		MainWindow = CreateWindowEx(WS_EX_TOPMOST, "Yuri's Revenge", "Yuri's Revenge", WS_POPUP|WS_CLIPCHILDREN, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), NULL, NULL, instance, NULL);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!MainWindow) return;
+	Game::hIMC = ImmAssociateContext(MainWindow, nullptr);
+#else
 	Game::hIMC = ImmGetContext(MainWindow);
 	ImmAssociateContext(MainWindow, NULL);
+#endif
 
 	ShowWindow(MainWindow, SW_NORMAL);
 	ShowCommand = command_show;

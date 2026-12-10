@@ -520,7 +520,11 @@ void ProgressScreenClass::Display_Progress(Point2D xpt)
 				Draw_Player(scheme, Session.Players[i]->Name, &pt, i, Field70);
 			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Update_Visible_Surface(true, HiddenSurface, nullptr);
+#else
 		Update_Visible_Surface(true, HiddenSurface, false);
+#endif
 	}
 }
 

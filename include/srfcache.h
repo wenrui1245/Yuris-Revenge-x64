@@ -20,6 +20,10 @@ struct SurfaceCacheEntry
 	}
 };
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+template<> char Dictionary<Wstring, SurfaceCacheEntry>::remove(Wstring &key);
+#endif
+
 class SurfaceCacheClass : public Dictionary<Wstring, SurfaceCacheEntry>
 {
 	public:

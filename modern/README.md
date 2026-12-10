@@ -48,6 +48,8 @@ The video checks also cover both VQA LCW reference modes, in-place decoding,
 truncated packets, and the decoded sizes of codebooks, palettes, and indices.
 `yr_vqa_stream_check.exe` exercises the VQA loop cache, including cache
 replay, suspended reads, capacity checks, and resuming the backing stream.
+It also checks disk and memory callback seeks, byte probes, and end-of-stream
+handling. The MIX playback callback uses offsets relative to its movie entry.
 The CMake targets require no game EXE, assets, or Syringe. The original
 VC6 source-matching and link commands still select the original LCW code.
 

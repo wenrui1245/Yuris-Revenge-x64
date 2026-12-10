@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "vqa_file_stream.h"
 #include "vqa_loop_cache.h"
 
 #include <array>
@@ -10,6 +11,8 @@
 #include <windows.h>
 
 #include "vqalib/vqaplayp.h"
+
+long __cdecl Disk_VQA_Stream_Handler(VQAHandle* vqa, long action, void* buffer, long length);
 
 namespace {
 
@@ -208,6 +211,83 @@ void Check_Invalidation()
         "resetting the cache preserves the need to reposition a stale file cursor");
 }
 
+template<class Command>
+void Check_File_Commands(Command command, long size)
+{
+    long reportedSize = -1;
+    unsigned char byte = 0;
+    auto* relative = reinterpret_cast<void*>(SEEK_CUR);
+    auto* end = reinterpret_cast<void*>(SEEK_END);
+
+    Require(command(VQACMD_SIZE, &reportedSize, 0) == 0 && reportedSize == size,
+        "report the stream size with the VQA long ABI");
+    Require(command(VQACMD_SEEK, nullptr, 3) == 0 && command(VQACMD_SEEK, nullptr, 0) == 0
+        && command(VQACMD_READ, &byte, 1) == 0 && byte == movie.front(),
+        "allow rewinding the file to byte zero");
+    Require(command(VQACMD_SEEKPEEK, relative, 2) == 0 && command(VQACMD_READ, &byte, 1) == 0
+        && byte == movie[3], "forward peek verifies the last skipped byte");
+    Require(command(VQACMD_SEEKPEEK, relative, -2) == 0 && command(VQACMD_SEEKPEEK, relative, 0) == 0
+        && command(VQACMD_READ, &byte, 1) == 0 && byte == movie[2],
+        "backward and zero-distance peeks leave the destination byte unread");
+    Require(command(VQACMD_SEEK, end, -1) == 0 && command(VQACMD_READ, &byte, 1) == 0
+        && byte == movie[size - 1], "seek from the stream boundary");
+    Require(command(VQACMD_SEEK, end, 1) != 0 && command(VQACMD_SEEKPEEK, relative, 0) != 0
+        && command(VQACMD_READ, &byte, 1) != 0, "reject reads and peeks past the end");
+    Require(command(VQACMD_SEEK, nullptr, size - 1) == 0 && command(VQACMD_SEEKPEEK, relative, 1) == 0
+        && command(VQACMD_READ, &byte, 1) != 0, "a positive peek can consume the final byte");
+    Require(command(VQACMD_SEEK, nullptr, 0) == 0 && command(VQACMD_SEEK, relative, -1) != 0
+        && command(VQACMD_READ, &byte, -1) != 0 && command(VQACMD_READ, nullptr, 1) != 0
+        && command(VQACMD_READ, &byte, 1) == 0 && byte == movie.front(),
+        "invalid requests leave the read cursor at the beginning");
+#ifdef _WIN64
+    auto* invalidOrigin = reinterpret_cast<void*>(std::uintptr_t{1} << 32);
+    Require(command(VQACMD_SEEK, invalidOrigin, 0) != 0,
+        "reject a 64-bit origin whose low word encodes SEEK_SET");
+#endif
+}
+
+void Check_Disk_And_Memory_Streams()
+{
+    unsigned long position = 0;
+    VqaStreams::Memory_Stream cached{movie.data(), bytesPerFrame, position};
+    Check_File_Commands([&](long action, void* buffer, long length) {
+        return VqaStreams::Read_Only_Command(cached, action, buffer, length);
+    }, bytesPerFrame);
+
+    struct Temporary_File {
+        char path[MAX_PATH]{};
+        ~Temporary_File() { if (path[0]) DeleteFileA(path); }
+    } file;
+    char directory[MAX_PATH]{};
+    const DWORD length = GetTempPathA(MAX_PATH, directory);
+    Require(length != 0 && length < MAX_PATH && GetTempFileNameA(directory, "vqa", 0, file.path),
+        "create a temporary stream file");
+    std::FILE* output = nullptr;
+    Require(fopen_s(&output, file.path, "wb") == 0, "open the temporary stream file");
+    const auto written = std::fwrite(movie.data(), 1, movie.size(), output);
+    const auto closed = std::fclose(output);
+    Require(written == movie.size() && closed == 0, "write the temporary stream file");
+
+    VQAHandleP vqa{};
+    vqa.Config.StreamFileHandle = -1;
+    auto* handle = reinterpret_cast<VQAHandle*>(&vqa);
+    auto command = [&](long action, void* buffer, long length) {
+        return Disk_VQA_Stream_Handler(handle, action, buffer, length);
+    };
+    Require(command(VQACMD_OPEN, file.path, 0) == 0, "open the default VQA disk stream");
+    try {
+        Check_File_Commands(command, static_cast<long>(movie.size()));
+    } catch (...) {
+        command(VQACMD_CLOSE, nullptr, 0);
+        throw;
+    }
+    Require(command(VQACMD_CLOSE, nullptr, 0) == 0 && vqa.Config.StreamFileHandle == -1,
+        "close and invalidate the disk descriptor");
+    Require(DeleteFileA(file.path) && command(VQACMD_OPEN, file.path, 0) != 0
+        && vqa.Config.StreamFileHandle == -1, "failed disk opens do not leave an open descriptor");
+    file.path[0] = '\0';
+}
+
 } // namespace
 
 int main()
@@ -216,6 +296,7 @@ int main()
         Check_Loop_And_Fallback();
         Check_Loop_Change_And_Retry();
         Check_Invalidation();
+        Check_Disk_And_Memory_Streams();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

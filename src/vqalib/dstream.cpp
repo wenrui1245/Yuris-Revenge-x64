@@ -9,9 +9,51 @@
 #include	<io.h>
 #include	<string.h>
 
+#ifdef YR_MODERN_BUILD
+#include "vqa_file_stream.h"
+
+namespace {
+
+struct Disk_Stream {
+	int descriptor;
+
+	long Size() const { return _filelength(descriptor); }
+	long Seek(long offset, int origin) { return _lseek(descriptor, offset, origin); }
+	int Read(void* buffer, long length) { return _read(descriptor, buffer, length); }
+};
+
+} // namespace
+#endif
+
 // FUNCTION: GAMEMD 0x007BF240
 long __cdecl Disk_VQA_Stream_Handler(VQAHandle *vqa, long action, void *buffer, long nbytes)
 {
+#ifdef YR_MODERN_BUILD
+	auto& descriptor = reinterpret_cast<VQAHandleP*>(vqa)->Config.StreamFileHandle;
+	switch (action) {
+		case VQACMD_OPEN: {
+			if (!buffer) return 1;
+			const auto opened = _open(static_cast<const char*>(buffer), _O_RDONLY | _O_BINARY);
+			if (opened == -1) return 1;
+			if (descriptor != -1) _close(descriptor);
+			descriptor = opened;
+			return 0;
+		}
+		case VQACMD_CLOSE:
+			if (descriptor == -1) return 0;
+			_close(descriptor);
+			descriptor = -1;
+			return 0;
+		case VQACMD_INIT:
+		case VQACMD_CLEANUP:
+			return 0;
+		default: {
+			if (descriptor == -1) return 1;
+			Disk_Stream stream{descriptor};
+			return VqaStreams::Read_Only_Command(stream, action, buffer, nbytes);
+		}
+	}
+#else
 	long fh;
 	long error = 0;
 	int temp;
@@ -77,6 +119,7 @@ long __cdecl Disk_VQA_Stream_Handler(VQAHandle *vqa, long action, void *buffer, 
 	}
 
 	return(error);
+#endif
 }
 
 #ifndef YR_MODERN_BUILD

@@ -97,6 +97,7 @@ add_library(yr_modern_core STATIC
     src/pipe.cpp
     src/straw.cpp
     src/unvqtblc.cpp
+    src/vqalib/dstream.cpp
     src/vqalib/unvq.cpp
     src/xsurface.cpp
     src/zbuffer.cpp
@@ -104,7 +105,7 @@ add_library(yr_modern_core STATIC
 target_compile_features(yr_modern_core PUBLIC cxx_std_20)
 target_compile_definitions(yr_modern_core PRIVATE
     WIN32 YR_MODERN_BUILD _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
-target_include_directories(yr_modern_core PUBLIC modern PRIVATE "${legacy_headers}")
+target_include_directories(yr_modern_core PUBLIC modern PRIVATE "${legacy_headers}" "${legacy_headers}/vqalib")
 
 if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     include(ExternalProject)
@@ -122,7 +123,6 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
         src/bfiofile2.cpp
         src/movies.cpp
         src/msanim.cpp)
-    target_include_directories(yr_modern_core PRIVATE "${legacy_headers}/vqalib")
     target_link_libraries(yr_modern_core PRIVATE ole32)
     add_dependencies(yr_modern_core yr_bink_worker_x86)
 endif()

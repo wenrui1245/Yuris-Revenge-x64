@@ -126,6 +126,9 @@ long VQA_Open(char const *filename, VQAConfig *_config, VQAHandle **handle)
 
 	if (config->StreamHandler == NULL) {
 		config->StreamHandler = Disk_VQA_Stream_Handler;
+#ifdef YR_MODERN_BUILD
+		config->StreamFileHandle = -1;
+#endif
 	}
 
 	header = &vqap->Header;

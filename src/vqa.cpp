@@ -29,6 +29,7 @@
 
 #ifdef YR_MODERN_BUILD
 #include "vqa_buffer_callbacks.h"
+#include "vqa_file_stream.h"
 #include "vqa_full_frame.h"
 #endif
 
@@ -209,23 +210,40 @@ VQAClass::VQAClass(char const * filename, int flags, VQA_SURF_LOCK_CALLBACK surf
 	IsPaused = false;
 	IsAdvanceReady = false;
 	Subtitles = NULL;
+#ifdef YR_MODERN_BUILD
+	Cache = {};
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00759510
 VQAClass::~VQAClass(void)
 {
+#ifdef YR_MODERN_BUILD
+	free(Cache.file_buffer);
+#endif
 	Hicolor_Clear_Table();
 }
 
 // FUNCTION: GAMEMD 0x00759540
 long VQAClass::Cache_VQA(unsigned long bytes_to_cache)
 {
+#ifdef YR_MODERN_BUILD
+	if (IsOpen || (IsFileOpen && !Cache.file_buffer)) return CACHE_READ_ERROR;
+#endif
 	if (!IsFileOpen) {
 		IsFileOpen = FileHandle.Open(Filename, FileClass::READ) != 0;
 		if (!IsFileOpen) {
 			return(CACHE_OPEN_FILE_ERROR);
 		}
 		int size = FileHandle.Size();
+#ifdef YR_MODERN_BUILD
+		if (size < 0) {
+			FileHandle.Close();
+			IsFileOpen = false;
+			return CACHE_READ_ERROR;
+		}
+		free(Cache.file_buffer);
+#endif
 		Cache.file_size = size;
 		Cache.file_buffer_pos = 0;
 		Cache.file_offset = 0;
@@ -237,6 +255,12 @@ long VQAClass::Cache_VQA(unsigned long bytes_to_cache)
 		}
 	}
 
+#ifdef YR_MODERN_BUILD
+	const auto remaining = Cache.file_size - Cache.file_offset;
+	if (bytes_to_cache == CACHE_REST_OF_FILE || bytes_to_cache > remaining) {
+		bytes_to_cache = remaining;
+	}
+#else
 	if (bytes_to_cache == CACHE_REST_OF_FILE) {
 		bytes_to_cache = Cache.file_size - Cache.file_offset;
 	} else {
@@ -244,6 +268,7 @@ long VQAClass::Cache_VQA(unsigned long bytes_to_cache)
 			bytes_to_cache = Cache.file_size - Cache.file_offset;
 		}
 	}
+#endif
 
 	if ((unsigned)FileHandle.Read(Cache.file_buffer + Cache.file_offset, bytes_to_cache) != bytes_to_cache) {
 		FileHandle.Close();
@@ -265,6 +290,22 @@ long VQAClass::Cache_VQA(unsigned long bytes_to_cache)
 // FUNCTION: GAMEMD 0x00759670
 long VQAClass::CacheHandler(long action, void * buffer, long nbytes)
 {
+#ifdef YR_MODERN_BUILD
+	switch (action) {
+		case VQACMD_OPEN:
+			Cache.file_buffer_pos = 0;
+			return Cache.file_buffer == nullptr;
+		case VQACMD_INIT:
+		case VQACMD_CLEANUP:
+		case VQACMD_CLOSE:
+			return 0;
+		default: {
+			if (!Cache.file_buffer) return 1;
+			VqaStreams::Memory_Stream stream{Cache.file_buffer, static_cast<long>(Cache.file_offset), Cache.file_buffer_pos};
+			return VqaStreams::Read_Only_Command(stream, action, buffer, nbytes);
+		}
+	}
+#else
 	long rc = 1;
 
 	switch (action) {
@@ -312,6 +353,7 @@ long VQAClass::CacheHandler(long action, void * buffer, long nbytes)
 			break;
 	}
 	return(rc);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00759760
@@ -648,6 +690,10 @@ void VQAClass::Close_And_Free_VQA(void)
 {
 	if (IsOpen) {
 		VQA_Close(Handle);
+#ifdef YR_MODERN_BUILD
+		IsOpen = false;
+		Handle = nullptr;
+#endif
 	}
 }
 
@@ -742,6 +788,23 @@ bool VQAClass::Handle_Unlock_Event(void)
 // FUNCTION: GAMEMD 0x00759FB0
 long VQAClass::CCFileHandler(long action, void * buffer, long nbytes)
 {
+#ifdef YR_MODERN_BUILD
+	switch (action) {
+		case VQACMD_OPEN:
+			if (!buffer) return 1;
+			IsFileOpen = FileHandle.Open(static_cast<const char*>(buffer), FileClass::READ) != 0;
+			return !IsFileOpen;
+		case VQACMD_CLOSE:
+			FileHandle.Close();
+			IsFileOpen = false;
+			return 0;
+		case VQACMD_INIT:
+		case VQACMD_CLEANUP:
+			return 0;
+		default:
+			return IsFileOpen ? VqaStreams::Read_Only_Command(FileHandle, action, buffer, nbytes) : 1;
+	}
+#else
 	long error = 1;
 	unsigned char tmp;
 	switch (action) {
@@ -796,6 +859,7 @@ long VQAClass::CCFileHandler(long action, void * buffer, long nbytes)
 			break;
 	}
 	return(error);
+#endif
 }
 
 
@@ -812,6 +876,13 @@ long __cdecl VQACCFileHandler(VQAHandle * vqa, long action, void * buffer, long 
 // FUNCTION: GAMEMD 0x0075A120
 long VQAClass::MixFileHandler(long action, void * buffer, long nbytes)
 {
+#ifdef YR_MODERN_BUILD
+	if (action == VQACMD_OPEN) {
+		IsFileOpen = FileHandle.Open_Mix_Entry(Filename);
+		return !IsFileOpen;
+	}
+	return CCFileHandler(action, buffer, nbytes);
+#else
 	long error = 1;
 	unsigned char tmp;
 	switch (action) {
@@ -873,6 +944,7 @@ long VQAClass::MixFileHandler(long action, void * buffer, long nbytes)
 			break;
 	}
 	return(error);
+#endif
 }
 
 

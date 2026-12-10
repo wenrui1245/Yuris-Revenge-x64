@@ -17,6 +17,10 @@
 #include <new>
 #include <math.h>
 
+#ifdef YR_MODERN_BUILD
+#include <cstdint>
+#endif
+
 // SYNTHETIC: GAMEMD 0x004739D0 SYMBOL
 // _$E2
 
@@ -196,6 +200,45 @@ int CCFileClass::Open(int rights)
 	}
 	return(true);
 }
+
+#ifdef YR_MODERN_BUILD
+bool CCFileClass::Open_Mix_Entry(char const * filename)
+{
+	Close();
+	Set_Name(filename);
+
+	MixFileClass * mix = nullptr;
+	void * resident = nullptr;
+	int offset = 0;
+	int length = 0;
+	if (!MixFileClass::Offset(filename, &resident, &mix, &offset, &length) || length < 0) {
+		return false;
+	}
+
+	if (resident != nullptr) {
+		new (&Data) ::Buffer(resident, length);
+		return true;
+	}
+	if (!Open(mix->Filename, READ)) return false;
+
+	// The MIX directory records a physical offset. A nested archive may
+	// already have a bias, so first locate the entry within this archive.
+	const auto start = static_cast<std::int64_t>(offset) - BiasStart;
+	const auto archiveSize = Size();
+	if (start <= 0 || start > archiveSize || length > archiveSize - start) {
+		Close();
+		return false;
+	}
+	if (Is_Resident()) {
+		auto* startOfArchive = static_cast<char*>(Data.Get_Buffer());
+		new (&Data) ::Buffer(startOfArchive + start, length);
+		Position = 0;
+	} else {
+		Bias(static_cast<int>(start), length);
+	}
+	return true;
+}
+#endif
 
 // FUNCTION: GAMEMD 0x00473E50
 unsigned int CCFileClass::Get_Date_Time(void)

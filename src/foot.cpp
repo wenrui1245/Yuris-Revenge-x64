@@ -317,7 +317,12 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 		MZoneType mzone = _simple_mzone[Techno_Type_Class()->MZone];
 		bool check = Techno_Type_Class()->IsSubterranean && Map[cell].Can_Burrow_Here() ? true : false;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Cell originCell = Get_Cell();
+		Cell nearby = Map.Nearby_Location(cell, Techno_Type_Class()->Speed, Map.Get_Cell_Zone(&originCell, mzone, IsOnBridge), mzone, IsOnBridge, Point2D(1, 1), false, true, check, true, Get_Cell());
+#else
 		Cell nearby = Map.Nearby_Location(cell, Techno_Type_Class()->Speed, Map.Get_Cell_Zone(&Get_Cell(), mzone, IsOnBridge), mzone, IsOnBridge, Point2D(1, 1), false, true, check, true, Get_Cell());
+#endif
 		maxdist = MAX(abs(nearby.X - cell.X), abs(nearby.Y - cell.Y));
 
 		if (nearby != CELL_NONE && ::Distance(Coord(cell), Coord(nearby)) < dist) {
@@ -334,7 +339,12 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 			MZoneType mzone = _simple_mzone[Techno_Type_Class()->MZone];
 			bool check = Techno_Type_Class()->IsSubterranean && Map[cell].Can_Burrow_Here() ? true : false;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Cell originCell = Get_Cell();
+			Cell nearby = Map.Nearby_Location(cell, Techno_Type_Class()->Speed, Map.Get_Cell_Zone(&originCell, mzone, IsOnBridge), mzone, IsOnBridge, Point2D(1, 1), false, true, check, true, Get_Cell());
+#else
 			Cell nearby = Map.Nearby_Location(cell, Techno_Type_Class()->Speed, Map.Get_Cell_Zone(&Get_Cell(), mzone, IsOnBridge), mzone, IsOnBridge, Point2D(1, 1), false, true, check, true, Get_Cell());
+#endif
 
 			Assign_Destination(&Map[nearby]);
 			cell = nearby;
@@ -1032,10 +1042,20 @@ AbstractClass * FootClass::Approach_Target(bool force)
 							bool clear;
 							if (Techno_Type_Class()->CloseRange) {
 								Mark(MARK_UP);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								Cell destinationCell = Destination_Coord().As_Cell();
+								clear = Map[trycell].Is_Clear_To_Move(Techno_Type_Class()->Speed, false, false, Map.Get_Cell_Zone(&destinationCell, mzone, IsOnBridge), mzone);
+#else
 								clear = Map[trycell].Is_Clear_To_Move(Techno_Type_Class()->Speed, false, false, Map.Get_Cell_Zone(&Destination_Coord().As_Cell(), mzone, IsOnBridge), mzone);
+#endif
 								Mark(MARK_DOWN);
 							} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								Cell destinationCell = Destination_Coord().As_Cell();
+								clear = Map[trycell].Is_Clear_To_Move(Techno_Type_Class()->Speed, false, false, Map.Get_Cell_Zone(&destinationCell, mzone, IsOnBridge), mzone);
+#else
 								clear = Map[trycell].Is_Clear_To_Move(Techno_Type_Class()->Speed, false, false, Map.Get_Cell_Zone(&Destination_Coord().As_Cell(), mzone, IsOnBridge), mzone);
+#endif
 							}
 
 							if (!clear) {
@@ -1051,10 +1071,20 @@ AbstractClass * FootClass::Approach_Target(bool force)
 									if (In_Weapon_Range(trycoord, TarCom, Get_Class_Weapon_Data(primary)->Weapon) || (Techno_Type_Class()->CloseRange && (double)maxrange < 307.2)) {
 										if (Techno_Type_Class()->CloseRange) {
 											Mark(MARK_UP);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+											Cell destinationCell = Destination_Coord().As_Cell();
+											clear = Map[trycell].Is_Clear_To_Move(Techno_Type_Class()->Speed, false, false, Map.Get_Cell_Zone(&destinationCell, mzone, IsOnBridge), mzone);
+#else
 											clear = Map[trycell].Is_Clear_To_Move(Techno_Type_Class()->Speed, false, false, Map.Get_Cell_Zone(&Destination_Coord().As_Cell(), mzone, IsOnBridge), mzone);
+#endif
 											Mark(MARK_DOWN);
 										} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+											Cell destinationCell = Destination_Coord().As_Cell();
+											clear = Map[trycell].Is_Clear_To_Move(Techno_Type_Class()->Speed, false, false, Map.Get_Cell_Zone(&destinationCell, mzone, IsOnBridge), mzone);
+#else
 											clear = Map[trycell].Is_Clear_To_Move(Techno_Type_Class()->Speed, false, false, Map.Get_Cell_Zone(&Destination_Coord().As_Cell(), mzone, IsOnBridge), mzone);
+#endif
 										}
 										if (clear) goto passable;
 									}
@@ -1102,9 +1132,16 @@ passable:
 				}
 				return(TarCom);
 			} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Cell destinationCell = Destination_Coord().As_Cell();
+				trycell = Map.Nearby_Location(trycell,
+					Techno_Type_Class()->Speed,
+					Map.Get_Cell_Zone(&destinationCell, mzone, Is_Moving_Onto_Bridge()),
+#else
 				trycell = Map.Nearby_Location(trycell,
 					Techno_Type_Class()->Speed,
 					Map.Get_Cell_Zone(&Destination_Coord().As_Cell(), mzone, Is_Moving_Onto_Bridge()),
+#endif
 					mzone,
 					Map[trycell].IsUnderBridge,
 					Point2D(1, 1),
@@ -1150,7 +1187,12 @@ int FootClass::Do_MISSION_GUARD_AREA(void)
 		if (Is_Target_Cell(ArchiveTarget)) {
 			BuildingClass * building = Map[ArchiveTarget->Center_Coord()].Cell_Building();
 			if (building != NULL && House->Is_Ally(building->House) && !House->Is_Human_Player() && (RTTI != RTTI_UNIT || !static_cast<UnitClass *>(this)->Class->Harvester)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Cell originCell = PositionCoord.As_Cell();
+				Cell nearby = Map.Nearby_Location((Cell)ArchiveTarget->Center_Coord(), SPEED_TRACK, Map.Get_Cell_Zone(&originCell));
+#else
 				Cell nearby = Map.Nearby_Location((Cell)ArchiveTarget->Center_Coord(), SPEED_TRACK, Map.Get_Cell_Zone(&(Cell)PositionCoord));
+#endif
 				if (nearby != CELL_NONE) {
 					ArchiveTarget = &Map[nearby];
 				}
@@ -1806,7 +1848,12 @@ void FootClass::Per_Cell_Process(PCPType why)
 			if (Map.DraggedWaypoint == next_waypoint) {
 				wp_cell = Map.DraggedWaypointCoord;
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Cell destinationCell = wp_cell + WaypointOffsetCell;
+			if (destinationCell != WaypointTargetCell) {
+#else
 			if (wp_cell + WaypointOffsetCell != WaypointTargetCell) {
+#endif
 				Execute_Waypoint_Path(next_waypoint);
 			}
 		} else {
@@ -3251,7 +3298,12 @@ bool FootClass::Execute_Waypoint_Path(WaypointClass * waypoint)
 
 			waypoint_zone = Map.Get_Cell_Zone(&waypoint_cell, TClass->MZone, waypoint_map_cell->IsUnderBridge);
 			adjusted_zone = Map.Get_Cell_Zone(&adjusted_waypoint, TClass->MZone, adjusted_cell->IsUnderBridge);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Cell destinationCell = Destination_Coord().As_Cell();
+			int destination_zone = Map.Get_Cell_Zone(&destinationCell, TClass->MZone, Is_Moving_Onto_Bridge());
+#else
 			int destination_zone = Map.Get_Cell_Zone(&Destination_Coord().As_Cell(), TClass->MZone, Is_Moving_Onto_Bridge());
+#endif
 			MoveType entry_result = Can_Enter_Cell(adjusted_cell, FACING_NONE,
 				adjusted_cell->Height + (BRIDGE_CELL_HEIGHT * adjusted_cell->IsUnderBridge), 0, true);
 

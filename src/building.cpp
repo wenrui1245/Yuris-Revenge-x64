@@ -1389,8 +1389,22 @@ bool BuildingClass::Mark(MarkType mark)
 										IsometricTileClass * iptr = (IsometricTileClass *)Class->ToTile->Create_One_Of(House);
 										iptr->Unlimbo(Coord(newcell));
 										if (House == PlayerPtr) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+											{
+												Coord center(newcell);
+												Map.RevealArea2(&center, 1, PlayerPtr, false, false, false, true, false);
+											}
+#else
 											Map.RevealArea2(&Coord(newcell), 1, PlayerPtr, false, false, false, true, false);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+											{
+												Coord center(newcell);
+												Map.RevealArea2(&center, 1, PlayerPtr, false, false, false, true, true);
+											}
+#else
 											Map.RevealArea2(&Coord(newcell), 1, PlayerPtr, false, false, false, true, true);
+#endif
 										}
 										any_created = true;
 									}
@@ -2509,7 +2523,12 @@ void BuildingClass::Assign_Rally_Point(Cell const & cell, bool play_eva)
 	}
 
 	Coord here = Position;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Cell originCell = here.As_Cell();
+	int zone = Map.Get_Cell_Zone(&originCell, mzone, underbridge);
+#else
 	int zone = Map.Get_Cell_Zone(&here.As_Cell(), mzone, underbridge);
+#endif
 
 	nearbyloc = Map.Nearby_Location(cell, speed, zone, mzone, underbridge, Point2D(1, 1), false, false, false, true, Cell(0, 0), false, false);
 
@@ -3402,10 +3421,20 @@ void BuildingClass::Grand_Opening(bool captured)
 			UnitClass * unit = new UnitClass(Class->FreeUnit, House);
 			if (unit != NULL) {
 				if (!unit->Unlimbo(Coord(cell), DIR_W)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					Cell originCell = PositionCoord.As_Cell();
+					cell = Map.Nearby_Location(PositionCoord.As_Cell(), SPEED_WHEEL, Map.Get_Cell_Zone(&originCell, unit->Class->MZone), unit->Class->MZone, false, Point2D(1,1), true, true, false, false);
+#else
 					cell = Map.Nearby_Location(PositionCoord.As_Cell(), SPEED_WHEEL, Map.Get_Cell_Zone(&PositionCoord.As_Cell(), unit->Class->MZone), unit->Class->MZone, false, Point2D(1,1), true, true, false, false);
+#endif
 
 					if (cell == CELL_NONE || !unit->Unlimbo(Coord(cell), DIR_SW)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						Cell originCell = PositionCoord.As_Cell();
+						Cell newcell = Map.Nearby_Location(PositionCoord.As_Cell(), SPEED_WHEEL, Map.Get_Cell_Zone(&originCell, unit->Class->MZone), unit->Class->MZone, false, Point2D(1,1), false, true, false, false);
+#else
 						Cell newcell = Map.Nearby_Location(PositionCoord.As_Cell(), SPEED_WHEEL, Map.Get_Cell_Zone(&PositionCoord.As_Cell(), unit->Class->MZone), unit->Class->MZone, false, Point2D(1,1), false, true, false, false);
+#endif
 
 						if (newcell == CELL_NONE || !unit->Unlimbo(Coord(newcell), DIR_SW)) {
 							House->Refund_Money(unit->Class->GetRefund(House, true));

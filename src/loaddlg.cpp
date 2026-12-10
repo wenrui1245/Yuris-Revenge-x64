@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "../modern/dialog_data.h"
+#endif
 #include "loaddlg.h"
 #include "campaign.h"
 #include "cd.h"
@@ -125,7 +128,12 @@ bool LoadOptionsClass::Delete(void)
 // FUNCTION: GAMEMD 0x00558860
 void LoadOptionsClass::Load_Dialog_On_WM_COMMAND(HWND window, WPARAM wparam, LPARAM lparam, int id)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	LoadOptionsClass * _this = DialogData::Context<LoadOptionsClass>(window);
+	if (!_this) return;
+#else
 	LoadOptionsClass * _this = (LoadOptionsClass *)GetWindowLong(window, DWL_USER);
+#endif
 	switch ((int)wparam) {
 		case 0x525:
 			if (id == 2 && ListBox_GetCount((HWND)lparam) > 0) {
@@ -148,7 +156,12 @@ void LoadOptionsClass::Load_Dialog_On_WM_COMMAND(HWND window, WPARAM wparam, LPA
 // FUNCTION: GAMEMD 0x005588E0
 void LoadOptionsClass::Save_Dialog_On_WM_COMMAND(HWND window, WPARAM wparam, LPARAM lparam, int id)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	LoadOptionsClass * _this = DialogData::Context<LoadOptionsClass>(window);
+	if (!_this) return;
+#else
 	LoadOptionsClass * _this = (LoadOptionsClass *)GetWindowLong(window, DWL_USER);
+#endif
 	switch ((int)wparam) {
 		case 0x527:
 			if (id == 1 && ListBox_GetCount((HWND)lparam) > 0) {
@@ -189,7 +202,12 @@ void LoadOptionsClass::Save_Dialog_On_WM_COMMAND(HWND window, WPARAM wparam, LPA
 // FUNCTION: GAMEMD 0x005589F0
 void LoadOptionsClass::Delete_Dialog_On_WM_COMMAND(HWND window, WPARAM wparam, LPARAM lparam, int id)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	LoadOptionsClass * _this = DialogData::Context<LoadOptionsClass>(window);
+	if (!_this) return;
+#else
 	LoadOptionsClass * _this = (LoadOptionsClass *)GetWindowLong(window, DWL_USER);
+#endif
 	switch ((int)wparam) {
 		case 0x686:
 			if (id == 0) {
@@ -206,9 +224,18 @@ void LoadOptionsClass::Delete_Dialog_On_WM_COMMAND(HWND window, WPARAM wparam, L
 }
 
 // FUNCTION: GAMEMD 0x00558A30
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK LoadOptionsClass::Load_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 LRESULT CALLBACK LoadOptionsClass::Load_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, 0x686)) return TRUE;
+	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	int rc = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 
 	if (rc == 0) {
 
@@ -236,9 +263,18 @@ LRESULT CALLBACK LoadOptionsClass::Load_Dialog_Proc(HWND window, UINT message, W
 }
 
 // FUNCTION: GAMEMD 0x00558B90
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK LoadOptionsClass::Save_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 LRESULT CALLBACK LoadOptionsClass::Save_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, 0x686)) return TRUE;
+	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	int rc = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 
 	if (rc == 0) {
 
@@ -255,7 +291,11 @@ LRESULT CALLBACK LoadOptionsClass::Save_Dialog_Proc(HWND window, UINT message, W
 				break;
 
 			case 0x4DA:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (auto * context = DialogData::Context<LoadOptionsClass>(window)) context->State = STATE_OK;
+#else
 				((LoadOptionsClass *)GetWindowLong(window, DWL_USER))->State = (LoadDialogState)1;
+#endif
 				return(FALSE);
 
 			case OD_SUBCLASSED:
@@ -271,9 +311,18 @@ LRESULT CALLBACK LoadOptionsClass::Save_Dialog_Proc(HWND window, UINT message, W
 }
 
 // FUNCTION: GAMEMD 0x00558CB0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK LoadOptionsClass::Delete_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 LRESULT CALLBACK LoadOptionsClass::Delete_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, 0x686)) return TRUE;
+	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	int rc = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 
 	if (rc == 0) {
 
@@ -311,7 +360,11 @@ bool LoadOptionsClass::Dialog(void)
 
 	switch (Style) {
 		case LOAD: {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				dialog = UI::BeginDialogWithContext(0xB7, Load_Dialog_Proc, 0, this);
+#else
 				dialog = UI::BeginDialog(0xB7, (DLGPROC)Load_Dialog_Proc, 0);
+#endif
 				list = GetDlgItem(dialog, 0x525);
 				button = GetDlgItem(dialog, 0x40F);
 				HWND title = GetDlgItem(dialog, 0x694);
@@ -328,7 +381,11 @@ bool LoadOptionsClass::Dialog(void)
 					WWMessageBox().Process(StringTable::LoadString("TXT_DISKFULL", NULL, "D:\\ra2mdpost\\LoadDlg.CPP", 0x1B0), StringTable::LoadString("TXT_OK", NULL, "D:\\ra2mdpost\\LoadDlg.CPP", 0x1B0), NULL, NULL);
 					return(false);
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				dialog = UI::BeginDialogWithContext(0x2B4, Save_Dialog_Proc, 0, this);
+#else
 				dialog = UI::BeginDialog(0x2B4, (DLGPROC)Save_Dialog_Proc, 0);
+#endif
 				list = GetDlgItem(dialog, 0x527);
 				wchar_t * text = Description;
 				HWND edit = GetDlgItem(dialog, 0x526);
@@ -344,7 +401,11 @@ bool LoadOptionsClass::Dialog(void)
 			break;
 
 		case WWDELETE: {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				dialog = UI::BeginDialogWithContext(0x2B5, Delete_Dialog_Proc, 0, this);
+#else
 				dialog = UI::BeginDialog(0x2B5, (DLGPROC)Delete_Dialog_Proc, 0);
+#endif
 				list = GetDlgItem(dialog, 0x528);
 				button = GetDlgItem(dialog, 0x6C8);
 				HWND title = GetDlgItem(dialog, 0x694);
@@ -361,7 +422,9 @@ bool LoadOptionsClass::Dialog(void)
 
 	if (dialog) {
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		SetWindowLong(dialog, DWL_USER, (LONG)this);
+#endif
 
 		if (list != 0) {
 			Fill_List(list);

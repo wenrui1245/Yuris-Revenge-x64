@@ -129,6 +129,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     target_sources(yr_modern_core PRIVATE
         modern/bink/client.cpp
         modern/cpu_clock.cpp
+        modern/network/protocol.cpp
         src/bfiofile2.cpp
         src/movies.cpp
         src/msanim.cpp)

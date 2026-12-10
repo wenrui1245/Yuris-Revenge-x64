@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "network/compressed_events.h"
+#include "network/protocol.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -19,6 +20,7 @@ Bytes Header() {
 }
 int main() {
     static_assert(sizeof(void*) == 8);
+    Check(Channel_Version() == NetworkProtocol::Version && Channel_Version() != 1001);
     NetworkEvents::Cache cache;
     std::vector<NetworkEvents::Decoded> events;
     auto packet = Header(); auto headerSize = packet.size();

@@ -343,10 +343,12 @@ char *Build_Number_String(char * buffer, int buflen)
 }
 
 // FUNCTION: GAMEMD 0x00777B50
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 int Channel_Version(void)
 {
 	return(*(unsigned int *)&BuildNumber[28]);
 }
+#endif
 
 // FUNCTION: GAMEMD 0x00777B60
 char *Build_By_String(char * buffer, int buflen)

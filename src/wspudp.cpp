@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "network/packet_bounds.h"
+#endif
 #include "geometry.h"
 #include "rect.h"
 
@@ -322,6 +325,11 @@ bool UDPInterfaceClass::Open_Socket ( SOCKET )
 // FUNCTION: GAMEMD 0x007B36C0
 void UDPInterfaceClass::WriteTo (void *buffer, int buffer_len, void *address, int address_len, bool alternate, bool flag, unsigned short port)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (address_len < static_cast<int>(sizeof(IPXAddressClass)) ||
+		!NetworkPacket::Buffer(address, address_len, 16) ||
+		!NetworkPacket::Buffer(buffer, buffer_len, WS_INTERNET_BUFFER_LEN)) return;
+#endif
 	if ( address && ((IPXAddressClass *)address)->Is_Broadcast() ) {
 		Broadcast ( buffer, buffer_len, alternate );
 		return;
@@ -332,6 +340,9 @@ void UDPInterfaceClass::WriteTo (void *buffer, int buffer_len, void *address, in
 // FUNCTION: GAMEMD 0x007B3720
 void UDPInterfaceClass::Broadcast (void *buffer, int buffer_len, bool alternate)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!NetworkPacket::Buffer(buffer, buffer_len, WS_INTERNET_BUFFER_LEN)) return;
+#endif
 	for ( int i=0 ; i<BroadcastAddresses.Count() ; i++ ) {
 		WinsockBufferType *packet = (WinsockBufferType *)Get_New_Out_Buffer(alternate);
 

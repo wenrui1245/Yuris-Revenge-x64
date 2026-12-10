@@ -946,13 +946,17 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 			}
 		}
 		VisibleSurface = DSurface::Create_Primary();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int bpp = VisibleSurface ? VisibleSurface->Bytes_Per_Pixel() : 0;
+#else
 		int bpp = VisibleSurface->Bytes_Per_Pixel();
+#endif
 		HicolorFlag = bpp == 2;
 		if (!HicolorFlag) {
 			Wide_Message_Box(MainWindow, START_TEXT("TXT_INVALIDMODE", 0x8c5), START_TEXT("TXT_SHORT_TITLE", 0x8c5), MB_ICONEXCLAMATION);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		delete cfile;
-		return Finish_Startup(EXIT_FAILURE);
+			delete cfile;
+			return Finish_Startup(EXIT_FAILURE);
 #else
 			Emergency_Exit();
 #endif

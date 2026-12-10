@@ -32,6 +32,16 @@ static LPDIRECTDRAWPALETTE	PalettePtr;
 static bool CanVblankSync = true;
 static bool FirstPaletteSet = false;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool DisplayModeChanged = false;
+
+void Set_Palette_Surface(LPDIRECTDRAWSURFACE surface)
+{
+	PaletteSurface = surface;
+	FirstPaletteSet = false;
+}
+#endif
+
 int (*DirectDrawErrorHandler)(HRESULT error) = NULL;
 
 // FUNCTION: GAMEMD 0x004A3C30
@@ -198,6 +208,13 @@ void Process_DD_Result(HRESULT result, int display_ok_msg)
 void Check_Overlapped_Blit_Capability(void)
 {
 	DSurface test_buffer(64, 64, false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!test_buffer.Get_DD_Surface()) {
+		DSurface::AllowHWFill = false;
+		DSurface::OverlappedVideoBlits = false;
+		return;
+	}
+#endif
 
 	DebugString("Checking hardware region fill capability...");
 
@@ -237,6 +254,22 @@ void Prep_Direct_Draw(void)
 {
 	DebugString("Prep direct draw.\n");
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DirectDrawObject) return;
+
+	LPDIRECTDRAW device = nullptr;
+	HRESULT result = DirectDrawCreate(nullptr, &device, nullptr);
+	if (result == DD_OK) {
+		const DWORD flags = WindowedMode ? DDSCL_NORMAL : DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN;
+		result = device->SetCooperativeLevel(MainWindow, flags);
+		if (result == DD_OK) {
+			DirectDrawObject = device;
+			return;
+		}
+		device->Release();
+	}
+	Process_DD_Result(result, false);
+#else
 	if ( DirectDrawObject == NULL ) {
 		HRESULT result = DirectDrawCreate(NULL, &DirectDrawObject, NULL);
 		Process_DD_Result(result, false);
@@ -251,21 +284,55 @@ void Prep_Direct_Draw(void)
 			DebugString("DirectDrawCreate failed!\n");
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004A40C0
 void Destroy_Direct_Draw(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Set_Palette_Surface(nullptr);
+	if (PalettePtr) {
+		PalettePtr->Release();
+		PalettePtr = nullptr;
+	}
+	VideoModeWidth = 0;
+	VideoModeHeight = 0;
+	VideoModeBitsPerPixel = 0;
+	CanVblankSync = true;
+
+	if (auto *device = DirectDrawObject) {
+		DirectDrawObject = nullptr;
+		if (DisplayModeChanged) {
+			const HRESULT result = device->RestoreDisplayMode();
+			if (result != DD_OK) DebugString("RestoreDisplayMode failed: %08lX\n", result);
+		}
+		device->Release();
+	}
+	DisplayModeChanged = false;
+#else
 	if (DirectDrawObject != NULL) {
 		HRESULT result = DirectDrawObject->Release();
 		Process_DD_Result(result, FALSE);
 		DirectDrawObject = NULL;
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004A4130
 DWORD GetVideoMemory(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	LPDIRECTDRAW device = DirectDrawObject;
+	const bool created = !device;
+	if (created) {
+		const HRESULT result = DirectDrawCreate(nullptr, &device, nullptr);
+		if (result != DD_OK) {
+			Process_DD_Result(result, false);
+			return 0;
+		}
+	}
+#else
 	HRESULT result;
 	bool created = false;
 	DDCAPS video_capabilities;
@@ -280,17 +347,30 @@ DWORD GetVideoMemory(void)
 			DirectDrawObject = NULL;
 		}
 	}
+#endif
 
 	DWORD video_memory = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	DDCAPS video_capabilities{};
+	DDSURFACEDESC desc;
+	if (device) {
+		video_capabilities.dwSize = sizeof(video_capabilities);
+		if (device->GetCaps(&video_capabilities, nullptr) == DD_OK) {
+#else
 	if (DirectDrawObject) {
 		video_capabilities.dwSize = sizeof (video_capabilities);
 		if (DD_OK == DirectDrawObject->GetCaps (&video_capabilities , NULL)){
+#endif
 			video_memory = video_capabilities.dwVidMemTotal;
 			DebugString("DDraw returnded actual VRAM of %d bytes (%dMb)\n", video_memory, video_memory >> 20);
 
 			memset(&desc, 0, sizeof(desc));
 			desc.dwSize = sizeof(desc);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (device->GetDisplayMode(&desc) == DD_OK) {
+#else
 			if (DirectDrawObject->GetDisplayMode(&desc) == 0) {
+#endif
 				DebugString("Current display size is %dx%dx%d. Pitch is %d\n", desc.dwWidth, desc.dwHeight, desc.ddpfPixelFormat.dwRGBBitCount, desc.lPitch);
 				video_memory += desc.dwWidth * desc.dwHeight * (desc.ddpfPixelFormat.dwRGBBitCount >> 3);
 			}
@@ -301,6 +381,9 @@ DWORD GetVideoMemory(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (created) device->Release();
+#else
 	if (created) {
 		if (DirectDrawObject != NULL) {
 			result = DirectDrawObject->Release();
@@ -308,6 +391,7 @@ DWORD GetVideoMemory(void)
 			DirectDrawObject = NULL;
 		}
 	}
+#endif
 
 	return(video_memory);
 }
@@ -319,9 +403,25 @@ bool Set_Video_Mode(HWND , int w, int h, int bits_per_pixel)
 
 	Prep_Direct_Draw();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!DirectDrawObject || w <= 0 || h <= 0 || bits_per_pixel <= 0) return false;
+
+	LPDIRECTDRAWPALETTE palette = nullptr;
+	if (bits_per_pixel == 8) {
+		result = DirectDrawObject->CreatePalette(DDPCAPS_8BIT | DDPCAPS_ALLOW256,
+			PaletteEntries, &palette, nullptr);
+		if (result != DD_OK) {
+			Process_DD_Result(result, false);
+			return false;
+		}
+	}
+#endif
 	DebugString("SetDisplayMode: %dx%dx%d\n", w, h, bits_per_pixel);
 	result = DirectDrawObject->SetDisplayMode (w, h, bits_per_pixel);
 	if (result != DD_OK) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (palette) palette->Release();
+#endif
 		DebugString("SetDisplayMode failed\n");
 		return(false);
 	}
@@ -329,6 +429,12 @@ bool Set_Video_Mode(HWND , int w, int h, int bits_per_pixel)
 	VideoModeWidth = w;
 	VideoModeHeight = h;
 	VideoModeBitsPerPixel = bits_per_pixel;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	DisplayModeChanged = true;
+	if (PalettePtr) PalettePtr->Release();
+	PalettePtr = palette;
+	FirstPaletteSet = false;
+#else
 	if (bits_per_pixel == 8) {
 		DebugString("CreatePalette\n");
 		result = DirectDrawObject->CreatePalette( DDPCAPS_8BIT | DDPCAPS_ALLOW256, &PaletteEntries[0] , &PalettePtr ,NULL);
@@ -338,6 +444,7 @@ bool Set_Video_Mode(HWND , int w, int h, int bits_per_pixel)
 			return(false);
 		}
 	}
+#endif
 
 	Check_Overlapped_Blit_Capability();
 	DebugString("Display mode set\n");
@@ -374,6 +481,9 @@ bool Set_Video_Mode(HWND , int w, int h, int bits_per_pixel)
 // FUNCTION: GAMEMD 0x004A44F0
 void Reset_Video_Mode(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Destroy_Direct_Draw();
+#else
 	HRESULT result;
 
 	if ( DirectDrawObject ) {
@@ -387,6 +497,7 @@ void Reset_Video_Mode(void)
 
 		DirectDrawObject = NULL;
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004A45C0
@@ -445,6 +556,9 @@ unsigned Get_Video_Hardware_Capabilities(void)
 // FUNCTION: GAMEMD 0x004A4700
 void Wait_Vert_Blank(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!DirectDrawObject) return;
+#endif
 	if (CanVblankSync) {
 		HRESULT result = DirectDrawObject->WaitForVerticalBlank(DDWAITVB_BLOCKBEGIN, 0);
 		if (result == E_NOTIMPL) {
@@ -477,8 +591,12 @@ void Set_Palette(void const * palette)
 
 		if (PalettePtr != NULL) {
 			if (!FirstPaletteSet) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				FirstPaletteSet = PaletteSurface->SetPalette(PalettePtr) == DD_OK;
+#else
 				PaletteSurface->SetPalette(PalettePtr);
 				FirstPaletteSet = true;
+#endif
 			}
 			PalettePtr->SetEntries(0, 0, 256, &PaletteEntries[0]);
 		}
@@ -490,9 +608,16 @@ void Wait_Blit (void)
 {
 	HRESULT	return_code;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!PaletteSurface) return;
+#endif
 	do {
 		return_code=PaletteSurface->GetBltStatus (DDGBS_ISBLTDONE);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	} while (return_code == DDERR_WASSTILLDRAWING);
+#else
 	} while (return_code != DD_OK && return_code != DDERR_SURFACELOST);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004A4850

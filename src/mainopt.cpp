@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/dialog_data.h"
+#include "conquer.h"
 #endif
 #include "windlg.h"
 
@@ -753,11 +754,29 @@ bool Change_Display_Mode(int width, int height)
 			VisibleSurface = NULL;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int old_depth = VideoModeBitsPerPixel;
+		const bool mode_changed = Set_Video_Mode(MainWindow, width, height, 16);
+		if (mode_changed) VisibleSurface = DSurface::Create_Primary();
+		if (!VisibleSurface) {
+			DebugString("New display mode or primary surface unavailable.\n");
+			if (mode_changed && !Set_Video_Mode(MainWindow, oldsize.X, oldsize.Y, old_depth)) {
+				Emergency_Exit();
+				return false;
+			}
+#else
 		if (!Set_Video_Mode(MainWindow, width, height, 16)) {
 			DebugString("Set_Video_Mode failed.\n");
+#endif
 
 			DebugString("Restoring primary surface\n");
 			VisibleSurface = DSurface::Create_Primary();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!VisibleSurface) {
+				Emergency_Exit();
+				return false;
+			}
+#endif
 
 			DebugString("Restoring mouse handler\n");
 			MouseCursor = new WWMouseClass((DSurface *)VisibleSurface, MainWindow);
@@ -814,8 +833,10 @@ bool Change_Display_Mode(int width, int height)
 	if (WindowedMode == false) {
 		DebugString("Setting new window size to %dx%d\n", width, height);
 		SetWindowPos(MainWindow, HWND_TOP, 0, 0, width, height, SWP_NOMOVE);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		DebugString("Creating primary surface\n");
 		VisibleSurface = DSurface::Create_Primary();
+#endif
 	} else {
 		DebugString("Setting new window size to %dx%d\n", width, height);
 		RECT windowrect;

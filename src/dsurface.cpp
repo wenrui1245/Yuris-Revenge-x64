@@ -18,14 +18,18 @@
 #include <math.h>
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include <cstddef>
+#include <limits>
+#include <memory>
 
 static bool Pixel_Lock_Released(HRESULT result)
 {
 	return result == DD_OK || result == DDERR_SURFACELOST || result == DDERR_NOTLOCKED;
 }
-#endif
 
+void Set_Palette_Surface(LPDIRECTDRAWSURFACE surface);
+#else
 LPDIRECTDRAWCLIPPER DSurface::Clipper;
+#endif
 
 // SYNTHETIC: GAMEMD 0x004BA390 SYMBOL
 // _$E2
@@ -65,6 +69,30 @@ unsigned short DSurface::HalfbrightMask = 0;
 unsigned short DSurface::QuarterbrightMask = 0;
 unsigned short DSurface::EighthbrightMask = 0;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool DSurface::Read_Surface_Description()
+{
+	if (!SurfacePtr) return false;
+
+	DDSURFACEDESC desc{};
+	desc.dwSize = sizeof(desc);
+	constexpr auto max_dimension = static_cast<DWORD>((std::numeric_limits<int>::max)());
+	if (SurfacePtr->GetSurfaceDesc(&desc) != DD_OK
+		|| !desc.dwWidth || desc.dwWidth > max_dimension
+		|| !desc.dwHeight || desc.dwHeight > max_dimension
+		|| !desc.ddpfPixelFormat.dwRGBBitCount) {
+		return false;
+	}
+
+	*Description = desc;
+	Width = static_cast<int>(desc.dwWidth);
+	Height = static_cast<int>(desc.dwHeight);
+	BytesPerPixel = (desc.ddpfPixelFormat.dwRGBBitCount + 7) / 8;
+	IsVideoRam = (desc.ddsCaps.dwCaps & DDSCAPS_VIDEOMEMORY) != 0;
+	return true;
+}
+#endif
+
 // SYNTHETIC: GAMEMD 0x004BA3B0 SYMBOL
 // _$E5
 // SYNTHETIC: GAMEMD 0x004BA3E0 SYMBOL
@@ -102,6 +130,9 @@ DSurface::DSurface(int width, int height, unsigned char system_memory, bool devi
 	SurfacePtr(NULL),
 	Description(NULL)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!DirectDrawObject || width <= 0 || height <= 0) return;
+#endif
 	Description = new DDSURFACEDESC;
 	if (Description != NULL) {
 		memset(Description, '\0', sizeof(DDSURFACEDESC));
@@ -117,8 +148,15 @@ DSurface::DSurface(int width, int height, unsigned char system_memory, bool devi
 			Description->ddsCaps.dwCaps = DDSCAPS_3DDEVICE | DDSCAPS_OFFSCREENPLAIN;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Description->ddsCaps.dwCaps |= DDSCAPS_OFFSCREENPLAIN;
+		const HRESULT result = DirectDrawObject->CreateSurface(Description, &SurfacePtr, nullptr);
+		if (SurfacePtr && (result != DD_OK || !Read_Surface_Description())) {
+			SurfacePtr->Release();
+			SurfacePtr = nullptr;
+		}
+#else
 		DirectDrawObject->CreateSurface(Description, &SurfacePtr, NULL);
-
 		if (SurfacePtr != NULL) {
 			memset(Description, '\0', sizeof(DDSURFACEDESC));
 			Description->dwSize = sizeof(DDSURFACEDESC);
@@ -126,6 +164,7 @@ DSurface::DSurface(int width, int height, unsigned char system_memory, bool devi
 			BytesPerPixel = (Description->ddpfPixelFormat.dwRGBBitCount+7)/8;
 			IsVideoRam = ((Description->ddsCaps.dwCaps & DDSCAPS_VIDEOMEMORY) != 0);
 		}
+#endif
 	}
 }
 
@@ -133,16 +172,18 @@ DSurface::DSurface(int width, int height, unsigned char system_memory, bool devi
 DSurface::~DSurface(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (SurfacePtr && SurfacePtr == PaletteSurface) Set_Palette_Surface(nullptr);
 	if (SurfacePtr) {
 		if (LockedDC) SurfacePtr->ReleaseDC(LockedDC);
 		else if (LockPtr) SurfacePtr->Unlock(LockPtr);
 	}
-#endif
+#else
 	if (IsPrimary && SurfacePtr != NULL && Clipper != NULL) {
 		SurfacePtr->SetClipper(NULL);
 		Clipper->Release();
 		Clipper = NULL;
 	}
+#endif
 
 	delete Description;
 	Description = NULL;
@@ -170,6 +211,15 @@ DSurface::DSurface(void) :
 DSurface * DSurface::Create_Primary(DSurface ** backsurface1)
 {
 	DebugString("DSurface::Create_Primary\n");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (backsurface1) *backsurface1 = nullptr;
+	if (!DirectDrawObject || PaletteSurface) return nullptr;
+
+	auto primary = std::make_unique<DSurface>();
+	std::unique_ptr<DSurface> backsurface;
+	auto *surface = primary.get();
+	if (backsurface1) backsurface = std::make_unique<DSurface>();
+#else
 	unsigned video_capabilities = Get_Video_Hardware_Capabilities();
 	AllowStretchBlits = false;
 	if ((video_capabilities & VIDEO_BLIT_STRETCH) != 0) {
@@ -181,6 +231,7 @@ DSurface * DSurface::Create_Primary(DSurface ** backsurface1)
 	}
 	DebugString("DSurface::AllowHWFill = %s\n", AllowHWFill == true ? "true" : "false");
 	DSurface * surface = new DSurface();
+#endif
 	int backcount = (backsurface1 != NULL) ? 1 : 0;
 	surface->Description->dwFlags = DDSD_CAPS;
 	surface->Description->ddsCaps.dwCaps = DDSCAPS_PRIMARYSURFACE;
@@ -191,6 +242,32 @@ DSurface * DSurface::Create_Primary(DSurface ** backsurface1)
 	}
 	DebugString("DSurface::Create_Primary - Creating surface\n");
 	HRESULT result = DirectDrawObject->CreateSurface(surface->Description, &surface->SurfacePtr, NULL);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (result == DD_OK && !surface->Read_Surface_Description()) result = DDERR_INVALIDPIXELFORMAT;
+
+	if (result == DD_OK && backsurface) {
+		DDSCAPS caps{};
+		caps.dwCaps = DDSCAPS_BACKBUFFER;
+		result = surface->SurfacePtr->GetAttachedSurface(&caps, &backsurface->SurfacePtr);
+		if (result == DD_OK && !backsurface->Read_Surface_Description()) result = DDERR_INVALIDPIXELFORMAT;
+	}
+
+	if (result == DD_OK && WindowedMode) {
+		LPDIRECTDRAWCLIPPER clipper = nullptr;
+		result = DirectDrawObject->CreateClipper(0, &clipper, nullptr);
+		if (result == DD_OK) result = clipper->SetHWnd(0, MainWindow);
+		if (result == DD_OK) result = surface->SurfacePtr->SetClipper(clipper);
+		if (clipper) clipper->Release();
+	}
+
+	if (result == DD_OK) {
+		const unsigned caps = Get_Video_Hardware_Capabilities();
+		AllowStretchBlits = (caps & VIDEO_BLIT_STRETCH) != 0;
+		if (!(caps & VIDEO_COLOR_FILL)) AllowHWFill = false;
+		surface->IsPrimary = true;
+		PrimaryColorMode = COLORMODE_INVALID;
+		Set_Palette_Surface(surface->SurfacePtr);
+#else
 	if (result == DD_OK) {
 		DebugString("CreateSurface OK\n");
 		if (backcount > 0) {
@@ -219,6 +296,7 @@ DSurface * DSurface::Create_Primary(DSurface ** backsurface1)
 				surface->SurfacePtr->SetClipper(Clipper);
 			}
 		}
+#endif
 		memcpy(&PixelFormat, &surface->Description->ddpfPixelFormat, sizeof(DDPIXELFORMAT));
 		if (surface->Bytes_Per_Pixel() == 2) {
 			int index;
@@ -279,6 +357,13 @@ DSurface * DSurface::Create_Primary(DSurface ** backsurface1)
 			}
 		}
 		DebugString("DSurface::Create_Primary done\n");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (backsurface1) *backsurface1 = backsurface.release();
+		return primary.release();
+	}
+	DebugString("Primary surface setup failed: %08lX\n", result);
+	return nullptr;
+#else
 	} else {
 		Process_DD_Result(result, TRUE);
 		DebugString("CreateSurface failed with error code %08x\n", result);
@@ -286,6 +371,7 @@ DSurface * DSurface::Create_Primary(DSurface ** backsurface1)
 		surface = NULL;
 	}
 	return(surface);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004BAC60
@@ -301,6 +387,12 @@ DSurface::DSurface(LPDIRECTDRAWSURFACE surfaceptr) :
 		Description = new DDSURFACEDESC;
 		memset(Description, '\0', sizeof(DDSURFACEDESC));
 		Description->dwSize = sizeof(DDSURFACEDESC);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Read_Surface_Description()) {
+			SurfacePtr->Release();
+			SurfacePtr = nullptr;
+		}
+#else
 		HRESULT result = SurfacePtr->GetSurfaceDesc(Description);
 		if (result == DD_OK) {
 			BytesPerPixel = (Description->ddpfPixelFormat.dwRGBBitCount+7)/8;
@@ -308,6 +400,7 @@ DSurface::DSurface(LPDIRECTDRAWSURFACE surfaceptr) :
 			Width = Description->dwWidth;
 			Height = Description->dwHeight;
 		}
+#endif
 	}
 }
 

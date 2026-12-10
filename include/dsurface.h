@@ -119,7 +119,9 @@ class DSurface : public XSurface
 		mutable bool RefreshDescription = false;
 #endif
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		static LPDIRECTDRAWCLIPPER Clipper;
+#endif
 
 		static DDPIXELFORMAT PixelFormat;
 
@@ -139,6 +141,9 @@ class DSurface : public XSurface
 
 	private:
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool Read_Surface_Description();
+#endif
 		DSurface(DSurface const & rvalue);
 		DSurface const operator = (DSurface const & rvalue);
 };

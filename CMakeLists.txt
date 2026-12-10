@@ -209,6 +209,12 @@ if(BUILD_TESTING)
         target_include_directories(yr_voxel_raster_check PRIVATE "${legacy_headers}")
         add_test(NAME yr_voxel_raster_check COMMAND yr_voxel_raster_check)
 
+        add_executable(yr_software_blit_check modern/software_blit_check.cpp)
+        target_link_libraries(yr_software_blit_check PRIVATE yr_modern_core)
+        target_compile_definitions(yr_software_blit_check PRIVATE YR_MODERN_BUILD)
+        target_include_directories(yr_software_blit_check PRIVATE "${legacy_headers}")
+        add_test(NAME yr_software_blit_check COMMAND yr_software_blit_check)
+
         foreach(check IN ITEMS window_data dialog_data window_lifecycle)
             add_executable(yr_${check}_check modern/${check}_check.cpp)
             target_link_libraries(yr_${check}_check PRIVATE yr_modern_core user32)

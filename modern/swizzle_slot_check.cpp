@@ -13,6 +13,7 @@ EXTERN_C const IID IID_ISwizzle = {0x5FF0CA70, 0x8B12, 0x11D1, {0xB7, 0x08, 0x00
 using Reference_Slot = decltype(AbstractClass::unknown_18);
 using Ref_Count = decltype(AbstractClass::RefCount);
 static_assert(std::is_same_v<Reference_Slot, void*>);
+static_assert(sizeof(void*) == 8, "This check targets the x64 engine");
 static_assert(sizeof(Ref_Count) == 4);
 static_assert(offsetof(AbstractClass, RefCount) >= offsetof(AbstractClass, unknown_18) + sizeof(Reference_Slot));
 
@@ -25,9 +26,7 @@ int main()
         Ref_Count refCount;
     } fields{reinterpret_cast<void*>(static_cast<ULONG_PTR>(id)), sentinel};
 
-    // The current manager writes a LONG when resolving a request. Use a
-    // low address token to isolate the size of the slot it first clears.
-    auto* target = reinterpret_cast<void*>(static_cast<ULONG_PTR>(0x10203040));
+    auto* target = reinterpret_cast<void*>(static_cast<ULONG_PTR>(0x123410203040ULL));
     Swizzler.Here_I_Am(id, target);
     Swizzle_Pointer(&fields.reference);
     const bool clearedOnlyReference = fields.reference == nullptr && fields.refCount == sentinel;

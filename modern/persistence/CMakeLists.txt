@@ -1,0 +1,8 @@
+if(BUILD_TESTING AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    add_executable(yr_swizzle_slot_check ../swizzle_slot_check.cpp ../../src/swizzle.cpp)
+    target_compile_features(yr_swizzle_slot_check PRIVATE cxx_std_20)
+    target_compile_definitions(yr_swizzle_slot_check PRIVATE WIN32 YR_MODERN_BUILD)
+    target_include_directories(yr_swizzle_slot_check PRIVATE "${legacy_headers}")
+    target_link_libraries(yr_swizzle_slot_check PRIVATE uuid)
+    add_test(NAME yr_swizzle_slot_check COMMAND yr_swizzle_slot_check)
+endif()

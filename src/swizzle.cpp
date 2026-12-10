@@ -104,8 +104,8 @@ void SwizzleManagerClass::Process_Tables(void)
 			LONG ptr_id = pointer_entry->ID;
 
 			if (req_id == ptr_id) {
-				LONG *ptr = (LONG *)request_entry->Pointer;
-				*ptr = (LONG)pointer_entry->Pointer;
+				void **ptr = static_cast<void **>(request_entry->Pointer);
+				*ptr = pointer_entry->Pointer;
 
 				request_entry++;
 				request_count--;

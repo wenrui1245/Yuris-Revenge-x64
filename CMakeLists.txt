@@ -128,6 +128,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
 endif()
 
 include(CTest)
+add_subdirectory(modern/persistence)
 if(BUILD_TESTING)
     add_executable(yr_modern_check modern/core_check.cpp)
     target_link_libraries(yr_modern_check PRIVATE yr_modern_core)

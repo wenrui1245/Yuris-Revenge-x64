@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/dialog_data.h"
+#include <cstdint>
 #endif
 #undef LoadString
 #include "nulldlg.h"
@@ -417,7 +418,13 @@ static int Test_Null_Modem(void)
 	if (process == true) {
 		SendPacket.Command = SERIAL_CONNECT;
 		SendPacket.ScenarioInfo.Seed = TickCount;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// This is an 8-bit tie-breaker, also echoed by a looped serial link.
+		// Keep its low-byte value and the original comparisons below.
+		SendPacket.ID = static_cast<unsigned char>(reinterpret_cast<std::uintptr_t>(buffer));
+#else
 		SendPacket.ID = (int) buffer;
+#endif
 
 		NullModem.Send_Message(&SendPacket, sizeof(SendPacket), 1);
 

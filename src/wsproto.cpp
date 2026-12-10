@@ -85,6 +85,9 @@ AlternateSocket(INVALID_SOCKET)
 
 	InBufferArrayPos = 0;
 	OutBufferArrayPos = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AltOutBufferArrayPos = 0;
+#endif
 
 	MaxPacketSize = 576;
 

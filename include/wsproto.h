@@ -156,7 +156,12 @@ class WinsockInterfaceClass {
 
 		SOCKET				AlternateSocket;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// UDP's wire datagram includes the CRC before the payload.
+		unsigned char		ReceiveBuffer[WS_INTERNET_BUFFER_LEN + sizeof(unsigned int)];
+#else
 		unsigned char		ReceiveBuffer[WS_RECEIVE_BUFFER_LEN];
+#endif
 
 		ConnectStatusEnum	ConnectStatus;
 

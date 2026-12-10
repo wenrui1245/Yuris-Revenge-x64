@@ -256,7 +256,11 @@ bool UDPInterfaceClass::Open_Socket ( SOCKET )
 		if ( !Init_Ports()) return( false );
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!OpenSocket((unsigned short) UDPListenPort)) return(false);
+#else
 	OpenSocket((unsigned short) UDPListenPort);
+#endif
 
 	DebugString("About to query the host name\n");
 
@@ -382,6 +386,11 @@ bool UDPInterfaceClass::Start_Listening (void)
 			}
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	else {
+		return(false);
+	}
+#endif
 	Windows_Message_Handler();
 	return(true);
 }
@@ -480,6 +489,10 @@ int UDPInterfaceClass::Message_Handler(HWND, UINT message, UINT wParam, LONG lPa
 				return(0);
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Check the envelope before subtracting its CRC or copying a payload.
+			if (rc < static_cast<int>(sizeof(unsigned int))) return(0);
+#endif
 			if (rc) {
 				if (!alternate && !Session.ViaPacketRouter) {
 					for (int i = 0; i < LocalAddresses.Count(); i++) {
@@ -512,12 +525,22 @@ int UDPInterfaceClass::Message_Handler(HWND, UINT message, UINT wParam, LONG lPa
 						delete packet;
 					} else {
 						packet->InUse = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						InBuffersUsed--;
+#else
 						OutBuffersUsed--;
+#endif
 					}
 					return(0);
 				} else {
 					memset(packet->Address, 0, sizeof(packet->Address));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					// Only router traffic uses the synthetic translated endpoint.
+					// Direct local peers need their real source address and port.
+					if (addr.sin_addr.s_addr == htonl(INADDR_LOOPBACK) && (alternate || Session.ViaPacketRouter)) {
+#else
 					if (addr.sin_addr.s_addr == htonl(INADDR_LOOPBACK)) {
+#endif
 						packet->SrcPort = 0;
 						*(IPXAddressClass *)packet->Address = Session.PacketRouterAddressTranslate;
 					} else {

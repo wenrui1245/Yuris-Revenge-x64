@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "geometry.h"
+#endif
 #include "mpbattle.h"
 
 // FUNCTION: GAMEMD 0x005C0DD0

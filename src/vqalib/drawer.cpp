@@ -11,6 +11,10 @@
 #include	<string.h>
 #include	"video.h"
 
+#ifdef YR_MODERN_BUILD
+#include "vqa_full_frame.h"
+#endif
+
 _STATIC long Select_Frame(VQAHandleP *vqap);
 
 _STATIC void Prepare_Frame(VQAHandleP *vqap);
@@ -125,6 +129,11 @@ long VQA_Configure_Drawer(VQAHandleP *vqap)
 	drawer = &vqap->Drawer;
 	header = &vqap->Header;
 
+#ifdef YR_MODERN_BUILD
+	if (!header->BlockWidth || !header->BlockHeight) {
+		return VQAERR_OPEN;
+	}
+#endif
 	drawer->BlocksPerRow = header->ImageWidth / header->BlockWidth;
 	drawer->NumRows = header->ImageHeight / header->BlockHeight;
 	drawer->NumBlocks = drawer->BlocksPerRow * drawer->NumRows;
@@ -148,7 +157,12 @@ long VQA_Configure_Drawer(VQAHandleP *vqap)
 		case BLOCK_4X2:
 			switch (header->ColorMode) {
 				case 0:
+#ifdef YR_MODERN_BUILD
+					// An empty callback selects the built-in decoder in VQA_UnVQFrame.
+					vqap->UnVQ1 = nullptr;
+#else
 					vqap->UnVQ1 = ASM_UnVQ_4x2;
+#endif
 
 					if (header->Flags & VQAHDF_TRANS) {
 						if (vqap->Config.DrawFlags & VQACFGF_NOTRANS) {
@@ -174,12 +188,20 @@ long VQA_Configure_Drawer(VQAHandleP *vqap)
 					break;
 
 				case 1:
+#ifdef YR_MODERN_BUILD
+					vqap->UnVQ1 = nullptr;
+#else
 					vqap->UnVQ1 = ASM_UnVQ1_C1_4x4;
+#endif
 					vqap->UnVQ2 = UnVQ2_C1_4x4;
 					break;
 
 				case 0:
+#ifdef YR_MODERN_BUILD
+					vqap->UnVQ1 = nullptr;
+#else
 					vqap->UnVQ1 = ASM_UnVQ_4x4;
+#endif
 
 					if (header->Flags & VQAHDF_TRANS) {
 						if (vqap->Config.DrawFlags & VQACFGF_NOTRANS) {
@@ -189,11 +211,14 @@ long VQA_Configure_Drawer(VQAHandleP *vqap)
 						} else {
 							vqap->UnVQ2 = UnVQ2_C0_4x4_TRANS;
 						}
-					} else {
+					}
+#ifndef YR_MODERN_BUILD
+					else {
 						if (vqap->Config.DrawFlags & VQACFGF_HALFSIZE) {
 							vqap->UnVQ1 = ASM_UnVQ_4x4_HALF;
 						}
 					}
+#endif
 					break;
 			}
 			break;
@@ -253,6 +278,9 @@ void VQA_UnVQFrame(VQAHandleP *vqap, VQAFrameNode *frame)
 	config = &vqap->Config;
 	drawer = &vqap->Drawer;
 	codebk = frame->Codebook;
+#ifdef YR_MODERN_BUILD
+	if (!codebk) return;
+#endif
 
 	if (!(drawer->Flags & VQADRWF_STEP)) {
 		unsigned char * buf = NULL;
@@ -269,7 +297,9 @@ void VQA_UnVQFrame(VQAHandleP *vqap, VQAFrameNode *frame)
 			return;
 		}
 
+#ifndef YR_MODERN_BUILD
 		unsigned char * buffer = buf + drawer->ScreenOffset;
+#endif
 		long blocksperrow = drawer->BlocksPerRow;
 		long numrows = drawer->NumRows;
 		unsigned char * codebook;
@@ -294,11 +324,21 @@ void VQA_UnVQFrame(VQAHandleP *vqap, VQAFrameNode *frame)
 			}
 		}
 
+#ifdef YR_MODERN_BUILD
+		const bool deltaFrame = (frame->Flags & VQAFRMF_RSDCOMP) != 0;
+		const auto decode = deltaFrame ? vqap->UnVQ2 : vqap->UnVQ1;
+		if (decode) {
+			decode(codebook, pointers, buf + drawer->ScreenOffset, blocksperrow, numrows, drawer->ImageWidth);
+		} else if (!deltaFrame) {
+			VqaVideo::Draw_Builtin_Full_Frame(*vqap, *frame, buf, codebook, pointers);
+		}
+#else
 		if (!(frame->Flags & VQAFRMF_RSDCOMP)) {
 			vqap->UnVQ1(codebook, pointers, buffer, blocksperrow, numrows, drawer->ImageWidth);
 		} else {
 			vqap->UnVQ2(codebook, pointers, buffer, blocksperrow, numrows, drawer->ImageWidth);
 		}
+#endif
 
 		if (config->EventHandler != NULL) {
 			config->EventHandler((VQAHandle *)vqap, VQAEVENT_UNLOCK, NULL, 0);

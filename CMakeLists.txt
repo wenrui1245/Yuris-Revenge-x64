@@ -43,6 +43,7 @@ add_library(yr_modern_core STATIC
     modern/iso_extra_blit.cpp
     modern/iso_tile_file.cpp
     modern/lcw_codec.cpp
+    modern/vqa_full_frame.cpp
     modern/vqa_sos_codec.cpp
     modern/vqa_zap_codec.cpp
     src/_alpha.cpp
@@ -104,4 +105,9 @@ if(BUILD_TESTING)
     target_include_directories(yr_vqa_audio_check PRIVATE modern "${legacy_headers}" "${legacy_headers}/vqalib")
     target_link_libraries(yr_vqa_audio_check PRIVATE yr_modern_core winmm)
     add_test(NAME yr_vqa_audio_check COMMAND yr_vqa_audio_check)
+
+    add_executable(yr_vqa_video_check modern/vqa_video_check.cpp)
+    target_include_directories(yr_vqa_video_check PRIVATE "${legacy_headers}")
+    target_link_libraries(yr_vqa_video_check PRIVATE yr_modern_core)
+    add_test(NAME yr_vqa_video_check COMMAND yr_vqa_video_check)
 endif()

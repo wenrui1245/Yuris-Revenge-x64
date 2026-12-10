@@ -36,6 +36,9 @@ VQA audio submission and completion callbacks. It also checks mono and stereo
 SND2 PCM output, predictor state, and overlapping compressed and PCM buffers.
 The SND1 tests cover 8-bit PCM decoding, packet padding, incomplete reads,
 and loading a packet into the temporary or ring buffer.
+`yr_vqa_video_check.exe` exercises full-frame decoding for 4×2 and 4×4
+indexed blocks, half-resolution 4×4 indexed blocks, and 4×4 RGB555 blocks.
+It also checks nonzero draw origins, row padding, and invalid buffer bounds.
 The CMake targets require no game EXE, assets, or Syringe. The original
 VC6 source-matching and link commands still select the original LCW code.
 

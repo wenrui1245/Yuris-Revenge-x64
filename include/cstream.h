@@ -44,6 +44,12 @@ class CStreamClass : public IStream, public ILinkStream
 		};
 
 	private:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		HRESULT StreamStatus = S_OK;
+		HRESULT Read_Bytes(void *pv, ULONG cb, ULONG *pcbRead);
+		HRESULT Write_Bytes(const void *pv, ULONG cb, ULONG *pcbWritten);
+		HRESULT Compress_Block(void *in_buffer, ULONG length);
+#endif
 
 		IStreamPtr StreamPtr;
 

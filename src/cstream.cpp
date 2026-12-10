@@ -111,9 +111,18 @@ HRESULT CStreamClass::Link_Stream(IUnknown *stream)
 		StreamPtr.Attach((IStream *)stream, false);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (SUCCEEDED(hr)) {
+		IsReading = IsWriting = false;
+		CurOffset = 0;
+		BlockHead = {};
+		StreamStatus = S_OK;
+	}
+#else
 	if (FAILED(hr) && (hr != E_NOINTERFACE)) {
 		_com_issue_error(hr);
 	}
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	return hr;
@@ -126,11 +135,20 @@ HRESULT CStreamClass::Link_Stream(IUnknown *stream)
 HRESULT CStreamClass::Unlink_Stream(IUnknown **stream)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	HRESULT flushed = Compress();
-	if (FAILED(flushed)) return flushed;
+	if (stream) *stream = nullptr;
+	if (!StreamPtr) return E_FAIL;
+	HRESULT result = StreamStatus;
+	if (SUCCEEDED(result) && IsWriting) result = Commit(0);
+	if (SUCCEEDED(result) && stream) {
+		StreamPtr->AddRef();
+		*stream = StreamPtr;
+	}
+	StreamPtr.Release();
+	IsReading = IsWriting = false;
+	CurOffset = 0;
+	return result;
 #else
 	Compress();
-#endif
 
 	if (StreamPtr == NULL) {
 		return(E_FAIL);
@@ -149,10 +167,24 @@ HRESULT CStreamClass::Unlink_Stream(IUnknown **stream)
 	}
 
 	return(S_OK);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004A2B60
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 HRESULT CStreamClass::Read(void *pv, ULONG cb, ULONG *pcbRead)
+{
+	if (pcbRead) *pcbRead = 0;
+	if (FAILED(StreamStatus)) return StreamStatus;
+	HRESULT result = Read_Bytes(pv, cb, pcbRead);
+	if (FAILED(result)) StreamStatus = result;
+	return result;
+}
+
+HRESULT CStreamClass::Read_Bytes(void *pv, ULONG cb, ULONG *pcbRead)
+#else
+HRESULT CStreamClass::Read(void *pv, ULONG cb, ULONG *pcbRead)
+#endif
 {
 	int read_size;
 	int left;
@@ -193,6 +225,9 @@ HRESULT CStreamClass::Read(void *pv, ULONG cb, ULONG *pcbRead)
 			pv = (char *)pv + len;
 			left -= len;
 			CurOffset -= len;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (pcbRead) *pcbRead += len;
+#endif
 		}
 
 		if (left == 0) {
@@ -243,7 +278,20 @@ HRESULT CStreamClass::Read(void *pv, ULONG cb, ULONG *pcbRead)
 }
 
 // FUNCTION: GAMEMD 0x004A2CD0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 HRESULT CStreamClass::Write(const void *pv, ULONG cb, ULONG *pcbWritten)
+{
+	if (pcbWritten) *pcbWritten = 0;
+	if (FAILED(StreamStatus)) return StreamStatus;
+	HRESULT result = Write_Bytes(pv, cb, pcbWritten);
+	if (FAILED(result)) StreamStatus = result;
+	return result;
+}
+
+HRESULT CStreamClass::Write_Bytes(const void *pv, ULONG cb, ULONG *pcbWritten)
+#else
+HRESULT CStreamClass::Write(const void *pv, ULONG cb, ULONG *pcbWritten)
+#endif
 {
 	unsigned char *ptr;
 	int write_size;
@@ -352,11 +400,16 @@ HRESULT CStreamClass::CopyTo(IStream *pstm, ULARGE_INTEGER cb, ULARGE_INTEGER *p
 HRESULT CStreamClass::Commit(DWORD grfCommitFlags)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (FAILED(StreamStatus)) return StreamStatus;
 	if (!StreamPtr) return E_FAIL;
 	HRESULT result = Compress();
 	if (FAILED(result)) return result;
-#endif
+	result = StreamPtr->Commit(grfCommitFlags);
+	if (FAILED(result)) StreamStatus = result;
+	return result;
+#else
 	return(StreamPtr->Commit(grfCommitFlags));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004A2F10
@@ -390,7 +443,19 @@ HRESULT CStreamClass::Clone(IStream **ppstm)
 }
 
 // FUNCTION: GAMEMD 0x004A3020
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 HRESULT CStreamClass::Compress(void *in_buffer, ULONG length)
+{
+	if (FAILED(StreamStatus)) return StreamStatus;
+	HRESULT result = Compress_Block(in_buffer, length);
+	if (FAILED(result)) StreamStatus = result;
+	return result;
+}
+
+HRESULT CStreamClass::Compress_Block(void *in_buffer, ULONG length)
+#else
+HRESULT CStreamClass::Compress(void *in_buffer, ULONG length)
+#endif
 {
 	HRESULT hr;
 	unsigned int out_len = length;

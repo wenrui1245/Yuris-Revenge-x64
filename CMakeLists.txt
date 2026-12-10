@@ -150,6 +150,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
         modern/mouse_worker.cpp
         modern/palette_tint.cpp
         modern/shroud_blit.cpp
+        modern/spotlight_brighten.cpp
         src/bfiofile2.cpp
         src/movies.cpp
         src/msanim.cpp)
@@ -191,6 +192,10 @@ if(BUILD_TESTING)
         target_compile_definitions(yr_shroud_blit_check PRIVATE YR_MODERN_BUILD)
         target_include_directories(yr_shroud_blit_check PRIVATE "${legacy_headers}")
         add_test(NAME yr_shroud_blit_check COMMAND yr_shroud_blit_check)
+
+        add_executable(yr_spotlight_brighten_check modern/spotlight_brighten_check.cpp)
+        target_link_libraries(yr_spotlight_brighten_check PRIVATE yr_modern_core)
+        add_test(NAME yr_spotlight_brighten_check COMMAND yr_spotlight_brighten_check)
 
         foreach(check IN ITEMS window_data dialog_data window_lifecycle)
             add_executable(yr_${check}_check modern/${check}_check.cpp)

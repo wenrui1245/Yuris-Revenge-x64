@@ -74,8 +74,8 @@ REPLACEMENTS = {
         "scope": "VQA image chunk LCW and VQA SND1/SNA1 AudioUnzap paths.",
     },
     "src/winasm.asm": {
-        "modern_sources": ["modern/palette_tint.cpp"],
-        "scope": "The four Adjust_Color entry points used by LightConvertClass::Apply_Tint.",
+        "modern_sources": ["modern/palette_tint.cpp", "modern/spotlight_brighten.cpp"],
+        "scope": "The four Adjust_Color and eight spotlight brighten entry points.",
     },
 }
 

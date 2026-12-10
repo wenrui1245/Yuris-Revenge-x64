@@ -120,6 +120,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
 
     target_sources(yr_modern_core PRIVATE
         modern/bink/client.cpp
+        modern/cpu_clock.cpp
         src/bfiofile2.cpp
         src/movies.cpp
         src/msanim.cpp)
@@ -129,6 +130,13 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+        add_executable(yr_cpu_clock_check modern/cpu_clock_check.cpp)
+        target_link_libraries(yr_cpu_clock_check PRIVATE yr_modern_core)
+        target_include_directories(yr_cpu_clock_check PRIVATE "${legacy_headers}")
+        add_test(NAME yr_cpu_clock_check COMMAND yr_cpu_clock_check)
+    endif()
+
     add_executable(yr_modern_check modern/core_check.cpp)
     target_link_libraries(yr_modern_check PRIVATE yr_modern_core)
     target_compile_definitions(yr_modern_check PRIVATE YR_MODERN_BUILD)

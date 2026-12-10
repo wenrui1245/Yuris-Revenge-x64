@@ -13,6 +13,10 @@ SOURCE_KINDS = {".cpp": "C++", ".asm": "assembly", ".rc": "Windows resource"}
 
 # These are replacements for individual paths, not exclusions from the game.
 REPLACEMENTS = {
+    "src/detproc.asm": {
+        "modern_sources": ["modern/cpu_clock.cpp"],
+        "scope": "The x64 Get_CPU_Clock entry point. The CPU feature flags remain separate.",
+    },
     "src/lcw.cpp": {
         "modern_sources": ["modern/lcw_codec.cpp"],
         "scope": "Modern LCW compression and decompression entry points.",
@@ -20,6 +24,10 @@ REPLACEMENTS = {
     "src/isoasm.asm": {
         "modern_sources": ["modern/iso_extra_blit.cpp"],
         "scope": "Extra-image Iso_Blit_Asm2. Other terrain drawing paths require review.",
+    },
+    "src/mpu.cpp": {
+        "modern_sources": ["modern/cpu_clock.cpp"],
+        "scope": "The x64 QPC frequency and timestamp rate entry points.",
     },
     "src/unvq_asm.asm": {
         "modern_sources": ["modern/vqa_full_frame.cpp"],

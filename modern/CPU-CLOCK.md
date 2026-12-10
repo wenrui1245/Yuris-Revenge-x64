@@ -1,0 +1,25 @@
+# x64 diagnostic clock
+
+The x64 build links `modern/cpu_clock.cpp` for the active clock entry points.
+`Get_CPU_Clock` returns the Windows performance counter and
+`Get_CPU_Rate` returns its ticks per second. Both expose the full 64-bit
+value through the existing high and low halves. This keeps the units
+consistent for the millisecond timer, which converts ticks using that rate.
+
+`Get_RDTSC_CPU_Speed` estimates the timestamp counter rate in MHz from
+three short QPC samples, caches the result, and returns zero if a usable
+sample is unavailable. On machines with a fixed-rate timestamp counter,
+the result describes that reference rate.
+
+`yr_cpu_clock_check.exe` runs only in the x64 configuration. It checks
+the low-half wrap, tick rate and counter values against Windows, large
+sample arithmetic, invalid samples and caching.
+
+```powershell
+cmake --preset v145-x64
+cmake --build --preset v145-x64
+ctest --preset v145-x64 -R yr_cpu_clock_check
+```
+
+The original x86 source and assembly provide the behavioral reference.
+CPU identification and feature flags require a separate x64 migration.

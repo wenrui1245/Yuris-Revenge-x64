@@ -4,6 +4,32 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 #pragma once
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "auddev.h"
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <mmsystem.h>
+#include <dsound.h>
+
+// The native driver shares the channel, device and service layouts with its callers.
+typedef Lock AudioLock;
+typedef AudioChannelDriver AudioDriver;
+#define mAUDIO_CTRL_ACTIVE 5
+
+void __cdecl FUN_004068E0(const char * fmt, ...);
+AudioDevice * __fastcall AudioGetDevice(void);
+extern AudioAttribs * Audio_Global_Levels;
+extern AudioAttribs * AudioVoiceAttribs;
+extern AudioAttribs * AudioScoreAttribs;
+extern AudioAttribs * AudioSoundAttribs;
+extern AudioAttribs * DAT_0087E74C;
+extern AudioAttribs * AudioGroupAttribs2;
+extern AudioAttribs * AudioFadeAttribs;
+extern AudioAttribs * AudioGroupAttribs1;
+extern AudioSystemMaster * AudioSystemDSD;
+extern LPDIRECTSOUND AUD_sound_object;
+extern LPDIRECTSOUNDBUFFER AUD_primary_buffer;
+#else
 #include "audattr.h"
 #include "audtimer.h"
 
@@ -160,3 +186,4 @@ extern AudioAttribs * AudioGroupAttribs1;
 extern AudioSystemMaster * AudioSystemDSD;
 extern LPDIRECTSOUND AUD_sound_object;
 extern LPDIRECTSOUNDBUFFER AUD_primary_buffer;
+#endif

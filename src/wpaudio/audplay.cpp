@@ -29,6 +29,9 @@ namespace Game { bool IsReadingAudioFile; }
 
 #include "audstrm.h"
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "audchan.h"
+#else
 struct AudioChannel
 {
 	ListNode nd;
@@ -53,6 +56,7 @@ struct AudioChannel
 	TimeStamp frameTime;
 	TimeStamp bufferTime;
 };
+#endif
 
 struct AudioStreamer
 {
@@ -188,7 +192,11 @@ int AudioStreamerInit(void)
 	AudioServiceSetInterval(&thread.info, thread.interval);
 	AudioServiceSetMustServiceInterval(&thread.info, thread.interval * 4);
 	AudioServiceSetResetInterval(&thread.info, thread.interval * 4);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	threadHandle = CreateThread(NULL, 0x1000, streamerThread, &thread, 0, &threadId);
+#else
 	threadHandle = CreateThread(NULL, 0x1000, (LPTHREAD_START_ROUTINE)streamerThread, &thread, 0, &threadId);
+#endif
 	if (!threadHandle) {
 		return 0;
 	}
@@ -310,7 +318,11 @@ static int __fastcall streamNextFrame(AudioChannel * channel)
 	}
 	channel->bytesInFrame = as->pending_bytes;
 	channel->bytesRemaining = channel->bytesInFrame;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	channel->frameData = reinterpret_cast<char *>(as->out->Block.Data);
+#else
 	channel->frameData = as->out->Block.Data;
+#endif
 	return 0;
 }
 

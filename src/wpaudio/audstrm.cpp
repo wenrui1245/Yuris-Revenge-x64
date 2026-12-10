@@ -6,6 +6,9 @@
 #include "audstrm.h"
 #include "wwfile.h"
 #include <string.h>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <stdint.h>
+#endif
 
 void __cdecl FUN_004068E0(char const * format, ...);
 
@@ -236,13 +239,23 @@ int __fastcall STM_StreamFull(STM_STREAM * stm)
 // FUNCTION: GAMEMD 0x00408D80
 STM_SBUFFER * __fastcall STM_SBufferCreate(int bytes, int align)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (bytes < 0 || align < 0 || align >= static_cast<int>(sizeof(size_t) * 8)) {
+		return NULL;
+	}
+	const size_t alignment = size_t(1) << align;
+#endif
 	STM_SBUFFER * buf;
 
 	buf = (STM_SBUFFER *)operator new(sizeof(STM_SBUFFER));
 	memset(buf, 0, sizeof(STM_SBUFFER));
 	ListNodeInit(&buf->nd);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	buf->buffer_memory = static_cast<unsigned char *>(operator new(static_cast<size_t>(bytes) + alignment));
+#else
 	buf->buffer_memory = (unsigned char *)operator new(bytes + (1 << align));
+#endif
 	if (!buf->buffer_memory) {
 		if (buf) {
 			STM_SBufferDestroy(buf);
@@ -251,7 +264,12 @@ STM_SBUFFER * __fastcall STM_SBufferCreate(int bytes, int align)
 	}
 
 	buf->align = align;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const uintptr_t mask = alignment - 1;
+	buf->data_region.Data = reinterpret_cast<unsigned char *>((reinterpret_cast<uintptr_t>(buf->buffer_memory) + mask) & ~mask);
+#else
 	buf->data_region.Data = (unsigned char *)(((unsigned)buf->buffer_memory + (1 << align) - 1) & (-1 << align));
+#endif
 	buf->data_region.Bytes = bytes;
 	return buf;
 }

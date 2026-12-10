@@ -651,8 +651,12 @@ VocClass * __fastcall bucketGetWeaker(int pri)
 		for (v = 0; v < NUM_BUCKETS_VOL; v++) {
 			node = ListFirstItem(&ecb->bucketVol[v]);
 			if (node) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				VocClass * event = reinterpret_cast<VocClass *>(reinterpret_cast<char *>(node) - offsetof(VocClass, nodeVol));
+#else
 				VocClass * event = (VocClass *)node;
 				event = (VocClass *)((unsigned)event - ((unsigned)&event->nodeVol - (unsigned)event));
+#endif
 				return event;
 			}
 		}

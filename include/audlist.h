@@ -4,7 +4,13 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 #pragma once
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <stdint.h>
+// List heads store their own address in the priority slot.
+typedef intptr_t Priority;
+#else
 typedef int Priority;
+#endif
 
 struct ListNode
 {

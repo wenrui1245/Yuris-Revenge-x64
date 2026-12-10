@@ -148,6 +148,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
         modern/exception_report.cpp
         modern/game_exit.cpp
         modern/mouse_worker.cpp
+        modern/palette_tint.cpp
         src/bfiofile2.cpp
         src/movies.cpp
         src/msanim.cpp)
@@ -178,6 +179,11 @@ if(BUILD_TESTING)
         add_executable(yr_game_exit_check modern/game_exit_check.cpp)
         target_link_libraries(yr_game_exit_check PRIVATE yr_modern_core)
         add_test(NAME yr_game_exit_check COMMAND yr_game_exit_check)
+
+        add_executable(yr_palette_tint_check modern/palette_tint_check.cpp)
+        target_link_libraries(yr_palette_tint_check PRIVATE yr_modern_core)
+        target_include_directories(yr_palette_tint_check PRIVATE "${legacy_headers}")
+        add_test(NAME yr_palette_tint_check COMMAND yr_palette_tint_check)
 
         foreach(check IN ITEMS window_data dialog_data window_lifecycle)
             add_executable(yr_${check}_check modern/${check}_check.cpp)

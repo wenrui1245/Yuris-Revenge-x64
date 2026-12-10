@@ -2459,7 +2459,12 @@ not_engineer_building:
 				action = ACTION_CAPTURE;
 				if (object->Fetch_RTTI() == RTTI_BUILDING) {
 					Cell cell = object->Center_Coord().As_Cell();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					Cell targetCell = Get_Target_Cell();
+					int targzone = Map.Get_Cell_Zone(&targetCell, Class->MZone, IsOnBridge);
+#else
 					int targzone = Map.Get_Cell_Zone(&Get_Target_Cell(), Class->MZone, IsOnBridge);
+#endif
 					Cell const * list = ((BuildingClass const *)object)->Class->Occupy_List(false);
 					bool found = false;
 					while (*list != REFRESH_EOL && !found) {

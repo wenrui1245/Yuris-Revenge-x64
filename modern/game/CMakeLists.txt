@@ -29,6 +29,9 @@ target_link_libraries(yr_game_x64 PRIVATE yr_modern_core
     shell32 advapi32 version ws2_32 wsock32 ddraw dxguid dsound imm32)
 
 if(BUILD_TESTING)
+    add_executable(yr_palette_scale_check ../palette_scale_check.cpp)
+    target_link_libraries(yr_palette_scale_check PRIVATE yr_modern_core)
+    add_test(NAME yr_palette_scale_check COMMAND yr_palette_scale_check)
     add_executable(yr_ime_check ime_check.cpp)
     target_compile_features(yr_ime_check PRIVATE cxx_std_20)
     target_compile_definitions(yr_ime_check PRIVATE WIN32 YR_MODERN_BUILD)

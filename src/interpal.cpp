@@ -10,6 +10,9 @@
 #include "misc.h"
 #include "surface.h"
 #include <cmath>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "../modern/palette_scale.h"
+#endif
 
 // SYNTHETIC: GAMEMD 0x00538C20 SYMBOL
 // _$E7
@@ -193,6 +196,15 @@ void Interpolate_2X_Scale( Surface * source, Surface * dest , char const * palet
 	}
 
 	if (dest_locked && source_locked) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (source->Bytes_Per_Pixel() == 1 && dest->Bytes_Per_Pixel() == 1
+			&& dest->Get_Width() >= 2LL * source->Get_Width()
+			&& dest->Get_Height() >= 2LL * source->Get_Height()
+			&& CopyType >= 0 && CopyType <= 2) {
+			PaletteScale::Scale(src_ptr, dest_ptr, source->Get_Height(), source->Get_Width(),
+				source->Stride(), dest->Stride(), static_cast<PaletteScale::Rows>(CopyType));
+		}
+#else
 		src_width = source->Get_Width();
 		dest_width = 2*(dest->Stride());
 
@@ -209,6 +221,7 @@ void Interpolate_2X_Scale( Surface * source, Surface * dest , char const * palet
 				Asm_Interpolate_Line_Interpolate( src_ptr , dest_ptr , source->Get_Height() , src_width , dest_width);
 				break;
 		}
+#endif
 	}
 
 	if (source_locked) source->Unlock();

@@ -148,6 +148,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
         modern/exception_report.cpp
         modern/game_exit.cpp
         modern/mouse_worker.cpp
+        modern/palette_scale.cpp
         modern/palette_tint.cpp
         modern/shroud_blit.cpp
         modern/spotlight_brighten.cpp

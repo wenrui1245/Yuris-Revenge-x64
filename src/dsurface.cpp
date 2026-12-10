@@ -74,6 +74,10 @@ unsigned short DSurface::QuarterbrightMask = 0;
 unsigned short DSurface::EighthbrightMask = 0;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static constexpr DWORD RGB565RedMask = 0xF800;
+static constexpr DWORD RGB565GreenMask = 0x07E0;
+static constexpr DWORD RGB565BlueMask = 0x001F;
+
 static void Set_RGB565_Surface_Format(DDSURFACEDESC &desc)
 {
 	desc.dwFlags |= DDSD_CAPS | DDSD_PIXELFORMAT;
@@ -81,9 +85,16 @@ static void Set_RGB565_Surface_Format(DDSURFACEDESC &desc)
 	desc.ddpfPixelFormat.dwSize = sizeof(desc.ddpfPixelFormat);
 	desc.ddpfPixelFormat.dwFlags = DDPF_RGB;
 	desc.ddpfPixelFormat.dwRGBBitCount = 16;
-	desc.ddpfPixelFormat.dwRBitMask = 0xF800;
-	desc.ddpfPixelFormat.dwGBitMask = 0x07E0;
-	desc.ddpfPixelFormat.dwBBitMask = 0x001F;
+	desc.ddpfPixelFormat.dwRBitMask = RGB565RedMask;
+	desc.ddpfPixelFormat.dwGBitMask = RGB565GreenMask;
+	desc.ddpfPixelFormat.dwBBitMask = RGB565BlueMask;
+}
+
+static bool Is_RGB565_Surface_Format(DDPIXELFORMAT const &format)
+{
+	return (format.dwFlags & DDPF_RGB) && format.dwRGBBitCount == 16
+		&& format.dwRBitMask == RGB565RedMask && format.dwGBitMask == RGB565GreenMask
+		&& format.dwBBitMask == RGB565BlueMask;
 }
 
 BOOL DSurface::Client_To_Surface(HWND window, POINT *point)
@@ -202,11 +213,15 @@ DSurface::DSurface(int width, int height, unsigned char system_memory, bool devi
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Description->ddsCaps.dwCaps |= DDSCAPS_OFFSCREENPLAIN;
-		if (WindowSurface) Set_RGB565_Surface_Format(*Description);
+		const bool use_rgb565 = WindowSurface != nullptr;
+		if (use_rgb565) Set_RGB565_Surface_Format(*Description);
 		const HRESULT result = DirectDrawObject->CreateSurface(Description, &SurfacePtr, nullptr);
-		if (SurfacePtr && (result != DD_OK || !Read_Surface_Description())) {
+		if (SurfacePtr && (result != DD_OK || !Read_Surface_Description()
+			|| (use_rgb565 && !Is_RGB565_Surface_Format(Description->ddpfPixelFormat)))) {
 			SurfacePtr->Release();
 			SurfacePtr = nullptr;
+			BytesPerPixel = 0;
+			IsVideoRam = false;
 		}
 #else
 		DirectDrawObject->CreateSurface(Description, &SurfacePtr, NULL);
@@ -319,7 +334,8 @@ DSurface * DSurface::Create_Primary(DSurface ** backsurface1)
 		surface->SurfacePtr->Release();
 		surface->SurfacePtr = nullptr;
 		result = DirectDrawObject->CreateSurface(&desc, &surface->SurfacePtr, nullptr);
-		if (result == DD_OK && (!surface->Read_Surface_Description() || surface->Bytes_Per_Pixel() != 2)) {
+		if (result == DD_OK && (!surface->Read_Surface_Description()
+			|| !Is_RGB565_Surface_Format(surface->Description->ddpfPixelFormat))) {
 			result = DDERR_INVALIDPIXELFORMAT;
 		}
 		if (result == DD_OK) {

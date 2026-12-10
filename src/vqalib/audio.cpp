@@ -9,6 +9,11 @@
 #include	"ahandle.h"
 #include	"vqamem.h"
 
+#ifdef YR_MODERN_BUILD
+static long __cdecl Fill_VQA_Audio(VQAHandle *vqa);
+static long __cdecl Complete_VQA_Audio(VQAHandle *vqa, void *buffer);
+#endif
+
 // FUNCTION: GAMEMD 0x007BD170
 long VQA_OpenAudio(VQAHandleP *vqap)
 {
@@ -30,8 +35,14 @@ long VQA_OpenAudio(VQAHandleP *vqap)
 	params.SampleRate = vqap->SampleRate;
 	params.Channels = vqap->Channels;
 	params.BitsPerSample = vqap->BitsPerSample;
+#ifdef YR_MODERN_BUILD
+	params.Flags = 0;
+	params.Callback1 = reinterpret_cast<void*>(Fill_VQA_Audio);
+	params.Callback2 = reinterpret_cast<void*>(Complete_VQA_Audio);
+#else
 	params.Callback1 = VQA_AudioFillCallback;
 	params.Callback2 = VQA_AudioDoneCallback;
+#endif
 
 	rc = vqap->Config.AudioHandler((VQAHandle *)vqap, VQAAUDIO_OPEN, &params, sizeof(params));
 	if (rc >= VQAERR_OK || rc == VQAERR_NONE) {
@@ -172,8 +183,14 @@ long CopyAudio(VQAHandleP *vqap)
 }
 
 // FUNCTION: GAMEMD 0x007BD470
+#ifdef YR_MODERN_BUILD
+static long __cdecl Fill_VQA_Audio(VQAHandle *vqa)
+{
+	auto* vqap = reinterpret_cast<VQAHandleP*>(vqa);
+#else
 long __cdecl VQA_AudioFillCallback(VQAHandleP *vqap)
 {
+#endif
 	VQAAudio *audio;
 	VQAConfig *config;
 
@@ -256,8 +273,14 @@ long __cdecl VQA_AudioFillCallback(VQAHandleP *vqap)
 }
 
 // FUNCTION: GAMEMD 0x007BD5C0
+#ifdef YR_MODERN_BUILD
+static long __cdecl Complete_VQA_Audio(VQAHandle *vqa, void *buffer)
+{
+	auto* vqap = reinterpret_cast<VQAHandleP*>(vqa);
+#else
 long __cdecl VQA_AudioDoneCallback(VQAHandleP *vqap, unsigned long buffer)
 {
+#endif
 	VQAConfig *config;
 	VQAAudio *audio;
 	unsigned long  block;

@@ -15,6 +15,10 @@
 #include "gametime.h"
 #include "vqaplayp.h"
 
+#ifdef YR_MODERN_BUILD
+#include "vqa_audio_timer.h"
+#endif
+
 int AudioGetLogVolume(int volume);
 #ifndef DSBCAPS_GETCURRENTPOSITION2
 #define DSBCAPS_GETCURRENTPOSITION2	0x00010000
@@ -43,7 +47,12 @@ long __cdecl Play_Audio_Handler(VQAHandleP *vqap);
 long __cdecl Pause_Audio_Handler(VQAHandleP *vqap);
 long __cdecl Resume_Audio_Handler(VQAHandleP *vqap);
 long __cdecl Load_Audio_Handler(VQAHandleP *vqap, void *buffer, long nbytes);
+#ifdef YR_MODERN_BUILD
+void CALLBACK AudioCallback(UINT uTimerID, UINT, DWORD_PTR dwUser, DWORD_PTR, DWORD_PTR);
+static VQAHandleP* AudioHandleOwners[Ahandle::MAX_HANDLES];
+#else
 void CALLBACK AudioCallback(UINT uTimerID, UINT, DWORD dwUser, DWORD, DWORD);
+#endif
 
 inline unsigned long Get_Playback_Position(VQAHandle *vqa, Ahandle *audio, VQAConfig *config)
 {
@@ -254,7 +263,11 @@ long __cdecl Open_Audio_Handler(VQAHandleP *vqap, AhandleInitParams *params, lon
 		index++;
 	}
 
+#ifdef YR_MODERN_BUILD
+	if (index < Ahandle::MAX_HANDLES && params && b == static_cast<long>(sizeof(*params))) {
+#else
 	if (index != 1 && b == 16) {
+#endif
 
 		VQAConfig *config = &vqap->Config;
 
@@ -294,6 +307,20 @@ long __cdecl Open_Audio_Handler(VQAHandleP *vqap, AhandleInitParams *params, lon
 		_AHandleCallbackFunc1 = (AHANDLE_CALLBACK_1)params->Callback1;
 		_AHandleCallbackFunc2 = (AHANDLE_CALLBACK_2)params->Callback2;
 
+#ifdef YR_MODERN_BUILD
+		DebugString("Creating VQ audio timer thread\n");
+		const UINT timer = Start_VQA_Audio_Timer(1000 / VQA_TIMETICKS, AudioCallback, vqap);
+		if (timer) {
+			EnterCriticalSection(&handle->CriticalSection);
+			handle->TimerHandle = timer;
+			LeaveCriticalSection(&handle->CriticalSection);
+			AudioHandleOwners[index] = vqap;
+			DebugString("VQ audio handler opened OK\n");
+			return VQAERR_NONE;
+		}
+		handle->Used = false;
+		DeleteCriticalSection(&handle->CriticalSection);
+#else
 		DebugString("Calling timeBeginPeriod\n");
 		if (timeBeginPeriod(1000/VQA_TIMETICKS) != TIMERR_NOCANDO) {
 			DebugString("Creating VQ audio timer thread\n");
@@ -304,6 +331,7 @@ long __cdecl Open_Audio_Handler(VQAHandleP *vqap, AhandleInitParams *params, lon
 			}
 			return(VQAERR_AUDIO);
 		}
+#endif
 	}
 	return(VQAERR_AUDIO);
 }
@@ -313,21 +341,35 @@ long __cdecl Close_Audio_Handler(VQAHandleP *vqap)
 {
 	DebugString("Closing VQ audio handler\n");
 
+#ifdef YR_MODERN_BUILD
+	const int index = vqap->AudioHandleIndex;
+	if (index < 0 || index >= Ahandle::MAX_HANDLES || AudioHandleOwners[index] != vqap) {
+		return VQAERR_NONE;
+	}
+#endif
 	Ahandle *handle = &_handles[vqap->AudioHandleIndex];
 
 	if (handle->Used == 1) {
+#ifdef YR_MODERN_BUILD
+		// The callback can take CriticalSection. Join it before releasing the buffer or lock.
+		Stop_VQA_Audio_Timer(handle->TimerHandle, 1000 / VQA_TIMETICKS);
+		handle->TimerHandle = 0;
+		AudioHandleOwners[index] = nullptr;
+#endif
 
 		if (handle->SecondaryBufferPtr != NULL) {
 			DebugString("Stop_Audio_Handler\n");
 			Stop_Audio_Handler(vqap);
 		}
 
+#ifndef YR_MODERN_BUILD
 		DebugString("Calling timeKillEvent\n");
 		timeKillEvent(handle->TimerHandle);
 		handle->TimerHandle = 0;
 
 		DebugString("Calling timeEndPeriod\n");
 		timeEndPeriod(1000/VQA_TIMETICKS);
+#endif
 
 		handle->Used = false;
 
@@ -497,7 +539,11 @@ long __cdecl Stop_Audio_Handler(VQAHandleP *vqap)
 }
 
 // FUNCTION: GAMEMD 0x004123A0
+#ifdef YR_MODERN_BUILD
+void CALLBACK AudioCallback(UINT uTimerID, UINT, DWORD_PTR dwUser, DWORD_PTR, DWORD_PTR)
+#else
 void CALLBACK AudioCallback ( UINT uTimerID, UINT, DWORD dwUser, DWORD, DWORD )
+#endif
 {
 	Ahandle  	*audio;
 	DWORD			play_cursor;
@@ -511,14 +557,22 @@ void CALLBACK AudioCallback ( UINT uTimerID, UINT, DWORD dwUser, DWORD, DWORD )
 
 	audio = &_handles[vqap->AudioHandleIndex];
 
+#ifdef YR_MODERN_BUILD
+	if (InterlockedIncrement(&audio->SuspendAudioCallback) != TRUE) {
+#else
 	if (InterlockedIncrement(&audio->SuspendAudioCallback) != TRUE || (audio->Flags & AHANDLEF_IS_PAUSED)) {
+#endif
 		InterlockedDecrement(&audio->SuspendAudioCallback);
 		return;
 	}
 
 	EnterCriticalSection(&audio->CriticalSection);
 
+#ifdef YR_MODERN_BUILD
+	if (!audio->SecondaryBufferPtr || audio->TimerHandle != uTimerID || (audio->Flags & AHANDLEF_IS_PAUSED)) {
+#else
 	if (!audio->SecondaryBufferPtr || audio->TimerHandle != uTimerID)  {
+#endif
 		LeaveCriticalSection(&audio->CriticalSection);
 		InterlockedDecrement(&audio->SuspendAudioCallback);
 		return;

@@ -76,6 +76,20 @@ HRESULT Save_Object_Vector(IStream *stream, const DynamicVectorClass<T> &list)
 }
 
 template<class T>
+HRESULT Save_Reference_Vector(IStream *stream, const DynamicVectorClass<T*> &list)
+{
+	int count = list.Count();
+	if (count < 0 || count > 1048576) return STG_E_INVALIDHEADER;
+	HRESULT result = Write_Exact(stream, &count, sizeof(count));
+	if (FAILED(result)) return result;
+	for (int i = 0; i < count; ++i) {
+		result = Write_Exact(stream, &list[i], sizeof(list[i]));
+		if (FAILED(result)) return result;
+	}
+	return S_OK;
+}
+
+template<class T>
 HRESULT Load_Reference_Vector(IStream *stream, DynamicVectorClass<T*> &list)
 {
 	list.Clear();
@@ -90,7 +104,7 @@ HRESULT Load_Reference_Vector(IStream *stream, DynamicVectorClass<T*> &list)
 	}
 	// Queue slots only after growth has finished and their addresses are stable.
 	for (int i = 0; i < list.Count(); ++i) {
-		result = Swizzler.Swizzle(reinterpret_cast<void **>(&list[i]));
+		result = Swizzler.Swizzle(static_cast<void **>(static_cast<void *>(&list[i])));
 		if (FAILED(result)) return result;
 	}
 	return S_OK;

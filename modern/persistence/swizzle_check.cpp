@@ -51,6 +51,19 @@ void CheckObjectSaves()
 	Require(FAILED(Save_Object_Vector(&stream, list)) && object.references == 1, "short count write fails before querying object");
 	list[0] = nullptr;
 	Require(Save_Object_Vector(&stream, list) == E_POINTER, "null object fails explicitly");
+	DynamicVectorClass<const int*> references;
+	const int target = 17;
+	Require(references.Add(&target) && references.Add(nullptr), "const reference vector");
+	StreamFixture referenceStream;
+	Require(Save_Reference_Vector(&referenceStream, references) == S_OK, "save native-width const references");
+	LARGE_INTEGER zero{}; referenceStream.Seek(zero, STREAM_SEEK_SET, nullptr);
+	DynamicVectorClass<const int*> loaded;
+	SwizzleLoadScope scope;
+	Require(Load_Reference_Vector(&referenceStream, loaded) == S_OK && loaded.Count() == 2, "load const references");
+	Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(&target), const_cast<int*>(&target));
+	Require(Swizzler.Reset() == S_OK && loaded[0] == &target && loaded[1] == nullptr, "resolve const and null references");
+	referenceStream.shortWriteOn = referenceStream.writes + 2;
+	Require(FAILED(Save_Reference_Vector(&referenceStream, references)), "reject partial reference write");
 }
 
 int main()

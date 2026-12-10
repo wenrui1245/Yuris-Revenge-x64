@@ -1183,21 +1183,37 @@ int Save_Misc_Values(IStream * stream)
 	int count;
 	HRESULT res;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Write_Exact(stream, &GasSystem, sizeof(GasSystem));
+#else
 	res = stream->Write(&GasSystem, sizeof(GasSystem), NULL);
+#endif
 	if (FAILED(res)) {
 		return(res);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Write_Exact(stream, &PlayerPtr, sizeof(PlayerPtr));
+#else
 	res = stream->Write(&PlayerPtr, sizeof(PlayerPtr), NULL);
+#endif
 	if (FAILED(res)) {
 		return(res);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Write_Exact(stream, &::Frame, sizeof(::Frame));
+#else
 	res = stream->Write(&::Frame, sizeof(::Frame), NULL);
+#endif
 	if (FAILED(res)) {
 		return(res);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Save_Reference_Vector(stream, CurrentObject);
+	if (FAILED(res)) return res;
+#else
 	count = CurrentObject.Count();
 	res = stream->Write(&count, sizeof(count), NULL);
 	if (FAILED(res)) {
@@ -1211,13 +1227,27 @@ int Save_Misc_Values(IStream * stream)
 		}
 	}
 
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Write_Exact(stream, &Ground, sizeof(Ground));
+#else
 	res = stream->Write(&Ground, sizeof(Ground), NULL);
+#endif
 	if (FAILED(res)) {
 		return(res);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = IonStormClass::Save(stream);
+	if (FAILED(res)) return res;
+#else
 	IonStormClass::Save(stream);
+#endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Save_Reference_Vector(stream, LogicTags);
+	if (FAILED(res)) return res;
+#else
 	count = LogicTags.Count();
 	res = stream->Write(&count, sizeof(count), NULL);
 	if (FAILED(res)) {
@@ -1231,6 +1261,11 @@ int Save_Misc_Values(IStream * stream)
 		}
 	}
 
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Save_Reference_Vector(stream, MapTags);
+	if (FAILED(res)) return res;
+#else
 	count = MapTags.Count();
 	res = stream->Write(&count, sizeof(count), NULL);
 	if (FAILED(res)) {
@@ -1244,32 +1279,57 @@ int Save_Misc_Values(IStream * stream)
 		}
 	}
 
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Write_Exact(stream, &Powerups::Weights, sizeof(Powerups::Weights));
+#else
 	res = stream->Write(&Powerups::Weights, sizeof(Powerups::Weights), NULL);
+#endif
 	if (FAILED(res)) {
 		return(res);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Write_Exact(stream, &Powerups::Anims, sizeof(Powerups::Anims));
+#else
 	res = stream->Write(&Powerups::Anims, sizeof(Powerups::Anims), NULL);
+#endif
 	if (FAILED(res)) {
 		return(res);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Write_Exact(stream, &Powerups::Arguments, sizeof(Powerups::Arguments));
+#else
 	res = stream->Write(&Powerups::Arguments, sizeof(Powerups::Arguments), NULL);
+#endif
 	if (FAILED(res)) {
 		return(res);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Write_Exact(stream, &Powerups::Naval, sizeof(Powerups::Naval));
+#else
 	res = stream->Write(&Powerups::Naval, sizeof(Powerups::Naval), NULL);
+#endif
 	if (FAILED(res)) {
 		return(res);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Write_Exact(stream, &MissionControl, sizeof(MissionControl));
+#else
 	res = stream->Write(&MissionControl, sizeof(MissionControl), NULL);
+#endif
 	if (FAILED(res)) {
 		return(res);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Write_Exact(stream, &DAT_00B07784, sizeof(DAT_00B07784));
+#else
 	res = stream->Write(&DAT_00B07784, sizeof(DAT_00B07784), NULL);
+#endif
 	if (FAILED(res)) {
 		return(res);
 	}
@@ -1285,23 +1345,39 @@ int Load_Misc_Values(IStream * stream)
 	void * ptr;
 	HRESULT res;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Read_Exact(stream, &GasSystem, sizeof(GasSystem));
+#else
 	res = stream->Read(&GasSystem, sizeof(GasSystem), NULL);
+#endif
 	if (FAILED(res)) {
 		return(res);
 	}
 	Swizzle_Pointer(&GasSystem);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Read_Exact(stream, &PlayerPtr, sizeof(PlayerPtr));
+#else
 	res = stream->Read(&PlayerPtr, sizeof(PlayerPtr), NULL);
+#endif
 	if (FAILED(res)) {
 		return(res);
 	}
 	Swizzle_Pointer(&PlayerPtr);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Read_Exact(stream, &::Frame, sizeof(::Frame));
+#else
 	res = stream->Read(&::Frame, sizeof(::Frame), NULL);
+#endif
 	if (FAILED(res)) {
 		return(res);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Load_Reference_Vector(stream, CurrentObject);
+	if (FAILED(res)) return res;
+#else
 	res = stream->Read(&count, sizeof(count), NULL);
 	if (FAILED(res)) {
 		return(res);
@@ -1318,14 +1394,28 @@ int Load_Misc_Values(IStream * stream)
 	for (i = 0; i < CurrentObject.Count(); i++) {
 		Swizzle_Pointer(&CurrentObject[i]);
 	}
+#endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Read_Exact(stream, &Ground, sizeof(Ground));
+#else
 	res = stream->Read(&Ground, sizeof(Ground), NULL);
+#endif
 	if (FAILED(res)) {
 		return(res);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = IonStormClass::Load(stream);
+	if (FAILED(res)) return res;
+#else
 	IonStormClass::Load(stream);
+#endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Load_Reference_Vector(stream, LogicTags);
+	if (FAILED(res)) return res;
+#else
 	res = stream->Read(&count, sizeof(count), NULL);
 	if (FAILED(res)) {
 		return(res);
@@ -1342,7 +1432,12 @@ int Load_Misc_Values(IStream * stream)
 	for (i = 0; i < LogicTags.Count(); i++) {
 		Swizzle_Pointer(&LogicTags[i]);
 	}
+#endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Load_Reference_Vector(stream, MapTags);
+	if (FAILED(res)) return res;
+#else
 	res = stream->Read(&count, sizeof(count), NULL);
 	if (FAILED(res)) {
 		return(res);
@@ -1359,33 +1454,58 @@ int Load_Misc_Values(IStream * stream)
 	for (i = 0; i < MapTags.Count(); i++) {
 		Swizzle_Pointer(&MapTags[i]);
 	}
+#endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Read_Exact(stream, &Powerups::Weights, sizeof(Powerups::Weights));
+#else
 	res = stream->Read(&Powerups::Weights, sizeof(Powerups::Weights), NULL);
+#endif
 	if (FAILED(res)) {
 		return(res);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Read_Exact(stream, &Powerups::Anims, sizeof(Powerups::Anims));
+#else
 	res = stream->Read(&Powerups::Anims, sizeof(Powerups::Anims), NULL);
+#endif
 	if (FAILED(res)) {
 		return(res);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Read_Exact(stream, &Powerups::Arguments, sizeof(Powerups::Arguments));
+#else
 	res = stream->Read(&Powerups::Arguments, sizeof(Powerups::Arguments), NULL);
+#endif
 	if (FAILED(res)) {
 		return(res);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Read_Exact(stream, &Powerups::Naval, sizeof(Powerups::Naval));
+#else
 	res = stream->Read(&Powerups::Naval, sizeof(Powerups::Naval), NULL);
+#endif
 	if (FAILED(res)) {
 		return(res);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Read_Exact(stream, &MissionControl, sizeof(MissionControl));
+#else
 	res = stream->Read(&MissionControl, sizeof(MissionControl), NULL);
+#endif
 	if (FAILED(res)) {
 		return(res);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	res = Read_Exact(stream, &DAT_00B07784, sizeof(DAT_00B07784));
+#else
 	res = stream->Read(&DAT_00B07784, sizeof(DAT_00B07784), NULL);
+#endif
 	if (FAILED(res)) {
 		return(res);
 	}

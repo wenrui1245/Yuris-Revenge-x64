@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "persiststream.h"
+#endif
 #include "ftimer.h"
 #include "fastmath.h"
 #include "wwmath.h"
@@ -284,6 +287,10 @@ HRESULT IonStormClass::Load(IStream * stream)
 
 	Swizzle_Pointer(&PsyDom::Owner);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	hr = Load_Reference_Vector(stream, LightningStorm::CloudsManifesting);
+	if (FAILED(hr)) return hr;
+#else
 	hr = stream->Read(&count, sizeof(count), NULL);
 	if (FAILED(hr)) return(hr);
 	for (int i1 = 0; i1 < count; i1++) {
@@ -294,7 +301,12 @@ HRESULT IonStormClass::Load(IStream * stream)
 	for (int j1 = 0; j1 < count; j1++) {
 		Swizzle_Pointer(&LightningStorm::CloudsManifesting[j1]);
 	}
+#endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	hr = Load_Reference_Vector(stream, LightningStorm::CloudsPresent);
+	if (FAILED(hr)) return hr;
+#else
 	hr = stream->Read(&count, sizeof(count), NULL);
 	if (FAILED(hr)) return(hr);
 	for (int i2 = 0; i2 < count; i2++) {
@@ -305,7 +317,12 @@ HRESULT IonStormClass::Load(IStream * stream)
 	for (int j2 = 0; j2 < count; j2++) {
 		Swizzle_Pointer(&LightningStorm::CloudsPresent[j2]);
 	}
+#endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	hr = Load_Reference_Vector(stream, LightningStorm::BoltsPresent);
+	if (FAILED(hr)) return hr;
+#else
 	hr = stream->Read(&count, sizeof(count), NULL);
 	if (FAILED(hr)) return(hr);
 	for (int i3 = 0; i3 < count; i3++) {
@@ -316,6 +333,7 @@ HRESULT IonStormClass::Load(IStream * stream)
 	for (int j3 = 0; j3 < count; j3++) {
 		Swizzle_Pointer(&LightningStorm::BoltsPresent[j3]);
 	}
+#endif
 
 	DAT_00A9FA9C = NULL;
 	return(hr);

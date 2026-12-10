@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "../modern/dialog_data.h"
+#endif
 #include "fastmath.h"
 #include "firewall.h"
 #include "rect.h"
@@ -428,6 +431,9 @@ int ODMessageBox(const wchar_t * text, int type, bool (*callback)(void), bool la
 			id = (type != 4) ? 0xfb : 0x126;
 		}
 		HWND dialog = WS_Create_Dialog(ProgramInstance, id, MainWindow, ODMessageBox_Proc, FALSE);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!dialog) return IDCANCEL;
+#endif
 		UI::RegisterWindow(dialog, id);
 		if (type == 0) {
 			HWND ok = GetDlgItem(dialog, 1);
@@ -455,8 +461,15 @@ int ODMessageBox(const wchar_t * text, int type, bool (*callback)(void), bool la
 }
 
 // FUNCTION: GAMEMD 0x005E2E40
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK ODMessageBox_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 int CALLBACK ODMessageBox_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, IDCANCEL)) return TRUE;
+#endif
 	switch (message) {
 		case WM_DRAWITEM:
 			OwnerDraw::Draw_Item((LPDRAWITEMSTRUCT)lparam);
@@ -1784,7 +1797,11 @@ int DAT_00AC10E0;
 wchar_t DAT_00AC0EC8[256];
 void FUN_0058BB30(void);
 bool WOL_Wait_Callback(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Scenario_DlgProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 int CALLBACK Scenario_DlgProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 void __fastcall Darken_Surface(Surface * surface, bool flag);
 void FUN_0072D120(void);
 void FUN_0072D170(void);
@@ -1864,6 +1881,12 @@ int Scenario_Dialog(HWND top)
 	Darken_Surface(NULL, true);
 	FUN_0072D120();
 	DAT_00AC0D40 = WS_Create_Dialog(ProgramInstance, 0x6b, top, Scenario_DlgProc, FALSE);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!DAT_00AC0D40) {
+		FUN_0072D170();
+		return IDCANCEL;
+	}
+#endif
 	UI::RegisterWindow(DAT_00AC0D40, 0x6b);
 	SendMessage(DAT_00AC0D40, 0x4a9, 0, 1);
 	ShowWindow(DAT_00AC0D40, SW_NORMAL);
@@ -1933,8 +1956,15 @@ static inline void Populate_Scenario_List(HWND window, MultiplayerGameMode * mod
 }
 
 // FUNCTION: GAMEMD 0x005E6920
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Scenario_DlgProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 int CALLBACK Scenario_DlgProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, 0x5c0)) return TRUE;
+#endif
 	switch (message) {
 	case WM_DRAWITEM:
 		OwnerDraw::Draw_Item((LPDRAWITEMSTRUCT)lparam);

@@ -14,7 +14,11 @@ class HouseClass;
 
 int ODMessageBox(const wchar_t *text, int type, bool (*callback)(void), bool large = false);
 int ODMessageBox(const char *text, int type, bool (*callback)(void), bool large = false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK ODMessageBox_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 int CALLBACK ODMessageBox_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 
 bool Set_Scenario_Info_From_Index(int index);
 void Update_Network_Dialog_Preview(HWND win);

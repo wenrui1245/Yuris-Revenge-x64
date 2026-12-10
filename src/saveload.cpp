@@ -515,8 +515,13 @@ bool Put_All(IStream * stream, int save_net)
 	if (FAILED(res)) {
 		return(false);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (FAILED(Save_Vector(stream, AITriggerTypes))) return false;
+	if (FAILED(Save_Vector(stream, Actions))) return false;
+#else
 	Save_Vector(stream, AITriggerTypes);
 	Save_Vector(stream, Actions);
+#endif
 	res = Save_Vector(stream, Events);
 	if (FAILED(res)) {
 		return(false);
@@ -606,6 +611,10 @@ bool Put_All(IStream * stream, int save_net)
 		return(false);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (FAILED(Save_Reference_Vector(stream, ShowTimers))) return false;
+	if (FAILED(Save_Reference_Vector(stream, DAT_008B41E0))) return false;
+#else
 	{
 	int count = ShowTimers.Count();
 	res = stream->Write(&count, sizeof(count), NULL);
@@ -640,6 +649,7 @@ bool Put_All(IStream * stream, int save_net)
 		return(false);
 	}
 
+#endif
 	res = Save_Vector(stream, TerrainTypes);
 	if (FAILED(res)) {
 		return(false);

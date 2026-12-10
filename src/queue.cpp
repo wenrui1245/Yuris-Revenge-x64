@@ -6,6 +6,8 @@
 #include "always.h"
 #include "geometry.h"
 #include "queue.h"
+#include "eventpacket.h"
+#include <memory>
 #include "_keyboar.h"
 #include "_logic.h"
 #include "_map.h"
@@ -1000,16 +1002,18 @@ int __fastcall Add_Compressed_Events(void *buf, int bufsize, int frame_delay, in
 static int Add_Uncompressed_Events(void *buf, int bufsize, int frame_delay, int size, int cap)
 {
 	int num = 0;
-	int ev_size;
+	if (!buf || size < 0 || bufsize < size) return size;
+	size_t ev_size;
 
 	while (OutList.Count && (num < cap)) {
 		if (OutList.First().Type == EventClass::ADDPLAYER) {
+			if (OutList.First().Data.Variable.Size && !OutList.First().Data.Variable.Pointer) return size;
 			ev_size = sizeof(EventClass) + OutList.First().Data.Variable.Size;
 		}
 		else {
 			ev_size = sizeof(EventClass);
 		}
-		if ((size + ev_size) > bufsize) {
+		if (ev_size > static_cast<size_t>(bufsize - size)) {
 			return(size);
 		}
 
@@ -1021,7 +1025,7 @@ static int Add_Uncompressed_Events(void *buf, int bufsize, int frame_delay, int 
 		}
 
 		if (OutList.First().Type == EventClass::ADDPLAYER) {
-			memcpy(((char *)buf) + size, &OutList.First(), sizeof(EventClass));
+			EventPacket::Store_Header(((char *)buf) + size, OutList.First());
 			size += sizeof(EventClass);
 			memcpy(((char *)buf) + size,
 				OutList.First().Data.Variable.Pointer,
@@ -1029,7 +1033,7 @@ static int Add_Uncompressed_Events(void *buf, int bufsize, int frame_delay, int 
 			size += OutList.First().Data.Variable.Size;
 		}
 		else {
-			memcpy(((char *)buf) + size, &OutList.First(), sizeof(EventClass));
+			EventPacket::Store_Header(((char *)buf) + size, OutList.First());
 			size += sizeof(EventClass);
 		}
 
@@ -3688,35 +3692,29 @@ static int Breakup_Receive_Packet(void * buf, int bufsize)
 
 static int Extract_Uncompressed_Events(void * buf, int bufsize)
 {
+	if (bufsize < 0 || (!buf && bufsize)) return -1;
+	std::span<const std::uint8_t> input(static_cast<const std::uint8_t *>(buf), static_cast<size_t>(bufsize));
+	if (!EventPacket::Validate(input)) return -1;
 	int count = 0;
-	int pos = 0;
-	int leftover = bufsize;
-	EventClass * event;
-	while (leftover >= sizeof(EventClass)) {
-		event = (EventClass *)(((char *)buf) + pos);
-		if (event->Type != EventClass::FRAMESYNC) {
-			event->IsExecuted = 0;
-			if (event->Type == EventClass::ADDPLAYER) {
-				event->Data.Variable.Pointer = new char[event->Data.Variable.Size];
-				memcpy(event->Data.Variable.Pointer, ((char *)buf) + sizeof(EventClass),
-					   event->Data.Variable.Size);
-				pos += event->Data.Variable.Size;
-				leftover -= event->Data.Variable.Size;
-			}
-			if (!DoList.Add(*event)) {
-				if (event->Type == EventClass::ADDPLAYER) {
-					delete[] event->Data.Variable.Pointer;
-				}
-				return -1;
-			}
-			count++;
+	while (!input.empty()) {
+		EventClass event;
+		std::span<const std::uint8_t> payload;
+		if (!EventPacket::Read(input, event, payload)) return -1;
+		if (event.Type == EventClass::FRAMESYNC) continue;
+		event.IsExecuted = false;
+		std::unique_ptr<char[]> owned;
+		if (event.Type == EventClass::ADDPLAYER && !payload.empty()) {
+			owned.reset(new (std::nothrow) char[payload.size()]);
+			if (!owned) return -1;
+			std::memcpy(owned.get(), payload.data(), payload.size());
+			event.Data.Variable.Pointer = owned.get();
 		}
-		pos += sizeof(EventClass);
-		leftover -= sizeof(EventClass);
+		if (!DoList.Add(event)) return -1;
+		owned.release();
+		++count;
 	}
 	return count;
 }
-
 // FUNCTION: GAMEMD 0x0064B660
 int __fastcall Add_Compressed_Events(void * buf, int bufsize, int frame_delay, int size, int cap, int * added)
 {

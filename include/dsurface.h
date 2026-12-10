@@ -114,6 +114,11 @@ class DSurface : public XSurface
 		LPDIRECTDRAWSURFACE SurfacePtr;
 		DDSURFACEDESC * Description;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		HDC LockedDC = nullptr;
+		mutable bool RefreshDescription = false;
+#endif
+
 		static LPDIRECTDRAWCLIPPER Clipper;
 
 		static DDPIXELFORMAT PixelFormat;

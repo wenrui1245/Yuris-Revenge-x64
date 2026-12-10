@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "network/wol_text.h"
+#endif
 #include "arraylist.h"
 #include "session.h"
 #include "timer.h"
@@ -864,7 +867,11 @@ int __fastcall Send_Chat_Message(WideWstring const & msg)
 	int count = SendMessage(users, LB_GETSELITEMS, 32, (LPARAM)sel_user_indexes);
 
 	if (count == 0) {
-		g_pChat->RequestPublicUnicodeMessage(msg.text());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+g_pChat->RequestPublicUnicodeMessage(NetworkWOL::Text(msg.text()).data());
+#else
+g_pChat->RequestPublicUnicodeMessage(msg.text());
+#endif
 		return 0;
 	}
 	User * last = NULL;
@@ -881,7 +888,11 @@ int __fastcall Send_Chat_Message(WideWstring const & msg)
 		if (last) last->next = item;
 		last = item;
 	}
-	if (head) g_pChat->RequestPrivateUnicodeMessage(head, msg.text());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+if (head) g_pChat->RequestPrivateUnicodeMessage(head, NetworkWOL::Text(msg.text()).data());
+#else
+if (head) g_pChat->RequestPrivateUnicodeMessage(head, msg.text());
+#endif
 	while (head) {
 		item = head;
 		head = head->next;
@@ -898,7 +909,11 @@ int __fastcall Send_Chat_Action(WideWstring const & msg)
 	int count = SendMessage(users, LB_GETSELITEMS, 32, (LPARAM)sel_user_indexes);
 
 	if (count == 0) {
-		g_pChat->RequestPublicUnicodeAction(msg.text());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+g_pChat->RequestPublicUnicodeAction(NetworkWOL::Text(msg.text()).data());
+#else
+g_pChat->RequestPublicUnicodeAction(msg.text());
+#endif
 		return 0;
 	}
 	User * last = NULL;
@@ -915,7 +930,11 @@ int __fastcall Send_Chat_Action(WideWstring const & msg)
 		if (last) last->next = item;
 		last = item;
 	}
-	if (head) g_pChat->RequestPrivateUnicodeAction(head, msg.text());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+if (head) g_pChat->RequestPrivateUnicodeAction(head, NetworkWOL::Text(msg.text()).data());
+#else
+if (head) g_pChat->RequestPrivateUnicodeAction(head, msg.text());
+#endif
 	while (head) {
 		item = head;
 		head = head->next;
@@ -3397,7 +3416,12 @@ inline HRESULT CNetUtilEventSink::OnLadderList(HRESULT result, Ladder * list, in
 		if (g_CurrentChannel.type == 0 && (DAT_00B77E48 == 2 || DAT_00B77E48 == 3)) {
 			int count = g_UserList.length();
 			User user;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			int i;
+			for (i = 0; i < count; i++) {
+#else
 			for (int i = 0; i < count; i++) {
+#endif
 				g_UserList.get(user, i);
 				if (stricmp((char *)temp->login_name, (char *)user.name) == 0) {
 					break;
@@ -5377,7 +5401,11 @@ int __fastcall Parse_Page_Command(wchar_t * input)
 			if (!muted) {
 				if (wcslen(cursor) > 0) {
 					strcpy((char *)user.name, FUN_007350C0(name));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					g_pChat->RequestUnicodePage(&user, NetworkWOL::Text(cursor).data());
+#else
 					g_pChat->RequestUnicodePage(&user, cursor);
+#endif
 				}
 				result = 1;
 			} else {
@@ -5434,7 +5462,11 @@ int __fastcall Reply_To_Last_Pager(wchar_t * input)
 			if (strlen(DAT_00B77E30) != 0) {
 				if (wcslen(cursor) > 0) {
 					strcpy((char *)user.name, DAT_00B77E30);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					g_pChat->RequestUnicodePage(&user, NetworkWOL::Text(cursor).data());
+#else
 					g_pChat->RequestUnicodePage(&user, cursor);
+#endif
 				}
 				result = 1;
 			} else {
@@ -5842,7 +5874,11 @@ BOOL CALLBACK WOL_Main_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPA
 						User user;
 						memset(&user, 0, sizeof(user));
 						strcpy((char *)user.name, "0");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						g_pChat->RequestPrivateUnicodeMessage(&user, NetworkWOL::Text(text.get()).data());
+#else
 						g_pChat->RequestPrivateUnicodeMessage(&user, text.get());
+#endif
 					} else {
 						PMessagePrintf(-1, StringTable::LoadString("TXT_NOSQUAD", NULL, "D:\\ra2mdpost\\wonline.cpp", 0x326C));
 					}
@@ -6219,7 +6255,11 @@ BOOL CALLBACK WOL_Find_Page_Dialog_Proc(HWND window, UINT message, WPARAM wparam
 							if (muted) {
 								SMessagePrintf(-1, StringTable::LoadString("TXT_OBSERVER_CANT_PAGE", NULL, "D:\\ra2mdpost\\wonline.cpp", 0x3746));
 							} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								g_pChat->RequestUnicodePage(&userL, NetworkWOL::Text(text.get()).data());
+#else
 								g_pChat->RequestUnicodePage(&userL, text.get());
+#endif
 								wchar_t * body = text.get();
 								SMessagePrintf(ColorMe, L"[%hs] %s", g_NickName.c_str(), body);
 							}
@@ -6245,7 +6285,11 @@ BOOL CALLBACK WOL_Find_Page_Dialog_Proc(HWND window, UINT message, WPARAM wparam
 						SetFocus(input);
 						strcpy((char *)user.name, "0");
 						if (text.length() > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							g_pChat->RequestUnicodePage(&user, NetworkWOL::Text(text.get()).data());
+#else
 							g_pChat->RequestUnicodePage(&user, text.get());
+#endif
 						} else {
 							SMessagePrintf(-1, StringTable::LoadString("TXT_ENTER_MESSAGE", NULL, "D:\\ra2mdpost\\wonline.cpp", 0x3773));
 						}
@@ -11086,7 +11130,11 @@ BOOL CALLBACK WOL_Page_Buddy_Dialog_Proc(HWND window, UINT message, WPARAM wpara
 						User user;
 						memset(&user, 0, sizeof(user));
 						strcpy((char *)user.name, g_SelectedBuddy.get());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						g_pChat->RequestUnicodePage(&user, NetworkWOL::Text(text.get()).data());
+#else
 						g_pChat->RequestUnicodePage(&user, text.get());
+#endif
 					}
 					InvalidateRect(edit, NULL, FALSE);
 					WS_Destroy_Dialog(window, 0x5C2);
@@ -11220,7 +11268,11 @@ BOOL CALLBACK FUN_0079DB50(HWND window, UINT message, WPARAM wparam, LPARAM lpar
 						User user;
 						memset(&user, 0, sizeof(user));
 						strcpy((char *)user.name, name.get());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						g_pChat->RequestUnicodePage(&user, NetworkWOL::Text(text.get()).data());
+#else
 						g_pChat->RequestUnicodePage(&user, text.get());
+#endif
 						wchar_t * message = text.get();
 						PMessagePrintf(ColorUser, L"[%hs] %s", g_NickName.c_str(), message);
 					}
@@ -14019,7 +14071,11 @@ STDMETHODIMP CChatEventSink::OnPublicUnicodeMessage(HRESULT result, Channel * ch
 	if (result < 0) {
 		return 0;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	WideWstring wide(NetworkWOL::Text(text).c_str());
+#else
 	WideWstring wide(text);
+#endif
 	if (!Is_Text_Shown(user, &wide)) {
 		return 0;
 	}
@@ -14080,7 +14136,11 @@ STDMETHODIMP CChatEventSink::OnPrivateUnicodeMessage(HRESULT result, User * user
 	if (result < 0) {
 		return 0;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	WideWstring wide(NetworkWOL::Text(text).c_str());
+#else
 	WideWstring wide(text);
+#endif
 	if (!Is_Text_Shown(user, &wide)) {
 		return 0;
 	}
@@ -14146,7 +14206,11 @@ STDMETHODIMP CChatEventSink::OnPaged(HRESULT result, User * user, LPCSTR text)
 		Set_Item_Text(GetDlgItem(top, 0x718), Buddy_Name_From_List(GetDlgItem(top, 0x53F)));
 	}
 	if (DAT_00B77E40) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		g_pChat->RequestPrivateUnicodeMessage(user, NetworkWOL::Text(DAT_00B76230.get()).data());
+#else
 		g_pChat->RequestPrivateUnicodeMessage(user, DAT_00B76230.get());
+#endif
 	}
 	VocClass::PlayGlobal(Rule->IncomingMessage, 1.0f, 0x2000);
 	return 0;
@@ -14160,7 +14224,11 @@ STDMETHODIMP CChatEventSink::OnPagedUnicode(HRESULT result, User * user, const u
 	}
 	bool allowed;
 	{
-		WideWstring wide(text);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	WideWstring wide(NetworkWOL::Text(text).c_str());
+#else
+	WideWstring wide(text);
+#endif
 		allowed = Is_Text_Shown(user, &wide);
 	}
 	if (!allowed) {
@@ -14199,7 +14267,11 @@ STDMETHODIMP CChatEventSink::OnPagedUnicode(HRESULT result, User * user, const u
 		Set_Item_Text(GetDlgItem(top, 0x718), Buddy_Name_From_List(GetDlgItem(top, 0x53F)));
 	}
 	if (DAT_00B77E40) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		g_pChat->RequestPrivateUnicodeMessage(user, NetworkWOL::Text(DAT_00B76230.get()).data());
+#else
 		g_pChat->RequestPrivateUnicodeMessage(user, DAT_00B76230.get());
+#endif
 	}
 	VocClass::PlayGlobal(Rule->IncomingMessage, 1.0f, 0x2000);
 	return 0;
@@ -14642,7 +14714,11 @@ STDMETHODIMP CChatEventSink::OnPrivateUnicodeAction(HRESULT result, User * user,
 	if (!g_PlayingNetGame && result >= 0) {
 		bool allowed;
 		{
-			WideWstring wide(text);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	WideWstring wide(NetworkWOL::Text(text).c_str());
+#else
+	WideWstring wide(text);
+#endif
 			allowed = Is_Text_Shown(user, &wide);
 		}
 		if (allowed && FUN_0077D4C0(user)) {
@@ -14679,7 +14755,11 @@ STDMETHODIMP CChatEventSink::OnPublicUnicodeAction(HRESULT result, Channel * cha
 	if (!g_PlayingNetGame && result >= 0) {
 		bool allowed;
 		{
-			WideWstring wide(text);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	WideWstring wide(NetworkWOL::Text(text).c_str());
+#else
+	WideWstring wide(text);
+#endif
 			allowed = Is_Text_Shown(user, &wide);
 		}
 		if (allowed && FUN_0077D4C0(user)) {

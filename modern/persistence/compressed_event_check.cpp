@@ -2,6 +2,7 @@
 #include "always.h"
 #include "network/compressed_events.h"
 #include "network/protocol.h"
+#include "network/wol_text.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -21,6 +22,10 @@ Bytes Header() {
 int main() {
     static_assert(sizeof(void*) == 8);
     Check(Channel_Version() == NetworkProtocol::Version && Channel_Version() != 1001);
+    const wchar_t text[] = {L'A', 0x4e2d, 0xd83d, 0xde00, 0};
+    auto wireText = NetworkWOL::Text(text);
+    Check(wireText.size() == 5 && wireText.back() == 0 && NetworkWOL::Text(wireText.data()) == text);
+    Check(NetworkWOL::Text(static_cast<const wchar_t*>(nullptr)).size() == 1);
     NetworkEvents::Cache cache;
     std::vector<NetworkEvents::Decoded> events;
     auto packet = Header(); auto headerSize = packet.size();

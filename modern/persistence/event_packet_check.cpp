@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "eventpacket.h"
+#include "wolapi/wolapi.h"
+#include <ctime>
+#include <type_traits>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -12,6 +15,9 @@ void Require(bool result, const char* message)
 
 int main()
 {
+	static_assert(sizeof(WOLTime32) == 4 && sizeof(time_t) == 8);
+	using ServerTimeCallback = HRESULT (STDMETHODCALLTYPE IChatEvent::*)(HRESULT, WOLTime32);
+	static_assert(std::is_same_v<decltype(&IChatEvent::OnServerTime), ServerTimeCallback>);
 	std::array<std::uint8_t, 2 * sizeof(EventClass) + 3> bytes{};
 	EventClass ordinary;
 	std::memset(&ordinary, 0, sizeof(ordinary));

@@ -609,8 +609,16 @@ void MessageListClass::Draw(void)
 		if (CursorChar && (EditCurPos - EditInitPos) < (MaxChars - 1) && EditLabel->Has_Focus()) {
 			txt[0] = CursorChar;
 			Point2D pt(EditLabel->X + textwidth, EditLabel->Y);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			{
+				Rect textBounds = LogicalSurface->Get_Rect();
+				Fancy_Text_Print_Wide(txt, LogicalSurface, &textBounds, &pt,
+					ColorSchemes[EditLabel->Color], 0, EditLabel->Style);
+			}
+#else
 			Fancy_Text_Print_Wide(txt, LogicalSurface, &LogicalSurface->Get_Rect(), &pt,
 				ColorSchemes[EditLabel->Color], 0, EditLabel->Style);
+#endif
 		}
 		Show_Mouse();
 	}

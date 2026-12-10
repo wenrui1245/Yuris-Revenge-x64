@@ -373,7 +373,12 @@ Cell SlaveManagerClass::FUN_006B0300(Cell cell)
 		width = 1;
 		height = width;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Cell ownerCell = Owner->Get_Cell();
+	Cell found = Map.Nearby_Location(cell, SPEED_TRACK, Map.Get_Cell_Zone(&ownerCell, MZONE_NORMAL, false), MZONE_NORMAL, false, Point2D(width, height), true, false, false, false, cell, false, true);
+#else
 	Cell found = Map.Nearby_Location(cell, SPEED_TRACK, Map.Get_Cell_Zone(&Owner->Get_Cell(), MZONE_NORMAL, false), MZONE_NORMAL, false, Point2D(width, height), true, false, false, false, cell, false, true);
+#endif
 	if (found == CELL_NONE) {
 		return CELL_NONE;
 	}

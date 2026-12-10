@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "always.h"
+#include "network/compressed_events.h"
+#include <cstdio>
+#include <cstdlib>
+
+using Bytes = std::vector<std::uint8_t>;
+constexpr std::array<unsigned char, EventClass::LAST_EVENT> lengths{
+    0,5,5,4,23,24,5,5,0,5,5,16,0,4,12,12,12,5,8,0,16,5,5,4,
+    4,0,0,1,7,0,10,4,5,2,0,4,4,104,64,0,4,5,10,0,5,4,12};
+void Check(bool value) { if (!value) { std::puts("compressed event check failed"); std::exit(1); } }
+void Append(Bytes &bytes, const void *p, size_t size) {
+    auto begin = static_cast<const std::uint8_t *>(p); bytes.insert(bytes.end(), begin, begin + size);
+}
+Bytes Header() {
+    EventClass event; std::memset(&event, 0, sizeof(event));
+    event.Type = EventClass::FRAMEINFO; event.Frame = 234; event.ID = 2;
+    Bytes bytes; Append(bytes, &event, offsetof(EventClass, Data) + sizeof(event.Data.FrameInfo)); return bytes;
+}
+int main() {
+    static_assert(sizeof(void*) == 8);
+    NetworkEvents::Cache cache;
+    std::vector<NetworkEvents::Decoded> events;
+    auto packet = Header(); auto headerSize = packet.size();
+    EventClass::EventData::MegaMissionData mission{};
+    mission.Whom.ID = 123; mission.Whom.RTTI = RTTI_ABSTRACT; mission.Slot = 3; mission.Mission = 5;
+    packet.push_back(EventClass::MEGAMISSION); packet.push_back(128);
+    Append(packet, &mission, sizeof(mission));
+    for (int i = 1; i < 128; ++i) { auto target = mission.Whom; target.ID += i; Append(packet, &target, sizeof(target)); }
+    Check(NetworkEvents::Decode(packet, lengths, cache, events));
+    Check(events.size() == 129 && events.back().event.Data.MegaMission.Whom.ID == 250 && cache.counts[19] == 128);
+    for (size_t i = headerSize + 1; i < packet.size(); ++i) {
+        auto saved = cache; auto outputSize = events.size();
+        Check(!NetworkEvents::Decode(std::span(packet).first(i), lengths, cache, events));
+        Check(cache.counts == saved.counts && events.size() == outputSize);
+    }
+    auto reuse = Header(); reuse.push_back(EventClass::MEGAMISSION); reuse.push_back(0); Append(reuse, &mission, sizeof(mission));
+    Check(NetworkEvents::Decode(reuse, lengths, cache, events) && events.size() == 129);
+    NetworkEvents::Cache empty;
+    Check(!NetworkEvents::Decode(reuse, lengths, empty, events));
+    auto corrupt = packet; corrupt[headerSize + 1] = 129;
+    Check(!NetworkEvents::Decode(corrupt, lengths, cache, events));
+    corrupt = packet; corrupt[headerSize + 2 + offsetof(decltype(mission), Slot)] = 8;
+    Check(!NetworkEvents::Decode(corrupt, lengths, cache, events));
+    corrupt = Header(); corrupt[offsetof(EventClass, ID)] = 8;
+    Check(!NetworkEvents::Decode(corrupt, lengths, cache, events));
+    auto variable = Header(); variable.push_back(EventClass::ADDPLAYER);
+    std::uint32_t size = 3; Append(variable, &size, 4); variable.insert(variable.end(), {9,8,7});
+    variable.push_back(EventClass::RESPONSE_TIME); variable.push_back(42);
+    Check(NetworkEvents::Decode(variable, lengths, cache, events));
+    Check(events.size() == 3 && events[1].payload[2] == 7 && events[1].event.Data.Variable.Pointer == nullptr && events[2].event.Data.FrameInfo.Delay == 42);
+    variable.push_back(255); Check(!NetworkEvents::Decode(variable, lengths, cache, events));
+    auto noPayload = Header(); noPayload.push_back(EventClass::ADDPLAYER); size = 0xffffffff;
+    Append(noPayload, &size, 4); Check(!NetworkEvents::Decode(noPayload, lengths, cache, events));
+    std::puts("x64 compressed events: 128-unit runs, reuse, payloads, truncation and invalid indices passed");
+}

@@ -8,6 +8,7 @@
 #include "queue.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "eventpacket.h"
+#include "network/compressed_events.h"
 #include <memory>
 #endif
 #include "_keyboar.h"
@@ -3773,11 +3774,20 @@ static int Extract_Uncompressed_Events(void * buf, int bufsize)
 // FUNCTION: GAMEMD 0x0064B660
 int __fastcall Add_Compressed_Events(void * buf, int bufsize, int frame_delay, int size, int cap, int * added)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!added) return size;
+	*added = 0;
+	if (!buf || size < 0 || bufsize < size || cap < 0) return size;
+#endif
 	int num = 0;
 	unsigned char eventtype;
 	EventClass prevevent;
 	int datasize;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	std::uint64_t storedsize;
+#else
 	int storedsize;
+#endif
 	unsigned char * unitsptr = 0;
 	unsigned char numunits = 0;
 	bool missiondup = false;
@@ -3796,16 +3806,28 @@ int __fastcall Add_Compressed_Events(void * buf, int bufsize, int frame_delay, i
 
 	while (OutList.Count && num < cap) {
 		eventtype = OutList.First().Type;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (eventtype >= EventClass::LAST_EVENT) break;
+		if (eventtype == EventClass::ADDPLAYER && OutList.First().Data.Variable.Size && !OutList.First().Data.Variable.Pointer) break;
+#endif
 		datasize = EventClass::EventLength[eventtype];
 		if (eventtype == 0x1F) {
+			#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			storedsize = static_cast<std::uint64_t>(datasize) + 1 + OutList.First().Data.Variable.Size;
+#else
 			storedsize = datasize + 1 + OutList.First().Data.Variable.Size;
+#endif
 		} else {
 			storedsize = datasize + 1;
 		}
 
 		if (prevevent.Type == 4) {
 			if (eventtype == 4) {
+				#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!cached && numunits < 128 &&
+#else
 				if (!cached &&
+#endif
 					(mission = OutList.First().Data.MegaMission.Mission) ==
 						(char)prevevent.Data.MegaMission.Mission &&
 					(OutList.First().Data.MegaMission.Target == prevevent.Data.MegaMission.Target) &&
@@ -3949,6 +3971,38 @@ xTargetClass DAT_00AFA468[64][128];
 extern wchar_t DAT_00887734[];
 
 // FUNCTION: GAMEMD 0x0064BDD0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+int __fastcall Extract_Compressed_Events(void * buf, int bufsize)
+{
+	if (!buf || bufsize <= 0) return -1;
+	try {
+		NetworkEvents::Cache cache;
+		std::copy_n(SavedUnitCounts, 64, cache.counts.begin());
+		std::memcpy(cache.targets, DAT_00AFA468, sizeof(cache.targets));
+		std::vector<NetworkEvents::Decoded> decoded;
+		if (!NetworkEvents::Decode({static_cast<const std::uint8_t *>(buf), static_cast<size_t>(bufsize)},
+			EventClass::EventLength, cache, decoded)) return -1;
+		if (decoded.size() > static_cast<size_t>(MAX_EVENTS * 2 - DoList.Count)) return -1;
+		std::vector<std::unique_ptr<char[]>> owned(decoded.size());
+		for (size_t i = 0; i < decoded.size(); ++i) {
+			if (!decoded[i].payload.empty()) {
+				owned[i] = std::make_unique<char[]>(decoded[i].payload.size());
+				std::memcpy(owned[i].get(), decoded[i].payload.data(), decoded[i].payload.size());
+				decoded[i].event.Data.Variable.Pointer = owned[i].get();
+			}
+		}
+		for (size_t i = 0; i < decoded.size(); ++i) {
+			if (!DoList.Add(decoded[i].event)) return -1;
+			owned[i].release();
+		}
+		std::copy(cache.counts.begin(), cache.counts.end(), SavedUnitCounts);
+		std::memcpy(DAT_00AFA468, cache.targets, sizeof(cache.targets));
+		return static_cast<int>(decoded.size());
+	} catch (const std::bad_alloc &) {
+		return -1;
+	}
+}
+#else
 int __fastcall Extract_Compressed_Events(void * buf, int bufsize)
 {
 	int pos = 0;
@@ -4114,6 +4168,8 @@ int __fastcall Extract_Compressed_Events(void * buf, int bufsize)
 
 	return(count);
 }
+
+#endif
 
 #include "_surface.h"
 #include "win.h"

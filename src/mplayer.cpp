@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "../modern/dialog_data.h"
+#endif
 #include <math.h>
 #include "mplayer.h"
 #include "_surface.h"
@@ -52,13 +55,28 @@ namespace UI { int __fastcall StandardWndProc(HWND window, UINT message, WPARAM 
 // _$E66
 
 // FUNCTION: GAMEMD 0x005C6080
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Surrender_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK Surrender_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, IDCANCEL)) return TRUE;
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	int rc = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 
 	if (rc == 0) {
 		if (message == WM_COMMAND) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (auto* result = DialogData::Context<int>(window)) *result = LOWORD(wparam);
+#else
 			*(int *)GetWindowLong(window, DWL_USER) = LOWORD(wparam);
+#endif
 		}
 		return 0;
 	}

@@ -1056,7 +1056,15 @@ void Multiplayer_Debug_Print(bool)
 
 	if (DAT_008373A0 != -1) {
 		double seconds = (double)DAT_008373A0 * 0.001;
+		#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		{
+			Rect bounds = Rect(0, 0, 500, 15);
+			Point2D position(100, 0);
+			Fancy_Text_Print_Wide(L"%.2f", CompositeSurface, &bounds, &position, ColorSchemes[GadgetClass::Get_Color_Scheme()], 0x1F, TextPrintType(6), seconds, Scen->ScenarioName);
+		}
+		#else
 		Fancy_Text_Print_Wide(L"%.2f", CompositeSurface, &Rect(0, 0, 500, 15), &Point2D(100, 0), ColorSchemes[GadgetClass::Get_Color_Scheme()], 0x1F, TextPrintType(6), seconds, Scen->ScenarioName);
+		#endif
 	}
 
 	if (Session.DrawMPDebugStats && Session.Type != GAME_NORMAL && Session.Type != GAME_MODEM && Session.Type != GAME_NULL_MODEM) {
@@ -1065,31 +1073,107 @@ void Multiplayer_Debug_Print(bool)
 		surface->Fill_Rect(Rect(0, 300, 639, 230), 0);
 
 		swprintf(buffer, L"Frame : %d", Frame);
+		#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		{
+			Rect bounds = surface->Get_Rect();
+			Point2D position(0, 302);
+			Fancy_Text_Print_Wide(buffer, surface, &bounds, &position, Fetch_Scheme_By_Name("Grey"), 0, TextPrintType(0x19));
+		}
+		#else
 		Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(0, 302), Fetch_Scheme_By_Name("Grey"), 0, TextPrintType(0x19));
+		#endif
 
 		swprintf(buffer, L"FPS : %d", FPSCounter::CurrentFrameRate);
+		#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		{
+			Rect bounds = surface->Get_Rect();
+			Point2D position(0, 312);
+			Fancy_Text_Print_Wide(buffer, surface, &bounds, &position, Fetch_Scheme_By_Name("Grey"), 0, TextPrintType(0x19));
+		}
+		#else
 		Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(0, 312), Fetch_Scheme_By_Name("Grey"), 0, TextPrintType(0x19));
+		#endif
 
 		swprintf(buffer, L"MaxAhead : %d", Session.MaxAhead);
+		#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		{
+			Rect bounds = surface->Get_Rect();
+			Point2D position(0, 322);
+			Fancy_Text_Print_Wide(buffer, surface, &bounds, &position, Fetch_Scheme_By_Name("Grey"), 0, TextPrintType(0x19));
+		}
+		#else
 		Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(0, 322), Fetch_Scheme_By_Name("Grey"), 0, TextPrintType(0x19));
+		#endif
 
 		swprintf(buffer, L"Resp Time : %d ms", (int)(Ipx.Response_Time() * 1000) / TIMER_SECOND);
+		#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		{
+			Rect bounds = surface->Get_Rect();
+			Point2D position(0, 332);
+			Fancy_Text_Print_Wide(buffer, surface, &bounds, &position, Fetch_Scheme_By_Name("Grey"), 0, TextPrintType(0x19));
+		}
+		#else
 		Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(0, 332), Fetch_Scheme_By_Name("Grey"), 0, TextPrintType(0x19));
+		#endif
 
 		swprintf(buffer, L"Req fps : %d", Session.DesiredFrameRate);
+		#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		{
+			Rect bounds = surface->Get_Rect();
+			Point2D position(0, 342);
+			Fancy_Text_Print_Wide(buffer, surface, &bounds, &position, Fetch_Scheme_By_Name("Grey"), 0, TextPrintType(0x19));
+		}
+		#else
 		Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(0, 342), Fetch_Scheme_By_Name("Grey"), 0, TextPrintType(0x19));
+		#endif
 
 		swprintf(buffer, L"Process : %d", Session.Players[0]->Player.ProcessTime);
+		#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		{
+			Rect bounds = surface->Get_Rect();
+			Point2D position(0, 352);
+			Fancy_Text_Print_Wide(buffer, surface, &bounds, &position, Fetch_Scheme_By_Name("Grey"), 0, TextPrintType(0x19));
+		}
+		#else
 		Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(0, 352), Fetch_Scheme_By_Name("Grey"), 0, TextPrintType(0x19));
+		#endif
 
 		swprintf(buffer, L"Rout resp: %d", (unsigned)(Session.RouterResponseTime * 1000) / TIMER_SECOND);
+		#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		{
+			Rect bounds = surface->Get_Rect();
+			Point2D position(0, 362);
+			Fancy_Text_Print_Wide(buffer, surface, &bounds, &position, Fetch_Scheme_By_Name("Grey"), 0, TextPrintType(0x19));
+		}
+		#else
 		Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(0, 362), Fetch_Scheme_By_Name("Grey"), 0, TextPrintType(0x19));
+		#endif
 
+		#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		swprintf(buffer, L"NFT : %d", static_cast<int>(NetFrameTimer));
+#else
 		swprintf(buffer, L"NFT : %d", NetFrameTimer);
+#endif
+		#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		{
+			Rect bounds = surface->Get_Rect();
+			Point2D position(0, 372);
+			Fancy_Text_Print_Wide(buffer, surface, &bounds, &position, Fetch_Scheme_By_Name("Grey"), 0, TextPrintType(0x19));
+		}
+		#else
 		Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(0, 372), Fetch_Scheme_By_Name("Grey"), 0, TextPrintType(0x19));
+		#endif
 
 		swprintf(buffer, L"LNFT : %d", DAT_00ABCE04);
+		#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		{
+			Rect bounds = surface->Get_Rect();
+			Point2D position(0, 382);
+			Fancy_Text_Print_Wide(buffer, surface, &bounds, &position, Fetch_Scheme_By_Name("Grey"), 0, TextPrintType(0x19));
+		}
+		#else
 		Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(0, 382), Fetch_Scheme_By_Name("Grey"), 0, TextPrintType(0x19));
+		#endif
 
 		Ipx.Multiplayer_Debug_Print();
 		MouseCursor->Show_Mouse();

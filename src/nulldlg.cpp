@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "../modern/dialog_data.h"
+#endif
 #undef LoadString
 #include "nulldlg.h"
 #include "_map.h"
@@ -64,7 +67,11 @@ namespace UI { HWND __fastcall BeginDialog(int resource, DLGPROC proc, int param
 // SYNTHETIC: GAMEMD 0x005EF4C0 SYMBOL
 // _$E105
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Select_Serial_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 BOOL CALLBACK Select_Serial_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 void Select_Serial_On_INITDIALOG(HWND window);
 void Modem_Echo(char c);
 bool Reconnect_Null_Modem(void);
@@ -83,10 +90,16 @@ GameType Select_Serial_Dialog(void)
 	GameType retval = (GameType)-1;
 	SerialSettingsType *settings;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HWND dialog = UI::BeginDialogWithContext(IDD_SELECT_SERIAL, Select_Serial_Dialog_Proc, 0, &rc);
+#else
 	HWND dialog = UI::BeginDialog(IDD_SELECT_SERIAL, Select_Serial_Dialog_Proc, 0);
+#endif
 
 	if (dialog) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		SetWindowLong(dialog, DWL_USER, (LONG)&rc);
+#endif
 		OwnerDraw::Move_Dialog(dialog, -1, ((HiddenSurface->Get_Height() - 400) / 2) + 147);
 		OwnerDraw::Display_Dialog(dialog);
 
@@ -251,14 +264,28 @@ GameType Select_Serial_Dialog(void)
 }
 
 // FUNCTION: GAMEMD 0x005EFF00
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Select_Serial_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK Select_Serial_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
 	int *retval;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, IDCANCEL)) return TRUE;
+	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	int rc = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 	if (rc == 0) {
 		switch (message) {
 			case WM_COMMAND:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				retval = DialogData::Context<int>(window);
+				if (!retval) return FALSE;
+#else
 				retval = (int *)GetWindowLong(window, DWL_USER);
+#endif
 				if (wparam == 2 || wparam > IDC_DISCONNECT_MESSAGES && wparam <= IDC_SERIAL_NULLMODEM) {
 					*retval = wparam;
 				}

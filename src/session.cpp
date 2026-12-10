@@ -1910,9 +1910,13 @@ int SessionClass::Player_To_Slot(int index)
 	char * a;
 	char * b;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	for (NodeNameType ** slot = Session.Slots; slot < Session.Slots + 8; i++, slot++) {
+#else
 	for (NodeNameType ** slot = Session.Slots;
 		 (int)slot < (int)&Session.Slots[8];
 		 i++, slot++) {
+#endif
 		node = *slot;
 		a = FUN_007350C0(Session.Players[index]->Name);
 		b = FUN_007350C0(node->Name);
@@ -1927,7 +1931,11 @@ int SessionClass::Player_To_Slot(int index)
 int SessionClass::FUN_0069BCC0(char const * name)
 {
 	int i = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	for (NodeNameType ** slot = Session.Slots; slot < Session.Slots + 8; slot++, i++) {
+#else
 	for (NodeNameType ** slot = Session.Slots; (int)slot < (int)&Session.Slots[8]; slot++, i++) {
+#endif
 		if (stricmp(name, FUN_007350C0((*slot)->Name)) == 0) {
 			return i;
 		}
@@ -1953,6 +1961,9 @@ extern WinsockInterfaceClass * PacketTransport;
 void SessionClass::FUN_0069BD60(void)
 {
 	int player;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int i;
+#endif
 	unsigned short port_offset = 1;
 	DynamicVectorClass<NodeNameType *> ordered;
 

@@ -2834,7 +2834,7 @@ Cell MapClass::Nearby_Location(Cell const &cell, SpeedType speed, int zone, MZon
 				    ((MapClass *)this)
 				        ->Is_Clear_To_Move(newcell, dimensions.X, dimensions.Y, speed, zone, check, -1, checkbridge,
 				                           checkoverlay)) {
-					if (!checkheight || abs(height - 4 * cellptr->IsUnderBridge - cellptr->Height) < 2) {
+					if (!checkheight || abs(height - BRIDGE_CELL_HEIGHT * static_cast<int>(cellptr->IsUnderBridge) - cellptr->Height) < 2) {
 						if ((!checkburrow || cellptr->Can_Burrow_Here()) &&
 						    (allowunderbridge || !cellptr->IsUnderBridge)) {
 							if (!buildable || ((MapClass *)this)->Is_Area_Available(area, -1)) {
@@ -2863,7 +2863,7 @@ Cell MapClass::Nearby_Location(Cell const &cell, SpeedType speed, int zone, MZon
 				    ((MapClass *)this)
 				        ->Is_Clear_To_Move(newcell, dimensions.X, dimensions.Y, speed, zone, check, -1, checkbridge,
 				                           checkoverlay)) {
-					if (!checkheight || abs(height - 4 * cellptr->IsUnderBridge - cellptr->Height) < 2) {
+					if (!checkheight || abs(height - BRIDGE_CELL_HEIGHT * static_cast<int>(cellptr->IsUnderBridge) - cellptr->Height) < 2) {
 						if ((!checkburrow || cellptr->Can_Burrow_Here()) &&
 						    (allowunderbridge || !cellptr->IsUnderBridge)) {
 							if (!buildable || ((MapClass *)this)->Is_Area_Available(area, -1)) {
@@ -2899,7 +2899,7 @@ Cell MapClass::Nearby_Location(Cell const &cell, SpeedType speed, int zone, MZon
 				    ((MapClass *)this)
 				        ->Is_Clear_To_Move(newcell, dimensions.X, dimensions.Y, speed, zone, check, -1, checkbridge,
 				                           checkoverlay)) {
-					if (!checkheight || abs(height - 4 * cellptr->IsUnderBridge - cellptr->Height) < 2) {
+					if (!checkheight || abs(height - BRIDGE_CELL_HEIGHT * static_cast<int>(cellptr->IsUnderBridge) - cellptr->Height) < 2) {
 						if ((!checkburrow || cellptr->Can_Burrow_Here()) &&
 						    (allowunderbridge || !cellptr->IsUnderBridge)) {
 							if (!buildable || ((MapClass *)this)->Is_Area_Available(area, -1)) {
@@ -2925,7 +2925,7 @@ Cell MapClass::Nearby_Location(Cell const &cell, SpeedType speed, int zone, MZon
 			if (In_Local_Radar(cellptr, true) && ((MapClass *)this)
 			                                         ->Is_Clear_To_Move(newcell, dimensions.X, dimensions.Y, speed,
 			                                                            zone, check, -1, checkbridge, checkoverlay)) {
-				if (!checkheight || abs(height - 4 * cellptr->IsUnderBridge - cellptr->Height) < 2) {
+				if (!checkheight || abs(height - BRIDGE_CELL_HEIGHT * static_cast<int>(cellptr->IsUnderBridge) - cellptr->Height) < 2) {
 					if ((!checkburrow || cellptr->Can_Burrow_Here()) && (allowunderbridge || !cellptr->IsUnderBridge)) {
 						if (!buildable || ((MapClass *)this)->Is_Area_Available(area, -1)) {
 							candidates[count++] = newcell;
@@ -11182,6 +11182,8 @@ void __fastcall FUN_00588AC0(MapClass * map)
 // TEMPLATE: GAMEMD 0x00589E00
 // ?ID@?$VectorClass@PAVCellClass@@@@UAEHPBQAVCellClass@@@Z
 
+#ifndef YR_MODERN_BUILD
+// Modern compilers instantiate the equivalent indexed insertion in hashtable.h.
 // TEMPLATE: GAMEMD 0x00589E20
 // ?Add_Object@?$HashTableClass@IUSubzoneConnectionStruct@@@@QAE_NHABU?$HashObject@IUSubzoneConnectionStruct@@@@@Z
 bool HashTableClass<unsigned int, SubzoneConnectionStruct>::Add_Object(int bucket_index, ObjectType const & object)
@@ -11198,6 +11200,7 @@ bool HashTableClass<unsigned int, SubzoneConnectionStruct>::Add_Object(int bucke
 	bucket.Add(object);
 	return(true);
 }
+#endif
 
 // TEMPLATE: GAMEMD 0x00589EB0
 // ??8?$VectorClass@W4PassabilityType@@@@UBE_NABV0@@Z

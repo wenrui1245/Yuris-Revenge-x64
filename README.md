@@ -36,6 +36,10 @@ module order, it already places 19,107 of 19,353 functions in the original's ord
 updated on every push:
 https://bytematch.dev/gibbo101/ra2-decomp
 
+## Modern MSVC port
+
+See the [Visual Studio 2026 build](modern/README.md) and the [x64 migration checklist](modern/MIGRATION.md).
+
 ## Getting started
 
 1. Run `tools/setup_toolchain.sh`. It fetches Visual C++ 6.0 with Service Pack 3, sets it

@@ -9,6 +9,10 @@
 #include "lcw.h"
 #include <cstring>
 
+#ifdef YR_MODERN_BUILD
+#include "lcw_codec.h"
+#endif
+
 // FUNCTION: GAMEMD 0x00551FF0
 LCWPipe::LCWPipe(CompControl control, int blocksize) :
 		Control(control),
@@ -19,6 +23,9 @@ LCWPipe::LCWPipe(CompControl control, int blocksize) :
 {
 	int margin = BlockSize/128+1;
 	SafetyMargin = margin < 128 ? 128 : margin;
+#ifdef YR_MODERN_BUILD
+	SafetyMargin = static_cast<int>(LCW::EncodedCapacity(BlockSize) - BlockSize);
+#endif
 	Buffer = new char[BlockSize+SafetyMargin];
 	Buffer2 = new char[BlockSize+SafetyMargin];
 	BlockHeader.CompCount = 0xFFFF;
@@ -57,6 +64,13 @@ int LCWPipe::Put(void const * source, int slen)
 				if (Counter == sizeof(BlockHeader)) {
 					memmove(&BlockHeader, Buffer, sizeof(BlockHeader));
 					Counter = 0;
+#ifdef YR_MODERN_BUILD
+					if (BlockHeader.CompCount == 0 || BlockHeader.CompCount == 0xffff
+						|| BlockHeader.CompCount > BlockSize + SafetyMargin || BlockHeader.UncompCount > BlockSize) {
+						BlockHeader.CompCount = 0xffff;
+						return total;
+					}
+#endif
 				}
 			}
 
@@ -69,7 +83,18 @@ int LCWPipe::Put(void const * source, int slen)
 				Counter += len;
 
 				if (Counter == BlockHeader.CompCount) {
+#ifdef YR_MODERN_BUILD
+					const int decoded = LCW::Decode(
+						{reinterpret_cast<const std::uint8_t*>(Buffer), BlockHeader.CompCount},
+						{reinterpret_cast<std::uint8_t*>(Buffer2), BlockHeader.UncompCount});
+					if (decoded != BlockHeader.UncompCount) {
+						Counter = 0;
+						BlockHeader.CompCount = 0xffff;
+						return total;
+					}
+#else
 					LCW_Uncomp(Buffer, Buffer2);
+#endif
 					total += BASECLASS::Put(Buffer2, BlockHeader.UncompCount);
 					Counter = 0;
 					BlockHeader.CompCount = 0xFFFF;

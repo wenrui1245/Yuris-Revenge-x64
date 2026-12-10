@@ -1,0 +1,35 @@
+# Modern Windows port
+
+The Visual Studio 2026 presets use the v145 toolset. The default x64
+target builds the LCW block codec, the existing Pipe and Straw
+stream classes, and the CRC implementation. The Win32 preset builds
+the same code as an architecture comparison.
+
+Use Visual Studio 2026 with the Desktop development with C++ workload,
+MSVC v145, a Windows SDK, and CMake 4.2 or newer. The default header
+input is the TibSun checkout under `reference/tibsun/code`. The upstream
+toolchain setup pins that checkout to
+`dbfbfbfaac40364ce7e1cd8fad7bcade5c6fb0d4`. Supply
+`-DTIBSUN_CODE_DIR=<checkout>/code` when using an existing checkout.
+
+From a Developer PowerShell for Visual Studio:
+
+```powershell
+cmake --preset v145-x64
+cmake --build --preset v145-x64
+ctest --preset v145-x64
+```
+
+The check executable is `yr_modern_check.exe`. It exercises LCW opcode
+fixtures, malformed blocks, multi-block Pipe/Straw round trips, and CRC32.
+The CMake targets require no game EXE, assets, or Syringe. The original
+VC6 source-matching and link commands still select the original LCW code.
+
+The x64 port does not currently build a playable executable. The game
+still has x86 drawing and audio assembly, 32-bit assumptions in
+pointer handling and serialisation, and imports from the original
+32-bit Bink DLL. Port code that uses these dependencies before adding
+those modules to the x64 link. Preserve on-disk field widths regardless
+of process pointer size.
+
+See the [x64 migration checklist](MIGRATION.md) for current work items.

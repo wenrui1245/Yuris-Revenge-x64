@@ -1,0 +1,38 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 4, "minor": 2, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "v145-x64",
+      "displayName": "Visual Studio 2026 v145 x64",
+      "generator": "Visual Studio 18 2026",
+      "architecture": "x64",
+      "toolset": "v145",
+      "binaryDir": "${sourceDir}/build/${presetName}"
+    },
+    {
+      "name": "v145-win32",
+      "displayName": "Visual Studio 2026 v145 Win32",
+      "inherits": "v145-x64",
+      "architecture": "Win32"
+    }
+  ],
+  "buildPresets": [
+    { "name": "v145-x64", "configurePreset": "v145-x64", "configuration": "Release" },
+    { "name": "v145-win32", "configurePreset": "v145-win32", "configuration": "Release" }
+  ],
+  "testPresets": [
+    {
+      "name": "v145-x64",
+      "configurePreset": "v145-x64",
+      "configuration": "Release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "v145-win32",
+      "configurePreset": "v145-win32",
+      "configuration": "Release",
+      "output": { "outputOnFailure": true }
+    }
+  ]
+}

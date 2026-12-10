@@ -1,0 +1,61 @@
+cmake_minimum_required(VERSION 3.24)
+project(yr_modern LANGUAGES CXX)
+
+if(NOT MSVC OR NOT WIN32)
+    message(FATAL_ERROR "This port currently targets Windows with MSVC.")
+endif()
+
+set(TIBSUN_CODE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/reference/tibsun/code" CACHE PATH
+    "Path to the OpenTS TibSun code directory used by ra2-decomp")
+if(NOT EXISTS "${TIBSUN_CODE_DIR}/always.h")
+    message(FATAL_ERROR "Set TIBSUN_CODE_DIR to the pinned TibSun checkout's code directory.")
+endif()
+
+# Copy as one include tree, matching tools/check.py's quote-include precedence.
+# Strip the VC6-only override shim from the generated header for modern C++.
+set(legacy_headers "${CMAKE_CURRENT_BINARY_DIR}/legacy-headers")
+file(GLOB_RECURSE inherited_headers CONFIGURE_DEPENDS RELATIVE "${TIBSUN_CODE_DIR}"
+    "${TIBSUN_CODE_DIR}/*.h" "${TIBSUN_CODE_DIR}/*.hpp"
+    "${TIBSUN_CODE_DIR}/*.hh" "${TIBSUN_CODE_DIR}/*.inl")
+set(game_header_dir "${CMAKE_CURRENT_SOURCE_DIR}/include")
+file(GLOB_RECURSE game_headers CONFIGURE_DEPENDS RELATIVE "${game_header_dir}"
+    "${game_header_dir}/*.h" "${game_header_dir}/*.hpp"
+    "${game_header_dir}/*.hh" "${game_header_dir}/*.inl")
+set(headers ${inherited_headers} ${game_headers})
+list(REMOVE_DUPLICATES headers)
+foreach(header IN LISTS headers)
+    if(EXISTS "${game_header_dir}/${header}")
+        set(source "${game_header_dir}/${header}")
+    else()
+        set(source "${TIBSUN_CODE_DIR}/${header}")
+    endif()
+    if(header STREQUAL "always.h")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
+        file(READ "${source}" always_header)
+        string(REPLACE "#define override" "// Native C++ override" always_header "${always_header}")
+        file(CONFIGURE OUTPUT "${legacy_headers}/always.h" CONTENT "${always_header}" @ONLY)
+    else()
+        configure_file("${source}" "${legacy_headers}/${header}" COPYONLY)
+    endif()
+endforeach()
+
+add_library(yr_modern_core STATIC
+    modern/lcw_codec.cpp
+    src/crc.cpp
+    src/lcwpipe.cpp
+    src/lcwstraw.cpp
+    src/pipe.cpp
+    src/straw.cpp
+)
+target_compile_features(yr_modern_core PUBLIC cxx_std_20)
+target_compile_definitions(yr_modern_core PRIVATE
+    WIN32 YR_MODERN_BUILD _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
+target_include_directories(yr_modern_core PUBLIC modern PRIVATE "${legacy_headers}")
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(yr_modern_check modern/core_check.cpp)
+    target_link_libraries(yr_modern_check PRIVATE yr_modern_core)
+    target_include_directories(yr_modern_check PRIVATE "${legacy_headers}")
+    add_test(NAME yr_modern_check COMMAND yr_modern_check)
+endif()

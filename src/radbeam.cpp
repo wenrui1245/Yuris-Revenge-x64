@@ -92,7 +92,11 @@ void RadBeam::Update_All(void)
 		drop = count * excess;
 	drop /= active;
 	double inverse_rate = 1.0 / rate;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	for (int i = total - 1; i >= 0; --i) {
+#else
 	for (i = total - 1; i >= 0; --i) {
+#endif
 		RadBeam * beam = RadBeamArray[i];
 		bool finished;
 		if (beam->Type == 1) {

@@ -17,6 +17,7 @@ class BSurface;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 void Set_Mouse_Focus(bool focused);
 bool Stop_Mouse_Polling(void);
+void Paint_Window_Surface(DSurface &surface, HDC target, RECT const &area);
 
 #endif
 class WWMouseClass : public Mouse {

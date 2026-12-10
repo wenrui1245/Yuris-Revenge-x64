@@ -852,7 +852,11 @@ void ScoreClass::Draw(void)
 {
 	RECT r;
 	GetClientRect(MainWindow, &r);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	DSurface::Client_To_Surface(MainWindow, (LPPOINT)&r);
+#else
 	ClientToScreen(MainWindow, (LPPOINT)&r);
+#endif
 
 	Rect rect1(XPos + r.left, YPos + r.top, 640, 400);
 	Rect rect2(XPos, YPos, 640, 400);

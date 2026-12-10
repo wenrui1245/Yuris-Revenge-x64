@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "dsurface.h"
+#endif
 #include "msengine.h"
 #include "_surface.h"
 #include "_xmouse.h"
@@ -245,7 +248,11 @@ void MSEngine::Blit_All(Surface * surface)
 	if (RectCount > 0) {
 
 		GetClientRect(MainWindow, (LPRECT)&client_rect);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		DSurface::Client_To_Surface(MainWindow, (LPPOINT)&client_rect.left);
+#else
 		ClientToScreen(MainWindow, (LPPOINT)&client_rect.left);
+#endif
 
 		if (MouseCursor) {
 			MouseCursor->Draw_Mouse(surface);
@@ -274,7 +281,11 @@ void MSEngine::Blit_Rect(Surface * surface, Rect const & rect)
 	if (rect.Is_Valid()) {
 
 		GetClientRect(MainWindow, (LPRECT)&client_rect);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		DSurface::Client_To_Surface(MainWindow, (LPPOINT)&client_rect.left);
+#else
 		ClientToScreen(MainWindow, (LPPOINT)&client_rect.left);
+#endif
 
 		if (MouseCursor) {
 			MouseCursor->Draw_Mouse(surface);

@@ -996,14 +996,16 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		VisibleSurface = DSurface::Create_Primary();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Trace_Startup("Primary surface created", VisibleSurface ? S_OK : E_FAIL);
-#endif
+		int bpp = VisibleSurface ? VisibleSurface->Bytes_Per_Pixel() : 0;
+#else
 		int bpp = VisibleSurface->Bytes_Per_Pixel();
+#endif
 		HicolorFlag = bpp == 2;
 		if (!HicolorFlag) {
 			Wide_Message_Box(MainWindow, START_TEXT("TXT_INVALIDMODE", 0x8c5), START_TEXT("TXT_SHORT_TITLE", 0x8c5), MB_ICONEXCLAMATION);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		delete cfile;
-		return Finish_Startup(EXIT_FAILURE);
+			delete cfile;
+			return Finish_Startup(EXIT_FAILURE);
 #else
 			Emergency_Exit();
 #endif
@@ -1027,6 +1029,12 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 			}
 		}
 		SurfacesRestored = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()) {
+			VideoModeBitsPerPixel = 16;
+			DirectDrawWrap::DoSmth = false;
+		}
+#endif
 		if (!WindowedMode) {
 			VisibleSurface->Fill(0);
 		}

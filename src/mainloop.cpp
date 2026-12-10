@@ -141,14 +141,22 @@ void Motion_Capture(void)
 
 		screen_pt.x = client_rect.left;
 		screen_pt.y = client_rect.top;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!DSurface::Client_To_Surface(MainWindow, &screen_pt)) {
+#else
 		if (!ClientToScreen(MainWindow, &screen_pt)) {
+#endif
 			return;
 		}
 
 		POINT screen_pt2;
 		screen_pt2.x = client_rect.right;
 		screen_pt2.y = client_rect.bottom;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!DSurface::Client_To_Surface(MainWindow, &screen_pt2)) {
+#else
 		if (!ClientToScreen(MainWindow, &screen_pt2)) {
+#endif
 			return;
 		}
 

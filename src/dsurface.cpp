@@ -18,14 +18,18 @@
 #include <math.h>
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include <cstddef>
+#include <limits>
+#include <memory>
 
 static bool Pixel_Lock_Released(HRESULT result)
 {
 	return result == DD_OK || result == DDERR_SURFACELOST || result == DDERR_NOTLOCKED;
 }
-#endif
 
+void Set_Palette_Surface(LPDIRECTDRAWSURFACE surface);
+#else
 LPDIRECTDRAWCLIPPER DSurface::Clipper;
+#endif
 
 // SYNTHETIC: GAMEMD 0x004BA390 SYMBOL
 // _$E2
@@ -34,6 +38,10 @@ extern LPDIRECTDRAW DirectDrawObject;
 LPDIRECTDRAWSURFACE PaletteSurface;
 extern bool WindowedMode;
 extern bool GameInFocus;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static DSurface *WindowSurface;
+static HWND WindowWithChildClippingDisabled;
+#endif
 namespace DirectDrawWrap { extern bool DoSmth; extern LPDIRECTDRAW lpDD; }
 LPDIRECTDRAW2 DAT_008A0E00;
 LPDIRECT3D2 DAT_008A0DF4;
@@ -64,6 +72,78 @@ int DSurface::GreenLeft = 0;
 unsigned short DSurface::HalfbrightMask = 0;
 unsigned short DSurface::QuarterbrightMask = 0;
 unsigned short DSurface::EighthbrightMask = 0;
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static void Set_RGB565_Surface_Format(DDSURFACEDESC &desc)
+{
+	desc.dwFlags |= DDSD_CAPS | DDSD_PIXELFORMAT;
+	desc.ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY;
+	desc.ddpfPixelFormat.dwSize = sizeof(desc.ddpfPixelFormat);
+	desc.ddpfPixelFormat.dwFlags = DDPF_RGB;
+	desc.ddpfPixelFormat.dwRGBBitCount = 16;
+	desc.ddpfPixelFormat.dwRBitMask = 0xF800;
+	desc.ddpfPixelFormat.dwGBitMask = 0x07E0;
+	desc.ddpfPixelFormat.dwBBitMask = 0x001F;
+}
+
+BOOL DSurface::Client_To_Surface(HWND window, POINT *point)
+{
+	return WindowSurface && window == MainWindow ? TRUE : ClientToScreen(window, point);
+}
+
+bool DSurface::Uses_Window_Presentation() const
+{
+	return this == WindowSurface;
+}
+
+void DSurface::Invalidate_Window(Rect const *area) const
+{
+	if (!Uses_Window_Presentation() || !MainWindow) return;
+	if (area) {
+		const RECT rect{area->X, area->Y, area->X + area->Width, area->Y + area->Height};
+		InvalidateRect(MainWindow, &rect, FALSE);
+	} else {
+		InvalidateRect(MainWindow, nullptr, FALSE);
+	}
+}
+
+bool DSurface::Paint_Window(HDC target, RECT const &area)
+{
+	if (!Uses_Window_Presentation() || !target) return false;
+	const Rect region = Intersect(Get_Rect(), Rect(area.left, area.top,
+		area.right - area.left, area.bottom - area.top));
+	if (!region.Is_Valid()) return true;
+
+	const HDC source = GetDC();
+	if (!source) return false;
+	const BOOL drawn = BitBlt(target, region.X, region.Y, region.Width, region.Height,
+		source, region.X, region.Y, SRCCOPY);
+	const bool released = ReleaseDC(source) != 0;
+	return drawn && released;
+}
+
+bool DSurface::Read_Surface_Description()
+{
+	if (!SurfacePtr) return false;
+
+	DDSURFACEDESC desc{};
+	desc.dwSize = sizeof(desc);
+	constexpr auto max_dimension = static_cast<DWORD>((std::numeric_limits<int>::max)());
+	if (SurfacePtr->GetSurfaceDesc(&desc) != DD_OK
+		|| !desc.dwWidth || desc.dwWidth > max_dimension
+		|| !desc.dwHeight || desc.dwHeight > max_dimension
+		|| !desc.ddpfPixelFormat.dwRGBBitCount) {
+		return false;
+	}
+
+	*Description = desc;
+	Width = static_cast<int>(desc.dwWidth);
+	Height = static_cast<int>(desc.dwHeight);
+	BytesPerPixel = (desc.ddpfPixelFormat.dwRGBBitCount + 7) / 8;
+	IsVideoRam = (desc.ddsCaps.dwCaps & DDSCAPS_VIDEOMEMORY) != 0;
+	return true;
+}
+#endif
 
 // SYNTHETIC: GAMEMD 0x004BA3B0 SYMBOL
 // _$E5
@@ -102,6 +182,9 @@ DSurface::DSurface(int width, int height, unsigned char system_memory, bool devi
 	SurfacePtr(NULL),
 	Description(NULL)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!DirectDrawObject || width <= 0 || height <= 0) return;
+#endif
 	Description = new DDSURFACEDESC;
 	if (Description != NULL) {
 		memset(Description, '\0', sizeof(DDSURFACEDESC));
@@ -117,8 +200,16 @@ DSurface::DSurface(int width, int height, unsigned char system_memory, bool devi
 			Description->ddsCaps.dwCaps = DDSCAPS_3DDEVICE | DDSCAPS_OFFSCREENPLAIN;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Description->ddsCaps.dwCaps |= DDSCAPS_OFFSCREENPLAIN;
+		if (WindowSurface) Set_RGB565_Surface_Format(*Description);
+		const HRESULT result = DirectDrawObject->CreateSurface(Description, &SurfacePtr, nullptr);
+		if (SurfacePtr && (result != DD_OK || !Read_Surface_Description())) {
+			SurfacePtr->Release();
+			SurfacePtr = nullptr;
+		}
+#else
 		DirectDrawObject->CreateSurface(Description, &SurfacePtr, NULL);
-
 		if (SurfacePtr != NULL) {
 			memset(Description, '\0', sizeof(DDSURFACEDESC));
 			Description->dwSize = sizeof(DDSURFACEDESC);
@@ -126,6 +217,7 @@ DSurface::DSurface(int width, int height, unsigned char system_memory, bool devi
 			BytesPerPixel = (Description->ddpfPixelFormat.dwRGBBitCount+7)/8;
 			IsVideoRam = ((Description->ddsCaps.dwCaps & DDSCAPS_VIDEOMEMORY) != 0);
 		}
+#endif
 	}
 }
 
@@ -133,16 +225,26 @@ DSurface::DSurface(int width, int height, unsigned char system_memory, bool devi
 DSurface::~DSurface(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Uses_Window_Presentation()) {
+		WindowSurface = nullptr;
+		if (MainWindow && MainWindow == WindowWithChildClippingDisabled) {
+			const LONG_PTR style = GetWindowLongPtr(MainWindow, GWL_STYLE);
+			SetWindowLongPtr(MainWindow, GWL_STYLE, style | WS_CLIPCHILDREN);
+		}
+		WindowWithChildClippingDisabled = nullptr;
+	}
+	if (SurfacePtr && SurfacePtr == PaletteSurface) Set_Palette_Surface(nullptr);
 	if (SurfacePtr) {
 		if (LockedDC) SurfacePtr->ReleaseDC(LockedDC);
 		else if (LockPtr) SurfacePtr->Unlock(LockPtr);
 	}
-#endif
+#else
 	if (IsPrimary && SurfacePtr != NULL && Clipper != NULL) {
 		SurfacePtr->SetClipper(NULL);
 		Clipper->Release();
 		Clipper = NULL;
 	}
+#endif
 
 	delete Description;
 	Description = NULL;
@@ -170,6 +272,15 @@ DSurface::DSurface(void) :
 DSurface * DSurface::Create_Primary(DSurface ** backsurface1)
 {
 	DebugString("DSurface::Create_Primary\n");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (backsurface1) *backsurface1 = nullptr;
+	if (!DirectDrawObject || PaletteSurface) return nullptr;
+
+	auto primary = std::make_unique<DSurface>();
+	std::unique_ptr<DSurface> backsurface;
+	auto *surface = primary.get();
+	if (backsurface1) backsurface = std::make_unique<DSurface>();
+#else
 	unsigned video_capabilities = Get_Video_Hardware_Capabilities();
 	AllowStretchBlits = false;
 	if ((video_capabilities & VIDEO_BLIT_STRETCH) != 0) {
@@ -181,6 +292,7 @@ DSurface * DSurface::Create_Primary(DSurface ** backsurface1)
 	}
 	DebugString("DSurface::AllowHWFill = %s\n", AllowHWFill == true ? "true" : "false");
 	DSurface * surface = new DSurface();
+#endif
 	int backcount = (backsurface1 != NULL) ? 1 : 0;
 	surface->Description->dwFlags = DDSD_CAPS;
 	surface->Description->ddsCaps.dwCaps = DDSCAPS_PRIMARYSURFACE;
@@ -191,6 +303,54 @@ DSurface * DSurface::Create_Primary(DSurface ** backsurface1)
 	}
 	DebugString("DSurface::Create_Primary - Creating surface\n");
 	HRESULT result = DirectDrawObject->CreateSurface(surface->Description, &surface->SurfacePtr, NULL);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (result == DD_OK && !surface->Read_Surface_Description()) result = DDERR_INVALIDPIXELFORMAT;
+
+	const bool window_presentation = result == DD_OK && WindowedMode && !backsurface
+		&& (surface->Bytes_Per_Pixel() == 3 || surface->Bytes_Per_Pixel() == 4);
+	if (window_presentation) {
+		// Legacy UI and cursor code both read and write the visible 16-bit surface.
+		DDSURFACEDESC desc{};
+		desc.dwSize = sizeof(desc);
+		desc.dwFlags = DDSD_WIDTH | DDSD_HEIGHT;
+		desc.dwWidth = surface->Width;
+		desc.dwHeight = surface->Height;
+		Set_RGB565_Surface_Format(desc);
+		surface->SurfacePtr->Release();
+		surface->SurfacePtr = nullptr;
+		result = DirectDrawObject->CreateSurface(&desc, &surface->SurfacePtr, nullptr);
+		if (result == DD_OK && (!surface->Read_Surface_Description() || surface->Bytes_Per_Pixel() != 2)) {
+			result = DDERR_INVALIDPIXELFORMAT;
+		}
+		if (result == DD_OK) {
+			const Rect bounds = surface->Get_Rect();
+			if (!surface->XSurface::Fill_Rect(bounds, bounds, 0)) result = DDERR_CANTLOCKSURFACE;
+		}
+	}
+
+	if (result == DD_OK && backsurface) {
+		DDSCAPS caps{};
+		caps.dwCaps = DDSCAPS_BACKBUFFER;
+		result = surface->SurfacePtr->GetAttachedSurface(&caps, &backsurface->SurfacePtr);
+		if (result == DD_OK && !backsurface->Read_Surface_Description()) result = DDERR_INVALIDPIXELFORMAT;
+	}
+
+	if (result == DD_OK && WindowedMode && !window_presentation) {
+		LPDIRECTDRAWCLIPPER clipper = nullptr;
+		result = DirectDrawObject->CreateClipper(0, &clipper, nullptr);
+		if (result == DD_OK) result = clipper->SetHWnd(0, MainWindow);
+		if (result == DD_OK) result = surface->SurfacePtr->SetClipper(clipper);
+		if (clipper) clipper->Release();
+	}
+
+	if (result == DD_OK) {
+		const unsigned caps = Get_Video_Hardware_Capabilities();
+		AllowStretchBlits = (caps & VIDEO_BLIT_STRETCH) != 0;
+		if (!(caps & VIDEO_COLOR_FILL)) AllowHWFill = false;
+		surface->IsPrimary = true;
+		PrimaryColorMode = COLORMODE_INVALID;
+		Set_Palette_Surface(surface->SurfacePtr);
+#else
 	if (result == DD_OK) {
 		DebugString("CreateSurface OK\n");
 		if (backcount > 0) {
@@ -219,6 +379,7 @@ DSurface * DSurface::Create_Primary(DSurface ** backsurface1)
 				surface->SurfacePtr->SetClipper(Clipper);
 			}
 		}
+#endif
 		memcpy(&PixelFormat, &surface->Description->ddpfPixelFormat, sizeof(DDPIXELFORMAT));
 		if (surface->Bytes_Per_Pixel() == 2) {
 			int index;
@@ -279,6 +440,23 @@ DSurface * DSurface::Create_Primary(DSurface ** backsurface1)
 			}
 		}
 		DebugString("DSurface::Create_Primary done\n");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (window_presentation) {
+			// The game draws its owner-drawn child controls into this same surface.
+			const LONG_PTR style = GetWindowLongPtr(MainWindow, GWL_STYLE);
+			if ((style & WS_CLIPCHILDREN)
+				&& SetWindowLongPtr(MainWindow, GWL_STYLE, style & ~WS_CLIPCHILDREN)) {
+				WindowWithChildClippingDisabled = MainWindow;
+			}
+			WindowSurface = surface;
+			surface->Invalidate_Window();
+		}
+		if (backsurface1) *backsurface1 = backsurface.release();
+		return primary.release();
+	}
+	DebugString("Primary surface setup failed: %08lX\n", result);
+	return nullptr;
+#else
 	} else {
 		Process_DD_Result(result, TRUE);
 		DebugString("CreateSurface failed with error code %08x\n", result);
@@ -286,6 +464,7 @@ DSurface * DSurface::Create_Primary(DSurface ** backsurface1)
 		surface = NULL;
 	}
 	return(surface);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004BAC60
@@ -301,6 +480,12 @@ DSurface::DSurface(LPDIRECTDRAWSURFACE surfaceptr) :
 		Description = new DDSURFACEDESC;
 		memset(Description, '\0', sizeof(DDSURFACEDESC));
 		Description->dwSize = sizeof(DDSURFACEDESC);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Read_Surface_Description()) {
+			SurfacePtr->Release();
+			SurfacePtr = nullptr;
+		}
+#else
 		HRESULT result = SurfacePtr->GetSurfaceDesc(Description);
 		if (result == DD_OK) {
 			BytesPerPixel = (Description->ddpfPixelFormat.dwRGBBitCount+7)/8;
@@ -308,6 +493,7 @@ DSurface::DSurface(LPDIRECTDRAWSURFACE surfaceptr) :
 			Width = Description->dwWidth;
 			Height = Description->dwHeight;
 		}
+#endif
 	}
 }
 
@@ -519,12 +705,19 @@ bool DSurface::Can_Blit(void) const
 bool DSurface::Unlock(void) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Unlock_Region(nullptr);
+}
+
+bool DSurface::Unlock_Region(Rect const *changed) const
+{
 	if (!LockCount || LockedDC) return false;
 	if (LockCount == 1) {
 		if (!Pixel_Lock_Released(SurfacePtr->Unlock(LockPtr))) return false;
 		LockPtr = nullptr;
 	}
-	return BASECLASS::Unlock();
+	const bool released = BASECLASS::Unlock();
+	if (LockCount == 0 && (!changed || changed->Is_Valid())) Invalidate_Window(changed);
+	return released;
 #else
 	Restore_Surface(this);
 	if (LockCount > 0) {
@@ -613,6 +806,11 @@ bool DSurface::Blit_From(Rect const & dcliprect, Rect const & destrect, Surface 
 			&& (&source == this || source.Restore_Check())) {
 			result = SurfacePtr->Blt(&xdestrect, source.SurfacePtr, &xsrcrect, DDBLT_WAIT, NULL);
 		}
+		if (result == DD_OK && Uses_Window_Presentation()) {
+			const Rect changed(xdestrect.left, xdestrect.top,
+				xdestrect.right - xdestrect.left, xdestrect.bottom - xdestrect.top);
+			Invalidate_Window(&changed);
+		}
 #endif
 		return(result == DD_OK);
 	}
@@ -653,6 +851,9 @@ bool DSurface::Fill_Rect(Rect const & cliprect, Rect const & fillrect, int color
 	fx.dwSize = sizeof(fx);
 	fx.dwFillColor = color;
 	HRESULT result = SurfacePtr->Blt(&rect, NULL, NULL, DDBLT_WAIT|DDBLT_COLORFILL, &fx);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (result == DD_OK) Invalidate_Window(&frect);
+#endif
 	return(result == DD_OK);
 }
 

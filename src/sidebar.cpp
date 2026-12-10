@@ -922,7 +922,11 @@ void SidebarClass::Blit_Sidebar(bool complete)
 		POINT scrnpt;
 		scrnpt.x = crect.left;
 		scrnpt.y = crect.top;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		DSurface::Client_To_Surface(MainWindow, &scrnpt);
+#else
 		ClientToScreen(MainWindow, &scrnpt);
+#endif
 
 		if (!IsToBlitSidebar && !complete) {
 			IsToBlitSidebar = false;

@@ -41,6 +41,8 @@ indexed blocks, half-resolution 4×4 indexed blocks, and 4×4 RGB555 blocks.
 It also checks nonzero draw origins, row padding, and invalid buffer bounds.
 The VQA buffer checks exercise allocation and the frame drawer's lock and
 unlock events, including a surface address above 4 GiB on x64.
+The video checks also cover both VQA LCW reference modes, in-place decoding,
+truncated packets, and the decoded sizes of codebooks, palettes, and indices.
 `yr_vqa_stream_check.exe` exercises the VQA loop cache, including cache
 replay, suspended reads, capacity checks, and resuming the backing stream.
 The CMake targets require no game EXE, assets, or Syringe. The original

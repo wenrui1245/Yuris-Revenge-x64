@@ -135,11 +135,12 @@ bool VqaVideo::Draw_Builtin_Full_Frame(const VQAHandleP& vqa, const VQAFrameNode
     const long codebookCapacity = (frame.Codebook->Flags & VQACBF_ALTPTR) ? vqa.CBBufferSize : vqa.Max_CB_Size;
     const long indexCapacity = (frame.Flags & VQAFRMF_ALTPTR) ? vqa.PtrBufferSize : vqa.Max_Ptr_Size;
     const long codebookSize = frame.Codebook->CodebookSize;
-    if (codebookSize < 0 || codebookSize > codebookCapacity || (!codebook && codebookSize) || indexCapacity < 0) {
+    if (codebookSize < 0 || codebookSize > codebookCapacity || (!codebook && codebookSize)
+        || frame.PointerSize < 0 || frame.PointerSize > indexCapacity) {
         return false;
     }
 
     const auto pixels = std::span(image, height * pitch).subspan(origin);
     return Decode_Full_Frame(format, {codebook, static_cast<std::size_t>(codebookSize)},
-        {indices, static_cast<std::size_t>(indexCapacity)}, pixels, drawer.BlocksPerRow, drawer.NumRows, pitch);
+        {indices, static_cast<std::size_t>(frame.PointerSize)}, pixels, drawer.BlocksPerRow, drawer.NumRows, pitch);
 }

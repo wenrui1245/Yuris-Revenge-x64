@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "lcw_codec.h"
 #include "vqa_buffer_callbacks.h"
 #include "vqa_full_frame.h"
+#include "vqa_lcw.h"
 
+#include <algorithm>
 #include <array>
 #include <iostream>
 #include <stdexcept>
@@ -85,6 +88,7 @@ void Check_Draw_Origin()
     VQAFrameNode frame{};
     frame.Codebook = &book;
     frame.Flags = VQAFRMF_ALTPTR;
+    frame.PointerSize = 2;
 
     const std::array<unsigned char, 16> codebook{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
     const std::array<unsigned char, 2> indices{};
@@ -195,6 +199,7 @@ void Check_Buffer_Callbacks()
     VQAFrameNode frame{};
     frame.Codebook = &book;
     frame.Pointers = indices.data();
+    frame.PointerSize = indices.size();
 
     surfaceEvents = {pixels, codebook.data()};
     VQA_UnVQFrame(&vqa, &frame);
@@ -205,6 +210,98 @@ void Check_Buffer_Callbacks()
     VQA_UnVQFrame(&vqa, &frame);
     Require(fallback == codebook && surfaceEvents.locks == 2 && surfaceEvents.unlocks == 2
         && surfaceEvents.codebooks == 1, "null locks still draw into the configured fallback buffer");
+}
+
+void Check_Vqa_Lcw()
+{
+    constexpr std::array<unsigned char, 14> relative{
+        0, 0x84, 'A', 'B', 'C', 'D', 0xc1, 4, 0, 0xff, 4, 0, 8, 0
+    };
+    constexpr std::array<unsigned char, 12> expected{
+        'A', 'B', 'C', 'D', 'A', 'B', 'C', 'D', 'A', 'B', 'C', 'D'
+    };
+    std::array<unsigned char, 16> output{};
+    Require(LCW::Decode_VQA(relative, output, true) == 12 && std::ranges::equal(expected, std::span(output).first(12)),
+        "old VQA streams accept a completed relative block without a terminator");
+    Require(LCW::Decode_VQA(relative, output, false) < 0
+        && LCW::Decode_VQA(std::span(relative).first(13), output, true) < 0,
+        "reject a missing modern terminator and a truncated relative reference");
+    Require(LCW::Decode_VQA(relative, std::span(output).first(11), false) == 11,
+        "VQA clips the final reference to the output limit");
+    constexpr std::array<unsigned char, 8> invalid{0, 0x81, 7, 0xff, 3, 0, 2, 0};
+    Require(LCW::Decode_VQA(invalid, output, true) < 0,
+        "reject a relative reference before the start of the output");
+    std::array<unsigned char, 8> overlap{0x81, 7, 0x84, 1, 2, 0, 0, 0};
+    const auto before = overlap;
+    Require(LCW::Decode_VQA(std::span(overlap).first(5), overlap, false) < 0 && overlap == before,
+        "leave the input packet intact after a failed in-place decode");
+}
+
+std::span<const unsigned char> lcwInput;
+
+long __cdecl Read_Lcw_Chunk(VQAHandle*, long action, void* buffer, long size)
+{
+    if (action != VQACMD_READ || size < 0 || static_cast<std::size_t>(size) > lcwInput.size()) return 1;
+    std::ranges::copy(lcwInput.first(size), static_cast<unsigned char*>(buffer));
+    lcwInput = lcwInput.subspan(size);
+    return 0;
+}
+
+void Check_Prepare_Lcw_Frame()
+{
+    constexpr std::array<unsigned char, 9> encodedBook{0x84, 1, 2, 3, 4, 0xc9, 0, 0, 0x80};
+    constexpr std::array<unsigned char, 5> encodedPalette{0xfe, 5, 0, 42, 0x80};
+    constexpr std::array<unsigned char, 6> encodedVectors{0xfe, 2, 0, 0, 0x80, 0xa9};
+    constexpr std::array<unsigned char, 16> decodedBook{1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4};
+    std::array<unsigned char, 20> bookBytes{};
+    std::array<unsigned char, 10> palette{};
+    std::array<unsigned char, 12> indices{};
+    std::array<unsigned char, 4> alternate{};
+    std::ranges::copy(encodedBook, bookBytes.begin() + 10);
+    std::ranges::copy(encodedPalette, palette.begin() + 4);
+
+    VQACBNode book{};
+    book.Buffer = bookBytes.data();
+    book.CBOffset = 10;
+    book.CodebookSize = encodedBook.size();
+    book.Flags = VQACBF_CBCOMP;
+    VQAFrameNode frame{};
+    frame.Codebook = &book;
+    frame.Palette = palette.data();
+    frame.PalOffset = 4;
+    frame.PaletteSize = encodedPalette.size();
+    frame.Flags = VQAFRMF_PALCOMP;
+    frame.Pointers = indices.data();
+    VQAHandleP vqa{};
+    vqa.Header.Version = VQAHD_VER3;
+    vqa.Config.StreamHandler = Read_Lcw_Chunk;
+    vqa.Loader.CurFrame = &frame;
+    vqa.Drawer.CurFrame = &frame;
+    vqa.Max_CB_Size = bookBytes.size();
+    vqa.CBBufferSize = decodedBook.size();
+    vqa.Max_Pal_Size = palette.size();
+    vqa.Max_Ptr_Size = indices.size();
+    vqa.PtrBufferSize = alternate.size();
+    vqa.AltBufferFlags = VQAABUFF_ALTPTR;
+    vqa.AltPtrBuffer = alternate.data();
+
+    lcwInput = encodedVectors;
+    Require(VqaVideo::Load_Vectors(vqa, 5, true) == VQAERR_NONE && lcwInput.empty()
+        && frame.PointerSize == 5 && frame.PtrOffset == 6 && indices.back() == 0xa9,
+        "record the compressed vector length without including IFF padding");
+    Require(VqaVideo::Prepare_Frame(vqa) == VQAERR_NONE && book.CodebookSize == 16
+        && std::ranges::equal(decodedBook, std::span(bookBytes).first(16)) && frame.PaletteSize == 5
+        && std::ranges::all_of(std::span(palette).first(5), [](auto value) { return value == 42; })
+        && frame.PointerSize == 2 && (frame.Flags & VQAFRMF_ALTPTR)
+        && alternate[0] == 0 && alternate[1] == 0
+        && !(frame.Flags & (VQAFRMF_PALCOMP | VQAFRMF_PTRCOMP)),
+        "decode overlapping codebook and palette buffers and publish the decoded vector length");
+
+    constexpr std::array<unsigned char, 2> truncated{0x82, 7};
+    lcwInput = truncated;
+    Require(VqaVideo::Load_Vectors(vqa, truncated.size(), true) == VQAERR_NONE
+        && VqaVideo::Prepare_Frame(vqa) == VQAERR_READ && (frame.Flags & VQAFRMF_PTRCOMP)
+        && !(frame.Flags & VQAFRMF_ALTPTR), "do not use an alternate vector buffer after failed decompression");
 }
 
 } // namespace
@@ -219,6 +316,8 @@ int main()
         Check_Format(FullFrameFormat::RGB5554x4, 4, 2, 1);
         Check_Draw_Origin();
         Check_Buffer_Callbacks();
+        Check_Vqa_Lcw();
+        Check_Prepare_Lcw_Frame();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

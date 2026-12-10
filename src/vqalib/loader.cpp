@@ -10,6 +10,8 @@
 
 #ifdef YR_MODERN_BUILD
 #include <climits>
+#include <cstdint>
+#include "vqa_lcw.h"
 #include "vqa_loop_cache.h"
 #include "vqa_sos_codec.h"
 #include "vqa_zap_codec.h"
@@ -858,6 +860,9 @@ _STATIC long VQA_LoadLoop(VQAHandleP *vqap, long framenum)
 
 static inline long Load_VPTZ_K(VQAHandleP *vqap, unsigned long iffsize)
 {
+#ifdef YR_MODERN_BUILD
+	return VqaVideo::Load_Vectors(*vqap, iffsize, true);
+#else
 	unsigned long padsize = PADSIZE(iffsize);
 	unsigned long lcwoffset = vqap->Max_Ptr_Size - padsize;
 	VQAFrameNode *curframe = vqap->Loader.CurFrame;
@@ -875,6 +880,7 @@ static inline long Load_VPTZ_K(VQAHandleP *vqap, unsigned long iffsize)
 	}
 
 	return(VQAERR_NONE);
+#endif
 }
 
 long Load_LINH(VQAHandleP *vqap, unsigned long iffsize)
@@ -955,6 +961,10 @@ long Load_CBF0(VQAHandleP *vqap, unsigned long iffsize)
 	loader = &vqap->Loader;
 	curcb = loader->CurCB;
 
+#ifdef YR_MODERN_BUILD
+	if (vqap->Max_CB_Size < 0 || PADSIZE(iffsize) < iffsize
+		|| PADSIZE(iffsize) > static_cast<unsigned long>(vqap->Max_CB_Size)) return VQAERR_READ;
+#endif
 	if (vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_READ, curcb->Buffer,
 			PADSIZE(iffsize))) {
 		return(VQAERR_READ);
@@ -981,6 +991,10 @@ long Load_CPL0(VQAHandleP *vqap, unsigned long iffsize)
 	drawer = &vqap->Drawer;
 	curframe = vqap->Loader.CurFrame;
 
+#ifdef YR_MODERN_BUILD
+	if (iffsize > sizeof(drawer->Palette_24) || vqap->Max_Pal_Size < 0
+		|| PADSIZE(iffsize) > static_cast<unsigned long>(vqap->Max_Pal_Size)) return VQAERR_READ;
+#endif
 	if (vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_READ, curframe->Palette,
 			PADSIZE(iffsize))) {
 		return(VQAERR_READ);
@@ -1001,6 +1015,9 @@ long Load_CPL0(VQAHandleP *vqap, unsigned long iffsize)
 
 long Load_VPT0(VQAHandleP *vqap, unsigned long iffsize)
 {
+#ifdef YR_MODERN_BUILD
+	return VqaVideo::Load_Vectors(*vqap, iffsize, false);
+#else
 	VQAFrameNode *curframe;
 
 	curframe = vqap->Loader.CurFrame;
@@ -1014,10 +1031,14 @@ long Load_VPT0(VQAHandleP *vqap, unsigned long iffsize)
 	curframe->PtrOffset = 0;
 
 	return(VQAERR_NONE);
+#endif
 }
 
 long Load_VPTZ(VQAHandleP *vqap, unsigned long iffsize)
 {
+#ifdef YR_MODERN_BUILD
+	return VqaVideo::Load_Vectors(*vqap, iffsize, true);
+#else
 	VQAFrameNode  *curframe;
 	void          *buffer;
 	unsigned long padsize;
@@ -1041,6 +1062,7 @@ long Load_VPTZ(VQAHandleP *vqap, unsigned long iffsize)
 	}
 
 	return(VQAERR_NONE);
+#endif
 }
 
 long Load_SN2J(VQAHandleP *vqap, unsigned long iffsize)
@@ -2173,12 +2195,19 @@ long Load_CBFZ(VQAHandleP *vqap, unsigned long iffsize)
 {
 	VQALoader     *loader;
 	VQACBNode     *curcb;
+#ifndef YR_MODERN_BUILD
 	void          *buffer;
 	unsigned long padsize;
 	unsigned long lcwoffset;
+#endif
 
 	loader = &vqap->Loader;
 	curcb = loader->CurCB;
+#ifdef YR_MODERN_BUILD
+	const long lcwoffset = VqaVideo::Read_LCW_Block(*vqap, curcb->Buffer, vqap->Max_CB_Size, iffsize);
+	if (lcwoffset < 0) return VQAERR_READ;
+	curcb->CodebookSize = iffsize;
+#else
 	padsize = PADSIZE(iffsize);
 
 	lcwoffset = vqap->Max_CB_Size - padsize;
@@ -2187,6 +2216,7 @@ long Load_CBFZ(VQAHandleP *vqap, unsigned long iffsize)
 	if (vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_READ, buffer, padsize)) {
 		return(VQAERR_READ);
 	}
+#endif
 
 	loader->NumPartialCB = 0;
 
@@ -2198,9 +2228,11 @@ long Load_CBFZ(VQAHandleP *vqap, unsigned long iffsize)
 	loader->FullCB = curcb;
 	loader->CurCB = curcb->Next;
 
+#ifndef YR_MODERN_BUILD
 	if (vqap->Header.Version < VQAHD_VER3) {
 		((unsigned char *)buffer)[iffsize + 1] = 0x80;
 	}
+#endif
 
 	return(VQAERR_NONE);
 }
@@ -2222,6 +2254,12 @@ long Load_CBP0(VQAHandleP *vqap, unsigned long iffsize)
 		loader->CBSize = VQA_GetCodebookSize(vqap, loader->CurFrameNum);
 	}
 
+#ifdef YR_MODERN_BUILD
+	if (loader->PartialCBSize < 0 || loader->PartialCBSize > vqap->Max_CB_Size || PADSIZE(iffsize) < iffsize
+		|| PADSIZE(iffsize) > static_cast<unsigned long>(vqap->Max_CB_Size - loader->PartialCBSize)) {
+		return VQAERR_READ;
+	}
+#endif
 	buffer = curcb->Buffer + loader->PartialCBSize;
 	if (vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_READ, buffer,
 			PADSIZE(iffsize))) {
@@ -2284,17 +2322,31 @@ long Load_CBPZ(VQAHandleP *vqap, unsigned long iffsize)
 
 	if (loader->PartialCBSize == 0) {
 		if (groupsize != 0) {
+#ifdef YR_MODERN_BUILD
+			const auto estimate = PADSIZE(groupsize) + static_cast<std::uint64_t>(groupsize) * padsize;
+			if (estimate > INT_MAX) return VQAERR_READ;
+			loader->CBSize = static_cast<int>(estimate);
+#else
 			loader->CBSize = PADSIZE(groupsize) + groupsize * padsize;
+#endif
 		} else {
 			loader->CBSize = VQA_GetCodebookSize(vqap, loader->CurFrameNum);
 		}
 		if (!(vqap->AltBufferFlags & VQAABUFF_ALTCB)) {
+#ifdef YR_MODERN_BUILD
+			if (loader->CBSize < 0 || loader->CBSize > vqap->Max_CB_Size) return VQAERR_READ;
+#endif
 			curcb->CBOffset = vqap->Max_CB_Size - loader->CBSize;
 		} else {
 			curcb->CBOffset = 0;
 		}
 	}
 
+#ifdef YR_MODERN_BUILD
+	const auto writeOffset = static_cast<std::int64_t>(curcb->CBOffset) + loader->PartialCBSize;
+	if (loader->PartialCBSize < 0 || writeOffset > vqap->Max_CB_Size || padsize < iffsize
+		|| padsize > static_cast<std::uint64_t>(vqap->Max_CB_Size - writeOffset)) return VQAERR_READ;
+#endif
 	buffer = curcb->Buffer + curcb->CBOffset;
 	buffer = (char *)buffer + loader->PartialCBSize;
 
@@ -2321,6 +2373,9 @@ long Load_CBPZ(VQAHandleP *vqap, unsigned long iffsize)
 	}
 
 	if (cbfull) {
+#ifdef YR_MODERN_BUILD
+		curcb->CodebookSize = loader->PartialCBSize;
+#endif
 		loader->NumPartialCB = 0;
 		loader->PartialCBSize = 0;
 
@@ -2331,9 +2386,11 @@ long Load_CBPZ(VQAHandleP *vqap, unsigned long iffsize)
 		loader->FullCB = curcb;
 		loader->CurCB = curcb->Next;
 
+#ifndef YR_MODERN_BUILD
 		if (vqap->Header.Version < VQAHD_VER3) {
 			curcb->Buffer[loader->CBSize + curcb->CBOffset + 1] = 0x80;
 		}
+#endif
 	}
 
 	return(VQAERR_NONE);
@@ -2344,11 +2401,18 @@ long Load_CPLZ(VQAHandleP *vqap, unsigned long iffsize)
 {
 	VQADrawer *drawer;
 	VQAFrameNode  *curframe;
+#ifndef YR_MODERN_BUILD
 	void          *buffer;
 	unsigned long padsize;
 	unsigned long lcwoffset;
+#endif
 
 	curframe = vqap->Loader.CurFrame;
+#ifdef YR_MODERN_BUILD
+	drawer = &vqap->Drawer;
+	const long lcwoffset = VqaVideo::Read_LCW_Block(*vqap, curframe->Palette, vqap->Max_Pal_Size, iffsize);
+	if (lcwoffset < 0) return VQAERR_READ;
+#else
 	padsize = PADSIZE(iffsize);
 	drawer = &vqap->Drawer;
 
@@ -2358,18 +2422,26 @@ long Load_CPLZ(VQAHandleP *vqap, unsigned long iffsize)
 	if (vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_READ, buffer, padsize)) {
 		return(VQAERR_READ);
 	}
+#endif
 
 	curframe->Flags |= VQAFRMF_PALCOMP;
 	curframe->PalOffset = lcwoffset;
 	curframe->PaletteSize = iffsize;
 
+#ifndef YR_MODERN_BUILD
 	if (vqap->Header.Version < VQAHD_VER3) {
 		((unsigned char *)buffer)[iffsize + 1] = 0x80;
 	}
+#endif
 
 	if (vqap->PaletteInfo.Header.Count == 1) {
+#ifdef YR_MODERN_BUILD
+		const long rc = VqaVideo::Decode_Palette(*vqap, *curframe);
+		if (rc != VQAERR_NONE) return rc;
+#else
 		curframe->PaletteSize = VQA_LCW_Uncompress((char *)(curframe->Palette + curframe->PalOffset), (char *)curframe->Palette, vqap->Max_Pal_Size);
 		curframe->Flags &= ~VQAFRMF_PALCOMP;
+#endif
 		memcpy(drawer->Palette_24, curframe->Palette, curframe->PaletteSize);
 		drawer->CurPalSize = curframe->PaletteSize;
 		drawer->Flags |= VQADRWF_SETPAL;

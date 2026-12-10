@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <vector>
 
@@ -15,19 +16,30 @@ using Byte = std::uint8_t;
 constexpr std::size_t MaxOffset = 0xffff;
 constexpr std::size_t NoLimit = std::numeric_limits<std::size_t>::max();
 
-int DecodeBlock(const Byte* input, std::size_t inputSize, Byte* output, std::size_t outputSize)
+enum class DecodeMode { Classic, Vqa, VqaImplicitEnd };
+
+int DecodeBlock(const Byte* input, std::size_t inputSize, Byte* output, std::size_t outputSize,
+    DecodeMode mode = DecodeMode::Classic)
 {
-    std::size_t read = 0;
+    const bool vqa = mode != DecodeMode::Classic;
+    const bool relative = vqa && inputSize != 0 && input[0] == 0;
+    std::size_t read = relative ? 1 : 0;
+    if (read == inputSize) return -1;
+
     std::size_t written = 0;
     while (read < inputSize) {
+        const auto remaining = outputSize - written;
+        if (vqa && remaining == 0) return static_cast<int>(written);
+
         const unsigned command = input[read++];
         if (command == 0x80) {
             return static_cast<int>(written);
         }
 
         if ((command & 0xc0) == 0x80) {
-            const std::size_t count = command & 0x3f;
-            if (count > inputSize - read || count > outputSize - written) {
+            std::size_t count = command & 0x3f;
+            if (vqa) count = std::min(count, remaining);
+            if (count > inputSize - read || count > remaining) {
                 return -1;
             }
             std::memmove(output + written, input + read, count);
@@ -40,8 +52,9 @@ int DecodeBlock(const Byte* input, std::size_t inputSize, Byte* output, std::siz
             if (inputSize - read < 3) {
                 return -1;
             }
-            const std::size_t count = input[read] | (input[read + 1] << 8);
-            if (count > outputSize - written) {
+            std::size_t count = input[read] | (input[read + 1] << 8);
+            if (vqa) count = std::min(count, remaining);
+            if (count > remaining) {
                 return -1;
             }
             if (count != 0) {
@@ -79,14 +92,23 @@ int DecodeBlock(const Byte* input, std::size_t inputSize, Byte* output, std::siz
             }
             from = input[read] | (input[read + 1] << 8);
             read += 2;
+            if (vqa && count == 0) continue;
+            if (relative) {
+                if (from == 0 || from > written) return -1;
+                from = written - from;
+            }
         }
 
-        if (from >= written || count > outputSize - written) {
+        if (vqa) count = std::min(count, remaining);
+        if (from >= written || count > remaining) {
             return -1;
         }
         for (std::size_t i = 0; i < count; ++i) {
             output[written++] = output[from++];
         }
+    }
+    if ((vqa && written == outputSize) || mode == DecodeMode::VqaImplicitEnd) {
+        return static_cast<int>(written);
     }
     return -1;
 }
@@ -97,6 +119,23 @@ int LCW::Decode(std::span<const Byte> input, std::span<Byte> output)
 {
     return DecodeBlock(input.data(), input.size(), output.data(),
         std::min(output.size(), static_cast<std::size_t>(std::numeric_limits<int>::max())));
+}
+
+int LCW::Decode_VQA(std::span<const Byte> input, std::span<Byte> output, bool implicitEnd)
+{
+    if (input.empty()) return -1;
+    output = output.first(std::min(output.size(), static_cast<std::size_t>(std::numeric_limits<int>::max())));
+    const auto mode = implicitEnd ? DecodeMode::VqaImplicitEnd : DecodeMode::Vqa;
+    const std::less<const Byte*> before;
+    if (!output.empty() && before(input.data(), output.data() + output.size())
+        && before(output.data(), input.data() + input.size())) {
+        // In-place packets must remain available until the whole decode succeeds.
+        std::vector<Byte> decoded(output.size());
+        const int size = DecodeBlock(input.data(), input.size(), decoded.data(), decoded.size(), mode);
+        if (size > 0) std::memcpy(output.data(), decoded.data(), size);
+        return size;
+    }
+    return DecodeBlock(input.data(), input.size(), output.data(), output.size(), mode);
 }
 
 int LCW::Encode(std::span<const Byte> input, std::span<Byte> output)

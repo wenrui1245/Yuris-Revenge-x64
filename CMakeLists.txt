@@ -38,19 +38,35 @@ foreach(header IN LISTS headers)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
         file(READ "${source}" vqaplay_header)
         foreach(callback IN ITEMS MemoryHandler EventHandler)
-            string(REGEX MATCH "VQA_H_FUNC[ \t]+${callback};" old_declaration "${vqaplay_header}")
-            if(NOT old_declaration)
+            set(declaration "VQA_H_FUNC[ \t]+${callback};[ \t\r]*\n")
+            string(REGEX MATCH "${declaration}" matched "${vqaplay_header}")
+            if(NOT matched)
                 message(FATAL_ERROR "Could not adapt ${callback} in the pinned vqaplay.h.")
             endif()
             # Keep the legacy layout and widen only callbacks that return addresses.
-            string(REPLACE "${old_declaration}" "#ifdef YR_MODERN_BUILD
+            string(REGEX REPLACE "${declaration}" "#ifdef YR_MODERN_BUILD
     intptr_t (__cdecl *${callback})(VQAHandle *vqa, long action, void *buffer, long nbytes);
 #else
-    ${old_declaration}
-#endif" vqaplay_header "${vqaplay_header}")
+    VQA_H_FUNC ${callback};
+#endif
+" vqaplay_header "${vqaplay_header}")
         endforeach()
         string(PREPEND vqaplay_header "#ifdef YR_MODERN_BUILD\n#include <stdint.h>\n#endif\n")
         file(CONFIGURE OUTPUT "${legacy_headers}/${header}" CONTENT "${vqaplay_header}" @ONLY)
+    elseif(header STREQUAL "vqalib/vqaplayp.h")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
+        file(READ "${source}" vqaplayp_header)
+        set(declaration "long[ \t]+PtrOffset;[ \t\r]*\n")
+        string(REGEX MATCH "${declaration}" matched "${vqaplayp_header}")
+        if(NOT matched)
+            message(FATAL_ERROR "Could not add the vector chunk length to the pinned vqaplayp.h.")
+        endif()
+        string(REGEX REPLACE "${declaration}" "long PtrOffset;
+#ifdef YR_MODERN_BUILD
+    long PointerSize;
+#endif
+" vqaplayp_header "${vqaplayp_header}")
+        file(CONFIGURE OUTPUT "${legacy_headers}/${header}" CONTENT "${vqaplayp_header}" @ONLY)
     else()
         configure_file("${source}" "${legacy_headers}/${header}" COPYONLY)
     endif()
@@ -62,6 +78,7 @@ add_library(yr_modern_core STATIC
     modern/lcw_codec.cpp
     modern/vqa_buffer_callbacks.cpp
     modern/vqa_full_frame.cpp
+    modern/vqa_lcw.cpp
     modern/vqa_loop_cache.cpp
     modern/vqa_sos_codec.cpp
     modern/vqa_zap_codec.cpp

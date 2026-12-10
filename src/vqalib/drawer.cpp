@@ -13,11 +13,14 @@
 
 #ifdef YR_MODERN_BUILD
 #include "vqa_buffer_callbacks.h"
+#include "vqa_lcw.h"
 #endif
 
 _STATIC long Select_Frame(VQAHandleP *vqap);
 
+#ifndef YR_MODERN_BUILD
 _STATIC void Prepare_Frame(VQAHandleP *vqap);
+#endif
 
 long DrawFrame_MCGABuf(VQAHandle *vqa);
 
@@ -349,7 +352,12 @@ long DrawFrame_MCGA(VQAHandle *vqa)
 		return(rc);
 	}
 
+#ifdef YR_MODERN_BUILD
+	rc = VqaVideo::Prepare_Frame(*vqap);
+	if (rc != VQAERR_NONE) return rc;
+#else
 	Prepare_Frame(vqap);
+#endif
 
 	curframe = drawer->CurFrame;
 
@@ -454,6 +462,10 @@ STATIC long Select_Frame(VQAHandleP *vqap)
 		}
 
 		if (curframe->Flags & VQAFRMF_PALETTE) {
+#ifdef YR_MODERN_BUILD
+			const long palette = VqaVideo::Decode_Palette(*vqap, *curframe);
+			if (palette != VQAERR_NONE) return palette;
+#else
 			if (curframe->Flags & VQAFRMF_PALCOMP) {
 				curframe->PaletteSize = VQA_LCW_Uncompress((char *)curframe->Palette
 						+ curframe->PalOffset, (char *)curframe->Palette,
@@ -461,6 +473,7 @@ STATIC long Select_Frame(VQAHandleP *vqap)
 
 				curframe->Flags &= ~VQAFRMF_PALCOMP;
 			}
+#endif
 
 			memcpy(drawer->Palette_24, curframe->Palette, curframe->PaletteSize);
 			drawer->CurPalSize = curframe->PaletteSize;
@@ -596,6 +609,7 @@ long VQA_ComputeDesiredFrame(VQAHandleP *vqap, VQAConfig *config, VQADrawer *dra
 	return(result);
 }
 
+#ifndef YR_MODERN_BUILD
 // FUNCTION: GAMEMD 0x007BEFE0
 STATIC void Prepare_Frame(VQAHandleP *vqap)
 {
@@ -646,6 +660,7 @@ STATIC void Prepare_Frame(VQAHandleP *vqap)
 		curframe->Flags &= ~VQAFRMF_PTRCOMP;
 	}
 }
+#endif
 
 // FUNCTION: GAMEMD 0x007BF0B0
 STATIC long PageFlip_MCGA(VQAHandle *vqa)
@@ -710,7 +725,12 @@ STATIC long DrawFrame_MCGABuf(VQAHandle *vqa)
 		return(rc);
 	}
 
+#ifdef YR_MODERN_BUILD
+	rc = VqaVideo::Prepare_Frame(*vqap);
+	if (rc != VQAERR_NONE) return rc;
+#else
 	Prepare_Frame(vqap);
+#endif
 
 	curframe = drawer->CurFrame;
 

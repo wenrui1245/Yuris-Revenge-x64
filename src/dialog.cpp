@@ -210,7 +210,14 @@ Point2D Conquer_Clip_Text_Print_Wide(wchar_t const * text, Surface * surface, Re
 					processing = 0;
 				}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				{
+					Point2D textPosition = Point2D(pt->X+offset, pt->Y);
+					point = Simple_Text_Print_Wide(source, surface, rect, &textPosition, fore, back, flag, 1);
+				}
+#else
 				point = Simple_Text_Print_Wide(source, surface, rect, &Point2D(pt->X+offset, pt->Y), fore, back, flag, 1);
+#endif
 				offset += w;
 			}
 

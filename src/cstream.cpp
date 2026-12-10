@@ -6,6 +6,11 @@
 #include "always.h"
 #include "cstream.h"
 #include "lzo.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "lzo1x.h"
+#include "persistence/lzo_decode.h"
+static constexpr unsigned int SaveCompressedCapacity = CStreamClass::BUFFER_SIZE + CStreamClass::BUFFER_SIZE / 16 + 67;
+#endif
 
 extern ULONG COMRefCount;
 
@@ -17,8 +22,13 @@ CStreamClass::CStreamClass(void) :
 	IsWriting(false),
 	CurOffset(0),
 	DataBuffer(new unsigned char[BUFFER_SIZE]),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	StreamBuffer(new unsigned char[SaveCompressedCapacity]),
+	LZODictionary(new unsigned char[LZO1X_MEM_COMPRESS]())
+#else
 	StreamBuffer(new unsigned char[BUFFER_SIZE]),
 	LZODictionary(new unsigned char[BUFFER_SIZE])
+#endif
 {
 	BlockHead.CompSize = BUFFER_SIZE - 1;
 }
@@ -105,13 +115,22 @@ HRESULT CStreamClass::Link_Stream(IUnknown *stream)
 		_com_issue_error(hr);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return hr;
+#else
 	return(S_OK);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004A2AB0
 HRESULT CStreamClass::Unlink_Stream(IUnknown **stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HRESULT flushed = Compress();
+	if (FAILED(flushed)) return flushed;
+#else
 	Compress();
+#endif
 
 	if (StreamPtr == NULL) {
 		return(E_FAIL);
@@ -190,6 +209,10 @@ HRESULT CStreamClass::Read(void *pv, ULONG cb, ULONG *pcbRead)
 		if (read != sizeof(BlockHead)) {
 			return(E_FAIL);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!BlockHead.CompSize || BlockHead.CompSize > SaveCompressedCapacity ||
+			!BlockHead.UncompSize || BlockHead.UncompSize > BUFFER_SIZE) return STG_E_INVALIDHEADER;
+#endif
 
 		hr = StreamPtr->Read(StreamBuffer, BlockHead.CompSize, &read);
 		if (FAILED(hr)) {
@@ -203,7 +226,12 @@ HRESULT CStreamClass::Read(void *pv, ULONG cb, ULONG *pcbRead)
 		lzo_byte *out = (lzo_byte *)DataBuffer;
 		lzo_byte *in = (lzo_byte *)StreamBuffer;
 		unsigned int out_len = BUFFER_SIZE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int decoded = SaveLZO::Decode({in, inlen}, {out, BlockHead.UncompSize});
+		if (decoded != static_cast<int>(BlockHead.UncompSize)) return STG_E_READFAULT;
+#else
 		lzo1x_decompress(in, inlen, out, &out_len, 0);
+#endif
 		CurOffset = BlockHead.UncompSize;
 	}
 
@@ -323,6 +351,11 @@ HRESULT CStreamClass::CopyTo(IStream *pstm, ULARGE_INTEGER cb, ULARGE_INTEGER *p
 // FUNCTION: GAMEMD 0x004A2EE0
 HRESULT CStreamClass::Commit(DWORD grfCommitFlags)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!StreamPtr) return E_FAIL;
+	HRESULT result = Compress();
+	if (FAILED(result)) return result;
+#endif
 	return(StreamPtr->Commit(grfCommitFlags));
 }
 
@@ -361,8 +394,17 @@ HRESULT CStreamClass::Compress(void *in_buffer, ULONG length)
 {
 	HRESULT hr;
 	unsigned int out_len = length;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!StreamPtr || !in_buffer || !length || length > BUFFER_SIZE) return E_INVALIDARG;
+	std::memset(LZODictionary, 0, LZO1X_MEM_COMPRESS);
+	if (lzo1x_1_compress(static_cast<lzo_byte *>(in_buffer), length,
+		static_cast<lzo_byte *>(StreamBuffer), &out_len, LZODictionary) != LZO_E_OK ||
+		out_len > SaveCompressedCapacity) return STG_E_WRITEFAULT;
+	BlockHead.UncompSize = length;
+#else
 	lzo1x_1_compress((lzo_byte *)in_buffer, length, (lzo_byte *)StreamBuffer, &out_len, (lzo_byte *)LZODictionary);
 	BlockHead.UncompSize = BUFFER_SIZE;
+#endif
 	length = 0;
 	BlockHead.CompSize = out_len;
 
@@ -390,7 +432,13 @@ HRESULT CStreamClass::Compress(void)
 			return(E_FAIL);
 		}
 		if (CurOffset > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			HRESULT result = Compress(DataBuffer, CurOffset);
+			if (SUCCEEDED(result)) CurOffset = 0;
+			return result;
+#else
 			return(Compress(DataBuffer, CurOffset));
+#endif
 		}
 	}
 	return(S_OK);

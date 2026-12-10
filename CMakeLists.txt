@@ -34,7 +34,7 @@ foreach(header IN LISTS headers)
         file(READ "${source}" always_header)
         string(REPLACE "#define override" "// Native C++ override" always_header "${always_header}")
         file(CONFIGURE OUTPUT "${legacy_headers}/always.h" CONTENT "${always_header}" @ONLY)
-    elseif(header STREQUAL "wolapi/wolapi.h")
+    elseif(header STREQUAL "wolapi/wolapi.h" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
         file(READ "${source}" wol_header)
         # Protocol timestamps have a fixed width independent of CRT time_t.

@@ -8,8 +8,10 @@
 #include "ftimer.h"
 #include "rect.h"
 #include "saveload.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "saveformat.h"
 #include "persiststream.h"
+#endif
 #include "_logic.h"
 #include "_map.h"
 #include "_rect.h"
@@ -144,7 +146,11 @@ HRESULT Load_Vector(IStream * stream)
 	int index;
 	LPVOID obj;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	HRESULT result = Read_Object_Count(stream, count);
+#else
+	HRESULT result = stream->Read(&count, sizeof(count), NULL);
+#endif
 	if (FAILED(result)) return(result);
 	for (index = 0; index < count; index++) {
 		if (FAILED(result = OleLoadFromStream(stream, IID_IUnknown, &obj))) return(result);
@@ -286,7 +292,11 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 	SaveVersionInfo info;
 	info.Set_Internal_Version(ExpectedGameVersion);
 	info.Set_Scenario_Description(descr);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	info.Set_Version(SaveFormat::Version);
+#else
+	info.Set_Version(1);
+#endif
 	info.Set_Player_House(PlayerPtr->Class->UIName);
 	info.Set_Campaign_Number(Scen->Campaign);
 	info.Set_Scenario_Number(Scen->Scenario);
@@ -298,7 +308,11 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 	info.Set_Last_Time(time);
 	info.Set_Start_Time(time);
 	info.Set_Play_Time(time);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (FAILED(info.Save(storage))) return false;
+#else
+	info.Save(storage);
+#endif
 
 	IStreamPtr content;
 	error = storage->CreateStream(
@@ -310,10 +324,16 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 	}
 
 	ILinkStreamPtr link;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	error = link.CreateInstance(
+#else
+	link.CreateInstance(
+#endif
 		CLSID_CompressStream, NULL,
 		CLSCTX_INPROC | CLSCTX_LOCAL_SERVER);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (FAILED(error)) return false;
+#endif
 
 	error = link->Link_Stream(content);
 	if (SUCCEEDED(error) == false) {
@@ -688,12 +708,18 @@ bool Load_Game(const char * file_name)
 	if (!Get_Savefile_Info(file_name, &info)) {
 		return(false);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!SaveFormat::Accepts(info.Get_Version(), info.Get_Internal_Version())) {
 		return(false);
 	}
+#endif
 
 	Session.Type = (GameType)info.Get_Game_Type();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	SwizzleLoadScope loadScope;
+#else
+	Swizzler.Reset();
+#endif
 
 	IStoragePtr storage = NULL;
 	MultiByteToWideChar(0, 0, file_name, -1, name, (sizeof(name) / sizeof(WCHAR)));
@@ -708,18 +734,35 @@ bool Load_Game(const char * file_name)
 	}
 
 	ILinkStreamPtr link;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (FAILED(link.CreateInstance(CLSID_CompressStream, NULL, CLSCTX_INPROC | CLSCTX_LOCAL_SERVER))) return false;
 	if (FAILED(link->Link_Stream(content))) return false;
+#else
+	link.CreateInstance(CLSID_CompressStream, NULL, CLSCTX_INPROC | CLSCTX_LOCAL_SERVER);
+	link->Link_Stream(content);
+#endif
 	IStreamPtr stream(link);
 
 	Progress.Initialize(100.0, 0, 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ScenarioActive = false;
 	TacticalActive = false;
 	bool loaded = Get_All(stream, false);
+#else
+	Get_All(stream, false);
+#endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	HRESULT unlinkResult = link->Unlink_Stream(NULL);
+#else
+	link->Unlink_Stream(NULL);
+#endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!loaded || FAILED(unlinkResult) || FAILED(Swizzler.Reset())) return false;
+#else
+	Swizzler.Reset();
+#endif
 
 	Post_Load_Game();
 
@@ -967,8 +1010,54 @@ bool Get_All(IStream * stream, bool save_net)
 	if (FAILED(res)) {
 		return(false);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (FAILED(Load_Reference_Vector(stream, ShowTimers))) return false;
 	if (FAILED(Load_Reference_Vector(stream, DAT_008B41E0))) return false;
+#else
+	{
+		int count;
+		SuperClass * ptr;
+		ShowTimers.Clear();
+		res = stream->Read(&count, sizeof(count), NULL);
+		if (SUCCEEDED(res) && count > 0) {
+			for (i = 0; i < count; i++) {
+				res = stream->Read(&ptr, sizeof(ptr), NULL);
+				if (FAILED(res)) {
+					break;
+				}
+				ShowTimers.Add(ptr);
+			}
+			for (i = 0; i < count; i++) {
+				Swizzle_Pointer(&ShowTimers[i]);
+			}
+		}
+	}
+	if (FAILED(res)) {
+		return(false);
+	}
+
+	{
+		int count;
+		BuildingClass * ptr;
+		DAT_008B41E0.Clear();
+		res = stream->Read(&count, sizeof(count), NULL);
+		if (SUCCEEDED(res) && count > 0) {
+			for (i = 0; i < count; i++) {
+				res = stream->Read(&ptr, sizeof(ptr), NULL);
+				if (FAILED(res)) {
+					break;
+				}
+				DAT_008B41E0.Add(ptr);
+			}
+			for (i = 0; i < count; i++) {
+				Swizzle_Pointer(&DAT_008B41E0[i]);
+			}
+		}
+	}
+	if (FAILED(res)) {
+		return(false);
+	}
+#endif
 	res = Load_Vector(stream);
 	if (FAILED(res)) {
 		return(false);
@@ -1440,4 +1529,8 @@ void FUN_0067FDC0(void)
 // TEMPLATE: GAMEMD 0x00680F70
 // ?_QueryInterface@?$_com_ptr_t@V?$_com_IIID@UIStream@@$1?_GUID_0000000c_0000_0000_c000_000000000046@@3U__s_GUID@@A@@@@AAEJABV?$_com_ptr_t@V?$_com_IIID@UILinkStream@@$1?_GUID_0d5cd78e_6470_11d2_9b74_00104b972fe8@@3U__s_GUID@@A@@@@@Z
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 unsigned int ExpectedGameVersion = SaveFormat::Layout;
+#else
+unsigned int ExpectedGameVersion = 178328;
+#endif

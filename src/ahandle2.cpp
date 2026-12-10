@@ -58,7 +58,9 @@ AircraftTrackerClass AircraftTracker;
 // _$E77
 
 #include "swizzle.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "persiststream.h"
+#endif
 #include "cell.h"
 #include "targetcell.h"
 #include "_map.h"
@@ -246,12 +248,39 @@ void AircraftTrackerClass::Remove(TechnoClass * foot)
 // FUNCTION: GAMEMD 0x004136C0
 HRESULT AircraftTrackerClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	for (int i = 0; i < 400; ++i) {
 		HRESULT result = Load_Reference_Vector(stream, TrackerVectors[i]);
 		if (FAILED(result)) return result;
+#else
+	int i;
+	int j;
+	int count;
+	TechnoClass * techno;
+	HRESULT hr;
+	for (i = 0; i < 400; i++) {
+		hr = stream->Read(&count, sizeof(count), NULL);
+		if (hr < 0) return(hr);
+		for (j = 0; j < count; j++) {
+			hr = stream->Read(&techno, sizeof(techno), NULL);
+			if (hr < 0) return(hr);
+			TrackerVectors[i].Add(techno);
+		}
+		for (j = 0; j < count; j++) {
+			Swizzler.Swizzle((void **)&TrackerVectors[i][j]);
+		}
+#endif
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	return S_OK;
+#else
+	return(S_OK);
+#endif
 }
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#else
+
+#endif
 // FUNCTION: GAMEMD 0x004137A0
 FootClass * AircraftTrackerClass::Get(void)
 {

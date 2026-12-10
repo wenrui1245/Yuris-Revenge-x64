@@ -5,9 +5,11 @@
 
 #include "always.h"
 #include "savever.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "persiststream.h"
 #include <vector>
 #include <limits>
+#endif
 #include "saveload.h"
 #include "dbgprint.h"
 #include <comdef.h>
@@ -357,16 +359,28 @@ HRESULT SaveVersionInfo::Load(IStorage *storage)
 	HRESULT res;
 
 	if (SUCCEEDED(storage->QueryInterface(IID_IPropertySetStorage, (void **)&storageset))
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			&& SUCCEEDED(Load_String_Set(storageset, PIDSI_SCEN_DESCRIP, wbuf, ARRAY_SIZE(wbuf)))) {
+#else
+			&& SUCCEEDED(Load_String_Set(storageset, PIDSI_SCEN_DESCRIP, wbuf))) {
+#endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (wcslen(wbuf) >= ARRAY_SIZE(ScenarioDescription)) return STG_E_INVALIDHEADER;
+#endif
 		wcscpy(ScenarioDescription, wbuf);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		res = Load_String_Set(storageset, PIDSI_PLAYER_HOUSE, wbuf, ARRAY_SIZE(wbuf));
+#else
+		res = Load_String_Set(storageset, PIDSI_PLAYER_HOUSE, wbuf);
+#endif
 		if (res < 0) {
 			return(res);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (wcslen(wbuf) >= ARRAY_SIZE(PlayerHouse)) return STG_E_INVALIDHEADER;
+#endif
 		wcscpy(PlayerHouse, wbuf);
 
 		res = Load_Int_Set(storageset, PIDSI_G_VERSION, &Version);
@@ -394,17 +408,27 @@ HRESULT SaveVersionInfo::Load(IStorage *storage)
 			return(res);
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		res = Load_String_Set(storageset, PIDSI_EXEC_NAME, buf, ARRAY_SIZE(buf));
+#else
+		res = Load_String_Set(storageset, PIDSI_EXEC_NAME, buf);
+#endif
 		if (res < 0) {
 			return(res);
 		}
 		strcpy(ExecutableName, buf);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		res = Load_String_Set(storageset, PIDSI_PLAYER_NAME1, buf, ARRAY_SIZE(buf));
+#else
+		res = Load_String_Set(storageset, PIDSI_PLAYER_NAME1, buf);
+#endif
 		if (res < 0) {
 			return(res);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (strlen(buf) >= ARRAY_SIZE(PlayerName)) return STG_E_INVALIDHEADER;
+#endif
 		strcpy(PlayerName, buf);
 
 		res = Load_Int_Set(storageset, PIDSI_SCENARIO_NUM, &ScenarioNumber);
@@ -424,18 +448,30 @@ HRESULT SaveVersionInfo::Load(IStorage *storage)
 
 	} else {
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		res = Load_String(storage, PIDSI_SCEN_DESCRIP, wbuf, ARRAY_SIZE(wbuf));
+#else
+		res = Load_String(storage, PIDSI_SCEN_DESCRIP, wbuf);
+#endif
 		if (res < 0) {
 			return(res);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (wcslen(wbuf) >= ARRAY_SIZE(ScenarioDescription)) return STG_E_INVALIDHEADER;
+#endif
 		wcscpy(ScenarioDescription, wbuf);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		res = Load_String(storage, PIDSI_PLAYER_HOUSE, wbuf, ARRAY_SIZE(wbuf));
+#else
+		res = Load_String(storage, PIDSI_PLAYER_HOUSE, wbuf);
+#endif
 		if (res < 0) {
 			return(res);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (wcslen(wbuf) >= ARRAY_SIZE(PlayerHouse)) return STG_E_INVALIDHEADER;
+#endif
 		wcscpy(PlayerHouse, wbuf);
 
 		res = Load_Int(storage, PIDSI_G_VERSION, &Version);
@@ -463,17 +499,27 @@ HRESULT SaveVersionInfo::Load(IStorage *storage)
 			return(res);
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		res = Load_String(storage, PIDSI_EXEC_NAME, buf, ARRAY_SIZE(buf));
+#else
+		res = Load_String(storage, PIDSI_EXEC_NAME, buf);
+#endif
 		if (res < 0) {
 			return(res);
 		}
 		strcpy(ExecutableName, buf);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		res = Load_String(storage, PIDSI_PLAYER_NAME1, buf, ARRAY_SIZE(buf));
+#else
+		res = Load_String(storage, PIDSI_PLAYER_NAME1, buf);
+#endif
 		if (res < 0) {
 			return(res);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (strlen(buf) >= ARRAY_SIZE(PlayerName)) return STG_E_INVALIDHEADER;
+#endif
 		strcpy(PlayerName, buf);
 
 		res = Load_Int(storage, PIDSI_SCENARIO_NUM, &ScenarioNumber);
@@ -496,8 +542,13 @@ HRESULT SaveVersionInfo::Load(IStorage *storage)
 }
 
 // FUNCTION: GAMEMD 0x00682150
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 HRESULT SaveVersionInfo::Load_String(IStorage *storage, int id, char *string, size_t capacity)
+#else
+HRESULT SaveVersionInfo::Load_String(IStorage *storage, int id, char *string)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!storage || !string || !capacity || capacity > INT_MAX) return E_INVALIDARG;
 	*string = 0;
 	std::vector<wchar_t> buffer(capacity);
@@ -505,10 +556,43 @@ HRESULT SaveVersionInfo::Load_String(IStorage *storage, int id, char *string, si
 	if (FAILED(result)) return result;
 	return WideCharToMultiByte(CP_ACP, 0, buffer.data(), -1, string, static_cast<int>(capacity), 0, 0)
 		? S_OK : STG_E_INVALIDHEADER;
+#else
+	*string = '\0';
+
+	HRESULT res;
+	IStreamPtr stm;
+
+	res = storage->OpenStream(Stream_Name_From_ID(id), NULL, STGM_SHARE_EXCLUSIVE, 0, &stm);
+	if (FAILED(res)) {
+		return(res);
+	}
+
+	int i = 0;
+	while (true) {
+		WCHAR buf[128];
+		res = stm->Read(&buf[i], sizeof(buf[i]), NULL);
+		if (FAILED(res)) {
+			return(res);
+		}
+		if (buf[i] == '\0') {
+			WideCharToMultiByte(CP_ACP, 0, buf, -1, string, ARRAY_SIZE(buf) - 1, 0, 0);
+			return(res);
+		}
+		i++;
+	}
+
+	return(S_OK);
+#endif
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 HRESULT SaveVersionInfo::Load_String(IStorage *storage, int id, wchar_t *string, size_t capacity)
+#else
+// FUNCTION: GAMEMD 0x00682240
+HRESULT SaveVersionInfo::Load_String(IStorage *storage, int id, wchar_t *string)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!storage || !string || !capacity) return E_INVALIDARG;
 	*string = 0;
 	IStreamPtr stream;
@@ -518,13 +602,43 @@ HRESULT SaveVersionInfo::Load_String(IStorage *storage, int id, wchar_t *string,
 		result = Read_Exact(stream, &string[i], sizeof(string[i]));
 		if (FAILED(result)) { string[0] = 0; return result; }
 		if (string[i] == 0) return S_OK;
+#else
+	*string = '\0';
+
+	HRESULT res;
+	IStreamPtr stm;
+
+	res = storage->OpenStream(Stream_Name_From_ID(id), NULL, STGM_SHARE_EXCLUSIVE, 0, &stm);
+	if (FAILED(res)) {
+		return(res);
+#endif
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	string[0] = 0;
 	return STG_E_INVALIDHEADER;
+#else
+
+	while (true) {
+		res = stm->Read(string, sizeof(*string), NULL);
+		if (FAILED(res)) {
+			return(res);
+		}
+		if (*string == '\0') {
+			return(res);
+		}
+		string++;
+	}
+#endif
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 HRESULT SaveVersionInfo::Load_String_Set(IPropertySetStorage *storageset, int id, char *string, size_t capacity)
+#else
+// FUNCTION: GAMEMD 0x006822F0
+HRESULT SaveVersionInfo::Load_String_Set(IPropertySetStorage *storageset, int id, char *string)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!storageset || !string || !capacity || capacity > INT_MAX) return E_INVALIDARG;
 	*string = 0;
 	std::vector<wchar_t> buffer(capacity);
@@ -532,13 +646,52 @@ HRESULT SaveVersionInfo::Load_String_Set(IPropertySetStorage *storageset, int id
 	if (FAILED(result)) return result;
 	return WideCharToMultiByte(CP_ACP, 0, buffer.data(), -1, string, static_cast<int>(capacity), 0, 0)
 		? S_OK : STG_E_INVALIDHEADER;
+#else
+	*string = '\0';
+
+	HRESULT res;
+	IPropertyStoragePtr storage;
+
+	res = storageset->Open(FMTID_SummaryInformation, STGM_SHARE_EXCLUSIVE|STGM_READWRITE, &storage);
+	if (FAILED(res)) {
+		return(res);
+	}
+
+	PROPSPEC propsec;
+	propsec.ulKind = PRSPEC_PROPID;
+	propsec.propid = id;
+	PROPVARIANT propvar;
+
+	res = storage->ReadMultiple(1, &propsec, &propvar);
+	if (FAILED(res)) {
+		return(res);
+	}
+
+	if (propvar.vt == VT_LPWSTR) {
+		WideCharToMultiByte(CP_ACP, 0, propvar.pwszVal, -1, string, 128, 0, 0);
+	}
+
+	return(res);
+#endif
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 HRESULT SaveVersionInfo::Load_String_Set(IPropertySetStorage *storageset, int id, wchar_t *string, size_t capacity)
+#else
+// FUNCTION: GAMEMD 0x006823D0
+HRESULT SaveVersionInfo::Load_String_Set(IPropertySetStorage *storageset, int id, wchar_t *string)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!storageset || !string || !capacity) return E_INVALIDARG;
 	*string = 0;
+#else
+	*string = '\0';
+
+	HRESULT res;
+#endif
 	IPropertyStoragePtr storage;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	HRESULT result = storageset->Open(FMTID_SummaryInformation, STGM_SHARE_EXCLUSIVE | STGM_READ, &storage);
 	if (FAILED(result)) return result;
 	PROPSPEC spec = {};
@@ -554,10 +707,39 @@ HRESULT SaveVersionInfo::Load_String_Set(IPropertySetStorage *storageset, int id
 			wcscpy(string, value.pwszVal);
 			result = S_OK;
 		}
+#else
+
+	res = storageset->Open(FMTID_SummaryInformation, STGM_SHARE_EXCLUSIVE|STGM_READWRITE, &storage);
+	if (FAILED(res)) {
+		return(res);
+#endif
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	PropVariantClear(&value);
 	return result;
+#else
+
+	PROPSPEC propsec;
+	propsec.ulKind = PRSPEC_PROPID;
+	propsec.propid = id;
+	PROPVARIANT propvar;
+
+	res = storage->ReadMultiple(1, &propsec, &propvar);
+	if (FAILED(res)) {
+		return(res);
+	}
+
+	if (propvar.vt == VT_LPWSTR) {
+		wcsncpy(string, propvar.pwszVal, 128);
+	}
+
+	return(res);
+#endif
 }
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#else
+
+#endif
 // FUNCTION: GAMEMD 0x006824B0
 HRESULT SaveVersionInfo::Load_Int(IStorage *storage, int id, int *integer)
 {

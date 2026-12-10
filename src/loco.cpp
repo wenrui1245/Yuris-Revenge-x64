@@ -199,7 +199,11 @@ HRESULT STDMETHODCALLTYPE LocomotionClass::Save(IStream * stream, BOOL cleardirt
 		return(E_POINTER);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	SwizzleID id = reinterpret_cast<SwizzleID>(this);
+#else
+	ULONG id = (ULONG)(this);
+#endif
 
 	HRESULT result = stream->Write(&id, sizeof(id), NULL);
 	if (SUCCEEDED(result)) {
@@ -221,7 +225,11 @@ HRESULT STDMETHODCALLTYPE LocomotionClass::Load(IStream * stream)
 		return(E_POINTER);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	SwizzleID id;
+#else
+	ULONG id;
+#endif
 	HRESULT result = stream->Read(&id, sizeof(id), NULL);
 	if (SUCCEEDED(result)) {
 		Swizzle_Here_I_Am(id, this);
@@ -244,7 +252,11 @@ LONG STDMETHODCALLTYPE LocomotionClass::GetSizeMax(ULARGE_INTEGER *pcbSize)
 	if (pcbSize == NULL) {
 		return(E_POINTER);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	pcbSize->QuadPart = Fetch_Object_Size() + sizeof(SwizzleID);
+#else
+	pcbSize->QuadPart = Fetch_Object_Size() + sizeof(FootClass *);
+#endif
 	return(S_OK);
 }
 

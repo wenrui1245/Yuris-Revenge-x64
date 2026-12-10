@@ -3211,7 +3211,11 @@ IChatEvent : public IUnknown
 	STDMETHOD(OnFind)(HRESULT res, Channel * chan) = 0;
 	STDMETHOD(OnPageSend)(HRESULT res) = 0;
 	STDMETHOD(OnPaged)(HRESULT res, User * user, LPCSTR message) = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	STDMETHOD(OnServerBannedYou)(HRESULT res, WOLTime32 bannedTill) = 0;
+#else
+	STDMETHOD(OnServerBannedYou)(HRESULT res, time_t bannedTill) = 0;
+#endif
 	STDMETHOD(OnUserFlags)(HRESULT res, LPCSTR name, unsigned int flags, unsigned int mask) = 0;
 	STDMETHOD(OnChannelBan)(HRESULT res, LPCSTR name, int banned) = 0;
 	STDMETHOD(OnSquadInfo)(HRESULT res, unsigned long id, Squad * squad) = 0;
@@ -3227,7 +3231,11 @@ IChatEvent : public IUnknown
 	STDMETHOD(OnPrivateUnicodeAction)(HRESULT res, User * user, const unsigned short * action) = 0;
 	STDMETHOD(OnPublicUnicodeAction)(HRESULT res, Channel * channel, User * user, const unsigned short * action) = 0;
 	STDMETHOD(OnPagedUnicode)(HRESULT res, User * user, const unsigned short * message) = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	STDMETHOD(OnServerTime)(HRESULT res, WOLTime32 stime) = 0;
+#else
+	STDMETHOD(OnServerTime)(HRESULT res, time_t stime) = 0;
+#endif
 	STDMETHOD(OnInsiderStatus)(HRESULT res, User * users) = 0;
 	STDMETHOD(OnSetLocalIP)(HRESULT res, LPCSTR message) = 0;
 };
@@ -3470,7 +3478,11 @@ public:
 	STDMETHOD(OnFind)(HRESULT res, Channel * chan);
 	STDMETHOD(OnPageSend)(HRESULT res);
 	STDMETHOD(OnPaged)(HRESULT res, User * user, LPCSTR message);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	STDMETHOD(OnServerBannedYou)(HRESULT res, WOLTime32 bannedTill);
+#else
+	STDMETHOD(OnServerBannedYou)(HRESULT res, time_t bannedTill);
+#endif
 	STDMETHOD(OnUserFlags)(HRESULT res, LPCSTR name, unsigned int flags, unsigned int mask);
 	STDMETHOD(OnChannelBan)(HRESULT res, LPCSTR name, int banned);
 	STDMETHOD(OnSquadInfo)(HRESULT res, unsigned long id, Squad * squad);
@@ -3486,7 +3498,11 @@ public:
 	STDMETHOD(OnPrivateUnicodeAction)(HRESULT res, User * user, const unsigned short * action);
 	STDMETHOD(OnPublicUnicodeAction)(HRESULT res, Channel * channel, User * user, const unsigned short * action);
 	STDMETHOD(OnPagedUnicode)(HRESULT res, User * user, const unsigned short * message);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	STDMETHOD(OnServerTime)(HRESULT res, WOLTime32 stime);
+#else
+	STDMETHOD(OnServerTime)(HRESULT res, time_t stime);
+#endif
 	STDMETHOD(OnInsiderStatus)(HRESULT res, User * users);
 	STDMETHOD(OnSetLocalIP)(HRESULT res, LPCSTR message);
 };
@@ -14690,12 +14706,22 @@ STDMETHODIMP CChatEventSink::OnUserIP(HRESULT result, User * user)
 
 
 // FUNCTION: GAMEMD 0x007AB350
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 STDMETHODIMP CChatEventSink::OnServerBannedYou(HRESULT result, WOLTime32 bannedTill)
+#else
+STDMETHODIMP CChatEventSink::OnServerBannedYou(HRESULT result, time_t bannedTill)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	time_t localTime = bannedTill;
+#endif
 	if (!g_PlayingNetGame && result == 0) {
 		wchar_t text[200];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		swprintf(text, StringTable::LoadString("TXT_BANNEDTILL", NULL, "D:\\ra2mdpost\\wonline.cpp", 0x2269), ctime(&localTime));
+#else
+		swprintf(text, StringTable::LoadString("TXT_BANNEDTILL", NULL, "D:\\ra2mdpost\\wonline.cpp", 0x2269), ctime(&bannedTill));
+#endif
 		ODMessageBox(text, 0, FUN_0077D710, 0);
 	}
 	return 0;
@@ -14924,7 +14950,11 @@ STDMETHODIMP CChatEventSink::OnBuddyDelete(HRESULT result, User * buddy_deleted)
 // ??_GWonlineStringDialogControl@@UAEPAXI@Z
 
 // FUNCTION: GAMEMD 0x007AC4C0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 STDMETHODIMP CChatEventSink::OnServerTime(HRESULT result, WOLTime32 stime)
+#else
+STDMETHODIMP CChatEventSink::OnServerTime(HRESULT result, time_t stime)
+#endif
 {
 	return 0;
 }

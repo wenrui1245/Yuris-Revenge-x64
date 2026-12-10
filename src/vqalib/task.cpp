@@ -418,7 +418,11 @@ void VQA_Close(VQAHandle *vqa)
 
 	#if(VQAAUDIO_ON)
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (audio->Flags & VQAAUDF_MODLOCKED) {
+#else
 	if (config->OptionFlags & VQAOPTF_AUDIO && vqap->Header.Flags & (VQAHDF_AUDIO|VQAHDF_ALTAUDIO)) {
+#endif
 		VQA_CloseAudio((VQAHandleP *)vqap);
 		if (audio->Flags & VQAAUDF_MEMLOCKED) {
 			Unlock_Audio_Handler();
@@ -458,6 +462,26 @@ long VQA_Play(VQAHandle *vqa, long mode, int flags)
 	config = &vqabuf->Config;
 
 	audio = &vqabuf->Audio;
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (mode == VQAMODE_STOP) {
+		if (!(vqabuf->Flags & (VQADATF_DDONE | VQADATF_PAUSED))) {
+			vqabuf->EndTime = VQA_GetTime(vqabuf);
+		}
+#if VQAAUDIO_ON
+		if ((audio->Flags & VQAAUDF_MODLOCKED)
+				&& ((audio->Flags & VQAAUDF_ISPLAYING) || (vqabuf->Flags & VQADATF_PAUSED))) {
+			VQA_StopAudio(vqabuf);
+		}
+#endif
+		vqabuf->Flags &= ~VQADATF_PAUSED;
+		vqabuf->Flags |= VQADATF_DDONE | VQADATF_LDONE;
+		return VQAERR_EOF;
+	}
+	if ((vqabuf->Flags & (VQADATF_DDONE | VQADATF_LDONE)) == (VQADATF_DDONE | VQADATF_LDONE)) {
+		return VQAERR_EOF;
+	}
+#endif
 
 	if (!(vqabuf->Flags & VQADATF_PRIMED)) {
 		rc = VQA_ResetLastFrameNum(vqa);
@@ -1022,13 +1046,25 @@ void VQA_Reset(VQAHandle *vqa)
 	vqap = (VQAHandleP *)vqa;
 	header = &vqap->Header;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && VQAAUDIO_ON
+	// Escape can leave audio running. Stop it before rewinding the ring cursors.
+	if ((vqap->Audio.Flags & VQAAUDF_MODLOCKED)
+			&& ((vqap->Audio.Flags & VQAAUDF_ISPLAYING) || (vqap->Flags & VQADATF_PAUSED))) {
+		VQA_StopAudio(vqap);
+	}
+#endif
+
 	int stop;
 	int frames = header->Frames;
 	vqap->LoadedFrames = 0;
 	vqap->DrawnFrames = 0;
 	vqap->StartTime = 0;
 	vqap->EndTime = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	vqap->Flags &= VQADATF_ALTIMG | VQADATF_BUFCONFIG;
+#else
 	vqap->Flags = 0;
+#endif
 	vqap->LoopIterations = 0;
 	stop = frames - 1;
 	vqap->LoopID = -1;

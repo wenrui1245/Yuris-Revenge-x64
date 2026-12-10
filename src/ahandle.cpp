@@ -421,6 +421,11 @@ long __cdecl Start_Audio_Handler(VQAHandleP *vqap)
 		return(VQAERR_AUDIO);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// The previous playback may have stopped in the second half of its buffer.
+	audio->EndLastAudioChunk = 0;
+	audio->LastChunkPosition = 0;
+#endif
 	_AHandleCallbackFunc1((VQAHandle *)vqap);
 	_AHandleCallbackFunc1((VQAHandle *)vqap);
 	audio->AudioBufWriteIndex = 0;
@@ -522,8 +527,14 @@ long __cdecl Stop_Audio_Handler(VQAHandleP *vqap)
 {
 	Ahandle *handle = &_handles[vqap->AudioHandleIndex];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	EnterCriticalSection(&handle->CriticalSection);
+	handle->Flags &= ~AHANDLEF_IS_PAUSED;
+#endif
 	if (handle->SecondaryBufferPtr != NULL) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		EnterCriticalSection(&handle->CriticalSection);
+#endif
 		handle->SecondaryBufferPtr->Stop();
 		handle->SecondaryBufferPtr->Release();
 		handle->SecondaryBufferPtr = NULL;
@@ -533,8 +544,13 @@ long __cdecl Stop_Audio_Handler(VQAHandleP *vqap)
 			handle->AudioBufInUse[i] = false;
 		}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		LeaveCriticalSection(&handle->CriticalSection);
+#endif
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	LeaveCriticalSection(&handle->CriticalSection);
+#endif
 	return(VQAERR_NONE);
 }
 

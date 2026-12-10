@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "../modern/dialog_data.h"
+#endif
 #include "sounddlg.h"
 #include "globals.h"
 #include "init.h"
@@ -37,13 +40,23 @@ void SoundControlsClass::Dialog(void)
 
 	HWND dialog;
 	if (!GameActive) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		dialog = UI::BeginDialogWithContext(0xd6, Sound_Option_Dialog_Func, 0, &rc);
+#else
 		dialog = UI::BeginDialog(0xd6, Sound_Option_Dialog_Func, 0);
+#endif
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		dialog = UI::BeginDialogWithContext(0xb8, Sound_Option_Dialog_Func, 0, &rc);
+#else
 		dialog = UI::BeginDialog(0xb8, Sound_Option_Dialog_Func, 0);
+#endif
 	}
 
 	if (dialog) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		SetWindowLong(dialog, DWL_USER, (LONG)&rc);
+#endif
 		OwnerDraw::Display_Dialog(dialog);
 		while (rc == -1) {
 			if (UI::Updated() == true) {
@@ -60,9 +73,18 @@ void SoundControlsClass::Dialog(void)
 }
 
 // FUNCTION: GAMEMD 0x006B6300
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK SoundControlsClass::Sound_Option_Dialog_Func(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK SoundControlsClass::Sound_Option_Dialog_Func(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, 0x686)) return TRUE;
+	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	int rc = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 
 	if (rc == 0) {
 		switch (message) {
@@ -187,7 +209,11 @@ BOOL CALLBACK SoundControlsClass::Sound_Option_Dialog_Func(HWND window, UINT mes
 							if (button) {
 								Options.Set_Voice_Volume(Slider_GetPos(button) * 0.1, false);
 							}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							int * res = DialogData::Context<int>(window);
+#else
 							int * res = (int *)GetWindowLong(window, DWL_USER);
+#endif
 							*res = IDOK;
 						}
 						break;

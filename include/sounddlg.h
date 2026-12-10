@@ -16,5 +16,9 @@ class SoundControlsClass
 		SoundControlsClass(void) {}
 		void Dialog(void);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		static INT_PTR CALLBACK Sound_Option_Dialog_Func(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 		static BOOL CALLBACK Sound_Option_Dialog_Func(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 };

@@ -41,6 +41,10 @@ REPLACEMENTS = {
         "modern_sources": ["modern/cpu_clock.cpp"],
         "scope": "The x64 QPC frequency and timestamp rate entry points.",
     },
+    "src/ra2asm/convert.asm": {
+        "modern_sources": ["include/blitblit.h", "src/convert.cpp"],
+        "scope": "The C++ 16-bit BlitTransLucent50::BlitForward template instantiated by ConvertClass.",
+    },
     "src/ra2asm/detproc.asm": {
         "modern_sources": ["modern/cpu_probe.cpp"],
         "scope": "The x64 MMX detection entry point and CPU identity.",

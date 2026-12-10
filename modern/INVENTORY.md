@@ -43,9 +43,10 @@ architecture before reporting the sources. The JSON has two sections.
 | Assembly | 18 | 0 | 0 |
 | Resource scripts | 1 | 0 | 0 |
 
-Counts include the core library and test targets. `src/startup.cpp`
-contains the game entry point and has no modern target. The Bink worker
-compiles `modern/bink/worker.cpp` for Win32.
+These counts describe the initial inventory at `aaf93319`. The x64
+configuration now also provides [`yr_game_x64`](game/CMakeLists.txt) as an
+explicit target outside the default build. The Bink worker compiles
+`modern/bink/worker.cpp` for Win32. Regenerate the JSON for current counts.
 
 ## Resources and libraries for the game link
 

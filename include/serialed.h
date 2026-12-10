@@ -8,7 +8,11 @@
 
 class SerialEdit
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		friend INT_PTR CALLBACK Com_Settings_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 		friend BOOL CALLBACK Com_Settings_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 	public:
 		bool Dialog(SerialSettingsType *settings);
 

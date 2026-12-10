@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "../modern/dialog_data.h"
+#endif
 #include "serialed.h"
 #include "data.h"
 #include "dbgprint.h"
@@ -53,7 +56,11 @@ static wchar_t const *baudname[] = {
 	L"57600",
 	L"115200",
 };
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Com_Settings_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 BOOL CALLBACK Com_Settings_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 // SYNTHETIC: GAMEMD 0x006954E0 SYMBOL
 // _$E33
 // SYNTHETIC: GAMEMD 0x00695510 SYMBOL
@@ -85,10 +92,16 @@ BOOL CALLBACK Com_Settings_Dialog_Proc(HWND window, UINT message, WPARAM wparam,
 bool SerialEdit::Dialog(SerialSettingsType *settings)
 {
 	RC = -1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	_Dialog = UI::BeginDialogWithContext(IDD_SERIAL_SETTINGS, Com_Settings_Dialog_Proc, 0, this);
+#else
 	_Dialog = UI::BeginDialog(IDD_SERIAL_SETTINGS, (DLGPROC)Com_Settings_Dialog_Proc, 0);
+#endif
 	if (_Dialog) {
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		SetWindowLong(_Dialog, DWL_USER, (LONG)this);
+#endif
 
 		Init(settings);
 
@@ -114,16 +127,30 @@ bool SerialEdit::Dialog(SerialSettingsType *settings)
 }
 
 // FUNCTION: GAMEMD 0x00695760
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Com_Settings_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK Com_Settings_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, IDCANCEL)) return TRUE;
+	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	int rc = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 	if (rc != 0) {
 		return(rc);
 	}
 
 	HWND handle;
 	int i;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	SerialEdit * _this = DialogData::Context<SerialEdit>(window);
+	if (!_this) return FALSE;
+#else
 	SerialEdit * _this = (SerialEdit *)GetWindowLong(window, DWL_USER);
+#endif
 
 	switch (message) {
 		case OD_SUBCLASSED:

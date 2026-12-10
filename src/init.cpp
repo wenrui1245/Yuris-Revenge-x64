@@ -1898,6 +1898,11 @@ bool Parse_Command_Line(int argc, char * argv[])
 	Special.Init();
 	Debug_Map = false;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A normal launch can use the desktop format through window presentation.
+	WindowedMode = true;
+#endif
+
 	for (int index = 1; index < argc; index++) {
 		char * string = strupr(argv[index]);
 
@@ -2037,6 +2042,12 @@ bool Parse_Command_Line(int argc, char * argv[])
 			WindowedMode = true;
 			continue;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (stricmp(string, "-FULLSCREEN") == 0) {
+			WindowedMode = false;
+			continue;
+		}
+#endif
 
 		if (strnicmp(string, "-X", strlen("-O")) == 0) {
 			string += strlen("-X");

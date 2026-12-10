@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "../modern/dialog_data.h"
+#endif
 #include "multiplayer.h"
 #include "radar.h"
 #include "_convert.h"
@@ -742,8 +745,24 @@ void RadarClass::Draw_Names(void)
 	Draw_Shape(*SidebarSurface, *drawer, (ShapeSet const *)RadarAnim, 32, Point2D(RadX, RadWidth), SidebarSurface->Get_Rect());
 
 	y = RadOffX + 2;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	{
+		const Rect bounds = SidebarSurface->Get_Rect();
+		const Point2D position(RadHeight, y);
+		Fancy_Text_Print_Wide(StringTable::LoadString("TXT_NAME_COLON", NULL, "D:\\ra2mdpost\\Radar.CPP", 1268), SidebarSurface, &bounds, &position, Fetch_Scheme_By_Name("Grey", 1), 0, TextPrintType(0x19));
+	}
+#else
 	Fancy_Text_Print_Wide(StringTable::LoadString("TXT_NAME_COLON", NULL, "D:\\ra2mdpost\\Radar.CPP", 1268), SidebarSurface, &SidebarSurface->Get_Rect(), &(Point2D const &)Point2D(RadHeight, y), Fetch_Scheme_By_Name("Grey", 1), 0, TextPrintType(0x19));
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	{
+		const Rect bounds = SidebarSurface->Get_Rect();
+		const Point2D position(RadOffY + RadHeight - 2, y);
+		Fancy_Text_Print_Wide(StringTable::LoadString("TXT_KILLS_COLON", NULL, "D:\\ra2mdpost\\Radar.CPP", 1270), SidebarSurface, &bounds, &position, Fetch_Scheme_By_Name("Grey", 1), 0, TextPrintType(0x219));
+	}
+#else
 	Fancy_Text_Print_Wide(StringTable::LoadString("TXT_KILLS_COLON", NULL, "D:\\ra2mdpost\\Radar.CPP", 1270), SidebarSurface, &SidebarSurface->Get_Rect(), &(Point2D const &)Point2D(RadOffY + RadHeight - 2, y), Fetch_Scheme_By_Name("Grey", 1), 0, TextPrintType(0x219));
+#endif
 
 	y += 7;
 	SidebarSurface->Draw_Line(Point2D(RadHeight, y), Point2D(RadOffY + RadHeight - 1, y), SidebarDrawer->Convert_Pixel(14));
@@ -775,7 +794,15 @@ void RadarClass::Draw_Names(void)
 			txt[18] = '.';
 			txt[19] = 0;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		{
+			const Rect bounds = SidebarSurface->Get_Rect();
+			const Point2D position(RadHeight, y);
+			Fancy_Text_Print_Wide(txt, SidebarSurface, &bounds, &position, color, 0, TextPrintType(style));
+		}
+#else
 		Fancy_Text_Print_Wide(txt, SidebarSurface, &SidebarSurface->Get_Rect(), &(Point2D const &)Point2D(RadHeight, y), color, 0, TextPrintType(style));
+#endif
 
 		kills = 0;
 		for (h = 0; h < 20; h++) {
@@ -783,7 +810,15 @@ void RadarClass::Draw_Names(void)
 			kills += ptr->BuildingsKilled[h];
 		}
 		swprintf(txt, L"%2d", kills);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		{
+			const Rect bounds = SidebarSurface->Get_Rect();
+			const Point2D position(RadOffY + RadHeight - 2, y);
+			Fancy_Text_Print_Wide(txt, SidebarSurface, &bounds, &position, color, 0, TextPrintType(style | 0x200));
+		}
+#else
 		Fancy_Text_Print_Wide(txt, SidebarSurface, &SidebarSurface->Get_Rect(), &(Point2D const &)Point2D(RadOffY + RadHeight - 2, y), color, 0, TextPrintType(style | 0x200));
+#endif
 
 		y += 9;
 	}
@@ -2104,9 +2139,18 @@ static bool Is_Diplomacy_Control(int const (&controls)[8], int id)
 	return false;
 }
 // FUNCTION: GAMEMD 0x00657DA0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Diplomacy_Dialog_Proc(HWND dialog, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK Diplomacy_Dialog_Proc(HWND dialog, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(dialog, message, wparam, 0x423)) return TRUE;
+	INT_PTR handled = UI::StandardDialogProc(dialog, message, wparam, lparam);
+#else
 	int handled = UI::StandardWndProc(dialog, message, wparam, lparam);
+#endif
 	if (handled) {
 		return handled;
 	}
@@ -2200,11 +2244,19 @@ BOOL CALLBACK Diplomacy_Dialog_Proc(HWND dialog, UINT message, WPARAM wparam, LP
 		break;
 	case WM_COMMAND: {
 		HWND control = (HWND)lparam;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int id = LOWORD(wparam);
+#else
 		int id = GetDlgCtrlID(control);
+#endif
 		if (id == 0x423) {
 			if (!HIWORD(wparam)) {
 				KillTimer(dialog, 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (auto* result = DialogData::Context<int>(dialog)) *result = 0x423;
+#else
 				*(int *)GetWindowLong(dialog, DWL_USER) = 0x423;
+#endif
 			}
 		} else if (Is_Diplomacy_Control(DiplomacyAllianceIDs, id)) {
 			int code = HIWORD(wparam);
@@ -2360,13 +2412,21 @@ extern bool UserInputLocked;
 // FUNCTION: GAMEMD 0x006586D0
 void RadarClass::FUN_006586D0(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int result = 0;
+
+	HWND dialog = UI::BeginDialogWithContext(0x73, Diplomacy_Dialog_Proc, 0, &result);
+#else
 	int result;
 
 	HWND dialog = UI::BeginDialog(0x73, Diplomacy_Dialog_Proc, 0);
+#endif
 	UserInputLocked = true;
 	Keyboard->Clear();
 	if (dialog) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		SetWindowLong(dialog, DWL_USER, (LONG)&result);
+#endif
 		OwnerDraw::Display_Dialog(dialog);
 		result = 0;
 		while (true) {

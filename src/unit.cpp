@@ -4190,7 +4190,13 @@ void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 					&& Map[Destination_Coord()].Can_Burrow_Here()
 					&& Map[target->Center_Coord()].Can_Burrow_Here();
 				if (canburrow) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					Cell startCell = Get_Target_Cell();
+					Cell destinationCell = target->Center_Coord().As_Cell();
+					if (!AStarAttempt(&startCell, &destinationCell)) {
+#else
 					if (!AStarAttempt(&Get_Target_Cell(), &target->Center_Coord().As_Cell())) {
+#endif
 						doswap = true;
 					}
 				} else {
@@ -4269,7 +4275,12 @@ void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 			target = NULL;
 		} else {
 			if (Is_Target_Building(target) && FUN_0065AD30(0) != target) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Cell buildingCell = b->Get_Coord().As_Cell();
+				Cell nearby = Map.Nearby_Location(buildingCell, SPEED_WHEEL, Map.Get_Cell_Zone(&buildingCell, Class->MZone, false), Class->MZone, false, Point2D(1, 1), false, true, false, false);
+#else
 				Cell nearby = Map.Nearby_Location(b->Get_Coord().As_Cell(), SPEED_WHEEL, Map.Get_Cell_Zone(&b->Get_Coord().As_Cell(), Class->MZone, false), Class->MZone, false, Point2D(1, 1), false, true, false, false);
+#endif
 				if (nearby != CELL_NONE) {
 					target = &Map[nearby];
 				} else {

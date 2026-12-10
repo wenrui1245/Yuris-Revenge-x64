@@ -40,6 +40,7 @@ foreach(header IN LISTS headers)
 endforeach()
 
 add_library(yr_modern_core STATIC
+    modern/iso_extra_blit.cpp
     modern/lcw_codec.cpp
     src/_alpha.cpp
     src/abuffer.cpp

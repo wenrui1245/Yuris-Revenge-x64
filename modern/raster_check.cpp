@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "iso_extra_blit.h"
 #include "raster_rows.h"
 
+#include <algorithm>
 #include <array>
 #include <iostream>
 #include <stdexcept>
@@ -142,6 +144,67 @@ void CheckAlphaDepthBlit()
     Require(*written == depth.Get_Scroll_Delta(0), "blit writes depth after wrapping");
 }
 
+void CheckIsoExtraBlit(int alphaStart, int depthStart, unsigned short baseDepth)
+{
+    constexpr int alphaWidth = 6;
+    constexpr int depthWidth = 7;
+    constexpr int height = 2;
+    constexpr int destStride = 6;
+    constexpr unsigned short untouched = 0xdead;
+    ABuffer alpha(Rect(0, 0, alphaWidth, height));
+    ZBuffer depth(Rect(0, 0, depthWidth, height));
+    alpha.Fill(0);
+    depth.Fill(500);
+    const auto alphaBase = alpha.Get_Buffer_Offset(Point2D(0, 0));
+    const auto depthBase = depth.Get_Buffer_Offset(Point2D(0, 0));
+    const auto address = [](RasterBufferAddress base, int pixel) {
+        return base + pixel * sizeof(unsigned short);
+    };
+    const auto alphaHigh = [&](int offset) {
+        alpha.Set(address(alphaBase, (alphaStart + offset) % (alphaWidth * height)), 1, 1);
+    };
+    alphaHigh(3);
+    alphaHigh(alphaWidth);
+    const auto equalDepth = static_cast<unsigned short>(baseDepth + 3);
+    const auto blockingDepth = static_cast<unsigned short>(baseDepth + 5);
+    depth.Set(address(depthBase, depthStart), 1, equalDepth);
+    depth.Set(address(depthBase, (depthStart + 2) % (depthWidth * height)), 1, blockingDepth);
+
+    constexpr std::array<unsigned char, 10> pixels{255, 1, 0, 2, 3, 255, 4, 5, 6, 7};
+    constexpr std::array<unsigned char, 10> depthPixels{0, 3, 5, 6, 7, 0, 9, 10, 11, 12};
+    constexpr std::array<unsigned short, 2> lighting{0, 256};
+    std::array<unsigned short, 512> palette{};
+    for (int index = 0; index < 256; ++index) {
+        palette[index] = 0x1000 + index;
+        palette[index + 256] = 0x2000 + index;
+    }
+    std::array<unsigned short, destStride * height> dest;
+    dest.fill(untouched);
+    const Raster::IsoExtraBlit blit{pixels.data() + 1, depthPixels.data() + 1, dest.data(),
+        palette.data(), lighting.data(), 4, height, 5, destStride * sizeof(unsigned short), baseDepth};
+    Raster::DrawIsoExtraWithDepth(blit, alpha, address(alphaBase, alphaStart),
+        depth, address(depthBase, depthStart));
+
+    Require(dest == std::array<unsigned short, destStride * height>{
+        0x1001, untouched, untouched, 0x2003, untouched, untouched,
+        0x2004, 0x1005, 0x1006, 0x1007, untouched, untouched},
+        "terrain extra blit preserves equal-depth drawing, lighting, transparency and row padding");
+    std::array<unsigned short, depthWidth * height> expectedDepth;
+    expectedDepth.fill(500);
+    const auto setExpected = [&](int offset, unsigned short value) {
+        expectedDepth[(depthStart + offset) % expectedDepth.size()] = value;
+    };
+    setExpected(0, equalDepth);
+    setExpected(2, blockingDepth);
+    setExpected(3, static_cast<unsigned short>(baseDepth + 7));
+    for (int column = 0; column < 4; ++column) {
+        setExpected(depthWidth + column, static_cast<unsigned short>(baseDepth + 9 + column));
+    }
+    const auto* actualDepth = reinterpret_cast<const unsigned short*>(depthBase);
+    Require(std::equal(expectedDepth.begin(), expectedDepth.end(), actualDepth),
+        "terrain extra blit writes only visible, opaque depths");
+}
+
 } // namespace
 
 int main()
@@ -158,6 +221,8 @@ int main()
         CheckRasterBuffer<ABuffer>(0x007f);
         CheckRasterBuffer<ZBuffer>(0xffff);
         CheckAlphaDepthBlit();
+        CheckIsoExtraBlit(1, 1, 100);
+        CheckIsoExtraBlit(11, 12, 0xfffe);
         std::cout << "Software raster checks passed (" << sizeof(void*) * 8 << "-bit)\n";
     } catch (const std::exception& failure) {
         std::cerr << failure.what() << '\n';

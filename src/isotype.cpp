@@ -43,6 +43,10 @@
 #include "vector.h"
 #include "zbuffer.h"
 
+#ifdef YR_MODERN_BUILD
+#include "iso_extra_blit.h"
+#endif
+
 
 IsometricTileType IsometricTileTypeClass::RampStart;
 IsometricTileType IsometricTileTypeClass::RampSmooth;
@@ -1368,8 +1372,13 @@ unsigned short _iso_row_offsets[ISO_DRAW_WIDTH*ISO_DRAW_HEIGHT];
 unsigned char _iso_start_cols[ISO_DRAW_WIDTH*ISO_DRAW_HEIGHT];
 unsigned char _iso_run_lengths[ISO_DRAW_WIDTH][ISO_DRAW_WIDTH*ISO_DRAW_HEIGHT];
 char IsoSpanTablesBuilt;
+#ifdef YR_MODERN_BUILD
+// Use the C++ span path for diamond tiles in modern builds.
+constexpr bool IsoTileUseAsmDrawFunc = false;
+#else
 char IsoTileUseAsmDrawFunc;
 extern "C" void __cdecl Iso_Blit_Asm2(IsoBlitState *state);
+#endif
 
 // FUNCTION: GAMEMD 0x00547CF0
 void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, Surface & surface, int x, int y, Rect cliprect, int height, int brightness, bool use_z, int cell_variation, bool fill, bool depth_only, bool fog, signed int fog_color) const
@@ -1983,6 +1992,18 @@ void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, 
 								if (use_z) {
 									IsoDrawData.SrcDepth = (unsigned char const *)record + record->ExtraZOffset + IsoDrawData.ClipLeft;
 									IsoDrawData.SrcDepth = IsoDrawData.ClipTop * record->ExtraWidth + IsoDrawData.SrcDepth;
+#ifdef YR_MODERN_BUILD
+									const Raster::IsoExtraBlit blit{
+										IsoDrawData.SrcPixel, IsoDrawData.SrcDepth, IsoDrawData.DestPtr,
+										IsoDrawData.PixelTranslate, IsoDrawData.LightRemap,
+										IsoDrawData.SpanWidth, IsoDrawData.SpanHeight,
+										static_cast<unsigned int>(record->ExtraWidth),
+										static_cast<unsigned int>(surface.Stride()), IsoDrawData.BaseDepth
+									};
+									Raster::DrawIsoExtraWithDepth(blit,
+										*AlphaBuffer, reinterpret_cast<RasterBufferAddress>(IsoDrawData.AlphaPtr),
+										*DepthBuffer, reinterpret_cast<RasterBufferAddress>(IsoDrawData.DepthPtr));
+#else
 									if (reinterpret_cast<RasterBufferAddress>(IsoDrawData.DepthPtr) + (IsoDrawData.SpanWidth + 2 + IsoDrawData.SpanHeight * DepthBuffer->BufferWidth) * sizeof(*IsoDrawData.DepthPtr) >= DepthBuffer->Get_Buffer_End()) {
 
 										for (int row = 0; row < IsoDrawData.SpanHeight; ++row) {
@@ -2034,6 +2055,7 @@ void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, 
 											IsoDrawData.AlphaPtr = &IsoDrawData.AlphaPtr[IsoDrawData.AlphaWidth];
 										}
 									}
+#endif
 								} else if (reinterpret_cast<RasterBufferAddress>(IsoDrawData.AlphaPtr) + (IsoDrawData.SpanWidth + 2 + IsoDrawData.SpanHeight * AlphaBuffer->Get_Buffer_Width()) * sizeof(*IsoDrawData.AlphaPtr) >= AlphaBuffer->Get_Buffer_End()) {
 
 									for (int row = 0; row < IsoDrawData.SpanHeight; ++row) {

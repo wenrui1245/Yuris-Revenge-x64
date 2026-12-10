@@ -8,6 +8,7 @@
 - [x] 使用一张曙光之战地图做数据对照。64 个覆盖物块解码与 VC6 逐字节一致。另用 67 个块验证新旧编解码器双向互通。
 - [x] 共享软件绘制的透明像素、调色板映射和 16 位矩形填充通过 v145 Win32 与 x64 像素用例。
 - [x] Alpha 和深度缓冲按指针宽度传递地址。v145 Win32 与 x64 测试覆盖滚屏回绕、单像素写入和同时使用两套缓冲的位图绘制。
+- [x] 现代构建的等距地形绘制已移除对 `Iso_Blit_Asm2` 的依赖。附加图块的深度和光照测试覆盖两套缓冲分别回绕的情况。
 - [ ] x64 游戏主程序可无 Syringe 启动并完成一局遭遇战。
 - [ ] x64 主程序通过原生接口加载一个已迁移的扩展。完整游戏和现有 DLL 仍有待移植。
 
@@ -18,7 +19,7 @@
 | 任务 | 涉及代码和已知阻塞 | 验收 |
 | --- | --- | --- |
 | **构建与编译诊断** | 根目录 `CMakeLists.txt`、`CMakePresets.json`。把本地全量编译探查纳入可复现的目标，处理 TibSun 同名头文件、旧编译器宏和通用 C++ 诊断。首次探查编出了 338 个 C++ 目标文件。 | v145 的 Win32 和 x64 核心测试通过。全量命令能列出未能编译的文件和首条错误。用正常链接验证依赖，记录真正的未解析符号。 |
-| **软件绘制与汇编** | `src/dsurface.cpp`、`src/ra2asm/convert.asm`、`src/ra2asm/isoasm.asm`、`src/isoasm.asm`、`src/cliprect.asm`。继续处理地形绘制汇编及剩余的软件绘制路径。 | 逐行比较 Win32 与 x64 的地形绘制输出，再用含桥、斜崖、迷雾的地图做截图对照。 |
+| **软件绘制与汇编** | `src/dsurface.cpp`、`src/ra2asm/convert.asm`、`src/cliprect.asm`。处理剩余的软件绘制路径，以及 `include/isotype.h`、`src/isotype.cpp` 中 TMP 地形文件的 32 位偏移表。 | 读取同一份 TMP，逐行比较 Win32 与 x64 的地形绘制输出，再用含桥、斜崖、迷雾的地图做截图对照。 |
 | **Windows 窗口、计时与异常处理** | `src/winfix.cpp`、`src/ownrdraw.cpp`、`src/facing.cpp`、`src/conquer.cpp`、`src/mpu.cpp` 及对话框调用点。更新 `DLGPROC` 返回类型、窗口数据的 `LONG_PTR`、64 位上下文和计时内联汇编。 | 对话框往返能完整保留指针，程序能正确启动、退出并记录 x64 异常上下文。保留对 VC6 启动行为的对照。 |
 | **音频与影片** | `src/ahandle.cpp`、`src/vqalib/`、`src/auduncmp.asm`、`src/vqa_uncomp.asm`、`src/vqa_sos.asm`、`src/unvq_asm.asm`、`src/bfiofile2.cpp`。分别处理回调用户数据的宽度、x86 解码汇编和 32 位 `BINKW32.DLL` 依赖。音频计时回调归此任务。 | 对合法样本比较解码结果，验证音频启动和停止、影片播放与跳过。x64 进程只加载适用的库。 |
 | **存档、文件格式与联机数据** | `src/swizzle.cpp`、`src/saveload.cpp`、`src/load.cpp`、`src/ipxmgr.cpp`、`src/wonline.cpp`。盘点指针转 `DWORD`、旧 `time_t` 定义和直接写对象内存的地方。进程内指针和存档、地图、网络里的固定宽字段分别处理。 | 用玩家本地文件做版本化读写验证。明确旧存档和联机版本各自的兼容范围。固定种子下比对选定逻辑帧的状态，不通过跳过校验掩盖差异。 |

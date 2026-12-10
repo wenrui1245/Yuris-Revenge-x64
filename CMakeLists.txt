@@ -149,6 +149,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
         modern/game_exit.cpp
         modern/mouse_worker.cpp
         modern/palette_tint.cpp
+        modern/palette_scale.cpp
         src/bfiofile2.cpp
         src/movies.cpp
         src/msanim.cpp)

@@ -350,7 +350,7 @@ void DirectDrawWrap::DisposeOfStuff(void)
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-static void Trace_Startup(char const *stage, HRESULT result = S_OK)
+void Trace_Startup(char const *stage, HRESULT result = S_OK)
 {
 	DWORD saved_error = GetLastError();
 	char path[MAX_PATH];

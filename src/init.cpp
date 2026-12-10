@@ -246,6 +246,25 @@ static void Init_Mouse(void)
 	Call_Back();
 }
 static bool Init_CDROM_Access(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void Trace_Startup(char const *stage, HRESULT result);
+
+static bool Use_Local_Expansion_Mixfiles()
+{
+	if (CCFileClass::Is_There_Search_Drives()) return false;
+
+	// MIX readers can request media during bootstrap. Recognize a local
+	// installation before the first reader asks for the expansion disc.
+	for (const char *name : {"RA2.MIX", "RA2MD.MIX", "MAPSMD03.MIX", "MULTIMD.MIX", "MOVMD03.MIX"}) {
+		RawFileClass archive(name);
+		if (!archive.Open() || archive.Size() <= 0) return false;
+	}
+
+	CD::Override_Swap(true);
+	CD::Set_Required_Disk(DISK_LOCAL);
+	return true;
+}
+#endif
 
 
 void __cdecl DebugStringNoPrefix(char const * text, ...);
@@ -261,6 +280,10 @@ void Init_Commands(void);
 int Init_Game(int, char *[])
 {
 	FUN_004068E0("Init Game\n");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool local_mixfiles = Use_Local_Expansion_Mixfiles();
+	Trace_Startup(local_mixfiles ? "Using local expansion MIX files" : "Using existing expansion media search", S_OK);
+#endif
 	Scen = new ScenarioClass;
 	if (Scen == NULL) {
 		FUN_004068E0("Failed to instantiate Scenario!\n");
@@ -280,15 +303,25 @@ int Init_Game(int, char *[])
 	FUN_004068E0("Init Mouse\n");
 	Init_Mouse();
 	FUN_004068E0("Init CDROM\n");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!local_mixfiles && !Init_CDROM_Access()) {
+#else
 	if (!Init_CDROM_Access()) {
+#endif
 		FUN_004068E0("Failed to initialize CDROM access!\n");
 		return 1;
 	}
 	FUN_004068E0("Init Secondary Mixfiles.....");
 	if (!Init_Secondary_Mixfiles()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Trace_Startup("Secondary MIX setup failed", E_FAIL);
+#endif
 		DebugStringNoPrefix(" ...Failed!!!\n");
 		return -1;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Trace_Startup("Secondary MIX files initialized", S_OK);
+#endif
 	DebugStringNoPrefix(" ...OK\n");
 	Play_Movie("EA_WWLOGO", THEME_NONE, 1, 1, 1, 0);
 	FUN_005312A0();
@@ -2330,7 +2363,11 @@ bool Init_Secondary_Mixfiles(void)
 	DebugStringNoPrefix(" CAMEO.MIX");
 	if (DAT_00884E44 == NULL) return false;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	cd = CD::Is_Override_Swap() ? 0 : CD::Get_Current_Disk(60) + 1;
+#else
 	cd = CD::Get_Current_Disk(60) + 1;
+#endif
 	if (CD::Is_Override_Swap() == true) {
 		strcpy(name, "MAPSMD*.MIX");
 		if (CDFileClass::Find_First_File(name) == true) {

@@ -56,6 +56,26 @@ inline HRESULT Read_Native_Object(IStream *stream, void *object, ULONG size)
 }
 
 template<class T>
+HRESULT Save_Object_Vector(IStream *stream, const DynamicVectorClass<T> &list)
+{
+	int count = list.Count();
+	if (count < 0 || count > 1048576) return STG_E_INVALIDHEADER;
+	HRESULT result = Write_Exact(stream, &count, sizeof(count));
+	if (FAILED(result)) return result;
+	for (int i = 0; i < count; ++i) {
+		if (!list[i]) return E_POINTER;
+		IPersistStream *persist = nullptr;
+		result = list[i]->QueryInterface(IID_IPersistStream, reinterpret_cast<void **>(&persist));
+		if (FAILED(result)) return result;
+		if (!persist) return E_NOINTERFACE;
+		result = OleSaveToStream(persist, stream);
+		persist->Release();
+		if (FAILED(result)) return result;
+	}
+	return S_OK;
+}
+
+template<class T>
 HRESULT Load_Reference_Vector(IStream *stream, DynamicVectorClass<T*> &list)
 {
 	list.Clear();

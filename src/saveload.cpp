@@ -245,6 +245,9 @@ HRESULT __fastcall Speech_Load(IStream * stream);
 template<class T>
 HRESULT Save_Vector(IStream * stream, const DynamicVectorClass<T> &list)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Save_Object_Vector(stream, list);
+#else
 	int count;
 	int index;
 	LPPERSISTSTREAM lpPS;
@@ -259,6 +262,7 @@ HRESULT Save_Vector(IStream * stream, const DynamicVectorClass<T> &list)
 		if (FAILED(result = lpPS->Release())) return(result);
 	}
 	return(S_OK);
+#endif
 }
 
 extern DynamicVectorClass<AirstrikeClass *> Airstrikes;

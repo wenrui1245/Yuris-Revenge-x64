@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
+#include "stream_fixture.h"
 
 EXTERN_C const IID IID_ISwizzle = {0x59D55098, 0xFDD8, 0x4806, {0xA7, 0x0C, 0x6A, 0x82, 0x15, 0x02, 0x5B, 0xDF}};
 static_assert(sizeof(void*) == 8);
@@ -15,8 +16,46 @@ void Require(bool result, const char* message)
 	if (!result) { std::fprintf(stderr, "%s\n", message); std::exit(1); }
 }
 
+class SavedObject : public IPersistStream {
+public:
+	ULONG references = 1;
+	HRESULT saveResult = S_OK;
+	HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void **out) override {
+		if (!out) return E_POINTER;
+		*out = nullptr;
+		if (id != IID_IUnknown && id != IID_IPersistStream) return E_NOINTERFACE;
+		*out = static_cast<IPersistStream*>(this); AddRef(); return S_OK;
+	}
+	ULONG STDMETHODCALLTYPE AddRef() override { return ++references; }
+	ULONG STDMETHODCALLTYPE Release() override { return --references; }
+	HRESULT STDMETHODCALLTYPE GetClassID(CLSID *id) override { *id = IID_IUnknown; return S_OK; }
+	HRESULT STDMETHODCALLTYPE IsDirty() override { return S_FALSE; }
+	HRESULT STDMETHODCALLTYPE Load(IStream*) override { return E_NOTIMPL; }
+	HRESULT STDMETHODCALLTYPE Save(IStream *stream, BOOL) override {
+		int value = 42;
+		return FAILED(saveResult) ? saveResult : Write_Exact(stream, &value, sizeof(value));
+	}
+	HRESULT STDMETHODCALLTYPE GetSizeMax(ULARGE_INTEGER *size) override { size->QuadPart = 4; return S_OK; }
+};
+
+void CheckObjectSaves()
+{
+	SavedObject object;
+	DynamicVectorClass<SavedObject*> list;
+	Require(list.Add(&object), "save vector fixture");
+	StreamFixture stream;
+	Require(Save_Object_Vector(&stream, list) == S_OK && object.references == 1, "save releases queried interface");
+	object.saveResult = STG_E_MEDIUMFULL;
+	Require(Save_Object_Vector(&stream, list) == STG_E_MEDIUMFULL && object.references == 1, "failed save releases queried interface");
+	stream.shortWriteOn = stream.writes + 1;
+	Require(FAILED(Save_Object_Vector(&stream, list)) && object.references == 1, "short count write fails before querying object");
+	list[0] = nullptr;
+	Require(Save_Object_Vector(&stream, list) == E_POINTER, "null object fails explicitly");
+}
+
 int main()
 {
+	CheckObjectSaves();
 	auto token = [](ULONG_PTR id) { return reinterpret_cast<void*>(id); };
 	SwizzleManagerClass manager;
 	static_assert(SaveFormat::Accepts(2, 0x64000001));

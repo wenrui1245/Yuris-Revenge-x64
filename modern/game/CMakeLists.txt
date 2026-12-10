@@ -4,7 +4,7 @@ if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
 endif()
 
 enable_language(RC)
-target_sources(yr_modern_core PRIVATE frame_trace.cpp frame_trace_capture.cpp)
+target_sources(yr_modern_core PRIVATE frame_trace.cpp frame_trace_capture.cpp ime.cpp)
 file(GLOB_RECURSE game_sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/src/*.cpp")
 # These complete translation units already have native implementations in the core.
 list(REMOVE_ITEM game_sources
@@ -28,6 +28,12 @@ target_link_libraries(yr_game_x64 PRIVATE yr_modern_core
     shell32 advapi32 version ws2_32 wsock32 ddraw dxguid dsound imm32)
 
 if(BUILD_TESTING)
+    add_executable(yr_ime_check ime_check.cpp)
+    target_compile_features(yr_ime_check PRIVATE cxx_std_20)
+    target_compile_definitions(yr_ime_check PRIVATE WIN32 YR_MODERN_BUILD)
+    target_link_libraries(yr_ime_check PRIVATE yr_modern_core)
+    add_test(NAME yr_ime_check COMMAND yr_ime_check)
+
     add_executable(yr_frame_trace_check frame_trace_check.cpp "${PROJECT_SOURCE_DIR}/src/random.cpp")
     target_compile_features(yr_frame_trace_check PRIVATE cxx_std_20)
     target_compile_definitions(yr_frame_trace_check PRIVATE WIN32 YR_MODERN_BUILD)

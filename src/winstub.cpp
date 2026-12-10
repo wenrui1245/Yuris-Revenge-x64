@@ -338,7 +338,13 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			mb[0] = (char)wParam;
 			mb[1] = 0;
 		}
-		int converted = MultiByteToWideChar(0, 0, mb, strlen(mb), (LPWSTR)&wc, 1);
+	#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	wchar_t nativeCharacter = 0;
+	int converted = MultiByteToWideChar(0, 0, mb, static_cast<int>(strlen(mb)), &nativeCharacter, 1);
+	wc = nativeCharacter;
+#else
+	int converted = MultiByteToWideChar(0, 0, mb, strlen(mb), (LPWSTR)&wc, 1);
+#endif
 		IMEResultString[length] = (converted == 1) ? wc : 0;
 		IMEResultString[length + 1] = 0;
 		return(0);
@@ -624,7 +630,11 @@ extern Rect __fastcall Get_Title_Screen_Area(void);
 
 namespace OwnerDraw {
 	int GetIMEResult(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	wchar_t ConvertIMECharToWide(WPARAM wparam, LPARAM lparam);
+#else
 	wchar_t ConvertIMECharToWide(unsigned int wparam, long lparam);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00778120
@@ -668,6 +678,7 @@ void FUN_007781A0(void)
 	ImmAssociateContext(MainWindow, NULL);
 }
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 // FUNCTION: GAMEMD 0x007781B0
 wchar_t OwnerDraw::ConvertIMECharToWide(unsigned int wparam, long lparam)
 {
@@ -684,6 +695,8 @@ wchar_t OwnerDraw::ConvertIMECharToWide(unsigned int wparam, long lparam)
 	int converted = MultiByteToWideChar(0, 0, mb, strlen(mb), (LPWSTR)&wc, 1);
 	return (converted == 1) ? wc : 0;
 }
+
+#endif
 
 // FUNCTION: GAMEMD 0x00778210
 void __fastcall Load_Title_Screen(char const * name, Surface * surface, PaletteClass * palette)

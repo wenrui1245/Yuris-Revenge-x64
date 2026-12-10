@@ -27,10 +27,18 @@
 #include <cmath>
 #include "fastmath.h"
 
+#ifdef YR_MODERN_BUILD
+#include "vqa_buffer_callbacks.h"
+#endif
+
 long __cdecl VQAMixFileHandler(VQAHandle * vqa, long action, void * buffer, long nbytes);
 long __cdecl VQACCFileHandler(VQAHandle * vqa, long action, void * buffer, long nbytes);
+#ifdef YR_MODERN_BUILD
+std::intptr_t __cdecl VQAEventHandler(VQAHandle * vqa, long action, void * buffer, long nbytes);
+#else
 long __cdecl VQAEventHandler(VQAHandle * vqa, long action, void * buffer, long nbytes);
 long __cdecl VQAMemoryHandler(VQAHandle * vqa, long action, void * buffer, long nbytes);
+#endif
 
 
 // SYNTHETIC: GAMEMD 0x00758F70 SYMBOL
@@ -161,7 +169,11 @@ VQAClass::VQAClass(char const * filename, int flags, VQA_SURF_LOCK_CALLBACK surf
 		Config.StreamHandler = VQACCFileHandler;
 	}
 
+#ifdef YR_MODERN_BUILD
+	Config.MemoryHandler = VQA_Memory_Handler;
+#else
 	Config.MemoryHandler = VQAMemoryHandler;
+#endif
 	Config.EventHandler = VQAEventHandler;
 
 	if (Get_Option(OPTION_SIMPLE_TIMER_CALLBACK) == true) {
@@ -398,7 +410,9 @@ void VQAClass::Seek_To_Frame(int frame)
 	}
 }
 
+#ifndef YR_MODERN_BUILD
 unsigned long __fastcall VQA_GetMovieTime(VQAHandle *vqa);
+#endif
 
 // FUNCTION: GAMEMD 0x00759900
 bool VQAClass::Seek_To_Stored_Frame(void)
@@ -862,6 +876,7 @@ long             VQACacheHandler(VQAHandle * vqa, long action, void * buffer, lo
 	return(_this->CacheHandler(action, buffer, nbytes));
 }
 
+#ifndef YR_MODERN_BUILD
 // FUNCTION: GAMEMD 0x0075A2F0
 long __cdecl VQAMemoryHandler(VQAHandle * vqa, long action, void * buffer, long nbytes)
 {
@@ -893,6 +908,7 @@ long __cdecl VQAMemoryHandler(VQAHandle * vqa, long action, void * buffer, long 
 	}
 	return(error);
 }
+#endif
 
 static void VQAScalePalette(unsigned char *palette)
 {
@@ -902,7 +918,11 @@ static void VQAScalePalette(unsigned char *palette)
 }
 
 // FUNCTION: GAMEMD 0x0075A350
+#ifdef YR_MODERN_BUILD
+std::intptr_t __cdecl VQAEventHandler(VQAHandle * vqa, long action, void * buffer, long nbytes)
+#else
 long __cdecl VQAEventHandler(VQAHandle * vqa, long action, void * buffer, long nbytes)
+#endif
 {
 	VQAHandleP *vqap = (VQAHandleP *)vqa;
 	VQAConfig *config = &vqap->Config;
@@ -923,8 +943,12 @@ long __cdecl VQAEventHandler(VQAHandle * vqa, long action, void * buffer, long n
 			break;
 
 		case VQAEVENT_LOCK:
+#ifdef YR_MODERN_BUILD
+			return reinterpret_cast<std::intptr_t>(_this->Handle_Lock_Event());
+#else
 			error = (int)_this->Handle_Lock_Event();
 			break;
+#endif
 
 		case VQAEVENT_UNLOCK:
 			_this->Handle_Unlock_Event();

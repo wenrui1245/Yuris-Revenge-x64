@@ -12,7 +12,7 @@
 #include	"video.h"
 
 #ifdef YR_MODERN_BUILD
-#include "vqa_full_frame.h"
+#include "vqa_buffer_callbacks.h"
 #endif
 
 _STATIC long Select_Frame(VQAHandleP *vqap);
@@ -267,6 +267,7 @@ void VQA_DispatchFrameChunks(VQAHandleP *vqap, long frame)
 	}
 }
 
+#ifndef YR_MODERN_BUILD
 // FUNCTION: GAMEMD 0x007BE940
 void VQA_UnVQFrame(VQAHandleP *vqap, VQAFrameNode *frame)
 {
@@ -278,9 +279,6 @@ void VQA_UnVQFrame(VQAHandleP *vqap, VQAFrameNode *frame)
 	config = &vqap->Config;
 	drawer = &vqap->Drawer;
 	codebk = frame->Codebook;
-#ifdef YR_MODERN_BUILD
-	if (!codebk) return;
-#endif
 
 	if (!(drawer->Flags & VQADRWF_STEP)) {
 		unsigned char * buf = NULL;
@@ -297,9 +295,7 @@ void VQA_UnVQFrame(VQAHandleP *vqap, VQAFrameNode *frame)
 			return;
 		}
 
-#ifndef YR_MODERN_BUILD
 		unsigned char * buffer = buf + drawer->ScreenOffset;
-#endif
 		long blocksperrow = drawer->BlocksPerRow;
 		long numrows = drawer->NumRows;
 		unsigned char * codebook;
@@ -324,27 +320,18 @@ void VQA_UnVQFrame(VQAHandleP *vqap, VQAFrameNode *frame)
 			}
 		}
 
-#ifdef YR_MODERN_BUILD
-		const bool deltaFrame = (frame->Flags & VQAFRMF_RSDCOMP) != 0;
-		const auto decode = deltaFrame ? vqap->UnVQ2 : vqap->UnVQ1;
-		if (decode) {
-			decode(codebook, pointers, buf + drawer->ScreenOffset, blocksperrow, numrows, drawer->ImageWidth);
-		} else if (!deltaFrame) {
-			VqaVideo::Draw_Builtin_Full_Frame(*vqap, *frame, buf, codebook, pointers);
-		}
-#else
 		if (!(frame->Flags & VQAFRMF_RSDCOMP)) {
 			vqap->UnVQ1(codebook, pointers, buffer, blocksperrow, numrows, drawer->ImageWidth);
 		} else {
 			vqap->UnVQ2(codebook, pointers, buffer, blocksperrow, numrows, drawer->ImageWidth);
 		}
-#endif
 
 		if (config->EventHandler != NULL) {
 			config->EventHandler((VQAHandle *)vqap, VQAEVENT_UNLOCK, NULL, 0);
 		}
 	}
 }
+#endif
 
 // FUNCTION: GAMEMD 0x007BEA40
 long DrawFrame_MCGA(VQAHandle *vqa)

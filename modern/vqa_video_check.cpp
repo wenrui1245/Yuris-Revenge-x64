@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "vqa_buffer_callbacks.h"
 #include "vqa_full_frame.h"
 
 #include <array>
 #include <iostream>
 #include <stdexcept>
+#include <type_traits>
+#include <windows.h>
 
 #include "vqalib/vqaplayp.h"
 
@@ -105,6 +108,105 @@ void Check_Draw_Origin()
         && image == before, "the image origin cannot place pixels below the buffer");
 }
 
+struct SurfaceEvents {
+    unsigned char* image{};
+    unsigned char* codebook{};
+    int locks{};
+    int unlocks{};
+    int codebooks{};
+};
+
+SurfaceEvents surfaceEvents;
+
+std::intptr_t __cdecl Test_Surface_Event(VQAHandle*, long action, void* buffer, long nbytes)
+{
+    switch (action) {
+    case VQAEVENT_LOCK:
+        ++surfaceEvents.locks;
+        return reinterpret_cast<std::intptr_t>(surfaceEvents.image);
+    case VQAEVENT_CODEBOOK:
+        Require(buffer == surfaceEvents.codebook && nbytes == 16, "the codebook event receives its original buffer");
+        ++surfaceEvents.codebooks;
+        break;
+    case VQAEVENT_UNLOCK:
+        ++surfaceEvents.unlocks;
+        break;
+    }
+    return 0;
+}
+
+void Check_Buffer_Callbacks()
+{
+    struct SurfaceMemory {
+        void* address{};
+        ~SurfaceMemory()
+        {
+            if (address) VirtualFree(address, 0, MEM_RELEASE);
+        }
+    } allocation;
+#ifdef _WIN64
+    // These addresses have a zero low DWORD, which would turn a truncated lock into a null result.
+    for (std::uintptr_t high : {2, 3, 4, 5}) {
+        allocation.address = VirtualAlloc(reinterpret_cast<void*>(high << 32), 16,
+            MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (allocation.address) break;
+    }
+#else
+    allocation.address = VirtualAlloc(nullptr, 16, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#endif
+    Require(allocation.address != nullptr, "allocate test surface memory");
+    auto* pixels = static_cast<unsigned char*>(allocation.address);
+
+    VQAHandleP vqa{};
+    static_assert(std::is_same_v<decltype(vqa.Config.StreamHandler), VQA_H_FUNC>);
+    static_assert(std::is_same_v<decltype(vqa.Config.AudioHandler), VQA_H_FUNC>);
+    vqa.Config.EventHandler = Test_Surface_Event;
+    vqa.Config.MemoryHandler = VQA_Memory_Handler;
+    const auto memoryHandler = vqa.Config.MemoryHandler;
+    const auto address = reinterpret_cast<std::intptr_t>(pixels);
+    Require(memoryHandler(nullptr, VQAMEM_LOCK, pixels, 16) == address
+        && memoryHandler(nullptr, VQAMEM_UNLOCK, pixels, 16) == address,
+        "memory callback returns the full surface address");
+    long budget = 0;
+    Require(memoryHandler(nullptr, VQAMEM_QUERYSIZE, &budget, 0) == 0 && budget == -1
+        && memoryHandler(nullptr, VQAMEM_ALLOC, nullptr, -1) == 0,
+        "memory callback preserves its query and failure results");
+    auto* block = reinterpret_cast<unsigned char*>(memoryHandler(nullptr, VQAMEM_ALLOC, nullptr, 16));
+    Require(block != nullptr, "the default memory callback returns a usable allocation");
+    block[15] = 0x9c;
+    Require(memoryHandler(nullptr, VQAMEM_FREE, block, 0) == 0, "free via the default memory callback");
+
+    std::array<unsigned char, 16> codebook{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+    std::array<unsigned char, 16> fallback{};
+    std::array<unsigned char, 2> indices{};
+    vqa.Header.BlockWidth = 4;
+    vqa.Header.BlockHeight = 4;
+    vqa.Drawer.ImageBuf = fallback.data();
+    vqa.Drawer.ImageWidth = 4;
+    vqa.Drawer.ImageHeight = 4;
+    vqa.Drawer.BlocksPerRow = 1;
+    vqa.Drawer.NumRows = 1;
+    vqa.Max_CB_Size = codebook.size();
+    vqa.Max_Ptr_Size = indices.size();
+    VQACBNode book{};
+    book.Buffer = codebook.data();
+    book.CodebookSize = codebook.size();
+    book.Flags = VQACBF_CBFULL;
+    VQAFrameNode frame{};
+    frame.Codebook = &book;
+    frame.Pointers = indices.data();
+
+    surfaceEvents = {pixels, codebook.data()};
+    VQA_UnVQFrame(&vqa, &frame);
+    Require(pixels[0] == 1 && pixels[15] == 16 && fallback.front() == 0
+        && surfaceEvents.locks == 1 && surfaceEvents.unlocks == 1 && surfaceEvents.codebooks == 1,
+        "frame drawing uses the full lock address, not the fallback surface");
+    surfaceEvents.image = nullptr;
+    VQA_UnVQFrame(&vqa, &frame);
+    Require(fallback == codebook && surfaceEvents.locks == 2 && surfaceEvents.unlocks == 2
+        && surfaceEvents.codebooks == 1, "null locks still draw into the configured fallback buffer");
+}
+
 } // namespace
 
 int main()
@@ -116,6 +218,7 @@ int main()
         Check_Format(FullFrameFormat::Indexed4x4Half, 4, 1, 2);
         Check_Format(FullFrameFormat::RGB5554x4, 4, 2, 1);
         Check_Draw_Origin();
+        Check_Buffer_Callbacks();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

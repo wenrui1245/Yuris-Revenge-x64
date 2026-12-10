@@ -644,6 +644,7 @@ long VQA_Configure_Buffer(VQAHandleP *vqap)
 	return(VQAERR_NONE);
 }
 
+#ifndef YR_MODERN_BUILD
 // FUNCTION: GAMEMD 0x007BE5D0
 long __cdecl VQA_Memory_Handler(VQAHandle *vqa, long action, void *buffer, long nbytes)
 {
@@ -678,3 +679,4 @@ long __cdecl VQA_Memory_Handler(VQAHandle *vqa, long action, void *buffer, long 
 	}
 	return(error);
 }
+#endif

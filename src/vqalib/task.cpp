@@ -10,6 +10,10 @@
 #include "ahandle.h"
 #include "vqadebug.h"
 
+#ifdef YR_MODERN_BUILD
+#include "vqa_buffer_callbacks.h"
+#endif
+
 long VQA_ResetLastFrameNum(VQAHandle *vqa);
 
 void VQA_DispatchFrameChunks(VQAHandleP *vqap, long frame);
@@ -52,7 +56,9 @@ long Load_CLIP(VQAHandleP *vqap, unsigned long iffsize);
 long Load_MFCI(VQAHandleP *vqap);
 long Load_MSCI(VQAHandleP *vqap);
 
+#ifndef YR_MODERN_BUILD
 long __cdecl VQA_Memory_Handler(VQAHandle *vqa, long action, void *buffer, long nbytes);
+#endif
 long __cdecl Disk_VQA_Stream_Handler(VQAHandle *vqa, long action, void *buffer, long nbytes);
 
 long VQA_LargestLoop(VQAHandleP *vqap, long);

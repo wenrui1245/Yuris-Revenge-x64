@@ -34,6 +34,23 @@ foreach(header IN LISTS headers)
         file(READ "${source}" always_header)
         string(REPLACE "#define override" "// Native C++ override" always_header "${always_header}")
         file(CONFIGURE OUTPUT "${legacy_headers}/always.h" CONTENT "${always_header}" @ONLY)
+    elseif(header STREQUAL "vqalib/vqaplay.h")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
+        file(READ "${source}" vqaplay_header)
+        foreach(callback IN ITEMS MemoryHandler EventHandler)
+            string(REGEX MATCH "VQA_H_FUNC[ \t]+${callback};" old_declaration "${vqaplay_header}")
+            if(NOT old_declaration)
+                message(FATAL_ERROR "Could not adapt ${callback} in the pinned vqaplay.h.")
+            endif()
+            # Keep the legacy layout and widen only callbacks that return addresses.
+            string(REPLACE "${old_declaration}" "#ifdef YR_MODERN_BUILD
+    intptr_t (__cdecl *${callback})(VQAHandle *vqa, long action, void *buffer, long nbytes);
+#else
+    ${old_declaration}
+#endif" vqaplay_header "${vqaplay_header}")
+        endforeach()
+        string(PREPEND vqaplay_header "#ifdef YR_MODERN_BUILD\n#include <stdint.h>\n#endif\n")
+        file(CONFIGURE OUTPUT "${legacy_headers}/${header}" CONTENT "${vqaplay_header}" @ONLY)
     else()
         configure_file("${source}" "${legacy_headers}/${header}" COPYONLY)
     endif()
@@ -43,6 +60,7 @@ add_library(yr_modern_core STATIC
     modern/iso_extra_blit.cpp
     modern/iso_tile_file.cpp
     modern/lcw_codec.cpp
+    modern/vqa_buffer_callbacks.cpp
     modern/vqa_full_frame.cpp
     modern/vqa_sos_codec.cpp
     modern/vqa_zap_codec.cpp
@@ -107,6 +125,7 @@ if(BUILD_TESTING)
     add_test(NAME yr_vqa_audio_check COMMAND yr_vqa_audio_check)
 
     add_executable(yr_vqa_video_check modern/vqa_video_check.cpp)
+    target_compile_definitions(yr_vqa_video_check PRIVATE YR_MODERN_BUILD)
     target_include_directories(yr_vqa_video_check PRIVATE "${legacy_headers}")
     target_link_libraries(yr_vqa_video_check PRIVATE yr_modern_core)
     add_test(NAME yr_vqa_video_check COMMAND yr_vqa_video_check)

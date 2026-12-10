@@ -1507,7 +1507,11 @@ BOOL CALLBACK Reconnect_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LP
 		case WM_CTLCOLORDLG:
 		case WM_CTLCOLORSCROLLBAR:
 		case WM_CTLCOLORSTATIC:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			return reinterpret_cast<INT_PTR>(GetStockObject(BLACK_BRUSH));
+#else
 			return((BOOL)GetStockObject(BLACK_BRUSH));
+#endif
 
 		case 0x497: {
 			Add_Modeless_Dialog(window);

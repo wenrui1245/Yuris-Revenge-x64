@@ -2327,7 +2327,12 @@ void TeamClass::TMission_MOVETO_BUILDING_WITH_PROPERTY(TeamMissionClass * missio
 			if (bptr != NULL) {
 				MZoneType mzone = unit->TClass->MZone;
 				Cell cell = bptr->PositionCoord.As_Cell();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Cell originCell = unit->Center_Coord().As_Cell();
+				Cell newcell = Map.Nearby_Location(cell, unit->TClass->Speed, Map.Get_Cell_Zone(&originCell, mzone, unit->IsOnBridge), mzone);
+#else
 				Cell newcell = Map.Nearby_Location(cell, unit->TClass->Speed, Map.Get_Cell_Zone(&unit->Center_Coord().As_Cell(), mzone, unit->IsOnBridge), mzone);
+#endif
 				if (newcell != CELL_NONE) {
 					Assign_Mission_Target(&Map[newcell]);
 				} else {
@@ -2358,7 +2363,12 @@ void TeamClass::TMission_MOVETO_FRIENDLY_BUILDING_WITH_PROPERTY(TeamMissionClass
 			if (bptr != NULL) {
 				MZoneType mzone = leader->TClass->MZone;
 				Cell cell = bptr->PositionCoord.As_Cell();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Cell originCell = leader->Center_Coord().As_Cell();
+				Cell newcell = Map.Nearby_Location(cell, leader->TClass->Speed, Map.Get_Cell_Zone(&originCell, mzone, leader->IsOnBridge), mzone);
+#else
 				Cell newcell = Map.Nearby_Location(cell, leader->TClass->Speed, Map.Get_Cell_Zone(&leader->Center_Coord().As_Cell(), mzone, leader->IsOnBridge), mzone);
+#endif
 				if (newcell != CELL_NONE) {
 					Assign_Mission_Target(&Map[newcell]);
 				} else {

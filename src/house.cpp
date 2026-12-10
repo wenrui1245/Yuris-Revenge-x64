@@ -2781,7 +2781,11 @@ bool HouseClass::Flag_To_Win(bool silent)
 		if (!silent) {
 			BorrowedTime = int(TICKS_PER_MINUTE * Rule->SavourDelay);
 			if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				int time = Frame + MAX(static_cast<int>(BorrowedTime), (int)Session.MaxAhead);
+#else
 				int time = Frame + MAX(BorrowedTime, (int)Session.MaxAhead);
+#endif
 				BorrowedTime = 10 * ((time + 9) / 10) - Frame;
 			}
 			DebugString("Frame %d, BorrowedTime == %d\n", Frame, (int)BorrowedTime);
@@ -2809,7 +2813,11 @@ bool HouseClass::Flag_To_Lose(bool silent)
 		if (!silent) {
 			BorrowedTime = int(TICKS_PER_MINUTE * Rule->SavourDelay);
 			if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				int time = Frame + MAX(static_cast<int>(BorrowedTime), (int)Session.MaxAhead);
+#else
 				int time = Frame + MAX(BorrowedTime, (int)Session.MaxAhead);
+#endif
 				BorrowedTime = 10 * ((time + 9) / 10) - Frame;
 			}
 			DebugString("Frame %d, BorrowedTime == %d\n", Frame, (int)BorrowedTime);
@@ -3883,7 +3891,12 @@ Cell HouseClass::Where_To_Go(FootClass const * object) const
 
 	Cell cell = Random_Cell_In_Zone(zone);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Cell objectCell = object->PositionCoord.As_Cell();
+	return(Map.Nearby_Location(cell, SPEED_TRACK, Map.Get_Cell_Zone(&objectCell)));
+#else
 	return(Map.Nearby_Location(cell, SPEED_TRACK, Map.Get_Cell_Zone(&object->PositionCoord.As_Cell())));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00500300
@@ -8493,7 +8506,11 @@ SourceType HouseClass::FUN_0050DB00(BuildingClass * building)
 // FUNCTION: GAMEMD 0x0050DEF0
 Cell HouseClass::Get_Base_Center(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (BaseCenter == CELL_NONE) {
+#else
 	if ((TPoint2D<short> const &)BaseCenter == CELL_NONE) {
+#endif
 		return(BaseSpawnCell);
 	}
 	return(BaseCenter);
@@ -8504,7 +8521,11 @@ Coord HouseClass::FUN_0050DF30(void) const
 {
 	Cell base;
 	base = Get_Base_Center();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (base == CELL_NONE) {
+#else
 	if ((TPoint2D<short> const &)base == CELL_NONE) {
+#endif
 		return(COORD_NONE);
 	}
 	return(Map[base].Center_Coord());

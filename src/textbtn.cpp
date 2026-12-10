@@ -120,7 +120,14 @@ void TextButtonClass::Draw_Text(wchar_t const * text)
 			ColorScheme * colors = ColorSchemes[scheme];
 			if (colors) {
 				Point2D pt(X+(Width>>1)-1, Y+1);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				{
+					Rect textBounds = LogicalSurface->Get_Rect();
+					Simple_Text_Print_Wide(text, LogicalSurface, &textBounds, &pt, colors, TBLACK, TextPrintType(PrintFlags|flags|TPF_CENTER), true);
+				}
+#else
 				Simple_Text_Print_Wide(text, LogicalSurface, &LogicalSurface->Get_Rect(), &pt, colors, TBLACK, TextPrintType(PrintFlags|flags|TPF_CENTER), true);
+#endif
 			}
 		}
 	}

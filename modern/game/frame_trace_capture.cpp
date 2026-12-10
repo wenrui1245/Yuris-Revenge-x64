@@ -2,6 +2,7 @@
 #include "always.h"
 #include "frame_trace.h"
 #include "_logic.h"
+#include "globals.h"
 #include "house.h"
 #include "logic.h"
 #include "object.h"
@@ -42,8 +43,12 @@ void Capture_Frame()
     if (!output.file || !Scen) return;
     FrameWriter writer(output.file);
     const int count = Logic.Count();
+    const int houseCount = Houses.Count();
+    const std::uint32_t outcome = (PlayerWins ? 1U : 0U) | (PlayerLoses ? 2U : 0U)
+        | (PlayerRestarts ? 4U : 0U) | (PlayerAborts ? 8U : 0U);
     if (!writer.Begin({Frame, ScenarioCRC, Scen->RandomNumber.Diagnostic_State_Hash(),
-            static_cast<std::uint32_t>(count)})) {
+            static_cast<std::uint32_t>(count), static_cast<std::uint32_t>(houseCount),
+            outcome, static_cast<std::uint32_t>(Seed)})) {
         output.Fail();
         return;
     }
@@ -59,6 +64,20 @@ void Capture_Frame()
                     | (object->IsOnBridge ? 4U : 0U) | (object->IsFalling ? 8U : 0U)};
         }
         if (!writer.Object(state)) {
+            output.Fail();
+            return;
+        }
+    }
+    for (int i = 0; i < houseCount; ++i) {
+        const HouseClass* house = Houses[i];
+        HouseState state{-1, 0, 0, -1, 0, 0};
+        if (house) {
+            state = {house->Fetch_ID(), house->Credits, house->HarvestedCredits,
+                static_cast<int>(house->BuildStructure), house->CurBuildings,
+                (house->IsHuman ? 1U : 0U) | (house->IsPlayerControl ? 2U : 0U)
+                    | (house->IsDefeated ? 4U : 0U) | (house->IsBaseBuilding ? 8U : 0U)};
+        }
+        if (!writer.House(state)) {
             output.Fail();
             return;
         }

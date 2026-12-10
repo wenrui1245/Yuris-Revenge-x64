@@ -11,6 +11,9 @@ struct FrameState {
     std::uint32_t scenarioCrc;
     std::uint64_t randomState;
     std::uint32_t objectCount;
+    std::uint32_t houseCount;
+    std::uint32_t outcomeFlags;
+    std::uint32_t seed;
 };
 
 struct ObjectState {
@@ -18,19 +21,28 @@ struct ObjectState {
     std::uint32_t flags;
 };
 
+struct HouseState {
+    std::int32_t id, credits;
+    std::uint32_t harvestedCredits;
+    std::int32_t buildStructure, buildingCount;
+    std::uint32_t flags;
+};
+
 // A diagnostic subset of state, not the network sync checksum or a save format.
-// Objects are recorded in logic-update order so order changes remain visible.
+// Object and house records use the order of their respective game lists.
 class FrameWriter {
 public:
     explicit FrameWriter(std::FILE* output) : output(output) {}
     bool Begin(const FrameState& frame);
     bool Object(const ObjectState& object);
+    bool House(const HouseState& house);
     bool End();
 private:
     void Add(std::uint32_t value);
     std::FILE* output;
     std::uint64_t hash = 0;
-    std::uint32_t expected = 0, written = 0;
+    std::uint32_t expectedObjects = 0, writtenObjects = 0;
+    std::uint32_t expectedHouses = 0, writtenHouses = 0;
     bool active = false;
 };
 

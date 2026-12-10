@@ -8,6 +8,8 @@
 #include "firewall.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "dialog_data.h"
+#include "game/skirmish_seed.h"
+#include <bit>
 #endif
 #include "_bench.h"
 #include "_command.h"
@@ -1433,6 +1435,27 @@ restart:
 
 	Keyboard->Clear();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	std::optional<std::uint32_t> skirmish_seed;
+	if (Session.Type == GAME_SKIRMISH && !gameloaded && !Session.LoadGame && !Session.Play) {
+		char text[11]; // Ten decimal digits and the terminator.
+		SetLastError(ERROR_SUCCESS);
+		const DWORD length = GetEnvironmentVariableA("YR_X64_SKIRMISH_SEED", text, sizeof(text));
+		if (length != 0 || GetLastError() != ERROR_ENVVAR_NOT_FOUND) {
+			if (length < sizeof(text)) skirmish_seed = SkirmishSeed::Parse({text, length});
+			if (!skirmish_seed) {
+				MessageBoxA(NULL, "YR_X64_SKIRMISH_SEED must be a decimal integer from 0 to 4294967295.",
+					"x64 Skirmish", MB_OK | MB_ICONERROR);
+				return(false);
+			}
+		}
+	}
+	if (skirmish_seed) {
+		Seed = std::bit_cast<int>(*skirmish_seed);
+		Scen->RandomNumber = *skirmish_seed;
+		NonCriticalRandomNumber = *skirmish_seed;
+	} else
+#endif
 	Init_Random();
 	Planning_Reset_State();
 

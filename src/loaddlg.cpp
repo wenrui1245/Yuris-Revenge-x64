@@ -793,9 +793,11 @@ bool LoadOptionsClass::Load_File(const char * file_name)
 	if (dialog != 0) {
 		OwnerDraw::Display_Dialog(dialog);
 	}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	ScenarioActive = false;
 	TacticalActive = false;
 	Session.Pause();
+#endif
 	bool loaded = Load_Game(file_name);
 	while (Get_Mouse_State() < hidden) {
 		Show_Mouse();

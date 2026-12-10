@@ -9,7 +9,73 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "lzo1x.h"
 #include "persistence/lzo_decode.h"
-static constexpr unsigned int SaveCompressedCapacity = CStreamClass::BUFFER_SIZE + CStreamClass::BUFFER_SIZE / 16 + 67;
+#include "persistence/save_stream.h"
+#include <limits>
+#include <memory>
+#include <new>
+
+namespace {
+constexpr unsigned int SaveCompressedCapacity = CStreamClass::BUFFER_SIZE + CStreamClass::BUFFER_SIZE / 16 + 67;
+
+struct SaveBlockHeader {
+	unsigned int compressed;
+	unsigned int uncompressed;
+};
+
+HRESULT ReadSaveBlock(IStream *stream, SaveBlockHeader &header, void *encoded, void *decoded,
+	ULONGLONG remaining = (std::numeric_limits<ULONGLONG>::max)())
+{
+	if (remaining < sizeof(header)) return STG_E_READFAULT;
+	ULONG read = 0;
+	HRESULT result = stream->Read(&header, sizeof(header), &read);
+	if (FAILED(result)) return result;
+	if (read != sizeof(header)) return STG_E_READFAULT;
+	if (!header.compressed || header.compressed > SaveCompressedCapacity ||
+		!header.uncompressed || header.uncompressed > CStreamClass::BUFFER_SIZE) {
+		return STG_E_INVALIDHEADER;
+	}
+	if (header.compressed > remaining - sizeof(header)) return STG_E_READFAULT;
+
+	result = stream->Read(encoded, header.compressed, &read);
+	if (FAILED(result)) return result;
+	if (read != header.compressed) return STG_E_READFAULT;
+
+	const int size = SaveLZO::Decode({static_cast<const lzo_byte *>(encoded), header.compressed},
+		{static_cast<lzo_byte *>(decoded), header.uncompressed});
+	return size == static_cast<int>(header.uncompressed) ? S_OK : STG_E_READFAULT;
+}
+}
+
+HRESULT NativeSave::ValidateCompressedContents(IStream *stream)
+{
+	STATSTG stats{};
+	HRESULT result = stream->Stat(&stats, STATFLAG_NONAME);
+	if (FAILED(result)) return result;
+	if (!stats.cbSize.QuadPart) return STG_E_INVALIDHEADER;
+
+	LARGE_INTEGER start{};
+	result = stream->Seek(start, STREAM_SEEK_SET, nullptr);
+	if (FAILED(result)) return result;
+
+	struct Buffers {
+		lzo_byte encoded[SaveCompressedCapacity];
+		lzo_byte decoded[CStreamClass::BUFFER_SIZE];
+	};
+	const std::unique_ptr<Buffers> buffers(new (std::nothrow) Buffers);
+	if (!buffers) return E_OUTOFMEMORY;
+
+	// Decode every block with the same size limits as the actual reader and a
+	// single pair of buffers. The compressed stream size bounds the scan.
+	ULONGLONG remaining = stats.cbSize.QuadPart;
+	while (remaining != 0) {
+		SaveBlockHeader header;
+		result = ReadSaveBlock(stream, header, buffers->encoded, buffers->decoded, remaining);
+		if (FAILED(result)) return result;
+		remaining -= sizeof(header) + header.compressed;
+	}
+
+	return stream->Seek(start, STREAM_SEEK_SET, nullptr);
+}
 #endif
 
 extern ULONG COMRefCount;
@@ -234,6 +300,13 @@ HRESULT CStreamClass::Read(void *pv, ULONG cb, ULONG *pcbRead)
 			break;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		SaveBlockHeader header;
+		HRESULT result = ReadSaveBlock(StreamPtr, header, StreamBuffer, DataBuffer);
+		if (FAILED(result)) return result;
+		BlockHead.CompSize = header.compressed;
+		BlockHead.UncompSize = header.uncompressed;
+#else
 		ULONG read = 0;
 
 		HRESULT hr = StreamPtr->Read(&BlockHead, sizeof(BlockHead), &read);
@@ -244,10 +317,6 @@ HRESULT CStreamClass::Read(void *pv, ULONG cb, ULONG *pcbRead)
 		if (read != sizeof(BlockHead)) {
 			return(E_FAIL);
 		}
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (!BlockHead.CompSize || BlockHead.CompSize > SaveCompressedCapacity ||
-			!BlockHead.UncompSize || BlockHead.UncompSize > BUFFER_SIZE) return STG_E_INVALIDHEADER;
-#endif
 
 		hr = StreamPtr->Read(StreamBuffer, BlockHead.CompSize, &read);
 		if (FAILED(hr)) {
@@ -261,10 +330,6 @@ HRESULT CStreamClass::Read(void *pv, ULONG cb, ULONG *pcbRead)
 		lzo_byte *out = (lzo_byte *)DataBuffer;
 		lzo_byte *in = (lzo_byte *)StreamBuffer;
 		unsigned int out_len = BUFFER_SIZE;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		int decoded = SaveLZO::Decode({in, inlen}, {out, BlockHead.UncompSize});
-		if (decoded != static_cast<int>(BlockHead.UncompSize)) return STG_E_READFAULT;
-#else
 		lzo1x_decompress(in, inlen, out, &out_len, 0);
 #endif
 		CurOffset = BlockHead.UncompSize;

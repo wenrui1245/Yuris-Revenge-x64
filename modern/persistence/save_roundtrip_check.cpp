@@ -5,6 +5,8 @@
 #include "saveformat.h"
 #include "savever.h"
 #include "save_file.h"
+#include "saveload.h"
+#include "load_scenario.h"
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -12,6 +14,7 @@
 #include <utility>
 
 ULONG COMRefCount = 0;
+EXTERN_C const CLSID CLSID_CompressStream = {0xB48FA168, 0x646F, 0x11D2, {0x9B, 0x74, 0x00, 0x10, 0x4B, 0x97, 0x2F, 0xE8}};
 EXTERN_C const IID IID_ILinkStream = {0x0D5CD78E, 0x6470, 0x11D2, {0x9B, 0x74, 0x00, 0x10, 0x4B, 0x97, 0x2F, 0xE8}};
 EXTERN_C const IID IID_ISwizzle = {0x59D55098, 0xFDD8, 0x4806, {0xA7, 0x0C, 0x6A, 0x82, 0x15, 0x02, 0x5B, 0xDF}};
 
@@ -53,7 +56,7 @@ public:
 };
 
 HRESULT Save(const SaveFixture &file, int version = SaveFormat::Version,
-    unsigned layout = SaveFormat::Layout, bool missing = false, bool abort = false)
+    unsigned layout = SaveFormat::Layout, bool missing = false, bool abort = false, int gameType = 0)
 {
     NativeSave::PendingFile pending;
     HRESULT result = pending.Prepare(file.name.c_str());
@@ -64,6 +67,7 @@ HRESULT Save(const SaveFixture &file, int version = SaveFormat::Version,
     SaveVersionInfo metadata;
     metadata.Set_Version(version);
     metadata.Set_Internal_Version(layout);
+    metadata.Set_Game_Type(gameType);
     metadata.Set_Scenario_Description(L"self-made x64 reference graph");
     result = metadata.Save(storage);
     if (FAILED(result)) return result;
@@ -95,6 +99,19 @@ HRESULT Save(const SaveFixture &file, int version = SaveFormat::Version,
     return pending.Publish();
 }
 
+HRESULT ReadGraph(IStream *stream, Graph &graph, unsigned &objectReads)
+{
+    HRESULT result = Load_Reference_Vector(stream, graph.references);
+    if (SUCCEEDED(result)) { ++objectReads; result = Read_Native_Object(stream, &graph.first, sizeof(Node)); }
+    if (SUCCEEDED(result)) Swizzle_Pointer(&graph.first.next);
+    if (SUCCEEDED(result)) { ++objectReads; result = Read_Native_Object(stream, &graph.second, sizeof(Node)); }
+    if (SUCCEEDED(result)) Swizzle_Pointer(&graph.second.next);
+    std::array<unsigned char, TailSize> tail{};
+    if (SUCCEEDED(result)) result = Read_Exact(stream, tail.data(), static_cast<ULONG>(tail.size()));
+    if (SUCCEEDED(result) && tail != Tail()) result = STG_E_INVALIDHEADER;
+    return result;
+}
+
 HRESULT Load(const std::wstring &path, Graph &graph, unsigned &objectReads)
 {
     // Keep this scope alive until every queued slot has been resolved or discarded.
@@ -113,14 +130,7 @@ HRESULT Load(const std::wstring &path, Graph &graph, unsigned &objectReads)
     CStreamClass reader;
     result = reader.Link_Stream(contents);
     if (FAILED(result)) return result;
-    result = Load_Reference_Vector(&reader, graph.references);
-    if (SUCCEEDED(result)) { ++objectReads; result = Read_Native_Object(&reader, &graph.first, sizeof(Node)); }
-    if (SUCCEEDED(result)) Swizzle_Pointer(&graph.first.next);
-    if (SUCCEEDED(result)) { ++objectReads; result = Read_Native_Object(&reader, &graph.second, sizeof(Node)); }
-    if (SUCCEEDED(result)) Swizzle_Pointer(&graph.second.next);
-    std::array<unsigned char, TailSize> tail{};
-    if (SUCCEEDED(result)) result = Read_Exact(&reader, tail.data(), static_cast<ULONG>(tail.size()));
-    if (SUCCEEDED(result) && tail != Tail()) result = STG_E_INVALIDHEADER;
+    result = ReadGraph(&reader, graph, objectReads);
     HRESULT unlinked = reader.Unlink_Stream(nullptr);
     if (FAILED(result)) return result;
     if (FAILED(unlinked)) return unlinked;
@@ -145,6 +155,172 @@ void TruncateContents(const SaveFixture &file, ULONGLONG size)
     Require(contents->SetSize(length) == S_OK, "truncate contents");
     contents.Release();
     Require(storage->Commit(0) == S_OK, "commit truncated contents");
+}
+
+
+enum class StreamFault { None, Link, Unlink };
+
+class FixtureStream final : public CStreamClass {
+    StreamFault fault;
+public:
+    explicit FixtureStream(StreamFault selected) : fault(selected) {}
+    HRESULT STDMETHODCALLTYPE Link_Stream(IUnknown *stream) override {
+        if (fault == StreamFault::Link) return E_FAIL;
+        return CStreamClass::Link_Stream(stream);
+    }
+    HRESULT STDMETHODCALLTYPE Unlink_Stream(IUnknown **stream) override {
+        HRESULT result = CStreamClass::Unlink_Stream(stream);
+        return fault == StreamFault::Unlink ? E_FAIL : result;
+    }
+};
+
+class FixtureFactory final : public IClassFactory {
+    ULONG references = 1;
+public:
+    StreamFault fault = StreamFault::None;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (iid != IID_IUnknown && iid != IID_IClassFactory) return E_NOINTERFACE;
+        *out = static_cast<IClassFactory *>(this);
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++references; }
+    ULONG STDMETHODCALLTYPE Release() override { return --references; }
+    HRESULT STDMETHODCALLTYPE CreateInstance(IUnknown *outer, REFIID iid, void **out) override {
+        if (outer) return CLASS_E_NOAGGREGATION;
+        auto *stream = new FixtureStream(fault);
+        stream->AddRef();
+        HRESULT result = stream->QueryInterface(iid, out);
+        stream->Release();
+        return result;
+    }
+    HRESULT STDMETHODCALLTYPE LockServer(BOOL) override { return S_OK; }
+};
+
+struct ScenarioFixture {
+    Graph graph;
+    const SaveFixture &file;
+    unsigned objectReads = 0;
+    int type = 0;
+    bool active = true;
+    bool paused = false;
+    bool finished = false;
+};
+
+ScenarioFixture *scenario;
+void __cdecl FUN_004068E0(const char *, ...) {}
+
+void NativeSave::BeginScenarioLoad(int gameType)
+{
+    scenario->type = gameType;
+    scenario->paused = true;
+    scenario->active = false;
+}
+
+bool NativeSave::ReadScenario(IStream *stream)
+{
+    return SUCCEEDED(ReadGraph(stream, scenario->graph, scenario->objectReads));
+}
+
+void NativeSave::FinishScenarioLoad()
+{
+    Require(COMRefCount == 0, "finishing releases compressed stream interfaces");
+    CheckGraph(scenario->graph);
+    scenario->finished = true;
+    scenario->active = true;
+}
+
+void CheckProductionLoad(const SaveFixture &file)
+{
+    FixtureFactory factory;
+    DWORD cookie = 0;
+    Require(CoRegisterClassObject(CLSID_CompressStream, &factory, CLSCTX_INPROC_SERVER,
+        REGCLS_MULTIPLEUSE, &cookie) == S_OK, "register test compression class");
+    constexpr int savedType = 5;
+    auto save = [&](bool missing = false) {
+        Require(Save(file, SaveFormat::Version, SaveFormat::Layout, missing, false, savedType) == S_OK,
+            "publish production entry fixture");
+    };
+
+    ScenarioFixture early{{}, file};
+    scenario = &early;
+    SwizzleID id = 1;
+    int actual = 27;
+    void *slot = reinterpret_cast<void *>(id);
+    Swizzler.Here_I_Am(id, &actual);
+    Swizzler.Swizzle(&slot);
+
+    save();
+    {
+        IStoragePtr storage;
+        Require(StgOpenStorage(file.path.c_str(), nullptr, STGM_READWRITE | STGM_SHARE_EXCLUSIVE,
+            nullptr, 0, &storage) == S_OK, "open fixture to remove contents");
+        Require(storage->DestroyElement(L"CONTENTS") == S_OK, "remove fixture contents");
+        Require(storage->Commit(0) == S_OK, "commit container without contents");
+    }
+    Require(!Load_Game(file.name.c_str()), "production rejects missing contents");
+    save();
+    TruncateContents(file, 0);
+    Require(!Load_Game(file.name.c_str()), "production rejects empty contents");
+    save();
+    TruncateContents(file, 70000);
+    Require(!Load_Game(file.name.c_str()), "production rejects a truncated later block before touching the scenario");
+    save();
+    {
+        IStoragePtr storage;
+        Require(StgOpenStorage(file.path.c_str(), nullptr, STGM_READWRITE | STGM_SHARE_EXCLUSIVE,
+            nullptr, 0, &storage) == S_OK, "open fixture to corrupt final LZO block");
+        IStreamPtr contents;
+        Require(storage->OpenStream(L"CONTENTS", nullptr, STGM_READWRITE | STGM_SHARE_EXCLUSIVE,
+            0, &contents) == S_OK, "open fixture contents to corrupt");
+        LARGE_INTEGER lastByte{};
+        lastByte.QuadPart = -1;
+        Require(contents->Seek(lastByte, STREAM_SEEK_END, nullptr) == S_OK, "seek to final LZO byte");
+        const unsigned char invalid = 0xff;
+        Require(Write_Exact(contents, &invalid, sizeof(invalid)) == S_OK, "corrupt final LZO byte");
+        contents.Release();
+        Require(storage->Commit(0) == S_OK, "commit corrupt block");
+    }
+    Require(!Load_Game(file.name.c_str()), "production decodes and rejects a malformed final block before touching the scenario");
+    save();
+    factory.fault = StreamFault::Link;
+    Require(!Load_Game(file.name.c_str()), "production rejects compression link failure");
+    Require(early.active && !early.paused && !early.finished && early.type == 0 && early.objectReads == 0,
+        "file and link failures preserve the current scenario");
+    Require(Swizzler.Reset() == S_OK && slot == &actual, "early failures preserve prior swizzle state");
+    Require(COMRefCount == 0, "early failures release their stream interfaces");
+
+    factory.fault = StreamFault::None;
+    Require(Load_Game(file.name.c_str()) && early.finished && early.type == savedType && early.active && early.objectReads == 2,
+        "retry after early failures loads a same-version scenario");
+
+    auto expectIncomplete = [&] {
+        ScenarioFixture late{{}, file};
+        scenario = &late;
+        Require(!Load_Game(file.name.c_str()),
+            "a failed reference restore or unlink is reported after the scenario has started");
+        Require(late.paused && !late.active && !late.finished && late.objectReads == 2,
+            "an incomplete scenario does not reach post-load activation");
+        Require(late.graph.first.next == nullptr && late.graph.second.next == nullptr,
+            "an incomplete load does not publish queued references");
+        Require(COMRefCount == 0 && Swizzler.Reset() == S_OK,
+            "an incomplete load releases streams and queued references");
+        IStoragePtr reopened;
+        Require(StgOpenStorage(file.path.c_str(), nullptr, STGM_READWRITE | STGM_SHARE_EXCLUSIVE,
+            nullptr, 0, &reopened) == S_OK, "an incomplete load releases the file");
+    };
+
+    save(true);
+    expectIncomplete();
+    save();
+    factory.fault = StreamFault::Unlink;
+    expectIncomplete();
+
+    scenario = nullptr;
+    Require(CoRevokeClassObject(cookie) == S_OK, "revoke test compression class");
+    std::puts("x64 Load_Game: file and compression failures preserve the scenario, same-version retry succeeds, incomplete loads release streams and requests");
 }
 
 void CheckFreshProcess(const SaveFixture &file)
@@ -230,6 +406,7 @@ int wmain(int argc, wchar_t **argv)
         Require(Save(file) == S_OK && Load(file.path, incomplete, reads) == S_OK, "valid load succeeds after failed load");
         CheckGraph(incomplete);
         Require(COMRefCount == 0, "compressed stream interfaces balanced");
+        CheckProductionLoad(file);
     }
     CoUninitialize();
     std::puts("x64 save file roundtrip: metadata, compressed graph, cycles, aliases, version rejection, abort and failure cleanup passed");

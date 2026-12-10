@@ -12,6 +12,7 @@
 #include "saveformat.h"
 #include "persiststream.h"
 #include "persistence/save_file.h"
+#include "persistence/load_scenario.h"
 #endif
 #include "_logic.h"
 #include "_map.h"
@@ -749,16 +750,41 @@ bool Put_All(IStream * stream, int save_net)
 void __fastcall Free_Interface_Art(void);
 bool Get_All(IStream * stream, bool save_net);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void NativeSave::BeginScenarioLoad(int gameType)
+{
+	ScenarioActive = false;
+	TacticalActive = false;
+	Session.Pause();
+	Session.Type = static_cast<GameType>(gameType);
+	Progress.Initialize(100.0, 0, 0);
+}
+
+bool NativeSave::ReadScenario(IStream *stream)
+{
+	return Get_All(stream, false);
+}
+
+void NativeSave::FinishScenarioLoad()
+{
+	Post_Load_Game();
+
+	Map.Init_IO();
+	Map.Activate(1);
+	Map.Reposition_Sidebar();
+	TiberiumClass::Init_Tiberium_Growth_System();
+	TiberiumClass::Init_Tiberium_Spread_System();
+	Map.Complete_Radar_Refresh();
+	ScenarioActive = true;
+	TacticalActive = true;
+	Toggle_Display_Mode(true);
+	Free_Interface_Art();
+}
+#else
 // FUNCTION: GAMEMD 0x0067E440
 bool Load_Game(const char * file_name)
 {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	std::wstring nativeName;
-	if (FAILED(NativeSave::FilePath(file_name, nativeName))) return false;
-	const wchar_t *name = nativeName.c_str();
-#else
 	WCHAR name[64];
-#endif
 
 	FUN_004068E0("\nLOADING GAME [%s]\n", file_name);
 
@@ -766,23 +792,12 @@ bool Load_Game(const char * file_name)
 	if (!Get_Savefile_Info(file_name, &info)) {
 		return(false);
 	}
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!SaveFormat::Accepts(info.Get_Version(), info.Get_Internal_Version())) {
-		return(false);
-	}
-#endif
 
 	Session.Type = (GameType)info.Get_Game_Type();
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	SwizzleLoadScope loadScope;
-#else
 	Swizzler.Reset();
-#endif
 
 	IStoragePtr storage = NULL;
-#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	MultiByteToWideChar(0, 0, file_name, -1, name, (sizeof(name) / sizeof(WCHAR)));
-#endif
 
 	if (FAILED(StgOpenStorage(name, 0, STGM_SHARE_DENY_WRITE, 0, 0, &storage))) {
 		return(false);
@@ -794,35 +809,15 @@ bool Load_Game(const char * file_name)
 	}
 
 	ILinkStreamPtr link;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (FAILED(link.CreateInstance(CLSID_CompressStream, NULL, CLSCTX_INPROC | CLSCTX_LOCAL_SERVER))) return false;
-	if (FAILED(link->Link_Stream(content))) return false;
-#else
 	link.CreateInstance(CLSID_CompressStream, NULL, CLSCTX_INPROC | CLSCTX_LOCAL_SERVER);
 	link->Link_Stream(content);
-#endif
 	IStreamPtr stream(link);
 
 	Progress.Initialize(100.0, 0, 0);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	ScenarioActive = false;
-	TacticalActive = false;
-	bool loaded = Get_All(stream, false);
-#else
 	Get_All(stream, false);
-#endif
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	HRESULT unlinkResult = link->Unlink_Stream(NULL);
-#else
 	link->Unlink_Stream(NULL);
-#endif
-
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!loaded || FAILED(unlinkResult) || FAILED(Swizzler.Reset())) return false;
-#else
 	Swizzler.Reset();
-#endif
 
 	Post_Load_Game();
 
@@ -839,6 +834,7 @@ bool Load_Game(const char * file_name)
 	FUN_004068E0("LOADING GAME [%s] - Complete\n\n", file_name);
 	return(true);
 }
+#endif
 
 // FUNCTION: GAMEMD 0x0067E730
 bool Get_All(IStream * stream, bool save_net)

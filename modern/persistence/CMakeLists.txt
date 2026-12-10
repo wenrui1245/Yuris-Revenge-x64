@@ -34,7 +34,7 @@ if(BUILD_TESTING AND CMAKE_SIZEOF_VOID_P EQUAL 8)
     target_include_directories(yr_save_stream_check PRIVATE "${legacy_headers}" "${PROJECT_SOURCE_DIR}/modern")
     target_link_libraries(yr_save_stream_check PRIVATE ole32 uuid comsuppw)
     add_test(NAME yr_save_stream_check COMMAND yr_save_stream_check)
-    add_executable(yr_save_roundtrip_check save_roundtrip_check.cpp
+    add_executable(yr_save_roundtrip_check save_roundtrip_check.cpp ../../src/saveload_native.cpp
         ../../src/swizzle.cpp ../../src/savever.cpp ../../src/cstream.cpp ../../src/lzo1x_c.cpp)
     target_compile_features(yr_save_roundtrip_check PRIVATE cxx_std_20)
     target_compile_definitions(yr_save_roundtrip_check PRIVATE WIN32 YR_MODERN_BUILD NDEBUG _CRT_SECURE_NO_WARNINGS)

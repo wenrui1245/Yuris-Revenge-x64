@@ -4,6 +4,15 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 #pragma once
 
+// Synchronous, in-process radio payloads can carry an object address or a scalar.
+// This is not a save-game field or a network protocol value; LParam stays an int.
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <stdint.h>
+typedef intptr_t RadioMessageParam;
+#else
+typedef int RadioMessageParam;
+#endif
+
 enum RadioMessageType {
 	RADIO_STATIC,
 	RADIO_ROGER,

@@ -49,8 +49,8 @@ class RadioClass : public MissionClass
 
 		virtual void Detach(AbstractClass const * target, bool all = true) override;
 		virtual void Compute_CRC(CRCEngine &) const override;
-		virtual RadioMessageType Receive_Message(RadioClass * from, RadioMessageType message, int & param) override;
-		virtual RadioMessageType Transmit_Message(RadioMessageType message, int & param, RadioClass * to=NULL);
+		virtual RadioMessageType Receive_Message(RadioClass * from, RadioMessageType message, RadioMessageParam & param) override;
+		virtual RadioMessageType Transmit_Message(RadioMessageType message, RadioMessageParam & param, RadioClass * to=NULL);
 		virtual RadioMessageType Transmit_Message(RadioMessageType message, RadioClass * to);
 		virtual RadioMessageType Transmit_Message(RadioMessageType message);
 		virtual void SendToEachLink(RadioMessageType command);

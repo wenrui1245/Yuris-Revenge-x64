@@ -459,7 +459,7 @@ void BuildingClass::Remove_Damage_Fires(void)
 
 
 // FUNCTION: GAMEMD 0x0043C2D0
-RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageType message, int & param)
+RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageType message, RadioMessageParam & param)
 {
 	switch (message) {
 
@@ -574,7 +574,7 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 					if (HasFreeLink((TechnoClass *)from)) goto roger;
 					return(RADIO_NEGATIVE);
 				}
-				param = (int)&Map[Get_Coord()];
+				param = (RadioMessageParam)&Map[Get_Coord()];
 				Transmit_Message(RADIO_MOVE_HERE, param, from);
 				return(RADIO_ROGER);
 			}
@@ -606,9 +606,9 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 			}
 
 			if (Transmit_Message(RADIO_NEED_TO_MOVE, from) == RADIO_ROGER || needs_to_move) {
-				param = (int)this;
+				param = (RadioMessageParam)this;
 				if (Class->IsDockUnload || Class->IsWeeder) {
-					param = (int)&Map[Get_Cell() + Cell(3, 1)];
+					param = (RadioMessageParam)&Map[Get_Cell() + Cell(3, 1)];
 
 					if (Transmit_Message(RADIO_MOVE_HERE, param, from) == RADIO_YEA_NOW_WHAT) {
 						Transmit_Message(RADIO_TETHER, from);
@@ -617,7 +617,7 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 						}
 					}
 				} else if (Class->IsHelipad) {
-					param = (int)this;
+					param = (RadioMessageParam)this;
 					if (Transmit_Message(RADIO_MOVE_HERE, param, from) == RADIO_YEA_NOW_WHAT) {
 						Transmit_Message(RADIO_TETHER);
 					}

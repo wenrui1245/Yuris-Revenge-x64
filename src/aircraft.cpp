@@ -2001,7 +2001,7 @@ AbstractClass * AircraftClass::New_LZ(AbstractClass * oldlz) const
 }
 
 // FUNCTION: GAMEMD 0x004190B0
-RadioMessageType AircraftClass::Receive_Message(RadioClass * from, RadioMessageType message, int & param)
+RadioMessageType AircraftClass::Receive_Message(RadioClass * from, RadioMessageType message, RadioMessageParam & param)
 {
 	AbstractClass * target;
 
@@ -2109,7 +2109,7 @@ proceed:
 					Door.Open_Door(Class->DeployTime);
 
 					if (Transmit_Message(RADIO_NEED_TO_MOVE, from) == RADIO_ROGER) {
-						param = (int)this;
+						param = (RadioMessageParam)this;
 						if (Transmit_Message(RADIO_MOVE_HERE, param, from) != RADIO_ROGER) {
 							Transmit_Message(RADIO_OVER_OUT, from);
 							return(RADIO_ROGER);

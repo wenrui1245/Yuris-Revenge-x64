@@ -64,7 +64,7 @@ RadioClass::RadioClass(NoInitClass const & x) :
 }
 
 // FUNCTION: GAMEMD 0x0065A820
-RadioMessageType RadioClass::Receive_Message(RadioClass * from, RadioMessageType message, int & param)
+RadioMessageType RadioClass::Receive_Message(RadioClass * from, RadioMessageType message, RadioMessageParam & param)
 {
 	if (message != Old[0]) {
 		Old[2] = Old[1];
@@ -96,7 +96,7 @@ RadioMessageType RadioClass::Receive_Message(RadioClass * from, RadioMessageType
 }
 
 // FUNCTION: GAMEMD 0x0065A970
-RadioMessageType RadioClass::Transmit_Message(RadioMessageType message, int & param, RadioClass * to)
+RadioMessageType RadioClass::Transmit_Message(RadioMessageType message, RadioMessageParam & param, RadioClass * to)
 {
 	if (to == NULL) {
 		to = (RadioClass *)RadioLinks[0];
@@ -141,7 +141,13 @@ bool RadioClass::Limbo(void)
 // FUNCTION: GAMEMD 0x0065AAA0
 RadioMessageType RadioClass::Transmit_Message(RadioMessageType message, RadioClass * to)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Replies can write addresses. Keep that scratch value out of legacy LParam.
+	RadioMessageParam param = LParam;
+	return Transmit_Message(message, param, to);
+#else
 	return Transmit_Message(message, LParam, to);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0065AAC0
@@ -216,7 +222,11 @@ HRESULT STDMETHODCALLTYPE RadioClass::Save(IStream * stream, BOOL cleardirty)
 RadioMessageType RadioClass::Transmit_Message(RadioMessageType message)
 {
 	if (RadioLinks[0] != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		return Transmit_Message(message, (RadioClass *)RadioLinks[0]);
+#else
 		return Transmit_Message(message, LParam, (RadioClass *)RadioLinks[0]);
+#endif
 	}
 	return RADIO_STATIC;
 }
@@ -224,9 +234,16 @@ RadioMessageType RadioClass::Transmit_Message(RadioMessageType message)
 // FUNCTION: GAMEMD 0x0065ACE0
 void RadioClass::SendToEachLink(RadioMessageType command)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	RadioMessageParam param = LParam;
+#endif
 	for (int i = 0; i < RadioLinks.Length(); i++) {
 		if (RadioLinks[i] != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Transmit_Message(command, param, (RadioClass *)RadioLinks[i]);
+#else
 			Transmit_Message(command, LParam, (RadioClass *)RadioLinks[i]);
+#endif
 		}
 	}
 }

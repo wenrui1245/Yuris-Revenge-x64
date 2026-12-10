@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "../modern/dialog_data.h"
+#endif
 #include "geometry.h"
 #include "rect.h"
 #include "_keyboar.h"
@@ -137,7 +140,11 @@ namespace UI {
 	bool Updated(void);
 }
 bool (*RMGCallback)() = MapGen_Call_Back;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Map_Seed_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 BOOL CALLBACK Map_Seed_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 char * CalcRandomMapDigest(void);
 void __fastcall Send_Preview_To_Guests(MapPreviewClass * preview);
 extern int FUN_00734FD0(void);
@@ -2988,11 +2995,17 @@ int Do_Random_Map_Dialog(bool (*callback)())
 
 	RandomMapGen.Load_Settings();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HWND dialog = UI::BeginDialogWithContext(0x105, Map_Seed_Dialog_Proc, 0, &res);
+#else
 	HWND dialog = UI::BeginDialog(0x105, Map_Seed_Dialog_Proc, 0);
+#endif
 	if (dialog) {
 		RMGCallback = callback;
 		RandomMapGen.SeedData.Callback = callback;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		SetWindowLongA(dialog, DWL_USER, (LONG)&res);
+#endif
 		SendMessageA(dialog, 0x4A9, 0, 1);
 		OwnerDraw::Display_Dialog(dialog);
 		while (res == 0) {
@@ -3182,16 +3195,34 @@ char FUN_006067A0(HWND dialog);
 bool DAT_0082B030 = true;
 
 // FUNCTION: GAMEMD 0x00596300
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Map_Seed_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK Map_Seed_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if ((message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wparam) == IDCANCEL)) &&
+		!IsWindowEnabled(GetDlgItem(window, 0x5C0))) return TRUE;
+	if (DialogData::Handle_Close_Command(window, message, wparam, 0x5C0)) return TRUE;
+#endif
 	static int _unused = -1;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	INT_PTR result = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	BOOL result = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 	if (result) {
 		return(result);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	LONG * state = DialogData::Context<LONG>(window);
+	if (!state) return FALSE;
+#else
 	LONG * state = (LONG *)GetWindowLongA(window, DWL_USER);
+#endif
 	HWND handle;
 	bool enable;
 
@@ -5240,7 +5271,11 @@ bool MapGeneratorClass::Seed_Lake(Cell const & origin)
 		for (int i = 0; i < gridSize; ++i)
 			MapRegionClass::Get_Cell_Data(i).Interior = 0;
 		Clear_Region_Border(0, 2, -2);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		for (int i = 0; i < gridSize; ++i) {
+#else
 		for (i = 0; i < gridSize; ++i) {
+#endif
 			int storedRegion = MapRegionClass::Get_Cell_Data(i).RegionID;
 			if (storedRegion == 0 || storedRegion == WorkingRegionID)
 				MapRegionClass::Get_Cell_Data(i).Interior = 1;
@@ -7044,7 +7079,11 @@ void MapGeneratorClass::Generate_Vegetation(void)
 	int overlay_count = Pick_Random_UInt(0, Map_Cell_Count() / 200);
 
 	int placed = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	for (int tries = 0; tries < overlay_count * 5 && placed < overlay_count; tries++) {
+#else
 	for (tries = 0; tries < overlay_count * 5 && placed < overlay_count; tries++) {
+#endif
 		Cell cell = MapRegionClass::Pick_Random_Map_Cell();
 		CellClass * cellptr = &Map[cell];
 		if (cellptr->Overlay == OVERLAY_NONE) {

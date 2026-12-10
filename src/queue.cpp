@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "../modern/dialog_data.h"
+#endif
 #include "geometry.h"
 #include "queue.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1395,9 +1398,22 @@ int DAT_00B04890;
 extern char g_GameServerHost[];
 
 // FUNCTION: GAMEMD 0x0064AE50
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Reconnect_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK Reconnect_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, IDCANCEL)) return TRUE;
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (message == WM_INITDIALOG) WindowData::Write_Pointer(window, DWLP_USER, &DAT_00B04468);
+	int * rc = DialogData::Context<int>(window);
+	if (!rc) return FALSE;
+#else
 	int * rc = (int *)GetWindowLong(window, DWL_USER);
+#endif
 
 	switch (message) {
 		case WM_DESTROY:
@@ -1491,7 +1507,11 @@ BOOL CALLBACK Reconnect_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LP
 		case WM_CTLCOLORDLG:
 		case WM_CTLCOLORSCROLLBAR:
 		case WM_CTLCOLORSTATIC:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			return reinterpret_cast<INT_PTR>(GetStockObject(BLACK_BRUSH));
+#else
 			return((BOOL)GetStockObject(BLACK_BRUSH));
+#endif
 
 		case 0x497: {
 			Add_Modeless_Dialog(window);
@@ -4182,7 +4202,9 @@ static inline int Process_Reconnect_Dialog(ConnManClass *net, CDTimerClass<Syste
 		DAT_00AC6658 = (HWND)WS_Create_Dialog(ProgramInstance, 0xEA, MainWindow,
 			Reconnect_Dialog_Proc, 0);
 		if (DAT_00AC6658) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			SetWindowLongA(DAT_00AC6658, 8, (long)&DAT_00B04468);
+#endif
 			UI::RegisterWindow(DAT_00AC6658, 0xEA);
 			ShowWindow(DAT_00AC6658, SW_SHOWNORMAL);
 			SendMessageA(DAT_00AC6658, 0x4A9, 0, 1);

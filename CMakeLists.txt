@@ -65,6 +65,7 @@ include(CTest)
 if(BUILD_TESTING)
     add_executable(yr_modern_check modern/core_check.cpp)
     target_link_libraries(yr_modern_check PRIVATE yr_modern_core)
+    target_compile_definitions(yr_modern_check PRIVATE YR_MODERN_BUILD)
     target_include_directories(yr_modern_check PRIVATE "${legacy_headers}")
     add_test(NAME yr_modern_check COMMAND yr_modern_check)
 

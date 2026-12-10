@@ -20,8 +20,9 @@ cmake --build --preset v145-x64
 ctest --preset v145-x64
 ```
 
-The check executable is `yr_modern_check.exe`. It exercises LCW opcode
-fixtures, malformed blocks, multi-block Pipe/Straw round trips, and CRC32.
+The core check executable is `yr_modern_check.exe`. It exercises LCW opcode
+fixtures, malformed blocks, multi-block Pipe/Straw round trips, CRC32, and
+vector pointer indexing with valid, out-of-range, and unaligned addresses.
 `yr_raster_check.exe` exercises transparent blits, palette remapping,
 and high-color fills with aligned, unaligned, and reverse-stride rows.
 It also verifies Alpha and depth buffer address round trips, wrapping

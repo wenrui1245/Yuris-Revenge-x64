@@ -10,6 +10,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <new.h>
+#ifdef YR_MODERN_BUILD
+#include <cstdint>
+#endif
 
 class	NoInitClass;
 
@@ -123,7 +126,21 @@ template<class T>
 inline int VectorClass<T>::ID(T const * ptr)
 {
 	if (!IsValid) return(0);
+#ifdef YR_MODERN_BUILD
+	if (!ptr || !Vector || VectorMax <= 0) return(-1);
+
+	// Compare numeric addresses before subtracting, since ptr may be outside the array.
+	const auto start = reinterpret_cast<std::uintptr_t>(Vector);
+	const auto address = reinterpret_cast<std::uintptr_t>(ptr);
+	if (address < start) return(-1);
+
+	const auto offset = address - start;
+	const auto index = offset / sizeof(T);
+	if (index >= static_cast<std::uintptr_t>(VectorMax) || offset % sizeof(T) != 0) return(-1);
+	return(static_cast<int>(index));
+#else
 	return(((unsigned int)ptr - (unsigned int)&(*this)[0]) / sizeof(T));
+#endif
 }
 
 template<class T>

@@ -11,6 +11,7 @@
 #include "crc.h"
 #include "lcwpipe.h"
 #include "lcwstraw.h"
+#include "vector.h"
 
 namespace {
 
@@ -109,6 +110,37 @@ void CheckStreams()
     Require(clear.data == input, "straw compression and split pipe decompression");
 }
 
+void CheckVectorPointerID()
+{
+    using Word = std::uint32_t;
+    std::array<Word, 6> storage{5, 11, 13, 17, 19, 23};
+    Word* start = storage.data() + 1;
+    VectorClass<Word> items(3, start);
+    Require(items.ID(start) == 0 && items.ID(start + 2) == 2, "vector pointer indices");
+    Require(items.ID(storage.data()) == -1 && items.ID(start + 3) == -1
+        && items.ID(start + 4) == -1 && items.ID(nullptr) == -1, "out-of-range vector pointers");
+    const auto* interior = reinterpret_cast<const Word*>(reinterpret_cast<const Byte*>(start) + 1);
+    Require(items.ID(interior) == -1, "address inside a vector element has no index");
+    Require(items.ID(Word{13}) == 1, "vector value search");
+
+    if constexpr (sizeof(std::uintptr_t) > sizeof(std::uint32_t)) {
+        const auto address = reinterpret_cast<std::uintptr_t>(start + 1);
+        const auto otherAddress = address ^ static_cast<std::uintptr_t>(std::uint64_t{1} << 32);
+        Require(items.ID(reinterpret_cast<const Word*>(otherAddress)) == -1,
+            "matching low 32 bits do not identify an element");
+    }
+    std::cout << "Vector storage address: 0x" << std::hex << reinterpret_cast<std::uintptr_t>(start)
+              << std::dec << '\n';
+
+    DynamicVectorClass<Word> dynamic(3);
+    Require(dynamic.Add(11) && dynamic.ID(&dynamic[0]) == 0 && dynamic.ID(&dynamic[2]) == 2,
+        "vector pointer lookup uses allocated capacity");
+    Require(dynamic.Resize(1) && dynamic.ID(&dynamic[0]) == 0, "vector pointer indices after resize");
+
+    items.Clear();
+    Require(items.ID(start) == -1 && items.ID(nullptr) == -1, "cleared vector has no indices");
+}
+
 } // namespace
 
 int main()
@@ -116,8 +148,9 @@ int main()
     try {
         CheckCodec();
         CheckStreams();
+        CheckVectorPointerID();
         Require(CRC::String("123456789", 0) == 0xcbf43926u, "CRC32 fixture");
-        std::cout << "LCW and CRC checks passed (" << sizeof(void*) * 8 << "-bit)\n";
+        std::cout << "Core checks passed (" << sizeof(void*) * 8 << "-bit)\n";
     } catch (const std::exception& failure) {
         std::cerr << failure.what() << '\n';
         return 1;

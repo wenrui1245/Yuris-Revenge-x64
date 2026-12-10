@@ -195,6 +195,9 @@ void FirewallHelperClass::Read_Settings(void)
 // FUNCTION: GAMEMD 0x005D9410
 int FirewallHelperClass::Detect(bool * detected)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int i;
+#endif
 	unsigned short mangler_port = 4321;
 	unsigned long packet_id = 0x7f000000;
 

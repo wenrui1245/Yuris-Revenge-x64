@@ -991,7 +991,12 @@ bool TActionClass::TAction_REDUCE_TIBERIUM(HouseClass * , ObjectClass * , Trigge
 bool TActionClass::TAction_REVEAL_ZONE(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
 	if (!PlayerPtr->IsVisionary) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Cell waypointCell = Scen->Get_Waypoint_Cell(Data.Value);
+		int zone = Map.Get_Cell_Zone(&waypointCell, MZONE_CRUSHER);
+#else
 		int zone = Map.Get_Cell_Zone(&Scen->Get_Waypoint_Cell(Data.Value), MZONE_CRUSHER);
+#endif
 
 		Map.Reset_Local_Iterator();
 		CellClass *cellptr = Map.Local_Iterate();

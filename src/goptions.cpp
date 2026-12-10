@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "../modern/dialog_data.h"
+#endif
 #include "goptions.h"
 #include "_keyboar.h"
 #include "_map.h"
@@ -25,8 +28,16 @@
 #include <math.h>
 
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+extern INT_PTR CALLBACK Game_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 extern BOOL CALLBACK Game_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+extern INT_PTR CALLBACK Abort_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 extern BOOL CALLBACK Abort_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 extern void __fastcall Restate_Mission(ScenarioClass * scen);
 namespace UI { HWND __fastcall BeginDialog(int resource, DLGPROC proc, int param); }
 
@@ -69,19 +80,37 @@ void Game_Options_Dialog(void)
 
 	HWND dialog;
 	if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		dialog = UI::BeginDialogWithContext(181, Game_Options_Dialog_Proc, 0, &rc);
+#else
 		dialog = UI::BeginDialog(181, Game_Options_Dialog_Proc, 0);
+#endif
 	} else if (Session.Type == GAME_INTERNET) {
 		if (Session.MultiplayerObserver) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			dialog = UI::BeginDialogWithContext(3002, Game_Options_Dialog_Proc, 0, &rc);
+#else
 			dialog = UI::BeginDialog(3002, Game_Options_Dialog_Proc, 0);
+#endif
 		} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			dialog = UI::BeginDialogWithContext(255, Game_Options_Dialog_Proc, 0, &rc);
+#else
 			dialog = UI::BeginDialog(255, Game_Options_Dialog_Proc, 0);
+#endif
 		}
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		dialog = UI::BeginDialogWithContext(3002, Game_Options_Dialog_Proc, 0, &rc);
+#else
 		dialog = UI::BeginDialog(3002, Game_Options_Dialog_Proc, 0);
+#endif
 	}
 
 	if (dialog) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		SetWindowLong(dialog, DWL_USER, (LONG)&rc);
+#endif
 		OwnerDraw::Display_Dialog(dialog);
 		while (rc == 0) {
 			if (UI::Updated() == true) {
@@ -111,7 +140,11 @@ static BOOL Game_Options_On_COMMAND(HWND window, WPARAM wparam)
 	HWND handle;
 
 	int code = HIWORD(wparam);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int * retval = DialogData::Context<int>(window);
+#else
 	int * retval = (int *)GetWindowLong(window, DWL_USER);
+#endif
 
 	static CDTimerClass<SystemTimerClass> SpeedTimer;
 	static CDTimerClass<SystemTimerClass> LatencyTimer;
@@ -231,9 +264,18 @@ static BOOL Game_Options_On_COMMAND(HWND window, WPARAM wparam)
 }
 
 // FUNCTION: GAMEMD 0x004F11B0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Game_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK Game_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, 0x686)) return TRUE;
+	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	BOOL rc = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 
 	HWND handle;
 
@@ -322,10 +364,16 @@ int Abort_Dialog(void)
 {
 	int rc = 0;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HWND dialog = UI::BeginDialogWithContext(182, Abort_Dialog_Proc, 0, &rc);
+#else
 	HWND dialog = UI::BeginDialog(182, Abort_Dialog_Proc, 0);
+#endif
 
 	if (dialog) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		SetWindowLong(dialog, DWL_USER, (LONG)&rc);
+#endif
 		OwnerDraw::Display_Dialog(dialog);
 		while (rc == 0) {
 			if (UI::Updated() == true) {
@@ -342,19 +390,32 @@ int DAT_00A8EE80;
 extern void __fastcall FUN_00603E40(HWND dialog, int value);
 
 // FUNCTION: GAMEMD 0x004F18B0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Abort_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK Abort_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
 	HWND leave;
 	HWND restart;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, 0x686)) return TRUE;
+	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	BOOL rc = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 	if (rc) {
 		return rc;
 	}
 
 	switch (message) {
 	case WM_COMMAND: {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int * retval = DialogData::Context<int>(window);
+#else
 		int * retval = (int *)GetWindowLong(window, DWL_USER);
+#endif
 		if (HIWORD(wparam) == 0) {
 			switch (LOWORD(wparam)) {
 				case 1:

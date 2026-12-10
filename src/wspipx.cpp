@@ -254,7 +254,11 @@ bool IPXInterfaceClass::Open_Socket( SOCKET socketnum )
 }
 
 // FUNCTION: GAMEMD 0x007B13D0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+int IPXInterfaceClass::Message_Handler(HWND , UINT message, WPARAM , LPARAM lParam)
+#else
 int IPXInterfaceClass::Message_Handler(HWND , UINT message, UINT , LONG lParam)
+#endif
 {
 	int					addr_len;
 	int	 				rc;

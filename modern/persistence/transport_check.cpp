@@ -2,6 +2,9 @@
 #include "always.h"
 #include "connect.h"
 #include "ipxgconn.h"
+#include "wspudp.h"
+#include "wspipx.h"
+#include <type_traits>
 #include "stimer.h"
 #include "timer.h"
 #include "network/packet_bounds.h"
@@ -15,6 +18,9 @@ TTimerClass<SystemTimerClass> TickCount;
 void Check(bool result) { if (!result) { std::puts("transport bounds failed"); std::exit(1); } }
 int main() {
     static_assert(sizeof(void*) == 8 && sizeof(CommHeaderType) == 14 && sizeof(GlobalHeaderType) == 16);
+    static_assert(std::is_same_v<decltype(&WinsockInterfaceClass::Message_Handler), int (WinsockInterfaceClass::*)(HWND, UINT, WPARAM, LPARAM)>);
+    static_assert(std::is_same_v<decltype(&UDPInterfaceClass::Message_Handler), int (UDPInterfaceClass::*)(HWND, UINT, WPARAM, LPARAM)>);
+    static_assert(std::is_same_v<decltype(&IPXInterfaceClass::Message_Handler), int (IPXInterfaceClass::*)(HWND, UINT, WPARAM, LPARAM)>);
     std::array<char, 64> bytes{};
     for (int size = -1; size < 14; ++size) Check(!NetworkPacket::Receive<CommHeaderType>(bytes.data(), size, bytes.size()));
     Check(NetworkPacket::Receive<CommHeaderType>(bytes.data(), 14, bytes.size()));

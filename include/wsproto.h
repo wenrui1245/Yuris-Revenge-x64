@@ -79,7 +79,11 @@ class WinsockInterfaceClass {
 			return(false);
 		};
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		virtual int Message_Handler(HWND, UINT, WPARAM, LPARAM) {
+#else
 		virtual int Message_Handler(HWND, UINT, UINT, LONG) {
+#endif
 			return(1);
 		}
 

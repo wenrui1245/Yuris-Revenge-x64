@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 #pragma once
 
+#include "bink_info.h"
 #include "rect.h"
 
 #include "theme.hh"
@@ -141,17 +142,6 @@ class VQMovieHandle : public MovieHandle
 		virtual void Blit(void);
 
 		bool Finished;
-};
-
-struct BinkInfo
-{
-	int Width;
-	int Height;
-	unsigned int Frames;
-	unsigned int FrameNum;
-	unsigned int LastFrameNum;
-	unsigned int FrameRate;
-	unsigned int FrameRateDiv;
 };
 
 class BinkHandle

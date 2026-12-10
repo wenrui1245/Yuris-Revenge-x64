@@ -14,6 +14,7 @@
 - [x] 现代构建的 `VectorClass::ID` 按完整地址计算元素索引。Win32 与 x64 测试覆盖有效、越界和未对齐的地址，x64 额外验证低 32 位相同的不同地址。
 - [x] VQA 音频计时器和音频块完成回调传递完整地址，关闭时同步取消计时器。v145 的 Win32 与 x64 均通过回调测试。
 - [x] 16 位 VQA SND2 音频使用 C++ 解码。Win32 和 x64 在 8,192 个单声道及立体声测试块上的 PCM 与解码状态均和原 x86 汇编一致。
+- [x] x64 版通过 32 位播放进程使用原版 `BINKW32.DLL` 1.0q。已用本地 YR 影片验证 MIX 读取、解码、跳帧与共享画面。
 - [ ] x64 游戏主程序可无 Syringe 启动并完成一局遭遇战。
 - [ ] x64 主程序通过原生接口加载一个已迁移的扩展。完整游戏和现有 DLL 仍有待移植。
 
@@ -26,7 +27,7 @@
 | **构建与编译诊断** | 根目录 `CMakeLists.txt`、`CMakePresets.json`。把本地全量编译探查纳入可复现的目标，处理 TibSun 同名头文件、旧编译器宏和通用 C++ 诊断。首次探查编出了 338 个 C++ 目标文件。 | v145 的 Win32 和 x64 核心测试通过。全量命令能列出未能编译的文件和首条错误。用正常链接验证依赖，记录真正的未解析符号。 |
 | **软件绘制与汇编** | `src/dsurface.cpp`、`src/ra2asm/convert.asm`、`src/cliprect.asm`。处理剩余的软件绘制路径。 | 用同一张包含桥、斜崖和迷雾的地图比较 Win32 与 x64 的绘制输出。 |
 | **Windows 窗口、计时与异常处理** | `src/winfix.cpp`、`src/ownrdraw.cpp`、`src/facing.cpp`、`src/conquer.cpp`、`src/mpu.cpp` 及对话框调用点。更新 `DLGPROC` 返回类型、窗口数据的 `LONG_PTR`、64 位上下文和计时内联汇编。 | 对话框往返能完整保留指针，程序能正确启动、退出并记录 x64 异常上下文。保留对 VC6 启动行为的对照。 |
-| **音频与影片** | `src/vqalib/`、`src/auduncmp.asm`、`src/vqa_uncomp.asm`、`src/unvq_asm.asm`、`src/bfiofile2.cpp`。继续处理 x86 解码汇编和 32 位 `BINKW32.DLL` 依赖。 | 对合法样本比较解码结果，验证音频启动和停止、影片播放与跳过。x64 进程只加载适用的库。 |
+| **音频与影片** | `src/vqalib/`、`src/auduncmp.asm`、`src/vqa_uncomp.asm`、`src/unvq_asm.asm`。继续移植 x86 解码汇编，并在整机上验证 `modern/bink/` 的影片音频。 | 对合法样本比较解码结果，验证有声影片的播放、暂停、跳过和退出。 |
 | **存档、文件格式与联机数据** | `src/swizzle.cpp`、`src/saveload.cpp`、`src/load.cpp`、`src/ipxmgr.cpp`、`src/wonline.cpp`。盘点指针转 `DWORD`、旧 `time_t` 定义和直接写对象内存的地方。进程内指针和存档、地图、网络里的固定宽字段分别处理。 | 用玩家本地文件做版本化读写验证。明确旧存档和联机版本各自的兼容范围。固定种子下比对选定逻辑帧的状态，不通过跳过校验掩盖差异。 |
 
 各任务从 `modern/x64` 拉分支，PR 也以它为目标。共享头文件的修改在 PR 说明中列明影响范围。提交内容保持为源码、配置、文档和自制测试数据。游戏资源、原 EXE、调试日志和本机构建产物留在本地。 [仓库提交检查](../docs/COMMIT_GUARD.md)

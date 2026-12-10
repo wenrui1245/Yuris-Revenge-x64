@@ -3,6 +3,9 @@
 // Copyright 2025 Electronic Arts Inc.; 2026 OpenTS contributors
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "bink/bridge.h"
+#endif
 #include "always.h"
 #include "rect.h"
 #include <windows.h>
@@ -20,6 +23,58 @@
 #include "mixfile.h"
 #include "goptions.h"
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+using LegacyBink::BinkClose;
+using LegacyBink::BinkDoFrame;
+using LegacyBink::BinkGetError;
+using LegacyBink::BinkGoto;
+using LegacyBink::BinkNextFrame;
+using LegacyBink::BinkPause;
+using LegacyBink::BinkSetVolume;
+using LegacyBink::BinkWait;
+
+static unsigned int Bink_Surface_Format()
+{
+	const auto red = DSurface::Build_Hicolor_Pixel(255, 0, 0);
+	const auto green = DSurface::Build_Hicolor_Pixel(0, 255, 0);
+	const auto blue = DSurface::Build_Hicolor_Pixel(0, 0, 255);
+	if (red == 0xf800 && green == 0x07e0 && blue == 0x001f) return LegacyBink::rgb565;
+	if (red == 0x7c00 && green == 0x03e0 && blue == 0x001f) return LegacyBink::rgb555;
+	return LegacyBink::bgr32;
+}
+
+static void Copy_Bridged_Frame(BinkInfo * movie, Surface * surface, int x, int y, unsigned int format)
+{
+	if (!movie || !surface) return;
+	if (surface->Bytes_Per_Pixel() != 2) return;
+	const Rect clip = Intersect(Rect(0, 0, surface->Get_Width(), surface->Get_Height()),
+		Rect(x, y, movie->Width, movie->Height));
+	if (clip.Width <= 0 || clip.Height <= 0) return;
+	const auto* pixels = LegacyBink::Frame_Pixels(movie, format);
+	if (!pixels) return;
+	void * buffer = surface->Lock(Point2D(0, 0));
+	if (!buffer) return;
+	const int sourceStride = movie->Width * 4;
+	const int destStride = surface->Stride();
+	const int sourceBytesPerPixel = format == LegacyBink::bgr32 ? 4 : 2;
+	const auto* firstSource = pixels + (clip.Y - y) * sourceStride + (clip.X - x) * sourceBytesPerPixel;
+	auto* firstDest = static_cast<unsigned char*>(buffer) + clip.Y * destStride + clip.X * 2;
+	for (int row = 0; row < clip.Height; ++row) {
+		const auto* source = firstSource + row * sourceStride;
+		auto* dest = firstDest + row * destStride;
+		if (sourceBytesPerPixel == 2) {
+			memcpy(dest, source, clip.Width * 2);
+		} else {
+			for (int column = 0; column < clip.Width; ++column) {
+				const auto* color = source + column * 4;
+				const auto pixel = static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(color[2], color[1], color[0]));
+				memcpy(dest + column * 2, &pixel, sizeof(pixel));
+			}
+		}
+	}
+	surface->Unlock();
+}
+#else
 extern "C" {
 __declspec(dllimport) BinkInfo * __stdcall BinkOpen(void const *, unsigned int);
 __declspec(dllimport) int __stdcall BinkSetSoundSystem(void *, unsigned int);
@@ -35,6 +90,7 @@ __declspec(dllimport) int __stdcall BinkWait(BinkInfo *);
 __declspec(dllimport) char * __stdcall BinkGetError(void);
 __declspec(dllimport) int __stdcall BinkCopyToBuffer(BinkInfo *, void *, int, unsigned int, unsigned int, unsigned int, unsigned int);
 }
+#endif
 
 
 void __cdecl FUN_004068E0(char const *, ...);
@@ -98,6 +154,17 @@ bool BinkHandle::Open(char const * name)
 {
 	Close();
 	StartFrame = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const char * path = name;
+	int offset = 0;
+	MixFileClass * mix = NULL;
+	if (RawFileClass(name).Is_Available(0) != 1) {
+		path = MixFileClass::Offset(name, NULL, &mix, &offset, NULL) ? mix->Filename : NULL;
+	}
+	LegacyBink::OwnedHandle file(path ? CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+		NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN | FILE_ATTRIBUTE_NORMAL, NULL) : INVALID_HANDLE_VALUE);
+	Bink = LegacyBink::Open(file.Get(), offset, FUN_00407000() ? MainWindow : NULL);
+#else
 	if (FUN_00407000()) {
 		BinkSetSoundSystem(BinkOpenDirectSound, (unsigned int)GetDirectSoundObject());
 	}
@@ -115,13 +182,18 @@ bool BinkHandle::Open(char const * name)
 			}
 		}
 	}
+#endif
 	if (Bink == NULL) {
 		FUN_004068E0("Bink Error: %s\n", BinkGetError());
 		return false;
 	}
 	memcpy(&BinkVolume, &Options.VoiceVolume, sizeof(BinkVolume));
 	BinkSetVolume(Bink, (int)(BinkVolume * 32768.0f));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameDelay = static_cast<int>(60ull * Bink->FrameRateDiv / Bink->FrameRate);
+#else
 	FrameDelay = 60 / (Bink->FrameRate / Bink->FrameRateDiv);
+#endif
 	Subtitles = Subtitles_Open(name);
 	Rect draw(0, 0, Bink->Width, Bink->Height);
 	if (DrawSurface == NULL) {
@@ -138,7 +210,11 @@ bool BinkHandle::Open(char const * name)
 		}
 	}
 	DestRect = Intersect(DrawSurface->Get_Rect(), draw);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CopyFlags = Bink_Surface_Format();
+#else
 	CopyFlags = BinkDDSurfaceType(((DSurface *)VisibleSurface)->Get_DD_Surface());
+#endif
 	return true;
 }
 
@@ -175,7 +251,11 @@ void BinkHandle::FUN_00432BD0(int frame)
 // FUNCTION: GAMEMD 0x00432BF0
 int BinkHandle::Frame_Time(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return static_cast<int>(1000ull * Bink->FrameRateDiv / Bink->FrameRate);
+#else
 	return 1000 / (Bink->FrameRate / Bink->FrameRateDiv);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00432C10
@@ -253,6 +333,9 @@ void BinkHandle::FUN_00432C70(void)
 // FUNCTION: GAMEMD 0x00432E40
 bool BinkHandle::Draw_Frame(Surface * surface, int x, int y)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Bink == NULL || !surface || FUN_00432C50()) return false;
+#endif
 	if (BinkVolume != Options.VoiceVolume) {
 		memcpy(&BinkVolume, &Options.VoiceVolume, sizeof(BinkVolume));
 		BinkSetVolume(Bink, (int)(BinkVolume * 32768));
@@ -295,6 +378,9 @@ bool BinkHandle::Draw_Frame(Surface * surface, int x, int y)
 				Erase_Subtitle(surface);
 			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Copy_Bridged_Frame(Bink, surface, x, y, CopyFlags);
+#else
 		void * buffer = surface->Lock(Point2D(0, 0));
 		if (buffer != NULL) {
 			int pitch = surface->Stride();
@@ -306,10 +392,15 @@ bool BinkHandle::Draw_Frame(Surface * surface, int x, int y)
 			BinkCopyToBuffer(Bink, buffer, pitch, height, x, y, flags);
 			surface->Unlock();
 		}
+#endif
 		Draw_Subtitle(surface);
 		StartFrame = Bink->FrameNum;
 		BinkNextFrame(Bink);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	} while (!FUN_00432C50() && BinkWait(Bink) == 0);
+#else
 	} while (BinkWait(Bink) == 0);
+#endif
 	return true;
 }
 
@@ -346,6 +437,9 @@ void BinkHandle::Redraw(void)
 void BinkHandle::Redraw_Frame(Surface * surface, int x, int y)
 {
 	Erase_Subtitle(surface);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Copy_Bridged_Frame(Bink, surface, x, y, CopyFlags);
+#else
 	void * buffer = surface->Lock(Point2D(0, 0));
 	if (buffer != NULL) {
 		int pitch = surface->Stride();
@@ -353,6 +447,7 @@ void BinkHandle::Redraw_Frame(Surface * surface, int x, int y)
 		BinkCopyToBuffer(Bink, buffer, pitch, height, x, y, CopyFlags | 0x80000000);
 		surface->Unlock();
 	}
+#endif
 	Draw_Subtitle(surface);
 }
 
@@ -362,6 +457,9 @@ void BinkHandle::Copy_Frame(Surface * surface, int x, int y, bool subtitle)
 	if (subtitle) {
 		Erase_Subtitle(surface);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Copy_Bridged_Frame(Bink, surface, x, y, CopyFlags);
+#else
 	void * buffer = surface->Lock(Point2D(0, 0));
 	if (buffer != NULL) {
 		int pitch = surface->Stride();
@@ -374,6 +472,7 @@ void BinkHandle::Copy_Frame(Surface * surface, int x, int y, bool subtitle)
 		BinkCopyToBuffer(bink, buffer, pitch, height, x, y, flags);
 		surface->Unlock();
 	}
+#endif
 	Draw_Subtitle(surface);
 }
 

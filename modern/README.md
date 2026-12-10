@@ -37,11 +37,18 @@ SND2 PCM output, predictor state, and overlapping compressed and PCM buffers.
 The CMake targets require no game EXE, assets, or Syringe. The original
 VC6 source-matching and link commands still select the original LCW code.
 
+The x64 preset also builds `yr_bink_worker.exe` with the Win32 v145
+toolset. Place it and the original `BINKW32.DLL` alongside the x64
+executable. The worker uses the legacy DLL to decode loose Bink movies
+and Bink movies inside MIX archives. It sends frame metadata and shares
+decoded pixels with the game, and opens DirectSound in the worker when
+the game enables movie audio. The original Win32 build still uses its
+direct DLL imports.
+
 The x64 port does not currently build a playable executable. The game
 still has x86 drawing and audio assembly, 32-bit assumptions in
-pointer handling and serialisation, and imports from the original
-32-bit Bink DLL. Port code that uses these dependencies before adding
-those modules to the x64 link. Preserve on-disk field widths regardless
-of process pointer size.
+pointer handling and serialisation. Port code that uses these dependencies
+before adding those modules to the x64 link. Preserve on-disk field widths
+regardless of process pointer size.
 
 See the [x64 migration checklist](MIGRATION.md) for current work items.

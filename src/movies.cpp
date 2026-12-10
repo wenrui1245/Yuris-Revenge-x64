@@ -611,6 +611,12 @@ MovieHandle * __fastcall OwnerDraw_InitMovieHandle(char const * name, Surface * 
 	if (ext != NULL && strcmpi(ext, ".bik") == 0) {
 		FUN_004068E0("Play_Movie() as Bink!\n");
 		BinkHandle * bink = new BinkHandle(buffer, surface);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!bink->Bink) {
+			delete bink;
+			return NULL;
+		}
+#endif
 		return(new BinkMovieHandle(bink));
 	}
 	VQHandle * handle = Movie_Create(buffer, surface, Rect(0, 0, 0, 0), r, 255, false);

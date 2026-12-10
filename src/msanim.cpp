@@ -444,6 +444,13 @@ MSBinkAnim::MSBinkAnim(Wstring const & filename, Surface * draw_surface, MS_ANIM
 {
 	if (filename.length() > 0) {
 		Movie = new BinkHandle(filename.text(), draw_surface);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Movie->Bink) {
+			delete Movie;
+			Movie = NULL;
+			return;
+		}
+#endif
 		Movie->Set_Position(rect.X, rect.Y);
 	}
 }

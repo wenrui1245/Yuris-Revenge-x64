@@ -62,6 +62,27 @@ target_compile_definitions(yr_modern_core PRIVATE
     WIN32 YR_MODERN_BUILD _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
 target_include_directories(yr_modern_core PUBLIC modern PRIVATE "${legacy_headers}")
 
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    include(ExternalProject)
+    ExternalProject_Add(yr_bink_worker_x86
+        SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/modern/bink"
+        CMAKE_GENERATOR "${CMAKE_GENERATOR}"
+        CMAKE_GENERATOR_PLATFORM Win32
+        CMAKE_GENERATOR_TOOLSET "${CMAKE_GENERATOR_TOOLSET}"
+        CMAKE_ARGS "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY:PATH=${CMAKE_BINARY_DIR}"
+        BUILD_ALWAYS TRUE
+        INSTALL_COMMAND "")
+
+    target_sources(yr_modern_core PRIVATE
+        modern/bink/client.cpp
+        src/bfiofile2.cpp
+        src/movies.cpp
+        src/msanim.cpp)
+    target_include_directories(yr_modern_core PRIVATE "${legacy_headers}/vqalib")
+    target_link_libraries(yr_modern_core PRIVATE ole32)
+    add_dependencies(yr_modern_core yr_bink_worker_x86)
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
     add_executable(yr_modern_check modern/core_check.cpp)

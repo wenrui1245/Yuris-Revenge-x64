@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "network/packet_bounds.h"
+#endif
 #include "geometry.h"
 
 #include "ipxmgr.h"
@@ -721,12 +724,22 @@ int IPXManagerClass::Service(void)
 			temp_address_len = sizeof(temp_address);
 			port = 0;
 			packetlen = PacketTransport->Read(temp_receive_buffer, temp_receive_buffer_len, temp_address, temp_address_len, port);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (packetlen <= 0) break;
+			if (temp_address_len < static_cast<int>(sizeof(IPXAddressClass)) || temp_address_len > sizeof(temp_address) ||
+				!NetworkPacket::Receive<CommHeaderType>(temp_receive_buffer, packetlen, sizeof(temp_receive_buffer))) continue;
+#endif
 			if (packetlen) {
 				CurDataBuf = (char *)temp_receive_buffer;
 				address = *((IPXAddressClass *)temp_address);
 
 				packet = (CommHeaderType *)CurDataBuf;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (GlobalChannel && packet->MagicNumber == GlobalChannel->Magic_Num()) {
+					if (packetlen < sizeof(GlobalHeaderType)) continue;
+#else
 				if (packet->MagicNumber == GlobalChannel->Magic_Num()) {
+#endif
 
 					if (Forward_Router_Packet(packet, temp_receive_buffer, packetlen, temp_address, port)) {
 						continue;
@@ -802,7 +815,11 @@ int IPXManagerClass::Service(void)
 							}
 						}
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				} else if (LobbyChannel && packet->MagicNumber == LobbyChannel->Magic_Num()) {
+#else
 				} else if (packet->MagicNumber == LobbyChannel->Magic_Num()) {
+#endif
 					if (Session.ViaPacketRouter) {
 						if (!LobbyChannel->Receive_Packet(packet, packetlen, &address, 0)) {
 							packetlen = 0;

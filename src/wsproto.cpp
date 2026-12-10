@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "network/packet_bounds.h"
+#endif
 #include "wsproto.h"
 #include "_keyboar.h"
 #include "assert.h"
@@ -291,9 +294,13 @@ void WinsockInterfaceClass::Build_Packet_CRC(WinsockBufferType *packet)
 // FUNCTION: GAMEMD 0x007B2050
 bool WinsockInterfaceClass::Passes_CRC_Check(WinsockBufferType *packet)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!packet || !NetworkPacket::Buffer(packet->Buffer, packet->BufferLen, sizeof(packet->Buffer))) return false;
+#else
 	if (packet->BufferLen >= WS_INTERNET_BUFFER_LEN) {
 		return(false);
 	}
+#endif
 
 	unsigned int crc = 0;
 
@@ -415,6 +422,18 @@ int WinsockInterfaceClass::Read(void *buffer, int &buffer_len, void *address, in
 
 	int packetnum = 0;
 	WinsockBufferType *packet = InBuffers[packetnum];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (buffer_len < 0 || address_len < 0 || !address ||
+		!NetworkPacket::Buffer(buffer, packet->BufferLen, buffer_len < 0 ? 0 : buffer_len) ||
+		!NetworkPacket::Buffer(packet->Buffer, packet->BufferLen, sizeof(packet->Buffer))) {
+		InBuffers.Delete_Index(packetnum);
+		if (packet->IsAllocated) delete packet;
+		else { packet->InUse = false; --InBuffersUsed; }
+		buffer_len = address_len = 0;
+		port = 0;
+		return -1;
+	}
+#endif
 
 	memcpy(buffer, packet->Buffer, packet->BufferLen);
 	unsigned int copy_len = address_len;
@@ -440,6 +459,10 @@ int WinsockInterfaceClass::Read(void *buffer, int &buffer_len, void *address, in
 // FUNCTION: GAMEMD 0x007B23B0
 void WinsockInterfaceClass::WriteTo(void *buffer, int buffer_len, void *address, int address_len, bool alternate, bool flag, unsigned short port)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!NetworkPacket::Buffer(buffer, buffer_len, WS_INTERNET_BUFFER_LEN) ||
+		!NetworkPacket::Buffer(address, address_len, 16)) return;
+#endif
 	WinsockBufferType *packet = (WinsockBufferType *)Get_New_Out_Buffer(alternate);
 
 	memcpy(packet->Buffer, buffer, buffer_len);
@@ -468,6 +491,9 @@ void WinsockInterfaceClass::WriteTo(void *buffer, int buffer_len, void *address,
 // FUNCTION: GAMEMD 0x007B24E0
 void WinsockInterfaceClass::Broadcast(void *buffer, int buffer_len, bool alternate)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!NetworkPacket::Buffer(buffer, buffer_len, WS_INTERNET_BUFFER_LEN)) return;
+#endif
 	WinsockBufferType *packet = (WinsockBufferType *)Get_New_Out_Buffer(alternate);
 
 	memcpy(packet->Buffer, buffer, buffer_len);

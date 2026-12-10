@@ -157,6 +157,9 @@ void CommBufferClass::Init_Send_Queue(void)
 int CommBufferClass::Queue_Send(void *buf, int buflen, void *extrabuf,
 	int extralen, unsigned short port)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!buf || buflen < 0 || extralen < 0 || extralen > MaxExtraSize || (extralen && !extrabuf)) return 0;
+#endif
 	int i;
 	int index;
 
@@ -266,6 +269,9 @@ SendQueueType * CommBufferClass::Get_Send(int index)
 int CommBufferClass::Queue_Receive(void *buf, int buflen, void *extrabuf,
 	int extralen)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!buf || buflen < 0 || extralen < 0 || extralen > MaxExtraSize || (extralen && !extrabuf)) return 0;
+#endif
 	int i;
 	int index;
 

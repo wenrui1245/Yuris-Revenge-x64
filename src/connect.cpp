@@ -4,6 +4,10 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "network/packet_bounds.h"
+#include <cstdint>
+#endif
 #include "rect.h"
 #include "geometry.h"
 #include "connect.h"
@@ -95,6 +99,10 @@ void ConnectionClass::Init (void)
 // FUNCTION: GAMEMD 0x0048BF40
 int ConnectionClass::Send_Packet (void * buf, int buflen, int ack_req, int extra)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!NetworkPacket::Payload(buf, buflen, MaxPacketLen, sizeof(CommHeaderType))) return 0;
+	std::memset(PacketBuf, 0, sizeof(CommHeaderType));
+#endif
 	((CommHeaderType *)PacketBuf)->MagicNumber = MagicNum;
 
 	if (ack_req) {
@@ -133,11 +141,17 @@ int ConnectionClass::Send_Packet (void * buf, int buflen, int ack_req, int extra
 // FUNCTION: GAMEMD 0x0048C040
 int ConnectionClass::Receive_Packet (void * buf, int buflen)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!NetworkPacket::Receive<CommHeaderType>(buf, buflen, MaxPacketLen)) return 0;
+#endif
 	CommHeaderType *packet;
 	SendQueueType *send_entry;
 	ReceiveQueueType *rec_entry;
 	CommHeaderType *entry_data;
 	CommHeaderType ackpacket;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ackpacket = {};
+#endif
 	int i;
 	int save_packet = 1;
 	int found;
@@ -186,7 +200,12 @@ int ConnectionClass::Receive_Packet (void * buf, int buflen)
 
 		NumLost = packet->PacketID - NumRecNoAck + 1;
 		if (packet->PacketID) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			std::uint64_t total = static_cast<std::uint64_t>(packet->PacketID) + 1;
+			PercentLost = NumRecNoAck >= total ? 0 : 100 - (100ULL * NumRecNoAck) / total;
+#else
 			PercentLost = 100 - (100 * NumRecNoAck) / (unsigned int)(packet->PacketID + 1);
+#endif
 		}
 
 		return(1);

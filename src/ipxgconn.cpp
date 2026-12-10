@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "network/packet_bounds.h"
+#endif
 #include "ipxgconn.h"
 #include "ipxmgr.h"
 #include "coord.h"
@@ -88,6 +91,9 @@ IPXGlobalConnClass::~IPXGlobalConnClass(void)
 int IPXGlobalConnClass::Send_Packet (void * buf, int buflen,
 	IPXAddressClass *address, int ack_req, unsigned short port, int packet_id)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!NetworkPacket::Payload(buf, buflen, MaxPacketLen, sizeof(GlobalHeaderType))) return 0;
+#endif
 	IPXAddressClass dest_addr;
 
 	((GlobalHeaderType *)PacketBuf)->ForwardAddress = 0;
@@ -122,10 +128,16 @@ int IPXGlobalConnClass::Send_Packet (void * buf, int buflen,
 // FUNCTION: GAMEMD 0x0053FCB0
 int IPXGlobalConnClass::Receive_Packet(void * buf, int buflen, IPXAddressClass * address, unsigned short port)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!address || !NetworkPacket::Receive<GlobalHeaderType>(buf, buflen, MaxPacketLen)) return 0;
+#endif
 	GlobalHeaderType * packet;
 	SendQueueType * send_entry;
 	GlobalHeaderType * entry_data;
 	GlobalHeaderType ackpacket;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ackpacket = {};
+#endif
 	int i;
 	int resend;
 

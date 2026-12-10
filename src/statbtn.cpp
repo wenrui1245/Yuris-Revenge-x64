@@ -121,7 +121,15 @@ void StaticButtonClass::Draw_Text(wchar_t const * text)
 			x += Width-1;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		{
+			Rect textBounds = LogicalSurface->Get_Rect();
+			Point2D textPosition = Point2D(x, Y);
+			Fancy_Text_Print_Wide(text, LogicalSurface, &textBounds, &textPosition, ColorSchemes[BASECLASS::Get_Color_Scheme()], TBLACK, PrintFlags);
+		}
+#else
 		Fancy_Text_Print_Wide(text, LogicalSurface, &LogicalSurface->Get_Rect(), &Point2D(x, Y), ColorSchemes[BASECLASS::Get_Color_Scheme()], TBLACK, PrintFlags);
+#endif
 	}
 }
 

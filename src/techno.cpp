@@ -1776,10 +1776,15 @@ bool TechnoClass::CanAutoTargetObject(
 	if (object->HeightAGL < -20) return(false);
 
 	Coord objectcoord = object->Center_Coord();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Cell objectCell = objectcoord.As_Cell();
+	if (zone != -1 && Map.Get_Cell_Zone(&objectCell, TClass->MZone, object->IsOnBridge) != zone) return(false);
+#else
 	if (zone != -1
 		&& Map.Get_Cell_Zone(
 			&objectcoord.As_Cell(), TClass->MZone, object->IsOnBridge)
 			!= zone) return(false);
+#endif
 
 	bool controlled_transport = false;
 	HouseClass * controlling_house = NULL;
@@ -2088,7 +2093,12 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 	}
 
 	if (!(method & THREAT_RANGE) && RTTI != RTTI_BUILDING && RTTI != RTTI_AIRCRAFT) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Cell centerCell = Center_Coord().As_Cell();
+		zone = Map.Get_Cell_Zone(&centerCell, Techno_Type_Class()->MZone, true);
+#else
 		zone = Map.Get_Cell_Zone(&Center_Coord().As_Cell(), Techno_Type_Class()->MZone, true);
+#endif
 	}
 
 	if (RTTI == RTTI_INFANTRY) {
@@ -3765,7 +3775,12 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 			if (object != NULL) {
 				HouseClass * owner = object->Owner_HouseClass();
 				if (owner != NULL && owner->Is_Player_Control() && weapon->RevealOnFire) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					Coord center = Center_Coord();
+					Map.RevealArea1(&center, 3, owner, false, false, false, true, false);
+#else
 					Map.RevealArea1(&Center_Coord(), 3, owner, false, false, false, true, false);
+#endif
 				}
 				Map.RevealArea3(Center_Coord(), 0, 4, 0);
 				return(NULL);
@@ -4105,7 +4120,12 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 					if (obj != NULL) {
 						HouseClass * tgt_owner = obj->Owner_HouseClass();
 						if (tgt_owner != NULL && tgt_owner->Is_Player_Control() && weapon->RevealOnFire) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							Coord center = Center_Coord();
+							Map.RevealArea1(&center, 3, tgt_owner, false, false, false, true, false);
+#else
 							Map.RevealArea1(&Center_Coord(), 3, tgt_owner, false, false, false, true, false);
+#endif
 							Map.RevealArea3(Center_Coord(), 0, 4, 0);
 						}
 					}
@@ -9541,7 +9561,12 @@ void TechnoClass::Set_Talker(TechnoClass * techno, TalkType bubble)
 		TalkBubbleType = bubble;
 		TalkBubbleOwner = techno;
 		TalkBubbleTimer = Rule->TalkBubbleTime;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Coord center = techno->Center_Coord();
+		Map.RevealArea1(&center, 2, PlayerPtr, false, false, false, true, true);
+#else
 		Map.RevealArea1(&techno->Center_Coord(), 2, PlayerPtr, false, false, false, true, true);
+#endif
 	} else {
 		TalkBubbleType = TALK_NONE;
 		TalkBubbleOwner = NULL;

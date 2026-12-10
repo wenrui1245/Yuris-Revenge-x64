@@ -17,6 +17,10 @@ REPLACEMENTS = {
         "modern_sources": ["modern/cpu_clock.cpp", "modern/cpu_probe.cpp"],
         "scope": "The x64 clock, MMX and CMOV entry points, and CPUType. Processor has no game caller.",
     },
+    "src/facing.cpp": {
+        "modern_sources": ["modern/exception_report.cpp"],
+        "scope": "The x64 exception report used by Dump_Exception_Info. The other functions still require facing.cpp.",
+    },
     "src/getcpu.cpp": {
         "modern_sources": ["modern/cpu_probe.cpp"],
         "scope": "The x64 CPU identification, profile, and diagnostic name entry points.",

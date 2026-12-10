@@ -1,6 +1,6 @@
 # X03-01 绘制汇编与 x64 调用链
 
-初次盘点基线是 `38271309`，现已同步 `modern/x64` 的 `6419caa9`。工程有独立软件绘制测试和默认构建之外的整机目标 `yr_game_x64`。光照调色板、战场遮罩、探照灯和体素的绘制入口均已接入 x64。
+初次盘点基线是 `38271309`，现已同步 `modern/x64` 的 `d169f481`。工程有独立软件绘制测试和默认构建之外的整机目标 `yr_game_x64`。光照调色板、战场遮罩、探照灯和体素的绘制入口均已接入 x64。
 
 ## 现有 C++ 路径
 
@@ -16,7 +16,9 @@
 | 软件填充、透明复制、调色板映射与 Alpha/深度绘制 | [`XSurface`](../src/xsurface.cpp)、[`blit.cpp`](../src/blit.cpp)及[软件逐行填充](raster_rows.h)已使用 C++ 路径。填充接收目标地址、字节行距、宽高和像素值。透明复制和映射按源行长度处理，Alpha 与深度路径按各自缓冲宽度和地址回绕。 | `yr_raster_check` 在 x64 和 Win32 对照构建均通过，覆盖未对齐填充、负行距、透明索引、映射及跨缓冲边界。 |
 | X03-02f 矩形裁剪与软件复制 | [`XSurface::Prep_For_Blit`](../src/xsurface.cpp) 在 x64 中保留原裁剪窗口的坐标原点，并将同一像素范围裁入两端表面。[`DSurface::Blit_From`](../src/dsurface.cpp) 转入软件路径时传递两侧窗口。同一表面按实际位置选择行方向，[透明复制](../include/blitblit.h)在需要时从行尾开始。 | 8,192 组原点为零的拷贝在 Win32 和 x64 均与源像素快照一致。x64 额外通过 8,192 组窗口偏移与重叠对照。专项验证覆盖空区域、边界像素、非对齐缓冲、正负行距及 8 位到 16 位的逐行转换。用内存目标通过真实 `DSurface::Blit_From` 验证了软件回退。 |
 
-原版可见表面通过 [`ddraw.cpp`](../src/ddraw.cpp) 和 `DSurface` 管理。普通表面复制走 `IDirectDrawSurface::Blt` 或 `XSurface` 的软件路径，取决于表面类型、锁定、透明和像素宽度等条件。表面的创建、呈现和失效恢复属于 X03-03。
+原版可见表面通过 [`ddraw.cpp`](../src/ddraw.cpp) 和 `DSurface` 管理。普通表面复制走 `IDirectDrawSurface::Blt` 或 `XSurface` 的软件路径，取决于表面类型、锁定、透明和像素宽度等条件。
+
+X03-03a 已迁移 [`DSurface` 的 x64 访问与恢复流程](../src/dsurface.cpp)。重复获取像素地址共用一次 DirectDraw 锁，GDI 设备上下文在像素锁释放后才能获取。表面丢失时，等待现有访问释放再恢复，随后重新读取行距和像素格式。模拟了锁持有期间表面丢失、恢复失败重试、GDI 句柄不匹配及源表面丢失。系统 DirectDraw 的 RGB565 离屏表面通过了像素读写和复制测试。全屏呈现和真实焦点切换仍待整机验证。
 
 体素的六个原版汇编指针分别位于 `007DF7C0`、`007DF8C0`、`007DF9C0`、`007DFAE0`、`007DFC00`、`007DFD00`。原版 `VoxelDrawFunctions` 表位于 `00846840`。`Draw_Voxel_Regular_UNUSED_ASM` 和 `Draw_Voxel_Reverse_UNUSED_ASM` 不在该表中，未找到其他调用。
 

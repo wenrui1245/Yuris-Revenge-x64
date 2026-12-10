@@ -16,6 +16,14 @@
 #include "misc.h"
 #include "swap.h"
 #include <math.h>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <cstddef>
+
+static bool Pixel_Lock_Released(HRESULT result)
+{
+	return result == DD_OK || result == DDERR_SURFACELOST || result == DDERR_NOTLOCKED;
+}
+#endif
 
 LPDIRECTDRAWCLIPPER DSurface::Clipper;
 
@@ -124,6 +132,12 @@ DSurface::DSurface(int width, int height, unsigned char system_memory, bool devi
 // FUNCTION: GAMEMD 0x004BA6B0
 DSurface::~DSurface(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (SurfacePtr) {
+		if (LockedDC) SurfacePtr->ReleaseDC(LockedDC);
+		else if (LockPtr) SurfacePtr->Unlock(LockPtr);
+	}
+#endif
 	if (IsPrimary && SurfacePtr != NULL && Clipper != NULL) {
 		SurfacePtr->SetClipper(NULL);
 		Clipper->Release();
@@ -299,6 +313,38 @@ DSurface::DSurface(LPDIRECTDRAWSURFACE surfaceptr) :
 
 inline bool Restore_Surface(DSurface const * surface)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto * native = surface->SurfacePtr;
+	if (!native || !surface->Description) return false;
+
+	// A failed probe or invalid lock descriptor can leave a native lock without a caller.
+	if (surface->LockCount == 0 && surface->LockPtr) {
+		if (!Pixel_Lock_Released(native->Unlock(surface->LockPtr))) return false;
+		surface->LockPtr = nullptr;
+	}
+	if (!WindowedMode && !GameInFocus) return false;
+
+	const HRESULT status = native->IsLost();
+	if (status == DDERR_SURFACELOST) {
+		// Restore may replace the backing store. Let callers retire their old access first.
+		if (surface->LockCount != 0 || native->Restore() != DD_OK) return false;
+		surface->RefreshDescription = true;
+		if (native->IsLost() != DD_OK) return false;
+	} else if (status != DD_OK) {
+		return false;
+	}
+
+	if (surface->RefreshDescription) {
+		DDSURFACEDESC desc{};
+		desc.dwSize = sizeof(desc);
+		if (native->GetSurfaceDesc(&desc) != DD_OK) return false;
+		*surface->Description = desc;
+		surface->BytesPerPixel = (desc.ddpfPixelFormat.dwRGBBitCount + 7) / 8;
+		surface->IsVideoRam = (desc.ddsCaps.dwCaps & DDSCAPS_VIDEOMEMORY) != 0;
+		surface->RefreshDescription = false;
+	}
+	return true;
+#else
 	if (!WindowedMode && !GameInFocus) {
 		return(false);
 	}
@@ -316,11 +362,21 @@ inline bool Restore_Surface(DSurface const * surface)
 	}
 
 	return(true);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004BACF0
 HDC DSurface::GetDC(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HDC hdc = nullptr;
+	if (Is_Locked() || !Restore_Surface(this) || SurfacePtr->GetDC(&hdc) != DD_OK || !hdc) {
+		return nullptr;
+	}
+	LockedDC = hdc;
+	BASECLASS::Lock();
+	return hdc;
+#else
 	HDC hdc = NULL;
 	HRESULT hr;
 
@@ -334,11 +390,21 @@ HDC DSurface::GetDC(void)
 	}
 
 	return(hdc);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004BAD30
 int DSurface::ReleaseDC(HDC hdc)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!hdc || hdc != LockedDC) return 0;
+	const HRESULT result = SurfacePtr->ReleaseDC(hdc);
+	if (result != DD_OK && result != DDERR_SURFACELOST && result != DDERR_NODC) return 0;
+
+	LockedDC = nullptr;
+	BASECLASS::Unlock();
+	return 1;
+#else
 	HRESULT hr;
 
 	hr = SurfacePtr->ReleaseDC(hdc);
@@ -348,6 +414,7 @@ int DSurface::ReleaseDC(HDC hdc)
 	}
 
 	return(1);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004BAD60
@@ -359,12 +426,41 @@ int DSurface::Bytes_Per_Pixel(void) const
 // FUNCTION: GAMEMD 0x004BAD70
 int DSurface::Stride(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Description) return 0;
+#endif
 	return(Description->lPitch);
 }
 
 // FUNCTION: GAMEMD 0x004BAD80
 void * DSurface::Lock(Point2D point) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (point.X < 0 || point.Y < 0 || point.X >= Width || point.Y >= Height
+		|| LockedDC || !Restore_Surface(this)) return nullptr;
+
+	if (LockCount == 0) {
+		DDSURFACEDESC desc{};
+		desc.dwSize = sizeof(desc);
+		if (SurfacePtr->Lock(nullptr, &desc, DDLOCK_SURFACEMEMORYPTR | DDLOCK_WAIT, nullptr) != DD_OK) {
+			return nullptr;
+		}
+		const int bytes = (desc.dwFlags & DDSD_PIXELFORMAT)
+			? (desc.ddpfPixelFormat.dwRGBBitCount + 7) / 8 : BytesPerPixel;
+		if (!desc.lpSurface || !desc.lPitch || bytes <= 0) {
+			if (!Pixel_Lock_Released(SurfacePtr->Unlock(desc.lpSurface))) LockPtr = desc.lpSurface;
+			return nullptr;
+		}
+		*Description = desc;
+		BytesPerPixel = bytes;
+		IsVideoRam = (desc.ddsCaps.dwCaps & DDSCAPS_VIDEOMEMORY) != 0;
+		LockPtr = desc.lpSurface;
+	}
+	BASECLASS::Lock();
+	return static_cast<char *>(LockPtr)
+		+ static_cast<std::ptrdiff_t>(point.Y) * Stride()
+		+ static_cast<std::ptrdiff_t>(point.X) * BytesPerPixel;
+#else
 	if (!Restore_Surface(this)) return(NULL);
 	if (point.X < 0 || point.Y < 0) return(NULL);
 
@@ -381,11 +477,23 @@ void * DSurface::Lock(Point2D point) const
 	}
 	BASECLASS::Lock();
 	return(((char*)LockPtr) + point.Y * Stride() + point.X * Bytes_Per_Pixel());
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004BAEC0
 bool DSurface::Can_Lock(int x, int y) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (x < 0 || y < 0 || x >= Width || y >= Height || LockedDC || !Restore_Surface(this)) return false;
+	if (LockCount != 0) return true;
+
+	DDSURFACEDESC desc{};
+	desc.dwSize = sizeof(desc);
+	if (SurfacePtr->Lock(nullptr, &desc, DDLOCK_SURFACEMEMORYPTR, nullptr) != DD_OK) return false;
+	const HRESULT released = SurfacePtr->Unlock(desc.lpSurface);
+	if (!Pixel_Lock_Released(released)) LockPtr = desc.lpSurface;
+	return released == DD_OK && desc.lpSurface && desc.lPitch;
+#else
 	if (LockCount == 0) {
 		DDSURFACEDESC desc;
 		memset(&desc, 0, sizeof(desc));
@@ -395,17 +503,29 @@ bool DSurface::Can_Lock(int x, int y) const
 		SurfacePtr->Unlock(desc.lpSurface);
 	}
 	return(true);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004BAF20
 bool DSurface::Can_Blit(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!SurfacePtr) return false;
+#endif
 	return(SurfacePtr->GetBltStatus(DDGBS_CANBLT) == DD_OK);
 }
 
 // FUNCTION: GAMEMD 0x004BAF40
 bool DSurface::Unlock(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!LockCount || LockedDC) return false;
+	if (LockCount == 1) {
+		if (!Pixel_Lock_Released(SurfacePtr->Unlock(LockPtr))) return false;
+		LockPtr = nullptr;
+	}
+	return BASECLASS::Unlock();
+#else
 	Restore_Surface(this);
 	if (LockCount > 0) {
 		BASECLASS::Unlock();
@@ -416,6 +536,7 @@ bool DSurface::Unlock(void) const
 		return(true);
 	}
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004BAFE0
@@ -441,7 +562,7 @@ bool DSurface::Blit_From(Rect const & dcliprect, Rect const & destrect, Surface 
 {
 	if (!dcliprect.Is_Valid() || !scliprect.Is_Valid() || !destrect.Is_Valid() || !sourcerect.Is_Valid()) return(false);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	bool use_xsurface = !ssource.Is_Direct_Draw() || ssource.Is_Locked() || trans
+	bool use_xsurface = !ssource.Is_Direct_Draw() || Is_Locked() || ssource.Is_Locked() || trans
 		|| Bytes_Per_Pixel() != ssource.Bytes_Per_Pixel();
 #else
 	bool use_xsurface = false;
@@ -468,6 +589,9 @@ bool DSurface::Blit_From(Rect const & dcliprect, Rect const & destrect, Surface 
 #endif
 	}
 	DSurface const & source = (DSurface const &)ssource;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!source.SurfacePtr) return false;
+#endif
 	Rect drect = destrect;
 	Rect srect = sourcerect;
 	Rect swindow(Intersect(scliprect, ssource.Get_Rect()));
@@ -484,6 +608,12 @@ bool DSurface::Blit_From(Rect const & dcliprect, Rect const & destrect, Surface 
 		xsrcrect.right = srect.X+swindow.X+srect.Width;
 		xsrcrect.bottom = srect.Y+swindow.Y+srect.Height;
 		HRESULT result = SurfacePtr->Blt(&xdestrect, source.SurfacePtr, &xsrcrect, DDBLT_WAIT, NULL);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (result == DDERR_SURFACELOST && Restore_Check()
+			&& (&source == this || source.Restore_Check())) {
+			result = SurfacePtr->Blt(&xdestrect, source.SurfacePtr, &xsrcrect, DDBLT_WAIT, NULL);
+		}
+#endif
 		return(result == DD_OK);
 	}
 	return(false);

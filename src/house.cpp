@@ -4220,7 +4220,11 @@ HRESULT STDMETHODCALLTYPE HouseClass::All_To_Hunt(void)
 		if (this == techno->House && techno->IsDown && !techno->IsInLimbo) {
 			if (techno->MindControlledByAUnit && techno->Techno_Type_Class()->IsInsignificant && !IsHuman) {
 				int damage = techno->Techno_Type_Class()->MaxStrength;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				techno->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true, true, nullptr);
+#else
 				techno->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true, true, false);
+#endif
 			} else if (techno) {
 				bool foot = techno->Is_Foot();
 				if (foot) {

@@ -230,7 +230,11 @@ void STDMETHODCALLTYPE FlyLocomotionClass::Stop_Moving(void)
 		FootClass * foot = LinkedTo;
 		if (foot != NULL && foot->Fetch_RTTI() == RTTI_AIRCRAFT) {
 			if (cell == CELL_NONE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				LinkedTo->Take_Damage(LinkedTo->Strength, 0, Rule->C4Warhead, NULL, true, true, nullptr);
+#else
 				LinkedTo->Take_Damage(LinkedTo->Strength, 0, Rule->C4Warhead, NULL, true, true, false);
+#endif
 				DestinationCoord = COORD_NONE;
 			} else {
 				AbstractClass * target;
@@ -257,7 +261,11 @@ void STDMETHODCALLTYPE FlyLocomotionClass::Stop_Moving(void)
 				}
 			} else {
 				if (LinkedTo->Strength > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					LinkedTo->Take_Damage(LinkedTo->Strength, 0, Rule->C4Warhead, NULL, true, true, nullptr);
+#else
 					LinkedTo->Take_Damage(LinkedTo->Strength, 0, Rule->C4Warhead, NULL, true, true, false);
+#endif
 					DestinationCoord = COORD_NONE;
 				}
 			}
@@ -417,7 +425,11 @@ void FlyLocomotionClass::Movement_AI(void)
 				LinkedTo->Delete_Me();
 				return;
 			} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				LinkedTo->Take_Damage(LinkedTo->Strength, 0, Rule->C4Warhead, NULL, true, true, nullptr);
+#else
 				LinkedTo->Take_Damage(LinkedTo->Strength, 0, Rule->C4Warhead, NULL, true, true, false);
+#endif
 				anim_cell = newcoord.As_Cell();
 
 				new AnimClass(Combat_Anim(damage, Rule->C4Warhead, Map[anim_cell].Land_Type(), coord), newcoord, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(newcoord));
@@ -741,7 +753,11 @@ bool FlyLocomotionClass::Process_Landing(void)
 	}
 
 	if (!ok) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		LinkedTo->Take_Damage(LinkedTo->Strength, 0, Rule->C4Warhead, NULL, true, true, nullptr);
+#else
 		LinkedTo->Take_Damage(LinkedTo->Strength, 0, Rule->C4Warhead, NULL, true, true, false);
+#endif
 		DestinationCoord = COORD_NONE;
 		bool result = false;
 		return(result);

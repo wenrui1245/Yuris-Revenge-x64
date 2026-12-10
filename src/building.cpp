@@ -1652,7 +1652,11 @@ void BuildingClass::AI(void)
 				IsGoingToBlow = false;
 				WhomToRepay = NULL;
 			} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Take_Damage(damage, 0, Rule->C4Warhead, (TechnoClass *)WhomToRepay, true, false, nullptr);
+#else
 				Take_Damage(damage, 0, Rule->C4Warhead, (TechnoClass *)WhomToRepay, true, false, false);
+#endif
 			}
 			if (!IsActive) return;
 			Mark(MARK_CHANGE);

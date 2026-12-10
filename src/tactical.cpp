@@ -351,7 +351,11 @@ void Tactical::AI(void)
 
 	if (LastAIFrame != Frame) {
 		if (ScenarioActive) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (MoveTo != Point2D(0, 0) && MoveSpeed != 0) {
+#else
 			if (MoveTo != COORD_NONE && MoveSpeed != 0) {
+#endif
 				MoveFactor += MoveSpeed;
 				if (MoveFactor > 1.0) {
 					MoveFactor = 1.0;
@@ -1085,10 +1089,24 @@ void Tactical::DrawTimer(int index, ColorScheme * scheme, int time, wchar_t cons
 	}
 
 	Point2D pt1(TacticalRect.Width - width - 3, TacticalRect.Height - (font->field_1C + 2) * (index + 1));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	{
+		Rect textBounds = CompositeSurface->Get_Rect();
+		Fancy_Text_Print_Wide(buf2, CompositeSurface, &textBounds, &pt1, scheme, 0, TextPrintType(0x4618));
+	}
+#else
 	Fancy_Text_Print_Wide(buf2, CompositeSurface, &CompositeSurface->Get_Rect(), &pt1, scheme, 0, TextPrintType(0x4618));
+#endif
 
 	Point2D pt2(TacticalRect.Width - 3, TacticalRect.Height - (font->field_1C + 2) * (index + 1));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	{
+		Rect textBounds = CompositeSurface->Get_Rect();
+		Fancy_Text_Print_Wide(buf3, CompositeSurface, &textBounds, &pt2, flash, 0, TextPrintType(0x4618));
+	}
+#else
 	Fancy_Text_Print_Wide(buf3, CompositeSurface, &CompositeSurface->Get_Rect(), &pt2, flash, 0, TextPrintType(0x4618));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006D4DB0
@@ -2974,8 +2992,16 @@ void Tactical::Draw_Waypoints(bool inshroud)
 				static wchar_t buffer[4];
 				swprintf(buffer, L"%d", index);
 				Point2D relative = pixel - offset;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				{
+					Point2D textPosition = Point2D(relative.X - 1, relative.Y - 25);
+					Simple_Text_Print_Wide(buffer, LogicalSurface, &TacticalRect, &textPosition,
+						ColorSchemes[coloridx], 0, (TextPrintType)(TPF_CENTER | TPF_EFNT), 1);
+				}
+#else
 				Simple_Text_Print_Wide(buffer, LogicalSurface, &TacticalRect, &Point2D(relative.X - 1, relative.Y - 25),
 					ColorSchemes[coloridx], 0, (TextPrintType)(TPF_CENTER | TPF_EFNT), 1);
+#endif
 			}
 
 			WaypointClass * next = PlayerPtr->Paths[path]->Get_Next_Waypoint(waypoint);

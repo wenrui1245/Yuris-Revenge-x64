@@ -3168,6 +3168,12 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 	GetWindowRect(dialog, &screen);
 	int dx = screen.left - client.left;
 	int dy = screen.top - client.top;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (VisibleSurface && static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()) {
+		dx = 0;
+		dy = 0;
+	}
+#endif
 
 	int x = button_row.X;
 	int y = button_row.Y;
@@ -5688,6 +5694,12 @@ LRESULT CALLBACK OwnerDraw::DefaultHandler(HWND window, UINT message, WPARAM wpa
 	GetWindowRect(window, &window_rect);
 	int offset_x = window_rect.left - display_rect.left;
 	int offset_y = window_rect.top - display_rect.top;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (VisibleSurface && static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()) {
+		offset_x = 0;
+		offset_y = 0;
+	}
+#endif
 
 	bool mouse_over = false;
 
@@ -11583,10 +11595,17 @@ LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WP
 		AlternateSurface->Lock();
 		VisibleSurface->Lock();
 		Rect screen(dest_rect);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		POINT origin{};
+		DSurface::Client_To_Surface(MainWindow, &origin);
+		screen.X += origin.x;
+		screen.Y += origin.y;
+#else
 		RECT window_rect;
 		GetWindowRect(window, &window_rect);
 		screen.X += window_rect.left - rect.left;
 		screen.Y += window_rect.top - rect.top;
+#endif
 		VisibleSurface->Blit_From(screen, *AlternateSurface, dest_rect, false, true);
 		VisibleSurface->Unlock();
 		AlternateSurface->Unlock();

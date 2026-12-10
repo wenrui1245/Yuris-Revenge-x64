@@ -35,6 +35,12 @@ class DSurface : public XSurface
 
 		static DSurface * Create_Primary(DSurface ** backsurface1=NULL);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		static BOOL Client_To_Surface(HWND window, POINT *point);
+		bool Uses_Window_Presentation() const;
+		bool Paint_Window(HDC target, RECT const &area);
+		bool Unlock_Region(Rect const *changed) const;
+#endif
 		virtual bool Blit_From(Rect const & dcliprect, Rect const & destrect, Surface const & source, Rect const & scliprect, Rect const & sourcerect, bool trans=false, bool unknown=true) override;
 		virtual bool Blit_From(Rect const & destrect, Surface const & source, Rect const & sourcerect, bool trans=false, bool unknown=true) override;
 		virtual bool Blit_From(Surface const & source, bool trans=false, bool unknown=true) override {return(BASECLASS::Blit_From(source, trans, unknown));}
@@ -143,6 +149,7 @@ class DSurface : public XSurface
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		bool Read_Surface_Description();
+		void Invalidate_Window(Rect const *area = nullptr) const;
 #endif
 		DSurface(DSurface const & rvalue);
 		DSurface const operator = (DSurface const & rvalue);

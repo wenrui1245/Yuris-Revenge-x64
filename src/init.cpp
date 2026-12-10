@@ -4184,7 +4184,11 @@ class ScreenCaptureCommandClass : public CommandClass
 				upper_left.x = win_rect.left;
 				upper_left.y = win_rect.top;
 			
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!DSurface::Client_To_Surface(MainWindow, &upper_left)) {
+#else
 				if (!ClientToScreen(MainWindow, &upper_left)) {
+#endif
 					return;
 				}
 			
@@ -4192,7 +4196,11 @@ class ScreenCaptureCommandClass : public CommandClass
 				lower_right.x = win_rect.right;
 				lower_right.y = win_rect.bottom;
 			
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!DSurface::Client_To_Surface(MainWindow, &lower_right)) {
+#else
 				if (!ClientToScreen(MainWindow, &lower_right)) {
+#endif
 					return;
 				}
 			

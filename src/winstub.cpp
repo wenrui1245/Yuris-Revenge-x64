@@ -202,6 +202,19 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			return(0);
 
 		case WM_PAINT:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (hwnd == MainWindow && VisibleSurface) {
+				auto *surface = static_cast<DSurface *>(VisibleSurface);
+				if (surface->Uses_Window_Presentation()) {
+					PAINTSTRUCT paint{};
+					if (HDC dc = BeginPaint(hwnd, &paint)) {
+						Paint_Window_Surface(*surface, dc, paint.rcPaint);
+						EndPaint(hwnd, &paint);
+					}
+					return 0;
+				}
+			}
+#endif
 			if (SpecialDialog == 0) {
 				if (GameInFocus == true || WindowedMode == true) {
 					if (MouseCursor != NULL && VisibleSurface != NULL && HiddenSurface != NULL && CompositeSurface != NULL) {

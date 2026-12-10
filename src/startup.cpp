@@ -978,6 +978,12 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 			}
 		}
 		SurfacesRestored = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()) {
+			VideoModeBitsPerPixel = 16;
+			DirectDrawWrap::DoSmth = false;
+		}
+#endif
 		if (!WindowedMode) {
 			VisibleSurface->Fill(0);
 		}

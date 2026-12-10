@@ -301,7 +301,11 @@ void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *
 
 	screen_pt.x = client_rect.left;
 	screen_pt.y = client_rect.top;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!DSurface::Client_To_Surface(MainWindow, &screen_pt)) {
+#else
 	if (!ClientToScreen(MainWindow, &screen_pt)) {
+#endif
 		return;
 	}
 

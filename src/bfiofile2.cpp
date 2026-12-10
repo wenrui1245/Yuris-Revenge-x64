@@ -308,14 +308,22 @@ void BinkHandle::FUN_00432C70(void)
 		if (DrawSurface == VisibleSurface) {
 			RECT rc;
 			GetClientRect(MainWindow, &rc);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			DSurface::Client_To_Surface(MainWindow, (POINT *)&rc);
+#else
 			ClientToScreen(MainWindow, (POINT *)&rc);
+#endif
 			int px = DestRect.X + rc.left;
 			int py = DestRect.Y + rc.top;
 			Draw_Frame(DrawSurface, px, py);
 		} else if (Draw_Frame(DrawSurface, DestRect.X, DestRect.Y)) {
 			RECT rc;
 			GetClientRect(MainWindow, &rc);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			DSurface::Client_To_Surface(MainWindow, (POINT *)&rc);
+#else
 			ClientToScreen(MainWindow, (POINT *)&rc);
+#endif
 			Rect dest = DestRect;
 			dest.X += rc.left;
 			dest.Y += rc.top;
@@ -353,7 +361,11 @@ bool BinkHandle::Draw_Frame(Surface * surface, int x, int y)
 		if (DrawSurface == VisibleSurface) {
 			RECT rc;
 			GetClientRect(MainWindow, &rc);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			DSurface::Client_To_Surface(MainWindow, (POINT *)&rc);
+#else
 			ClientToScreen(MainWindow, (POINT *)&rc);
+#endif
 			int px = DestRect.X + rc.left;
 			int py = DestRect.Y + rc.top;
 			Copy_Frame(DrawSurface, px, py, true);
@@ -424,7 +436,11 @@ void BinkHandle::Redraw(void)
 	if (DrawSurface == VisibleSurface) {
 		RECT rc;
 		GetClientRect(MainWindow, &rc);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		DSurface::Client_To_Surface(MainWindow, (POINT *)&rc);
+#else
 		ClientToScreen(MainWindow, (POINT *)&rc);
+#endif
 		int x = DestRect.X + rc.left;
 		int y = DestRect.Y + rc.top;
 		Redraw_Frame(DrawSurface, x, y);

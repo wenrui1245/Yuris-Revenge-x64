@@ -78,6 +78,13 @@ static inline void Unblock_Mouse(void)
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void Paint_Window_Surface(DSurface &surface, HDC target, RECT const &area)
+{
+	Block_Mouse();
+	surface.Paint_Window(target, area);
+	Unblock_Mouse();
+}
+
 static void Poll_Mouse_Once(void *)
 {
 	Block_Mouse();
@@ -364,8 +371,15 @@ void WWMouseClass::Save_Background(void)
 	if (Validate_Copy_Buffer() && Surface != 0) {
 		Rect1 = Matching_Rect();
 		Rect rect = Rect1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Surface->Uses_Window_Presentation()) {
+			rect.X += Rect0.X;
+			rect.Y += Rect0.Y;
+		}
+#else
 		rect.X += Rect0.X;
 		rect.Y += Rect0.Y;
+#endif
 		field_44->Blit_From(Rect(0, 0, rect.Width, rect.Height), *Surface, rect, false, true);
 	}
 }
@@ -375,6 +389,15 @@ void WWMouseClass::Restore_Background(void)
 {
 	if (Rect1.Is_Valid() && Surface != 0 && field_44 != 0) {
 		Rect rect = Rect1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Surface->Uses_Window_Presentation()) {
+			if (Surface->Lock()) {
+				Surface->Blit_From(rect, *field_44, Rect(0, 0, rect.Width, rect.Height), false, true);
+				Surface->Unlock_Region(&rect);
+			}
+			return;
+		}
+#endif
 		rect.X += Rect0.X;
 		rect.Y += Rect0.Y;
 		Surface->Blit_From(rect, *field_44, Rect(0, 0, rect.Width, rect.Height), false, true);
@@ -461,6 +484,16 @@ void WWMouseClass::Raw_Draw_Mouse(DSurface * surface, int xoffset, int yoffset)
 		rect.Y += yoffset;
 		BSurface mdata(rect.Width, rect.Height, 1, Image->GetPixels(ImageFrameIndex));
 		if (surface == Surface) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (surface->Uses_Window_Presentation()) {
+				const Rect clip(0, 0, Rect0.Width, Rect0.Height);
+				if (surface->Lock()) {
+					Blit_Block(*surface, *MouseDrawer, mdata, Rect(0, 0, rect.Width, rect.Height), Point2D(rect.X, rect.Y), clip);
+					surface->Unlock_Region(&rect);
+				}
+				return;
+			}
+#endif
 			Blit_Block(*surface, *MouseDrawer, mdata, Rect(0, 0, rect.Width, rect.Height), Point2D(rect.X, rect.Y), Rect0);
 		} else {
 			Blit_Block(*surface, *MouseDrawer, mdata, Rect(0, 0, rect.Width, rect.Height), Point2D(rect.X, rect.Y), surface->Get_Rect());

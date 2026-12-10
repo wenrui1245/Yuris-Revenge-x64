@@ -95,7 +95,11 @@ void Movie_Blit_To_Screen(void)
 
 	if (!Get_Option(OPTION_NO_BUFFER)) {
 		GetClientRect(MainWindow, &rect);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		DSurface::Client_To_Surface(MainWindow, (LPPOINT)&rect);
+#else
 		ClientToScreen(MainWindow, (LPPOINT)&rect);
+#endif
 
 		Rect area;
 		area.Set(rect.left + CurrentVQ->StretchRect.X, rect.top + CurrentVQ->StretchRect.Y,
@@ -129,7 +133,11 @@ void Movie_Blit_Subtitled(void)
 		}
 
 		GetClientRect(MainWindow, &rect);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		DSurface::Client_To_Surface(MainWindow, (LPPOINT)&rect);
+#else
 		ClientToScreen(MainWindow, (LPPOINT)&rect);
+#endif
 
 		Rect area;
 		area.Set(rect.left + CurrentVQ->StretchRect.X, rect.top + CurrentVQ->StretchRect.Y,

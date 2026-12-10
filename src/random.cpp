@@ -33,6 +33,25 @@ Random2Class::Random2Class(unsigned seed) :
 	unknown_00 = false;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+unsigned long long Random2Class::Diagnostic_State_Hash(void) const
+{
+	static_assert(sizeof(unsigned) == 4);
+	// Hash initialized fields explicitly; never consume a number or hash padding.
+	unsigned long long hash = 14695981039346656037ULL;
+	auto add = [&hash](unsigned value) {
+		for (unsigned byte = 0; byte < 4; ++byte) {
+			hash = (hash ^ ((value >> (8 * byte)) & 0xff)) * 1099511628211ULL;
+		}
+	};
+	add(unknown_00 ? 1U : 0U);
+	add(static_cast<unsigned>(Index1));
+	add(static_cast<unsigned>(Index2));
+	for (int value : Table) add(static_cast<unsigned>(value));
+	return hash;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0065C780
 int Random2Class::operator() (void)
 {

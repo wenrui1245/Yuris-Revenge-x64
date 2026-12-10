@@ -59,6 +59,9 @@
 
 #include <math.h>
 #include "geometry.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "../modern/game/frame_trace.h"
+#endif
 
 void __fastcall WideToCharString(char * dest, wchar_t const * src, int count);
 
@@ -606,6 +609,9 @@ bool Main_Loop(void)
 	Queue_AI();
 	Planning_Free_Nodes();
 	Call_Back();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameTrace::Capture_Frame();
+#endif
 
 	if (!PlayerWins && !PlayerLoses && !PlayerRestarts && !PlayerAborts) {
 		Frame++;

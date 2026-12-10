@@ -29,6 +29,9 @@ class RandomClass {
 class Random2Class {
 	public:
 		Random2Class(unsigned seed=0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		unsigned long long Diagnostic_State_Hash(void) const;
+#endif
 
 		operator int(void) {return(operator()());};
 		int operator() (void);

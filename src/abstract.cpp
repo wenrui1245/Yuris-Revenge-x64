@@ -138,7 +138,7 @@ HRESULT STDMETHODCALLTYPE AbstractClass::Save(IStream * stream, BOOL cleardirty)
 		return(E_POINTER);
 	}
 
-	ULONG id = (ULONG)this;
+	SwizzleID id = reinterpret_cast<SwizzleID>(this);
 
 	HRESULT result = stream->Write(&id, sizeof(id), NULL);
 	if (SUCCEEDED(result)) {
@@ -161,7 +161,7 @@ HRESULT STDMETHODCALLTYPE AbstractClass::Load(IStream * stream)
 		return(E_POINTER);
 	}
 
-	ULONG id;
+	SwizzleID id;
 
 	HRESULT result = stream->Read(&id, sizeof(id), NULL);
 	if (SUCCEEDED(result)) {
@@ -182,7 +182,7 @@ HRESULT STDMETHODCALLTYPE AbstractClass::GetSizeMax(ULARGE_INTEGER *pcbSize)
 		return(E_POINTER);
 	}
 
-	pcbSize->QuadPart = sizeof(int) + Fetch_Object_Size();
+	pcbSize->QuadPart = sizeof(SwizzleID) + Fetch_Object_Size();
 	return(S_OK);
 }
 

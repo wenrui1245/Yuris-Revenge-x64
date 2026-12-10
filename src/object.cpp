@@ -1100,11 +1100,7 @@ HRESULT STDMETHODCALLTYPE ObjectClass::Load(IStream * stream)
 		Swizzle_Pointer(&Next);
 		Swizzle_Pointer(&Tag);
 		Swizzle_Pointer(&AttachedBomb);
-#ifdef YR_MODERN_BUILD
 		Swizzle_Pointer(&unknown_18);
-#else
-		Swizzle_Pointer((void **)&unknown_18);
-#endif
 		Swizzle_Pointer(&Parachute);
 		AmbientSoundController.Init();
 		CustomSoundController.Init();

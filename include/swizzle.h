@@ -16,7 +16,7 @@
 class SwizzlePointerClass
 {
 	public:
-		SwizzlePointerClass(LONG id = 0, void *pointer = NULL) : ID(id), Pointer(pointer) {}
+		SwizzlePointerClass(SwizzleID id = 0, void *pointer = NULL) : ID(id), Pointer(pointer) {}
 
 		bool operator==(const SwizzlePointerClass &that) const { return(ID == that.ID); }
 		bool operator!=(const SwizzlePointerClass &that) const { return(ID != that.ID); }
@@ -28,7 +28,7 @@ class SwizzlePointerClass
 		 * when the game was saved. Both of the swizzler's tables are sorted on it so that
 		 * they can be walked in step.
 		 */
-		LONG ID;
+		SwizzleID ID;
 
 		/*
 		 * This is the address this entry carries. In a request it is the pointer that needs
@@ -52,8 +52,8 @@ class SwizzleManagerClass : public ISwizzle
 		void Discard(void);
 
 		virtual HRESULT STDMETHODCALLTYPE Swizzle(void **pointer);
-		virtual HRESULT STDMETHODCALLTYPE Fetch_Swizzle_ID(void *pointer, LONG *id) override;
-		virtual HRESULT STDMETHODCALLTYPE Here_I_Am(LONG id, void *pointer) override;
+		virtual HRESULT STDMETHODCALLTYPE Fetch_Swizzle_ID(void *pointer, SwizzleID *id) override;
+		virtual HRESULT STDMETHODCALLTYPE Here_I_Am(SwizzleID id, void *pointer) override;
 		virtual HRESULT STDMETHODCALLTYPE Save_Interface(IStream *stream, IUnknown *pointer) override { return(E_NOTIMPL); }
 		virtual HRESULT STDMETHODCALLTYPE Load_Interface(IStream *stream, CLSID *riid, void **pointer) { return(E_NOTIMPL); }
 		virtual HRESULT STDMETHODCALLTYPE Get_Save_Size(int *size) override;
@@ -87,7 +87,7 @@ inline void Swizzle_Pointer(T **ptr)
 }
 
 template<class T>
-inline void Swizzle_Here_I_Am(LONG id, T *ptr)
+inline void Swizzle_Here_I_Am(SwizzleID id, T *ptr)
 {
 	Swizzler.Here_I_Am(id, (void*)ptr);
 }

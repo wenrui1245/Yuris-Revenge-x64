@@ -8,6 +8,7 @@
 #include "ftimer.h"
 #include "rect.h"
 #include "saveload.h"
+#include "saveformat.h"
 #include "_logic.h"
 #include "_map.h"
 #include "_rect.h"
@@ -284,7 +285,7 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 	SaveVersionInfo info;
 	info.Set_Internal_Version(ExpectedGameVersion);
 	info.Set_Scenario_Description(descr);
-	info.Set_Version(1);
+	info.Set_Version(SaveFormat::Version);
 	info.Set_Player_House(PlayerPtr->Class->UIName);
 	info.Set_Campaign_Number(Scen->Campaign);
 	info.Set_Scenario_Number(Scen->Scenario);
@@ -683,6 +684,9 @@ bool Load_Game(const char * file_name)
 
 	SaveVersionInfo info;
 	if (!Get_Savefile_Info(file_name, &info)) {
+		return(false);
+	}
+	if (!SaveFormat::Accepts(info.Get_Version(), info.Get_Internal_Version())) {
 		return(false);
 	}
 
@@ -1473,4 +1477,4 @@ void FUN_0067FDC0(void)
 // TEMPLATE: GAMEMD 0x00680F70
 // ?_QueryInterface@?$_com_ptr_t@V?$_com_IIID@UIStream@@$1?_GUID_0000000c_0000_0000_c000_000000000046@@3U__s_GUID@@A@@@@AAEJABV?$_com_ptr_t@V?$_com_IIID@UILinkStream@@$1?_GUID_0d5cd78e_6470_11d2_9b74_00104b972fe8@@3U__s_GUID@@A@@@@@Z
 
-unsigned int ExpectedGameVersion = 178328;
+unsigned int ExpectedGameVersion = SaveFormat::Layout;

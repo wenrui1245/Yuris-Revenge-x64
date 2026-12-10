@@ -50,7 +50,7 @@ HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Swizzle(void **pointer)
 		return(Status = E_POINTER);
 	}
 
-	LONG id = LONG(*pointer);
+	SwizzleID id = reinterpret_cast<SwizzleID>(*pointer);
 	if (!id) {
 		return(S_OK);
 	}
@@ -66,7 +66,7 @@ HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Swizzle(void **pointer)
 }
 
 // FUNCTION: GAMEMD 0x006CF2C0
-HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Here_I_Am(LONG id, void *pointer)
+HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Here_I_Am(SwizzleID id, void *pointer)
 {
 	if (id == 0 || pointer == NULL) {
 		return(Status = E_INVALIDARG);
@@ -138,7 +138,7 @@ HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Get_Save_Size(int *size)
 		return(E_POINTER);
 	}
 
-	*size = sizeof(int);
+	*size = sizeof(SwizzleID);
 	return(S_OK);
 }
 
@@ -160,10 +160,10 @@ LONG STDMETHODCALLTYPE SwizzleManagerClass::QueryInterface(REFIID riid, LPVOID *
 }
 
 // FUNCTION: GAMEMD 0x006CF490
-HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Fetch_Swizzle_ID(void *pointer, LONG *id)
+HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Fetch_Swizzle_ID(void *pointer, SwizzleID *id)
 {
 	if (pointer != NULL && id != 0) {
-		*id = (LONG)pointer;
+		*id = reinterpret_cast<SwizzleID>(pointer);
 		return(S_OK);
 	}
 

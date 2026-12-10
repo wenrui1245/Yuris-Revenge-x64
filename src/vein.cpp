@@ -796,7 +796,7 @@ bool VeinholeMonsterClass::Load_All(IStream * stream)
 	for (int i = 0; i < monster_count; i++) {
 		VeinholeMonsterClass * monster = (VeinholeMonsterClass *)new char[sizeof(VeinholeMonsterClass)];
 
-		LONG id;
+		SwizzleID id;
 		if (FAILED(stream->Read(&id, sizeof(id), NULL))) {
 			return(false);
 		}
@@ -849,7 +849,7 @@ bool VeinholeMonsterClass::Save_All(IStream * stream)
 	}
 
 	for (int i = 0; i < monster_count; i++) {
-		LONG id = (LONG)VeinholeMonsters[i];
+		SwizzleID id = reinterpret_cast<SwizzleID>(VeinholeMonsters[i]);
 		if (FAILED(stream->Write(&id, sizeof(id), NULL))) {
 			return(false);
 		}

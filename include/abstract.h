@@ -49,12 +49,8 @@ class AbstractClass : public IPersistStream, public IRTTITypeInfo, public INotic
 		unsigned char : 8;
 		unsigned char : 8;
 		unsigned char : 8;
-#ifdef YR_MODERN_BUILD
 		// ObjectClass::Load passes this slot to Swizzle_Pointer.
 		void * unknown_18;
-#else
-		int unknown_18;
-#endif
 
 		LONG RefCount;
 

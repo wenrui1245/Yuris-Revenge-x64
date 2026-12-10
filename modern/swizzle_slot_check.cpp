@@ -8,7 +8,7 @@
 #include <type_traits>
 
 // The standalone test links the real swizzle manager without app.cpp.
-EXTERN_C const IID IID_ISwizzle = {0x5FF0CA70, 0x8B12, 0x11D1, {0xB7, 0x08, 0x00, 0xA0, 0x24, 0xDD, 0xAF, 0xD1}};
+EXTERN_C const IID IID_ISwizzle = {0x59D55098, 0xFDD8, 0x4806, {0xA7, 0x0C, 0x6A, 0x82, 0x15, 0x02, 0x5B, 0xDF}};
 
 using Reference_Slot = decltype(AbstractClass::unknown_18);
 using Ref_Count = decltype(AbstractClass::RefCount);
@@ -19,7 +19,7 @@ static_assert(offsetof(AbstractClass, RefCount) >= offsetof(AbstractClass, unkno
 
 int main()
 {
-    constexpr LONG id = 19;
+    constexpr SwizzleID id = 0x123400000013ULL;
     constexpr Ref_Count sentinel = 0x12345678;
     struct {
         Reference_Slot reference;

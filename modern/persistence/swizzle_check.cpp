@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "swizzle.h"
+#include "saveformat.h"
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
 
-EXTERN_C const IID IID_ISwizzle = {0x5FF0CA70, 0x8B12, 0x11D1, {0xB7, 0x08, 0x00, 0xA0, 0x24, 0xDD, 0xAF, 0xD1}};
+EXTERN_C const IID IID_ISwizzle = {0x59D55098, 0xFDD8, 0x4806, {0xA7, 0x0C, 0x6A, 0x82, 0x15, 0x02, 0x5B, 0xDF}};
 static_assert(sizeof(void*) == 8);
 
 void Require(bool result, const char* message)
@@ -17,6 +18,9 @@ int main()
 {
 	auto token = [](ULONG_PTR id) { return reinterpret_cast<void*>(id); };
 	SwizzleManagerClass manager;
+	static_assert(SaveFormat::Accepts(2, 0x64000001));
+	static_assert(!SaveFormat::Accepts(1, 178328));
+	static_assert(!SaveFormat::Accepts(2, 0x64000002));
 	Require(manager.Reset() == S_OK, "empty reset");
 	void* empty = nullptr;
 	Require(manager.Swizzle(&empty) == S_OK && manager.Reset() == S_OK, "null reference");
@@ -52,6 +56,20 @@ int main()
 		reference = token(77);
 	}
 	Require(reference == token(77), "destructor must not resolve pending references");
+	int firstTarget = 1, secondTarget = 2;
+	void* firstID = token(0x100000005ULL);
+	void* secondID = token(0x200000005ULL);
+	SwizzleID savedID = 0;
+	Require(manager.Fetch_Swizzle_ID(firstID, &savedID) == S_OK && savedID == 0x100000005ULL,
+		"reference IDs must preserve their high bits");
+	manager.Here_I_Am(0x100000005ULL, &firstTarget);
+	manager.Here_I_Am(0x200000005ULL, &secondTarget);
+	manager.Swizzle(&firstID);
+	manager.Swizzle(&secondID);
+	Require(manager.Reset() == S_OK && firstID == &firstTarget && secondID == &secondTarget,
+		"distinct references sharing low 32 bits must not collide");
+	int saveSize = 0;
+	Require(manager.Get_Save_Size(&saveSize) == S_OK && saveSize == 8, "reference stream width");
 	void* alias = token(7);
 	reference = token(7);
 	manager.Here_I_Am(7, token(0x123400000077ULL));

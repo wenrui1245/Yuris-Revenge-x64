@@ -12,6 +12,10 @@
 #include "xmouse.h"
 #include <commctrl.h>
 
+#ifdef YR_MODERN_BUILD
+#include "window_data.h"
+#endif
+
 // SYNTHETIC: GAMEMD 0x00776210 SYMBOL
 // _$E3
 
@@ -119,9 +123,16 @@ item_data TreeView_get_item_data(DWORD xy)
 	point.x = LOWORD(xy);
 	point.y = HIWORD(xy);
 
+#ifdef YR_MODERN_BUILD
+	HWND parent = WindowData::Read_Pointer<HWND>(TreeView_LastHandle, GWLP_HWNDPARENT);
+	HWND hwnd1 = ChildWindowFromPoint(parent, point);
+	HWND hwnd2 = WindowData::Read_Pointer<HWND>(hwnd1, GWLP_HWNDPARENT);
+	if (hwnd1 == parent) {
+#else
 	HWND hwnd1 = ChildWindowFromPoint((HWND)GetWindowLong(TreeView_LastHandle, GWL_HWNDPARENT), point);
 	HWND hwnd2 = (HWND)GetWindowLong(hwnd1, GWL_HWNDPARENT);
 	if ((LONG)hwnd1 == GetWindowLong(TreeView_LastHandle, GWL_HWNDPARENT)) {
+#endif
 		hwnd2 = hwnd1;
 	}
 
@@ -166,7 +177,11 @@ void TreeView_handle_item_drag(int timer_id)
 		if (i3 > 0) {
 			int time = 500 - 40 * i3;
 			time = MAX(time, 5);
+#ifdef YR_MODERN_BUILD
+			SetTimer(WindowData::Read_Pointer<HWND>(TreeView_LastHandle, GWLP_HWNDPARENT), 1, time, NULL);
+#else
 			SetTimer((HWND)GetWindowLong(TreeView_LastHandle, GWL_HWNDPARENT), 1, time, NULL);
+#endif
 			HTREEITEM item;
 			HTREEITEM visible;
 
@@ -288,7 +303,11 @@ BOOL On_WM_CONTEXTMENU(WPARAM window)
 
 	identifiers[0] = GetWindowLong((HWND)window, GWL_ID);
 	identifiers[1] = GetWindowContextHelpId((HWND)window);
+#ifdef YR_MODERN_BUILD
+	return WinHelp((HWND)window, "SUN.HLP", HELP_CONTEXTMENU, reinterpret_cast<ULONG_PTR>(identifiers));
+#else
 	return(WinHelp((HWND)window, "SUN.HLP", HELP_CONTEXTMENU, (ULONG)identifiers));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x007768F0
@@ -589,7 +608,11 @@ char *WindowsVersionInfo::Version_String(void)
 // FUNCTION: GAMEMD 0x00777060
 void Center_Window_Within_Window(HWND window)
 {
+#ifdef YR_MODERN_BUILD
+	HWND parent = WindowData::Read_Pointer<HWND>(window, GWLP_HWNDPARENT);
+#else
 	HWND parent = (HWND)GetWindowLong(window, GWL_HWNDPARENT);
+#endif
 	if (parent != NULL) {
 		Center_Window_Within_Window(window, parent);
 	}

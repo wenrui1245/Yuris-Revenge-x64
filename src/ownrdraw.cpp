@@ -10,6 +10,10 @@
 #include "movies.h"
 #include "shapeset.h"
 
+#ifdef YR_MODERN_BUILD
+#include "window_data.h"
+#endif
+
 class SHPStruct;
 
 extern DynamicVectorClass<char const *> Movies;
@@ -364,13 +368,21 @@ OwnerDraw::CellData::CellData(void)
 // FUNCTION: GAMEMD 0x00600660
 unsigned int Hash_HWND(HWND &key)
 {
+#ifdef YR_MODERN_BUILD
+	return static_cast<unsigned int>(reinterpret_cast<UINT_PTR>(key));
+#else
 	return(*(unsigned int*)&key);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00600670
 unsigned int Hash_CtrlMsg(OwnerDraw::CtrlMsgData &key)
 {
+#ifdef YR_MODERN_BUILD
+	return Hash_HWND(key.window) * key.message;
+#else
 	return((unsigned int)((int)key.message * (int)key.window));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00600680
@@ -5200,7 +5212,11 @@ struct NewEditLink {
 BOOL CALLBACK FUN_0060F320(HWND edit, LPARAM lparam)
 {
 	LONG style = GetWindowLong(edit, GWL_STYLE);
+#ifdef YR_MODERN_BUILD
+	SetWindowLongPtr(edit, GWLP_USERDATA, 0);
+#else
 	SetWindowLong(edit, GWL_USERDATA, 0);
+#endif
 	if ((style & WS_VISIBLE) && !(style & WS_DISABLED)) {
 		char name[128];
 		GetClassName(edit, name, sizeof(name));
@@ -5217,10 +5233,22 @@ BOOL CALLBACK FUN_0060F320(HWND edit, LPARAM lparam)
 				flags = 0x40010110;
 			}
 			HWND list = CreateWindowEx(0, "ListBox", NULL, flags, x, y, rect.right - rect.left, rect.bottom - rect.top, parent, NULL, ProgramInstance, NULL);
+#ifdef YR_MODERN_BUILD
+			if (!list) return TRUE;
+#endif
 			NewEditLink *link = new NewEditLink;
 			link->className = "NewEdit";
 			link->style = GetWindowLong(edit, GWL_STYLE);
+#ifdef YR_MODERN_BUILD
+			SetLastError(ERROR_SUCCESS);
+			if (!WindowData::Write_Pointer(list, GWLP_USERDATA, link) && GetLastError() != ERROR_SUCCESS) {
+				delete link;
+				DestroyWindow(list);
+				return TRUE;
+			}
+#else
 			SetWindowLong(list, GWL_USERDATA, (LONG)link);
+#endif
 			EnableWindow(edit, FALSE);
 			ShowWindow(edit, SW_HIDE);
 			EnableWindow(list, TRUE);
@@ -5303,7 +5331,11 @@ BOOL CALLBACK InitializeCtrl(HWND window, LPARAM lparam)
 	}
 	WNDPROC customProc = NULL;
 	int controlType = 11;
+#ifdef YR_MODERN_BUILD
+	NewEditLink *link = WindowData::Read_Pointer<NewEditLink*>(window, GWLP_USERDATA);
+#else
 	NewEditLink *link = (NewEditLink *)GetWindowLong(window, GWL_USERDATA);
+#endif
 	if (link) {
 		strcpy(class_name, link->className);
 	}
@@ -5356,6 +5388,16 @@ BOOL CALLBACK InitializeCtrl(HWND window, LPARAM lparam)
 	} else {
 		customProc = SysListViewHandler;
 	}
+#ifdef YR_MODERN_BUILD
+	if (!DialogProcs.contains(window)) {
+		auto originalProc = reinterpret_cast<WNDPROC>(WindowData::Write_Pointer(window, GWLP_WNDPROC, DefaultHandler));
+		if (!originalProc) return TRUE;
+		DialogProcs.add(window, originalProc);
+	}
+	if (!SubclassProcs.contains(window)) {
+		SubclassProcs.add(window, customProc);
+	}
+#else
 	WNDPROC originalProc = (WNDPROC)SetWindowLong(window, GWL_WNDPROC, (LONG)DefaultHandler);
 	if (!SubclassProcs.contains(window)) {
 		SubclassProcs.add(window, customProc);
@@ -5363,6 +5405,7 @@ BOOL CALLBACK InitializeCtrl(HWND window, LPARAM lparam)
 	if (!DialogProcs.contains(window)) {
 		DialogProcs.add(window, originalProc);
 	}
+#endif
 	WinData *data = NULL;
 	if (!Dialogs.getPointer(window, &data)) {
 		WinData temp;
@@ -5411,15 +5454,29 @@ BOOL __fastcall ODCleanupDicts(HWND window)
 // FUNCTION: GAMEMD 0x00610570
 BOOL CALLBACK ODRemoveFromDict(HWND window, LPARAM lparam)
 {
+#ifdef YR_MODERN_BUILD
+	WNDPROC original = nullptr;
+	if (IsWindow(window) && OwnerDraw::DialogProcs.getValue(window, original)
+		&& !WindowData::Restore_Window_Proc(window, OwnerDraw::DefaultHandler, original) && !lparam) {
+		// Keep the original procedure available if another subclass still calls us.
+		return TRUE;
+	}
+#endif
 	OwnerDraw::DialogProcs.remove(window);
 	OwnerDraw::Dialogs.remove(window);
 	OwnerDraw::SubclassProcs.remove(window);
 
+#ifdef YR_MODERN_BUILD
+	auto *userdata = WindowData::Read_Pointer<NewEditLink*>(window, GWLP_USERDATA);
+	SetWindowLongPtr(window, GWLP_USERDATA, 0);
+	delete userdata;
+#else
 	void *userdata = (void *)GetWindowLong(window, GWL_USERDATA);
 	if (userdata != NULL) {
 		delete userdata;
 	}
 	SetWindowLong(window, GWL_USERDATA, 0);
+#endif
 	FUN_0053E420(window);
 	return TRUE;
 }
@@ -5986,7 +6043,11 @@ LRESULT CALLBACK OwnerDraw::DefaultHandler(HWND window, UINT message, WPARAM wpa
 
 						HWND owner = window;
 						while (owner) {
+#ifdef YR_MODERN_BUILD
+							if (GetWindowLongPtr(owner, DWLP_DLGPROC) != 0) {
+#else
 							if (GetWindowLong(owner, DWL_DLGPROC) != 0) {
+#endif
 								break;
 							}
 							owner = GetParent(owner);
@@ -6060,7 +6121,11 @@ LRESULT CALLBACK OwnerDraw::DefaultHandler(HWND window, UINT message, WPARAM wpa
 								if (sibling == NULL) {
 									break;
 								}
+#ifdef YR_MODERN_BUILD
+								if (GetWindowLongPtr(sibling, DWLP_DLGPROC)) {
+#else
 								if (GetWindowLong(sibling, DWL_DLGPROC)) {
+#endif
 									Get_Display_Rect(sibling, &sibling_rect);
 									if (IntersectRect(&intersect, &disp_rect, &sibling_rect)) {
 										InvalidateRect(sibling, NULL, FALSE);
@@ -6085,13 +6150,21 @@ LRESULT CALLBACK OwnerDraw::DefaultHandler(HWND window, UINT message, WPARAM wpa
 
 	if (message == WM_NCDESTROY) {
 		On_WM_NCDESTROY(window);
+#ifdef YR_MODERN_BUILD
+		ODRemoveFromDict(window, TRUE);
+#else
 		ODRemoveFromDict(window, 0);
+#endif
 	}
 
 	ctrlmessages.remove(key);
 
 	if (data && is_paint) {
+#ifdef YR_MODERN_BUILD
+		if (GetWindowLongPtr(window, DWLP_DLGPROC)) {
+#else
 		if (GetWindowLong(window, DWL_DLGPROC)) {
+#endif
 			if (num_rect_updates > 1) {
 				data->animState = 2;
 			}
@@ -6106,7 +6179,11 @@ LRESULT CALLBACK OwnerDraw::DefaultHandler(HWND window, UINT message, WPARAM wpa
 
 				if (data->animState == 1) {
 					data->animState = 2;
+#ifdef YR_MODERN_BUILD
+					if (GetWindowLongPtr(window, DWLP_DLGPROC) && RunOpenAnimationIfNeeded(window)) {
+#else
 					if (GetWindowLong(window, DWL_DLGPROC) && RunOpenAnimationIfNeeded(window)) {
+#endif
 						data->animState = 3;
 					}
 
@@ -6973,7 +7050,11 @@ LRESULT CALLBACK OwnerDraw::NewEditHandler(HWND window, UINT message, WPARAM wpa
 	} else if (message == EM_LIMITTEXT) {
 		data->textLimit = wparam;
 		if (wparam) {
+#ifdef YR_MODERN_BUILD
+			data->editText->truncate(static_cast<unsigned int>(data->textLimit));
+#else
 			data->editText->truncate(wparam);
+#endif
 		}
 	} else if (message == WM_USER + 181 || message == WM_USER + 179 || message == WM_GETTEXTLENGTH) {
 		if (message == WM_GETTEXTLENGTH) {
@@ -8021,7 +8102,11 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 			HWND owner = window;
 			WNDPROC item_proc = Find_Original_Proc(owner);
 			_buffer[0] = 0;
+#ifdef YR_MODERN_BUILD
+			LRESULT item = CallWindowProc(item_proc, owner, 0x199, sel, 0);
+#else
 			int item = CallWindowProc(item_proc, owner, 0x199, sel, 0);
+#endif
 			if (item == -1 || item == 0) {
 				item = CallWindowProc(item_proc, owner, CB_GETITEMDATA, sel, 0);
 			}
@@ -11131,7 +11216,11 @@ LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WP
 		need_scrollbar = item_count * item_height > client.bottom - client.top;
 		max_top = item_count - (client.bottom - client.top) / item_height;
 		if (data) {
+#ifdef YR_MODERN_BUILD
+			if (reinterpret_cast<UINT_PTR>(data->attachedWindow) > 1) {
+#else
 			if ((unsigned int)data->attachedWindow > 1) {
+#endif
 				SCROLLINFO info;
 				info.fMask = 5;
 				info.nMin = 0;
@@ -11960,7 +12049,11 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 		}
 		needs_scrollbar = (count * item_height > client_rect.bottom - client_rect.top);
 		max_position = count - (client_rect.bottom - client_rect.top) / item_height;
+#ifdef YR_MODERN_BUILD
+		if (reinterpret_cast<UINT_PTR>(data->attachedWindow) > 1) {
+#else
 		if ((unsigned int)data->attachedWindow > 1) {
+#endif
 			SCROLLINFO info;
 			info.fMask = SIF_RANGE | SIF_POS;
 			info.nMin = 0;
@@ -12518,7 +12611,11 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 			return (LRESULT)data->attachedWindow;
 
 		case WM_SIZE: {
+#ifdef YR_MODERN_BUILD
+			if (reinterpret_cast<INT_PTR>(data->attachedWindow) > 1) {
+#else
 			if ((int)data->attachedWindow > 1) {
+#endif
 				parent = GetParent(window);
 				RECT parent_display;
 				Get_Display_Rect(parent, &parent_display);

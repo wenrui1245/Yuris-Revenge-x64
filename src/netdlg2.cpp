@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "../modern/dialog_data.h"
+#endif
 
 int Channel_Version(void);
 #include "netdlg2.h"
@@ -52,7 +55,11 @@ void Send_Join_Queries(int gamenow, int playernow, int chatnow, int init = 0);
 
 static void Get_Join_Responses(void);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK MPlayer_Guest_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 BOOL CALLBACK MPlayer_Guest_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 
 bool Net2ReadyToGo(int load_game);
 
@@ -690,7 +697,11 @@ namespace UI {
 	void RegisterWindow(HWND window, int id);
 }
 namespace Game { extern int ObserverMode; }
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK MPlayer_Game_List_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 BOOL CALLBACK MPlayer_Game_List_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 bool __fastcall Set_Scenario_Info_From_Index(int slot);
 extern int DAT_008316A4;
 bool DAT_00AC0269;
@@ -699,7 +710,11 @@ int __fastcall Peek_Windows_Message(MSG * msg, HWND window, unsigned int filter_
 void __cdecl FUN_004068E0(char const * format, ...);
 int __fastcall Request_To_Join(int index, char flag);
 void __fastcall Unjoin_Game(int game_index);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK MPlayer_Host_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 BOOL CALLBACK MPlayer_Host_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 void FUN_0072CF40(void);
 void FUN_0072CF90(void);
 void FUN_005E3630(void);
@@ -1354,8 +1369,15 @@ char * __fastcall FUN_007350C0(wchar_t const * text);
 extern bool DAT_00AC0269;
 
 // FUNCTION: GAMEMD 0x005DDBD0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK MPlayer_Game_List_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK MPlayer_Game_List_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, 0x5c0)) return TRUE;
+#endif
 	switch (message) {
 	case OD_SUBCLASSED: {
 		CurGame = 0;
@@ -1656,7 +1678,11 @@ bool Is_Host(void);
 void Send_Slot_Names(void);
 void Center_Window_Within_Window(HWND window);
 extern Random2Class NonCriticalRandomNumber;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 BOOL CALLBACK Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 extern int DAT_008316A4;
 extern bool IsRandomMap;
 
@@ -1669,8 +1695,15 @@ static inline int Net2_Spot_Limit(int count)
 }
 
 // FUNCTION: GAMEMD 0x005DE520
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK MPlayer_Host_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK MPlayer_Host_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, IDCANCEL)) return TRUE;
+#endif
 	if (message != OD_SUBCLASSED) {
 		Options_Dialog_Proc(window, message, wparam, lparam);
 	}
@@ -1960,7 +1993,11 @@ BOOL CALLBACK MPlayer_Host_Dialog_Proc(HWND window, UINT message, WPARAM wparam,
 }
 
 // FUNCTION: GAMEMD 0x005DF180
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
 	if (!Net2GameStarted) {
 		switch (message) {
@@ -2982,8 +3019,15 @@ static void Get_Join_Responses(void)
 
 
 // FUNCTION: GAMEMD 0x005E1CA0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK MPlayer_Guest_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK MPlayer_Guest_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, IDCANCEL)) return TRUE;
+#endif
 	switch (message) {
 	case WM_DESTROY:
 		if (Progress.Has_Dialog()) {

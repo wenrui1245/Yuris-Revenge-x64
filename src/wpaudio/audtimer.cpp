@@ -21,7 +21,11 @@ void InitAudioTimer(void)
 {
 	LARGE_INTEGER freq;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (QueryPerformanceFrequency(&freq) && freq.QuadPart >= SECONDS(1)) {
+#else
 	if (QueryPerformanceFrequency(&freq)) {
+#endif
 		timerMilliSecScale = freq.QuadPart / (LONGLONG)SECONDS(1);
 		timerFunc = highResGetTime;
 	} else {
@@ -39,6 +43,10 @@ TimeStamp AudioGetTime(void)
 static TimeStamp highResGetTime(void)
 {
 	LARGE_INTEGER count;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	QueryPerformanceCounter(&count);
+	return static_cast<TimeStamp>(count.QuadPart / timerMilliSecScale);
+#else
 	union {
 		TimeStamp timeStamp;
 		LARGE_INTEGER largeInt;
@@ -47,11 +55,17 @@ static TimeStamp highResGetTime(void)
 	QueryPerformanceCounter(&count);
 	myTime.largeInt.QuadPart = count.QuadPart / timerMilliSecScale;
 	return myTime.timeStamp;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004093F0
 static TimeStamp failsafeGetTime(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// The native tick counter is already 64-bit and safe for concurrent callers.
+	// Keep the legacy nonzero epoch used for invalid audio timestamp sentinels.
+	return static_cast<TimeStamp>(GetTickCount64()) + 0x100000000ULL;
+#else
 	static volatile TimeStamp time = (TimeStamp)0x100000000;
 	static unsigned int * const pl = (unsigned int * const)&time;
 	static unsigned int * const ph = (unsigned int * const)((unsigned int)&time + 4);
@@ -80,4 +94,5 @@ reread:
 		goto reread;
 	}
 	return time;
+#endif
 }

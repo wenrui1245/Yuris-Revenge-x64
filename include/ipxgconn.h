@@ -50,7 +50,12 @@ class IPXGlobalConnClass : public IPXConnClass
 			IPXAddressClass *address, unsigned short port);
 		virtual int Get_Packet (void * buf, int *buflen,
 			IPXAddressClass *address, unsigned short *product_id);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		virtual int vt_entry_38(int index, void *buf, int *buflen, IPXAddressClass *address,
+			unsigned short *product_id, unsigned int *packet_id);
+#else
 		virtual int vt_entry_38(int a1, int a2, int a3, int a4, int a5, int a6);
+#endif
 		virtual void vt_entry_3C(int a1);
 		virtual int vt_entry_40(IPXAddressClass *address, unsigned short port);
 		virtual void vt_entry_44(unsigned a1);

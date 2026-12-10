@@ -39,6 +39,23 @@ struct AudioControl
 
 typedef int (__fastcall * AudioChannelCB)(AudioChannel * chan);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+struct AudioChannelDriver
+{
+	void * unknown0;
+	int (__fastcall * openChannel)(AudioChannel * chan);
+	int (__fastcall * closeChannel)(AudioChannel * chan);
+	int (__fastcall * start)(AudioChannel * chan);
+	int (__fastcall * stop)(AudioChannel * chan);
+	int (__fastcall * pause)(AudioChannel * chan);
+	int (__fastcall * resume)(AudioChannel * chan);
+	int (__fastcall * check)(AudioChannel * chan);
+	int (__fastcall * update)(AudioChannel * chan);
+	int (__fastcall * queueIt)(AudioChannel * chan);
+	int (__fastcall * lock)(AudioChannel * chan);
+	int (__fastcall * unlock)(AudioChannel * chan);
+};
+#else
 struct AudioChannelDriver
 {
 	void * unknown0;
@@ -54,6 +71,7 @@ struct AudioChannelDriver
 	void (__fastcall * lock)(AudioChannel * chan);
 	void (__fastcall * unlock)(AudioChannel * chan);
 };
+#endif
 
 struct AudioChannel
 {
@@ -75,7 +93,12 @@ struct AudioChannel
 	char padC4[0x10];
 	AudioChannelDriver * driver;
 	AudioAttribs attribs;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	char pad150[8];
+	struct AudioDriverChannel * drvData;
+#else
 	char pad150[0xc];
+#endif
 	AudioChannelCB drvCBNextFrame;
 	AudioChannelCB drvCBNextSample;
 	AudioChannelCB drvCBSampleDone;
@@ -87,7 +110,14 @@ struct AudioChannel
 	AudioFormat current_format;
 	int format_changed;
 	int drv_format_changed;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	char pad1A4[4];
+	TimeStamp frameTime;
+	TimeStamp bufferTime;
+	char pad1B8[8];
+#else
 	char pad1A4[0x1c];
+#endif
 };
 
 extern AudioAttribs * audioStdChannelAttribs;

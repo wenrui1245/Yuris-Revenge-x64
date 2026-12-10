@@ -245,7 +245,12 @@ int IPXGlobalConnClass::Get_Packet (void * buf, int *buflen,
 }
 
 // FUNCTION: GAMEMD 0x0053FFA0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+int IPXGlobalConnClass::vt_entry_38(int index, void *buf, int *buflen, IPXAddressClass *address,
+	unsigned short *product_id, unsigned int *packet_id)
+#else
 int IPXGlobalConnClass::vt_entry_38(int index, int buf, int buflen, int address, int product_id, int packet_id)
+#endif
 {
 	ReceiveQueueType *rec_entry;
 	GlobalHeaderType *packet;
@@ -258,14 +263,27 @@ int IPXGlobalConnClass::vt_entry_38(int index, int buf, int buflen, int address,
 			packet = (GlobalHeaderType *)(rec_entry->Buffer);
 			packetlen = rec_entry->BufLen - sizeof(GlobalHeaderType);
 			if (packetlen > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				memcpy(buf, rec_entry->Buffer + sizeof(GlobalHeaderType), packetlen);
+#else
 				memcpy((void *)buf, rec_entry->Buffer + sizeof(GlobalHeaderType), packetlen);
+#endif
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			*buflen = packetlen;
+			*product_id = packet->ProductID;
+			*address = *((IPXAddressClass *)(rec_entry->ExtraBuffer));
+			if (packet_id != nullptr) {
+				*packet_id = packet->PacketID;
+			}
+#else
 			*(int *)buflen = packetlen;
 			*(unsigned short *)product_id = packet->ProductID;
 			*(IPXAddressClass *)address = *((IPXAddressClass *)(rec_entry->ExtraBuffer));
 			if (packet_id != 0) {
 				*(unsigned int *)packet_id = packet->PacketID;
 			}
+#endif
 			return(1);
 		}
 	}

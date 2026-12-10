@@ -8,20 +8,42 @@
 // FUNCTION: GAMEMD 0x004074D0
 AudioMemoryPool * __fastcall MemoryPoolCreate(unsigned items, unsigned size)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Each free-list header must stay naturally aligned, even for odd payload sizes.
+	const size_t alignment = alignof(MemoryItem);
+	const size_t stride = (static_cast<size_t>(size) + sizeof(MemoryItem) + alignment - 1) & ~(alignment - 1);
+	if (!items || items > (static_cast<size_t>(-1) - sizeof(AudioMemoryPool)) / stride) {
+		return NULL;
+	}
+	size_t poolsize;
+#else
 	unsigned poolsize;
+#endif
 	AudioMemoryPool * pool;
 	MemoryItem * item;
 	unsigned i;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	poolsize = items * stride + sizeof(AudioMemoryPool);
+#else
 	poolsize = items * (size + sizeof(MemoryItem)) + sizeof(AudioMemoryPool);
+#endif
 
 	if ((pool = (AudioMemoryPool *)operator new(poolsize))) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		item = reinterpret_cast<MemoryItem *>(pool + 1);
+#else
 		item = (MemoryItem *)((unsigned)pool + (unsigned)sizeof(AudioMemoryPool));
+#endif
 
 		pool->next = item;
 
 		for (i = 0; i < items - 1; i++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			item->next = reinterpret_cast<MemoryItem *>(reinterpret_cast<unsigned char *>(item) + stride);
+#else
 			item->next = (MemoryItem *)((unsigned)item + (unsigned)(sizeof(MemoryItem) + size));
+#endif
 			item = item->next;
 		}
 
@@ -48,13 +70,21 @@ void * __fastcall MemoryPoolGetItem(AudioMemoryPool * pool)
 
 	pool->next = item->next;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return item + 1;
+#else
 	return (void *)((unsigned)item + (unsigned)sizeof(MemoryItem));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00407530
 void __fastcall MemoryPoolReturnItem(AudioMemoryPool * pool, void * item)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	MemoryItem * mi = static_cast<MemoryItem *>(item) - 1;
+#else
 	MemoryItem * mi = (MemoryItem *)((unsigned)item - (unsigned)sizeof(MemoryItem));
+#endif
 
 	mi->next = pool->next;
 	pool->next = mi;

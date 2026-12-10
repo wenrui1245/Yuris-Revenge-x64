@@ -187,6 +187,12 @@ static int imaStepSizeTable[89] = {
 };
 
 DWORD WINAPI AUD_service_thread(AudioThread * thr);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static DWORD WINAPI AUD_service_thread_entry(void * data)
+{
+	return AUD_service_thread(static_cast<AudioThread *>(data));
+}
+#endif
 static void __fastcall AUD_new_buffer_src(AUD_DRV_CHAN * ci);
 static int __fastcall AUD_fill_buffer(AUD_DRV_CHAN * ci, int bytes);
 void __fastcall AUD_service_attribs(AudioDevice * dev);
@@ -353,7 +359,11 @@ static int __fastcall audioLoad(AudioSystem * system)
 		thread.running = 0;
 		thread.interval = vAUD_DRV_POLL_INTERVAL;
 		thread.count = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!(thread.handle = CreateThread(NULL, 4 * 1024, AUD_service_thread_entry, &thread, 0, &thread.id))) {
+#else
 		if (!(thread.handle = CreateThread(NULL, 4 * 1024, (LPTHREAD_START_ROUTINE)AUD_service_thread, &thread, 0, &thread.id))) {
+#endif
 			return ERROR_CODE_FAIL;
 		}
 		drv_ref.count++;
@@ -407,7 +417,11 @@ static int AUD_service_device(AudioDevice * dev)
 		AudioServicePerform(&dev->mixerUpdate, now);
 		AudioChannel * chan = AudioDeviceFirstChannel(dev, &sh);
 		while (chan) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (chan->Control.Status & mAUDIO_CTRL_PLAYING) {
+#else
 			if (chan->Status & mAUDIO_CTRL_PLAYING) {
+#endif
 				if (audioCheck(chan)) {
 					chan->drvData->poll_interval = now - chan->drvData->last_poll;
 					chan->drvData->last_poll = now;
@@ -760,9 +774,15 @@ static int __fastcall audioOpen(AudioDevice * dev)
 		AUD_sound_object->GetCaps(&caps);
 	}
 	AUD_primary_buffer->Play(0, 0, DSBPLAY_LOOPING);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	dev->Frames = vAUD_DRV_FRAMES;
+	dev->Oversample = vAUD_DRV_OVER_SAMPLE;
+	dev->Lag = vAUD_DRV_LAG_FRAMES;
+#else
 	dev->frames = vAUD_DRV_FRAMES;
 	dev->over_sample = vAUD_DRV_OVER_SAMPLE;
 	dev->frame_lag = vAUD_DRV_LAG_FRAMES;
+#endif
 	return vNO_ERROR;
 }
 
@@ -788,8 +808,13 @@ static int __fastcall audioOpenChannel(AudioChannel * chan)
 	memset(ci, 0, sizeof(AUD_DRV_CHAN));
 	chan->drvData = ci;
 	ci->chan = chan;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	chan->frameTime = vAUD_DRV_POLL_INTERVAL * vAUD_DRV_OVER_SAMPLE;
+	chan->bufferTime = vAUD_DRV_FRAMES * chan->frameTime;
+#else
 	chan->time_min_frame = vAUD_DRV_POLL_INTERVAL * vAUD_DRV_OVER_SAMPLE;
 	chan->time_buffer = vAUD_DRV_FRAMES * chan->time_min_frame;
+#endif
 	transfer_init(&ci->transfer_data);
 	AudioChannelSetFormat(ci->chan, &ci->chan->Device->DefaultFormat);
 	return vNO_ERROR;
@@ -857,7 +882,11 @@ static int __fastcall audioStart(AudioChannel * chan)
 // FUNCTION: GAMEMD 0x0040A610
 static int __fastcall audioStop(AudioChannel * chan)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (chan->Control.Status & mAUDIO_CTRL_ACTIVE) {
+#else
 	if (chan->Status & mAUDIO_CTRL_ACTIVE) {
+#endif
 		AUD_channel_stop(chan);
 	}
 	return vNO_ERROR;

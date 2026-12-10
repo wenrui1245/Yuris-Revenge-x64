@@ -9,6 +9,7 @@
 #include "rect.h"
 #include "saveload.h"
 #include "saveformat.h"
+#include "persiststream.h"
 #include "_logic.h"
 #include "_map.h"
 #include "_rect.h"
@@ -143,7 +144,7 @@ HRESULT Load_Vector(IStream * stream)
 	int index;
 	LPVOID obj;
 
-	HRESULT result = stream->Read(&count, sizeof(count), NULL);
+	HRESULT result = Read_Object_Count(stream, count);
 	if (FAILED(result)) return(result);
 	for (index = 0; index < count; index++) {
 		if (FAILED(result = OleLoadFromStream(stream, IID_IUnknown, &obj))) return(result);
@@ -297,7 +298,7 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 	info.Set_Last_Time(time);
 	info.Set_Start_Time(time);
 	info.Set_Play_Time(time);
-	info.Save(storage);
+	if (FAILED(info.Save(storage))) return false;
 
 	IStreamPtr content;
 	error = storage->CreateStream(
@@ -309,9 +310,10 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 	}
 
 	ILinkStreamPtr link;
-	link.CreateInstance(
+	error = link.CreateInstance(
 		CLSID_CompressStream, NULL,
 		CLSCTX_INPROC | CLSCTX_LOCAL_SERVER);
+	if (FAILED(error)) return false;
 
 	error = link->Link_Stream(content);
 	if (SUCCEEDED(error) == false) {
@@ -691,7 +693,7 @@ bool Load_Game(const char * file_name)
 	}
 
 	Session.Type = (GameType)info.Get_Game_Type();
-	Swizzler.Reset();
+	SwizzleLoadScope loadScope;
 
 	IStoragePtr storage = NULL;
 	MultiByteToWideChar(0, 0, file_name, -1, name, (sizeof(name) / sizeof(WCHAR)));
@@ -706,16 +708,18 @@ bool Load_Game(const char * file_name)
 	}
 
 	ILinkStreamPtr link;
-	link.CreateInstance(CLSID_CompressStream, NULL, CLSCTX_INPROC | CLSCTX_LOCAL_SERVER);
-	link->Link_Stream(content);
+	if (FAILED(link.CreateInstance(CLSID_CompressStream, NULL, CLSCTX_INPROC | CLSCTX_LOCAL_SERVER))) return false;
+	if (FAILED(link->Link_Stream(content))) return false;
 	IStreamPtr stream(link);
 
 	Progress.Initialize(100.0, 0, 0);
-	Get_All(stream, false);
+	ScenarioActive = false;
+	TacticalActive = false;
+	bool loaded = Get_All(stream, false);
 
-	link->Unlink_Stream(NULL);
+	HRESULT unlinkResult = link->Unlink_Stream(NULL);
 
-	Swizzler.Reset();
+	if (!loaded || FAILED(unlinkResult) || FAILED(Swizzler.Reset())) return false;
 
 	Post_Load_Game();
 
@@ -963,49 +967,8 @@ bool Get_All(IStream * stream, bool save_net)
 	if (FAILED(res)) {
 		return(false);
 	}
-	{
-		int count;
-		SuperClass * ptr;
-		ShowTimers.Clear();
-		res = stream->Read(&count, sizeof(count), NULL);
-		if (SUCCEEDED(res) && count > 0) {
-			for (i = 0; i < count; i++) {
-				res = stream->Read(&ptr, sizeof(ptr), NULL);
-				if (FAILED(res)) {
-					break;
-				}
-				ShowTimers.Add(ptr);
-			}
-			for (i = 0; i < count; i++) {
-				Swizzle_Pointer(&ShowTimers[i]);
-			}
-		}
-	}
-	if (FAILED(res)) {
-		return(false);
-	}
-
-	{
-		int count;
-		BuildingClass * ptr;
-		DAT_008B41E0.Clear();
-		res = stream->Read(&count, sizeof(count), NULL);
-		if (SUCCEEDED(res) && count > 0) {
-			for (i = 0; i < count; i++) {
-				res = stream->Read(&ptr, sizeof(ptr), NULL);
-				if (FAILED(res)) {
-					break;
-				}
-				DAT_008B41E0.Add(ptr);
-			}
-			for (i = 0; i < count; i++) {
-				Swizzle_Pointer(&DAT_008B41E0[i]);
-			}
-		}
-	}
-	if (FAILED(res)) {
-		return(false);
-	}
+	if (FAILED(Load_Reference_Vector(stream, ShowTimers))) return false;
+	if (FAILED(Load_Reference_Vector(stream, DAT_008B41E0))) return false;
 	res = Load_Vector(stream);
 	if (FAILED(res)) {
 		return(false);

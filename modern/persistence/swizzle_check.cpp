@@ -2,6 +2,7 @@
 #include "always.h"
 #include "swizzle.h"
 #include "saveformat.h"
+#include "persiststream.h"
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
@@ -78,4 +79,29 @@ int main()
 	manager.Swizzle(&reference);
 	Require(manager.Reset() == S_OK && alias == reference && alias == token(0x123400000077ULL), "alias resolution after failure");
 	std::puts("x64 swizzle bounds, aliasing, failure atomicity and discard passed");
+	for (int count : {-1, 1048577, 2, 0, 3000}) {
+		IStream *stream = nullptr;
+		Require(CreateStreamOnHGlobal(nullptr, TRUE, &stream) == S_OK, "create test stream");
+		Require(Write_Exact(stream, &count, sizeof(count)) == S_OK, "write count");
+		int supplied = count == 2 ? 1 : (count == 3000 ? count : 0);
+		void* id = token(0x123400000005ULL);
+		for (int i = 0; i < supplied; ++i) Require(Write_Exact(stream, &id, sizeof(id)) == S_OK, "write reference");
+		LARGE_INTEGER zero = {};
+		stream->Seek(zero, STREAM_SEEK_SET, nullptr);
+		DynamicVectorClass<void*> references;
+		SwizzleLoadScope scope;
+		Swizzler.Here_I_Am(0x123400000005ULL, &firstTarget);
+		HRESULT result = Load_Reference_Vector(stream, references);
+		stream->Release();
+		if (count == 0 || count == 3000) {
+			Require(result == S_OK && references.Count() == count, "valid reference vector");
+			Require(Swizzler.Reset() == S_OK, "resolve after vector growth");
+			for (int i = 0; i < count; ++i) Require(references[i] == &firstTarget, "stable vector slots");
+		} else {
+			Require(FAILED(result), "reject invalid count or truncated reference vector");
+		}
+	}
+	Require(Read_Exact(nullptr, &savedID, sizeof(savedID)) == E_POINTER, "null input stream");
+	Require(Swizzler.Reset() == S_OK, "load scope leaves no pending requests");
+	std::puts("x64 reference stream truncation, count bounds and load cleanup passed");
 }

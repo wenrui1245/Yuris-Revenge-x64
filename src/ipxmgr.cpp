@@ -544,11 +544,20 @@ int IPXManagerClass::Get_Global_Message(void *buf, int *buflen,
 }
 
 // FUNCTION: GAMEMD 0x005413B0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+int IPXManagerClass::Global_Channel_Op(int index, void *buf, int *buflen, IPXAddressClass *address,
+	unsigned short *product_id, unsigned int *packet_id)
+#else
 int IPXManagerClass::Global_Channel_Op(int a1, int a2, int a3, int a4, int a5, int a6)
+#endif
 {
 	if (!IPXStatus || !Listening) return 0;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return GlobalChannel->vt_entry_38(index, buf, buflen, address, product_id, packet_id);
+#else
 	return GlobalChannel->vt_entry_38(a1, a2, a3, a4, a5, a6);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005413F0

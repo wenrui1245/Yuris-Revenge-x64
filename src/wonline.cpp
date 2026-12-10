@@ -8071,7 +8071,11 @@ unsigned char __fastcall FUN_00793D20(int partner, int tag, int retries)
 					if (peek_packet >= Ipx.Global_Num_Receive()) {
 						peek_packet = 0;
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (Ipx.Global_Channel_Op(peek_packet, &receive_packet, &packet_len, &address, &product_id, nullptr) && product_id == 0xaa04) {
+#else
 					if (Ipx.Global_Channel_Op(peek_packet, (int)&receive_packet, (int)&packet_len, (int)&address, (int)&product_id, 0) && product_id == 0xaa04) {
+#endif
 						if (receive_packet.Command == NET_PING || receive_packet.Command == NET_PORT_PROBE) {
 							if (receive_packet.Command == NET_PORT_PROBE) {
 								FUN_004068E0("Got NET_PORT_PROBE packet\n");
@@ -8947,7 +8951,11 @@ bool Handle_Preview_Download(void)
 	if (g_CurrentChannel.type != 0 && g_UserList.length() >= 2 && !Is_Channel_Owner() && !g_GameStarted && Ipx.Global_Num_Receive()) {
 		Call_Back();
 		packet_len = sizeof(packet);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Ipx.Global_Channel_Op(0, &packet, &packet_len, &sender_address, &product_id, nullptr) && packet.Command == NET_PREVIEW_MODE) {
+#else
 		if (Ipx.Global_Channel_Op(0, (int)&packet, (int)&packet_len, (int)&sender_address, (int)&product_id, 0) && packet.Command == NET_PREVIEW_MODE) {
+#endif
 			HWND dialog = WS_Find_Dialog(0xC9);
 			if (dialog) {
 				ShowWindow(GetDlgItem(dialog, 0x468), SW_SHOWNORMAL);
@@ -12954,8 +12962,23 @@ BOOL CALLBACK WOL_Match_Wait_Dialog_Proc(HWND window, UINT message, WPARAM wpara
 
 
 // FUNCTION: GAMEMD 0x007A2230
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void __fastcall Set_Player_Endpoint(char * name, char * ip, char const * second_text, char const * third_text)
+#else
 void __fastcall Set_Player_Endpoint(char * name, char * ip, unsigned long second, unsigned long third)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!name || !ip || !second_text || !third_text) {
+		return;
+	}
+	unsigned long second = 0;
+	unsigned long third = 0;
+	unsigned long third_value = 0;
+	sscanf(ip, "%lX", &second);
+	sscanf(second_text, "%lX", &third);
+	sscanf(third_text, "%lX", &third_value);
+#else
 	if (!name || !ip || !second || !third) {
 		return;
 	}
@@ -12968,6 +12991,7 @@ void __fastcall Set_Player_Endpoint(char * name, char * ip, unsigned long second
 	sscanf(ip, "%X", &second);
 	sscanf(second_text, "%X", &third);
 	sscanf(third_text, "%X", &third_value);
+#endif
 	for (int i = 0; i < 8; i++) {
 		if (stricmp(name, FUN_007350C0(Session.Slots[i]->Name)) == 0) {
 			unsigned long net = 0;
@@ -17599,7 +17623,11 @@ void __fastcall Apply_Endpoint_Map(char * options) {
 	char * ip = strtok(NULL, ",");
 	char * second = strtok(NULL, ",");
 	char * third = strtok(NULL, ",");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Set_Player_Endpoint(name, ip, second, third);
+#else
 	Set_Player_Endpoint(name, ip, (unsigned long)second, (unsigned long)third);
+#endif
 	Assign_House_And_Color(name, country, color, -2, -2);
 	char * name2 = strtok(NULL, ",");
 	char * country2_text = strtok(NULL, ",");
@@ -17609,7 +17637,11 @@ void __fastcall Apply_Endpoint_Map(char * options) {
 	char * ip2 = strtok(NULL, ",");
 	char * second2 = strtok(NULL, ",");
 	char * third2 = strtok(NULL, ",");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Set_Player_Endpoint(name2, ip2, second2, third2);
+#else
 	Set_Player_Endpoint(name2, ip2, (unsigned long)second2, (unsigned long)third2);
+#endif
 	Assign_House_And_Color(name2, country2, color2, -2, -2);
 	RandomMapGen.SeedData.NumPlayers = 4;
 	strcpy(Session.ScenarioFileName, "RandMap.Sed");

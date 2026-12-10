@@ -3711,28 +3711,20 @@ static int Breakup_Receive_Packet(void * buf, int bufsize)
 	return count;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 static int Extract_Uncompressed_Events(void * buf, int bufsize)
 {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (bufsize < 0 || (!buf && bufsize)) return -1;
-	std::span<const std::uint8_t> input(static_cast<const std::uint8_t *>(buf), static_cast<size_t>(bufsize));
-	if (!EventPacket::Validate(input)) return -1;
-#endif
-	int count = 0;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	while (!input.empty()) {
-		EventClass event;
-		std::span<const std::uint8_t> payload;
-		if (!EventPacket::Read(input, event, payload)) return -1;
-		if (event.Type == EventClass::FRAMESYNC) continue;
-		event.IsExecuted = false;
-		std::unique_ptr<char[]> owned;
-		if (event.Type == EventClass::ADDPLAYER && !payload.empty()) {
-			owned.reset(new (std::nothrow) char[payload.size()]);
-			if (!owned) return -1;
-			std::memcpy(owned.get(), payload.data(), payload.size());
-			event.Data.Variable.Pointer = owned.get();
+	try {
+		std::vector<NetworkEvents::Decoded> decoded;
+		if (!NetworkEvents::Decode_Uncompressed({static_cast<const std::uint8_t *>(buf), static_cast<size_t>(bufsize)}, decoded)) return -1;
+		return NetworkEvents::Enqueue(decoded, DoList);
+	} catch (const std::bad_alloc &) { return -1; }
+}
 #else
+static int Extract_Uncompressed_Events(void * buf, int bufsize)
+{
+	int count = 0;
 	int pos = 0;
 	int leftover = bufsize;
 	EventClass * event;
@@ -3754,21 +3746,12 @@ static int Extract_Uncompressed_Events(void * buf, int bufsize)
 				return -1;
 			}
 			count++;
-#endif
 		}
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (!DoList.Add(event)) return -1;
-		owned.release();
-		++count;
-#else
 		pos += sizeof(EventClass);
 		leftover -= sizeof(EventClass);
-#endif
 	}
 	return count;
 }
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-#else
 
 #endif
 // FUNCTION: GAMEMD 0x0064B660
@@ -3982,19 +3965,7 @@ int __fastcall Extract_Compressed_Events(void * buf, int bufsize)
 		std::vector<NetworkEvents::Decoded> decoded;
 		if (!NetworkEvents::Decode({static_cast<const std::uint8_t *>(buf), static_cast<size_t>(bufsize)},
 			EventClass::EventLength, cache, decoded)) return -1;
-		if (decoded.size() > static_cast<size_t>(MAX_EVENTS * 2 - DoList.Count)) return -1;
-		std::vector<std::unique_ptr<char[]>> owned(decoded.size());
-		for (size_t i = 0; i < decoded.size(); ++i) {
-			if (!decoded[i].payload.empty()) {
-				owned[i] = std::make_unique<char[]>(decoded[i].payload.size());
-				std::memcpy(owned[i].get(), decoded[i].payload.data(), decoded[i].payload.size());
-				decoded[i].event.Data.Variable.Pointer = owned[i].get();
-			}
-		}
-		for (size_t i = 0; i < decoded.size(); ++i) {
-			if (!DoList.Add(decoded[i].event)) return -1;
-			owned[i].release();
-		}
+		if (NetworkEvents::Enqueue(decoded, DoList) < 0) return -1;
 		std::copy(cache.counts.begin(), cache.counts.end(), SavedUnitCounts);
 		std::memcpy(DAT_00AFA468, cache.targets, sizeof(cache.targets));
 		return static_cast<int>(decoded.size());

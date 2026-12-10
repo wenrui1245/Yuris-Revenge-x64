@@ -28,6 +28,25 @@ int main() {
     Check(NetworkWOL::Text(static_cast<const wchar_t*>(nullptr)).size() == 1);
     NetworkEvents::Cache cache;
     std::vector<NetworkEvents::Decoded> events;
+    {
+        EventClass ordinary{}; ordinary.Type = EventClass::FRAMEINFO;
+        std::array<std::uint8_t, sizeof(EventClass) * 2> bytes{};
+        EventPacket::Store_Header(bytes.data(), ordinary);
+        EventPacket::Store_Header(bytes.data() + sizeof(EventClass), ordinary);
+        Check(NetworkEvents::Decode_Uncompressed(bytes, events) && events.size() == 2);
+        QueueClass<EventClass, 4> queue;
+        Check(queue.Add(ordinary) && queue.Add(ordinary) && queue.Add(ordinary));
+        Check(NetworkEvents::Enqueue(events, queue) == -1 && queue.Count == 3);
+        queue.Next();
+        Check(NetworkEvents::Enqueue(events, queue) == 2 && queue.Count == 4);
+        bytes.back() = 0;
+        Check(!NetworkEvents::Decode_Uncompressed(std::span(bytes).first(bytes.size() - 1), events) && events.size() == 2);
+        ordinary.ID = -1; EventPacket::Store_Header(bytes.data(), ordinary);
+        Check(!NetworkEvents::Decode_Uncompressed(bytes, events));
+        QueueClass<EventClass, 1024> large;
+        for (int i = 0; i < 600; ++i) Check(large.Add(ordinary));
+        Check(NetworkEvents::Enqueue(events, large) == 2 && large.Count == 602);
+    }
     auto packet = Header(); auto headerSize = packet.size();
     EventClass::EventData::MegaMissionData mission{};
     mission.Whom.ID = 123; mission.Whom.RTTI = RTTI_ABSTRACT; mission.Slot = 3; mission.Mission = 5;

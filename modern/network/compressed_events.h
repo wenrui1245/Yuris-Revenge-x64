@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "event.h"
+#include "eventpacket.h"
+#include "queue.h"
+#include <memory>
 #include <array>
 #include <span>
 #include <vector>
@@ -18,6 +21,42 @@ struct Decoded {
     EventClass event;
     std::span<const std::uint8_t> payload;
 };
+
+inline bool Decode_Uncompressed(std::span<const std::uint8_t> input, std::vector<Decoded> &output)
+{
+    if (input.size() > 65536) return false;
+    std::vector<Decoded> decoded;
+    while (!input.empty()) {
+        Decoded next;
+        if (!EventPacket::Read(input, next.event, next.payload)) return false;
+        if (next.event.ID < 0 || next.event.ID >= 8) return false;
+        if (next.event.Type == EventClass::FRAMESYNC) continue;
+        next.event.IsExecuted = false;
+        decoded.push_back(next);
+    }
+    output = std::move(decoded);
+    return true;
+}
+
+template<int capacity>
+inline int Enqueue(std::vector<Decoded> &events, QueueClass<EventClass, capacity> &queue)
+{
+    if (queue.Count < 0 || queue.Count > capacity || events.size() > static_cast<size_t>(capacity - queue.Count)) return -1;
+    // Finish every allocation before publishing any commands to the game queue.
+    std::vector<std::unique_ptr<char[]>> owned(events.size());
+    for (size_t i = 0; i < events.size(); ++i) {
+        if (!events[i].payload.empty()) {
+            owned[i] = std::make_unique<char[]>(events[i].payload.size());
+            std::memcpy(owned[i].get(), events[i].payload.data(), events[i].payload.size());
+            events[i].event.Data.Variable.Pointer = owned[i].get();
+        }
+    }
+    for (size_t i = 0; i < events.size(); ++i) {
+        queue.Add(events[i].event);
+        owned[i].release();
+    }
+    return static_cast<int>(events.size());
+}
 
 // Commit the cache and output only after the entire datagram is validated.
 inline bool Decode(std::span<const std::uint8_t> input,

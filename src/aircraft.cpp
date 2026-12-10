@@ -611,13 +611,21 @@ int AircraftClass::Do_MISSION_UNLOAD(void)
 					} else {
 						FootClass * unit = (FootClass *)Cargo.Detach_Object();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						{ Cell cell = Get_Cell(); Map.RemoveContentAt(&cell, this); }
+#else
 						Map.RemoveContentAt(&PositionCell, this);
+#endif
 
 						if (Exit_Object(unit, CELL_NONE)) {
 							unit->IsInTransport = false;
 						}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						{ Cell cell = Get_Cell(); Map.AddContentAt(&cell, this); }
+#else
 						Map.AddContentAt(&PositionCell, this);
+#endif
 
 						if (!unit->IsInTransport) {
 							if (unit->Team != NULL) {
@@ -2433,7 +2441,12 @@ AbstractClass * AircraftClass::Good_LZ(void) const
 
 	if (bestdist != -1) {
 		if (bestdist < CELL_LEPTON) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Cell origin = Get_Cell();
+			Cell cell = Map.Nearby_Location(origin, SPEED_FOOT, Map.Get_Cell_Zone(&origin));
+#else
 			Cell cell = Map.Nearby_Location(Get_Cell(), SPEED_FOOT, Map.Get_Cell_Zone(&Get_Cell()));
+#endif
 			return(&Map[cell]);
 		}
 		return(&Map[bestcell]);

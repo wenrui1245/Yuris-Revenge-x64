@@ -30,6 +30,7 @@ namespace Game { bool IsReadingAudioFile; }
 #include "audstrm.h"
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <new>
 #include "audchan.h"
 #else
 struct AudioChannel
@@ -269,11 +270,23 @@ AudioStreamer * __fastcall AudioStreamerCreate(AudioDevice * dev, TimeStamp buff
 	if (buffering <= 0 || buffering < SECONDS(7)) {
 		buffering = SECONDS(7);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	as = static_cast<AudioStreamer *>(operator new(sizeof(AudioStreamer), std::nothrow));
+	if (!as) {
+		return NULL;
+	}
+#else
 	as = (AudioStreamer *)operator new(sizeof(AudioStreamer));
+#endif
 	memset(as, 0, sizeof(AudioStreamer));
 	ListNodeInit(&as->nd);
 	as->device = dev;
 	as->channel = AudioDeviceReserveChannel(dev, 0x1000);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!as->channel) {
+		goto error;
+	}
+#endif
 	as->channel->GroupAttribs = NULL;
 	as->channel->SfxAttribs = NULL;
 	as->channel->CompAttribs = NULL;
@@ -291,7 +304,17 @@ AudioStreamer * __fastcall AudioStreamerCreate(AudioDevice * dev, TimeStamp buff
 	as->channel->CB_NextFrame = streamNextFrame;
 	as->channel->CB_SampleDone = streamSampleDone;
 	as->channel->CB_Stop = streamStop;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// STM_StreamCreate uses throwing allocation in the modern runtime. Keep its
+	// failure on the same cleanup path as a failed channel reservation.
+	try {
+		as->stream = STM_StreamCreate();
+	} catch (const std::bad_alloc &) {
+		goto error;
+	}
+#else
 	as->stream = STM_StreamCreate();
+#endif
 	if (!as->stream) {
 		goto error;
 	}

@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "../modern/dialog_data.h"
+#endif
 #include "skirmish.h"
 #include "_rules.h"
 #include "globals.h"
@@ -220,7 +223,12 @@ inline int Skirmish_Spot_Limit(int count)
 // FUNCTION: GAMEMD 0x006ACEE0
 void __fastcall Skirmish_On_WM_COMMAND(HWND window, int id, LPARAM lparam, int code)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int * rc = DialogData::Context<int>(window);
+	if (!rc) return;
+#else
 	int * rc = (int *)GetWindowLong(window, DWL_USER);
+#endif
 	wchar_t buffer[256];
 	wchar_t name[20];
 	HWND handle;
@@ -616,7 +624,11 @@ void __fastcall FUN_006AE080(HWND dialog, int first)
 
 class Surface;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Skirmish_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 BOOL CALLBACK Skirmish_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 void FUN_0072CF40(void);
 void FUN_0072CF90(void);
 void __fastcall Darken_Surface(Surface * surface, bool flag);
@@ -641,10 +653,16 @@ bool Skirmish_Mode_Dialog(void)
 
 	FUN_0072CF40();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HWND dialog = UI::BeginDialogWithContext(0x102, Skirmish_Dialog_Proc, 0, &result);
+#else
 	HWND dialog = UI::BeginDialog(0x102, Skirmish_Dialog_Proc, 0);
+#endif
 	if (dialog) {
 		SkirmishDialog = dialog;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		SetWindowLong(dialog, DWL_USER, (LONG)&result);
+#endif
 		OwnerDraw::Display_Dialog(dialog);
 		while (result != 0x617 && result != 0x5c0) {
 			if (UI::Updated() == 1) {
@@ -690,9 +708,20 @@ wchar_t const * __fastcall Side_Name(int side);
 wchar_t const * __fastcall FUN_004E42A0(int color);
 
 // FUNCTION: GAMEMD 0x006AE3F0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Skirmish_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK Skirmish_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, 0x5c0)) return TRUE;
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	INT_PTR result = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	BOOL result = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 	if (result) {
 		return result;
 	}

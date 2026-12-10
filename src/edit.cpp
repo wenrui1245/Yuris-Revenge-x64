@@ -150,11 +150,27 @@ void EditClass::Draw_Text(wchar_t const * text)
 		flags = (TextPrintType)0;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	{
+		Rect textBounds = LogicalSurface->Get_Rect();
+		Point2D textPosition = Point2D(X+1, Y+1);
+		Conquer_Clip_Text_Print_Wide(text, LogicalSurface, &textBounds, &textPosition, ColorSchemes[Color], TBLACK, (TextPrintType)(TextFlags | flags), Width-2, 0);
+	}
+#else
 	Conquer_Clip_Text_Print_Wide(text, LogicalSurface, &LogicalSurface->Get_Rect(), &Point2D(X+1, Y+1), ColorSchemes[Color], TBLACK, (TextPrintType)(TextFlags | flags), Width-2, 0);
+#endif
 	BitFont * font = Font_From_TPF(TextFlags);
 	if (Has_Focus() && wcslen(text) < (unsigned)MaxLength &&
 		(font->String_Pixel_Width(text, 0) + font->String_Pixel_Width(L"_", 0) < Width-2)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		{
+			Rect textBounds = LogicalSurface->Get_Rect();
+			Point2D textPosition = Point2D(X+1+font->String_Pixel_Width(text, 0), Y+1);
+			Conquer_Clip_Text_Print_Wide(L"_", LogicalSurface, &textBounds, &textPosition, ColorSchemes[Color], TBLACK, (TextPrintType)(TextFlags | flags), -1, 0);
+		}
+#else
 		Conquer_Clip_Text_Print_Wide(L"_", LogicalSurface, &LogicalSurface->Get_Rect(), &Point2D(X+1+font->String_Pixel_Width(text, 0), Y+1), ColorSchemes[Color], TBLACK, (TextPrintType)(TextFlags | flags), -1, 0);
+#endif
 	}
 }
 

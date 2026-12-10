@@ -17,6 +17,9 @@
 #include "stringtable.h"
 #include <time.h>
 #include <stdlib.h>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <cwchar>
+#endif
 
 // SYNTHETIC: GAMEMD 0x007784D0 SYMBOL
 // _$E7
@@ -24,7 +27,9 @@
 namespace fastmath { double __cdecl sqrt(double x); double __cdecl tan(double x); double __cdecl atan(double x); }
 wchar_t * __fastcall Narrow_To_Wide(char const * text);
 char * __fastcall FUN_007350C0(wchar_t const * text);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 extern "C" wchar_t * __cdecl wcsstr(wchar_t const *, wchar_t const *);
+#endif
 void __fastcall FUN_00778F30(Wstring * from, WideWstring * to);
 char __fastcall FUN_00779650(Wstring const * from, WideWstring * to);
 

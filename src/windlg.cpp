@@ -28,7 +28,11 @@ extern int MessageLoopCount;
 int __fastcall Peek_Windows_Message(MSG *msg, HWND wnd, UINT min, UINT max, UINT flags);
 bool FUN_00608070(HWND dialog);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Resize_Dialog_Proc(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
+#else
 BOOL CALLBACK Resize_Dialog_Proc(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
+#endif
 
 struct EzFont {
 	char FaceName[128];
@@ -268,13 +272,21 @@ WPARAM WS_Last_Response(void)
 }
 
 // FUNCTION: GAMEMD 0x00775B40
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Resize_Dialog_Proc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+#else
 BOOL CALLBACK Resize_Dialog_Proc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+#endif
 {
 	return(FALSE);
 }
 
 // FUNCTION: GAMEMD 0x00775B50
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+BOOL Get_Dialog_Resolution(unsigned short template_id, DLGPROC dialog_proc, int, POINT &pt)
+#else
 BOOL Get_Dialog_Resolution(unsigned short template_id, BOOL (__stdcall *dialog_proc)(HWND, UINT, WPARAM, LPARAM), int, POINT &pt)
+#endif
 {
 	HWND window;
 	tagRECT rcl;
@@ -316,7 +328,11 @@ BOOL CALLBACK Resize_Dialog(HWND window, LPARAM lParam)
 	}
 
 	if (lParam) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		HWND win = reinterpret_cast<HWND>(GetWindowLongPtr(window, GWLP_HWNDPARENT));
+#else
 		HWND win = (HWND)GetWindowLong(window, GWL_HWNDPARENT);
+#endif
 		GetWindowRect(win, &wrcl);
 		rcl.left -= wrcl.left;
 		rcl.right -= wrcl.left;

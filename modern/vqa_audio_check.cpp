@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vqa_audio_timer.h"
 #include "vqa_sos_codec.h"
+#include "vqa_zap_codec.h"
 
 #include <algorithm>
 #include <array>
@@ -131,6 +132,87 @@ void CheckSosDecoder()
         "SOS rejects an invalid right channel index before writing PCM");
 }
 
+void CheckZapDecoder()
+{
+    constexpr std::array<unsigned char, 10> encoded{0x81, 0, 254, 0x40, 0xf0, 0, 0x87, 0xaf, 0xb0, 0xc2};
+    constexpr std::array<unsigned char, 13> expected{0, 254, 245, 253, 254, 253, 251, 251, 10, 250, 250, 250, 250};
+    std::array<unsigned char, expected.size()> pcm{};
+    std::ranges::copy(encoded, pcm.begin() + 3);
+    Require(VqaAudio::Decode_Zap(std::span(pcm).last(encoded.size()), pcm) && pcm == expected,
+        "SND1 handles packed deltas, wrapping immediate deltas and repeats with overlapping buffers");
+    Require(!VqaAudio::Decode_Zap(std::span(encoded).first(7), pcm)
+        && !VqaAudio::Decode_Zap(encoded, std::span(pcm).first(12)),
+        "SND1 rejects incomplete data and commands that exceed the PCM length");
+}
+
+std::span<const unsigned char> zapInput;
+
+long __cdecl Read_Zap_Chunk(VQAHandle*, long command, void* buffer, long length)
+{
+    if (length < 0 || static_cast<std::size_t>(length) > zapInput.size()) return 1;
+    if (command == VQACMD_READ) {
+        std::ranges::copy(zapInput.first(length), static_cast<unsigned char*>(buffer));
+    } else if (command != VQACMD_SEEK) {
+        return 1;
+    }
+    zapInput = zapInput.subspan(length);
+    return 0;
+}
+
+void CheckZapLoader()
+{
+    constexpr std::array<unsigned char, 8> raw{3, 0, 3, 0, 17, 128, 255, 0xcc};
+    constexpr std::array<unsigned char, 8> compressed{5, 0, 3, 0, 0x80, 254, 0xc3, 0xcc};
+    std::array<unsigned char, 6> ring{0, 0, 0, 0, 0, 0xcc};
+    std::array<unsigned char, 4> temporary{0, 0, 0, 0xcc};
+    std::array<bool, 5> ready{};
+    VQAHandleP vqa{};
+    vqa.Config.OptionFlags = VQAOPTF_AUDIO;
+    vqa.Config.StreamHandler = Read_Zap_Chunk;
+    vqa.Config.AudioBufSize = 5;
+    vqa.Config.HMIBufSize = 1;
+    vqa.Audio.Buffer = ring.data();
+    vqa.Audio.TempBuf = temporary.data();
+    vqa.Audio.TempBufSize = 3;
+    vqa.Audio.IsLoaded = ready.data();
+    vqa.Audio.NumAudBlocks = ready.size();
+#if VQAVOC_ON && VQAAUDIO_ON
+    vqa.vocfh = -1;
+#endif
+
+    zapInput = raw;
+    Require(VqaAudio::Load_Zap(vqa, 7) == VQAERR_NONE && zapInput.empty()
+        && vqa.Audio.TempBufLen == 3 && temporary == std::array<unsigned char, 4>{17, 128, 255, 0xcc},
+        "SND1 consumes odd chunk padding without copying it into a full temporary buffer");
+    zapInput = raw;
+    Require(VqaAudio::Load_Zap(vqa, 8) == VQAERR_NONE && zapInput.empty() && temporary.back() == 0xcc,
+        "SND1 also recognizes alignment accounted for in the outer chunk size");
+    vqa.Audio.TempBufLen = 0;
+
+    zapInput = std::span(compressed).first(7);
+    Require(VqaAudio::Load_Zap(vqa, 7) == VQAERR_READ && vqa.Audio.AudBufPos == 0
+        && std::ranges::none_of(ready, [](bool loaded) { return loaded; }),
+        "SND1 does not publish audio blocks when the stream is missing the pad byte");
+
+    zapInput = compressed;
+    Require(VqaAudio::Load_Zap(vqa, 7) == VQAERR_NONE && zapInput.empty()
+        && ring == std::array<unsigned char, 6>{254, 254, 254, 254, 254, 0xcc}
+        && vqa.Audio.AudBufPos == 5 && std::ranges::all_of(ready, [](bool loaded) { return loaded; }),
+        "SND1 decodes a large packet directly into the ring buffer and marks its blocks");
+
+    zapInput = compressed;
+    Require(VqaAudio::Load_Zap(vqa, 7) == VQAERR_AUDIO && vqa.Audio.TempBufLen == 0,
+        "SND1 rejects a packet that cannot fit while the ring buffer is busy");
+
+    zapInput = raw;
+    Require(VqaAudio::Load_Zap(vqa, 6) == VQAERR_READ && zapInput.size() == 4,
+        "SND1 checks the encoded length against the IFF chunk before reading payload");
+    vqa.Config.OptionFlags = 0;
+    zapInput = raw;
+    Require(VqaAudio::Load_Zap(vqa, 7) == VQAERR_NONE && zapInput.empty(),
+        "SND1 skips the entire padded chunk when audio is disabled");
+}
+
 } // namespace
 
 int main()
@@ -139,6 +221,8 @@ int main()
         CheckTimer();
         CheckVqaCallbacks();
         CheckSosDecoder();
+        CheckZapDecoder();
+        CheckZapLoader();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

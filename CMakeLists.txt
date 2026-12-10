@@ -44,6 +44,7 @@ add_library(yr_modern_core STATIC
     modern/iso_tile_file.cpp
     modern/lcw_codec.cpp
     modern/vqa_sos_codec.cpp
+    modern/vqa_zap_codec.cpp
     src/_alpha.cpp
     src/abuffer.cpp
     src/alphalighting.cpp

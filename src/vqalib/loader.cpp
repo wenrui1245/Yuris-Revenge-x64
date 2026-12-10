@@ -11,6 +11,7 @@
 #ifdef YR_MODERN_BUILD
 #include <climits>
 #include "vqa_sos_codec.h"
+#include "vqa_zap_codec.h"
 #endif
 
 long Load_FINF(VQAHandleP *vqap, unsigned long iffsize);
@@ -2408,6 +2409,9 @@ long Load_SND0(VQAHandleP *vqap, unsigned long iffsize)
 // FUNCTION: GAMEMD 0x007C2250
 long Load_SND1(VQAHandleP *vqap, unsigned long iffsize)
 {
+#ifdef YR_MODERN_BUILD
+	return VqaAudio::Load_Zap(*vqap, iffsize);
+#else
 	VQAAudio      *audio;
 	VQAConfig     *config;
 	unsigned char *loadbuf;
@@ -2486,6 +2490,7 @@ long Load_SND1(VQAHandleP *vqap, unsigned long iffsize)
 	audio->TempBufLen = zap.UnCompSize;
 
 	return(VQAERR_NONE);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x007C2410

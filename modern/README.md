@@ -34,6 +34,8 @@ unaligned records, and truncated image or depth data.
 `yr_vqa_audio_check.exe` exercises the WinMM timer start and stop and the
 VQA audio submission and completion callbacks. It also checks mono and stereo
 SND2 PCM output, predictor state, and overlapping compressed and PCM buffers.
+The SND1 tests cover 8-bit PCM decoding, packet padding, incomplete reads,
+and loading a packet into the temporary or ring buffer.
 The CMake targets require no game EXE, assets, or Syringe. The original
 VC6 source-matching and link commands still select the original LCW code.
 

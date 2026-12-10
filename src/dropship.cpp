@@ -999,7 +999,14 @@ void Draw_Cost(int cost, int maxcost, Surface & surface, Point2D const & drawpoi
 	clip.Y -= (HiddenSurface->Get_Height() - surface.Get_Height()) / 2;
 	Blit_Block(*HiddenSurface, drawer, surface, clip, Point2D(0, 0), source, NULL, blitter);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	{
+		Rect textBounds = HiddenSurface->Get_Rect();
+		Fancy_Text_Print_Wide(cost_text, HiddenSurface, &textBounds, &drawpoint, Fetch_Scheme_By_Name("Yellow"), TBLACK, type);
+	}
+#else
 	Fancy_Text_Print_Wide(cost_text, HiddenSurface, &HiddenSurface->Get_Rect(), &drawpoint, Fetch_Scheme_By_Name("Yellow"), TBLACK, type);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004B9890
@@ -1045,10 +1052,42 @@ void Draw_Unit_Info(Surface * surface, ConvertClass * drawer, TechnoTypeClass * 
 			scheme = Fetch_Scheme_By_Name("Red");
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		{
+			Rect textBounds = HiddenSurface->Get_Rect();
+			Point2D textPosition = (Point2D(_xpos, _ypos) + point);
+			Fancy_Text_Print_Wide(name, HiddenSurface, &textBounds, &textPosition, scheme, TBLACK, TextPrintType(TPF_6PT_GRAD|TPF_FULLSHADOW));
+		}
+#else
 		Fancy_Text_Print_Wide(name, HiddenSurface, &HiddenSurface->Get_Rect(), &(Point2D(_xpos, _ypos) + point), scheme, TBLACK, TextPrintType(TPF_6PT_GRAD|TPF_FULLSHADOW));
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		{
+			Rect textBounds = HiddenSurface->Get_Rect();
+			Point2D textPosition = (Point2D(_xpos, _ypos + _offset) + point);
+			Fancy_Text_Print_Wide(armament, HiddenSurface, &textBounds, &textPosition, scheme, TBLACK, TextPrintType(TPF_6PT_GRAD|TPF_FULLSHADOW));
+		}
+#else
 		Fancy_Text_Print_Wide(armament, HiddenSurface, &HiddenSurface->Get_Rect(), &(Point2D(_xpos, _ypos + _offset) + point), scheme, TBLACK, TextPrintType(TPF_6PT_GRAD|TPF_FULLSHADOW));
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		{
+			Rect textBounds = HiddenSurface->Get_Rect();
+			Point2D textPosition = (Point2D(_xpos, _ypos + _offset * 2) + point);
+			Fancy_Text_Print_Wide(armor, HiddenSurface, &textBounds, &textPosition, scheme, TBLACK, TextPrintType(TPF_6PT_GRAD|TPF_FULLSHADOW));
+		}
+#else
 		Fancy_Text_Print_Wide(armor, HiddenSurface, &HiddenSurface->Get_Rect(), &(Point2D(_xpos, _ypos + _offset * 2) + point), scheme, TBLACK, TextPrintType(TPF_6PT_GRAD|TPF_FULLSHADOW));
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		{
+			Rect textBounds = HiddenSurface->Get_Rect();
+			Point2D textPosition = (Point2D(_xpos, _ypos + _offset * 3) + point);
+			Fancy_Text_Print_Wide(cost, HiddenSurface, &textBounds, &textPosition, scheme, TBLACK, TextPrintType(TPF_6PT_GRAD|TPF_FULLSHADOW));
+		}
+#else
 		Fancy_Text_Print_Wide(cost, HiddenSurface, &HiddenSurface->Get_Rect(), &(Point2D(_xpos, _ypos + _offset * 3) + point), scheme, TBLACK, TextPrintType(TPF_6PT_GRAD|TPF_FULLSHADOW));
+#endif
 	}
 }
 

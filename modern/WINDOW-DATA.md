@@ -25,5 +25,6 @@ zero. It also checks cleanup with a later subclass still attached.
 
 `winfix.cpp` and `ownrdraw.cpp` compile as individual files with v145 on
 both architectures. The Win32 file check uses `/Gr` for the existing
-fastcall declarations. The legacy dialog user-data offsets, dialog return
-values, and full game window lifecycle still need runtime validation.
+fastcall declarations. See [Dialog context and results](DIALOG-DATA.md) for
+the separate dialog-data work. The full game window lifecycle still needs
+runtime validation.

@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#ifdef YR_MODERN_BUILD
+#include "dialog_data.h"
+#endif
 #include "rect.h"
 #include "geometry.h"
 #include "house.h"
@@ -59,8 +62,14 @@ void __fastcall FUN_0072D730(int side);
 void FUN_0072D780(void);
 void __fastcall FUN_0072EAD0(Surface * surface, Rect const * rect);
 void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *rect);
+#ifndef YR_MODERN_BUILD
 int __fastcall FUN_0060D380(int resource, DLGPROC proc, bool focus);
+#endif
+#ifdef YR_MODERN_BUILD
+INT_PTR CALLBACK FUN_005C9B10(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 int CALLBACK FUN_005C9B10(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 
 MPlayerScoreType * DAT_00ABF958[8];
 int DAT_00ABF9F4;
@@ -88,10 +97,18 @@ void MPScoreScreen::Present(void)
 	FUN_0072D730(Scen->PlayerSideIndex);
 	Rect rect(0, 0, VideoModeWidth, VideoModeHeight);
 	FUN_0072EAD0(HiddenSurface, &rect);
+#ifdef YR_MODERN_BUILD
+	Update_Visible_Surface(true, HiddenSurface, nullptr);
+#else
 	Update_Visible_Surface(true, HiddenSurface, false);
+#endif
 	FUN_0060D380(0x108, FUN_005C9B10, false);
 	FUN_0072EAD0(HiddenSurface, &rect);
+#ifdef YR_MODERN_BUILD
+	Update_Visible_Surface(true, HiddenSurface, nullptr);
+#else
 	Update_Visible_Surface(true, HiddenSurface, false);
+#endif
 	FUN_0072D780();
 }
 
@@ -230,18 +247,32 @@ static const int DAT_0082FDFC[2] = { 0x790, 0x791 };
 static const int DAT_0082FE04[8] = { 0x78f, 0x792, 0x793, 0x794, 0x795, 0x796, 0x797, 0x798 };
 
 // FUNCTION: GAMEMD 0x005C9B10
+#ifdef YR_MODERN_BUILD
+INT_PTR CALLBACK FUN_005C9B10(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 int CALLBACK FUN_005C9B10(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
 	wchar_t text[32];
 	RECT first;
 	RECT last;
 	HWND item;
 	int i;
+#ifdef YR_MODERN_BUILD
+	if (DialogData::Handle_Close_Command(window, message, wparam, 0x6d1)) return TRUE;
+	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	int rc = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 	if (rc != 0) {
 		return rc;
 	}
+#ifdef YR_MODERN_BUILD
+	auto* result = DialogData::Context<INT_PTR>(window);
+	if (message == WM_COMMAND && !result) return FALSE;
+#else
 	int * result = (int *)GetWindowLong(window, DWL_USER);
+#endif
 	switch (message) {
 		case 0x497:
 			Theme.Play_Song(Theme.From_Name("SCORE"));

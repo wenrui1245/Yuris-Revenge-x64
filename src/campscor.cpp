@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#ifdef YR_MODERN_BUILD
+#include "dialog_data.h"
+#endif
 #include "globals.h"
 #include "geometry.h"
 #include "coopcamp.h"
@@ -650,16 +653,30 @@ inline void _Send_Message(HWND window, int printcolor, int color)
 }
 
 // FUNCTION: GAMEMD 0x0046DFD0
+#ifdef YR_MODERN_BUILD
+INT_PTR CALLBACK FUN_0046DFD0(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK FUN_0046DFD0(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
 	wchar_t text[32];
 	HWND item;
 	int i;
+#ifdef YR_MODERN_BUILD
+	if (DialogData::Handle_Close_Command(window, message, wparam, 0x5c0)) return TRUE;
+	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	int rc = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 	if (rc != 0) {
 		return rc;
 	}
+#ifdef YR_MODERN_BUILD
+	auto* result = DialogData::Context<int>(window);
+	if (message == WM_COMMAND && !result) return FALSE;
+#else
 	int * result = (int *)GetWindowLong(window, DWL_USER);
+#endif
 	switch (message) {
 		case 0x497:
 			DAT_0089E0A2 = false;
@@ -1064,7 +1081,9 @@ void __fastcall FUN_004E49A0(HWND dialog, int combo, int value);
 void __fastcall Select_Color_Combo(HWND dialog, int combo, int value);
 void __fastcall FUN_00603D30(HWND item, Surface * surface);
 void __fastcall Darken_Surface(Surface * surface, bool flag);
+#ifndef YR_MODERN_BUILD
 int __fastcall FUN_0060D380(int resource, DLGPROC proc, bool focus);
+#endif
 void Call_Back(void);
 
 // FUNCTION: GAMEMD 0x0046F8F0
@@ -1163,7 +1182,11 @@ bool Campaign_Score_Service(void)
 int DAT_0089E054;
 int DAT_0089E058;
 wchar_t DAT_0089E060[32];
+#ifdef YR_MODERN_BUILD
+INT_PTR CALLBACK FUN_0046DFD0(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 BOOL CALLBACK FUN_0046DFD0(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 void __fastcall FUN_0072D300(int side);
 void FUN_0072D350(void);
 void Windows_Message_Handler(void);
@@ -1198,10 +1221,16 @@ void CampaignScoreClass::Show(DynamicVectorClass<MPlayerScoreType *> list, int a
 		Ipx.Global_Channel_Clear_FieldC8();
 	}
 
+#ifdef YR_MODERN_BUILD
+	int result = 0;
+	HWND dialog = UI::BeginDialogWithContext(0xbc6, FUN_0046DFD0, 0, &result);
+	if (dialog != nullptr) {
+#else
 	HWND dialog = UI::BeginDialog(0xbc6, FUN_0046DFD0, 0);
 	int result = 0;
 	if (dialog != NULL) {
 		SetWindowLong(dialog, DWL_USER, (LONG)&result);
+#endif
 		OwnerDraw::Display_Dialog(dialog);
 		while (result == 0 || result == 1) {
 			Windows_Message_Handler();
@@ -1439,16 +1468,30 @@ wchar_t DAT_0089E0A4[32];
 int DAT_0089DFC0;
 
 // FUNCTION: GAMEMD 0x00470D30
+#ifdef YR_MODERN_BUILD
+INT_PTR CALLBACK FUN_00470D30(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 int CALLBACK FUN_00470D30(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
 	wchar_t text[32];
 	HWND item;
 	int i;
+#ifdef YR_MODERN_BUILD
+	if (DialogData::Handle_Close_Command(window, message, wparam, 0x6d1)) return TRUE;
+	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	int rc = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 	if (rc != 0) {
 		return rc;
 	}
+#ifdef YR_MODERN_BUILD
+	auto* result = DialogData::Context<INT_PTR>(window);
+	if (message == WM_COMMAND && !result) return FALSE;
+#else
 	int * result = (int *)GetWindowLong(window, DWL_USER);
+#endif
 	switch (message) {
 		case WM_INITDIALOG:
 			text[0] = 0;
@@ -1573,7 +1616,11 @@ void FUN_0072D780(void);
 void FUN_0072D350(void);
 extern wchar_t DAT_0089E0A4[];
 extern int DAT_0089DFC0;
+#ifdef YR_MODERN_BUILD
+INT_PTR CALLBACK FUN_00470D30(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 int CALLBACK FUN_00470D30(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 
 // FUNCTION: GAMEMD 0x00471420
 void CampaignEndScoreClass::Show(DynamicVectorClass<MPlayerScoreType *> list, int a6, int a7, int a8, wchar_t const * name)

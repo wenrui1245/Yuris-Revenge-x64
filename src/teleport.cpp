@@ -159,7 +159,11 @@ bool TeleportLocomotionClass::Clear_Arrival(Coord to, bool flag)
 		}
 
 		CellClass * cptr = &Map[Cell(LinkedTo->Center_Coord())];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool bridge = cptr->Is_Bridge_Here();
+#else
 		bool bridge = cptr->Is_Bridge_Here;
+#endif
 		if ((overlay != -1 && !OverlayTypes[overlay]->IsTiberium && !bridge) || skip) {
 			MZoneType mzone = LinkedTo->Techno_Type_Class()->MZone;
 			if (mzone == MZONE_FLYER) {
@@ -412,7 +416,11 @@ boolean STDMETHODCALLTYPE TeleportLocomotionClass::Process(void)
 				if (Rule->ChronoTrigger) {
 					Timer = distance / Rule->ChronoDistanceFactor;
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Timer = (Timer > Rule->ChronoMinimumDelay) ? static_cast<int>(Timer) : Rule->ChronoMinimumDelay;
+#else
 				Timer = (Timer > Rule->ChronoMinimumDelay) ? Timer : Rule->ChronoMinimumDelay;
+#endif
 				if (distance < Rule->ChronoRangeMinimum) {
 					Timer = Rule->ChronoMinimumDelay;
 				}

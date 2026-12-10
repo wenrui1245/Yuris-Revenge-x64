@@ -3,6 +3,9 @@
 #pragma once
 
 #include "assert.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <cstddef>
+#endif
 
 class rc_object
 {

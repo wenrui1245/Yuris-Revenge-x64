@@ -88,6 +88,9 @@ extern float DAT_007E2AC8;
 #include "windlg.h"
 #include "color.hh"
 #include "strategy.hh"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ai_build_queue.h"
+#endif
 
 extern DynamicVectorClass<FootClass *> Feet;
 #define Foots Feet
@@ -5915,15 +5918,24 @@ void HouseClass::Make_Base_Nodes(void)
 		defenses = Rule->ThirdBaseDefenseCounts[Difficulty];
 	}
 	for (int j = 0; j < defenses; ++j) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		finalqueue.Insert_After(Random_Pick(3, finalqueue.Count() - 1),
+			reinterpret_cast<BuildingTypeClass const *>(AiBuildQueue::DefenseMarker));
+#else
 		finalqueue.Insert_After(Random_Pick(3, finalqueue.Count() - 1), (BuildingTypeClass const *)-1);
+#endif
 	}
 	for (index = 0; index < finalqueue.Count(); index++) {
 		BuildingTypeClass const * b = finalqueue[index];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Base.Nodes.Add(BaseNodeClass(AiBuildQueue::Node_Id(b), Cell(0, 0)));
+#else
 		if ((int)b < 0 && (int)b >= -4) {
 			Base.Nodes.Add(BaseNodeClass((StructType)(int)b, Cell(0, 0)));
 		} else {
 			Base.Nodes.Add(BaseNodeClass(b->HeapID, Cell(0, 0)));
 		}
+#endif
 	}
 }
 

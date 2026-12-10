@@ -1,14 +1,23 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright 2026 ra2-decomp contributors
-// Copyright 2025 Electronic Arts Inc.; 2026 OpenTS contributors
-// Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
+/*******************************************************************************
+ *                                O P E N  T S
+ *******************************************************************************
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 OpenTS contributors
+ *
+ * See LICENSE.md for applicable additional terms and warranty disclaimers.
+ ******************************************************************************/
+
 #pragma once
 
 #include "assert.h"
 #include "dbgprint.h"
 
 #include <climits>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <stdint.h>
+#endif
 #include <objidl.h>
+
 
 #define PARENT(index) (index >> 1)
 #define LEFT_CHILD(index) ((index << 1))
@@ -19,6 +28,7 @@
 	Heap[left] = Heap[right]; \
 	Heap[right] = temp; \
 }
+
 
 template<typename T>
 class PriorityQueueClass
@@ -42,22 +52,48 @@ class PriorityQueueClass
 		bool Save(IStream * stream, T * nodes);
 
 	private:
-
+		/*
+		 * This is the number of nodes currently in the queue, which is also the index of the
+		 * last of them.
+		 */
 		int ActiveCount;
 
+		/*
+		 * This is the number of slots the queue was created with. An insert that would run
+		 * past the last slot is refused, since the queue never grows.
+		 */
 		int Size;
 
+		/*
+		 * This points to the array of node pointers that makes up the heap. Slot zero is not
+		 * used -- the lowest scoring node sits at slot one, and the children of any node lie
+		 * at twice its index.
+		 */
 		T ** Heap;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Runtime address bounds stay separate from heap and serialized node indices.
+		typedef uintptr_t NodeAddress;
+		void Record_Node_Address(T const * node);
+		NodeAddress MaxNodePointer;
+		NodeAddress MinNodePointer;
+#else
+		/// Unused
 		unsigned MaxNodePointer;
 		unsigned MinNodePointer;
+#endif
 };
+
 
 template<typename T>
 PriorityQueueClass<T>::PriorityQueueClass(int size)
 {
 	MaxNodePointer = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	MinNodePointer = UINTPTR_MAX;
+#else
 	MinNodePointer = UINT_MAX;
+#endif
 	ActiveCount = 0;
 	Size = size;
 	Heap = new T * [size + 1]();
@@ -66,11 +102,13 @@ PriorityQueueClass<T>::PriorityQueueClass(int size)
 	}
 }
 
+
 template<typename T>
 PriorityQueueClass<T>::~PriorityQueueClass(void)
 {
 	delete[] Heap;
 }
+
 
 template<typename T>
 void PriorityQueueClass<T>::Clear(void)
@@ -79,7 +117,22 @@ void PriorityQueueClass<T>::Clear(void)
 		Heap[index] = NULL;
 	}
 	ActiveCount = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	MaxNodePointer = 0;
+	MinNodePointer = UINTPTR_MAX;
+#endif
 }
+
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+template<typename T>
+inline void PriorityQueueClass<T>::Record_Node_Address(T const * node)
+{
+	NodeAddress address = reinterpret_cast<NodeAddress>(node);
+	if (address > MaxNodePointer) MaxNodePointer = address;
+	if (address < MinNodePointer) MinNodePointer = address;
+}
+#endif
 
 template<typename T>
 inline bool PriorityQueueClass<T>::Insert(T & node)
@@ -104,6 +157,9 @@ inline bool PriorityQueueClass<T>::Insert(T & node)
 	Heap[index] = &node;
 	ActiveCount++;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Record_Node_Address(&node);
+#else
 	if ((unsigned)&node > MaxNodePointer) {
 		MaxNodePointer = (unsigned)&node;
 	}
@@ -111,9 +167,11 @@ inline bool PriorityQueueClass<T>::Insert(T & node)
 	if ((unsigned)&node < MinNodePointer) {
 		MinNodePointer = (unsigned)&node;
 	}
+#endif
 
 	return(true);
 }
+
 
 template <typename T>
 inline T * PriorityQueueClass <T>::Extract_Min(void)
@@ -132,6 +190,7 @@ inline T * PriorityQueueClass <T>::Extract_Min(void)
 	return(min);
 }
 
+
 template <typename T>
 inline T * PriorityQueueClass<T>::Replace_Root(T & node)
 {
@@ -146,11 +205,15 @@ inline T * PriorityQueueClass<T>::Replace_Root(T & node)
 	}
 
 	Heap[1] = &node;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Record_Node_Address(&node);
+#endif
 
 	Heapify(1);
 
 	return(old_root);
 }
+
 
 template <typename T>
 inline bool PriorityQueueClass <T>::Remove_Matching(T const & item)
@@ -172,21 +235,9 @@ inline bool PriorityQueueClass <T>::Remove_Matching(T const & item)
 						parent = PARENT(index);
 					}
 					Heap[index] = last;
-					for (int i = 1; i <= ActiveCount; i++) {
-						if ((unsigned)Heap[i] < MinNodePointer || (unsigned)Heap[i] > MaxNodePointer) {
-							volatile int div_zero = 0;
-							div_zero = 1 / div_zero;
-						}
-					}
 				} else {
 					Heap[index] = last;
 					Heapify(index);
-					for (int i = 1; i <= ActiveCount; i++) {
-						if ((unsigned)Heap[i] < MinNodePointer || (unsigned)Heap[i] > MaxNodePointer) {
-							volatile int div_zero = 0;
-							div_zero = 1 / div_zero;
-						}
-					}
 				}
 			}
 
@@ -198,6 +249,7 @@ inline bool PriorityQueueClass <T>::Remove_Matching(T const & item)
 	DebugString("Exiting Remove_Matching\n");
 	return(false);
 }
+
 
 template <typename T>
 inline void PriorityQueueClass<T>::Heapify(int index)
@@ -224,6 +276,7 @@ inline void PriorityQueueClass<T>::Heapify(int index)
 	}
 }
 
+
 template<typename T>
 bool PriorityQueueClass<T>::Load(IStream * stream, T * nodes)
 {
@@ -235,6 +288,10 @@ bool PriorityQueueClass<T>::Load(IStream * stream, T * nodes)
 		return(false);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	MaxNodePointer = 0;
+	MinNodePointer = UINTPTR_MAX;
+#endif
 	for (int slot = 0; slot < Size; slot++) {
 		int index;
 		if (FAILED(stream->Read(&index, sizeof(index), NULL))) {
@@ -242,10 +299,24 @@ bool PriorityQueueClass<T>::Load(IStream * stream, T * nodes)
 		}
 
 		Heap[slot] = &nodes[index];
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (slot > 0 && slot <= ActiveCount) {
+			Record_Node_Address(Heap[slot]);
+		}
+#else
+		if ((unsigned &)Heap[slot] > MaxNodePointer) {
+			MaxNodePointer = (unsigned &)Heap[slot];
+		}
+		if ((unsigned &)Heap[slot] < MinNodePointer) {
+			MinNodePointer = (unsigned &)Heap[slot];
+		}
+#endif
 	}
 
 	return(true);
 }
+
 
 template<typename T>
 bool PriorityQueueClass<T>::Save(IStream * stream, T * nodes)

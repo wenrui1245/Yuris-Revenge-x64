@@ -25,22 +25,29 @@ SwizzleManagerClass::SwizzleManagerClass(void)
 // FUNCTION: GAMEMD 0x006CF1D0
 SwizzleManagerClass::~SwizzleManagerClass(void)
 {
-	Process_Tables();
+	Discard();
 }
 
 // FUNCTION: GAMEMD 0x006CF230
 HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Reset(void)
 {
-	Process_Tables();
+	HRESULT result = FAILED(Status) ? Status : Process_Tables();
+	Discard();
+	return result;
+}
 
-	return(S_OK);
+void SwizzleManagerClass::Discard(void)
+{
+	RequestTable.Clear();
+	PointerTable.Clear();
+	Status = S_OK;
 }
 
 // FUNCTION: GAMEMD 0x006CF240
 HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Swizzle(void **pointer)
 {
 	if (pointer == NULL) {
-		return(E_POINTER);
+		return(Status = E_POINTER);
 	}
 
 	LONG id = LONG(*pointer);
@@ -49,7 +56,9 @@ HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Swizzle(void **pointer)
 	}
 
 	SwizzlePointerClass pair(id, pointer);
-	RequestTable.Add(pair);
+	if (!RequestTable.Add(pair)) {
+		return(Status = E_OUTOFMEMORY);
+	}
 
 	*pointer = NULL;
 
@@ -59,10 +68,15 @@ HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Swizzle(void **pointer)
 // FUNCTION: GAMEMD 0x006CF2C0
 HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Here_I_Am(LONG id, void *pointer)
 {
+	if (id == 0 || pointer == NULL) {
+		return(Status = E_INVALIDARG);
+	}
 	SwizzlePointerClass pair;
 	pair.Pointer = pointer;
 	pair.ID = id;
-	PointerTable.Add(pair);
+	if (!PointerTable.Add(pair)) {
+		return(Status = E_OUTOFMEMORY);
+	}
 
 	return(S_OK);
 }
@@ -83,54 +97,40 @@ int __cdecl ptr_compare_func(const void *ptr1, const void *ptr2)
 }
 
 // FUNCTION: GAMEMD 0x006CF350
-void SwizzleManagerClass::Process_Tables(void)
+HRESULT SwizzleManagerClass::Process_Tables(void)
 {
-	if (RequestTable.Count() != 0) {
-		if (PointerTable.Count() > 0) {
-			qsort(&PointerTable[0], PointerTable.Count(), sizeof(SwizzlePointerClass), ptr_compare_func);
-		}
-		if (RequestTable.Count() > 0) {
-			qsort(&RequestTable[0], RequestTable.Count(), sizeof(SwizzlePointerClass), ptr_compare_func);
-		}
-
-		int pointer_count = PointerTable.Count();
-		SwizzlePointerClass *pointer_entry = &PointerTable[0];
-
-		int request_count = RequestTable.Count();
-		SwizzlePointerClass *request_entry = &RequestTable[0];
-
-		while (request_count > 0) {
-			LONG req_id = request_entry->ID;
-			LONG ptr_id = pointer_entry->ID;
-
-			if (req_id == ptr_id) {
-				void **ptr = static_cast<void **>(request_entry->Pointer);
-				*ptr = pointer_entry->Pointer;
-
-				request_entry++;
-				request_count--;
-				continue;
-			}
-
-			while (req_id > ptr_id) {
-				pointer_entry++;
-				pointer_count--;
-				ptr_id = pointer_entry->ID;
-			}
-
-			ptr_id = pointer_entry->ID;
-
-			if (req_id != ptr_id) {
-				volatile int div_zero = 0;
-				div_zero = 1 / div_zero;
-			}
-		}
-
-		RequestTable.Clear();
-		PointerTable.Clear();
+	if (PointerTable.Count() > 1) {
+		qsort(&PointerTable[0], PointerTable.Count(), sizeof(SwizzlePointerClass), ptr_compare_func);
 	}
-}
+	if (RequestTable.Count() > 1) {
+		qsort(&RequestTable[0], RequestTable.Count(), sizeof(SwizzlePointerClass), ptr_compare_func);
+	}
+	for (int i = 1; i < PointerTable.Count(); ++i) {
+		if (PointerTable[i - 1].ID == PointerTable[i].ID &&
+			PointerTable[i - 1].Pointer != PointerTable[i].Pointer) {
+			return E_INVALIDARG;
+		}
+	}
 
+	// Validate every reference before publishing any restored addresses.
+	int mapping = 0;
+	for (int i = 0; i < RequestTable.Count(); ++i) {
+		while (mapping < PointerTable.Count() && PointerTable[mapping].ID < RequestTable[i].ID) {
+			++mapping;
+		}
+		if (mapping == PointerTable.Count() || PointerTable[mapping].ID != RequestTable[i].ID) {
+			return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+		}
+	}
+	mapping = 0;
+	for (int i = 0; i < RequestTable.Count(); ++i) {
+		while (PointerTable[mapping].ID < RequestTable[i].ID) {
+			++mapping;
+		}
+		*static_cast<void **>(RequestTable[i].Pointer) = PointerTable[mapping].Pointer;
+	}
+	return S_OK;
+}
 // FUNCTION: GAMEMD 0x006CF410
 HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Get_Save_Size(int *size)
 {

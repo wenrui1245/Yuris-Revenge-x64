@@ -4,6 +4,8 @@ if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
 endif()
 
 enable_language(RC)
+# The retail Blowfish COM DLL is x86. Use the built-in implementation in this x64 directory.
+add_compile_definitions(NO_BLOWFISH_DLL)
 target_sources(yr_modern_core PRIVATE frame_trace.cpp frame_trace_capture.cpp ime.cpp)
 file(GLOB_RECURSE game_sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/src/*.cpp")
 # These complete translation units already have native implementations in the core.
@@ -29,6 +31,16 @@ target_link_libraries(yr_game_x64 PRIVATE yr_modern_core
     shell32 advapi32 version ws2_32 wsock32 ddraw dxguid dsound imm32)
 
 if(BUILD_TESTING)
+    add_executable(yr_blowfish_check blowfish_check.cpp
+        "${PROJECT_SOURCE_DIR}/src/blowfish.cpp"
+        "${PROJECT_SOURCE_DIR}/src/blowpipe.cpp"
+        "${PROJECT_SOURCE_DIR}/src/blwstraw.cpp")
+    target_compile_definitions(yr_blowfish_check PRIVATE WIN32 YR_MODERN_BUILD)
+    target_compile_options(yr_blowfish_check PRIVATE /Zc:strictStrings-)
+    target_include_directories(yr_blowfish_check PRIVATE "${legacy_headers}")
+    target_link_libraries(yr_blowfish_check PRIVATE yr_modern_core)
+    add_test(NAME yr_blowfish_check COMMAND yr_blowfish_check)
+
     add_executable(yr_palette_scale_check ../palette_scale_check.cpp)
     target_link_libraries(yr_palette_scale_check PRIVATE yr_modern_core)
     add_test(NAME yr_palette_scale_check COMMAND yr_palette_scale_check)

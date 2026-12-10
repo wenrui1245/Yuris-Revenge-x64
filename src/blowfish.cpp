@@ -12,7 +12,11 @@
 
 // FUNCTION: GAMEMD 0x00437F50
 BlowfishEngine::BlowfishEngine(void) :
+#ifdef NO_BLOWFISH_DLL
+	IsKeyed(false)
+#else
 	BlockCypher(CLSID_BlowfishObject)
+#endif
 {
 }
 
@@ -33,13 +37,11 @@ void BlowfishEngine::Submit_Key(void const * key, int length)
 	BlockCypher->Set_Key(length, key);
 	return;
 #else
-	assert(length <= MAX_KEY_LENGTH);
-
 	memcpy(P_Encrypt, P_Init, sizeof(P_Init));
 	memcpy(P_Decrypt, P_Init, sizeof(P_Init));
 	memcpy(bf_S, S_Init, sizeof(S_Init));
 
-	if (key == 0 || length == 0) {
+	if (key == NULL || length <= 0 || length > MAX_KEY_LENGTH) {
 		IsKeyed = false;
 		return;
 	}
@@ -61,15 +63,14 @@ void BlowfishEngine::Submit_Key(void const * key, int length)
 	unsigned int left = 0x00000000L;
 	unsigned int right = 0x00000000L;
 	unsigned int * p_en = &P_Encrypt[0];
-	unsigned int * p_de = &P_Decrypt[ROUNDS+1];
 	for (int p_index = 0; p_index < ROUNDS+2; p_index += 2) {
 		Sub_Key_Encrypt(left, right);
 
 		*p_en++ = left;
 		*p_en++ = right;
 
-		*p_de-- = left;
-		*p_de-- = right;
+		P_Decrypt[ROUNDS + 1 - p_index] = left;
+		P_Decrypt[ROUNDS - p_index] = right;
 	}
 
 	for (int sbox_index = 0; sbox_index < 4; sbox_index++) {
@@ -91,7 +92,7 @@ int BlowfishEngine::Encrypt(void const * plaintext, int length, void * cyphertex
 	BlockCypher->Encrypt(length, plaintext, cyphertext);
 	return(length);
 #else
-	if (plaintext == 0 || length == 0) {
+	if (plaintext == NULL || length <= 0) {
 		return(0);
 	}
 	if (cyphertext == 0) cyphertext = (void *)plaintext;
@@ -127,7 +128,7 @@ int BlowfishEngine::Decrypt(void const * cyphertext, int length, void * plaintex
 	BlockCypher->Decrypt(length, cyphertext, plaintext);
 	return(length);
 #else
-	if (cyphertext == 0 || length == 0) {
+	if (cyphertext == NULL || length <= 0) {
 		return(0);
 	}
 	if (plaintext == 0) plaintext = (void *)cyphertext;
@@ -155,3 +156,65 @@ int BlowfishEngine::Decrypt(void const * cyphertext, int length, void * plaintex
 	return(length);
 #endif
 }
+
+#ifdef NO_BLOWFISH_DLL
+
+#include <cstdint>
+#include "game/blowfish_tables.inl"
+
+namespace {
+
+std::uint32_t Read_Big_Endian(unsigned char const * bytes)
+{
+	return (std::uint32_t(bytes[0]) << 24) | (std::uint32_t(bytes[1]) << 16)
+		| (std::uint32_t(bytes[2]) << 8) | bytes[3];
+}
+
+void Write_Big_Endian(unsigned char * bytes, std::uint32_t word)
+{
+	bytes[0] = static_cast<unsigned char>(word >> 24);
+	bytes[1] = static_cast<unsigned char>(word >> 16);
+	bytes[2] = static_cast<unsigned char>(word >> 8);
+	bytes[3] = static_cast<unsigned char>(word);
+}
+
+std::uint32_t Round_Function(std::uint32_t word, unsigned int const (&boxes)[4][256])
+{
+	return ((boxes[0][word >> 24] + boxes[1][(word >> 16) & 0xff])
+		^ boxes[2][(word >> 8) & 0xff]) + boxes[3][word & 0xff];
+}
+
+void Transform_Block(unsigned int & left, unsigned int & right, unsigned int const * keys,
+	unsigned int const (&boxes)[4][256])
+{
+	// Pair successive rounds so the halves only need to swap at the end.
+	for (int round = 0; round < 16; round += 2) {
+		left ^= keys[round];
+		right ^= Round_Function(left, boxes);
+		right ^= keys[round + 1];
+		left ^= Round_Function(right, boxes);
+	}
+	const auto final_left = right ^ keys[17];
+	right = left ^ keys[16];
+	left = final_left;
+}
+
+} // namespace
+
+void BlowfishEngine::Process_Block(void const * source, void * destination, unsigned int const * keys)
+{
+	const auto * input = static_cast<unsigned char const *>(source);
+	auto left = Read_Big_Endian(input);
+	auto right = Read_Big_Endian(input + 4);
+	Transform_Block(left, right, keys, bf_S);
+	auto * output = static_cast<unsigned char *>(destination);
+	Write_Big_Endian(output, left);
+	Write_Big_Endian(output + 4, right);
+}
+
+void BlowfishEngine::Sub_Key_Encrypt(unsigned int & left, unsigned int & right)
+{
+	Transform_Block(left, right, P_Encrypt, bf_S);
+}
+
+#endif

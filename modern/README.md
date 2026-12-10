@@ -28,6 +28,8 @@ It also verifies Alpha and depth buffer address round trips, wrapping
 after panning, and a blit that reads Alpha and tests and writes depth.
 The isometric tile extra-image check covers clipped source rows,
 transparency, lighting, equal-depth pixels and independent buffer wraps.
+The TMP file check covers 32-bit offset tables, missing subtiles,
+unaligned records, and truncated image or depth data.
 The CMake targets require no game EXE, assets, or Syringe. The original
 VC6 source-matching and link commands still select the original LCW code.
 

@@ -10,6 +10,7 @@
 #include "always.h"
 #include "blit.h"
 #include "bsurface.h"
+#include "isotileset.h"
 
 namespace {
 
@@ -205,6 +206,62 @@ void CheckIsoExtraBlit(int alphaStart, int depthStart, unsigned short baseDepth)
         "terrain extra blit writes only visible, opaque depths");
 }
 
+void CheckIsoTileFile()
+{
+    constexpr std::size_t plainRecord = 29;
+    constexpr std::size_t extraRecord = plainRecord + 52 + 900;
+    constexpr int baseDepthOffset = 52 + 900;
+    constexpr int extraImageOffset = baseDepthOffset + 900;
+    constexpr int extraDepthOffset = extraImageOffset + 6;
+    std::array<unsigned char, extraRecord + extraDepthOffset + 6> bytes{};
+    const auto writeWord = [&](std::size_t offset, std::uint32_t value) {
+        for (unsigned byte = 0; byte < 4; ++byte) {
+            bytes[offset + byte] = static_cast<unsigned char>(value >> (byte * 8));
+        }
+    };
+    writeWord(0, 3);
+    writeWord(4, 1);
+    writeWord(8, 60);
+    writeWord(12, 30);
+    writeWord(16, extraRecord);
+    writeWord(24, plainRecord);
+    writeWord(extraRecord + 8, extraImageOffset);
+    writeWord(extraRecord + 12, baseDepthOffset);
+    writeWord(extraRecord + 16, extraDepthOffset);
+    writeWord(extraRecord + 28, 2);
+    writeWord(extraRecord + 32, 3);
+    writeWord(extraRecord + 36, 7);
+    bytes[extraRecord + 40] = 4;
+    bytes[extraRecord + 43] = 42;
+    bytes[plainRecord + 52] = 19;
+    bytes[extraRecord + extraImageOffset] = 81;
+
+    const auto parse = [&] { return IsoTileSet::From_File_Data(bytes.data(), bytes.size()); };
+    const auto* set = parse();
+    Require(set && set->Tile_Count() == 3 && set->Pixel_Width() == 60, "TMP dimensions and table");
+    const auto* extra = set->Fetch_Record_Pointer(3);
+    Require(extra && extra->IsHasExtraData && extra->IsHasZData && extra->IsRandomized
+        && extra->Height == 4 && extra->LowColor.Red == 42 && extra->ExtraWidth == 2,
+        "unaligned TMP record and header fields");
+    const auto* plain = set->Fetch_Record_Pointer_Unsafe(2);
+    Require(plain && reinterpret_cast<const unsigned char*>(plain + 1) == bytes.data() + plainRecord + 52
+        && *(reinterpret_cast<const unsigned char*>(extra) + extra->ExtraOffset) == 81,
+        "TMP offsets resolve in the original buffer");
+    Require(!set->Fetch_Record_Pointer(1) && !set->Fetch_Record_Pointer(-1)
+        && !set->Fetch_Record_Pointer_Unsafe(3), "sparse and out-of-range TMP slots");
+    Require(!IsoTileSet::From_File_Data(bytes.data(), 23)
+        && !IsoTileSet::From_File_Data(bytes.data(), bytes.size() - 1),
+        "TMP rejects a truncated table and a truncated extra depth plane");
+    writeWord(24, 16);
+    Require(!parse(), "TMP rejects a record overlapping the offset table");
+    writeWord(24, 0xffffffff);
+    Require(!parse(), "TMP rejects a record past the end of the file");
+    writeWord(24, plainRecord);
+    writeWord(extraRecord + 28, 0x7fffffff);
+    writeWord(extraRecord + 32, 0x7fffffff);
+    Require(!parse(), "TMP rejects out-of-bounds dimensions without multiplying in 32 bits");
+}
+
 } // namespace
 
 int main()
@@ -223,6 +280,7 @@ int main()
         CheckAlphaDepthBlit();
         CheckIsoExtraBlit(1, 1, 100);
         CheckIsoExtraBlit(11, 12, 0xfffe);
+        CheckIsoTileFile();
         std::cout << "Software raster checks passed (" << sizeof(void*) * 8 << "-bit)\n";
     } catch (const std::exception& failure) {
         std::cerr << failure.what() << '\n';

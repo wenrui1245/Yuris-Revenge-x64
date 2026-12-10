@@ -41,6 +41,7 @@ endforeach()
 
 add_library(yr_modern_core STATIC
     modern/iso_extra_blit.cpp
+    modern/iso_tile_file.cpp
     modern/lcw_codec.cpp
     src/_alpha.cpp
     src/abuffer.cpp

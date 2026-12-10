@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 #pragma once
 
+#include "isotileset.h"
 #include "objtype.h"
 #include "rgb.h"
 #include "vector.h"
@@ -15,95 +16,6 @@
 class LightConvertClass;
 class Surface;
 class ShapeSet;
-
-#pragma pack(4)
-struct IsoTileRecord
-{
-
-	int X;
-	int Y;
-
-	int ExtraOffset;
-
-	int ZDataOffset;
-
-	int ExtraZOffset;
-
-	int ExtraX;
-	int ExtraY;
-	int ExtraWidth;
-	int ExtraHeight;
-
-	unsigned int IsHasExtraData:1;
-
-	unsigned int IsHasZData:1;
-
-	unsigned int IsRandomized:1;
-
-	unsigned char Height;
-
-	signed char TileType;
-
-	signed char RampType;
-
-	RGBStruct LowColor;
-	RGBStruct HighColor;
-};
-#pragma pack()
-
-#pragma pack(4)
-class IsoTileSet
-{
-	friend class IsometricTileClass;
-	friend class IsometricTileTypeClass;
-
-	public:
-		operator void *() const { return(*this); }
-
-		IsoTileRecord const * Fetch_Record_Pointer(int index) const
-		{
-			return(Tiles[index % Tile_Count()]);
-		}
-		IsoTileRecord const * Fetch_Record_Pointer_Unsafe(int index) const
-		{
-			return(Tiles[index]);
-		}
-
-		int Map_Width(void) const { return(MapWidth); }
-		int Map_Height(void) const { return(MapHeight); }
-		int Tile_Count(void) const { return(MapWidth * MapHeight); }
-		int Pixel_Width(void) const { return(Width); }
-		int Pixel_Height(void) const { return(Height); }
-
-		int Get_Highest_Height(void) const
-		{
-			int height = 0;
-			for (int index = 0; index < Tile_Count(); ++index) {
-				IsoTileRecord const * record = Fetch_Record_Pointer(index);
-				if (record != NULL) {
-					if (record->Height > height)
-						height = record->Height;
-				}
-			}
-			return(height);
-		}
-
-	protected:
-
-		int MapWidth;
-		int MapHeight;
-
-		int Width;
-		int Height;
-
-		IsoTileRecord *Tiles[1];
-
-	private:
-		IsoTileSet(void) {};
-		IsoTileSet(IsoTileSet const & rvalue);
-		IsoTileSet const & operator = (IsoTileSet const & rvalue);
-};
-#pragma pack()
 
 class IsometricTileTypeClass : public ObjectTypeClass
 {

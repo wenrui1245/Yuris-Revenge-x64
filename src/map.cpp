@@ -10476,6 +10476,11 @@ Cell MapClass::Closest_Passable_Cell(Cell const & tarcell, Cell const & objcell)
 
 	IsometricTileTypeClass *iptr = IsometricTileTypes[cptr->ITType];
 	IsoTileSet *set = (IsoTileSet*)iptr->Get_Image_Data();
+#ifdef YR_MODERN_BUILD
+	if (!set) {
+		return tarcell;
+	}
+#endif
 
 	int w = iptr->Width;
 	int h = iptr->Height;

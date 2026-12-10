@@ -413,8 +413,13 @@ void CellClass::Cell_Color(RGBClass & lowcolor, RGBClass & highcolor) const
 	}
 
 	IsoTileSet * set = (IsoTileSet *)next->ImageData;
+#ifdef YR_MODERN_BUILD
+	IsoTileRecord const * record = set ? set->Fetch_Record_Pointer_Unsafe(SubTile) : nullptr;
+	if (record != NULL) {
+#else
 	if (set->Fetch_Record_Pointer_Unsafe(SubTile) != NULL) {
 		IsoTileRecord const * record = set->Fetch_Record_Pointer_Unsafe(SubTile);
+#endif
 		RGBClass color(record->LowColor.Red, record->LowColor.Green, record->LowColor.Blue);
 
 		color = RGBClass(NoInitClass()).Set(color, Theaters[Scen->Theater].RadarTerrainBrightness);
@@ -1695,6 +1700,11 @@ Rect CellClass::Cell_Render_Rect(void) const
 		}
 		subtile = MIN(subtile, image->Tile_Count() - 1);
 		IsoTileRecord const * tile = image->Fetch_Record_Pointer_Unsafe(subtile);
+#ifdef YR_MODERN_BUILD
+		if (!tile) {
+			return rect;
+		}
+#endif
 		if (tile->IsHasExtraData) {
 			int dy = MAX(0, tile->Y - tile->ExtraY);
 			rect.Y -= dy;

@@ -45,8 +45,38 @@
 
 #ifdef YR_MODERN_BUILD
 #include "iso_extra_blit.h"
+#include <memory>
+#include <vector>
+
+static std::unique_ptr<char[]> Read_Iso_Tile_File(char const* filename, int& bytesRead)
+{
+	CCFileClass file(filename);
+	bytesRead = 0;
+	if (!file.Is_Available()) {
+		return {};
+	}
+	const int size = file.Size();
+	if (size < static_cast<int>(sizeof(IsoTileSet))) {
+		return {};
+	}
+	auto data = std::make_unique_for_overwrite<char[]>(size);
+	if (file.Read(data.get(), size) != size || !IsoTileSet::From_File_Data(data.get(), size)) {
+		return {};
+	}
+	bytesRead = size;
+	return data;
+}
 #endif
 
+static __forceinline IsoTileSet* Load_Theater_Tile_File(char const* filename)
+{
+#ifdef YR_MODERN_BUILD
+	int bytesRead;
+	return reinterpret_cast<IsoTileSet*>(Read_Iso_Tile_File(filename, bytesRead).release());
+#else
+	return (IsoTileSet*)FileSystem::LoadFile(filename, false);
+#endif
+}
 
 IsometricTileType IsometricTileTypeClass::RampStart;
 IsometricTileType IsometricTileTypeClass::RampSmooth;
@@ -351,7 +381,7 @@ bool IsometricTileTypeClass::Is_Tile_Index_Valid(int tile, bool load)
 	}
 
 	IsoTileSet const * tileset = (IsoTileSet const *)Get_Image_Data();
-	if (tileset != NULL && tile < (tileset->Tile_Count()) && tileset->Tiles[tile] != NULL) {
+	if (tileset != NULL && tile < (tileset->Tile_Count()) && tileset->Fetch_Record_Pointer_Unsafe(tile) != NULL) {
 		return(true);
 	}
 	return(false);
@@ -393,6 +423,21 @@ IsometricTileType IsometricTileTypeClass::From_Name(char const * name)
 // FUNCTION: GAMEMD 0x00544D30
 Cell const * IsometricTileTypeClass::Occupy_List(bool placement) const
 {
+#ifdef YR_MODERN_BUILD
+	static std::vector<Cell> occupy;
+	occupy.clear();
+	const auto* tileset = static_cast<IsoTileSet const*>(Get_Image_Data());
+	if (tileset) {
+		occupy.reserve(tileset->Tile_Count() + 1);
+		for (int index = 0; index < tileset->Tile_Count(); ++index) {
+			if (tileset->Fetch_Record_Pointer_Unsafe(index)) {
+				occupy.emplace_back(index % tileset->Map_Width(), index / tileset->Map_Width());
+			}
+		}
+	}
+	occupy.push_back(REFRESH_EOL);
+	return occupy.data();
+#else
 	static Cell _occupy[13*8+5+11];
 	Cell	* ptr;
 
@@ -408,6 +453,7 @@ Cell const * IsometricTileTypeClass::Occupy_List(bool placement) const
 	*ptr = REFRESH_EOL;
 
 	return((Cell const *)&_occupy[0]);
+#endif
 }
 
 // SYNTHETIC: GAMEMD 0x00544DF0 SYMBOL
@@ -896,7 +942,7 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 						strncpy(tile->Filename, file_path, sizeof(tile->Filename)-2);
 					}
 				} else {
-					mixfile_set = (IsoTileSet *)FileSystem::LoadFile(file_path, false);
+					mixfile_set = Load_Theater_Tile_File(file_path);
 					if (mixfile_set) {
 						found_image = true;
 					}
@@ -914,7 +960,7 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 							strncpy(tile->Filename, file_path, sizeof(tile->Filename)-2);
 						}
 					} else {
-						mixfile_set = (IsoTileSet *)FileSystem::LoadFile(file_path, false);
+						mixfile_set = Load_Theater_Tile_File(file_path);
 						if (mixfile_set) {
 							found_image = true;
 						}
@@ -928,7 +974,7 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 								strncpy(tile->Filename, file_path, sizeof(tile->Filename)-2);
 							}
 						} else {
-							mixfile_set = (IsoTileSet *)FileSystem::LoadFile(file_path, false);
+							mixfile_set = Load_Theater_Tile_File(file_path);
 							if (mixfile_set) {
 								found_image = true;
 							}
@@ -942,7 +988,7 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 									strncpy(tile->Filename, file_path, sizeof(tile->Filename)-2);
 								}
 							} else {
-								mixfile_set = (IsoTileSet *)FileSystem::LoadFile(file_path, false);
+								mixfile_set = Load_Theater_Tile_File(file_path);
 								if (mixfile_set) {
 									found_image = true;
 								}
@@ -980,18 +1026,23 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 
 				if (tile_count == 0 || mixfile_set) {
 					tile->ImageData = mixfile_set;
+#ifdef YR_MODERN_BUILD
+					tile->ImageAllocated = mixfile_set != nullptr;
+#endif
 				}
 
 				if (mixfile_set != NULL) {
 					IsoTileSet const * tileset = mixfile_set;
 					tile->Width = (unsigned char)tileset->MapWidth;
 					tile->Height = (unsigned char)tileset->MapHeight;
+#ifndef YR_MODERN_BUILD
 					for (j = 0; j < mixfile_set->Tile_Count(); j++) {
 						IsoTileRecord ** record = &mixfile_set->Tiles[j];
 						if (*record != 0 && (unsigned int)*record < (unsigned int)mixfile_set) {
 							*record = (IsoTileRecord *)((unsigned int)mixfile_set + (unsigned int)*record);
 						}
 					}
+#endif
 					tile->Build_Preview_Tiles();
 				} else {
 					if (tile_count == 0) {
@@ -1088,7 +1139,11 @@ void IsometricTileTypeClass::Load_Tiles(bool skipiteration, bool isrand)
 			if (ptr->IsFileLoaded && strlen(ptr->Filename)) {
 				if (!skipiteration && ptr->UseCount == 0 && (!isrand || !ptr->IsRequiredForRMG)) {
 					if (ptr->ImageData != NULL) {
+#ifdef YR_MODERN_BUILD
+						delete [] (char *)ptr->ImageData;
+#else
 						delete [] (unsigned char *)ptr->ImageData;
+#endif
 						ptr->ImageData = NULL;
 						ptr->ImageAllocated = false;
 					}
@@ -1109,6 +1164,21 @@ void IsometricTileTypeClass::Load_Tiles(bool skipiteration, bool isrand)
 // FUNCTION: GAMEMD 0x00547020
 int IsometricTileTypeClass::Load_Tile_Data(void)
 {
+#ifdef YR_MODERN_BUILD
+	int size;
+	auto data = Read_Iso_Tile_File(Filename, size);
+	if (!data) {
+		return 0;
+	}
+	if (ImageAllocated) {
+		delete [] static_cast<char const*>(ImageData);
+	}
+	const auto* tileset = reinterpret_cast<IsoTileSet const*>(data.get());
+	Width = static_cast<unsigned char>(tileset->Map_Width());
+	Height = static_cast<unsigned char>(tileset->Map_Height());
+	ImageData = data.release();
+	ImageAllocated = true;
+#else
 	CCFileClass file(Filename);
 	int size = file.Size();
 	if (ImageData != NULL) {
@@ -1137,6 +1207,7 @@ int IsometricTileTypeClass::Load_Tile_Data(void)
 		}
 
 	}
+#endif
 
 	Build_Preview_Tiles();
 
@@ -2242,7 +2313,7 @@ int IsometricTileTypeClass::Get_Y_Offset(int tile)
 {
 	IsoTileSet const * tileset = (IsoTileSet const *)Get_Image_Data();
 	if (tileset != NULL && tile < tileset->Tile_Count()) {
-		IsoTileRecord const * record = tileset->Tiles[tile];
+		IsoTileRecord const * record = tileset->Fetch_Record_Pointer_Unsafe(tile);
 		if (record != NULL) {
 			if ((record->IsHasExtraData) != 0) {
 				return(record->ExtraY - record->Y);
@@ -2399,10 +2470,15 @@ void IsometricTileTypeClass::Build_Preview_Tiles(void)
 
 	PreviewTiles.Clear();
 
+#ifdef YR_MODERN_BUILD
+	if (!tileset) {
+		return;
+	}
+#endif
 	for (i = 0; i < tileset->Tile_Count(); i++) {
-		if (tileset->Tiles[i] != NULL) {
+		IsoTileRecord const * record = tileset->Fetch_Record_Pointer_Unsafe(i);
+		if (record != NULL) {
 			unsigned short * buffer = new unsigned short[24 + 2];
-			IsoTileRecord const * record = tileset->Tiles[i];
 
 			PreviewTiles.Add(buffer);
 

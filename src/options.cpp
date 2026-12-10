@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "../modern/dialog_data.h"
+#endif
 #include "audattr.h"
 #include "geometry.h"
 #include "options.h"
@@ -459,18 +462,32 @@ bool __fastcall Command_Allows_Modified_Key(CommandClass const * command, int ke
 bool __fastcall Command_Allows_Key(int key);
 
 // FUNCTION: GAMEMD 0x005FB320
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Hotkey_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK Hotkey_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
 	wchar_t buffer[64];
 	int * retval;
 	static int current_selection = -1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+
+	if (DialogData::Handle_Close_Command(window, message, wparam, IDCANCEL)) return TRUE;
+	INT_PTR result = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 
 	int result = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 	if (result) {
 		return(result);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	retval = DialogData::Context<int>(window);
+#else
 	retval = (int *)GetWindowLong(window, DWL_USER);
+#endif
 
 	switch (message) {
 		case 0x466: {
@@ -676,9 +693,15 @@ bool OptionsClass::Hotkey_Dialog(void)
 {
 	int res = -1;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HWND handle = UI::BeginDialogWithContext(163, Hotkey_Dialog_Proc, 0, &res);
+#else
 	HWND handle = UI::BeginDialog(163, Hotkey_Dialog_Proc, 0);
+#endif
 	if (handle != NULL) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		SetWindowLong(handle, DWL_USER, (LONG)&res);
+#endif
 		OwnerDraw::Display_Dialog(handle);
 		while (res < 0) {
 			if (UI::Updated() == true) {

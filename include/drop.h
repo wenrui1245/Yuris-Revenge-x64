@@ -7,6 +7,9 @@
 #include "dialog.h"
 #include "edit.h"
 #include "font.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "bitfont.h"
+#endif
 #include "list.h"
 #include "shapeset.h"
 

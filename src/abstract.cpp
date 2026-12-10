@@ -13,6 +13,9 @@
 #include "noinit.h"
 #include "scenario.h"
 #include "swizzle.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "persiststream.h"
+#endif
 #include "vector.h"
 #include <math.h>
 #include "rect.h"
@@ -134,6 +137,11 @@ ULONG STDMETHODCALLTYPE AbstractClass::Release(void)
 // FUNCTION: GAMEMD 0x00410320
 HRESULT STDMETHODCALLTYPE AbstractClass::Save(IStream * stream, BOOL cleardirty)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HRESULT result = Write_Native_Object(stream, this, Fetch_Object_Size());
+	if (SUCCEEDED(result) && cleardirty) Dirty = false;
+	return result;
+#else
 	if (stream == NULL) {
 		return(E_POINTER);
 	}
@@ -156,11 +164,19 @@ HRESULT STDMETHODCALLTYPE AbstractClass::Save(IStream * stream, BOOL cleardirty)
 		return(result);
 	}
 	return(result);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00410380
 HRESULT STDMETHODCALLTYPE AbstractClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	LONG references = RefCount;
+	HRESULT result = Read_Native_Object(stream, this, Fetch_Object_Size());
+	if (FAILED(result)) return result;
+	RefCount = references;
+	return S_OK;
+#else
 	if (stream == NULL) {
 		return(E_POINTER);
 	}
@@ -181,6 +197,7 @@ HRESULT STDMETHODCALLTYPE AbstractClass::Load(IStream * stream)
 		RefCount = ref;
 	}
 	return(result);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004103E0

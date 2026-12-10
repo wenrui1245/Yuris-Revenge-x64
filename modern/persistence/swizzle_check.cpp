@@ -104,4 +104,33 @@ int main()
 	Require(Read_Exact(nullptr, &savedID, sizeof(savedID)) == E_POINTER, "null input stream");
 	Require(Swizzler.Reset() == S_OK, "load scope leaves no pending requests");
 	std::puts("x64 reference stream truncation, count bounds and load cleanup passed");
+	struct Node { Node *next; int value; };
+	Node first{}, second{};
+	first = {&second, 21}; second = {&first, 34};
+	IStreamPtr graph;
+	Require(CreateStreamOnHGlobal(nullptr, TRUE, &graph) == S_OK, "graph stream");
+	Require(Write_Native_Object(graph, &first, sizeof(first)) == S_OK, "write first object");
+	Require(Write_Native_Object(graph, &second, sizeof(second)) == S_OK, "write second object");
+	LARGE_INTEGER start{}; graph->Seek(start, STREAM_SEEK_SET, nullptr);
+	Node restoredFirst{}, restoredSecond{};
+	{
+		SwizzleLoadScope scope;
+		Require(Read_Native_Object(graph, &restoredFirst, sizeof(Node)) == S_OK, "read first object");
+		Require(Read_Native_Object(graph, &restoredSecond, sizeof(Node)) == S_OK, "read second object");
+		Swizzle_Pointer(&restoredFirst.next); Swizzle_Pointer(&restoredSecond.next);
+		Require(Swizzler.Reset() == S_OK && restoredFirst.next == &restoredSecond && restoredSecond.next == &restoredFirst,
+			"cyclic references restored at new addresses");
+		Require(restoredFirst.value == 21 && restoredSecond.value == 34, "object scalar roundtrip");
+	}
+	for (ULONG size = 0; size < sizeof(SwizzleID) + sizeof(Node); ++size) {
+		IStreamPtr shortStream;
+		Require(CreateStreamOnHGlobal(nullptr, TRUE, &shortStream) == S_OK, "truncated object stream");
+		Write_Native_Object(shortStream, &first, sizeof(Node));
+		ULARGE_INTEGER cut{}; cut.QuadPart = size; shortStream->SetSize(cut);
+		shortStream->Seek(start, STREAM_SEEK_SET, nullptr);
+		Node sentinel{nullptr, 99}; SwizzleLoadScope scope;
+		Require(FAILED(Read_Native_Object(shortStream, &sentinel, sizeof(Node))) && sentinel.next == nullptr && sentinel.value == 99,
+			"incomplete record leaves destination untouched");
+	}
+	std::puts("native x64 object records: cyclic references and every truncated prefix passed");
 }

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "swizzle.h"
+#include <vector>
+#include <new>
+#include <cstring>
 
 inline HRESULT Read_Exact(IStream *stream, void *buffer, ULONG size)
 {
@@ -24,6 +27,32 @@ inline HRESULT Read_Object_Count(IStream *stream, int &count)
 	HRESULT result = Read_Exact(stream, &count, sizeof(count));
 	if (FAILED(result)) return result;
 	return count >= 0 && count <= 1048576 ? S_OK : STG_E_INVALIDHEADER;
+}
+
+inline HRESULT Write_Native_Object(IStream *stream, const void *object, ULONG size)
+{
+	if (!object || !size) return E_INVALIDARG;
+	SwizzleID id = reinterpret_cast<SwizzleID>(object);
+	HRESULT result = Write_Exact(stream, &id, sizeof(id));
+	return FAILED(result) ? result : Write_Exact(stream, object, size);
+}
+
+inline HRESULT Read_Native_Object(IStream *stream, void *object, ULONG size)
+{
+	if (!object || !size || size > 64 * 1024 * 1024) return E_INVALIDARG;
+	SwizzleID id = 0;
+	HRESULT result = Read_Exact(stream, &id, sizeof(id));
+	if (FAILED(result)) return result;
+	if (!id) return STG_E_INVALIDHEADER;
+	try {
+		std::vector<unsigned char> image(size);
+		result = Read_Exact(stream, image.data(), size);
+		if (FAILED(result)) return result;
+		result = Swizzler.Here_I_Am(id, object);
+		if (FAILED(result)) return result;
+		std::memcpy(object, image.data(), size);
+		return S_OK;
+	} catch (const std::bad_alloc &) { return E_OUTOFMEMORY; }
 }
 
 template<class T>

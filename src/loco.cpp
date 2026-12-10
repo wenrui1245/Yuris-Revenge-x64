@@ -16,6 +16,9 @@
 #include "globals.h"
 #include "map.h"
 #include "swizzle.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "persiststream.h"
+#endif
 #include "tactical.h"
 #include "fire.hh"
 #include "move.hh"
@@ -195,6 +198,11 @@ LONG STDMETHODCALLTYPE LocomotionClass::QueryInterface(REFIID riid, LPVOID *ppvO
 // FUNCTION: GAMEMD 0x0055AA60
 HRESULT STDMETHODCALLTYPE LocomotionClass::Save(IStream * stream, BOOL cleardirty)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HRESULT result = Write_Native_Object(stream, this, Fetch_Object_Size());
+	if (SUCCEEDED(result) && cleardirty) Dirty = false;
+	return result;
+#else
 	if (stream == NULL) {
 		return(E_POINTER);
 	}
@@ -216,11 +224,21 @@ HRESULT STDMETHODCALLTYPE LocomotionClass::Save(IStream * stream, BOOL cleardirt
 		return(result);
 	}
 	return(result);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0055AAC0
 HRESULT STDMETHODCALLTYPE LocomotionClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	LONG references = RefCount;
+	HRESULT result = Read_Native_Object(stream, this, Fetch_Object_Size());
+	if (FAILED(result)) return result;
+	RefCount = references;
+	result = Swizzler.Swizzle(reinterpret_cast<void **>(&LinkedTo));
+	if (FAILED(result)) return result;
+	return Swizzler.Swizzle(reinterpret_cast<void **>(&Owner));
+#else
 	if (stream == NULL) {
 		return(E_POINTER);
 	}
@@ -244,6 +262,7 @@ HRESULT STDMETHODCALLTYPE LocomotionClass::Load(IStream * stream)
 		return(result);
 	}
 	return(result);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0055AB40

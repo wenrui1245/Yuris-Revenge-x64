@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "../modern/dialog_data.h"
+#endif
 #include "keyboard.h"
 #include "_keyboar.h"
 #include "rect.h"
@@ -65,7 +68,11 @@ namespace UI {
 }
 #include "mouse.h"
 #include "_map.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+extern INT_PTR CALLBACK Restate_Mission_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 extern int CALLBACK Restate_Mission_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 
 // FUNCTION: GAMEMD 0x0065F520
 void __fastcall Restate_Mission(ScenarioClass * scen)
@@ -96,12 +103,22 @@ void __fastcall Restate_Mission(ScenarioClass * scen)
 		}
 		RestateText = text;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int result = 0;
+#else
 		int result;
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		HWND dialog = UI::BeginDialogWithContext(0x10c, Restate_Mission_Dialog_Proc, 0, &result);
+#else
 		HWND dialog = UI::BeginDialog(0x10c, Restate_Mission_Dialog_Proc, 0);
+#endif
 		UserInputLocked = true;
 		Keyboard->WWKeyboardClass::Clear();
 		if (dialog != NULL) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			SetWindowLongA(dialog, DWL_USER, (LONG)&result);
+#endif
 			OwnerDraw::Display_Dialog(dialog);
 			result = 0;
 			while (true) {
@@ -123,16 +140,33 @@ void __fastcall Restate_Mission(ScenarioClass * scen)
 }
 
 // FUNCTION: GAMEMD 0x0065F710
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Restate_Mission_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 int CALLBACK Restate_Mission_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, 0x423)) return TRUE;
+	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	int rc = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 	if (rc != 0) {
 		return rc;
 	}
 	switch (message) {
 		case WM_COMMAND:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (LOWORD(wparam) == 0x423 && HIWORD(wparam) == 0) {
+#else
 			if (GetDlgCtrlID((HWND)lparam) == 0x423 && HIWORD(wparam) == 0) {
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (auto * result = DialogData::Context<int>(window)) *result = 0x423;
+#else
 				*(int *)GetWindowLong(window, DWL_USER) = 0x423;
+#endif
 			}
 			break;
 		case 0x497:

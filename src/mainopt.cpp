@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "../modern/dialog_data.h"
+#endif
 #include "windlg.h"
 
 #include "mainopt.h"
@@ -78,11 +81,25 @@
 GameOptionsClass TempOptions;
 
 // FUNCTION: GAMEMD 0x0055F980
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Mode_Prompt_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK Mode_Prompt_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, 0x6CA)) return TRUE;
+	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	int rc = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 	if (rc == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int * result = DialogData::Context<int>(window);
+		if (!result) return FALSE;
+#else
 		int * result = (int *)GetWindowLong(window, DWL_USER);
+#endif
 		switch (message) {
 			case WM_COMMAND:
 				switch (LOWORD(wparam)) {
@@ -118,9 +135,15 @@ bool Mode_Prompt_Dialog(void)
 {
 	int res = -1;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HWND dialog = UI::BeginDialogWithContext(0xD9, Mode_Prompt_Dialog_Proc, 0, &res);
+#else
 	HWND dialog = UI::BeginDialog(0xD9, (DLGPROC)Mode_Prompt_Dialog_Proc, 0);
+#endif
 	if (dialog != NULL) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		SetWindowLong(dialog, DWL_USER, (LONG)&res);
+#endif
 		OwnerDraw::Display_Dialog(dialog);
 
 		while (res < 0) {
@@ -192,8 +215,16 @@ void Apply_Game_Settings(HWND window)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK FUN_0055FDB0(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 BOOL CALLBACK FUN_0055FDB0(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK IPX_Options_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 BOOL CALLBACK IPX_Options_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 
 // FUNCTION: GAMEMD 0x0055FC80
 void Main_Options_Dialog(void)
@@ -209,9 +240,21 @@ void Main_Options_Dialog(void)
 		do {
 			TempOptions = Options;
 			rc = -1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			handle = UI::BeginDialogWithContext(0xD5, FUN_0055FDB0, 0, &rc);
+#else
 			handle = UI::BeginDialog(0xD5, (DLGPROC)FUN_0055FDB0, 0);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!handle) {
+				GameActive = old_game_active;
+				return;
+			}
+#endif
 		} while (handle == NULL);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		SetWindowLong(handle, DWL_USER, (LONG)&rc);
+#endif
 		OwnerDraw::Display_Dialog(handle);
 
 		while (rc < 0) {
@@ -228,9 +271,15 @@ void Main_Options_Dialog(void)
 			case 0x5CD:
 				in_rc = -1;
 				Session.Read_MultiPlayer_Settings();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				handle = UI::BeginDialogWithContext(0xD7, IPX_Options_Proc, 0, &in_rc);
+#else
 				handle = UI::BeginDialog(0xD7, (DLGPROC)IPX_Options_Proc, 0);
+#endif
 				if (handle) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 					SetWindowLong(handle, DWL_USER, (LONG)&in_rc);
+#endif
 					OwnerDraw::Display_Dialog(handle);
 
 					while (in_rc < 0) {
@@ -265,14 +314,28 @@ extern char const * DAT_0082A260[];
 extern int FUN_00407000(void);
 
 // FUNCTION: GAMEMD 0x0055FDB0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK FUN_0055FDB0(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK FUN_0055FDB0(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
 	static int * _modes = NULL;
 	static int _current_mode = -1;
 	static bool _initialized = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, 0x686)) return TRUE;
+	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	int rc = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 	if (rc == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int * result = DialogData::Context<int>(window);
+		if (!result) return FALSE;
+#else
 		int * result = (int *)GetWindowLong(window, DWL_USER);
+#endif
 		switch (message) {
 			case WM_COMMAND:
 				switch (LOWORD(wparam)) {
@@ -286,7 +349,11 @@ BOOL CALLBACK FUN_0055FDB0(HWND window, UINT message, WPARAM wparam, LPARAM lpar
 						if (HIWORD(wparam) == 0) {
 							delete [] _modes;
 							_modes = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							*result = 0x5CB;
+#else
 							*(int *)GetWindowLong(window, DWL_USER) = 0x5CB;
+#endif
 						}
 						break;
 					case 0x6ED:
@@ -439,7 +506,11 @@ extern CCINIClass RA2MDINI;
 bool __fastcall Focus_Next_Tab_Item(HWND window, bool previous);
 
 // FUNCTION: GAMEMD 0x00560480
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK IPX_Options_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK IPX_Options_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
 	static int _current_ipx = -1;
 
@@ -450,10 +521,20 @@ BOOL CALLBACK IPX_Options_Proc(HWND window, UINT message, WPARAM wparam, LPARAM 
 	char socket_string[16];
 	char addr_string[32];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, IDCANCEL)) return TRUE;
+	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	int rc = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 
 	if (rc == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		result = DialogData::Context<int>(window);
+		if (!result) return FALSE;
+#else
 		result = (int *)GetWindowLong(window, DWL_USER);
+#endif
 
 		switch (message) {
 			case 0x497: {
@@ -789,7 +870,11 @@ bool Change_Display_Mode(int width, int height)
 	return(true);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Confirm_Mode_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 BOOL CALLBACK Confirm_Mode_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 void __fastcall Darken_Surface(Surface * surface, bool flag);
 
 // FUNCTION: GAMEMD 0x00561180
@@ -811,9 +896,20 @@ bool Test_Display_Mode_Dialog(int width, int height)
 	Show_Mouse();
 	Darken_Surface(NULL, true);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HWND dialog = UI::BeginDialogWithContext(0xD9, Confirm_Mode_Dialog_Proc, 0, &rc);
+	if (!dialog) {
+		Change_Display_Mode(Options.ScreenWidth, Options.ScreenHeight);
+		LogicalSurface = HiddenSurface;
+		return false;
+	}
+#else
 	HWND dialog = UI::BeginDialog(0xD9, (DLGPROC)Confirm_Mode_Dialog_Proc, 0);
+#endif
 	if (dialog) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		SetWindowLong(dialog, DWL_USER, (LONG)&rc);
+#endif
 		OwnerDraw::Display_Dialog(dialog);
 
 		CDTimerClass<SystemTimerClass> timer = 10 * TIMER_SECOND;
@@ -843,11 +939,25 @@ bool Test_Display_Mode_Dialog(int width, int height)
 }
 
 // FUNCTION: GAMEMD 0x00561350
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Confirm_Mode_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK Confirm_Mode_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, 0x6CA)) return TRUE;
+	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	int rc = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 	if (rc == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int * result = DialogData::Context<int>(window);
+		if (!result) return FALSE;
+#else
 		int * result = (int *)GetWindowLong(window, DWL_USER);
+#endif
 		switch (message) {
 			case WM_COMMAND:
 				switch (LOWORD(wparam)) {
@@ -875,7 +985,11 @@ BOOL CALLBACK Confirm_Mode_Dialog_Proc(HWND window, UINT message, WPARAM wparam,
 
 
 // FUNCTION: GAMEMD 0x00561400
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Display_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK Display_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
 	enum {
 		MIN_WIDTH = 640,
@@ -891,12 +1005,22 @@ BOOL CALLBACK Display_Options_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 	static int _previous_mode = -1;
 	static bool _initialized = true;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, 0x686)) return TRUE;
+	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	int rc = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 	if (rc != 0) {
 		return(rc);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int * result = DialogData::Context<int>(window);
+	if (!result) return FALSE;
+#else
 	int * result = (int *)GetWindowLong(window, DWL_USER);
+#endif
 	switch (message) {
 		case WM_COMMAND:
 			switch (LOWORD(wparam)) {

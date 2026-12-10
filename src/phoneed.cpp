@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "../modern/dialog_data.h"
+#endif
 
 #include "phoneed.h"
 #include "geometry.h"
@@ -38,7 +41,11 @@ namespace UI {
 extern int __cdecl Phone_Compare(const void *p1, const void *p2);
 class PhoneEntryEdit
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		friend INT_PTR CALLBACK Edit_Phone_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 		friend BOOL CALLBACK Edit_Phone_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 	public:
 		PhoneEntryEdit(void) {};
 		bool Dialog(PhoneEntryClass *phone);
@@ -51,8 +58,16 @@ class PhoneEntryEdit
 		PhoneEntryClass * Phone;
 		SerialSettingsType TempSettings;
 };
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Phone_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 BOOL CALLBACK Phone_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Edit_Phone_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 BOOL CALLBACK Edit_Phone_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 namespace UI { HWND __fastcall BeginDialog(int resource, DLGPROC proc, int param); }
 
 // SYNTHETIC: GAMEMD 0x00630980 SYMBOL
@@ -88,12 +103,22 @@ namespace UI { HWND __fastcall BeginDialog(int resource, DLGPROC proc, int param
 // FUNCTION: GAMEMD 0x00630B90
 bool PhoneEdit::Dialog(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Changed = false;
+	RC = -1;
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	_Dialog = UI::BeginDialogWithContext(IDD_SERIAL_PHONE_LIST, Phone_Dialog_Proc, 0, this);
+#else
 	_Dialog = UI::BeginDialog(IDD_SERIAL_PHONE_LIST, (DLGPROC)Phone_Dialog_Proc, 0);
+#endif
 	if (_Dialog) {
 
 		Changed = false;
 		RC = -1;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		SetWindowLong(_Dialog, DWL_USER, (LONG)this);
+#endif
 
 		Build_Phone_Listbox();
 
@@ -119,14 +144,28 @@ bool PhoneEdit::Dialog(void)
 }
 
 // FUNCTION: GAMEMD 0x00630C10
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Phone_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK Phone_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
 	HWND handle;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, IDCANCEL)) return TRUE;
+	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	int rc = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 
 	if (rc == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		PhoneEdit * _this = DialogData::Context<PhoneEdit>(window);
+		if (!_this) return FALSE;
+#else
 		PhoneEdit * _this = (PhoneEdit *)GetWindowLong(window, DWL_USER);
+#endif
 
 		switch (message) {
 		case OD_SUBCLASSED:
@@ -453,12 +492,22 @@ bool PhoneEntryEdit::Dialog(PhoneEntryClass *phone)
 	if (phone == NULL) {
 		return(false);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Phone = phone;
+	RC = -1;
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	_Dialog = UI::BeginDialogWithContext(IDD_SERIAL_PHONE_ENTRY, Edit_Phone_Dialog_Proc, 0, this);
+#else
 	_Dialog = UI::BeginDialog(IDD_SERIAL_PHONE_ENTRY, (DLGPROC)Edit_Phone_Dialog_Proc, 0);
+#endif
 	if (_Dialog) {
 
 		Phone = phone;
 		RC = -1;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		SetWindowLong(_Dialog, DWL_USER, (LONG)this);
+#endif
 
 		Init();
 
@@ -479,16 +528,30 @@ bool PhoneEntryEdit::Dialog(PhoneEntryClass *phone)
 }
 
 // FUNCTION: GAMEMD 0x00631760
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Edit_Phone_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK Edit_Phone_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
 	wchar_t buffer[64];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, IDCANCEL)) return TRUE;
+	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	int rc;
 
 	rc = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 
 	if (rc == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		PhoneEntryEdit * _this = DialogData::Context<PhoneEntryEdit>(window);
+		if (!_this) return FALSE;
+#else
 		PhoneEntryEdit * _this = (PhoneEntryEdit *)GetWindowLong(window, DWL_USER);
+#endif
 
 		switch (message) {
 		case OD_SUBCLASSED:

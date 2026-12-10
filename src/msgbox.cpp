@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "../modern/dialog_data.h"
+#endif
 #include "msgbox.h"
 #include "_xmouse.h"
 #include "globals.h"
@@ -26,7 +29,11 @@ namespace UI {
 }
 
 bool On_WM_MOVING(HWND window, WPARAM wparam, LPARAM lparam);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Message_Box_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 BOOL CALLBACK Message_Box_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 void __fastcall Message_Box_On_WM_COMMAND(HWND window, int id, int control, int notify_code);
 int FUN_00ABFC18;
 int FUN_00ABFC1C;
@@ -55,9 +62,15 @@ int WWMessageBox::Process(wchar_t const * msg, wchar_t const * b1txt, wchar_t co
 		id = 0x120;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HWND dialog = UI::BeginDialogWithContext(id, Message_Box_Proc, 0, &retval);
+#else
 	HWND dialog = UI::BeginDialog(id, Message_Box_Proc, 0);
+#endif
 	if (dialog != NULL) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		SetWindowLong(dialog, DWL_USER, (LONG)&retval);
+#endif
 
 		if (hasmsg) {
 			HWND item = GetDlgItem(dialog, 0x5B0);
@@ -108,9 +121,18 @@ int WWMessageBox::Process(wchar_t const * msg, wchar_t const * b1txt, wchar_t co
 }
 
 // FUNCTION: GAMEMD 0x005D36A0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Message_Box_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK Message_Box_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, IDCANCEL)) return TRUE;
+	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	BOOL rc = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 
 	if (rc == FALSE) {
 		switch (message) {
@@ -135,7 +157,12 @@ BOOL CALLBACK Message_Box_Proc(HWND window, UINT message, WPARAM wparam, LPARAM 
 // FUNCTION: GAMEMD 0x005D3760
 void __fastcall Message_Box_On_WM_COMMAND(HWND window, int id, int control, int notify_code)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int * retval = DialogData::Context<int>(window);
+	if (!retval) return;
+#else
 	int * retval = (int *)GetWindowLong(window, DWL_USER);
+#endif
 
 	switch (id) {
 		case 1:

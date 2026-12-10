@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "../modern/dialog_data.h"
+#endif
 
 int Channel_Version(void);
 #include "modemgst.h"
@@ -83,7 +86,11 @@ wchar_t * __fastcall wcstrim(wchar_t * buffer);
 // SYNTHETIC: GAMEMD 0x005B4990 SYMBOL
 // _$E80
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Modem_Guest_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 BOOL CALLBACK Modem_Guest_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 
 // FUNCTION: GAMEMD 0x005B49B0
 bool ModemGuest::Dialog(void)
@@ -93,10 +100,16 @@ bool ModemGuest::Dialog(void)
 	DebugString("ModemGuest.Dialog(enter)\n");
 
 	RC = -1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	_Dialog = UI::BeginDialogWithContext(IDD_MODEM_GUEST, Modem_Guest_Dialog_Proc, 0, this);
+#else
 	_Dialog = UI::BeginDialog(IDD_MODEM_GUEST, Modem_Guest_Dialog_Proc, 0);
+#endif
 
 	if (_Dialog != NULL) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		SetWindowLong(_Dialog, DWL_USER, (LONG)this);
+#endif
 
 		InitDialog();
 		OwnerDraw::Display_Dialog(_Dialog);
@@ -146,12 +159,26 @@ bool ModemGuest::Dialog(void)
 }
 
 // FUNCTION: GAMEMD 0x005B4B10
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Modem_Guest_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK Modem_Guest_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, IDCANCEL)) return TRUE;
+	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	int rc = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 
 	if (rc == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ModemGuest * _this = DialogData::Context<ModemGuest>(window);
+		if (!_this) return FALSE;
+#else
 		ModemGuest * _this = (ModemGuest *)GetWindowLong(window, DWL_USER);
+#endif
 
 		switch (message) {
 			case WM_COMMAND: {

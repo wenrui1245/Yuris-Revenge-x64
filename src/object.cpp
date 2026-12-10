@@ -1100,7 +1100,7 @@ HRESULT STDMETHODCALLTYPE ObjectClass::Load(IStream * stream)
 		Swizzle_Pointer(&Next);
 		Swizzle_Pointer(&Tag);
 		Swizzle_Pointer(&AttachedBomb);
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Swizzle_Pointer(&unknown_18);
 #else
 		Swizzle_Pointer((void **)&unknown_18);

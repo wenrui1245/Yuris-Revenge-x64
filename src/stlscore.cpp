@@ -4,7 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "dialog_data.h"
 #endif
 #include "house.h"
@@ -61,10 +61,10 @@ void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *
 void __fastcall FUN_0072D300(int side);
 void FUN_0072D350(void);
 void __fastcall FUN_0072E9F0(Surface * surface, Rect const * rect);
-#ifndef YR_MODERN_BUILD
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 int __fastcall FUN_0060D380(int resource, DLGPROC proc, bool focus);
 #endif
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 INT_PTR CALLBACK Score_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 #else
 int CALLBACK Score_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
@@ -92,14 +92,14 @@ void STLScoreScreen::Present(void)
 	FUN_0072D300(Scen->PlayerSideIndex);
 	Rect rect(0, 0, VideoModeWidth, VideoModeHeight);
 	FUN_0072E9F0(HiddenSurface, &rect);
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Update_Visible_Surface(true, HiddenSurface, nullptr);
 #else
 	Update_Visible_Surface(true, HiddenSurface, false);
 #endif
 	FUN_0060D380(0x103, Score_Dialog_Proc, false);
 	FUN_0072E9F0(HiddenSurface, &rect);
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Update_Visible_Surface(true, HiddenSurface, nullptr);
 #else
 	Update_Visible_Surface(true, HiddenSurface, false);
@@ -133,13 +133,13 @@ extern HouseClass ** DAT_00A8022C;
 extern int DAT_00A80238;
 
 // FUNCTION: GAMEMD 0x006C8FF0
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 INT_PTR CALLBACK Score_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 #else
 int CALLBACK Score_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 #endif
 {
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (DialogData::Handle_Close_Command(window, message, wparam, 0x423)) return TRUE;
 	INT_PTR handled = UI::StandardDialogProc(window, message, wparam, lparam);
 #else
@@ -148,7 +148,7 @@ int CALLBACK Score_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM 
 	if (handled) {
 		return handled;
 	}
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	auto* result = DialogData::Context<INT_PTR>(window);
 	if (message == WM_COMMAND && !result) return FALSE;
 #else

@@ -1,6 +1,6 @@
 # Dialog context and results
 
-The migrated dialogs install a pointer-sized context in `DWLP_USER`
+The migrated x64 dialogs install a pointer-sized context in `DWLP_USER`
 before running their `WM_INITDIALOG` callback. They use native `DLGPROC`
 return types, including when the shared handler returns a brush handle.
 The common modeless dialog runner returns an `INT_PTR`, so it can return a
@@ -14,8 +14,7 @@ updates the caller's result, then the usual owner code destroys the dialog.
 
 ## Run the standalone check
 
-Run from the repository root in the x86 and x64 Visual Studio Developer
-PowerShells.
+Run from the repository root in an x64 Visual Studio Developer PowerShell.
 
 ```powershell
 $dialogCheckDir = "build/dialog-data-$env:VSCMD_ARG_TGT_ARCH"

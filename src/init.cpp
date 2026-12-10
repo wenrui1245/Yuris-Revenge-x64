@@ -6,7 +6,7 @@
 #include "always.h"
 #include "init.h"
 #include "firewall.h"
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "dialog_data.h"
 #endif
 #include "_bench.h"
@@ -667,13 +667,13 @@ namespace UI {
 }
 
 // FUNCTION: GAMEMD 0x0052D640
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 INT_PTR CALLBACK Single_Player_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 #else
 BOOL CALLBACK Single_Player_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 #endif
 {
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (DialogData::Handle_Close_Command(window, message, wparam, 0x686)) return TRUE;
 	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
 #else
@@ -683,7 +683,7 @@ BOOL CALLBACK Single_Player_Dialog_Proc(HWND window, UINT message, WPARAM wparam
 		return rc;
 	}
 
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	auto* result = DialogData::Context<INT_PTR>(window);
 	if (message == WM_COMMAND && !result) return FALSE;
 #else
@@ -734,13 +734,13 @@ BOOL CALLBACK Single_Player_Dialog_Proc(HWND window, UINT message, WPARAM wparam
 }
 
 // FUNCTION: GAMEMD 0x0052D790
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 INT_PTR CALLBACK FUN_0052D790(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 #else
 BOOL CALLBACK FUN_0052D790(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 #endif
 {
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (DialogData::Handle_Close_Command(window, message, wparam, 0x686)) return TRUE;
 	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
 #else
@@ -751,7 +751,7 @@ BOOL CALLBACK FUN_0052D790(HWND window, UINT message, WPARAM wparam, LPARAM lpar
 	}
 
 	{
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		auto* result = DialogData::Context<INT_PTR>(window);
 		if (message == WM_COMMAND && !result) return FALSE;
 #else
@@ -792,7 +792,7 @@ BOOL CALLBACK FUN_0052D790(HWND window, UINT message, WPARAM wparam, LPARAM lpar
 int DAT_00825C80 = -1;
 
 // FUNCTION: GAMEMD 0x0052D870
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 INT_PTR CALLBACK Movie_List_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 #else
 BOOL CALLBACK Movie_List_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
@@ -800,7 +800,7 @@ BOOL CALLBACK Movie_List_Dialog_Proc(HWND window, UINT message, WPARAM wparam, L
 {
 	bool changed = false;
 	HWND list = GetDlgItem(window, 0x744);
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (DialogData::Handle_Close_Command(window, message, wparam, 0x686)) return TRUE;
 	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
 #else
@@ -810,7 +810,7 @@ BOOL CALLBACK Movie_List_Dialog_Proc(HWND window, UINT message, WPARAM wparam, L
 		return rc;
 	}
 
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	auto* result = DialogData::Context<INT_PTR>(window);
 #else
 	int * result = (int *)GetWindowLong(window, 8);
@@ -853,7 +853,7 @@ BOOL CALLBACK Movie_List_Dialog_Proc(HWND window, UINT message, WPARAM wparam, L
 		int sel = SendMessage(list, LB_GETCURSEL, 0, 0);
 		DAT_00825C80 = sel;
 		if (sel != -1) {
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			LRESULT data = SendMessage(list, LB_GETITEMDATA, sel, 0);
 #else
 			int data = SendMessage(list, LB_GETITEMDATA, sel, 0);
@@ -908,7 +908,7 @@ namespace UI {
 	bool __fastcall Updated(void);
 }
 
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 INT_PTR CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 #else
 BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
@@ -918,7 +918,7 @@ bool Start_Network_Session(void);
 int __fastcall FUN_0077B2A0(bool returning);
 void FUN_0072D9A0(void);
 void FUN_0072DAA0(void);
-#ifndef YR_MODERN_BUILD
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 int __fastcall FUN_0060D380(int resource, DLGPROC proc, bool focus);
 #endif
 void __fastcall FUN_0053F1F0(int value);
@@ -955,7 +955,7 @@ static CampaignType Choose_Campaign(void)
 	DAT_00A8F300.Init();
 	DAT_00A8F7A0 = 0;
 	DAT_00A8F7A8 = 0;
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	HWND dialog = UI::BeginDialogWithContext(0x94, Campaign_Choice_Dialog_Proc, 0, &pick);
 	if (dialog != nullptr) {
 #else
@@ -1105,7 +1105,11 @@ restart:
 
 				case 1:
 					Game::ObserverMode = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					selection = static_cast<int>(FUN_0060D380(0x100, Single_Player_Dialog_Proc, true));
+#else
+					selection = FUN_0060D380(0x100, Single_Player_Dialog_Proc, true);
+#endif
 					break;
 
 				case 2:
@@ -1121,7 +1125,11 @@ restart:
 					break;
 
 				case 4:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					selection = static_cast<int>(FUN_0060D380(0x101, FUN_0052D790, true));
+#else
+					selection = FUN_0060D380(0x101, FUN_0052D790, true);
+#endif
 					break;
 
 				case 5:
@@ -1536,13 +1544,13 @@ static inline HWND Child_At(HWND window, LPARAM lparam)
 }
 
 // FUNCTION: GAMEMD 0x0052EC00
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 INT_PTR CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 #else
 BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 #endif
 {
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (DialogData::Handle_Close_Command(window, message, wparam, 0x686)) return TRUE;
 	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
 #else
@@ -1565,7 +1573,7 @@ BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 		case WM_COMMAND:
 			switch (LOWORD(wparam)) {
 				case 0x686: {
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					auto* pick = DialogData::Context<CampaignPick>(window);
 #else
 					CampaignPick * pick = (CampaignPick *)GetWindowLong(window, 8);
@@ -1580,7 +1588,7 @@ BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 
 				case 0x40E:
 					if (HIWORD(wparam) == 0) {
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						auto* pick = DialogData::Context<CampaignPick>(window);
 #else
 						CampaignPick * pick = (CampaignPick *)GetWindowLong(window, 8);
@@ -1658,7 +1666,7 @@ BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 			if (child) {
 				int id = GetDlgCtrlID(child);
 				if (child == DAT_00A8F7B0) {
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					auto* pick = DialogData::Context<CampaignPick>(window);
 #else
 					CampaignPick * pick = (CampaignPick *)GetWindowLong(window, 8);
@@ -2594,7 +2602,7 @@ char DAT_00A8F520[128];
 char DAT_00A8F394[128];
 
 // FUNCTION: GAMEMD 0x00531A00
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 INT_PTR CALLBACK Version_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 #else
 BOOL CALLBACK Version_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
@@ -2609,7 +2617,7 @@ BOOL CALLBACK Version_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPAR
 	int cpu_type;
 	bool mmx;
 
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (DialogData::Handle_Close_Command(window, message, wparam, IDCANCEL)) return TRUE;
 	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
 #else
@@ -2619,7 +2627,7 @@ BOOL CALLBACK Version_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPAR
 		return rc;
 	}
 
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	res = DialogData::Context<int>(window);
 	if (message == WM_COMMAND && !res) return FALSE;
 #else
@@ -2681,7 +2689,7 @@ void Version_Dialog(void)
 	HWND dialog;
 	int res = 0;
 
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	dialog = UI::BeginDialogWithContext(0xD4, Version_Dialog_Proc, 0, &res);
 	if (dialog != nullptr) {
 #else
@@ -2733,7 +2741,7 @@ static bool Cheat_Key_Process(char chr)
 	return(false);
 }
 
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 INT_PTR CALLBACK Main_Menu_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 #else
 BOOL CALLBACK Main_Menu_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
@@ -2747,7 +2755,7 @@ int Main_Menu(unsigned int timeout)
 
 	CD::Set_Required_Disk(DISK_ANY);
 
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	dialog = UI::BeginDialogWithContext(0xE2, Main_Menu_Dialog_Proc, 0, &retval);
 	if (dialog != nullptr) {
 #else
@@ -2792,7 +2800,7 @@ int Main_Menu(unsigned int timeout)
 }
 
 // FUNCTION: GAMEMD 0x00531F60
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 INT_PTR CALLBACK Main_Menu_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 #else
 BOOL CALLBACK Main_Menu_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
@@ -2800,7 +2808,7 @@ BOOL CALLBACK Main_Menu_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LP
 {
 	int * res;
 
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (DialogData::Handle_Close_Command(window, message, wparam, 0x3EE)) return TRUE;
 	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
 #else
@@ -2810,7 +2818,7 @@ BOOL CALLBACK Main_Menu_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LP
 		return(rc);
 	}
 
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	res = DialogData::Context<int>(window);
 	if (message == WM_COMMAND && !res) return FALSE;
 #else

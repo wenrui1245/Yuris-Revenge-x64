@@ -5,7 +5,7 @@ manager. Registering a nonzero ID immediately clears the supplied
 `void **` slot. In an x64 build the former four-byte field was too small
 for that write and the next four bytes held `RefCount`.
 
-The modern declaration uses `void *` storage and the load path passes its
+The modern x64 declaration uses `void *` storage and the load path passes its
 address directly. The field keeps its existing name and registration
 behavior. Its width and following member offsets in the x64 layout now
 follow the pointer-sized field.
@@ -18,12 +18,11 @@ follow the pointer-sized field.
 The standalone check uses the actual class declaration and swizzle
 manager. It checks that clearing the slot and resolving a low-address
 reference token preserve an adjacent four-byte reference count.
-Configure the [modern build](BUILD.md) first to generate the headers,
-then run this from the repository root in the matching Visual Studio
-Developer PowerShell.
+Configure the [modern x64 build](BUILD.md) first to generate the headers,
+then run this from the repository root in an x64 Visual Studio Developer
+PowerShell.
 
 ```powershell
-# Use build/v145-win32 in the x86 Developer PowerShell.
 $swizzleCheckDir = 'build/v145-x64'
 $swizzleHeaders = "$swizzleCheckDir/legacy-headers"
 cl /nologo /W1 /EHsc /std:c++20 /DNDEBUG /DWIN32 /DYR_MODERN_BUILD "/I$swizzleHeaders" "/Fo$swizzleCheckDir/" "/Fe$swizzleCheckDir/swizzle_slot_check.exe" modern/swizzle_slot_check.cpp src/swizzle.cpp /link uuid.lib

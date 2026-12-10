@@ -1,6 +1,6 @@
 # Window data and subclass procedures
 
-The modern build uses pointer-sized Win32 APIs to read parent and owner
+The modern x64 build uses pointer-sized Win32 APIs to read parent and owner
 handles, store owner-draw control data, and install and restore window
 procedures. The owner-draw cleanup restores its previous procedure while
 it owns the top of the subclass chain. An explicit cleanup retains the old
@@ -8,8 +8,7 @@ handler state if a later subclass is still installed.
 
 ## Verify with hidden test windows
 
-Run from the repository root in each of the x86 and x64 Visual Studio
-Developer PowerShells.
+Run from the repository root in an x64 Visual Studio Developer PowerShell.
 
 ```powershell
 $windowCheckDir = "build/window-data-$env:VSCMD_ARG_TGT_ARCH"
@@ -23,8 +22,6 @@ and forwards a message through the saved window procedure before restoring
 it. On x64 the pointer is backed by memory above 4 GiB with its low 32 bits
 zero. It also checks cleanup with a later subclass still attached.
 
-`winfix.cpp` and `ownrdraw.cpp` compile as individual files with v145 on
-both architectures. The Win32 file check uses `/Gr` for the existing
-fastcall declarations. See [Dialog context and results](DIALOG-DATA.md) for
-the separate dialog-data work. The full game window lifecycle still needs
-runtime validation.
+`winfix.cpp` and `ownrdraw.cpp` compile as individual files with the x64
+v145 toolset. See [Dialog context and results](DIALOG-DATA.md) for dialog
+state. The full game window lifecycle still needs runtime validation.

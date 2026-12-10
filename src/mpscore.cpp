@@ -4,7 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "dialog_data.h"
 #endif
 #include "rect.h"
@@ -62,10 +62,10 @@ void __fastcall FUN_0072D730(int side);
 void FUN_0072D780(void);
 void __fastcall FUN_0072EAD0(Surface * surface, Rect const * rect);
 void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *rect);
-#ifndef YR_MODERN_BUILD
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 int __fastcall FUN_0060D380(int resource, DLGPROC proc, bool focus);
 #endif
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 INT_PTR CALLBACK FUN_005C9B10(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 #else
 int CALLBACK FUN_005C9B10(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
@@ -97,14 +97,14 @@ void MPScoreScreen::Present(void)
 	FUN_0072D730(Scen->PlayerSideIndex);
 	Rect rect(0, 0, VideoModeWidth, VideoModeHeight);
 	FUN_0072EAD0(HiddenSurface, &rect);
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Update_Visible_Surface(true, HiddenSurface, nullptr);
 #else
 	Update_Visible_Surface(true, HiddenSurface, false);
 #endif
 	FUN_0060D380(0x108, FUN_005C9B10, false);
 	FUN_0072EAD0(HiddenSurface, &rect);
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Update_Visible_Surface(true, HiddenSurface, nullptr);
 #else
 	Update_Visible_Surface(true, HiddenSurface, false);
@@ -247,7 +247,7 @@ static const int DAT_0082FDFC[2] = { 0x790, 0x791 };
 static const int DAT_0082FE04[8] = { 0x78f, 0x792, 0x793, 0x794, 0x795, 0x796, 0x797, 0x798 };
 
 // FUNCTION: GAMEMD 0x005C9B10
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 INT_PTR CALLBACK FUN_005C9B10(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 #else
 int CALLBACK FUN_005C9B10(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
@@ -258,7 +258,7 @@ int CALLBACK FUN_005C9B10(HWND window, UINT message, WPARAM wparam, LPARAM lpara
 	RECT last;
 	HWND item;
 	int i;
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (DialogData::Handle_Close_Command(window, message, wparam, 0x6d1)) return TRUE;
 	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
 #else
@@ -267,7 +267,7 @@ int CALLBACK FUN_005C9B10(HWND window, UINT message, WPARAM wparam, LPARAM lpara
 	if (rc != 0) {
 		return rc;
 	}
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	auto* result = DialogData::Context<INT_PTR>(window);
 	if (message == WM_COMMAND && !result) return FALSE;
 #else

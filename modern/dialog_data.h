@@ -57,7 +57,7 @@ inline HWND Create_With_Context(HINSTANCE instance, LPCDLGTEMPLATE layout, HWND 
 
 } // namespace DialogData
 
-#ifdef YR_MODERN_BUILD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 namespace UI {
 HWND __fastcall BeginDialogWithContext(int resource, DLGPROC proc, int param, void* context);
 INT_PTR __fastcall StandardDialogProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);

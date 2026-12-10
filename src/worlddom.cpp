@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "../modern/dialog_data.h"
+#endif
 #include "misc.h"
 
 #include "worlddom.h"
@@ -181,15 +184,33 @@ int __fastcall Run_Dialog_Control(int resource, DLGPROC proc, OwnerDraw::DialogC
 void FUN_00607FD0(HWND dialog);
 
 // FUNCTION: GAMEMD 0x007AF6C0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Faction_Select_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK Faction_Select_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, 0x686)) return TRUE;
+#endif
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	if (message == WM_INITDIALOG && lparam != 0) {
 		SetWindowLong(window, DWL_USER, ((LONG *)lparam)[1]);
 	}
+#endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	int rc = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 	if (rc == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		WorldDominationTour::FactionSelectDialogControl * control = DialogData::Context<WorldDominationTour::FactionSelectDialogControl>(window);
+		if (!control) return FALSE;
+#else
 		WorldDominationTour::FactionSelectDialogControl * control = (WorldDominationTour::FactionSelectDialogControl *)GetWindowLong(window, DWL_USER);
+#endif
 
 		switch (message) {
 			case WM_NCHITTEST: {

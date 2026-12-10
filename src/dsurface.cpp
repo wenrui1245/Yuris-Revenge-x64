@@ -440,11 +440,16 @@ bool DSurface::Blit_From(Rect const & destrect, Surface const & ssource, Rect co
 bool DSurface::Blit_From(Rect const & dcliprect, Rect const & destrect, Surface const & ssource, Rect const & scliprect, Rect const & sourcerect, bool trans, bool unknown)
 {
 	if (!dcliprect.Is_Valid() || !scliprect.Is_Valid() || !destrect.Is_Valid() || !sourcerect.Is_Valid()) return(false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	bool use_xsurface = !ssource.Is_Direct_Draw() || ssource.Is_Locked() || trans
+		|| Bytes_Per_Pixel() != ssource.Bytes_Per_Pixel();
+#else
 	bool use_xsurface = false;
 	DSurface & dsource = (DSurface &)ssource;
 	if (!ssource.Is_Direct_Draw() == true || dsource.Is_Locked() == true || trans == true || Bytes_Per_Pixel() != ssource.Bytes_Per_Pixel()) {
 		use_xsurface = true;
 	}
+#endif
 	if (IsPrimary == true && WindowedMode == true) {
 		unknown = false;
 	}
@@ -456,7 +461,11 @@ bool DSurface::Blit_From(Rect const & dcliprect, Rect const & destrect, Surface 
 		return(false);
 	}
 	if (use_xsurface == true) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		return(BASECLASS::Blit_From(dcliprect, destrect, ssource, scliprect, sourcerect, trans, true));
+#else
 		return(BASECLASS::Blit_From(destrect, ssource, sourcerect, trans, true));
+#endif
 	}
 	DSurface const & source = (DSurface const &)ssource;
 	Rect drect = destrect;

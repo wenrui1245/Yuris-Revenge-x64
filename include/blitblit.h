@@ -19,7 +19,11 @@ class BlitPlain : public Blitter {
 	public:
 		virtual void BlitForward(void * dest, void const * source, int length, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 1000, int warp_offset = 0) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			std::memmove(dest, source, length * sizeof(T));
+#else
 			memcpy(dest, source, length*sizeof(T));
+#endif
 		}
 		virtual void BlitBackward(void * dest, void const * source, int length, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 1000) const override
 		{
@@ -27,7 +31,11 @@ class BlitPlain : public Blitter {
 		}
 		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, unsigned short tint) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			std::memmove(dest, source, length * sizeof(T));
+#else
 			memcpy(dest, source, length*sizeof(T));
+#endif
 		}
 		virtual void Blit_Move_Tinted(void * dest, void const * source, int length, int z_min, void * z_buff, void * a_buff, int alpha_level, unsigned short tint) const override
 		{
@@ -40,17 +48,42 @@ class BlitTrans : public Blitter {
 	public:
 		virtual void BlitForward(void * dest, void const * source, int length, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 1000, int warp_offset = 0) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			CopyRow(dest, source, length, false);
+#else
 			for (int index = 0; index < length; index++) {
 				T color = *(T const *)source;
 				source = ((T *)source) + 1;
 				if (color != 0) *((T *)dest) = color;
 				dest = ((T *)dest) + 1;
 			}
+#endif
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		virtual void BlitBackward(void * dest, void const * source, int length, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 1000) const override {CopyRow(dest, source, length, true);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, unsigned short tint) const override {CopyRow(dest, source, length, false);}
+		virtual void Blit_Move_Tinted(void * dest, void const * source, int length, int z_min, void * z_buff, void * a_buff, int alpha_level, unsigned short tint) const override {CopyRow(dest, source, length, true);}
+
+	private:
+		static void CopyRow(void* dest, const void* source, int length, bool reverse)
+		{
+			auto* target = static_cast<unsigned char*>(dest);
+			const auto* input = static_cast<const unsigned char*>(source);
+			for (int i = 0; i < length; ++i) {
+				const auto offset = (reverse ? length - 1 - i : i) * sizeof(T);
+				T pixel;
+				std::memcpy(&pixel, input + offset, sizeof(pixel));
+				if (pixel != 0) {
+					std::memcpy(target + offset, &pixel, sizeof(pixel));
+				}
+			}
+		}
+#else
 		virtual void BlitBackward(void * dest, void const * source, int length, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 1000) const override {BlitForward(dest, source, length, z_min, z_buff, a_buff, alpha_level);}
 		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, unsigned short tint) const override {BlitForward(dest, source, length, z_min, z_buff, a_buff, alpha_level);}
 		virtual void Blit_Move_Tinted(void * dest, void const * source, int length, int z_min, void * z_buff, void * a_buff, int alpha_level, unsigned short tint) const override {BlitForward(dest, source, length, z_min, z_buff, a_buff, alpha_level);}
+#endif
 };
 
 template<class T>

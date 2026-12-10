@@ -14,15 +14,9 @@
 | [`convert.asm`](../src/ra2asm/convert.asm) 的 `BlitTransLucent50<unsigned short>::BlitForward`（`00492830`） | [`ConvertClass::Create_Blitters`](../src/convert.cpp) 初始化 16 位 `Translucent2Blitter`。原版通过虚表调用，输入为 8 位索引、16 位转换表和混合掩码，输出为 16 位画面。索引 0 保留目标像素，其余像素分别移位、掩码后相加。 | [C++ 模板](../include/blitblit.h)已提供实现。v145 编译的 `convert.obj` 定义了 x64 方法。4,096 组正长度行对照使用仓库的 x86 MASM 例程，输出逐字节一致，含四种掩码和行两侧的保护像素。 |
 | [`Iso_Blit_Asm2`](../src/isoasm.asm)（`007C61CF`） | [`IsometricTileTypeClass::Draw_Tile`](../src/isotype.cpp) 的附加图块带深度路径。输入是源索引、源深度、着色查表、跨度与行距，以及 Alpha 和深度环形缓冲。输出为通过深度比较的 16 位像素与新深度。 | [`Raster::DrawIsoExtraWithDepth`](iso_extra_blit.cpp)已接入现代源码分支。独立测试覆盖两张缓冲分别回绕和深度边界。 |
 | 软件填充、透明复制、调色板映射与 Alpha/深度绘制 | [`XSurface`](../src/xsurface.cpp)、[`blit.cpp`](../src/blit.cpp)及[软件逐行填充](raster_rows.h)已使用 C++ 路径。填充接收目标地址、字节行距、宽高和像素值。透明复制和映射按源行长度处理，Alpha 与深度路径按各自缓冲宽度和地址回绕。 | `yr_raster_check` 在 x64 和 Win32 对照构建均通过，覆盖未对齐填充、负行距、透明索引、映射及跨缓冲边界。 |
-| 游戏表面的矩形裁剪 | [`DSurface::Blit_From`](../src/dsurface.cpp)、`XSurface::Blit_From`、`XSurface::Prep_For_Blit`、`RLE_Blit` 调用 C++ `Blit_Clip`。它按源与目标裁剪窗同步裁剪等尺寸矩形并返回可见性。不同尺寸的输入走各自求交。 | 原版直接调用与 x64 对象文件的符号一致。`dsurface.cpp`、`xsurface.cpp`、`blit.cpp` 均可单文件编译。成对裁剪与同一表面重叠复制仍需对照。 |
+| X03-02f 矩形裁剪与软件复制 | [`XSurface::Prep_For_Blit`](../src/xsurface.cpp) 在 x64 中保留原裁剪窗口的坐标原点，并将同一像素范围裁入两端表面。[`DSurface::Blit_From`](../src/dsurface.cpp) 转入软件路径时传递两侧窗口。同一表面按实际位置选择行方向，[透明复制](../include/blitblit.h)在需要时从行尾开始。 | 8,192 组原点为零的拷贝在 Win32 和 x64 均与源像素快照一致。x64 额外通过 8,192 组窗口偏移与重叠对照。专项验证覆盖空区域、边界像素、非对齐缓冲、正负行距及 8 位到 16 位的逐行转换。用内存目标通过真实 `DSurface::Blit_From` 验证了软件回退。 |
 
 原版可见表面通过 [`ddraw.cpp`](../src/ddraw.cpp) 和 `DSurface` 管理。普通表面复制走 `IDirectDrawSurface::Blt` 或 `XSurface` 的软件路径，取决于表面类型、锁定、透明和像素宽度等条件。表面的创建、呈现和失效恢复属于 X03-03。
-
-## 完整绘制需要补齐的入口
-
-| 工作 | 函数和实际调用者 | 输入、输出与对照重点 |
-| --- | --- | --- |
-| X03-02f 矩形裁剪和软件复制回归 | 现有 `Blit_Clip` 及 `Bit_Blit` 软件入口。 | 验证空矩形、恰好触边、非零裁剪窗原点、未对齐缓冲和同表面正反方向重叠。还需核对 `DSurface` 降级到软件的短重载时，显式源与目标裁剪窗的处理。 |
 
 体素的六个原版汇编指针分别位于 `007DF7C0`、`007DF8C0`、`007DF9C0`、`007DFAE0`、`007DFC00`、`007DFD00`。原版 `VoxelDrawFunctions` 表位于 `00846840`。`Draw_Voxel_Regular_UNUSED_ASM` 和 `Draw_Voxel_Reverse_UNUSED_ASM` 不在该表中，未找到其他调用。
 
@@ -30,7 +24,7 @@
 
 | 原入口 | 核对结果与处理 |
 | --- | --- |
-| [`Clip_Rect` 与 `Confine_Rect`](../src/cliprect.asm)（`007C5DB0`、`007C5E7E`） | 这两个函数分别按窗口宽高裁剪或平移一个矩形，返回裁剪、拒绝或位移状态。源码及所查原版直接跳转、调用和对齐函数指针均未找到调用者。维持原版对照，游戏表面继续测试现有的成对裁剪接口。 |
+| [`Clip_Rect` 与 `Confine_Rect`](../src/cliprect.asm)（`007C5DB0`、`007C5E7E`） | 这两个函数分别按窗口宽高裁剪或平移一个矩形，返回裁剪、拒绝或位移状态。源码及所查原版直接跳转、调用和对齐函数指针均未找到调用者。DirectDraw 与 RLE 路径仍调用 C++ `Blit_Clip`。 |
 | [`Iso_Blit_Asm1`](../src/ra2asm/isoasm.asm)（`007C60C0`） | 原版图块菱形跨度的汇编例程。未找到引用该入口的现代调用或所查原版引用。当前基础图块由 `Draw_Tile` 内的 C++ 跨度循环绘制。 |
 | [`Asm_Ripple_Deform_Points`](../src/smartdeform_.asm)（`007C6620`） | 原例程根据起点、方向和强制标志调整地形高度网格，仅发现自己的递归引用。`Deform_Cell` 和 `Deform_Cell_RMG` 实际调用 [`Ripple_Deform_Points`](../src/smartdeform.cpp)，此处记录为地图地形计算。 |
 | `Asm_Interpolate`、`Asm_Interpolate_Line_Double`、`Asm_Interpolate_Line_Interpolate` | [`Interpolate_2X_Scale`](../src/interpal.cpp) 按 `CopyType` 选择处理方式，以 8 位源图、调色板插值表、行数和行宽生成两倍输出。所查原版和源码都未找到该包装器的上游调用。完整游戏目标包含该源文件，B 方已在 `ce230928` 接入 [x64 实现](palette_scale.cpp)。 |

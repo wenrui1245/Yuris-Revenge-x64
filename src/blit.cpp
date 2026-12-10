@@ -110,7 +110,13 @@ bool Bit_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool packed = drect.Width * dest.Bytes_Per_Pixel() == dest.Stride()
+		&& srect.Width * source.Bytes_Per_Pixel() == source.Stride() && dest.Stride() == source.Stride();
+	if (packed && !AlphaBuffer && !DepthBuffer && !tint && alpha == 1000) {
+#else
 	if (drect.Width * dest.Bytes_Per_Pixel() == dest.Stride() && dest.Stride() == source.Stride()) {
+#endif
 		int length = MIN(srect.Height*srect.Width, drect.Height*drect.Width);
 		if (overlapped) {
 			blitter.BlitBackward(dbuffer, sbuffer, length);

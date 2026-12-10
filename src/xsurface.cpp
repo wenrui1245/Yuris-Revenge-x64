@@ -13,6 +13,10 @@
 #ifdef YR_MODERN_BUILD
 #include "raster_rows.h"
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <algorithm>
+#include <cstdint>
+#endif
 
 // SYNTHETIC: GAMEMD 0x007BA5C0 SYMBOL
 // _$E2
@@ -793,6 +797,23 @@ bool XSurface::Blit_From(Rect const & destrect, Surface const & source, Rect con
 // FUNCTION: GAMEMD 0x007BBCF0
 bool XSurface::Blit_From(Rect const & dcliprect, Rect const & destrect, Surface const & source, Rect const & scliprect, Rect const & sourcerect, bool trans, bool)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int bpp = Bytes_Per_Pixel();
+	if (bpp != source.Bytes_Per_Pixel() || (bpp != 1 && bpp != 2)) {
+		return(false);
+	}
+
+	if (bpp == 1) {
+		if (trans) {
+			return(Bit_Blit(*this, dcliprect, destrect, source, scliprect, sourcerect, BlitTrans<unsigned char>()));
+		}
+		return(Bit_Blit(*this, dcliprect, destrect, source, scliprect, sourcerect, BlitPlain<unsigned char>()));
+	}
+	if (trans) {
+		return(Bit_Blit(*this, dcliprect, destrect, source, scliprect, sourcerect, BlitTrans<unsigned short>()));
+	}
+	return(Bit_Blit(*this, dcliprect, destrect, source, scliprect, sourcerect, BlitPlain<unsigned short>()));
+#else
 	Rect drect = destrect;
 	Rect srect = sourcerect;
 
@@ -804,6 +825,7 @@ bool XSurface::Blit_From(Rect const & dcliprect, Rect const & destrect, Surface 
 		return(Blit_Plain(*this, drect, source, srect));
 	}
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x007BBE20
@@ -866,6 +888,49 @@ bool Blit_Clip(Rect & drect, Rect const & dwindow, Rect & srect, Rect const & sw
 	return(drect.Is_Valid() && srect.Is_Valid());
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+
+struct CopyLimits {
+	std::int64_t First;
+	std::int64_t End;
+};
+
+CopyLimits Get_Copy_Limits(int position, int clipOrigin, int clipSize, int surfaceOrigin, int surfaceSize)
+{
+	const auto origin = static_cast<std::int64_t>(clipOrigin) + position;
+	const auto start = (std::max)(clipOrigin, surfaceOrigin);
+	const auto end = (std::min)(static_cast<std::int64_t>(clipOrigin) + clipSize,
+		static_cast<std::int64_t>(surfaceOrigin) + surfaceSize);
+	return{start - origin, end - origin};
+}
+
+bool Clip_Software_Copy(Rect& dest, const Rect& destClip, const Rect& destBounds,
+	Rect& source, const Rect& sourceClip, const Rect& sourceBounds)
+{
+	// Both rectangles are relative to their clip windows. Restrict the shared
+	// pixel offsets to the intersection without moving either window's origin.
+	const auto destX = Get_Copy_Limits(dest.X, destClip.X, destClip.Width, destBounds.X, destBounds.Width);
+	const auto destY = Get_Copy_Limits(dest.Y, destClip.Y, destClip.Height, destBounds.Y, destBounds.Height);
+	const auto sourceX = Get_Copy_Limits(source.X, sourceClip.X, sourceClip.Width, sourceBounds.X, sourceBounds.Width);
+	const auto sourceY = Get_Copy_Limits(source.Y, sourceClip.Y, sourceClip.Height, sourceBounds.Y, sourceBounds.Height);
+	const auto left = (std::max)({std::int64_t{0}, destX.First, sourceX.First});
+	const auto top = (std::max)({std::int64_t{0}, destY.First, sourceY.First});
+	const auto right = (std::min)({std::int64_t{dest.Width}, std::int64_t{source.Width}, destX.End, sourceX.End});
+	const auto bottom = (std::min)({std::int64_t{dest.Height}, std::int64_t{source.Height}, destY.End, sourceY.End});
+	if (left >= right || top >= bottom) {
+		return(false);
+	}
+
+	dest.Set(static_cast<int>(dest.X + left), static_cast<int>(dest.Y + top),
+		static_cast<int>(right - left), static_cast<int>(bottom - top));
+	source.Set(static_cast<int>(source.X + left), static_cast<int>(source.Y + top), dest.Width, dest.Height);
+	return(true);
+}
+
+} // namespace
+#endif
+
 // FUNCTION: GAMEMD 0x007BBFF0
 bool XSurface::Prep_For_Blit(Surface & dest, Rect & drect, Surface const & source, Rect & srect, bool & overlapped, void * & dbuffer, void * & sbuffer)
 {
@@ -881,6 +946,20 @@ bool XSurface::Prep_For_Blit(Surface & dest, Rect const & dcliprect, Rect & drec
 
 	if (!drect.Is_Valid() || !dcliprect.Is_Valid() || !srect.Is_Valid() || !scliprect.Is_Valid()) return(false);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Clip_Software_Copy(drect, dcliprect, dest.Get_Rect(), srect, scliprect, source.Get_Rect())) {
+		return(false);
+	}
+
+	const auto destPoint = dcliprect.Top_Left() + drect.Top_Left();
+	const auto sourcePoint = scliprect.Top_Left() + srect.Top_Left();
+	if (&source == &dest && (srect + scliprect.Top_Left()).Is_Overlapping(drect + dcliprect.Top_Left())) {
+		overlapped = sourcePoint.Y < destPoint.Y || (sourcePoint.Y == destPoint.Y && sourcePoint.X < destPoint.X);
+	}
+	dbuffer = dest.Lock(destPoint);
+	if (dbuffer == NULL) return(false);
+	sbuffer = source.Lock(sourcePoint);
+#else
 	if (!Blit_Clip(drect, dcliprect, srect, scliprect)) {
 		return(false);
 	}
@@ -895,6 +974,7 @@ bool XSurface::Prep_For_Blit(Surface & dest, Rect const & dcliprect, Rect & drec
 	dbuffer = dest.Lock(dcliprect.Top_Left() + drect.Top_Left());
 	if (dbuffer == NULL) return(false);
 	sbuffer = source.Lock(scliprect.Top_Left() + srect.Top_Left());
+#endif
 	if (sbuffer == NULL) {
 		dest.Unlock();
 		return(false);

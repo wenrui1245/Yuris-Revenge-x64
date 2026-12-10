@@ -9,6 +9,14 @@
 #include "assert.h"
 #include "dsurface.h"
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <cstddef>
+// A block-row rewind is a signed displacement on a native-width pointer.
+typedef std::ptrdiff_t VqaRowStride;
+#else
+typedef unsigned int VqaRowStride;
+#endif
+
 static bool Hicolor_Set_Color_Mode(int cmode);
 
 bool Hicolor_Set_Color_Mode(int cmode)
@@ -109,7 +117,7 @@ void __cdecl UnVQ2_4x4_Table(unsigned char * codebook, unsigned char * pointers,
 	unsigned char * data_end = &buffer[4 * numrows * bufwidth];
 	unsigned char * row_ptr = buffer;
 	unsigned char * last_buf_pos = &buffer[8 * blocksperrow];
-	unsigned int blocks_per_rowa = 4 * bufwidth;
+	VqaRowStride blocks_per_rowa = 4 * bufwidth;
 	unsigned short * ptrs = (unsigned short *)pointers;
 	unsigned char * dst = buffer;
 
@@ -276,7 +284,7 @@ void __cdecl UnVQ2_4x4_Table(unsigned char * codebook, unsigned char * pointers,
 void __cdecl UnVQ2_4x2_Table(unsigned char * codebook, unsigned char * pointers, unsigned char * buffer, unsigned long blocksperrow, unsigned long numrows, unsigned long bufwidth)
 {
 	bufwidth *= 2u;
-	unsigned int block_row_stride = bufwidth * 4u;
+	VqaRowStride block_row_stride = bufwidth * 4u;
 	unsigned char * data_end = buffer + (numrows * bufwidth * 4u);
 	unsigned char * row_base = buffer;
 	unsigned char * row_end = row_base + (blocksperrow * 8u);
@@ -426,7 +434,7 @@ void __cdecl UnVQ1_4x4_Table(unsigned char *codebook, unsigned char *pointers, u
                              unsigned long blocks_per_row, unsigned long rows, unsigned long width)
 {
 	width *= 2;
-	unsigned int block_row_stride = width * 4;
+	VqaRowStride block_row_stride = width * 4;
 	unsigned char *end = buffer + rows * width * 4;
 	unsigned char *dst = buffer;
 	unsigned char *row_base = buffer;
@@ -486,7 +494,7 @@ void __cdecl UnVQ1_4x2_Table(unsigned char *codebook, unsigned char *pointers, u
                              unsigned long blocks_per_row, unsigned long rows, unsigned long width)
 {
 	width *= 2;
-	unsigned int block_row_stride = width * 4;
+	VqaRowStride block_row_stride = width * 4;
 	unsigned char *end = buffer + rows * width * 4;
 	unsigned char *dst = buffer;
 	unsigned char *row_base = buffer;

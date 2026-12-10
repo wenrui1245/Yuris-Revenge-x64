@@ -29,6 +29,7 @@
 
 #ifdef YR_MODERN_BUILD
 #include "vqa_buffer_callbacks.h"
+#include "vqa_full_frame.h"
 #endif
 
 long __cdecl VQAMixFileHandler(VQAHandle * vqa, long action, void * buffer, long nbytes);
@@ -446,12 +447,19 @@ int VQAClass::Play_VQA(int last_frame_to_play, bool nobreakout)
 		long cmode;
 		VQA_GetBlockInfo(Handle, blockw, blockh, cmode);
 		if (cmode == 1) {
+#ifdef YR_MODERN_BUILD
+			if (!VqaVideo::Select_Hicolor_Table_Decoder(*reinterpret_cast<VQAHandleP*>(Handle),
+				PrimaryColorMode, Get_Option(OPTION_ALTERNATE_UNVQ))) {
+				return VQA_PLAY_USER_BREAK;
+			}
+#else
 			Hicolor_Init_Table(PrimaryColorMode);
 			if (Get_Option(OPTION_ALTERNATE_UNVQ)) {
 				VQA_SetUnVQ(Handle, ASM_UnVQ1_C1_TABLE_ALT, UnVQ2_4x2_Table);
 			} else {
 				VQA_SetUnVQ(Handle, ASM_UnVQ1_C1_TABLE, UnVQ2_4x4_Table);
 			}
+#endif
 		} else if (cmode == 4) {
 			Hicolor_Init_Table(PrimaryColorMode);
 			if (Get_Option(OPTION_ALTERNATE_UNVQ)) {
@@ -554,12 +562,24 @@ bool VQAClass::Advance_Frame(bool & finished)
 			long blockh;
 			long cmode;
 			VQA_GetBlockInfo(Handle, blockw, blockh, cmode);
+#ifdef YR_MODERN_BUILD
+			if (cmode == 1) {
+				if (!VqaVideo::Select_Hicolor_Table_Decoder(*reinterpret_cast<VQAHandleP*>(Handle),
+					PrimaryColorMode, false)) {
+					finished = true;
+					return false;
+				}
+			} else if (cmode == 4) {
+				Hicolor_Init_Table(PrimaryColorMode);
+			}
+#else
 			if (cmode == 1 || cmode == 4) {
 				Hicolor_Init_Table(PrimaryColorMode);
 				if (cmode == 1) {
 					VQA_SetUnVQ(Handle, ASM_UnVQ1_C1_TABLE, UnVQ2_4x4_Table);
 				}
 			}
+#endif
 		}
 		DebugString("VQAClass::Advance_Frame() - Ready\n");
 		IsAdvanceReady = true;

@@ -818,6 +818,9 @@ long VQA_SetUnVQ(VQAHandle *vqa, UNVQ_FUNC unvq1, UNVQ_FUNC unvq2)
 {
 	VQAHandleP *vqap = (VQAHandleP *)vqa;
 
+#ifdef YR_MODERN_BUILD
+	vqap->HicolorTableRowStep = 0;
+#endif
 	if (unvq1 != NULL) {
 		vqap->UnVQ1 = unvq1;
 	} else {

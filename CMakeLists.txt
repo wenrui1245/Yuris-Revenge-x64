@@ -66,6 +66,10 @@ foreach(header IN LISTS headers)
     long PointerSize;
 #endif
 " vqaplayp_header "${vqaplayp_header}")
+        string(REPLACE "} VQAHandleP" "#ifdef YR_MODERN_BUILD
+    unsigned char HicolorTableRowStep;
+#endif
+} VQAHandleP" vqaplayp_header "${vqaplayp_header}")
         file(CONFIGURE OUTPUT "${legacy_headers}/${header}" CONTENT "${vqaplayp_header}" @ONLY)
     else()
         configure_file("${source}" "${legacy_headers}/${header}" COPYONLY)
@@ -92,6 +96,8 @@ add_library(yr_modern_core STATIC
     src/lcwstraw.cpp
     src/pipe.cpp
     src/straw.cpp
+    src/unvqtblc.cpp
+    src/vqalib/unvq.cpp
     src/xsurface.cpp
     src/zbuffer.cpp
 )

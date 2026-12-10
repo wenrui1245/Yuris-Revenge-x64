@@ -136,6 +136,7 @@ long VQA_Configure_Drawer(VQAHandleP *vqap)
 	if (!header->BlockWidth || !header->BlockHeight) {
 		return VQAERR_OPEN;
 	}
+	vqap->HicolorTableRowStep = 0;
 #endif
 	drawer->BlocksPerRow = header->ImageWidth / header->BlockWidth;
 	drawer->NumRows = header->ImageHeight / header->BlockHeight;

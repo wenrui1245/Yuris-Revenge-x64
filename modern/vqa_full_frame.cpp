@@ -8,28 +8,35 @@
 #include <cstring>
 #include <limits>
 
+#include "_vqa.h"
+#include "unvqtblc.h"
 #include "vqalib/vqaplayp.h"
 
 namespace {
 
-template<std::size_t BlockHeight, std::size_t PixelBytes, bool HalfSize = false>
+constexpr std::size_t hicolorEntries = 1 << 15;
+
+template<std::size_t BlockHeight, std::size_t PixelBytes, bool HalfSize = false, bool AlternateRows = false>
 bool Draw_Blocks(std::span<const unsigned char> codebook, std::span<const unsigned char> indices,
-    std::span<unsigned char> pixels, std::size_t blocksPerRow, std::size_t blockRows, std::size_t pitchBytes)
+    std::span<unsigned char> pixels, std::size_t blocksPerRow, std::size_t blockRows, std::size_t pitchBytes,
+    std::span<const unsigned short> colors = {})
 {
-    constexpr std::size_t step = HalfSize ? 2 : 1;
+    constexpr std::size_t readStep = HalfSize || AlternateRows ? 2 : 1;
+    constexpr std::size_t writeStep = AlternateRows ? 2 : 1;
     constexpr std::size_t codebookRowBytes = 4 * PixelBytes;
     constexpr std::size_t codebookBlockBytes = BlockHeight * codebookRowBytes;
-    constexpr std::size_t outputRows = BlockHeight / step;
-    constexpr std::size_t outputRowBytes = codebookRowBytes / step;
+    constexpr std::size_t outputRows = BlockHeight / readStep;
+    constexpr std::size_t rowsPerBlock = outputRows * writeStep;
+    constexpr std::size_t outputRowBytes = HalfSize ? codebookRowBytes / 2 : codebookRowBytes;
 
     if (!blocksPerRow || !blockRows) return true;
     if (blocksPerRow > indices.size() / 2 / blockRows
         || blocksPerRow > pitchBytes / outputRowBytes
-        || blockRows > std::numeric_limits<std::size_t>::max() / outputRows) {
+        || blockRows > std::numeric_limits<std::size_t>::max() / rowsPerBlock) {
         return false;
     }
 
-    const auto frameRows = blockRows * outputRows;
+    const auto frameRows = blockRows * rowsPerBlock - (writeStep - 1);
     const auto frameWidthBytes = blocksPerRow * outputRowBytes;
     if (frameWidthBytes > pixels.size() || frameRows - 1 > (pixels.size() - frameWidthBytes) / pitchBytes) {
         return false;
@@ -39,7 +46,7 @@ bool Draw_Blocks(std::span<const unsigned char> codebook, std::span<const unsign
     const auto codebookEntries = codebook.size() / codebookBlockBytes;
     std::size_t index = 0;
     for (std::size_t blockY = 0; blockY < blockRows; ++blockY) {
-        auto* rowStart = pixels.data() + blockY * outputRows * pitchBytes;
+        auto* rowStart = pixels.data() + blockY * rowsPerBlock * pitchBytes;
         for (std::size_t blockX = 0; blockX < blocksPerRow; ++blockX, ++index) {
             const unsigned int low = indices[index];
             const unsigned int high = indices[blockCount + index];
@@ -52,13 +59,15 @@ bool Draw_Blocks(std::span<const unsigned char> codebook, std::span<const unsign
                 if constexpr (PixelBytes == 1) {
                     std::memset(line, low, sizeof(line));
                 } else {
+                    const auto colorIndex = code & 0x7fff;
+                    const auto color = colors.empty() ? colorIndex : colors[colorIndex];
                     for (std::size_t x = 0; x < sizeof(line); x += 2) {
-                        line[x] = static_cast<unsigned char>(low);
-                        line[x + 1] = static_cast<unsigned char>(high & 0x7f);
+                        line[x] = static_cast<unsigned char>(color);
+                        line[x + 1] = static_cast<unsigned char>(color >> 8);
                     }
                 }
                 for (std::size_t y = 0; y < outputRows; ++y) {
-                    std::memcpy(destination + y * pitchBytes, line, sizeof(line));
+                    std::memcpy(destination + y * writeStep * pitchBytes, line, sizeof(line));
                 }
                 continue;
             }
@@ -66,8 +75,8 @@ bool Draw_Blocks(std::span<const unsigned char> codebook, std::span<const unsign
             if (code >= codebookEntries) return false;
             const auto* block = codebook.data() + code * codebookBlockBytes;
             for (std::size_t y = 0; y < outputRows; ++y) {
-                auto* out = destination + y * pitchBytes;
-                const auto* in = block + y * step * codebookRowBytes;
+                auto* out = destination + y * writeStep * pitchBytes;
+                const auto* in = block + y * readStep * codebookRowBytes;
                 if constexpr (HalfSize) {
                     out[0] = in[0];
                     out[1] = in[2];
@@ -81,6 +90,29 @@ bool Draw_Blocks(std::span<const unsigned char> codebook, std::span<const unsign
 }
 
 } // namespace
+
+bool VqaVideo::Decode_Hicolor_Table_Frame(std::span<const unsigned short> colors, bool alternateRows,
+    std::span<const unsigned char> codebook, std::span<const unsigned char> indices,
+    std::span<unsigned char> pixels, std::size_t blocksPerRow, std::size_t blockRows, std::size_t pitchBytes)
+{
+    if (colors.size() < hicolorEntries) return false;
+    if (alternateRows) {
+        return Draw_Blocks<4, 2, false, true>(codebook, indices, pixels, blocksPerRow, blockRows, pitchBytes, colors);
+    }
+    return Draw_Blocks<4, 2>(codebook, indices, pixels, blocksPerRow, blockRows, pitchBytes, colors);
+}
+
+bool VqaVideo::Select_Hicolor_Table_Decoder(VQAHandleP& vqa, int colorMode, bool alternateRows)
+{
+    if (!Hicolor_Init_Table(colorMode)) {
+        Hicolor_Clear_Table();
+        return false;
+    }
+    vqa.HicolorTableRowStep = alternateRows ? 2 : 1;
+    vqa.UnVQ1 = nullptr;
+    vqa.UnVQ2 = alternateRows ? UnVQ2_4x2_Table : UnVQ2_4x4_Table;
+    return true;
+}
 
 bool VqaVideo::Decode_Full_Frame(FullFrameFormat format, std::span<const unsigned char> codebook,
     std::span<const unsigned char> indices, std::span<unsigned char> pixels,
@@ -104,7 +136,8 @@ bool VqaVideo::Draw_Builtin_Full_Frame(const VQAHandleP& vqa, const VQAFrameNode
 {
     const auto& header = vqa.Header;
     const auto& drawer = vqa.Drawer;
-    const bool highColor = header.ColorMode == 1 && header.BlockHeight == 4;
+    const bool tableColor = header.ColorMode == 1 && vqa.HicolorTableRowStep != 0;
+    const bool highColor = header.ColorMode == 1 && (tableColor || header.BlockHeight == 4);
     const bool indexed = header.ColorMode == 0 && (header.BlockHeight == 2 || header.BlockHeight == 4);
     if (header.BlockWidth != 4 || (!highColor && !indexed) || !frame.Codebook || !image || !indices) {
         return false;
@@ -141,6 +174,11 @@ bool VqaVideo::Draw_Builtin_Full_Frame(const VQAHandleP& vqa, const VQAFrameNode
     }
 
     const auto pixels = std::span(image, height * pitch).subspan(origin);
-    return Decode_Full_Frame(format, {codebook, static_cast<std::size_t>(codebookSize)},
-        {indices, static_cast<std::size_t>(frame.PointerSize)}, pixels, drawer.BlocksPerRow, drawer.NumRows, pitch);
+    const auto codewords = std::span(codebook, static_cast<std::size_t>(codebookSize));
+    const auto blockIndices = std::span(indices, static_cast<std::size_t>(frame.PointerSize));
+    if (tableColor) {
+        return HicolorTable && Decode_Hicolor_Table_Frame({HicolorTable, hicolorEntries}, vqa.HicolorTableRowStep == 2,
+            codewords, blockIndices, pixels, drawer.BlocksPerRow, drawer.NumRows, pitch);
+    }
+    return Decode_Full_Frame(format, codewords, blockIndices, pixels, drawer.BlocksPerRow, drawer.NumRows, pitch);
 }

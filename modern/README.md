@@ -39,6 +39,9 @@ and loading a packet into the temporary or ring buffer.
 `yr_vqa_video_check.exe` exercises full-frame decoding for 4×2 and 4×4
 indexed blocks, half-resolution 4×4 indexed blocks, and 4×4 RGB555 blocks.
 It also checks nonzero draw origins, row padding, and invalid buffer bounds.
+The 16-bit lookup-table cases check solid colors, preconverted codebook
+pixels, untouched rows in alternate-row mode, and backward row offsets
+in delta frames.
 The VQA buffer checks exercise allocation and the frame drawer's lock and
 unlock events, including a surface address above 4 GiB on x64.
 The video checks also cover both VQA LCW reference modes, in-place decoding,

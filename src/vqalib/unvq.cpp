@@ -5,6 +5,14 @@
 
 #include <string.h>
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <cstddef>
+// A block-row rewind is a signed displacement on a native-width pointer.
+typedef std::ptrdiff_t VqaRowStride;
+#else
+typedef unsigned int VqaRowStride;
+#endif
+
 typedef signed char int8_t;
 typedef signed short int16_t;
 typedef signed int int32_t;
@@ -17,7 +25,7 @@ typedef unsigned int uint32_t;
 void __cdecl UnVQ2_C1_4x4(unsigned char * codebook, unsigned char * pointers, unsigned char * buffer, unsigned long blocksperrow, unsigned long numrows, unsigned long bufwidth)
 {
 	bufwidth *= 2u;
-	uint32_t block_row_stride = bufwidth * 4u;
+	VqaRowStride block_row_stride = bufwidth * 4u;
 	uint8_t * data_end = (uint8_t *)buffer + ((uint32_t)numrows * bufwidth * 4u);
 	uint8_t * row_base = (uint8_t *)buffer;
 	uint8_t * row_end = row_base + ((uint32_t)blocksperrow * 8u);
@@ -202,7 +210,7 @@ void __cdecl UnVQ2_C1_4x4(unsigned char * codebook, unsigned char * pointers, un
 void __cdecl UnVQ1_C4_4x4(unsigned char * codebook, unsigned char * pointers, unsigned char * buffer, unsigned long blocksperrow, unsigned long numrows, unsigned long bufwidth)
 {
 	bufwidth *= 2u;
-	uint32_t block_row_stride = bufwidth * 4u;
+	VqaRowStride block_row_stride = bufwidth * 4u;
 
 	uint8_t * end = (uint8_t *)buffer + ((uint32_t)numrows * bufwidth * 4u);
 	uint8_t * dst = (uint8_t *)buffer;
@@ -283,7 +291,7 @@ void __cdecl UnVQ1_C4_4x4(unsigned char * codebook, unsigned char * pointers, un
 void __cdecl UnVQ2_C4_4x4(unsigned char * codebook, unsigned char * pointers, unsigned char * buffer, unsigned long blocksperrow, unsigned long numrows, unsigned long bufwidth)
 {
 	bufwidth *= 2u;
-	uint32_t block_row_stride = bufwidth * 4u;
+	VqaRowStride block_row_stride = bufwidth * 4u;
 
 	uint8_t * end = (uint8_t *)buffer + ((uint32_t)numrows * bufwidth * 4u);
 	uint8_t * dst = (uint8_t *)buffer;
@@ -495,7 +503,7 @@ void __cdecl UnVQ2_C4_4x4(unsigned char * codebook, unsigned char * pointers, un
 void __cdecl UnVQ1_C4_4x2(unsigned char * codebook, unsigned char * pointers, unsigned char * buffer, unsigned long blocksperrow, unsigned long numrows, unsigned long bufwidth)
 {
 	bufwidth *= 2u;
-	uint32_t block_row_stride = bufwidth * 2u;
+	VqaRowStride block_row_stride = bufwidth * 2u;
 
 	uint8_t * end = (uint8_t *)buffer + ((uint32_t)numrows * bufwidth * 2u);
 	uint8_t * dst = (uint8_t *)buffer;
@@ -576,7 +584,7 @@ void __cdecl UnVQ1_C4_4x2(unsigned char * codebook, unsigned char * pointers, un
 void __cdecl UnVQ2_C4_4x2(unsigned char * codebook, unsigned char * pointers, unsigned char * buffer, unsigned long blocksperrow, unsigned long numrows, unsigned long bufwidth)
 {
 	bufwidth *= 2u;
-	uint32_t block_row_stride = bufwidth * 2u;
+	VqaRowStride block_row_stride = bufwidth * 2u;
 
 	uint8_t * end = (uint8_t *)buffer + ((uint32_t)numrows * bufwidth * 2u);
 	uint8_t * dst = (uint8_t *)buffer;

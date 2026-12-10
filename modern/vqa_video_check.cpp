@@ -11,6 +11,9 @@
 #include <type_traits>
 #include <windows.h>
 
+#include "dsurface.h"
+#include "unvqtblc.h"
+#include "vqalib/unvq.h"
 #include "vqalib/vqaplayp.h"
 
 namespace {
@@ -304,6 +307,85 @@ void Check_Prepare_Lcw_Frame()
         && !(frame.Flags & VQAFRMF_ALTPTR), "do not use an alternate vector buffer after failed decompression");
 }
 
+void Check_Hicolor_Drawer()
+{
+    constexpr std::size_t pitch = 22;
+    constexpr std::size_t origin = 2;
+    constexpr unsigned char background = 0xcd;
+    std::array<unsigned char, 32> codewords{};
+    for (std::size_t i = 0; i < codewords.size(); ++i) codewords[i] = static_cast<unsigned char>(i + 1);
+    std::array<unsigned char, 4> indices{0, 0, 0, 0xfc};
+    std::array<unsigned short, 3> delta{0x2001, 0, 0x1001};
+    std::array<unsigned char, pitch * 4> image;
+
+    VQAHandleP vqa{};
+    vqa.Header.ColorMode = 1;
+    vqa.Header.BlockWidth = 4;
+    vqa.Header.BlockHeight = 4;
+    vqa.Drawer.ImageBuf = image.data();
+    vqa.Drawer.ImageWidth = pitch / 2;
+    vqa.Drawer.ImageHeight = 4;
+    vqa.Drawer.X1 = origin / 2;
+    vqa.Drawer.ScreenOffset = origin;
+    vqa.Drawer.BlocksPerRow = 2;
+    vqa.Drawer.NumRows = 1;
+    vqa.Max_CB_Size = codewords.size();
+    vqa.Max_Ptr_Size = sizeof(delta);
+    VQACBNode book{};
+    book.Buffer = codewords.data();
+    book.CodebookSize = codewords.size();
+    VQAFrameNode frame{};
+    frame.Codebook = &book;
+
+    for (const bool alternate : {false, true}) {
+        Require(VqaVideo::Select_Hicolor_Table_Decoder(vqa, COLORMODE_565, alternate),
+            "select the RGB565 table decoder");
+        frame.Flags = 0;
+        frame.Pointers = indices.data();
+        frame.PointerSize = indices.size();
+        image.fill(background);
+        VQA_UnVQFrame(&vqa, &frame);
+        for (std::size_t y = 0; y < 4; ++y) {
+            for (std::size_t x = 0; x < pitch; ++x) {
+                unsigned char expected = background;
+                if ((!alternate || y % 2 == 0) && x >= origin && x < origin + 16) {
+                    expected = x < origin + 8 ? codewords[y * 8 + x - origin] : (x % 2 ? 0xf8 : 0);
+                }
+                Require(image[y * pitch + x] == expected,
+                    "copy translated codewords, convert solid colors once, and preserve skipped rows");
+            }
+        }
+
+        frame.Flags = VQAFRMF_RSDCOMP;
+        frame.Pointers = reinterpret_cast<unsigned char*>(delta.data());
+        frame.PointerSize = sizeof(delta);
+        image.fill(background);
+        VQA_UnVQFrame(&vqa, &frame);
+        for (std::size_t y = 0; y < 4; ++y) {
+            for (std::size_t x = 0; x < pitch; ++x) {
+                const bool copied = (!alternate || y % 2 == 0) && x >= origin && x < origin + 8;
+                Require(image[y * pitch + x] == (copied ? codewords[y * 8 + x - origin] : background),
+                    "rewind a 16-bit delta block to the next column with native pointer arithmetic");
+            }
+        }
+    }
+    Hicolor_Clear_Table();
+
+    vqa.HicolorTableRowStep = 0;
+    vqa.UnVQ2 = UnVQ2_C1_4x4;
+    image.fill(background);
+    VQA_UnVQFrame(&vqa, &frame);
+    Require(image[origin] == 1 && image[3 * pitch + origin] == 25 && image[origin + 8] == background,
+        "the RGB555 delta decoder also rewinds correctly");
+
+    std::array<unsigned short, 2> c4{0, 0x4000};
+    image.fill(background);
+    UnVQ1_C4_4x4(codewords.data(), reinterpret_cast<unsigned char*>(c4.data()),
+        image.data() + origin, 2, 1, pitch / 2);
+    Require(image[origin] == 1 && image[3 * pitch + origin] == 25 && image[origin + 8] == background,
+        "the C4 decoder rewinds without losing the original column");
+}
+
 } // namespace
 
 int main()
@@ -318,6 +400,7 @@ int main()
         Check_Buffer_Callbacks();
         Check_Vqa_Lcw();
         Check_Prepare_Lcw_Frame();
+        Check_Hicolor_Drawer();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

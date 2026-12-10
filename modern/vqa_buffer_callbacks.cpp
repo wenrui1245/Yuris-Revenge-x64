@@ -8,6 +8,7 @@
 
 #include <cstdlib>
 
+#include "_vqa.h"
 #include "vqalib/vqaplayp.h"
 
 std::intptr_t __cdecl VQA_Memory_Handler(VQAHandle*, long action, void* buffer, long nbytes)
@@ -31,7 +32,7 @@ std::intptr_t __cdecl VQA_Memory_Handler(VQAHandle*, long action, void* buffer, 
 void VQA_UnVQFrame(VQAHandleP* vqa, VQAFrameNode* frame)
 {
     auto& drawer = vqa->Drawer;
-    if (!frame->Codebook || (drawer.Flags & VQADRWF_STEP)) return;
+    if (!frame->Codebook || (drawer.Flags & VQADRWF_STEP) || (vqa->HicolorTableRowStep && !HicolorTable)) return;
 
     auto* handle = reinterpret_cast<VQAHandle*>(vqa);
     const auto notify = vqa->Config.EventHandler;

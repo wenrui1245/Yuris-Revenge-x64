@@ -144,6 +144,9 @@
 #include <conio.h>
 #include <io.h>
 #include <cfloat>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <cstdio>
+#endif
 
 // SYNTHETIC: GAMEMD 0x006BB050 SYMBOL
 // _$E2
@@ -347,6 +350,21 @@ void DirectDrawWrap::DisposeOfStuff(void)
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static void Trace_Startup(char const *stage, HRESULT result = S_OK)
+{
+	DWORD saved_error = GetLastError();
+	char path[MAX_PATH];
+	DWORD length = GetEnvironmentVariableA("YR_X64_STARTUP_TRACE", path, sizeof(path));
+	if (length != 0 && length < sizeof(path)) {
+		FILE *trace = NULL;
+		if (fopen_s(&trace, path, "a") == 0) {
+			fprintf(trace, "%s: 0x%08lX\n", stage, static_cast<unsigned long>(result));
+			fclose(trace);
+		}
+	}
+	SetLastError(saved_error);
+}
+
 static void Report_Startup_Exception(EXCEPTION_POINTERS *e_info)
 {
 	Exception_Handler(e_info && e_info->ExceptionRecord ? e_info->ExceptionRecord->ExceptionCode : 0, e_info);
@@ -442,10 +460,16 @@ static bool RegisterClasses(void)
 	for (int i = 0; i < ARRAY_SIZE(RegisterTheseDLLs); i++) {
 		IUnknownPtr ptr;
 		HRESULT result = ptr.CreateInstance(*RegisterTheseDLLs[i].clsid, NULL, CLSCTX_ALL);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Trace_Startup("Create Blowfish COM instance", result);
+#endif
 		failed = FAILED(result);
 		if (failed) {
 			failed = false;
 			HINSTANCE hModule = LoadLibrary(RegisterTheseDLLs[i].name);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Trace_Startup("Load Blowfish DLL", hModule ? S_OK : HRESULT_FROM_WIN32(GetLastError()));
+#endif
 			if (hModule != NULL) {
 				FARPROC fprocDllReg = (FARPROC)GetProcAddress(hModule, "DllRegisterServer");
 				if (!fprocDllReg || (fprocDllReg(), FAILED(ptr.CreateInstance(*RegisterTheseDLLs[i].clsid, NULL, CLSCTX_ALL)))) {
@@ -565,7 +589,14 @@ static bool RegisterClasses(void)
 	RegisterActiveObject((IUnknown *)&ApplicationInstance, CLSID_TiberianSun, ACTIVEOBJECT_WEAK, &DAT_00B0BCEC);
 
 	if (failed) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// The string table is loaded only after this initialization succeeds.
+		MessageBoxA(NULL, "Unable to initialize the encryption component (Blowfish).\n"
+			"This game build requires native 64-bit Blowfish support.",
+			"Red Alert 2: Yuri's Revenge - x64 startup", MB_OK | MB_ICONERROR);
+#else
 		Wide_Message_Box(NULL, START_TEXT("TXT_PREPARECOM_FAILED", 0x652), START_TEXT("TXT_SHORT_TITLE", 0x652), MB_ICONEXCLAMATION);
+#endif
 	}
 
 	return(failed);
@@ -673,6 +704,7 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 	wchar_t buffer[512];
 	ProgramInstance = instance;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Trace_Startup("WinMain");
 	MainThread = reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(GetCurrentThreadId()));
 #else
 	MainThread = (HANDLE)GetCurrentThreadId();
@@ -733,10 +765,12 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 	FUN_004068E0("%d-%d\n", 1713, sizeof(StorageClass));
 	FUN_004068E0("%d-%d\n", 1714, sizeof(DelayTimerClass));
 	FUN_004068E0("%d-%d\n", 1715, sizeof(FacingClass));
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	if (!CopyProtection::IsLauncherRunning()) {
 		FUN_004068E0("Launcher not running....Bail!\n");
 		return(EXIT_SUCCESS);
 	}
+#endif
 	Unsorted::AppMutex = ::CreateMutex(NULL, FALSE, "29e3bb2a-2f36-11d3-a72c-0090272fa661");
 	if (::GetLastError() == ERROR_ALREADY_EXISTS) {
 		HWND main_wnd = ::FindWindow("29e3bb2a-2f36-11d3-a72c-0090272fa661", NULL);
@@ -826,8 +860,14 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		OleInitialize(NULL);
 #endif
 		if (RegisterClasses()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Trace_Startup("COM initialization failed", E_FAIL);
+#endif
 			exit(EXIT_FAILURE);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Trace_Startup("COM initialized");
+#endif
 		FUN_004068E0("Init Encryption Keys.\n");
 		Init_Keys();
 		DiskID cur_cd = CD::Get_Required_Disk();
@@ -836,12 +876,16 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		DAT_00884E00 = new MixFileClass("LANGUAGE.MIX", &FastKey);
 		CD::Set_Required_Disk(cur_cd);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Trace_Startup("Language MIX setup returned");
 		atexit(Finish_Startup_At_Exit);
 #else
 		atexit(Prog_End);
 #endif
 		Start_Mouse_Thread();
 		if (!StringTable::LoadFile("ra2md.str")) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Trace_Startup("String table initialization failed", E_FAIL);
+#endif
 			MessageBoxA(NULL, "Unable to initialize 'ra2.csf', please reinstall Red Alert.\nKeine Initialisierung von 'ra2.csf' m\xf6glich. Bitte installieren Sie Red Alert erneut.\nInitialisation de 'ra2.csf' impossible. Veuillez r\xe9installer Red Alert.", "Red Alert 2", MB_ICONERROR);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			delete cfile;
@@ -858,6 +902,9 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 			return(EXIT_SUCCESS);
 #endif
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Trace_Startup("Language initialized");
+#endif
 		if (!GetSystemMetrics(SM_MOUSEPRESENT) || !GetSystemMetrics(SM_CMOUSEBUTTONS)) {
 			Wide_Message_Box(NULL, START_TEXT("TXT_MOUSE_REQUIRED", 0x7cf), START_TEXT("TXT_SHORT_TITLE", 0x7cf), MB_ICONERROR);
 			exit(EXIT_FAILURE);
@@ -885,6 +932,7 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 			delete cfile;
 			return Finish_Startup(EXIT_FAILURE);
 		}
+		Trace_Startup("Main window created");
 #endif
 		if (Debug_IngameModeChange) {
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
@@ -946,6 +994,9 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 			}
 		}
 		VisibleSurface = DSurface::Create_Primary();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Trace_Startup("Primary surface created", VisibleSurface ? S_OK : E_FAIL);
+#endif
 		int bpp = VisibleSurface->Bytes_Per_Pixel();
 		HicolorFlag = bpp == 2;
 		if (!HicolorFlag) {
@@ -963,10 +1014,12 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 				break;
 			}
 		}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		if (!CopyProtection::NotifyLauncher()) {
 			FUN_004068E0("Failed to notify launcher\n");
 			exit(EXIT_FAILURE);
 		}
+#endif
 		for (;;) {
 			Windows_Message_Handler();
 			if (GameInFocus) {
@@ -1022,7 +1075,9 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		cfile->Close();
 		delete cfile;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Trace_Startup("Main_Game");
 		retval = GameExit::Run(Main_Game, argc, argv, NoExceptionHandler ? nullptr : Report_Startup_Exception);
+		Trace_Startup("Main_Game returned", retval == EXIT_SUCCESS ? S_OK : E_FAIL);
 		if (retval == EXIT_SUCCESS && MainWindow && MouseCursor && HiddenSurface && VisibleSurface) {
 			Hide_Mouse();
 			HiddenSurface->Fill(0);

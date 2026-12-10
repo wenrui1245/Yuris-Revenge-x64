@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "../modern/dialog_data.h"
+#endif
 #include "_map.h"
 #include "geometry.h"
 #include "rect.h"
@@ -42,7 +45,11 @@ namespace UI {
 extern CCToolTip * ToolTips;
 extern bool DAT_00A8EDDC;
 extern int FUN_00407000(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+extern INT_PTR CALLBACK Game_Controls_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#else
 extern BOOL CALLBACK Game_Controls_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+#endif
 
 // SYNTHETIC: GAMEMD 0x004E1AF0 SYMBOL
 // _$E2
@@ -94,12 +101,22 @@ void GameControlsClass::Dialog(void)
 	DebugString("GameControls: GameSpeed = %d, ScrollRate = %d, Detail = %d\n", Options.GameSpeed, Options.ScrollRate, Options.DetailLevel);
 
 	if (GameActive == true) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		_Dialog = UI::BeginDialogWithContext(3003, Game_Controls_Dialog_Proc, 0, &res);
+#else
 		_Dialog = UI::BeginDialog(3003, (DLGPROC)Game_Controls_Dialog_Proc, 0);
+#endif
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		_Dialog = UI::BeginDialogWithContext(245, Game_Controls_Dialog_Proc, 0, &res);
+#else
 		_Dialog = UI::BeginDialog(245, (DLGPROC)Game_Controls_Dialog_Proc, 0);
+#endif
 	}
 	if (_Dialog) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		SetWindowLong(_Dialog, DWL_USER, (LONG)&res);
+#endif
 		OwnerDraw::Display_Dialog(_Dialog);
 
 		while (res == -1) {
@@ -180,12 +197,21 @@ void GameControlsClass::Set(void)
 }
 
 // FUNCTION: GAMEMD 0x004E1FE0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+INT_PTR CALLBACK Game_Controls_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#else
 BOOL CALLBACK Game_Controls_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+#endif
 {
 	HWND handle;
 	HWND Tmp;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DialogData::Handle_Close_Command(window, message, wparam, 0x686)) return TRUE;
+	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
+#else
 	BOOL rc = UI::StandardWndProc(window, message, wparam, lparam);
+#endif
 	if (rc) {
 		return rc;
 	}
@@ -268,7 +294,11 @@ BOOL CALLBACK Game_Controls_Dialog_Proc(HWND window, UINT message, WPARAM wparam
 
 		case WM_COMMAND: {
 			int code = HIWORD(wparam);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			int * retval = DialogData::Context<int>(window);
+#else
 			int * retval = (int *)GetWindowLong(window, DWL_USER);
+#endif
 			switch (LOWORD(wparam)) {
 				case 0x52C:
 					if (code == 0 && GameActive == true) {
@@ -324,7 +354,11 @@ BOOL CALLBACK Game_Controls_Dialog_Proc(HWND window, UINT message, WPARAM wparam
 // FUNCTION: GAMEMD 0x004E23C0
 void __fastcall Game_Controls_Dialog_On_COMMAND(HWND window, int id, int unused, int code)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int * retval = DialogData::Context<int>(window);
+#else
 	int * retval = (int *)GetWindowLong(window, DWL_USER);
+#endif
 	switch (id) {
 		case 0x52C:
 			if (code == 0 && GameActive == true) {

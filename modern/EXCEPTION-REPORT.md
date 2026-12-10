@@ -1,7 +1,7 @@
 # x64 exception reports
 
-The x64 exception handler uses the new formatter for the existing crash dialog
-and `except.txt`. It records the exception code and full instruction and access
+The x64 exception handler writes the report to `except.txt` before terminating.
+It records the exception code and full instruction and access
 addresses, the general-purpose registers, and the instruction bytes when readable.
 It distinguishes read, write, and execute faults. Version, build, and CPU
 information are appended by the game.
@@ -24,3 +24,5 @@ cmake --preset v145-x64
 cmake --build --preset v145-x64
 ctest --preset v145-x64 -R yr_exception_report_check
 ```
+
+See [game exit handling](GAME-EXIT.md) for the exit status and cleanup behavior.

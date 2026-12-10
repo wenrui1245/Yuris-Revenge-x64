@@ -1,0 +1,35 @@
+# x64 game exit
+
+In the original executable, `Main_Game` saves ESP, EBP, and the address of
+the instruction at `0048CDA8`. The three storage locations are referenced
+only by those stores and the two following diagnostic prints. The original
+exception filter returns to the Windows exception dispatcher, and the
+handler in `WinMain` continues into the exit path.
+
+The x64 build runs the game through a Windows structured exception boundary
+in `modern/game_exit.cpp`. `Main_Game` returns a successful status when
+the menu loop finishes and a failure status when `Init_Game` fails.
+On these paths, startup releases mouse capture, stops audio, destroys the
+main window synchronously, revokes the map registration and runs the
+existing resource cleanup while OLE is active. The registered exit
+callback uses the same cleanup and can run after it has already completed.
+
+A fatal game or worker exception writes `except.txt` and terminates the
+process with the original exception code. Termination happens before
+unwinding the faulted game frames or invoking game shutdown callbacks.
+The x64 handler omits the in-game crash dialog and its message loop. A fault
+inside report generation still exits with the first exception code.
+`NoExceptionHandler` leaves these exceptions to the debugger or Windows.
+[Windows SEH](https://learn.microsoft.com/en-us/cpp/cpp/structured-exception-handling-c-cpp?view=msvc-170)
+[TerminateProcess](https://learn.microsoft.com/en-us/windows/desktop/api/processthreadsapi/nf-processthreadsapi-terminateprocess)
+
+`yr_game_exit_check` exercises the production exception boundary with
+successful and failed returns, a disabled filter, and isolated child
+processes that fault in the game, worker, and reporter. It also creates and
+closes a Windows message window.
+
+```powershell
+cmake --preset v145-x64
+cmake --build --preset v145-x64
+ctest --preset v145-x64 -R yr_game_exit_check
+```

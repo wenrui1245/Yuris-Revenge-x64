@@ -62,6 +62,7 @@ void __fastcall FUN_0053E420(HWND window);
 void __fastcall StreamerThreadFlush(void);
 
 static char ExceptionText[EH_BUFFER_SIZE];
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 int ExceptionRecursions = -1;
 bool UnusedEHBool = true;
 
@@ -82,11 +83,7 @@ static bool Any_Locked(void)
 void Dump_Exception_Info(EXCEPTION_POINTERS * e_info);
 
 // FUNCTION: GAMEMD 0x004C83E0
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-INT_PTR CALLBACK Exception_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
-#else
 int CALLBACK Exception_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
-#endif
 {
 	switch (message) {
 		case WM_INITDIALOG:
@@ -177,6 +174,7 @@ int Exception_Dialog(void)
 	return(retval);
 }
 
+#endif
 
 #include "getcpu.h"
 #include "winstub.h"
@@ -538,6 +536,10 @@ void Dump_Exception_Info(EXCEPTION_POINTERS *e_info)
 // FUNCTION: GAMEMD 0x004C8FE0
 int Exception_Handler(int exception_code, EXCEPTION_POINTERS *e_info)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	static LONG reporting = 0;
+	if (InterlockedCompareExchange(&reporting, 1, 0) == 0) {
+#else
 	DebugString("Exception!\n");
 
 	StreamerThreadFlush();
@@ -546,6 +548,7 @@ int Exception_Handler(int exception_code, EXCEPTION_POINTERS *e_info)
 	exception_code = exception_code;
 
 	if (ExceptionRecursions == 0) {
+#endif
 		Dump_Exception_Info(e_info);
 
 		HANDLE debug_file;
@@ -558,11 +561,9 @@ int Exception_Handler(int exception_code, EXCEPTION_POINTERS *e_info)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	const auto main_thread_id = static_cast<DWORD>(reinterpret_cast<DWORD_PTR>(MainThread));
-	if ((Any_Locked() && WinVersion.Is_Win9x()) || GetCurrentThreadId() != main_thread_id) {
+	return EXCEPTION_EXECUTE_HANDLER;
 #else
 	if (Any_Locked() && WinVersion.Is_Win9x() || GetCurrentThreadId() != (DWORD)MainThread) {
-#endif
 		DebugString("Can't bring up exception dialog due to Win16 mutex or threading issues\n");
 		return(EXCEPTION_CONTINUE_SEARCH);
 	}
@@ -584,6 +585,7 @@ int Exception_Handler(int exception_code, EXCEPTION_POINTERS *e_info)
 	}
 
 	return(EXCEPTION_EXECUTE_HANDLER);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004C9150

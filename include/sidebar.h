@@ -139,7 +139,11 @@ class SidebarClass : public PowerClass
 				bool Scroll(bool up, int amount); bool Scroll(bool up); void AddButtons(void); void RemoveButtons(void); int FUN_006A94F0(int index);
 				bool Page(bool up);
 				bool AI(KeyNumType & input, Point2D const & xy);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				wchar_t const * Help_Text(int id);
+#else
 				unsigned short const * Help_Text(int id);
+#endif
 				void Draw_It(bool complete);
 				void One_Time(int id);
 				void Init_Clear(void);

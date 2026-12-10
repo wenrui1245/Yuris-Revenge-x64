@@ -1469,7 +1469,11 @@ void SidebarClass::StripClass::Flag_To_Redraw(void)
 	Map.Flag_To_Redraw();
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+wchar_t DAT_00B07BC4[66];
+#else
 unsigned short DAT_00B07BC4[66];
+#endif
 
 int DAT_00B0B514;
 void __fastcall FUN_00734250(BuildingClass * building);
@@ -1657,7 +1661,11 @@ building:
 }
 
 // FUNCTION: GAMEMD 0x006A92E0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+wchar_t const * SidebarClass::StripClass::Help_Text(int id)
+#else
 unsigned short const * SidebarClass::StripClass::Help_Text(int id)
+#endif
 {
 	int i = id + TopIndex * 2;
 	if (GameActive) {

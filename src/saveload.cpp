@@ -11,6 +11,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "saveformat.h"
 #include "persiststream.h"
+#include "persistence/save_file.h"
 #endif
 #include "_logic.h"
 #include "_map.h"
@@ -276,14 +277,22 @@ bool Put_All(IStream * stream, int save_net);
 // FUNCTION: GAMEMD 0x0067CEF0
 bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	NativeSave::PendingFile pending;
+	if (FAILED(pending.Prepare(file_name))) return false;
+	const wchar_t *name = pending.Path();
+#else
 	WCHAR name[64];
+#endif
 
 	FUN_004068E0("\nSAVING GAME [%s - %s]\n", file_name, descr);
 
 	IStoragePtr storage;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	MultiByteToWideChar(
 		0, 0, file_name, -1, name,
 		sizeof(name) / sizeof(WCHAR));
+#endif
 
 	HRESULT error = StgCreateDocfile(
 		name,
@@ -347,6 +356,9 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 
 	IStreamPtr stream(link);
 	bool result = Put_All(stream, 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!result) return false;
+#endif
 
 	error = link->Unlink_Stream(NULL);
 	if (SUCCEEDED(error) == false) {
@@ -359,6 +371,12 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 	if (SUCCEEDED(error) == false) {
 		return false;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	stream.Release();
+	link.Release();
+	storage.Release();
+	if (FAILED(pending.Publish())) return false;
+#endif
 
 	FUN_004068E0(
 		"SAVING GAME [%s] - Complete\n\n",
@@ -704,7 +722,13 @@ bool Get_All(IStream * stream, bool save_net);
 // FUNCTION: GAMEMD 0x0067E440
 bool Load_Game(const char * file_name)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	std::wstring nativeName;
+	if (FAILED(NativeSave::FilePath(file_name, nativeName))) return false;
+	const wchar_t *name = nativeName.c_str();
+#else
 	WCHAR name[64];
+#endif
 
 	FUN_004068E0("\nLOADING GAME [%s]\n", file_name);
 
@@ -726,7 +750,9 @@ bool Load_Game(const char * file_name)
 #endif
 
 	IStoragePtr storage = NULL;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	MultiByteToWideChar(0, 0, file_name, -1, name, (sizeof(name) / sizeof(WCHAR)));
+#endif
 
 	if (FAILED(StgOpenStorage(name, 0, STGM_SHARE_DENY_WRITE, 0, 0, &storage))) {
 		return(false);
@@ -1517,11 +1543,18 @@ int Load_Misc_Values(IStream * stream)
 bool Get_Savefile_Info(char const * name, SaveVersionInfo * info)
 {
 	IStoragePtr storage;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!info) return false;
+	std::wstring nativeName;
+	if (FAILED(NativeSave::FilePath(name, nativeName))) return false;
+	HRESULT result = StgOpenStorage(nativeName.c_str(), NULL, STGM_SHARE_DENY_WRITE | STGM_READ, NULL, 0, &storage);
+#else
 	WCHAR wname[64];
 
 	MultiByteToWideChar(0, 0, name, -1, wname, sizeof(wname) / sizeof(WCHAR));
 
 	HRESULT result = StgOpenStorage(wname, NULL, STGM_SHARE_EXCLUSIVE|STGM_READWRITE, NULL, 0, &storage);
+#endif
 	if (FAILED(result)) {
 		return(false);
 	}

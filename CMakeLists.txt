@@ -62,6 +62,7 @@ add_library(yr_modern_core STATIC
     modern/lcw_codec.cpp
     modern/vqa_buffer_callbacks.cpp
     modern/vqa_full_frame.cpp
+    modern/vqa_loop_cache.cpp
     modern/vqa_sos_codec.cpp
     modern/vqa_zap_codec.cpp
     src/_alpha.cpp
@@ -129,4 +130,10 @@ if(BUILD_TESTING)
     target_include_directories(yr_vqa_video_check PRIVATE "${legacy_headers}")
     target_link_libraries(yr_vqa_video_check PRIVATE yr_modern_core)
     add_test(NAME yr_vqa_video_check COMMAND yr_vqa_video_check)
+
+    add_executable(yr_vqa_stream_check modern/vqa_stream_check.cpp)
+    target_compile_definitions(yr_vqa_stream_check PRIVATE YR_MODERN_BUILD)
+    target_include_directories(yr_vqa_stream_check PRIVATE "${legacy_headers}")
+    target_link_libraries(yr_vqa_stream_check PRIVATE yr_modern_core)
+    add_test(NAME yr_vqa_stream_check COMMAND yr_vqa_stream_check)
 endif()

@@ -12,6 +12,7 @@
 
 #ifdef YR_MODERN_BUILD
 #include "vqa_buffer_callbacks.h"
+#include "vqa_loop_cache.h"
 #endif
 
 long VQA_ResetLastFrameNum(VQAHandle *vqa);
@@ -1049,9 +1050,13 @@ void VQA_Reset(VQAHandle *vqa)
 // FUNCTION: GAMEMD 0x007C3670
 void VQA_ResetCache(VQAHandleP *vqap)
 {
+#ifdef YR_MODERN_BUILD
+	VqaStreams::Reset_Loop_Cache(*vqap);
+#else
 	vqap->LoopCache.ID = -1;
 	vqap->LoopCache.Min = -1;
 	vqap->LoopCache.Max = -1;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x007C3690
@@ -1192,12 +1197,18 @@ long VQA_LargestLoop(VQAHandleP *vqap, long streamsize)
 	VQALoopInfo::HEADER *infohdr = &vqap->LoopInfo.Header;
 	long largest = 0;
 
+#ifdef YR_MODERN_BUILD
+	if (!vqap->Foff || !vqap->LoopInfo.Data) return 0;
+#endif
 	int count = infohdr->Count;
 	for (int i = 0; i < count; i++) {
 		VQALoopInfo::DATA *data = &vqap->LoopInfo.Data[i];
 		int start = data->StartFrame;
 		int stop = data->EndFrame;
 
+#ifdef YR_MODERN_BUILD
+		if (start < 0 || stop < start || stop >= vqap->NumFrames) continue;
+#endif
 		long start_offset;
 		long end_offset;
 

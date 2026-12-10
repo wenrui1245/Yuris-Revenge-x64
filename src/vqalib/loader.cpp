@@ -10,6 +10,7 @@
 
 #ifdef YR_MODERN_BUILD
 #include <climits>
+#include "vqa_loop_cache.h"
 #include "vqa_sos_codec.h"
 #include "vqa_zap_codec.h"
 #endif
@@ -84,7 +85,9 @@ long VQA_ReloadPalette(VQAHandleP *vqap, long framenum, int force);
 
 _STATIC long VQA_LoadLoop(VQAHandleP *vqap, long framenum);
 
+#ifndef YR_MODERN_BUILD
 long __cdecl Memory_VQA_Stream_Handler(VQAHandle *vqa, long action, void *buffer, long nbytes);
+#endif
 
 _STATIC long VQA_LoadFrame_Internal(VQAHandleP *vqap, long flags);
 
@@ -93,6 +96,13 @@ long VQA_SeekGroup(VQAHandleP *vqap, long framenum, long groupsize, VQABool prel
 // FUNCTION: GAMEMD 0x007BF470
 long VQA_LoadFrame(VQAHandleP *vqap, long flags)
 {
+#ifdef YR_MODERN_BUILD
+	const auto original_stream = vqap->Config.StreamHandler;
+	const long prepared = VqaStreams::Prepare_Frame_Stream(*vqap);
+	if (prepared != VQAERR_NONE) return prepared;
+	const bool restore_stream = vqap->Config.StreamHandler != original_stream;
+	const auto frame = vqap->Loader.CurFrameNum;
+#else
 	VQAConfig *config;
 	VQALoader *loader;
 	VQALoopCache *cache;
@@ -189,6 +199,7 @@ long VQA_LoadFrame(VQAHandleP *vqap, long flags)
 			}
 		}
 	}
+#endif
 
 	if (VQA_IsFrameStartOfLoop(vqap, frame)) {
 		if ((flags & VQALOADF_NOLFR) == 0) {
@@ -196,11 +207,18 @@ long VQA_LoadFrame(VQAHandleP *vqap, long flags)
 		}
 	}
 
+#ifdef YR_MODERN_BUILD
+	const long rc = VQA_LoadFrame_Internal(vqap, flags);
+	if (restore_stream) {
+		vqap->Config.StreamHandler = original_stream;
+	}
+#else
 	rc = VQA_LoadFrame_Internal(vqap, flags);
 
 	if (restore_handler) {
 		config->StreamHandler = oldhandler;
 	}
+#endif
 
 	return rc;
 }
@@ -756,6 +774,10 @@ long VQA_MSCIReadData(VQAHandleP *vqap, unsigned long iffsize, long index)
 long VQA_SeekLoop(VQAHandleP *vqap, long framenum, long flags)
 {
 	long rc = VQAERR_NONE;
+#ifdef YR_MODERN_BUILD
+	rc = VqaStreams::Seek_Loop_Frame(*vqap, framenum);
+	if (rc != VQAERR_NONE) return rc;
+#else
 	VQAConfig *config;
 	VQALoopCache *cache;
 	bool needs_seek = false;
@@ -772,16 +794,19 @@ long VQA_SeekLoop(VQAHandleP *vqap, long framenum, long flags)
 	} else if (vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_SEEK, 0, VQAFRAME_OFFSET(foff[framenum])) != 0) {
 		return(VQAERR_SEEK);
 	}
+#endif
 
 	if (framenum > 0 && (!(flags & VQALOADF_NOFCB) || !(vqap->Header.Flags & VQAHDF_4))) {
 		rc = VQA_LoadFrame(vqap, (flags | VQALOADF_NOSND | VQALOADF_NOPTR));
 	}
 
+#ifndef YR_MODERN_BUILD
 	if (rc == VQAERR_NONE) {
 		if (needs_seek && vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_SEEKPEEK, 0, long((int)cache->Buffer + cache->Bytes)) != 0) {
 			return(VQAERR_SEEK);
 		}
 	}
+#endif
 
 	return(rc);
 }

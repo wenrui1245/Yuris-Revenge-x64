@@ -79,6 +79,7 @@ long __cdecl Disk_VQA_Stream_Handler(VQAHandle *vqa, long action, void *buffer, 
 	return(error);
 }
 
+#ifndef YR_MODERN_BUILD
 // FUNCTION: GAMEMD 0x007BF3A0
 long __cdecl Memory_VQA_Stream_Handler(VQAHandle *vqa, long action, void *buffer, long nbytes)
 {
@@ -150,3 +151,4 @@ long __cdecl Memory_VQA_Stream_Handler(VQAHandle *vqa, long action, void *buffer
 
 	return(error);
 }
+#endif

@@ -72,7 +72,15 @@ void ColorListClass::Draw_Entry(int index, int x, int y, int width, int selected
 	int color;
 
 	if (!selected) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		{
+			Rect textBounds = LogicalSurface->Get_Rect();
+			Point2D textPosition = Point2D(x, y);
+			Conquer_Clip_Text_Print_Wide(List[index], LogicalSurface, &textBounds, &textPosition, ColorSchemes[Colors[index]], TBLACK, TextFlags, width, Tabs);
+		}
+#else
 		Conquer_Clip_Text_Print_Wide(List[index], LogicalSurface, &LogicalSurface->Get_Rect(), &Point2D(x, y), ColorSchemes[Colors[index]], TBLACK, TextFlags, width, Tabs);
+#endif
 		return;
 	}
 
@@ -84,30 +92,79 @@ void ColorListClass::Draw_Entry(int index, int x, int y, int width, int selected
 
 	switch (Style) {
 		case SELECT_NORMAL:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			{
+				Rect textBounds = LogicalSurface->Get_Rect();
+				Point2D textPosition = Point2D(x, y);
+				Conquer_Clip_Text_Print_Wide(List[index], LogicalSurface, &textBounds, &textPosition, ColorSchemes[Colors[index]], TBLACK,
+					TextFlags, width, Tabs);
+			}
+#else
 			Conquer_Clip_Text_Print_Wide(List[index], LogicalSurface, &LogicalSurface->Get_Rect(), &Point2D(x, y), ColorSchemes[Colors[index]], TBLACK,
 				TextFlags, width, Tabs);
+#endif
 			break;
 
 		case SELECT_HIGHLIGHT:
 			if (TextFlags & TPF_6PT_GRAD) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				{
+					Rect textBounds = LogicalSurface->Get_Rect();
+					Point2D textPosition = Point2D(x, y);
+					Conquer_Clip_Text_Print_Wide(List[index], LogicalSurface, &textBounds, &textPosition, ColorSchemes[color], TBLACK, TextPrintType(TextFlags | TPF_BRIGHT_COLOR), width, Tabs);
+				}
+#else
 				Conquer_Clip_Text_Print_Wide(List[index], LogicalSurface, &LogicalSurface->Get_Rect(), &Point2D(x, y), ColorSchemes[color], TBLACK, TextPrintType(TextFlags | TPF_BRIGHT_COLOR), width, Tabs);
+#endif
 			} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				{
+					Rect textBounds = LogicalSurface->Get_Rect();
+					Point2D textPosition = Point2D(x, y);
+					Conquer_Clip_Text_Print_Wide(List[index], LogicalSurface, &textBounds, &textPosition, ColorSchemes[color], TBLACK, TextFlags, width, Tabs);
+				}
+#else
 				Conquer_Clip_Text_Print_Wide(List[index], LogicalSurface, &LogicalSurface->Get_Rect(), &Point2D(x, y), ColorSchemes[color], TBLACK, TextFlags, width, Tabs);
+#endif
 			}
 			break;
 
 		case SELECT_BOX:
 			LogicalSurface->Draw_Rect(Rect(x, y, x + width - 2, y + LineHeight - 2), NormalDrawer->Convert_Pixel(ColorSchemes[color]->Color));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			{
+				Rect textBounds = LogicalSurface->Get_Rect();
+				Point2D textPosition = Point2D(x, y);
+				Conquer_Clip_Text_Print_Wide(List[index], LogicalSurface, &textBounds, &textPosition, ColorSchemes[Colors[index]], TBLACK, TextFlags, width, Tabs);
+			}
+#else
 			Conquer_Clip_Text_Print_Wide(List[index], LogicalSurface, &LogicalSurface->Get_Rect(), &Point2D(x, y), ColorSchemes[Colors[index]], TBLACK, TextFlags, width, Tabs);
+#endif
 			break;
 
 		case SELECT_BAR:
 			if (TextFlags & TPF_6PT_GRAD) {
 				LogicalSurface->Fill_Rect(Rect(x, y, width, LineHeight), NormalDrawer->Convert_Pixel(ColorSchemes[color]->Color));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				{
+					Rect textBounds = LogicalSurface->Get_Rect();
+					Point2D textPosition = Point2D(x, y);
+					Conquer_Clip_Text_Print_Wide(List[index], LogicalSurface, &textBounds, &textPosition, ColorSchemes[Colors[index]], TBLACK, TextPrintType(TextFlags | TPF_BRIGHT_COLOR), width, Tabs);
+				}
+#else
 				Conquer_Clip_Text_Print_Wide(List[index], LogicalSurface, &LogicalSurface->Get_Rect(), &Point2D(x, y), ColorSchemes[Colors[index]], TBLACK, TextPrintType(TextFlags | TPF_BRIGHT_COLOR), width, Tabs);
+#endif
 			} else {
 				LogicalSurface->Fill_Rect(Rect(x, y, width - 1, LineHeight - 1), NormalDrawer->Convert_Pixel(ColorSchemes[color]->Color));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				{
+					Rect textBounds = LogicalSurface->Get_Rect();
+					Point2D textPosition = Point2D(x, y);
+					Conquer_Clip_Text_Print_Wide(List[index], LogicalSurface, &textBounds, &textPosition, ColorSchemes[Colors[index]], TBLACK, TextFlags, width, Tabs);
+				}
+#else
 				Conquer_Clip_Text_Print_Wide(List[index], LogicalSurface, &LogicalSurface->Get_Rect(), &Point2D(x, y), ColorSchemes[Colors[index]], TBLACK, TextFlags, width, Tabs);
+#endif
 			}
 			break;
 

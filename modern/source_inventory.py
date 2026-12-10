@@ -14,8 +14,12 @@ SOURCE_KINDS = {".cpp": "C++", ".asm": "assembly", ".rc": "Windows resource"}
 # These are replacements for individual paths, not exclusions from the game.
 REPLACEMENTS = {
     "src/detproc.asm": {
-        "modern_sources": ["modern/cpu_clock.cpp"],
-        "scope": "The x64 Get_CPU_Clock entry point. The CPU feature flags remain separate.",
+        "modern_sources": ["modern/cpu_clock.cpp", "modern/cpu_probe.cpp"],
+        "scope": "The x64 clock, MMX and CMOV entry points, and CPUType. Processor has no game caller.",
+    },
+    "src/getcpu.cpp": {
+        "modern_sources": ["modern/cpu_probe.cpp"],
+        "scope": "The x64 CPU identification, profile, and diagnostic name entry points.",
     },
     "src/lcw.cpp": {
         "modern_sources": ["modern/lcw_codec.cpp"],
@@ -28,6 +32,10 @@ REPLACEMENTS = {
     "src/mpu.cpp": {
         "modern_sources": ["modern/cpu_clock.cpp"],
         "scope": "The x64 QPC frequency and timestamp rate entry points.",
+    },
+    "src/ra2asm/detproc.asm": {
+        "modern_sources": ["modern/cpu_probe.cpp"],
+        "scope": "The x64 MMX detection entry point and CPU identity.",
     },
     "src/unvq_asm.asm": {
         "modern_sources": ["modern/vqa_full_frame.cpp"],

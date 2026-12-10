@@ -540,8 +540,8 @@ void WaveClass::Draw_Sonic(Point2D const & point, Rect const & cliprect)
 			int width;
 			int index;
 			unsigned short base_z;
-			unsigned int zoffset;
-			unsigned int depth_address;
+			RasterBufferAddress zoffset;
+			RasterBufferAddress depth_address;
 			Point2D * points;
 			Point2D depth_position;
 			if (Direction > FACING_NE && Direction < FACING_W) {
@@ -736,8 +736,8 @@ void WaveClass::FUN_007602E0(Point2D const & point, Rect const & cliprect)
 			int width;
 			int index;
 			unsigned short base_z;
-			unsigned int zoffset;
-			unsigned int depth_address;
+			RasterBufferAddress zoffset;
+			RasterBufferAddress depth_address;
 			Point2D * points;
 			Point2D depth_position;
 			if (Direction > FACING_NE && Direction < FACING_W) {
@@ -903,7 +903,7 @@ void WaveClass::Draw_Laser(Point2D const & point, Rect const & cliprect)
 
 				unsigned short base_z = DepthBuffer->Get_Scroll_Delta(ystart);
 				unsigned short depth = base_z - zpix - 2;
-				unsigned int zoff = DepthBuffer->Get_Buffer_Offset(
+				RasterBufferAddress zoff = DepthBuffer->Get_Buffer_Offset(
 					Point2D(0, ystart - TacticalRect.Y));
 				int y;
 				int surfwidth = LogicalSurface->Get_Width();

@@ -8,6 +8,9 @@
 #include "zbuffer.h"
 #include "assert.h"
 #include "bsurface.h"
+#ifdef YR_MODERN_BUILD
+#include "raster_rows.h"
+#endif
 #include <cstdlib>
 #define ZBUFFER_COLOR  0xFFFF
 #define ZBUFFER_BPP    2
@@ -35,7 +38,7 @@ ZBuffer::ZBuffer(Rect rect) :
 
 	Fill(ZBUFFER_COLOR);
 
-	BufferStart = (unsigned int)(SurfacePtr->Lock());
+	BufferStart = reinterpret_cast<RasterBufferAddress>(SurfacePtr->Lock());
 	SurfaceOffset = 0;
 	BufferEnd = BufferStart + BufferWidth * BufferHeight * ZBUFFER_BPP;
 	ScrollOffset = ZBUFFER_MAX;
@@ -59,7 +62,7 @@ void ZBuffer::Copy_To(Surface *surface, Rect rect)
 				*surfbuffptr = *pixptr;
 				++surfbuffptr;
 				pixptr = (unsigned short *)((unsigned char *)pixptr + ZBUFFER_BPP);
-				pixptr = (unsigned short *)Wrap_Overflow((unsigned int)pixptr);
+				pixptr = (unsigned short *)Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(pixptr));
 			}
 			surfbuffptr += steps;
 		}
@@ -74,12 +77,15 @@ void ZBuffer::Release_Surface(void)
 }
 
 // FUNCTION: GAMEMD 0x007BCAF0
-void ZBuffer::Set(unsigned int dst, int size, unsigned short value)
+void ZBuffer::Set(RasterBufferAddress dst, int size, unsigned short value)
 {
-	if ((unsigned int)dst & 2) {
+#ifdef YR_MODERN_BUILD
+	Raster::FillHicolorRows(reinterpret_cast<void*>(dst), 0, size, 1, value);
+#else
+	if (dst & 2) {
 		if (size != 0) {
 			*(unsigned short *)dst = value;
-			dst = (unsigned int)((unsigned short *)dst + 1);
+			dst = reinterpret_cast<RasterBufferAddress>((unsigned short *)dst + 1);
 			size--;
 		}
 	}
@@ -102,6 +108,7 @@ void ZBuffer::Set(unsigned int dst, int size, unsigned short value)
 			*(unsigned short *)dst_ptr = value;
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x007BCB50
@@ -125,9 +132,9 @@ void ZBuffer::Pan(int x, int y, unsigned short value)
 
 			SurfaceOffset += x_delta * ZBUFFER_BPP;
 
-			unsigned int new_offset = Wrap_Underflow(SurfaceOffset + BufferStart);
+			RasterBufferAddress new_offset = Wrap_Underflow(SurfaceOffset + BufferStart);
 			new_offset = Wrap_Overflow(new_offset);
-			SurfaceOffset = new_offset - BufferStart;
+			SurfaceOffset = static_cast<int>(new_offset - BufferStart);
 
 			if (x_delta < 0) {
 				if (target_col < 0) {
@@ -160,9 +167,9 @@ void ZBuffer::Pan(int x, int y, unsigned short value)
 
 			SurfaceOffset += y_delta * BufferWidth * ZBUFFER_BPP;
 
-			unsigned int new_offset = Wrap_Underflow(SurfaceOffset + BufferStart);
+			RasterBufferAddress new_offset = Wrap_Underflow(SurfaceOffset + BufferStart);
 			new_offset = Wrap_Overflow(new_offset);
-			SurfaceOffset = new_offset - BufferStart;
+			SurfaceOffset = static_cast<int>(new_offset - BufferStart);
 
 			if (y_delta < 0) {
 				if (target_row < 0) {
@@ -199,7 +206,7 @@ bool ZBuffer::Fill(unsigned short value, Rect rect)
 // FUNCTION: GAMEMD 0x007BCFB0
 void ZBuffer::Update(Rect rect)
 {
-	unsigned int buffptr = Get_Buffer_Offset(Point2D(rect.X, rect.Y));
+	RasterBufferAddress buffptr = Get_Buffer_Offset(Point2D(rect.X, rect.Y));
 
 	for (int i = 0; i < rect.Height; ++i) {
 
@@ -218,9 +225,9 @@ void ZBuffer::Update(Rect rect)
 }
 
 // FUNCTION: GAMEMD 0x007BD130
-unsigned int ZBuffer::Get_Buffer_Offset(Point2D pos)
+RasterBufferAddress ZBuffer::Get_Buffer_Offset(Point2D pos)
 {
-	unsigned int buffptr = (unsigned int)SurfacePtr->Lock(pos);
+	RasterBufferAddress buffptr = reinterpret_cast<RasterBufferAddress>(SurfacePtr->Lock(pos));
 
 	SurfacePtr->Unlock();
 

@@ -789,7 +789,7 @@ bool DSurface::Draw_Depth_Glow_Line(Rect const & cliprect, Point2D const & start
 					if (zwidth > 0) {
 						zbuffer = Blit_Wrap_Z_Buffer(zbuffer);
 					} else {
-						zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+						zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 					}
 					z += zwrap;
 				}
@@ -836,7 +836,7 @@ bool DSurface::Draw_Depth_Glow_Line(Rect const & cliprect, Point2D const & start
 					if (zwidth > 0) {
 						zbuffer = Blit_Wrap_Z_Buffer(zbuffer);
 					} else {
-						zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+						zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 					}
 					z += zwrap;
 				}
@@ -894,7 +894,7 @@ bool DSurface::Draw_Depth_Glow_Line(Rect const & cliprect, Point2D const & start
 				if (zwidth > 0) {
 					zbuffer = Blit_Wrap_Z_Buffer(zbuffer);
 				} else {
-					zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+					zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 				}
 				z += zwrap;
 			}
@@ -1094,12 +1094,12 @@ bool DSurface::Draw_Depth_Antialiased_Line(Rect const & cliprect, Point2D const 
 								if (zwidth > 0) {
 									zbuffer = Blit_Wrap_Z_Buffer(zbuffer);
 								} else {
-									zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+									zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 								}
 								if (zwidth > 0) {
 									abuffer = Blit_Wrap_A_Buffer(abuffer);
 								} else {
-									abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+									abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 								}
 								z += zwrap;
 							}
@@ -1183,12 +1183,12 @@ bool DSurface::Draw_Depth_Antialiased_Line(Rect const & cliprect, Point2D const 
 							if (zwidth > 0) {
 								zbuffer = Blit_Wrap_Z_Buffer(zbuffer);
 							} else {
-								zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+								zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 							}
 							if (zwidth > 0) {
 								abuffer = Blit_Wrap_A_Buffer(abuffer);
 							} else {
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 							}
 							z += yadjust;
 							i--;
@@ -1262,12 +1262,12 @@ bool DSurface::Draw_Depth_Antialiased_Line(Rect const & cliprect, Point2D const 
 								if (zwidth > 0) {
 									zbuffer = Blit_Wrap_Z_Buffer(zbuffer);
 								} else {
-									zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+									zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 								}
 								if (zwidth > 0) {
 									abuffer = Blit_Wrap_A_Buffer(abuffer);
 								} else {
-									abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+									abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 								}
 								z += zwrap;
 							}
@@ -1360,13 +1360,13 @@ bool DSurface::Draw_Depth_Antialiased_Line(Rect const & cliprect, Point2D const 
 							if (zwidth > 0) {
 								zbuffer = Blit_Wrap_Z_Buffer(zbuffer);
 							} else {
-								zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+								zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 							}
 							abuffer += zwidth;
 							if (zwidth > 0) {
 								abuffer = Blit_Wrap_A_Buffer(abuffer);
 							} else {
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 							}
 							z += zwrap;
 							i--;
@@ -1525,15 +1525,15 @@ bool DSurface::DrawRGBMultiplyingLine(Rect const & cliprect, Point2D const & sta
 					xdelta -= dz2;
 					zbuffer += zwidth;
 					if (zwidth > 0) {
-						zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+						zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 					} else {
-						zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+						zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 					}
 					abuffer += zwidth;
 					if (zwidth > 0) {
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 					} else {
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 					}
 					z += zwrap;
 				}
@@ -1541,7 +1541,7 @@ bool DSurface::DrawRGBMultiplyingLine(Rect const & cliprect, Point2D const & sta
 				if (ydelta > 0) {
 					zbuffer++;
 					offset += 2;
-					zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+					zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 					ydelta -= dz2;
 				}
 
@@ -1569,15 +1569,15 @@ bool DSurface::DrawRGBMultiplyingLine(Rect const & cliprect, Point2D const & sta
 					ydelta -= 2 * dx;
 					zbuffer += zwidth;
 					if (zwidth > 0) {
-						zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+						zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 					} else {
-						zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+						zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 					}
 					abuffer += zwidth;
 					if (zwidth > 0) {
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 					} else {
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 					}
 					z += zwrap;
 				}
@@ -1590,7 +1590,7 @@ bool DSurface::DrawRGBMultiplyingLine(Rect const & cliprect, Point2D const & sta
 				zbuffer++;
 				ydelta += dy2;
 				zdelta += dz2;
-				zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+				zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 			}
 		}
 	} else {
@@ -1610,7 +1610,7 @@ bool DSurface::DrawRGBMultiplyingLine(Rect const & cliprect, Point2D const & sta
 				if (xdelta > 0) {
 					zbuffer++;
 					offset += 2;
-					zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+					zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 					xdelta -= dy2;
 				}
 
@@ -1625,15 +1625,15 @@ bool DSurface::DrawRGBMultiplyingLine(Rect const & cliprect, Point2D const & sta
 
 				zbuffer += zwidth;
 				if (zwidth > 0) {
-					zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+					zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 				} else {
-					zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+					zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 				}
 				abuffer += zwidth;
 				if (zwidth > 0) {
-					abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+					abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 				} else {
-					abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+					abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 				}
 				z += zwrap;
 
@@ -1810,13 +1810,13 @@ bool DSurface::Draw_Trail_Line(Rect const & cliprect, Point2D & startpoint, Poin
 					if (zwidth > 0) {
 						zbuffer = Blit_Wrap_Z_Buffer(zbuffer);
 					} else {
-						zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+						zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 					}
 					abuffer += zwidth;
 					if (zwidth > 0) {
 						abuffer = Blit_Wrap_A_Buffer(abuffer);
 					} else {
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 					}
 					z += zwrap;
 				}
@@ -1856,14 +1856,14 @@ bool DSurface::Draw_Trail_Line(Rect const & cliprect, Point2D & startpoint, Poin
 					if (zwidth > 0) {
 						zbuffer = Blit_Wrap_Z_Buffer(zbuffer);
 					} else {
-						zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+						zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 					}
 					z += zwrap;
 					abuffer += zwidth;
 					if (zwidth > 0) {
 						abuffer = Blit_Wrap_A_Buffer(abuffer);
 					} else {
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 					}
 				}
 
@@ -1916,14 +1916,14 @@ bool DSurface::Draw_Trail_Line(Rect const & cliprect, Point2D & startpoint, Poin
 				if (zwidth > 0) {
 					zbuffer = Blit_Wrap_Z_Buffer(zbuffer);
 				} else {
-					zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+					zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 				}
 				z += zwrap;
 				abuffer += zwidth;
 				if (zwidth > 0) {
 					abuffer = Blit_Wrap_A_Buffer(abuffer);
 				} else {
-					abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+					abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 				}
 			}
 		}
@@ -2244,15 +2244,15 @@ bool DSurface::Draw_Depth_Shaded_Line(Rect const & cliprect, Point2D const & sta
 					xdelta -= dz2;
 					zbuffer += zwidth;
 					if (zwidth > 0) {
-						zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+						zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 					} else {
-						zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+						zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 					}
 					abuffer += zwidth;
 					if (zwidth > 0) {
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 					} else {
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 					}
 					z += zwrap;
 				}
@@ -2260,9 +2260,9 @@ bool DSurface::Draw_Depth_Shaded_Line(Rect const & cliprect, Point2D const & sta
 				if (ydelta > 0) {
 					zbuffer++;
 					offset += 2;
-					zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+					zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 					abuffer++;
-					abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+					abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 					ydelta -= dz2;
 				}
 
@@ -2296,16 +2296,16 @@ bool DSurface::Draw_Depth_Shaded_Line(Rect const & cliprect, Point2D const & sta
 					ydelta -= 2 * dx;
 					zbuffer += zwidth;
 					if (zwidth > 0) {
-						zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+						zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 					} else {
-						zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+						zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 					}
 					z += zwrap;
 					abuffer += zwidth;
 					if (zwidth > 0) {
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 					} else {
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 					}
 				}
 
@@ -2317,9 +2317,9 @@ bool DSurface::Draw_Depth_Shaded_Line(Rect const & cliprect, Point2D const & sta
 				zbuffer++;
 				ydelta += dy2;
 				zdelta += dz2;
-				zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+				zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 				abuffer++;
-				abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+				abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 			}
 		}
 	} else {
@@ -2346,9 +2346,9 @@ bool DSurface::Draw_Depth_Shaded_Line(Rect const & cliprect, Point2D const & sta
 				if (xdelta > 0) {
 					zbuffer++;
 					offset += 2;
-					zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+					zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 					abuffer++;
-					abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+					abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 					xdelta -= dy2;
 				}
 
@@ -2363,16 +2363,16 @@ bool DSurface::Draw_Depth_Shaded_Line(Rect const & cliprect, Point2D const & sta
 
 				zbuffer += zwidth;
 				if (zwidth > 0) {
-					zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+					zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 				} else {
-					zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+					zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(zbuffer));
 				}
 				z += zwrap;
 				abuffer += zwidth;
 				if (zwidth > 0) {
-					abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+					abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 				} else {
-					abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+					abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 				}
 
 				i--;
@@ -2430,10 +2430,10 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 
 					if (astride > 0) {
 						abuffer++;
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 					} else {
 						abuffer++;
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 					}
 				}
 			} else if (start.X == end.X) {
@@ -2456,10 +2456,10 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 
 					if (astride > 0) {
 						abuffer += astride;
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 					} else {
 						abuffer += astride;
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 					}
 				}
 			} else {
@@ -2493,7 +2493,7 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 						if (delta > 0) {
 							buffer = (unsigned char *)buffer + pitch;
 							abuffer += astride;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 							delta -= dx2;
 						}
 
@@ -2501,10 +2501,10 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 
 						if (astride > 0) {
 							abuffer++;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 						} else {
 							abuffer++;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 						}
 					}
 				} else {
@@ -2526,7 +2526,7 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 						if (delta > 0) {
 							k++;
 							abuffer++;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 							delta -= dy2;
 						}
 
@@ -2535,10 +2535,10 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 
 						if (astride > 0) {
 							abuffer += astride;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 						} else {
 							abuffer += astride;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 						}
 					}
 				}
@@ -2561,10 +2561,10 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 
 					if (astride > 0) {
 						abuffer++;
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 					} else {
 						abuffer++;
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 					}
 				}
 			} else if (start.X == end.X) {
@@ -2587,10 +2587,10 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 
 					if (astride > 0) {
 						abuffer += astride;
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 					} else {
 						abuffer += astride;
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 					}
 				}
 			} else {
@@ -2624,7 +2624,7 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 						if (delta > 0) {
 							buffer = (unsigned char *)buffer + pitch;
 							abuffer += astride;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 							delta -= dx2;
 						}
 
@@ -2632,10 +2632,10 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 
 						if (astride > 0) {
 							abuffer++;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 						} else {
 							abuffer++;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 						}
 					}
 				} else {
@@ -2657,7 +2657,7 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 						if (delta > 0) {
 							k++;
 							abuffer++;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 							delta -= dy2;
 						}
 
@@ -2666,10 +2666,10 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 
 						if (astride > 0) {
 							abuffer += astride;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 						} else {
 							abuffer += astride;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 						}
 					}
 				}
@@ -2717,10 +2717,10 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 
 						if (astride > 0) {
 							abuffer++;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 						} else {
 							abuffer++;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 						}
 					}
 				} else if (start.X == end.X) {
@@ -2734,10 +2734,10 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 
 						if (astride > 0) {
 							abuffer += astride;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 						} else {
 							abuffer += astride;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 						}
 
 						buffer = (unsigned char *)buffer + pitch;
@@ -2766,16 +2766,16 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 							if (delta > 0) {
 								buffer = (unsigned char *)buffer + pitch;
 								abuffer += astride;
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 								delta -= dx2;
 							}
 
 							if (astride > 0) {
 								abuffer++;
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 							} else {
 								abuffer++;
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 							}
 
 							delta += dy2;
@@ -2793,7 +2793,7 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 								k++;
 								delta -= dy2;
 								abuffer++;
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 							}
 
 							delta += dx2;
@@ -2801,10 +2801,10 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 
 							if (astride > 0) {
 								abuffer += astride;
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 							} else {
 								abuffer += astride;
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 							}
 						}
 					}
@@ -2820,10 +2820,10 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 
 						if (astride > 0) {
 							abuffer++;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 						} else {
 							abuffer++;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 						}
 					}
 				} else if (start.X == end.X) {
@@ -2837,10 +2837,10 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 
 						if (astride > 0) {
 							abuffer += astride;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 						} else {
 							abuffer += astride;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 						}
 
 						buffer = (unsigned char *)buffer + pitch;
@@ -2869,16 +2869,16 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 							if (delta > 0) {
 								buffer = (unsigned char *)buffer + pitch;
 								abuffer += astride;
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 								delta -= dx2;
 							}
 
 							if (astride > 0) {
 								abuffer++;
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 							} else {
 								abuffer++;
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 							}
 
 							delta += dy2;
@@ -2896,7 +2896,7 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 								k++;
 								delta -= dy2;
 								abuffer++;
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 							}
 
 							delta += dx2;
@@ -2904,10 +2904,10 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 
 							if (astride > 0) {
 								abuffer += astride;
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 							} else {
 								abuffer += astride;
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
 							}
 						}
 					}

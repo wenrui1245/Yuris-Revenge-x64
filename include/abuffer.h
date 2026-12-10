@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 #pragma once
 
+#include "raster_buffer_address.h"
 #include "rect.h"
 
 class Surface;
@@ -22,7 +23,7 @@ class ABuffer
 
 		void Copy_To(Surface * surface, Rect rect);
 
-		void Set(unsigned int dst, int size, unsigned short value);
+		void Set(RasterBufferAddress dst, int size, unsigned short value);
 
 		void Pan(int x_delta, int y_delta, unsigned short value);
 
@@ -31,16 +32,16 @@ class ABuffer
 
 		void Update(Rect rect);
 
-		unsigned int Get_Buffer_Offset(Point2D position);
+		RasterBufferAddress Get_Buffer_Offset(Point2D position);
 
-		unsigned int Wrap_Overflow(unsigned int position) const;
-		unsigned int Wrap_Underflow(unsigned int position) const;
+		RasterBufferAddress Wrap_Overflow(RasterBufferAddress position) const;
+		RasterBufferAddress Wrap_Underflow(RasterBufferAddress position) const;
 
 		Surface * Get_Surface(void) const { return(SurfacePtr); }
 
 		Rect const & Get_Bounds(void) const { return(Bounds); }
 		unsigned int Get_Buffer_Width(void) const { return(BufferWidth); }
-		unsigned int Get_Buffer_End(void) const { return(BufferEnd); }
+		RasterBufferAddress Get_Buffer_End(void) const { return(BufferEnd); }
 
 	private:
 		void Release_Surface(void);
@@ -55,8 +56,8 @@ class ABuffer
 
 		Surface *SurfacePtr;
 
-		unsigned int BufferStart;
-		unsigned int BufferEnd;
+		RasterBufferAddress BufferStart;
+		RasterBufferAddress BufferEnd;
 		unsigned int BufferSize;
 
 		unsigned int ScrollOffset;
@@ -65,7 +66,7 @@ class ABuffer
 		int BufferHeight;
 };
 
-inline unsigned int ABuffer::Wrap_Overflow(unsigned int position) const
+inline RasterBufferAddress ABuffer::Wrap_Overflow(RasterBufferAddress position) const
 {
 	if (position >= BufferEnd) {
 		position -= BufferSize;
@@ -73,7 +74,7 @@ inline unsigned int ABuffer::Wrap_Overflow(unsigned int position) const
 	return(position);
 }
 
-inline unsigned int ABuffer::Wrap_Underflow(unsigned int position) const
+inline RasterBufferAddress ABuffer::Wrap_Underflow(RasterBufferAddress position) const
 {
 	if (position < BufferStart) {
 		position += BufferSize;
@@ -85,5 +86,5 @@ extern ABuffer * AlphaBuffer;
 
 inline unsigned short *Blit_Wrap_A_Buffer(unsigned short *buf)
 {
-	return((unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)buf));
+	return((unsigned short *)AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(buf)));
 }

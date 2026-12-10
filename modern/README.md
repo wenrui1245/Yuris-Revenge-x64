@@ -2,8 +2,8 @@
 
 The Visual Studio 2026 presets use the v145 toolset. The default x64
 target builds the LCW block codec, the existing Pipe and Straw
-stream classes, the CRC implementation, and XSurface software drawing. The Win32 preset builds
-the same code as an architecture comparison.
+stream classes, the CRC implementation, and XSurface software drawing with
+Alpha and depth buffers. The Win32 preset builds the same code for comparison.
 
 Use Visual Studio 2026 with the Desktop development with C++ workload,
 MSVC v145, a Windows SDK, and CMake 4.2 or newer. The default header
@@ -24,6 +24,8 @@ The check executable is `yr_modern_check.exe`. It exercises LCW opcode
 fixtures, malformed blocks, multi-block Pipe/Straw round trips, and CRC32.
 `yr_raster_check.exe` exercises transparent blits, palette remapping,
 and high-color fills with aligned, unaligned, and reverse-stride rows.
+It also verifies Alpha and depth buffer address round trips, wrapping
+after panning, and a blit that reads Alpha and tests and writes depth.
 The CMake targets require no game EXE, assets, or Syringe. The original
 VC6 source-matching and link commands still select the original LCW code.
 

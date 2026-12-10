@@ -41,12 +41,18 @@ endforeach()
 
 add_library(yr_modern_core STATIC
     modern/lcw_codec.cpp
+    src/_alpha.cpp
+    src/abuffer.cpp
+    src/alphalighting.cpp
+    src/blit.cpp
+    src/buff.cpp
     src/crc.cpp
     src/lcwpipe.cpp
     src/lcwstraw.cpp
     src/pipe.cpp
     src/straw.cpp
     src/xsurface.cpp
+    src/zbuffer.cpp
 )
 target_compile_features(yr_modern_core PUBLIC cxx_std_20)
 target_compile_definitions(yr_modern_core PRIVATE

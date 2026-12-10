@@ -50,8 +50,13 @@ bool Bit_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 	bool overlapped = false;
 	void * dbuffer = NULL;
 	void * sbuffer = NULL;
+#ifdef YR_MODERN_BUILD
+	RasterBufferAddress zbuffer_offset = 0;
+	RasterBufferAddress abuffer_offset = 0;
+#else
 	int zbuffer_offset = 0;
 	int abuffer_offset = 0;
+#endif
 	int current_z = 0;
 	int zbuffer_pitch = 0;
 	int abuffer_pitch = 0;
@@ -207,8 +212,13 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 {
 	static char _temp_buf[256];
 
+#ifdef YR_MODERN_BUILD
+	RasterBufferAddress zbuffer_offset = 0;
+	RasterBufferAddress abuffer_offset = 0;
+#else
 	int zbuffer_offset = 0;
 	int abuffer_offset = 0;
+#endif
 	char * zshapelock = NULL;
 	int zbuffer_pitch = 0;
 	int abuffer_pitch = 0;

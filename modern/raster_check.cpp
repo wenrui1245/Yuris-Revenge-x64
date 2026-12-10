@@ -6,7 +6,8 @@
 #include <stdexcept>
 
 #include "always.h"
-#include "blitblit.h"
+#include "blit.h"
+#include "bsurface.h"
 
 namespace {
 
@@ -70,6 +71,77 @@ void CheckHicolorFill(int offset, int pitch, int width, int height)
     Require(buffer == expected, "16-bit fill respects width, row stride and guard bytes");
 }
 
+template<class Buffer>
+void CheckRasterBuffer(std::uint16_t reset)
+{
+    constexpr int width = 5;
+    constexpr int height = 3;
+    constexpr auto bytes = width * height * sizeof(std::uint16_t);
+    Buffer buffer(Rect(0, 0, width, height));
+    auto* surface = buffer.Get_Surface();
+    auto* base = static_cast<std::uint16_t*>(surface->Lock());
+    Require(base != nullptr, "raster buffer allocation");
+    surface->Unlock();
+    const auto start = reinterpret_cast<RasterBufferAddress>(base);
+    const auto end = start + bytes;
+    Require(buffer.Get_Buffer_Offset(Point2D(0, 0)) == start, "buffer start preserves the surface address");
+    Require(buffer.Get_Buffer_Offset(Point2D(4, 2)) == end - 2, "last pixel preserves its address");
+    Require(buffer.Get_Buffer_End() == end, "buffer end preserves the address");
+    Require(buffer.Wrap_Overflow(end + 2) == start + 2, "buffer wraps forward");
+    Require(buffer.Wrap_Underflow(start - 2) == end - 2, "buffer wraps backward");
+    Require(buffer.Wrap_Overflow(end - 2) == end - 2, "buffer keeps the last valid address");
+
+    buffer.Fill(0x1111);
+    buffer.Set(start, 1, 0x2222);
+    Require(base[0] == 0x2222 && base[1] == 0x1111, "fill one aligned pixel");
+    buffer.Set(end - 2, 1, 0x3333);
+    Require(base[width * height - 1] == 0x3333, "fill the last valid pixel");
+    buffer.Pan(-1, 0, 0x4444);
+    Require(buffer.Get_Buffer_Offset(Point2D(0, 0)) == end - 2, "pan wraps backward");
+    buffer.Set(end - 2, 1, 0x3333);
+    buffer.Set(start, 1, 0x5555);
+    buffer.Update(Rect(0, 0, 2, 1));
+    Require(base[width * height - 1] == reset && base[0] == reset, "update writes both halves of the wrap");
+    buffer.Pan(1, 0, 0x4444);
+    Require(buffer.Get_Buffer_Offset(Point2D(0, 0)) == start, "pan wraps forward");
+    std::cout << "Raster buffer address: 0x" << std::hex << start << std::dec << '\n';
+}
+
+void CheckAlphaDepthBlit()
+{
+    const Rect bounds(0, 0, 5, 3);
+    ABuffer alpha(bounds);
+    ZBuffer depth(bounds);
+    alpha.Pan(-1, 0, 0x007f);
+    depth.Pan(-1, 0, 0xffff);
+    alpha.Set(alpha.Get_Buffer_Offset(Point2D(0, 0)), 1, 0);
+    depth.Set(depth.Get_Buffer_Offset(Point2D(1, 1)), 1, 0);
+
+    std::array<unsigned short, 512> palette{};
+    palette[1] = 0x1234;
+    palette[257] = 0xabcd;
+    BlitTransXlatAlphaZReadWrite<unsigned short> blitter(palette.data(), 2);
+    std::array<unsigned char, 4> sourcePixels{1, 1, 1, 1};
+    std::array<unsigned short, 15> destPixels{};
+    BSurface source(2, 2, 1, sourcePixels.data());
+    BSurface dest(5, 3, 2, destPixels.data());
+    const Rect region(0, 0, 2, 2);
+
+    AlphaBuffer = &alpha;
+    DepthBuffer = &depth;
+    const bool drawn = Bit_Blit(dest, region, source, region, blitter, 0, ZGRAD_GROUND, 2000);
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+
+    Require(drawn, "blit with the active alpha and depth buffers");
+    Require(destPixels[0] == 0x1234 && destPixels[1] == 0xabcd,
+        "alpha selects the correct palette on both sides of the wrap");
+    Require(destPixels[5] == 0xabcd && destPixels[6] == 0,
+        "the second row wraps and existing depth occludes the pixel");
+    const auto written = reinterpret_cast<const unsigned short*>(depth.Get_Buffer_Offset(Point2D(1, 0)));
+    Require(*written == depth.Get_Scroll_Delta(0), "blit writes depth after wrapping");
+}
+
 } // namespace
 
 int main()
@@ -82,6 +154,10 @@ int main()
         CheckHicolorFill(3, 6, 1, 2);
         CheckHicolorFill(1, 7, 0, 1);
         CheckHicolorFill(16, -7, 3, 3);
+        static_assert(sizeof(RasterBufferAddress) == sizeof(void*));
+        CheckRasterBuffer<ABuffer>(0x007f);
+        CheckRasterBuffer<ZBuffer>(0xffff);
+        CheckAlphaDepthBlit();
         std::cout << "Software raster checks passed (" << sizeof(void*) * 8 << "-bit)\n";
     } catch (const std::exception& failure) {
         std::cerr << failure.what() << '\n';

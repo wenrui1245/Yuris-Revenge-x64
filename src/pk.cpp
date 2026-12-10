@@ -153,6 +153,9 @@ int PKey::Decrypt(void const * source, int slen, void * dest) const
 template<> int Int<64>::Error = 0;
 template<> bool Int<64>::Carry = false;
 template<> bool Int<64>::Borrow = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+template<> Int<64> Int<64>::Remainder{};
+#endif
 
 extern char const Keys[] =
 	"[PublicKey]\n"

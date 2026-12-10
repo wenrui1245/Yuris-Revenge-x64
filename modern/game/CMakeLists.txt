@@ -25,3 +25,14 @@ target_include_directories(yr_game_x64 PRIVATE
 target_link_libraries(yr_game_x64 PRIVATE yr_modern_core
     kernel32 user32 gdi32 winmm ole32 oleaut32 uuid comsuppw comctl32
     shell32 advapi32 version ws2_32 wsock32 ddraw dxguid dsound imm32)
+
+if(BUILD_TESTING)
+    add_executable(yr_pkey_check pkey_check.cpp
+        "${PROJECT_SOURCE_DIR}/src/pk.cpp" "${PROJECT_SOURCE_DIR}/src/mpmath.cpp")
+    target_compile_features(yr_pkey_check PRIVATE cxx_std_20)
+    target_compile_definitions(yr_pkey_check PRIVATE WIN32 YR_MODERN_BUILD NDEBUG)
+    target_include_directories(yr_pkey_check PRIVATE "${legacy_headers}")
+    target_link_libraries(yr_pkey_check PRIVATE yr_modern_core)
+    add_test(NAME yr_pkey_check COMMAND yr_pkey_check)
+    set_tests_properties(yr_pkey_check PROPERTIES TIMEOUT 90)
+endif()

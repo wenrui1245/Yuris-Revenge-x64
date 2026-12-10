@@ -34,6 +34,20 @@ foreach(header IN LISTS headers)
         file(READ "${source}" always_header)
         string(REPLACE "#define override" "// Native C++ override" always_header "${always_header}")
         file(CONFIGURE OUTPUT "${legacy_headers}/always.h" CONTENT "${always_header}" @ONLY)
+    elseif(header STREQUAL "int.h" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
+        file(READ "${source}" integer_header)
+        # The old non-template friend shadows the function template below it,
+        # leaving PKey::Generate with an undefined non-template overload.
+        set(old_friend "friend Int<PRECISION> Generate_Prime(Straw & rng, int pbits, Int<PRECISION> const * = 0);")
+        string(FIND "${integer_header}" "${old_friend}" position)
+        if(position EQUAL -1)
+            message(FATAL_ERROR "Could not adapt Generate_Prime in the pinned int.h.")
+        endif()
+        string(REPLACE "${old_friend}"
+            "template<class T> friend T Generate_Prime(Straw & rng, int pbits, T const *);"
+            integer_header "${integer_header}")
+        file(CONFIGURE OUTPUT "${legacy_headers}/${header}" CONTENT "${integer_header}" @ONLY)
     elseif(header STREQUAL "wolapi/wolapi.h" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
         file(READ "${source}" wol_header)

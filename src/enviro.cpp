@@ -107,11 +107,19 @@ void EnvironmentClass::Restore(void)
 // FUNCTION: GAMEMD 0x004C6320
 HRESULT EnvironmentClass::Load(IStream * stream)
 {
+	#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Read_Object_Image(stream, this, sizeof(*this));
+#else
 	return(stream->Read(this, sizeof(*this), NULL));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004C6340
 HRESULT EnvironmentClass::Save(IStream * stream)
 {
+	#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Write_Exact(stream, this, sizeof(*this));
+#else
 	return(stream->Write(this, sizeof(*this), NULL));
+#endif
 }

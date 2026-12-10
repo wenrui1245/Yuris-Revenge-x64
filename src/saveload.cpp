@@ -389,16 +389,32 @@ bool Put_All(IStream * stream, int save_net)
 {
 	HRESULT res;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (FAILED(Scen->Save(stream))) return false;
+#else
 	Scen->Save(stream);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (FAILED(Environment.Save(stream))) return false;
+#else
 	Environment.Save(stream);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (FAILED(Rule->Save(stream))) return false;
+#else
 	Rule->Save(stream);
+#endif
 
 	res = Save_Vector(stream, AnimTypes);
 	if (FAILED(res)) {
 		return(false);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (FAILED(Map.Save(stream))) return false;
+#else
 	Map.Save(stream);
+#endif
 
 	res = Save_Vector(stream, Tubes);
 	if (FAILED(res)) {
@@ -409,7 +425,11 @@ bool Put_All(IStream * stream, int save_net)
 		return(false);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (FAILED(Logic.Save(stream))) return false;
+#else
 	Logic.Save(stream);
+#endif
 
 	if (FAILED(OleSaveToStream(TacticalMap, stream))) {
 		return(false);
@@ -817,7 +837,11 @@ bool Get_All(IStream * stream, bool save_net)
 	HRESULT res;
 
 	Clear_Scenario();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (FAILED(Scen->Load(stream))) return false;
+#else
 	Scen->Load(stream);
+#endif
 	UserInputLocked = Scen->IsInputLocked;
 
 	if (!Prep_For_Side(Scen->PlayerSideIndex)) {
@@ -830,18 +854,30 @@ bool Get_All(IStream * stream, bool save_net)
 
 	Map.Set_View_Dimensions(temp);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (FAILED(Environment.Load(stream))) return false;
+#else
 	Environment.Load(stream);
+#endif
 
 	Init_Theater(Scen->Theater);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (FAILED(Rule->Load(stream))) return false;
+#else
 	Rule->Load(stream);
+#endif
 
 	res = Load_Vector(stream);
 	if (FAILED(res)) {
 		return(false);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (FAILED(Map.Load(stream))) return false;
+#else
 	Map.Load(stream);
+#endif
 
 	res = Load_Vector(stream);
 	if (FAILED(res)) {
@@ -853,7 +889,11 @@ bool Get_All(IStream * stream, bool save_net)
 	}
 
 	Map.Reset_All_Subzones();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (FAILED(Logic.Load(stream))) return false;
+#else
 	Logic.Load(stream);
+#endif
 
 	if (TacticalMap != NULL) {
 		delete TacticalMap;

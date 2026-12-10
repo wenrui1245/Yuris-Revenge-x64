@@ -9,6 +9,9 @@
 #include "win.h"
 
 #include <comdef.h>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "persiststream.h"
+#endif
 
 template<typename T>
 class TypeList : public DynamicVectorClass<T>
@@ -30,8 +33,13 @@ class TypeList : public DynamicVectorClass<T>
 		T const Pick(int index) const;
 		T const & Random_Pick(Random2Class & rand) const;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		HRESULT Load(IStream * stream);
+		HRESULT Save(IStream * stream) const;
+#else
 		void Load(IStream * stream);
 		void Save(IStream * stream) const;
+#endif
 
 	private:
 		int Unused1;
@@ -64,6 +72,22 @@ inline T const & TypeList<T>::Random_Pick(Random2Class & rand) const
 
 
 template<typename T>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+inline HRESULT TypeList<T>::Load(IStream * stream)
+{
+	new(this) TypeList<T>;
+	int count;
+	HRESULT result = Read_Object_Count(stream, count);
+	if (FAILED(result)) return result;
+	try { for (int index = 0; index < count; ++index) {
+		T object;
+		result = Read_Exact(stream, &object, sizeof(T));
+		if (FAILED(result)) { this->Clear(); return result; }
+		if (!Add(object)) { this->Clear(); return E_OUTOFMEMORY; }
+	} } catch (const std::bad_alloc &) { this->Clear(); return E_OUTOFMEMORY; }
+	return S_OK;
+}
+#else
 inline void TypeList<T>::Load(IStream * stream)
 {
 	new(this) TypeList<T>;
@@ -78,9 +102,24 @@ inline void TypeList<T>::Load(IStream * stream)
 		Add(object);
 	}
 }
+#endif
 
 
 template<typename T>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+inline HRESULT TypeList<T>::Save(IStream * stream) const
+{
+	int count = Count();
+	if (count < 0 || count > 1048576) return STG_E_INVALIDHEADER;
+	HRESULT result = Write_Exact(stream, &count, sizeof(count));
+	if (FAILED(result)) return result;
+	for (int index = 0; index < count; ++index) {
+		result = Write_Exact(stream, &(*this)[index], sizeof(T));
+		if (FAILED(result)) return result;
+	}
+	return S_OK;
+}
+#else
 inline void TypeList<T>::Save(IStream * stream) const
 {
 	int count = Count();
@@ -90,3 +129,4 @@ inline void TypeList<T>::Save(IStream * stream) const
 		stream->Write(&(*this)[index], sizeof(T), NULL);
 	}
 }
+#endif

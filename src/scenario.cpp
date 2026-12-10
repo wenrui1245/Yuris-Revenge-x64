@@ -2650,7 +2650,11 @@ int Scan_Place_Object(ObjectClass * obj, Cell const & cell, int start)
 
 
 // FUNCTION: GAMEMD 0x00689310
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+HRESULT ScenarioClass::Save(IStream * stream) const
+#else
 void ScenarioClass::Save(IStream * stream) const
+#endif
 {
 	DebugString("Scenario Save: ElapsedTimer = %ld\n", ElapsedTimer);
 	bool was_stopped = !ElapsedTimer.Is_Active();
@@ -2658,22 +2662,48 @@ void ScenarioClass::Save(IStream * stream) const
 		ElapsedTimer.Stop();
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HRESULT result = Write_Exact(stream, this, sizeof(*this));
+	if (SUCCEEDED(result)) result = AllowableUnits.Save(stream);
+	if (SUCCEEDED(result)) result = AllowableUnitMaximums.Save(stream);
+	if (SUCCEEDED(result)) result = AllowableUnitCounts.Save(stream);
+#else
 	stream->Write(this, sizeof(*this), NULL);
 
 	AllowableUnits.Save(stream);
 	AllowableUnitMaximums.Save(stream);
 	AllowableUnitCounts.Save(stream);
+#endif
 
 	if (!was_stopped) {
 		ElapsedTimer.Start();
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return result;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00689470
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+HRESULT ScenarioClass::Load(IStream * stream)
+#else
 void ScenarioClass::Load(IStream * stream)
+#endif
 {
 	ElapsedTimer.Stop();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AllowableUnits.Clear();
+	AllowableUnitMaximums.Clear();
+	AllowableUnitCounts.Clear();
+	HRESULT result = Read_Object_Image(stream, this, sizeof(*this));
+	if (FAILED(result)) return result;
+	new (this) ScenarioClass(NoInitClass());
+	result = AllowableUnits.Load(stream);
+	if (SUCCEEDED(result)) result = AllowableUnitMaximums.Load(stream);
+	if (SUCCEEDED(result)) result = AllowableUnitCounts.Load(stream);
+	if (FAILED(result)) return result;
+#else
 	stream->Read(this, sizeof(*this), NULL);
 
 	new (this) ScenarioClass(NoInitClass());
@@ -2681,6 +2711,7 @@ void ScenarioClass::Load(IStream * stream)
 	AllowableUnits.Load(stream);
 	AllowableUnitMaximums.Load(stream);
 	AllowableUnitCounts.Load(stream);
+#endif
 
 	for (int i = 0; i < AllowableUnits.Count(); i++) {
 		Swizzle_Pointer(&AllowableUnits[i]);
@@ -2694,6 +2725,9 @@ void ScenarioClass::Load(IStream * stream)
 
 	ElapsedTimer.Start();
 	DebugString("Scenario Load: ElapsedTimer = %ld\n", ElapsedTimer);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return S_OK;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00689670

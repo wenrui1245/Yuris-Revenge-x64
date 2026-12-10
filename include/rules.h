@@ -113,8 +113,13 @@ class RulesClass
 		bool Do_Movies(CCINIClass const & ini);
 		bool Objects(CCINIClass & ini);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		HRESULT Save(IStream * stream);
+		HRESULT Load(IStream * stream);
+#else
 		void Save(IStream * stream);
 		void Load(IStream * stream);
+#endif
 
 		void Detach(AbstractClass const * target, bool all = true);
 

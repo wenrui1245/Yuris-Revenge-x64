@@ -3,6 +3,7 @@
 #include "swizzle.h"
 #include "saveformat.h"
 #include "persiststream.h"
+#include "typelist.h"
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
@@ -66,8 +67,48 @@ void CheckObjectSaves()
 	Require(FAILED(Save_Reference_Vector(&referenceStream, references)), "reject partial reference write");
 }
 
+void CheckTypeLists()
+{
+	TypeList<int> source;
+	for (int value : {0, -4, 0x7fffffff}) Require(source.Add(value), "type list fixture");
+	StreamFixture saved;
+	Require(source.Save(&saved) == S_OK, "save type list");
+	LARGE_INTEGER zero{};
+	saved.Seek(zero, STREAM_SEEK_SET, nullptr);
+	TypeList<int> loaded;
+	Require(loaded.Load(&saved) == S_OK && loaded.Count() == 3 && loaded[1] == -4, "type list round trip");
+	for (ULONG size = 0; size < 16; ++size) {
+		StreamFixture truncated;
+		Require(source.Save(&truncated) == S_OK, "truncated fixture");
+		ULARGE_INTEGER length{}; length.QuadPart = size;
+		truncated.SetSize(length); truncated.Seek(zero, STREAM_SEEK_SET, nullptr);
+		TypeList<int> list;
+		Require(FAILED(list.Load(&truncated)) && list.Count() == 0, "every partial type list fails empty");
+	}
+	for (int count : {-1, 1048577, 0}) {
+		StreamFixture stream; Write_Exact(&stream, &count, sizeof(count));
+		stream.Seek(zero, STREAM_SEEK_SET, nullptr);
+		TypeList<int> list;
+		HRESULT result = list.Load(&stream);
+		Require((count == 0 ? result == S_OK : FAILED(result)) && list.Count() == 0, "bounded type list count");
+	}
+	for (unsigned shortOn : {1U, 2U, 3U, 4U}) {
+		StreamFixture stream; stream.shortWriteOn = shortOn;
+		Require(FAILED(source.Save(&stream)) && stream.writes == shortOn, "type list stops on short write");
+	}
+	for (ULONG size = 0; size <= sizeof(unsigned long long); ++size) {
+		StreamFixture stream;
+		unsigned long long original = 0x123456789abcdef0ULL, value = 0xdeadbeefULL;
+		Write_Exact(&stream, &original, size); stream.Seek(zero, STREAM_SEEK_SET, nullptr);
+		HRESULT result = Read_Object_Image(&stream, &value, sizeof(value));
+		Require(size == sizeof(value) ? result == S_OK && value == original
+			: FAILED(result) && value == 0xdeadbeefULL, "partial image leaves destination intact");
+	}
+}
+
 int main()
 {
+	CheckTypeLists();
 	CheckObjectSaves();
 	auto token = [](ULONG_PTR id) { return reinterpret_cast<void*>(id); };
 	SwizzleManagerClass manager;

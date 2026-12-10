@@ -37,6 +37,17 @@ inline HRESULT Write_Native_Object(IStream *stream, const void *object, ULONG si
 	return FAILED(result) ? result : Write_Exact(stream, object, size);
 }
 
+inline HRESULT Read_Object_Image(IStream *stream, void *object, ULONG size)
+{
+	if (!object || !size || size > 64 * 1024 * 1024) return E_INVALIDARG;
+	try {
+		std::vector<unsigned char> image(size);
+		HRESULT result = Read_Exact(stream, image.data(), size);
+		if (SUCCEEDED(result)) std::memcpy(object, image.data(), size);
+		return result;
+	} catch (const std::bad_alloc &) { return E_OUTOFMEMORY; }
+}
+
 inline HRESULT Read_Native_Object(IStream *stream, void *object, ULONG size)
 {
 	if (!object || !size || size > 64 * 1024 * 1024) return E_INVALIDARG;

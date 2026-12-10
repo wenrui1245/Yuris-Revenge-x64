@@ -2510,8 +2510,54 @@ bool RulesClass::Read_AdvancedCommandBar(CCINIClass const & ini, bool multiplaye
 }
 
 // FUNCTION: GAMEMD 0x00674730
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+HRESULT RulesClass::Save(IStream * stream)
+#else
 void RulesClass::Save(IStream * stream)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HRESULT result = Write_Exact(stream, this, sizeof(*this));
+	if (FAILED(result)) return result;
+	auto save = [&](auto const &... lists) {
+		((SUCCEEDED(result) ? result = lists.Save(stream) : result), ...);
+	};
+	save(
+		AIIonCannonConYardValue, AIIonCannonWarFactoryValue, AIIonCannonPowerValue, AIIonCannonTechCenterValue,
+		AIIonCannonEngineerValue, AIIonCannonThiefValue, AIIonCannonHarvesterValue, AIIonCannonMCVValue,
+		AIIonCannonAPCValue, AIIonCannonBaseDefenseValue, AIIonCannonPlugValue, AIIonCannonHelipadValue,
+		AIIonCannonTempleValue, FillEarliestTeamProbability, TeamDelays, AIForcePredictionFudge,
+		AlliedBaseDefenseCounts, SovietBaseDefenseCounts, ThirdBaseDefenseCounts, OverloadCount,
+		OverloadDamage, OverloadFrames, DisabledDisguiseDetectionPercent, AISuperDefenseProbability,
+		AIAutoDeployFrameDelay, AIPickWallDefensePercent, MinimumAIDefensiveTeams, MaximumAIDefensiveTeams,
+		AICaptureNormal, AICaptureWounded, AICaptureLowPower, AICaptureLowMoney,
+		MultiplayerAICreditMultipliers, AIVirtualPurifiers, AISlaveMinerNumber, HarvestersPerRefinery,
+		AIExtraRefineries, TotalAITeamCap, AIHateDelays, RadarEventSuppressionDistances,
+		RadarEventVisibilityDurations, RadarEventDurations, BarrelDebris, ExplosiveVoxelDebris,
+		PrerequisitePower, PrerequisiteFactory, PrerequisiteBarracks, PrerequisiteRadar,
+		PrerequisiteTech, PrerequisiteProc, CreditTicks, LightningSounds,
+		Scorches, Scorches1, Scorches2, Scorches3,
+		Scorches4, RepairBay, Shipyard, BuildConst,
+		BuildPower, BuildRefinery, BuildBarracks, BuildTech,
+		BuildWeapons, AlliedBaseDefenses, SovietBaseDefenses, ThirdBaseDefenses,
+		BuildDefense, BuildPDefense, BuildAA, BuildHelipad,
+		BuildRadar, ConcreteWalls, NSGates, EWGates,
+		BuildNavalYard, BuildDummy, NeutralTechBuildings, PadAircraft,
+		OnFire, TreeFire, SplashList, BaseUnit,
+		DefaultMirageDisguises, HarvesterUnit, SecretInfantry, SecretUnits,
+		SecretBuildings, DeadBodies, DropPod, MetallicDebris,
+		BridgeExplosions, IceCrackSounds, AmerParaDropInf, AmerParaDropNum,
+		AllyParaDropInf, AllyParaDropNum, SovParaDropInf, SovParaDropNum,
+		YuriParaDropInf, YuriParaDropNum, AnimToInfantry, DamageFireTypes,
+		WeatherConClouds, WeatherConBolts);
+	if (FAILED(result)) return result;
+	for (const auto &color : ColorAdd) {
+		static_assert(sizeof(color) == 3);
+		result = Write_Exact(stream, &color, sizeof(color));
+		if (FAILED(result)) return result;
+	}
+	return S_OK;
+#else
 	stream->Write(this, sizeof(*this), NULL);
 	AIIonCannonConYardValue.Save(stream);
 	AIIonCannonWarFactoryValue.Save(stream);
@@ -2622,11 +2668,88 @@ void RulesClass::Save(IStream * stream)
 	for (int index = 0; index < 16; index++) {
 		ColorAdd[index].Save(stream);
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00675210
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+HRESULT RulesClass::Load(IStream * stream)
+#else
 void RulesClass::Load(IStream * stream)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Release live list storage before replacing the saved native object image.
+	auto clear = [](auto &... lists) { (lists.Clear(), ...); };
+	clear(
+		AIIonCannonConYardValue, AIIonCannonWarFactoryValue, AIIonCannonPowerValue, AIIonCannonTechCenterValue,
+		AIIonCannonEngineerValue, AIIonCannonThiefValue, AIIonCannonHarvesterValue, AIIonCannonMCVValue,
+		AIIonCannonAPCValue, AIIonCannonBaseDefenseValue, AIIonCannonPlugValue, AIIonCannonHelipadValue,
+		AIIonCannonTempleValue, FillEarliestTeamProbability, TeamDelays, AIForcePredictionFudge,
+		AlliedBaseDefenseCounts, SovietBaseDefenseCounts, ThirdBaseDefenseCounts, OverloadCount,
+		OverloadDamage, OverloadFrames, DisabledDisguiseDetectionPercent, AISuperDefenseProbability,
+		AIAutoDeployFrameDelay, AIPickWallDefensePercent, MinimumAIDefensiveTeams, MaximumAIDefensiveTeams,
+		AICaptureNormal, AICaptureWounded, AICaptureLowPower, AICaptureLowMoney,
+		MultiplayerAICreditMultipliers, AIVirtualPurifiers, AISlaveMinerNumber, HarvestersPerRefinery,
+		AIExtraRefineries, TotalAITeamCap, AIHateDelays, RadarEventSuppressionDistances,
+		RadarEventVisibilityDurations, RadarEventDurations, BarrelDebris, ExplosiveVoxelDebris,
+		PrerequisitePower, PrerequisiteFactory, PrerequisiteBarracks, PrerequisiteRadar,
+		PrerequisiteTech, PrerequisiteProc, CreditTicks, LightningSounds,
+		Scorches, Scorches1, Scorches2, Scorches3,
+		Scorches4, RepairBay, Shipyard, BuildConst,
+		BuildPower, BuildRefinery, BuildBarracks, BuildTech,
+		BuildWeapons, AlliedBaseDefenses, SovietBaseDefenses, ThirdBaseDefenses,
+		BuildDefense, BuildPDefense, BuildAA, BuildHelipad,
+		BuildRadar, ConcreteWalls, NSGates, EWGates,
+		BuildNavalYard, BuildDummy, NeutralTechBuildings, PadAircraft,
+		OnFire, TreeFire, SplashList, BaseUnit,
+		DefaultMirageDisguises, HarvesterUnit, SecretInfantry, SecretUnits,
+		SecretBuildings, DeadBodies, DropPod, MetallicDebris,
+		BridgeExplosions, IceCrackSounds, AmerParaDropInf, AmerParaDropNum,
+		AllyParaDropInf, AllyParaDropNum, SovParaDropInf, SovParaDropNum,
+		YuriParaDropInf, YuriParaDropNum, AnimToInfantry, DamageFireTypes,
+		WeatherConClouds, WeatherConBolts);
+	HRESULT result = Read_Object_Image(stream, this, sizeof(*this));
+	if (FAILED(result)) return result;
+	new(this) RulesClass(NoInitClass());
+	auto load = [&](auto &... lists) {
+		((SUCCEEDED(result) ? result = lists.Load(stream) : result), ...);
+	};
+	load(
+		AIIonCannonConYardValue, AIIonCannonWarFactoryValue, AIIonCannonPowerValue, AIIonCannonTechCenterValue,
+		AIIonCannonEngineerValue, AIIonCannonThiefValue, AIIonCannonHarvesterValue, AIIonCannonMCVValue,
+		AIIonCannonAPCValue, AIIonCannonBaseDefenseValue, AIIonCannonPlugValue, AIIonCannonHelipadValue,
+		AIIonCannonTempleValue, FillEarliestTeamProbability, TeamDelays, AIForcePredictionFudge,
+		AlliedBaseDefenseCounts, SovietBaseDefenseCounts, ThirdBaseDefenseCounts, OverloadCount,
+		OverloadDamage, OverloadFrames, DisabledDisguiseDetectionPercent, AISuperDefenseProbability,
+		AIAutoDeployFrameDelay, AIPickWallDefensePercent, MinimumAIDefensiveTeams, MaximumAIDefensiveTeams,
+		AICaptureNormal, AICaptureWounded, AICaptureLowPower, AICaptureLowMoney,
+		MultiplayerAICreditMultipliers, AIVirtualPurifiers, AISlaveMinerNumber, HarvestersPerRefinery,
+		AIExtraRefineries, TotalAITeamCap, AIHateDelays, RadarEventSuppressionDistances,
+		RadarEventVisibilityDurations, RadarEventDurations, BarrelDebris, ExplosiveVoxelDebris,
+		PrerequisitePower, PrerequisiteFactory, PrerequisiteBarracks, PrerequisiteRadar,
+		PrerequisiteTech, PrerequisiteProc, CreditTicks, LightningSounds,
+		Scorches, Scorches1, Scorches2, Scorches3,
+		Scorches4, RepairBay, Shipyard, BuildConst,
+		BuildPower, BuildRefinery, BuildBarracks, BuildTech,
+		BuildWeapons, AlliedBaseDefenses, SovietBaseDefenses, ThirdBaseDefenses,
+		BuildDefense, BuildPDefense, BuildAA, BuildHelipad,
+		BuildRadar, ConcreteWalls, NSGates, EWGates,
+		BuildNavalYard, BuildDummy, NeutralTechBuildings, PadAircraft,
+		OnFire, TreeFire, SplashList, BaseUnit,
+		DefaultMirageDisguises, HarvesterUnit, SecretInfantry, SecretUnits,
+		SecretBuildings, DeadBodies, DropPod, MetallicDebris,
+		BridgeExplosions, IceCrackSounds, AmerParaDropInf, AmerParaDropNum,
+		AllyParaDropInf, AllyParaDropNum, SovParaDropInf, SovParaDropNum,
+		YuriParaDropInf, YuriParaDropNum, AnimToInfantry, DamageFireTypes,
+		WeatherConClouds, WeatherConBolts);
+	if (FAILED(result)) return result;
+	for (auto &color : ColorAdd) {
+		result = Read_Object_Image(stream, &color, sizeof(color));
+		if (FAILED(result)) return result;
+	}
+	int index;
+#else
 	AIIonCannonConYardValue.Clear();
 	AIIonCannonWarFactoryValue.Clear();
 	AIIonCannonPowerValue.Clear();
@@ -2841,6 +2964,8 @@ void RulesClass::Load(IStream * stream)
 		ColorAdd[index].Load(stream);
 	}
 
+#endif
+
 	Swizzle_Pointer(&NukeWarhead);
 	Swizzle_Pointer(&MutateWarhead);
 	Swizzle_Pointer(&MutateExplosionWarhead);
@@ -3036,6 +3161,9 @@ void RulesClass::Load(IStream * stream)
 			Swizzle_Pointer(&DamageFireTypes[index]);
 		} while (++index < count);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return S_OK;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00678850

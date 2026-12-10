@@ -69,8 +69,13 @@ class ScenarioClass {
 		bool Read_INI(CCINIClass & ini);
 		bool Write_INI(CCINIClass & ini, bool mplayer=false) const;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		HRESULT Save(IStream * stream) const;
+		HRESULT Load(IStream * stream);
+#else
 		void Save(IStream * stream) const;
 		void Load(IStream * stream);
+#endif
 
 		void Compute_CRC(CRCEngine & crc) const;
 

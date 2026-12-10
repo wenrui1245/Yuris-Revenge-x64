@@ -15,6 +15,7 @@ list(REMOVE_ITEM game_sources
 
 add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     ${game_sources}
+    shroud.cpp
     "${PROJECT_SOURCE_DIR}/src/resources/gamemd.rc")
 set_target_properties(yr_game_x64 PROPERTIES OUTPUT_NAME gamemd_x64)
 target_compile_features(yr_game_x64 PRIVATE cxx_std_20)

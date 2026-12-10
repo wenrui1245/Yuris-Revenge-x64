@@ -46,6 +46,7 @@ add_library(yr_modern_core STATIC
     src/lcwstraw.cpp
     src/pipe.cpp
     src/straw.cpp
+    src/xsurface.cpp
 )
 target_compile_features(yr_modern_core PUBLIC cxx_std_20)
 target_compile_definitions(yr_modern_core PRIVATE
@@ -58,4 +59,10 @@ if(BUILD_TESTING)
     target_link_libraries(yr_modern_check PRIVATE yr_modern_core)
     target_include_directories(yr_modern_check PRIVATE "${legacy_headers}")
     add_test(NAME yr_modern_check COMMAND yr_modern_check)
+
+    add_executable(yr_raster_check modern/raster_check.cpp)
+    target_link_libraries(yr_raster_check PRIVATE yr_modern_core)
+    target_compile_definitions(yr_raster_check PRIVATE YR_MODERN_BUILD)
+    target_include_directories(yr_raster_check PRIVATE "${legacy_headers}")
+    add_test(NAME yr_raster_check COMMAND yr_raster_check)
 endif()

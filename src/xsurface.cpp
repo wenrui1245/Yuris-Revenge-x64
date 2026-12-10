@@ -10,6 +10,10 @@
 #include "blitblit.h"
 #include "swap.h"
 
+#ifdef YR_MODERN_BUILD
+#include "raster_rows.h"
+#endif
+
 // SYNTHETIC: GAMEMD 0x007BA5C0 SYMBOL
 // _$E2
 
@@ -492,6 +496,7 @@ bool XSurface::Fill_Rect(Rect const & fillrect, int color)
 	return(XSurface::Fill_Rect(fillrect, Get_Rect(), color));
 }
 
+#ifndef YR_MODERN_BUILD
 #pragma warning(disable: 4035)
 static void *surface_quick_fill(void *buf, int count, int color)
 {
@@ -513,6 +518,7 @@ static void *surface_quick_fill(void *buf, int count, int color)
 	}
 }
 #pragma warning(default: 4035)
+#endif
 
 // FUNCTION: GAMEMD 0x007BB050
 bool XSurface::Fill_Rect(Rect const & cliprect, Rect const & fillrect, int color)
@@ -536,6 +542,9 @@ bool XSurface::Fill_Rect(Rect const & cliprect, Rect const & fillrect, int color
 				buffer = ((unsigned char *)buffer) + pitch;
 			}
 		} else {
+#ifdef YR_MODERN_BUILD
+			Raster::FillHicolorRows(buffer, pitch, width, height, static_cast<std::uint16_t>(color));
+#else
 			switch ((unsigned int)buffer & 3) {
 				case 0: {
 					int odd_pixel = width & 1;
@@ -586,6 +595,7 @@ bool XSurface::Fill_Rect(Rect const & cliprect, Rect const & fillrect, int color
 					break;
 				}
 			}
+#endif
 		}
 		Unlock();
 		return(true);

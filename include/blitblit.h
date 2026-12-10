@@ -1809,7 +1809,23 @@ class BlitTranslucentWriteAlpha : public Blitter {
 		T const * TranslateTable;
 };
 
-#if defined(_MSC_VER)
+#if defined(YR_MODERN_BUILD)
+
+// The original 16-bit remapping specialization stops one pixel early.
+template <>
+inline void BlitTransRemapXlat<unsigned short>::BlitForward(void* dest, const void* source, int length,
+    int, void*, void*, int, int) const
+{
+    auto* pixels = static_cast<unsigned short*>(dest);
+    const auto* indices = static_cast<const unsigned char*>(source);
+    for (int i = 1; i < length; ++i, ++pixels, ++indices) {
+        if (*indices != 0) {
+            *pixels = TranslateTable[RemapTable[*indices]];
+        }
+    }
+}
+
+#elif defined(_MSC_VER)
 
 #pragma optimize("", off)
 
@@ -1961,6 +1977,6 @@ again:
 }
 
 #endif
-#endif
 
 #pragma optimize("", on)
+#endif

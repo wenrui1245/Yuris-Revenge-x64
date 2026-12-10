@@ -58,3 +58,14 @@ foreach(case IN ITEMS unicast broadcast maximum malformed pool session events li
     add_test(NAME lan_${case} COMMAND yr_lan_check ${case})
     set_tests_properties(lan_${case} PROPERTIES TIMEOUT 15)
 endforeach()
+
+# The replay links only data and codec code. It runs two independent local state
+# instances without initializing the Windows transport or starting a game.
+add_executable(yr_lan_session_replay session_replay.cpp
+    "${repo}/modern/network/protocol.cpp" "${repo}/src/crc.cpp")
+target_compile_features(yr_lan_session_replay PRIVATE cxx_std_20)
+target_compile_definitions(yr_lan_session_replay PRIVATE WIN32 YR_MODERN_BUILD NDEBUG)
+target_include_directories(yr_lan_session_replay PRIVATE "${headers}" "${repo}/modern")
+target_link_libraries(yr_lan_session_replay PRIVATE winmm)
+add_test(NAME lan_session_replay COMMAND yr_lan_session_replay)
+set_tests_properties(lan_session_replay PROPERTIES TIMEOUT 15)

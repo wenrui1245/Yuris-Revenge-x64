@@ -6,9 +6,10 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/dialog_data.h"
-#endif
-
+#include "../modern/network/protocol.h"
+#else
 int Channel_Version(void);
+#endif
 #include "netdlg2.h"
 #include "_map.h"
 #include "_rand.h"
@@ -2894,7 +2895,11 @@ static void Get_Join_Responses(void)
 					if (Session.GPacket.PlayerInfo.CheatCheck != RulesID) { match = false; }
 					if (Session.GPacket.PlayerInfo.AICheatCheck != RulesClass::Get_AI_Unique_ID()) { match = false; }
 					if (Session.GPacket.PlayerInfo.ArtCheatCheck != ArtID) { match = false; }
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (!NetworkProtocol::Matches_Build(Session.GPacket.PlayerInfo.BuildNumber)) { match = false; }
+#else
 					if (Session.GPacket.PlayerInfo.BuildNumber != Channel_Version()) { match = false; }
+#endif
 				}
 				int dups = 0;
 				for (i = 0; i < Session.Players.Count(); i++) {

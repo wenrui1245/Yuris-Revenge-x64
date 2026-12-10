@@ -40,6 +40,11 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def game_sources():
+    return [path for path in sorted((ROOT / "src").rglob("*"))
+            if path.suffix in SOURCE_KINDS and path.is_file()]
+
+
 def configured_targets(build, source_root, architecture):
     reply_dir = build / ".cmake/api/v1/reply"
     index_path = max(reply_dir.glob("index-*.json"), default=None)
@@ -96,9 +101,7 @@ def inventory(builds):
                 memberships[path].setdefault(label, []).append(target)
 
     game_inputs = []
-    for path in sorted((ROOT / "src").rglob("*")):
-        if path.suffix not in SOURCE_KINDS or not path.is_file():
-            continue
+    for path in game_sources():
         relative = path.relative_to(ROOT).as_posix()
         record = {"path": relative, "kind": SOURCE_KINDS[path.suffix], "targets": memberships[relative]}
         if relative in REPLACEMENTS:

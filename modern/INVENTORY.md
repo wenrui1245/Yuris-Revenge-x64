@@ -32,7 +32,8 @@ architecture before reporting the sources. The JSON has two sections.
   fragments for each library, test executable and Bink worker. Use the
   target names to distinguish core coverage from files compiled only for
   tests. Target membership describes configuration. Build results and
-  unresolved symbols require separate diagnostics.
+  unresolved symbols require separate diagnostics. The
+  [full compile probe](COMPILE-PROBE.md) records build results by input.
 
 ## Baseline coverage
 

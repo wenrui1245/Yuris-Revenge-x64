@@ -157,7 +157,15 @@ void CheckListClass::Draw_Entry(int index, int x, int y, int width, int selected
 			}
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		{
+			Rect textBounds = LogicalSurface->Get_Rect();
+			Point2D textPosition = Point2D(x, y);
+			Conquer_Clip_Text_Print_Wide(buffer, LogicalSurface, &textBounds, &textPosition, ColorSchemes[scheme], TBLACK, flags, width, Tabs);
+		}
+#else
 		Conquer_Clip_Text_Print_Wide(buffer, LogicalSurface, &LogicalSurface->Get_Rect(), &Point2D(x, y), ColorSchemes[scheme], TBLACK, flags, width, Tabs);
+#endif
 	}
 }
 

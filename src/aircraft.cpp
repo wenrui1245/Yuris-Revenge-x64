@@ -1547,7 +1547,11 @@ ActionType AircraftClass::What_Action(ObjectClass const * target, bool disallow_
 
 	if (House->Is_Player_Control() && action == ACTION_SELECT && target->RTTI == RTTI_BUILDING) {
 		BuildingClass * building = (BuildingClass *)target;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Class->Dock.Is_In_List(building->Class)) {
+#else
 		if (building->Class->IsCanUnitRepair) {
+#endif
 			if (Class->Dock.Is_In_List(building->Class) && building->HasFreeLink(this) && !building->Cargo.Is_Something_Attached() && ((AircraftClass *)this)->Transmit_Message(RADIO_CAN_LOAD, building) == RADIO_ROGER) {
 				action = ACTION_ENTER;
 			} else {

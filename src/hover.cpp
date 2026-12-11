@@ -90,12 +90,30 @@ void HoverLocomotionClass::Gravity_AI(void)
 	int height = LinkedTo->HeightAGL;
 	int clearance = height;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Only anticipate the already accepted movement segment. A queued path may
+	// point into an impassable cliff even while waiting/stopped beside it.
+	if (Is_Moving_Now() && HeadToCoord != COORD_NONE) {
+		CellClass const & from = Map[LinkedTo->PositionCoord];
+		CellClass const & to = Map[HeadToCoord];
+		if (to.Get_Height(HeadToCoord) > from.Get_Height(LinkedTo->PositionCoord)) {
+			int cell_height = from.Height + (LinkedTo->IsOnBridge ? BRIDGE_CELL_HEIGHT : 0);
+			bool onto_bridge = LinkedTo->IsOnBridge;
+			// Reuse the terrain-only reachability check, not Can_Enter_Cell's
+			// occupant scans. Ramps/bridges keep their existing height rules.
+			if (LinkedTo->FootClass::Can_Reach(&to, FACING_FIRST, cell_height, onto_bridge, &from) == MOVE_OK) {
+				clearance -= Rule->HoverHeight;
+			}
+		}
+	}
+#else
 	if (LinkedTo->Path[0] != FACING_NONE) {
 		int mheight = Map.Get_Height_GL(LinkedTo->PositionCoord);
 		if (Map.Get_Height_GL(Adjacent_Cell(LinkedTo->PositionCoord, LinkedTo->Path[0])) > mheight) {
 			clearance -= Rule->HoverHeight;
 		}
 	}
+#endif
 
 	height = (int)(height + Bounciness);
 	int id = LinkedTo->Fetch_ID();

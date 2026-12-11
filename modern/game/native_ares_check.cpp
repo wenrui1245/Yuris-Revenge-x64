@@ -43,6 +43,7 @@
 #include "vanim.h"
 #include "vanimtype.h"
 #include "swizzle.h"
+#include "hover.h"
 
 #include <cstdio>
 #include <new>
@@ -100,6 +101,78 @@ class LostSurface : public XSurface {
  int Stride() const override {return 512;}
 };
 class TestCRC : public CRCEngine { public: using CRCEngine::Submit; };
+class NativeAresHoverCheck {
+ public:
+ static void Prepare(HoverLocomotionClass& loco,FootClass& foot,Coord head,bool moving=true) {
+  loco.LinkedTo=&foot;loco.IsPowered=true;loco.HeadToCoord=head;
+  loco.DestinationCoord=moving?Coord(Cell(12,10)):COORD_NONE;
+  loco.Height=moving?1.0:0.0;loco.Acceleration=moving?1.0:0.0;loco.Bounciness=0;
+ }
+ static void Tick(HoverLocomotionClass& loco) {loco.Gravity_AI();}
+ static double Velocity(HoverLocomotionClass const& loco) {return loco.Bounciness;}
+ static void Power(HoverLocomotionClass& loco,bool on) {loco.IsPowered=on;}
+};
+void CheckHoverCliffs() {
+ auto& foot=Make<UnitClass>();auto& type=Make<UnitTypeClass>();foot.Class=&type;
+ auto& loco=Make<HoverLocomotionClass>();
+ auto& from=Make<CellClass>();auto& next=Make<CellClass>();
+ const Cell origin(10,10);const Cell east(11,10);
+ Map.Array[10+512*10]=&from;Map.Array[11+512*10]=&next;
+ from.CellID=origin;next.CellID=east;from.Height=0;next.Height=4;
+ Rule->HoverHeight=120;Rule->HoverBob=0.1;Rule->HoverDampen=0.9;Rule->Gravity=1;
+ foot.ID=0;Frame=0;
+ auto prepare=[&](Coord head,bool moving=true) {
+  foot.Position=Coord(origin,Rule->HoverHeight);foot.IsDown=false;foot.IsOnBridge=false;
+  foot.Path[0]=FACING_E;from.Height=0;from.Ramp=0;next.Height=4;next.Ramp=0;
+  NativeAresHoverCheck::Prepare(loco,foot,head,moving);
+ };
+ prepare(COORD_NONE,false);loco.Process();
+ Check(NativeAresHoverCheck::Velocity(loco)<0,"hover idle path facing cliff does not create lift");
+ prepare(COORD_NONE);NativeAresHoverCheck::Tick(loco);
+ Check(NativeAresHoverCheck::Velocity(loco)<0,"hover waiting for rejected cliff path does not create lift");
+ prepare(Coord(origin));NativeAresHoverCheck::Tick(loco);
+ Check(NativeAresHoverCheck::Velocity(loco)<0,"hover current flat segment ignores a future cliff path");
+ prepare(Coord(east));NativeAresHoverCheck::Tick(loco);
+ Check(NativeAresHoverCheck::Velocity(loco)<0,"hover multiple-level cliff never grants ramp lift");
+ int cellHeight=0;bool bridge=false;
+ Check(foot.Can_Reach(&next,FACING_E,cellHeight,bridge,&from)==MOVE_NO,"hover ordinary reachability still rejects the cliff");
+ prepare(Coord(east));from.Ramp=1;next.Height=1;foot.Position.Z+=Map.Get_Height_GL(foot.Position);
+ NativeAresHoverCheck::Tick(loco);
+ Check(NativeAresHoverCheck::Velocity(loco)>0,"hover accepted uphill segment retains anticipatory lift");
+ cellHeight=0;
+ Check(foot.Can_Reach(&next,FACING_E,cellHeight,bridge,&from)==MOVE_OK,"hover ordinary reachability still accepts a ramp");
+ prepare(Coord(east));next.Height=0;NativeAresHoverCheck::Tick(loco);
+ Check(NativeAresHoverCheck::Velocity(loco)<0,"hover flat movement retains ordinary gravity");
+ prepare(Coord(east));from.Height=1;foot.Position.Z+=LEVEL_LEPTON_H;next.Height=0;
+ NativeAresHoverCheck::Tick(loco);
+ Check(NativeAresHoverCheck::Velocity(loco)<0,"hover downhill segment does not gain cliff lift");
+ prepare(Coord(east));from.Ramp=1;next.Height=1;foot.Position.Z+=Map.Get_Height_GL(foot.Position);foot.Path[0]=FACING_NONE;
+ NativeAresHoverCheck::Tick(loco);
+ Check(NativeAresHoverCheck::Velocity(loco)>0,"hover final accepted uphill segment works without another queued step");
+ prepare(COORD_NONE,false);foot.Path[0]=FACING_COUNT;loco.Process();
+ Check(NativeAresHoverCheck::Velocity(loco)<0,"hover idle tube marker does not sample an adjacent direction");
+ prepare(COORD_NONE,false);foot.IsOnBridge=true;foot.Position.Z+=BRIDGE_LEPTON_HEIGHT;
+ loco.Process();
+ Check(NativeAresHoverCheck::Velocity(loco)<0&&foot.Position.Z==Rule->HoverHeight+BRIDGE_LEPTON_HEIGHT,"hover idle bridge deck keeps its surface-relative height");
+ prepare(COORD_NONE,false);foot.Position.Z=0;loco.Process();
+ Check(NativeAresHoverCheck::Velocity(loco)>0,"hover powered low altitude still recovers");
+ prepare(COORD_NONE,false);foot.Position.Z=-10;loco.Process();
+ Check(foot.Position.Z==0,"hover negative altitude still clamps to the ground");
+ prepare(Coord(east));from.Ramp=1;next.Height=1;foot.Position.Z+=Map.Get_Height_GL(foot.Position);
+ loco.Stop_Moving();NativeAresHoverCheck::Tick(loco);
+ Check(NativeAresHoverCheck::Velocity(loco)>0,"hover stop finishes the already accepted ramp segment");
+ prepare(COORD_NONE,false);foot.Position.Z=Rule->HoverHeight/2;NativeAresHoverCheck::Power(loco,false);loco.Process();
+ Check(NativeAresHoverCheck::Velocity(loco)<0,"hover power loss still descends without new lift");
+ prepare(Coord(east));from.Ramp=1;next.Height=1;next.Ramp=1;
+ foot.Position.X=10*CELL_LEPTON_W+1;foot.Position.Z=Map.Get_Height_GL(foot.Position)+Rule->HoverHeight;
+ NativeAresHoverCheck::Tick(loco);
+ Check(NativeAresHoverCheck::Velocity(loco)>0,"hover continuous ramp keeps lift across a rise larger than one level sample");
+ // Repeated stop/move commands against a rejected path must not pump altitude.
+ prepare(COORD_NONE,false);
+ for(int i=0;i<240;++i) {Frame=i;NativeAresHoverCheck::Tick(loco);}
+ Check(foot.Get_Height_AGL()<Rule->HoverHeight+LEVEL_LEPTON_H/4,"hover repeated blocked ticks cannot accumulate cliff-climbing height");
+ Map.Array[10+512*10]=nullptr;Map.Array[11+512*10]=nullptr;Frame=0;
+}
 void __cdecl Detach_This_From_All(AbstractClass const*, bool);
 void CheckAircraftPartitioner() {
  Map.MapRect=Rect(0,0,200,200);
@@ -183,6 +256,7 @@ int main() {
  house.Class=&ht; PlayerPtr=&house;Session.Type=GAME_SKIRMISH;
  auto** cells=new CellClass*[512*512]{}; Map.Array.Resize(512*512,cells);
  CheckAircraftPartitioner();
+ CheckHoverCliffs();
  CCINIClass ini;
  ini.Put_String("Unit","Other","present");
  for(int i=-1;i<20;++i) Check(ini.Get_PipEnum("Unit","Pip",static_cast<PipEnum>(i))==i,"pip absent preserves exact default");

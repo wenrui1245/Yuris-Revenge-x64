@@ -489,12 +489,13 @@ void Create_Main_Window(HINSTANCE instance, int command_show, int width, int hei
 		MainWindow = CreateWindowEx(0, "Yuri's Revenge", "Yuri's Revenge", WS_SYSMENU|WS_CAPTION|WS_MINIMIZEBOX|WS_CLIPCHILDREN, 0, 0, 0, 0, NULL, NULL, instance, NULL);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (!MainWindow) return;
-#endif
-
+		WindowData::Resize_Centered(MainWindow, width, height);
+#else
 		RECT rect;
 		SetRect(&rect, 0, 0, width, height);
 		AdjustWindowRectEx(&rect, GetWindowLong(MainWindow, GWL_STYLE), GetMenu(MainWindow) != 0, GetWindowLong(MainWindow, GWL_EXSTYLE));
 		MoveWindow(MainWindow, 0, 0, rect.right - rect.left, rect.bottom - rect.top, 1);
+#endif
 	} else {
 		MainWindow = CreateWindowEx(WS_EX_TOPMOST, "Yuri's Revenge", "Yuri's Revenge", WS_POPUP|WS_CLIPCHILDREN, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), NULL, NULL, instance, NULL);
 	}

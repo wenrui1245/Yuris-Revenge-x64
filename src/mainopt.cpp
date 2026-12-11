@@ -7,6 +7,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/dialog_data.h"
 #include "conquer.h"
+#include "window_data.h"
 #endif
 #include "windlg.h"
 
@@ -873,10 +874,14 @@ bool Change_Display_Mode(int width, int height)
 #endif
 	} else {
 		DebugString("Setting new window size to %dx%d\n", width, height);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		WindowData::Resize_Centered(MainWindow, width, height);
+#else
 		RECT windowrect;
 		SetRect(&windowrect, 0, 0, width, height);
 		AdjustWindowRectEx(&windowrect, GetWindowLong(MainWindow, GWL_STYLE), GetMenu(MainWindow) != 0, GetWindowLong(MainWindow, GWL_EXSTYLE));
 		MoveWindow(MainWindow, 0, 0, windowrect.right - windowrect.left, windowrect.bottom - windowrect.top, TRUE);
+#endif
 	}
 
 	Rect temp = Get_Title_Screen_Area();

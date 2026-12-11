@@ -131,6 +131,11 @@ static int recalcBuffering(AudioStreamer * as, TimeStamp buffering, AudioFormat 
 
 	stm = as->stream;
 	size = AudioFormatBytes(format, buffering);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (size == 0) {
+		return 0;
+	}
+#endif
 	as->frame_size = AudioFormatBytes(format, as->channel->frameTime * 2);
 	if (STM_StreamTotalBytes(stm) != size) {
 		STM_StreamDestroyBuffers(stm);

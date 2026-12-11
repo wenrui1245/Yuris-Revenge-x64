@@ -7,6 +7,9 @@
 #include "wwfile.h"
 #include <stdlib.h>
 #include <string.h>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <limits.h>
+#endif
 
 struct WaveFormat
 {
@@ -93,7 +96,20 @@ void __fastcall AudioSampleDeinit(AudioSample * sample)
 // FUNCTION: GAMEMD 0x00408540
 int __fastcall AudioFormatBytes(AudioFormat * format, TimeStamp time)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (format->BytesPerSecond <= 0) {
+		return 0;
+	}
+	const TimeStamp rate = static_cast<TimeStamp>(format->BytesPerSecond);
+	// Account for rounding down to whole bytes and reject values outside the int API.
+	const TimeStamp maxProduct = (static_cast<TimeStamp>(INT_MAX) + 1) * SECONDS(1) - 1;
+	if (time > maxProduct / rate) {
+		return 0;
+	}
+	return static_cast<int>(rate * time / SECONDS(1));
+#else
 	return format->BytesPerSecond * (int)time / SECONDS(1);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00408560

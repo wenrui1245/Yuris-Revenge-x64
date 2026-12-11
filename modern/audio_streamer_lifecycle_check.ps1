@@ -22,6 +22,7 @@ $declarations = $production.Substring($begin, $end - $begin)
 $defines = ([regex]::Matches($production, '(?m)^#define (AS_|STM_)[^\r\n]*') |
     ForEach-Object { $_.Value }) -join "`n"
 $functions = foreach ($pattern in @(
+    'static int recalcBuffering\(AudioStreamer \* as, TimeStamp buffering, AudioFormat \* format\)',
     'static int streamFill\(AudioStreamer \* as, TimeStamp amount\)',
     'static void streamStopChannel\(AudioStreamer \* as\)',
     'int AudioStreamerInit\(void\)',

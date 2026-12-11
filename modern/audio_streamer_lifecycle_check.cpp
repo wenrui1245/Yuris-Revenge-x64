@@ -3,6 +3,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -190,6 +191,45 @@ void CheckFailures(DeviceFixture& fixture)
     std::puts("PASS: null device, empty/exhausted channels, both allocation failures, cleanup and 64 reuse cycles");
 }
 
+void CheckMusicBuffering(DeviceFixture& fixture)
+{
+    const long baseline = liveAllocations;
+    // ThemeClass::Init_Themes reserves 20 seconds of music buffering.
+    auto* stream = AudioStreamerCreate(&fixture.device, SECONDS(20));
+    Require(stream != nullptr, "reserve the music stream channel");
+    stream->channel->frameTime = 264;
+
+    AudioFormat format{};
+    format.Compression = AUDIO_COMPRESS_NONE;
+    format.Channels = 2;
+    format.SampleWidth = 2;
+    format.Rate = 22050;
+    AudioFormatUpdate(&format);
+    Require(recalcBuffering(stream, stream->buffering, &format)
+        && STM_StreamTotalBytes(stream->stream) == 1764000, "prime 20 seconds of 22.05 kHz stereo PCM");
+
+    format.Rate = 44100;
+    AudioFormatUpdate(&format);
+    Require(recalcBuffering(stream, stream->buffering, &format)
+        && STM_StreamTotalBytes(stream->stream) == 3528000 && stream->frame_size == 93139,
+        "prime 20 seconds of 44.1 kHz stereo PCM without overflowing");
+    const unsigned allocations = allocationAttempts;
+    Require(recalcBuffering(stream, stream->buffering, &format) && allocationAttempts == allocations,
+        "replay with the same format reuses the existing music buffer");
+
+    Require(!recalcBuffering(stream, static_cast<TimeStamp>(-1), &format)
+        && STM_StreamTotalBytes(stream->stream) == 3528000 && allocationAttempts == allocations,
+        "reject an unrepresentable duration without changing the music buffer");
+    format.BytesPerSecond = INT_MAX;
+    Require(AudioFormatBytes(&format, SECONDS(1)) == INT_MAX
+        && AudioFormatBytes(&format, SECONDS(1) + 1) == 0,
+        "accept the largest representable byte count and reject larger results");
+
+    AudioStreamerDestroy(stream);
+    RequireEmpty(baseline);
+    std::puts("PASS: 20-second music buffering, replay reuse and oversized duration rejection");
+}
+
 class MemoryFile final : public FileClass {
 public:
     HANDLE readEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -304,6 +344,7 @@ int main()
         thread.interval = 1;
         if (iteration == 0) {
             CheckFailures(fixture);
+            CheckMusicBuffering(fixture);
             CheckSuccessCleanup(fixture);
         }
         Require(AudioStreamerCreate(&fixture.device, 0) && AudioStreamerCreate(&fixture.device, 0),

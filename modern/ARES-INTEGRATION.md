@@ -60,6 +60,8 @@ Antares 提供原版地址和行为线索。每项改动仍需核对当前引擎
 
 ## 后续执行顺序
 
+当前进入模组逻辑修正的生产队列部分。下面的兼容入口要求随各项功能实施；已有字段继续复用原生配置、对象统计和存档实现。
+
 ### 2. 建立兼容的数据和存档入口
 
 - 对照 [Ares 模组迁移说明](https://ares-developers.github.io/Ares-docs/)，明确标签拼写、默认值、单位、覆盖顺序以及规则、地图、`artmd.ini`、`aimd.ini` 的读取阶段。使用 `CCINIClass`、现有枚举和对象注册表接入。
@@ -76,6 +78,21 @@ Antares 提供原版地址和行为线索。每项改动仍需核对当前引擎
 | 3.4 | 建筑与恢复的 TS 逻辑 | 自定义地基、围墙和门、激光围栏、火风暴墙、探照灯、防御工事和光棱联动。验证放置遮挡、路径、占领、断电和出售。 |
 | 3.5 | 超武、地图和脚本 | 新超武及自动施放、触发事件和动作、团队脚本、战役关卡和地图事件。保留 Ares 使用的脚本编号，验证编辑器产出的地图可以直接运行。 |
 | 3.6 | 界面、素材与性能 | 侧边栏、载入画面、调色板、提示、声音、光效和素材改动，对照 [Ares 的性能修正目录](https://ares-developers.github.io/Ares-docs/bugfixes/type3/index.html) 逐项测量。以相同地图、视角和时长对照帧时间及关键函数采样。 |
+
+### 3.1 首批：生产队列与数量上限
+
+| 项目 | 状态与入口 |
+| --- | --- |
+| [BuildLimit and Queues](https://ares-developers.github.io/Ares-docs/bugfixes/type2/buildlimitqueues.html) | 已实现。`HouseClass::FUN_0050B370` 在正数上限下只扣除已登记到本方数量统计的当前生产对象，保留排队、暂停及完成待出厂时的唯一计数。 |
+| [Unit Instances Not Counting Towards BuildLimit](https://ares-developers.github.io/Ares-docs/bugfixes/type2/unitinstancesnotcountingtowardsbuildlimit.html) 中的机场飞机 | 已实现该子项。`AirportBound` 同时检查机位与类型数量上限；有空机位不再绕过正数、负数或零上限。部署/收起形态的联合计数仍待后续移植，未将整个目录项标为完成。 |
+
+负数 `BuildLimit` 继续按已生产数量加全部待生产订单判断，不能套用正数的扣除方式。当前对象类型不同、未登记、`DontScore` 或 `Insignificant` 时不扣除队列中的当前对象。机场机位计算仍使用所有 `PadAircraft` 的在场数量和完整待生产队列，不使用数量上限的扣除结果。
+
+新增 [生产专项](game/native_ares_production_check.cpp) 通过实际 `TechnoTypeClass::Read_INI`、`HouseClass` 的所属方统计及 `FactoryClass::Set` 队列入口验证 63 项断言。生产对象使用最小夹具，测试不启动游戏或加载素材。覆盖默认标签、规则读取、地图覆盖、显式零值、车辆/舰船/步兵/飞机、取消与补排、完成待出厂、不同类型、未登记对象、终生限额及混合机场机位。旧实现复现提前拒绝最后一单和机场上限失效；修正版通过。
+
+v145 x64 `RelWithDebInfo` 完整构建无警告，35 项 CTest、原有 83 项原生修复专项和新增 63 项生产专项通过。改动仅作用于现代 x64 条件分支。本批没有新增配置字段、对象状态或引用，因此沿用现有类型读取、数量统计和工厂队列存档，不改变 `0x64000003` 布局版本。
+
+`tools/test-native-ares.ps1` 默认执行两组专项，GitHub 自动构建也自动覆盖新组。需要单独验证时使用 `-Suite original` 或 `-Suite production`。下一批继续生产及前置条件修正，包括工厂出厂分流和升级建筑前置条件。
 
 ### 4. 连续验收
 

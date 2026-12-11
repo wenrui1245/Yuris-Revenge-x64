@@ -7647,6 +7647,14 @@ bool HouseClass::FUN_0050B370(TechnoTypeClass const * type)
 	FactoryClass * factory = Primary_Factory(this, type->Fetch_RTTI(), type->Naval, 0);
 	if (factory != NULL) {
 		queued = factory->Total(type);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		TechnoClass const * product = factory->Get_Object();
+		// Tracked production objects already contribute to the positive-limit counters.
+		if (type->BuildLimit > 0 && product != NULL && product->TClass == type &&
+			product->House == this && product->CountedAsOwned && !type->DontScore && !type->IsInsignificant) {
+			--queued;
+		}
+#endif
 	}
 
 	switch (type->Fetch_RTTI()) {
@@ -7714,7 +7722,11 @@ bool HouseClass::FUN_0050B370(TechnoTypeClass const * type)
 				if (building + owned >= AirportDocks) {
 					return(true);
 				}
-			} else {
+			}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
+			else
+#endif
+			{
 				if (type->BuildLimit <= 0) {
 					if (queued + PAQuantity.Value(type->Fetch_Heap_ID()) >= abs(type->BuildLimit)) {
 						return(true);

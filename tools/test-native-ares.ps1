@@ -5,7 +5,9 @@ param(
     [string]$BuildDir = 'build/v145-x64',
     [ValidateSet('Debug', 'Release', 'RelWithDebInfo')]
     [string]$Configuration = 'RelWithDebInfo',
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [ValidateSet('all', 'original', 'production')]
+    [string]$Suite = 'all'
 )
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -30,28 +32,35 @@ $core = Join-Path $BuildDir "$Configuration/yr_modern_core.lib"
 if (-not (Test-Path -LiteralPath $core)) { throw "Missing $core" }
 $outputDir = Join-Path $BuildDir 'native-ares-check'
 [IO.Directory]::CreateDirectory($outputDir) | Out-Null
-$testSource = Join-Path $repoRoot 'modern/game/native_ares_check.cpp'
-$testObject = Join-Path $outputDir 'native_ares_check.obj'
-$testExe = Join-Path $outputDir 'native_ares_check.exe'
-$responseFile = Join-Path $outputDir 'native_ares_check.rsp'
-$batchFile = Join-Path $outputDir 'run_native_ares_check.cmd'
-$headers = Join-Path $BuildDir 'legacy-headers'
-$modern = Join-Path $repoRoot 'modern'
-$response = @('/NOLOGO /DEBUG /SUBSYSTEM:CONSOLE', "/OUT:`"$testExe`"", "`"$testObject`"", "`"$core`"")
-$response += $gameObjects | ForEach-Object { '"' + $_.FullName + '"' }
-$response += $dependencies.Libraries
-[IO.File]::WriteAllLines($responseFile, [string[]]$response, (New-Object Text.UTF8Encoding($false)))
-$batch = @(
-    '@echo off',
-    "call `"$devCmd`" -no_logo -arch=x64 -host_arch=x64",
-    'if errorlevel 1 exit /b %errorlevel%',
-    "cl /nologo /c /O2 /EHsc /MD /std:c++20 /Zc:strictStrings- /DNDEBUG /DWIN32 /DYR_MODERN_BUILD /DNO_BLOWFISH_DLL /I`"$headers`" /I`"$modern`" /Fo`"$testObject`" `"$testSource`"",
-    'if errorlevel 1 exit /b %errorlevel%',
-    "link @`"$responseFile`"",
-    'exit /b %errorlevel%'
-)
-[IO.File]::WriteAllLines($batchFile, [string[]]$batch, [Text.Encoding]::Default)
-& $env:ComSpec /d /c "`"$batchFile`""
-if ($LASTEXITCODE -ne 0) { throw 'Native Ares regression executable failed to compile/link.' }
-Invoke-X64RegressionFixture $testExe $dependencies.RuntimeDirectory
-if ($LASTEXITCODE -ne 0) { throw "Native Ares regressions failed ($LASTEXITCODE)." }
+$fixtures = switch ($Suite) {
+    'original' { 'native_ares_check' }
+    'production' { 'native_ares_production_check' }
+    default { 'native_ares_check'; 'native_ares_production_check' }
+}
+foreach ($fixture in $fixtures) {
+    $testSource = Join-Path $repoRoot "modern/game/$fixture.cpp"
+    $testObject = Join-Path $outputDir "$fixture.obj"
+    $testExe = Join-Path $outputDir "$fixture.exe"
+    $responseFile = Join-Path $outputDir "$fixture.rsp"
+    $batchFile = Join-Path $outputDir "run_$fixture.cmd"
+    $headers = Join-Path $BuildDir 'legacy-headers'
+    $modern = Join-Path $repoRoot 'modern'
+    $response = @('/NOLOGO /DEBUG /SUBSYSTEM:CONSOLE', "/OUT:`"$testExe`"", "`"$testObject`"", "`"$core`"")
+    $response += $gameObjects | ForEach-Object { '"' + $_.FullName + '"' }
+    $response += $dependencies.Libraries
+    [IO.File]::WriteAllLines($responseFile, [string[]]$response, (New-Object Text.UTF8Encoding($false)))
+    $batch = @(
+        '@echo off',
+        "call `"$devCmd`" -no_logo -arch=x64 -host_arch=x64",
+        'if errorlevel 1 exit /b %errorlevel%',
+        "cl /nologo /c /O2 /EHsc /MD /std:c++20 /Zc:strictStrings- /DNDEBUG /DWIN32 /DYR_MODERN_BUILD /DNO_BLOWFISH_DLL /I`"$headers`" /I`"$modern`" /Fo`"$testObject`" `"$testSource`"",
+        'if errorlevel 1 exit /b %errorlevel%',
+        "link @`"$responseFile`"",
+        'exit /b %errorlevel%'
+    )
+    [IO.File]::WriteAllLines($batchFile, [string[]]$batch, [Text.Encoding]::Default)
+    & $env:ComSpec /d /c "`"$batchFile`""
+    if ($LASTEXITCODE -ne 0) { throw "Native Ares fixture $fixture failed to compile/link." }
+    Invoke-X64RegressionFixture $testExe $dependencies.RuntimeDirectory
+    if ($LASTEXITCODE -ne 0) { throw "Native Ares fixture $fixture failed ($LASTEXITCODE)." }
+}

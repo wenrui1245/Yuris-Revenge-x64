@@ -38,6 +38,7 @@ __pycache__/
 playtest/
 
 # Secrets and local settings.
+.vs/
 .env
 .env.*
 *.pem

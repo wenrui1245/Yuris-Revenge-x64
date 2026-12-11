@@ -33,6 +33,16 @@ cmake --build --preset v145-x64 --target yr_game_x64
 
 如需运行自动测试，先执行 `cmake --build --preset v145-x64` 编译测试目标，再执行 `ctest --preset v145-x64`。
 
+### 在 Visual Studio 中调试
+
+指定已有的游戏资源目录，重新生成解决方案。
+
+```powershell
+cmake --preset v145-x64 "-DYR_GAME_DATA_DIR=C:/Games/YurisRevenge"
+```
+
+在 Visual Studio 2026 中打开 `build/v145-x64/yr_modern.slnx`，选择 **RelWithDebInfo | x64**，按 **F5**。启动项目 `yr_game_x64` 直接运行构建目录里的主程序，从 `YR_GAME_DATA_DIR` 读取 MIX、INI 和其他游戏文件。配置了 `FFmpeg_ROOT` 时，调试器也会把 SDK 的 `bin` 目录加入进程的 PATH。
+
 ## 运行游戏
 
 1. 将已安装的《尤里的复仇》1.001 游戏目录复制一份，保留原有 MIX 容器和其他资源。

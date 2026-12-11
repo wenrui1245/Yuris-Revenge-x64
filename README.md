@@ -33,6 +33,16 @@ The executable is at `build/v145-x64/modern/game/Release/gamemd_x64.exe`. If you
 
 To build and run the automated tests, use `cmake --build --preset v145-x64` followed by `ctest --preset v145-x64`.
 
+### Debug in Visual Studio
+
+Regenerate the solution with the path to your installed game data.
+
+```powershell
+cmake --preset v145-x64 "-DYR_GAME_DATA_DIR=C:/Games/YurisRevenge"
+```
+
+Open `build/v145-x64/yr_modern.slnx` in Visual Studio 2026, select **RelWithDebInfo | x64**, and press **F5**. The `yr_game_x64` startup project runs the executable from the build directory and reads MIX, INI, and other game files from `YR_GAME_DATA_DIR`. If `FFmpeg_ROOT` is configured, the debugger adds the SDK's `bin` directory to the process PATH.
+
 ## Run the game
 
 1. Make a separate copy of an installed *Yuri's Revenge* 1.001 game directory, including its MIX archives and other assets.

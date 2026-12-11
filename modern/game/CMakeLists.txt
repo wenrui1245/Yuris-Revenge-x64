@@ -24,6 +24,20 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     shroud.cpp
     "${PROJECT_SOURCE_DIR}/src/resources/gamemd.rc")
 set_target_properties(yr_game_x64 PROPERTIES OUTPUT_NAME gamemd_x64)
+set(YR_GAME_DATA_DIR "" CACHE PATH "Installed Yuri's Revenge game data for Visual Studio debugging")
+if(YR_GAME_DATA_DIR)
+    if(NOT IS_DIRECTORY "${YR_GAME_DATA_DIR}")
+        message(FATAL_ERROR "YR_GAME_DATA_DIR must point to an existing game directory.")
+    endif()
+    set_target_properties(yr_game_x64 PROPERTIES
+        EXCLUDE_FROM_ALL FALSE
+        VS_DEBUGGER_WORKING_DIRECTORY "${YR_GAME_DATA_DIR}"
+        VS_DEBUGGER_ENVIRONMENT "YR_X64_GAME_DIR=${YR_GAME_DATA_DIR}")
+    if(FFmpeg_ROOT)
+        set_property(TARGET yr_game_x64 APPEND_STRING PROPERTY VS_DEBUGGER_ENVIRONMENT
+            "\nPATH=${FFmpeg_ROOT}/bin;%PATH%")
+    endif()
+endif()
 target_compile_features(yr_game_x64 PRIVATE cxx_std_20)
 target_compile_definitions(yr_game_x64 PRIVATE
     WIN32 YR_MODERN_BUILD _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)

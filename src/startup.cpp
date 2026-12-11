@@ -850,6 +850,18 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 	char dir[_MAX_DIR];
 	_splitpath(argv[0], drive, dir, NULL, NULL);
 	_makepath(path, drive, dir, NULL, NULL);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	wchar_t game_dir[MAX_PATH];
+	const DWORD game_dir_length = GetEnvironmentVariableW(L"YR_X64_GAME_DIR", game_dir, ARRAYSIZE(game_dir));
+	if (game_dir_length != 0) {
+		if (game_dir_length >= ARRAYSIZE(game_dir) || !SetCurrentDirectoryW(game_dir)) {
+			MessageBoxW(nullptr, L"Cannot open the game directory specified by YR_X64_GAME_DIR.",
+				L"Yuri's Revenge x64", MB_ICONERROR);
+			return EXIT_FAILURE;
+		}
+		Trace_Startup("Configured game directory selected");
+	} else
+#endif
 	SetCurrentDirectory(path);
 	int retval = EXIT_FAILURE;
 	if (Parse_Command_Line(argc, argv)) {

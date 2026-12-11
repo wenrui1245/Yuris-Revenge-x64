@@ -8,6 +8,7 @@
 #include "firewall.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "dialog_data.h"
+#include "msgloop.h"
 #include "game/skirmish_seed.h"
 #include <bit>
 #endif
@@ -408,6 +409,10 @@ int Init_Game(int, char *[])
 		type->Read_INI(*RuleINI);
 	}
 	while (AudioGetTime() < DAT_00A8F788) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Windows_Message_Handler();
+		Sleep(10);
+#endif
 	}
 	FUN_0052CB50();
 	Session.MaxPlayers = Rule->MaxPlayers;
@@ -2570,6 +2575,28 @@ static ShapeSet const * Load_Mouse_Shapes(bool & allocated)
 // FUNCTION: GAMEMD 0x005312A0
 void FUN_005312A0(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Rect bounds = HiddenSurface->Get_Rect();
+	HiddenSurface->Fill(0);
+	CCFileClass palette_file("GLSMD.PAL");
+	unsigned char colors[256 * 3];
+	if (palette_file.Open(FileClass::READ) && palette_file.Read(colors, sizeof(colors)) == sizeof(colors)) {
+		const SHPStruct * shape = nullptr;
+		if (bounds.Width == 640) {
+			shape = static_cast<const SHPStruct *>(FileSystem::LoadFile("GLSSMD.SHP", true));
+		}
+		if (!shape) {
+			shape = static_cast<const SHPStruct *>(FileSystem::LoadFile("GLSLMD.SHP", true));
+		}
+		if (shape && shape->Get_Count() > 0 && shape->Get_Width() > 0 && shape->Get_Height() > 0) {
+			for (auto & channel : colors) channel <<= 2;
+			PaletteClass palette(colors);
+			ConvertClass convert(palette, GamePalette, *HiddenSurface, 1, false);
+			Point2D position((bounds.Width - shape->Get_Width()) / 2, (bounds.Height - shape->Get_Height()) / 2);
+			Draw_Shape(*HiddenSurface, convert, reinterpret_cast<const ShapeSet *>(shape), 0, position, bounds);
+		}
+	}
+#else
 	CCFileClass file("GLSMD.PAL");
 	PaletteClass * pal = NULL;
 	SHPStruct * shp = NULL;
@@ -2599,6 +2626,7 @@ void FUN_005312A0(void)
 		Point2D pt((bounds.Width - shp->Get_Width()) / 2, (bounds.Height - shp->Get_Height()) / 2);
 		Draw_Shape(*HiddenSurface, *convert, (ShapeSet *)shp, 0, pt, bounds);
 	}
+#endif
 
 	Point2D textpt;
 	wchar_t const * text = StringTable::LoadString("TXT_COPYRIGHT", NULL, "D:\\ra2mdpost\\Init.CPP", 0x1342);
@@ -2629,12 +2657,20 @@ void FUN_005312A0(void)
 
 	text = StringTable::LoadString("GUI:TradeMarkBottom", NULL, "D:\\ra2mdpost\\Init.CPP", 0x1365);
 	textpt.X = 10;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	textpt.Y += font ? font->field_1C + 3 : 3;
+#else
 	textpt.Y = textpt.Y + font->field_1C + 3;
+#endif
 	Fancy_Text_Print_Wide(text, HiddenSurface, &bounds, &textpt, 0xFFFF, 0, (TextPrintType)0x16);
 
 	Update_Visible_Surface(true, HiddenSurface);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	static_cast<DSurface *>(VisibleSurface)->Present_Window_Frame();
+#endif
 	DAT_00A8F788 = AudioGetTime() + 5000;
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	if (pal != NULL) {
 		delete pal;
 	}
@@ -2644,6 +2680,7 @@ void FUN_005312A0(void)
 	if (convert != NULL) {
 		delete convert;
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00531680

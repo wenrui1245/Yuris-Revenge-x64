@@ -62,6 +62,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/game/frame_trace.h"
 #include "game_exit.h"
+#include "game/extensions/extension_host.h"
 void Trace_Startup(char const * stage, HRESULT result);
 #endif
 
@@ -600,6 +601,9 @@ bool Main_Loop(void)
 	Logic.AI();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (first_skirmish_frame) Trace_Startup("Skirmish frame 0: logic returned", S_OK);
+	if (!Session.Play && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH)) {
+		GameExtensions::After_Logic(static_cast<uint32_t>(Frame));
+	}
 #endif
 
 	int scroll = DAT_0082A030;

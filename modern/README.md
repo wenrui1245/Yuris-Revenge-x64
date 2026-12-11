@@ -74,6 +74,30 @@ same SDK version. Windows loads them from the executable's directory.
 To return to a default build in the same build tree, reconfigure with
 `-DFFmpeg_ROOT=`. The Win32 build uses its original Bink DLL imports.
 
+## Native x64 extension host
+
+The game can load one trusted development DLL explicitly selected through
+`YR_X64_EXTENSION`. Use the absolute path to the DLL on a local drive.
+An unset variable leaves the extension host inactive. Startup diagnostics
+and extension log messages are visible in the debugger and in the existing
+`YR_X64_STARTUP_TRACE` log when enabled.
+
+Build `yr_extension_sample` with tests enabled for a minimal example. The
+public C ABI is in [extension.h](game/extensions/extension.h). The DLL
+exports `YR_Extension_Query` and returns a versioned, size-checked table.
+Initialization runs on the game thread before the game entry, and normal
+shutdown calls the extension's stop callback before releasing its library.
+The optional frame callback sees the completed simulation frame number
+after logic in a live offline campaign or skirmish. Restore plugin state
+before returning a failed initialization and finish any plugin-owned work
+before returning from stop. Callbacks must return normally.
+
+`ctest --preset v145-x64 -R '^yr_extension_check$'` runs the host and sample
+DLL without game assets. The fixture checks activation, incompatible ABI
+and failed initialization, frame delivery, and release. This version
+exposes lifecycle, frame observation, and logging. The unit and command
+interfaces are later ABI work.
+
 The x64 port does not currently build a playable executable. The game
 still has x86 drawing and audio assembly, 32-bit assumptions in
 pointer handling and serialisation. Port code that uses these dependencies

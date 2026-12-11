@@ -53,6 +53,7 @@
 #include "except.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game_exit.h"
+#include "game/extensions/extension_host.h"
 #endif
 #include "factory.h"
 #include "fly.h"
@@ -660,6 +661,26 @@ int FUN_004C16A0(void);
 void Audio_File_Shutdown(void);
 static bool Startup_Ole_Initialized = false;
 
+static void __cdecl Log_Native_Extension(void *, const char * message)
+{
+	Trace_Startup(message);
+	OutputDebugStringA(message);
+	OutputDebugStringA("\n");
+}
+
+static GameExtensions::Module Game_Extension(Log_Native_Extension);
+
+void GameExtensions::After_Logic(uint32_t frame)
+{
+	Game_Extension.After_Logic(frame);
+}
+
+static int Main_Game_With_Extension(int argc, char * argv[])
+{
+	Game_Extension.Load_Configured();
+	return Main_Game(argc, argv);
+}
+
 static int Finish_Startup(int exit_status)
 {
 	// The same cleanup is registered for startup paths that call exit().
@@ -668,6 +689,7 @@ static int Finish_Startup(int exit_status)
 
 	ReadyToQuit = 1;
 	GameActive = false;
+	Game_Extension.Stop();
 	if (!Stop_Mouse_Polling()) {
 		OutputDebugStringA("Mouse polling did not stop during shutdown.\n");
 		GameExit::Terminate(ERROR_TIMEOUT);
@@ -1084,7 +1106,7 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		delete cfile;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Trace_Startup("Main_Game");
-		retval = GameExit::Run(Main_Game, argc, argv, NoExceptionHandler ? nullptr : Report_Startup_Exception);
+		retval = GameExit::Run(Main_Game_With_Extension, argc, argv, NoExceptionHandler ? nullptr : Report_Startup_Exception);
 		Trace_Startup("Main_Game returned", retval == EXIT_SUCCESS ? S_OK : E_FAIL);
 		if (retval == EXIT_SUCCESS && MainWindow && MouseCursor && HiddenSurface && VisibleSurface) {
 			Hide_Mouse();

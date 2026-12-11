@@ -6,7 +6,8 @@ endif()
 enable_language(RC)
 # The retail Blowfish COM DLL is x86. Use the built-in implementation in this x64 directory.
 add_compile_definitions(NO_BLOWFISH_DLL)
-target_sources(yr_modern_core PRIVATE frame_trace.cpp frame_trace_capture.cpp ime.cpp)
+target_sources(yr_modern_core PRIVATE
+    extensions/extension_host.cpp frame_trace.cpp frame_trace_capture.cpp ime.cpp)
 file(GLOB_RECURSE game_sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/src/*.cpp")
 # These complete translation units already have native implementations in the core.
 list(REMOVE_ITEM game_sources
@@ -31,6 +32,20 @@ target_link_libraries(yr_game_x64 PRIVATE yr_modern_core
     shell32 advapi32 version ws2_32 wsock32 ddraw dxguid dsound imm32)
 
 if(BUILD_TESTING)
+    foreach(extension IN ITEMS sample short_table rejected_start)
+        add_library(yr_extension_${extension} MODULE extensions/extension_sample.cpp)
+        target_compile_features(yr_extension_${extension} PRIVATE cxx_std_20)
+    endforeach()
+    target_compile_definitions(yr_extension_short_table PRIVATE YR_EXTENSION_TEST_SHORT_TABLE)
+    target_compile_definitions(yr_extension_rejected_start PRIVATE YR_EXTENSION_TEST_REJECT_START)
+    add_executable(yr_extension_check extensions/extension_check.cpp)
+    target_link_libraries(yr_extension_check PRIVATE yr_modern_core)
+    add_dependencies(yr_extension_check yr_extension_sample yr_extension_short_table yr_extension_rejected_start)
+    add_test(NAME yr_extension_check COMMAND yr_extension_check
+        $<TARGET_FILE:yr_extension_sample>
+        $<TARGET_FILE:yr_extension_short_table>
+        $<TARGET_FILE:yr_extension_rejected_start>)
+
     add_executable(yr_blowfish_check blowfish_check.cpp
         "${PROJECT_SOURCE_DIR}/src/blowfish.cpp"
         "${PROJECT_SOURCE_DIR}/src/blowpipe.cpp"

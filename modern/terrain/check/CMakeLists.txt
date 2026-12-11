@@ -45,7 +45,81 @@ set(draw_include "${CMAKE_CURRENT_BINARY_DIR}/draw_tile_production.inc")
 file(CONFIGURE OUTPUT "${draw_include}" CONTENT "${draw_body}" @ONLY)
 set_property(SOURCE draw_tile_check.cpp APPEND PROPERTY OBJECT_DEPENDS "${draw_include}")
 
-add_executable(yr_draw_tile_check draw_tile_check.cpp
+# Keep viewport dispatch tests on the production method bodies without linking
+# the full game. Find each end marker after its start to avoid adjacent branches.
+function(viewport_source_slice source start finish output)
+    string(FIND "${${source}}" "${start}" begin)
+    if(begin LESS 0)
+        message(FATAL_ERROR "Viewport fixture start marker not found: ${start}")
+    endif()
+    string(SUBSTRING "${${source}}" ${begin} -1 slice)
+    if(NOT finish STREQUAL "")
+        string(FIND "${slice}" "${finish}" length)
+        if(length LESS_EQUAL 0)
+            message(FATAL_ERROR "Viewport fixture end marker not found after ${start}: ${finish}")
+        endif()
+        string(SUBSTRING "${slice}" 0 ${length} slice)
+    endif()
+    set(${output} "${slice}" PARENT_SCOPE)
+endfunction()
+
+set(cell "${repo}/src/cell.cpp")
+set(tactical "${repo}/src/tactical.cpp")
+set(shroud "${repo}/modern/game/shroud.cpp")
+set(shape "${repo}/src/draw.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${cell}" "${tactical}" "${shroud}" "${shape}")
+file(READ "${cell}" cell_source)
+file(READ "${tactical}" tactical_source)
+file(READ "${shroud}" shroud_source)
+file(READ "${shape}" shape_source)
+
+viewport_source_slice(cell_source "// FUNCTION: GAMEMD 0x0047FF80"
+    "// FUNCTION: GAMEMD 0x00480110" cell_render_rect)
+viewport_source_slice(cell_source "Point2D CellClass::Overlay_Draw_Offset("
+    "// FUNCTION: GAMEMD 0x00480180" overlay_offset)
+viewport_source_slice(cell_source "void CellClass::Draw_Fog_Shape("
+    "// FUNCTION: GAMEMD 0x0047F510" draw_fog)
+viewport_source_slice(cell_source "void CellClass::Draw_Shroud_And_Fog("
+    "inline void CellClass::Fetch_Icon(" draw_shroud_and_fog)
+# The bridge branch returns before any of the unrelated overlay types.
+viewport_source_slice(cell_source "void CellClass::Draw_Overlay("
+    "\tif (otype->IsTiberium)" draw_bridge)
+viewport_source_slice(shroud_source "void CellClass::Draw_Shroud_Or_Fog_Shape("
+    "" draw_shroud_asset)
+viewport_source_slice(tactical_source "void Tactical::Wipe_Depth("
+    "// FUNCTION: GAMEMD 0x006D2DE0" wipe_depth)
+viewport_source_slice(tactical_source "void Tactical::Render_Tiles("
+    "// FUNCTION: GAMEMD 0x006D3040" render_tiles)
+viewport_source_slice(tactical_source "void Tactical::Render_Overlays("
+    "// FUNCTION: GAMEMD 0x006D3470" render_overlays)
+viewport_source_slice(tactical_source "void Tactical::Draw_Sparkles("
+    "static inline Coord Tile_Center(" draw_sparkles)
+viewport_source_slice(draw_sparkles "#if defined(YR_MODERN_BUILD) && defined(_WIN64)"
+    "pixel.X += fx->OffsetX;" sparkle_anchor)
+viewport_source_slice(tactical_source "void Tactical::Render_Shroud("
+    "// FUNCTION: GAMEMD 0x006D3870" render_shroud)
+viewport_source_slice(tactical_source "Wipe_Depth(fullredraw, xoffset, yoffset, bounds);"
+    "for (int index = DirtyAreas.Count() - 1; index >= 0; index--)" viewport_passes)
+viewport_source_slice(shape_source "void Draw_Shape("
+    "// FUNCTION: GAMEMD 0x004AF2A0" draw_shape)
+string(STRIP "${viewport_passes}" viewport_passes)
+string(STRIP "${sparkle_anchor}" sparkle_anchor)
+
+set(cell_include "${CMAKE_CURRENT_BINARY_DIR}/viewport_cell_production.inc")
+set(shroud_include "${CMAKE_CURRENT_BINARY_DIR}/viewport_layers_production.inc")
+set(passes_include "${CMAKE_CURRENT_BINARY_DIR}/viewport_passes_production.inc")
+set(shape_include "${CMAKE_CURRENT_BINARY_DIR}/viewport_shape_production.inc")
+set(sparkle_include "${CMAKE_CURRENT_BINARY_DIR}/viewport_sparkle_anchor_production.inc")
+file(CONFIGURE OUTPUT "${cell_include}" CONTENT
+    "${cell_render_rect}${overlay_offset}${draw_fog}${draw_shroud_and_fog}${draw_bridge}\tstd::abort();\n}\n\n${draw_shroud_asset}" @ONLY)
+file(CONFIGURE OUTPUT "${shroud_include}" CONTENT "${wipe_depth}${render_shroud}${render_tiles}${render_overlays}" @ONLY)
+file(CONFIGURE OUTPUT "${passes_include}" CONTENT "${viewport_passes}\n" @ONLY)
+file(CONFIGURE OUTPUT "${shape_include}" CONTENT "${draw_shape}" @ONLY)
+file(CONFIGURE OUTPUT "${sparkle_include}" CONTENT "${sparkle_anchor}\n" @ONLY)
+set_property(SOURCE viewport_check.cpp APPEND PROPERTY OBJECT_DEPENDS
+    "${draw_include}" "${cell_include}" "${shroud_include}" "${passes_include}" "${shape_include}" "${sparkle_include}")
+
+set(terrain_sources
     "${repo}/modern/iso_tile_file.cpp"
     "${repo}/modern/iso_extra_blit.cpp"
     "${repo}/src/abuffer.cpp"
@@ -54,15 +128,21 @@ add_executable(yr_draw_tile_check draw_tile_check.cpp
     "${repo}/src/xsurface.cpp"
     "${repo}/src/buff.cpp"
     "${repo}/src/blit.cpp")
-target_compile_features(yr_draw_tile_check PRIVATE cxx_std_20)
-target_compile_definitions(yr_draw_tile_check PRIVATE
-    WIN32 YR_MODERN_BUILD NDEBUG _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
-target_include_directories(yr_draw_tile_check PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${headers}" "${repo}/modern")
-target_compile_options(yr_draw_tile_check PRIVATE /Gy /Zc:inline /Zc:strictStrings-)
-target_link_options(yr_draw_tile_check PRIVATE /OPT:REF)
+add_executable(yr_draw_tile_check draw_tile_check.cpp ${terrain_sources})
+add_executable(yr_viewport_check viewport_check.cpp ${terrain_sources} "${repo}/modern/shroud_blit.cpp")
+foreach(target IN ITEMS yr_draw_tile_check yr_viewport_check)
+    target_compile_features(${target} PRIVATE cxx_std_20)
+    target_compile_definitions(${target} PRIVATE
+        WIN32 YR_MODERN_BUILD NDEBUG _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
+    target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${headers}" "${repo}/modern")
+    target_compile_options(${target} PRIVATE /Gy /Zc:inline /Zc:strictStrings-)
+    target_link_options(${target} PRIVATE /OPT:REF)
+endforeach()
 
 enable_testing()
 foreach(case IN ITEMS crop alpha-wrap depth-wrap extra without-depth)
     add_test(NAME yr_draw_tile_${case} COMMAND yr_draw_tile_check ${case})
     set_tests_properties(yr_draw_tile_${case} PROPERTIES TIMEOUT 15)
 endforeach()
+add_test(NAME yr_viewport_check COMMAND yr_viewport_check)
+set_tests_properties(yr_viewport_check PROPERTIES TIMEOUT 15)

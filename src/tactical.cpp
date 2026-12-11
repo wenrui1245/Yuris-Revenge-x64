@@ -680,7 +680,15 @@ void Tactical::Render_Shroud(Rect const & xpanrect, Rect const & ypanrect, Rect 
 		Rect inter = Intersect(redraw, cliprect);
 
 		if (DirtyAreas[i].IsToRefreshShroud) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!inter.Is_Valid()) {
+				continue;
+			}
+			// The alpha ring starts at the tactical top, while shroud uses surface coordinates.
+			AlphaBuffer->Update(inter - Point2D(0, TacticalRect.Y));
+#else
 			AlphaBuffer->Update(inter);
+#endif
 			Draw_Shroud(inter);
 		}
 	}
@@ -1918,7 +1926,12 @@ void Tactical::Draw_Sparkles(Rect const & area, Rect const & cliprect)
 								}
 							}
 							if (fx != NULL && fx->Expire(elapsed)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								// Keep the sparkle at its original anchor when an extra widens the draw bounds.
+								Rect render = cellptr->Cell_Render_Rect(/*include_full_extra_bounds=*/false);
+#else
 								Rect render = cellptr->Cell_Render_Rect();
+#endif
 								pixel.X = render.X + render.Width / 2;
 								pixel.Y = render.Y + render.Height / 2;
 								pixel.X += fx->OffsetX;

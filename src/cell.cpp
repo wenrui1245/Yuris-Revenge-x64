@@ -5,6 +5,10 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <climits>
+#include <cstdint>
+#endif
 #include "globals.h"
 #include "geometry.h"
 #include "cell.h"
@@ -1514,7 +1518,12 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 	ShapeSet const * shape = (ShapeSet const *)otype->Get_Image_Data();
 
 	if (IsBridgeDeck) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Background passes can wipe depth again within the same frame and redraw generation.
+		{
+#else
 		if (LastBridgeDrawFrame != Frame || LastBridgeDrawRedraws != Map.Redraws || LastBridgeDrawRect != cliprect) {
+#endif
 			int shapenum = OverlayData;
 			if (shapenum == 0 || shapenum == 9) {
 				// Vary intact bridge frames over a four-by-four cell pattern.
@@ -1528,9 +1537,11 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 			}
 
 			Draw_Shape(*LogicalSurface, *Drawer, shape, shapenum, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_GROUND, AltBrightness);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			LastBridgeDrawFrame = Frame;
 			LastBridgeDrawRect = TacticalRect;
 			LastBridgeDrawRedraws = Map.Redraws;
+#endif
 		}
 		return;
 	}
@@ -1674,7 +1685,11 @@ Rect CellClass::Overlay_Shadow_Render_Rect(void) const
 }
 
 // FUNCTION: GAMEMD 0x0047FF80
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+Rect CellClass::Cell_Render_Rect(bool include_full_extra_bounds) const
+#else
 Rect CellClass::Cell_Render_Rect(void) const
+#endif
 {
 	Point2D point;
 	TacticalMap->Coord_To_Pixel(Coord_Whole(CellID), point);
@@ -1706,6 +1721,23 @@ Rect CellClass::Cell_Render_Rect(void) const
 		}
 #endif
 		if (tile->IsHasExtraData) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (include_full_extra_bounds) {
+				// Strip redraws must find tiles with only the extra visible.
+				auto extra_x = static_cast<std::int64_t>(point.X) + tile->ExtraX - tile->X;
+				auto extra_y = static_cast<std::int64_t>(point.Y) + tile->ExtraY - tile->Y;
+				auto left = MIN(rect.X, extra_x);
+				auto top = MIN(rect.Y, extra_y);
+				auto right = MAX(static_cast<std::int64_t>(rect.X) + rect.Width, extra_x + tile->ExtraWidth);
+				auto bottom = MAX(static_cast<std::int64_t>(rect.Y) + rect.Height, extra_y + tile->ExtraHeight);
+				if (left >= INT_MIN && top >= INT_MIN && right <= INT_MAX && bottom <= INT_MAX
+					&& right - left <= INT_MAX && bottom - top <= INT_MAX) {
+					rect = Rect(static_cast<int>(left), static_cast<int>(top),
+						static_cast<int>(right - left), static_cast<int>(bottom - top));
+				}
+				return rect;
+			}
+#endif
 			int dy = MAX(0, tile->Y - tile->ExtraY);
 			rect.Y -= dy;
 			rect.Height += dy;

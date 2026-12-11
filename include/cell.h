@@ -349,7 +349,11 @@ class CellClass : public AbstractClass
 		void Dec_Drawer_Ref_Count(LightConvertClass * convert) const;
 		Rect Overlay_Render_Rect(void) const;
 		Rect Overlay_Shadow_Render_Rect(void) const;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Rect Cell_Render_Rect(bool include_full_extra_bounds = true) const;
+#else
 		Rect Cell_Render_Rect(void) const;
+#endif
 		bool Draw_Placement_Cursor(Point2D const & xpoint, Rect const & cliprect, bool zeroalpha);
 		void Draw_Shroud_Or_Fog_Shape(Point2D const & xpoint, Rect const & cliprect, int index);
 		void Draw_Fog_Shape(Point2D const & xpoint, Rect const & cliprect, int index);

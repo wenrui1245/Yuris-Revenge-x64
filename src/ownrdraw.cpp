@@ -10674,7 +10674,12 @@ OwnerDraw::WinData::WinData(void)
 // FUNCTION: GAMEMD 0x00623420
 OwnerDraw::WinNode * OwnerDraw::WinData::Add_Node(int length)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const size_t text_bytes = (static_cast<size_t>(length) + 1) * sizeof(wchar_t);
+	WinNode * node = static_cast<WinNode *>(operator new(sizeof(WinNode) + text_bytes));
+#else
 	WinNode * node = (WinNode *)operator new(length * 2 + 0x12);
+#endif
 	if (node != NULL) {
 		node->text = (wchar_t *)(node + 1);
 		node->next = nodes;

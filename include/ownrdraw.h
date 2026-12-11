@@ -103,7 +103,11 @@ namespace OwnerDraw {
 
 	struct WinNode {
 		WinNode *next;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		LPARAM id;
+#else
 		int id;
+#endif
 		wchar_t *text;
 		int data;
 	};

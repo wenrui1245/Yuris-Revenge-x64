@@ -5028,6 +5028,90 @@ void __fastcall FUN_0060CF00(HWND dialog)
 	if (data == NULL) {
 		return;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// These members move on x64 because WinData contains native pointers.
+	const int type = data->DialogID;
+	auto &drawer = data->StaticShapeDrawer;
+	auto &background = data->DialogBackground;
+	auto &background_ex = data->DialogBackgroundEx;
+	if (type == 0x94) {
+		drawer = FUN_0072DAE0();
+		background = DAT_00B0FA6C;
+		background_ex = DAT_00B0FA6C;
+	} else if (type == 0x103) {
+		drawer = FUN_0072D450();
+		background = DAT_00B0FB34;
+		background_ex = DAT_00B0FB34;
+	} else if (type == 0x108) {
+		drawer = FUN_0072D820();
+		background = DAT_00B0FB1C;
+		background_ex = DAT_00B0FB1C;
+	} else if (type == 0xbc6) {
+		drawer = FUN_0072D450();
+		background = DAT_00B0FB34;
+		background_ex = DAT_00B0FB34;
+	} else if (type == 0xbc7) {
+		drawer = FUN_0072D450();
+		background = DAT_00B0FB34;
+		background_ex = DAT_00B0FB34;
+	} else if (type == 0x6b) {
+		drawer = FUN_0072D210();
+		background = DAT_00B0FB50;
+		background_ex = DAT_00B0FAB8;
+	} else if (type == 0x102 || type == 0xbc || type == 0xbd || type == 0xc2 || type == 0xc9) {
+		drawer = FUN_0072D030();
+		background = DAT_00B0FB50;
+		background_ex = DAT_00B0FA18;
+	} else if (type == 0x113) {
+		drawer = FUN_0072CE50();
+		background = DAT_00B0FB50;
+		background_ex = DAT_00B0FAAC;
+	} else if (type == 0x114) {
+		drawer = FUN_0072CAB0();
+		background = DAT_00B0FB50;
+		background_ex = DAT_00B0FA60;
+	} else if (type == 0x10e || type == 0x11c) {
+		drawer = FUN_0072C8D0();
+		background = DAT_00B0FB50;
+		background_ex = DAT_00B0F9E8;
+	} else if (type == 0x10f || type == 0x11d) {
+		drawer = FUN_0072C6F0();
+		background = DAT_00B0FB50;
+		background_ex = DAT_00B0FB0C;
+	} else if (type == 0xe6 || type == 0xf3 || type == 0xf4) {
+		drawer = FUN_0072C510();
+		background = DAT_00B0FB50;
+		background_ex = DAT_00B0FA64;
+	} else if (type == 0xe7) {
+		drawer = FUN_0072C330();
+		background = DAT_00B0FB50;
+		background_ex = DAT_00B0FA30;
+	} else if (type == 0x116) {
+		drawer = FUN_0072C150();
+		background = DAT_00B0FB50;
+		background_ex = DAT_00B0FA4C;
+	} else if (type == 0x117) {
+		drawer = FUN_0072BF70();
+		background = DAT_00B0FB50;
+		background_ex = DAT_00B0FA9C;
+	} else if (type == 0x112) {
+		drawer = FUN_0072BD90();
+		background = DAT_00B0FB50;
+		background_ex = DAT_00B0FA98;
+	} else if (type == 0x2bc) {
+		drawer = FUN_0072BBB0();
+		background = DAT_00B0FB50;
+		background_ex = DAT_00B0FB2C;
+	} else if (type == 0xd6) {
+		drawer = FUN_0072B9D0();
+		background = DAT_00B0FB50;
+		background_ex = DAT_00B0FB54;
+	} else {
+		drawer = FUN_0072E280();
+		background = DAT_00B0FB50;
+		background_ex = DAT_00B0FA04;
+	}
+#else
 	char *p = (char *)data;
 	int type = *(int *)(p + 0x6c);
 	if (type == 0x94) {
@@ -5107,6 +5191,7 @@ void __fastcall FUN_0060CF00(HWND dialog)
 		*(SHPStruct **)(p + 0xe0) = DAT_00B0FB50;
 		*(SHPStruct **)(p + 0xe4) = DAT_00B0FA04;
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0060D2C0

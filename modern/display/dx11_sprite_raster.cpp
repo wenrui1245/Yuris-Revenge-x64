@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dx11_sprite_raster.h"
+#include "../terrain/dx11_tile_shader.h"
+
+#include <string>
+#include <vector>
 
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -35,7 +39,9 @@ struct Command {
 };
 
 static const uint ShadowMode = 1u;
-static const uint SpotlightMode = 2u;
+static const uint TerrainMode = 2u;
+static const uint TerrainDepthMode = 3u;
+static const uint SpotlightMode = 4u;
 
 struct Row {
     uint rleOffset;
@@ -43,11 +49,13 @@ struct Row {
     uint depthOffset;
     int baseZ;
     int leadSkip;
+    uint firstColumn;
+    uint pixelCount;
 };
 cbuffer Batch : register(b0) {
     uint width;
     uint height;
-    uint commandCount;
+    uint binsX;
     uint byteCount;
     uint tableCount;
     uint3 padding;
@@ -58,6 +66,8 @@ StructuredBuffer<Command> commands : register(t1);
 StructuredBuffer<Row> rows : register(t2);
 ByteAddressBuffer spriteBytes : register(t3);
 StructuredBuffer<uint> tables : register(t4);
+StructuredBuffer<uint2> bins : register(t5);
+StructuredBuffer<uint> binIndices : register(t6);
 RWStructuredBuffer<uint> colorDepth : register(u0);
 
 uint ReadByte(uint index) {
@@ -79,14 +89,15 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
 
     uint lastX = min(firstX + 16u, width);
     uint scanline = thread.y * width;
-    for (uint i = 0; i < commandCount; ++i) {
-        Command command = commands[i];
+    const uint2 bin = bins[(thread.y / 8u) * binsX + thread.x];
+    for (uint i = 0; i < bin.y; ++i) {
+        const Command command = commands[binIndices[bin.x + i]];
         uint row = thread.y - uint(command.y);
         uint x = uint(command.x);
         uint end = min(x + uint(command.width), lastX);
         if (row >= uint(command.height) || x >= lastX || end <= firstX) continue;
 
-        Row data = rows[command.firstRow + row];
+        const Row data = rows[command.firstRow + row];
         if (data.rleOffset > byteCount || data.rleSize > byteCount - data.rleOffset) return;
 
         if (command.mode == SpotlightMode) {
@@ -96,6 +107,25 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
                 uint offset = scanline + column;
                 uint packed = colorDepth[offset];
                 colorDepth[offset] = (packed & 0xffff0000u) | Brighten565(packed, mask);
+            }
+            continue;
+        }
+
+        if (command.mode == TerrainMode || command.mode == TerrainDepthMode) {
+            const uint left = x + data.firstColumn;
+            const uint right = min(left + data.pixelCount, lastX);
+            for (uint column = max(firstX, left); column < right; ++column) {
+                const uint offset = scanline + column;
+                const uint alpha = alphas[offset];
+                if (alpha >= 256u) return;
+                const uint pixel = column - left;
+                const uint index = ReadByte(data.rleOffset + pixel);
+                const uint tableIndex = index | tables[command.shadeOffset + alpha];
+                if (tableIndex >= tableCount - command.paletteOffset) return;
+                const bool writesZ = command.mode == TerrainDepthMode;
+                const uint depth = writesZ ? ReadByte(data.depthOffset + pixel) : 0u;
+                colorDepth[offset] = Terrain_Apply_Pixel(colorDepth[offset],
+                    tables[command.paletteOffset + tableIndex], uint(command.baseZ), depth, writesZ);
             }
             continue;
         }
@@ -157,7 +187,7 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
                         }
                         color = tables[command.paletteOffset + tableIndex] | command.tint;
                     }
-                    uint nextDepth = command.depthWrite != 0u ? (uint(z) << 16) : (packed & 0xffff0000u);
+                    const uint nextDepth = command.depthWrite != 0u ? (uint(z) << 16) : (packed & 0xffff0000u);
                     colorDepth[offset] = nextDepth | (color & 65535u);
                 }
             }
@@ -170,7 +200,7 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
 struct BatchConstants {
     unsigned width;
     unsigned height;
-    unsigned commandCount;
+    unsigned binsX;
     unsigned byteCount;
     unsigned tableCount;
     unsigned padding[3];
@@ -178,9 +208,12 @@ struct BatchConstants {
 
 static_assert(sizeof(unsigned) == 4 && sizeof(int) == 4);
 static_assert(sizeof(SpriteRasterCommand) == 44);
-static_assert(static_cast<unsigned>(SpriteRasterMode::Shadow) == 1);
-static_assert(static_cast<unsigned>(SpriteRasterMode::Spotlight) == 2);
-static_assert(sizeof(SpriteRasterRow) == 20);
+static_assert(static_cast<unsigned>(SceneRasterMode::LitSprite) == 0);
+static_assert(static_cast<unsigned>(SceneRasterMode::ShadowSprite) == 1);
+static_assert(static_cast<unsigned>(SceneRasterMode::Terrain) == 2);
+static_assert(static_cast<unsigned>(SceneRasterMode::TerrainDepth) == 3);
+static_assert(static_cast<unsigned>(SceneRasterMode::Spotlight) == 4);
+static_assert(sizeof(SpriteRasterRow) == 28);
 static_assert(sizeof(BatchConstants) == 32);
 
 UINT RoundUpGroups(UINT count, UINT groupSize)
@@ -250,6 +283,44 @@ constexpr bool FitsBuffer(std::span<const T> elements)
     return elements.size() <= (std::numeric_limits<UINT>::max)() / sizeof(T);
 }
 
+struct CommandBin {
+    unsigned first;
+    unsigned count;
+};
+
+bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& bins,
+    std::vector<unsigned>& indices)
+{
+    const auto across = RoundUpGroups(input.width, PixelsPerThread);
+    const auto down = RoundUpGroups(input.height, GroupHeight);
+    bins.assign(static_cast<std::size_t>(across) * down, {});
+    auto visit = [&](const SpriteRasterCommand& command, auto apply) {
+        const auto x = static_cast<unsigned>(command.x) / PixelsPerThread;
+        const auto y = static_cast<unsigned>(command.y) / GroupHeight;
+        const auto right = static_cast<unsigned>(command.x + command.width - 1) / PixelsPerThread;
+        const auto bottom = static_cast<unsigned>(command.y + command.height - 1) / GroupHeight;
+        for (auto row = y; row <= bottom; ++row) {
+            for (auto col = x; col <= right; ++col) apply(bins[row * across + col]);
+        }
+    };
+    for (const auto& command : input.commands) {
+        visit(command, [](CommandBin& bin) { ++bin.count; });
+    }
+    std::size_t count = 0;
+    for (auto& bin : bins) {
+        bin.first = static_cast<unsigned>(count);
+        count += bin.count;
+        if (count > (std::numeric_limits<UINT>::max)() / sizeof(unsigned)) return false;
+        bin.count = 0;
+    }
+    indices.resize(count);
+    // Every bin traverses commands in original draw order.
+    for (unsigned i = 0; i < input.commands.size(); ++i) {
+        visit(input.commands[i], [&](CommandBin& bin) { indices[bin.first + bin.count++] = i; });
+    }
+    return true;
+}
+
 bool IsValid(const SpriteRasterInput& input)
 {
     if (!input.width || !input.height
@@ -271,16 +342,25 @@ bool IsValid(const SpriteRasterInput& input)
             || static_cast<unsigned>(command.height) > input.height - command.y
             || command.firstRow >= input.rows.size()
             || static_cast<unsigned>(command.height) > input.rows.size() - command.firstRow
-            || command.mode > SpriteRasterMode::Spotlight || command.depthWrite > 1) return false;
-        const bool isSpotlight = command.mode == SpriteRasterMode::Spotlight;
+            || command.mode > SceneRasterMode::Spotlight || command.depthWrite > 1) return false;
+        const bool isSpotlight = command.mode == SceneRasterMode::Spotlight;
         if (isSpotlight && command.depthWrite != 0) return false;
-        if (command.mode == SpriteRasterMode::Lit && (input.alpha.empty()
+        if ((command.mode == SceneRasterMode::LitSprite || Is_Terrain(command.mode)) && (input.alpha.empty()
             || command.shadeOffset >= input.tables.size()
             || input.tables.size() - command.shadeOffset < 256
             || command.paletteOffset >= input.tables.size()
             || input.tables.size() - command.paletteOffset < 256)) return false;
         const auto commandRows = input.rows.subspan(command.firstRow, command.height);
         for (const auto& row : commandRows) {
+            if (Is_Terrain(command.mode)) {
+                if (!row.pixelCount) continue;
+                if (row.firstColumn >= static_cast<unsigned>(command.width)
+                    || row.pixelCount > static_cast<unsigned>(command.width) - row.firstColumn
+                    || row.rleOffset >= byteCount || row.pixelCount > byteCount - row.rleOffset
+                    || (command.mode == SceneRasterMode::TerrainDepth && (row.depthOffset >= byteCount
+                        || row.pixelCount > byteCount - row.depthOffset))) return false;
+                continue;
+            }
             if (row.rleOffset >= byteCount || !row.rleSize || row.rleSize > byteCount - row.rleOffset
                 || row.leadSkip < 0) return false;
             if (isSpotlight && (row.rleSize != static_cast<unsigned>(command.width)
@@ -306,6 +386,10 @@ struct Dx11SpriteRaster::State {
     InputBuffer rows;
     InputBuffer bytes;
     InputBuffer tables;
+    InputBuffer bins;
+    InputBuffer binIndices;
+    std::vector<CommandBin> cpuBins;
+    std::vector<unsigned> cpuBinIndices;
     ComPtr<ID3D11Buffer> colorDepth;
     ComPtr<ID3D11UnorderedAccessView> colorDepthView;
     ComPtr<ID3D11ShaderResourceView> sceneView;
@@ -313,8 +397,15 @@ struct Dx11SpriteRaster::State {
 
     bool Initialize(ID3D11Device& owner)
     {
+        std::string source;
+        try {
+            source = TerrainPixelHlsl;
+            source += SpriteShader;
+        } catch (const std::bad_alloc&) {
+            return false;
+        }
         ComPtr<ID3DBlob> shaderBytecode;
-        if (FAILED(D3DCompile(SpriteShader, sizeof(SpriteShader) - 1, "DX11 sprite raster",
+        if (FAILED(D3DCompile(source.data(), source.size(), "DX11 scene raster",
                 nullptr, nullptr, "Rasterize", "cs_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0,
                 shaderBytecode.GetAddressOf(), nullptr))
             || FAILED(owner.CreateComputeShader(shaderBytecode->GetBufferPointer(),
@@ -372,13 +463,20 @@ struct Dx11SpriteRaster::State {
 
     bool EnsureInputs(const SpriteRasterInput& input)
     {
+        try {
+            if (!BuildCommandBins(input, cpuBins, cpuBinIndices)) return false;
+        } catch (const std::bad_alloc&) {
+            return false;
+        }
         const auto elements = static_cast<UINT>(input.pixels.size());
         return EnsureTarget(elements)
             && alpha.Ensure(*device.Get(), static_cast<UINT>(input.alpha.size()), sizeof(unsigned))
             && commands.Ensure(*device.Get(), static_cast<UINT>(input.commands.size()), sizeof(SpriteRasterCommand))
             && rows.Ensure(*device.Get(), static_cast<UINT>(input.rows.size()), sizeof(SpriteRasterRow))
             && bytes.Ensure(*device.Get(), static_cast<UINT>(input.bytes.size()), sizeof(unsigned), true)
-            && tables.Ensure(*device.Get(), static_cast<UINT>(input.tables.size()), sizeof(unsigned));
+            && tables.Ensure(*device.Get(), static_cast<UINT>(input.tables.size()), sizeof(unsigned))
+            && bins.Ensure(*device.Get(), static_cast<UINT>(cpuBins.size()), sizeof(CommandBin))
+            && binIndices.Ensure(*device.Get(), static_cast<UINT>(cpuBinIndices.size()), sizeof(unsigned));
     }
 };
 
@@ -416,14 +514,20 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
         UploadBuffer(context, *batch.tables.buffer.Get(), 0, input.tables.data(), static_cast<UINT>(input.tables.size_bytes()));
     }
 
+    UploadBuffer(context, *batch.bins.buffer.Get(), 0, batch.cpuBins.data(),
+        static_cast<UINT>(batch.cpuBins.size() * sizeof(CommandBin)));
+    UploadBuffer(context, *batch.binIndices.buffer.Get(), 0, batch.cpuBinIndices.data(),
+        static_cast<UINT>(batch.cpuBinIndices.size() * sizeof(unsigned)));
+
     const BatchConstants constants{input.width, input.height,
-        static_cast<UINT>(input.commands.size()), static_cast<UINT>(input.bytes.size_bytes()),
+        RoundUpGroups(input.width, PixelsPerThread), static_cast<UINT>(input.bytes.size_bytes()),
         static_cast<UINT>(input.tables.size()), {}};
     context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
 
     ID3D11ShaderResourceView* views[] = {
         input.alpha.empty() ? nullptr : batch.alpha.srv.Get(), batch.commands.srv.Get(), batch.rows.srv.Get(),
         batch.bytes.srv.Get(), input.tables.empty() ? nullptr : batch.tables.srv.Get(),
+        batch.bins.srv.Get(), batch.binIndices.srv.Get(),
     };
     context.CSSetShader(batch.shader.Get(), nullptr, 0);
     context.CSSetConstantBuffers(0, 1, batch.constants.GetAddressOf());

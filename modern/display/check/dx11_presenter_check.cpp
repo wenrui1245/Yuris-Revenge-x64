@@ -89,15 +89,15 @@ int Check_Read_Only_Depth(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3
     tables[258] = 0x07e0;
 
     constexpr std::array commands{
-        SpriteRasterCommand{0, 0, 1, 1, 0, 0, 256, 0, 0, SpriteRasterMode::Lit, 0},
+        SpriteRasterCommand{0, 0, 1, 1, 0, 0, 256, 0, 0, SceneRasterMode::LitSprite, 0},
         SpriteRasterCommand{0, 0, 1, 1, 1, 0, 256, 0, 0},
-        SpriteRasterCommand{1, 0, 1, 1, 0, 0, 0, 0, 0x7bef, SpriteRasterMode::Shadow, 0},
+        SpriteRasterCommand{1, 0, 1, 1, 0, 0, 0, 0, 0x7bef, SceneRasterMode::ShadowSprite, 0},
         SpriteRasterCommand{1, 0, 1, 1, 2, 0, 256, 0, 0},
-        SpriteRasterCommand{2, 0, 1, 1, 0, 0, 0, 0, 0x7bef, SpriteRasterMode::Shadow, 0},
+        SpriteRasterCommand{2, 0, 1, 1, 0, 0, 0, 0, 0x7bef, SceneRasterMode::ShadowSprite, 0},
         SpriteRasterCommand{2, 0, 1, 1, 3, 0, 256, 0, 0},
-        SpriteRasterCommand{3, 0, 1, 1, 3, 0, 256, 0, 0, SpriteRasterMode::Lit, 0},
+        SpriteRasterCommand{3, 0, 1, 1, 3, 0, 256, 0, 0, SceneRasterMode::LitSprite, 0},
         SpriteRasterCommand{4, 0, 1, 1, 0, 0, 256, 0, 0},
-        SpriteRasterCommand{4, 0, 1, 1, 1, 0, 256, 0, 0, SpriteRasterMode::Lit, 0},
+        SpriteRasterCommand{4, 0, 1, 1, 1, 0, 256, 0, 0, SceneRasterMode::LitSprite, 0},
     };
 
     Dx11SpriteRaster raster;
@@ -189,7 +189,7 @@ int Check_Spotlight(ID3D11Device& device, ID3D11DeviceContext& context)
     }
 
     constexpr SpriteRasterCommand spotlight{left, top, visibleWidth, visibleHeight,
-        0, 0, 0, 0, 0, SpriteRasterMode::Spotlight, 0};
+        0, 0, 0, 0, 0, SceneRasterMode::Spotlight, 0};
     constexpr std::array rows{
         SpriteRasterRow{firstMask, visibleWidth, SpriteRasterRow::FlatDepth},
         SpriteRasterRow{firstMask + maskPitch, visibleWidth, SpriteRasterRow::FlatDepth},

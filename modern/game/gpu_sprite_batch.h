@@ -7,6 +7,8 @@ using Rect = TRect<int>;
 
 namespace YR::Display {
 
+struct TerrainDiamond;
+
 class SpriteFrameScope {
 public:
     explicit SpriteFrameScope(bool eligible);
@@ -40,6 +42,14 @@ class SpriteAccessScope {
 public:
     SpriteAccessScope(Surface* dest, const Rect& destRect,
         const Surface* source = nullptr, const Rect* sourceRect = nullptr);
+
+private:
+    SpriteLockScope locks;
+};
+
+class TerrainAccessScope {
+public:
+    TerrainAccessScope(Surface* dest, const TerrainDiamond& diamond);
 
 private:
     SpriteLockScope locks;
@@ -102,6 +112,48 @@ public:
 private:
     bool capturing = false;
 };
+
+class TerrainBatchScope {
+public:
+    explicit TerrainBatchScope(Surface* target);
+    ~TerrainBatchScope();
+    TerrainBatchScope(const TerrainBatchScope&) = delete;
+    TerrainBatchScope& operator=(const TerrainBatchScope&) = delete;
+
+private:
+    bool owner = false;
+};
+
+class TerrainCaptureGuard {
+public:
+    TerrainCaptureGuard(Surface& target, bool eligible);
+    ~TerrainCaptureGuard();
+    TerrainCaptureGuard(const TerrainCaptureGuard&) = delete;
+    TerrainCaptureGuard& operator=(const TerrainCaptureGuard&) = delete;
+    explicit operator bool() const { return capturing; }
+
+private:
+    bool capturing = false;
+};
+
+struct TerrainDraw {
+    Surface* dest;
+    unsigned short* destPixels;
+    int pitch;
+    const TerrainDiamond& diamond;
+    const unsigned char* indices;
+    const unsigned char* zShape;
+    unsigned short* depth;
+    int depthStride;
+    unsigned short* alpha;
+    int alphaStride;
+    int baseZ;
+    const unsigned short* shadeTable;
+    const unsigned short* palette;
+    int paletteSize;
+};
+
+bool Try_Queue_Terrain(const TerrainDraw& draw);
 
 struct SpriteDraw {
     Surface* dest;

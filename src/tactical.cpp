@@ -470,6 +470,9 @@ void Tactical::Wipe_Depth(bool fullredraw, int xoff, int yoff, Rect const & clip
 // FUNCTION: GAMEMD 0x006D2DE0
 void Tactical::Render_Tiles(Rect const & xpanrect, Rect const & ypanrect, bool fullredraw)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::TerrainBatchScope terrain(LogicalSurface);
+#endif
 	if (fullredraw) {
 		Draw_Tiles(TacticalRect, TacticalRect);
 	} else {

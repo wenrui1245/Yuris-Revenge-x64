@@ -10,12 +10,18 @@ struct ID3D11ShaderResourceView;
 
 namespace YR::Display {
 
-enum class SpriteRasterMode : unsigned {
-    Lit,
-    Shadow,
-    Spotlight,
+enum class SceneRasterMode : unsigned {
+    LitSprite = 0,
+    ShadowSprite = 1,
+    Terrain = 2,
+    TerrainDepth = 3,
+    Spotlight = 4,
 };
 
+constexpr bool Is_Terrain(SceneRasterMode mode)
+{
+    return mode == SceneRasterMode::Terrain || mode == SceneRasterMode::TerrainDepth;
+}
 struct SpriteRasterCommand {
     int x;
     int y;
@@ -26,29 +32,31 @@ struct SpriteRasterCommand {
     unsigned paletteOffset;
     int baseZ;
     unsigned tint;
-    SpriteRasterMode mode = SpriteRasterMode::Lit;
+    SceneRasterMode mode = SceneRasterMode::LitSprite;
     unsigned depthWrite = 1; // Depth-tested sprites can leave the depth plane unchanged.
 };
 
 struct SpriteRasterRow {
     static constexpr unsigned FlatDepth = 0xffffffffu;
 
-    unsigned rleOffset; // Literal mask bytes in Spotlight mode, SHP RLE otherwise.
+    unsigned rleOffset; // Byte offset for SHP RLE, a TMP span, or a spotlight mask.
     unsigned rleSize;
     unsigned depthOffset;
     int baseZ = 0; // Absolute row depth when depthOffset is FlatDepth.
     int leadSkip = 0; // Source pixels clipped from the left of the RLE row.
+    unsigned firstColumn = 0; // A TMP row has an explicit opaque span.
+    unsigned pixelCount = 0;
 };
 
 struct SpriteRasterInput {
     unsigned width;
     unsigned height;
     std::span<const unsigned> pixels; // RGB565 in the low half, depth in the high half.
-    std::span<const unsigned> alpha; // Required by Lit commands.
+    std::span<const unsigned> alpha; // Required by lit sprites and terrain.
     std::span<const SpriteRasterCommand> commands;
     std::span<const SpriteRasterRow> rows;
-    std::span<const unsigned> bytes; // Packed SHP, signed depth and spotlight mask bytes.
-    std::span<const unsigned> tables; // Lit sprites use shade[alpha] and palette[index | shade].
+    std::span<const unsigned> bytes; // Packed SHP, TMP, depth samples and spotlight masks addressed by byte offset.
+    std::span<const unsigned> tables; // Lit sprites and TMP use shade[alpha] and palette[index | shade].
 };
 
 class Dx11SpriteRaster {

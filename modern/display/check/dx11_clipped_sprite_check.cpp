@@ -151,8 +151,8 @@ bool Check_Clipped_Sprite(ID3D11Device& device, ID3D11DeviceContext& context, co
 
     const std::array rows{SpriteRasterRow{0, EncodedSize, DepthOffset, 0, test.leadSkip}};
     const std::array commands{
-        SpriteRasterCommand{ViewLeft, 0, width, 1, 0, 0, 0, ShadowZ, ShadowMask, SpriteRasterMode::Shadow, 0},
-        SpriteRasterCommand{ViewLeft, 0, width, 1, 0, 0, 256, BodyZ, Tint, SpriteRasterMode::Lit, test.writeDepth ? 1u : 0u},
+        SpriteRasterCommand{ViewLeft, 0, width, 1, 0, 0, 0, ShadowZ, ShadowMask, SceneRasterMode::ShadowSprite, 0},
+        SpriteRasterCommand{ViewLeft, 0, width, 1, 0, 0, 256, BodyZ, Tint, SceneRasterMode::LitSprite, test.writeDepth ? 1u : 0u},
     };
     Dx11SpriteRaster raster;
     const SpriteRasterInput input{SurfaceWidth, 1, sceneColors, sceneAlpha, commands, rows, bytes, tables};

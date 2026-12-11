@@ -6,6 +6,9 @@
 #include "iso_extra_blit.h"
 #include "isotileset.h"
 #include "zbuffer.h"
+#if defined(YR_DX11_TILE_CHECK)
+#include "dx11_tile_check.h"
+#endif
 #include <windows.h>
 
 #include <algorithm>
@@ -81,9 +84,10 @@ struct DrawCase {
     bool hasDepth = true;
     RingOrigin alphaOrigin{};
     RingOrigin depthOrigin{};
+    bool depthRules = false;
 };
 
-unsigned char DiamondPixel(int index) { return static_cast<unsigned char>(1 + index % 199); }
+unsigned char DiamondPixel(int index) { return static_cast<unsigned char>(index % 199); }
 unsigned char DiamondDepth(int index) { return static_cast<unsigned char>(4 + index % 13); }
 unsigned char ExtraPixel(int index) { return static_cast<unsigned char>(index % 5 ? 201 + index : 0); }
 unsigned char ExtraDepth(int index) { return static_cast<unsigned char>(2 + index * 2); }
@@ -125,7 +129,23 @@ std::vector<unsigned char> MakeTile(bool extra, bool depth)
     return bytes;
 }
 
-void Check(const DrawCase &test)
+#if defined(YR_DX11_TILE_CHECK)
+std::vector<unsigned> Copy_Ring(std::span<const unsigned short> ring, const RingOrigin& origin, int width,
+    std::span<const unsigned short> colors = {})
+{
+    std::vector<unsigned> result(SurfaceWidth * SurfaceHeight);
+    for (int y = 0; y < SurfaceHeight; ++y) {
+        for (int x = 0; x < SurfaceWidth; ++x) {
+            const auto pos = static_cast<unsigned>(y * SurfaceWidth + x);
+            const auto value = static_cast<unsigned>(ring[origin.Index(x, y, width)]);
+            result[pos] = colors.empty() ? value : (value << 16u) | colors[pos];
+        }
+    }
+    return result;
+}
+#endif
+
+void Check(const DrawCase &test, [[maybe_unused]] bool hardware)
 {
     const auto bytes = MakeTile(test.extra, test.hasDepth);
     const auto *tiles = IsoTileSet::From_File_Data(bytes.data(), bytes.size());
@@ -136,6 +156,10 @@ void Check(const DrawCase &test)
     ZBuffer depth(Rect(0, 5, DepthWidth, RingRows));
     alpha.Pan(-test.alphaOrigin.x, -test.alphaOrigin.y, 0);
     depth.Pan(-test.depthOrigin.x, -test.depthOrigin.y, 0xffff);
+    if (test.depthRules) {
+        const int origin = TileY + TileHeight + TileElevation * TileHeight / 2 - depth.Get_Bounds().Y;
+        depth.Set_Scroll(static_cast<unsigned short>(0xfffa + origin));
+    }
     const auto baseDepth = depth.Get_Scroll() + depth.Get_Bounds().Y - TileY - TileHeight -
         TileElevation * TileHeight / 2;
     std::vector<unsigned short> surface(SurfaceWidth * SurfaceHeight, Untouched);
@@ -156,6 +180,19 @@ void Check(const DrawCase &test)
         expectedDepth[equal] = static_cast<unsigned short>(baseDepth + ExtraDepth(8));
         expectedDepth[nearer] = static_cast<unsigned short>(baseDepth + ExtraDepth(9) - 1);
     }
+    if (test.depthRules) {
+        // The widest row starts at packed offset 420. Seed equal depth and nearer geometry.
+        constexpr int row = DiamondRows / 2;
+        constexpr int offset = 420;
+        const auto equal = test.depthOrigin.Index(TileX + 3, TileY + row, DepthWidth);
+        const auto nearer = test.depthOrigin.Index(TileX + 4, TileY + row, DepthWidth);
+        expectedDepth[equal] = static_cast<unsigned short>(baseDepth + DiamondDepth(offset + 3));
+        expectedDepth[nearer] = static_cast<unsigned short>(baseDepth + DiamondDepth(offset + 4) - 1);
+    }
+#if defined(YR_DX11_TILE_CHECK)
+    const auto gpuInitial = Copy_Ring(expectedDepth, test.depthOrigin, DepthWidth, surface);
+    const auto gpuAlpha = Copy_Ring(expectedAlpha, test.alphaOrigin, AlphaWidth);
+#endif
     std::copy(expectedAlpha.begin(), expectedAlpha.end(), alphaPixels);
     std::copy(expectedDepth.begin(), expectedDepth.end(), depthPixels);
     alpha.Get_Surface()->Unlock();
@@ -163,30 +200,40 @@ void Check(const DrawCase &test)
 
     // Reference: rasterize the complete diamond geometry and rectangle, then
     // apply the viewport predicate per pixel and index the two rings modulo size.
-    const auto paint = [&](int x, int y, unsigned char pixel, unsigned char z) {
-        const Rect &clip = test.clip;
+    const auto paint = [&](const Rect &clip, unsigned short paletteMask, int x, int y,
+        unsigned char pixel, unsigned char z) {
         if (x < clip.X || y < clip.Y || x >= clip.X + clip.Width || y >= clip.Y + clip.Height) return;
         auto &oldDepth = expectedDepth[test.depthOrigin.Index(x, y, DepthWidth)];
         const auto newDepth = static_cast<unsigned short>(baseDepth + z);
         if (test.hasDepth && newDepth > oldDepth) return;
         if (test.hasDepth) oldDepth = newDepth;
         const auto shade = expectedAlpha[test.alphaOrigin.Index(x, y, AlphaWidth)] / 127;
-        expectedPixels[y * SurfaceWidth + x] = ShadeColor(pixel, shade);
+        expectedPixels[y * SurfaceWidth + x] = ShadeColor(pixel, shade) | paletteMask;
     };
-    int index = 0;
-    for (int row = 0; row < DiamondRows; ++row) {
-        const int width = 4 * ((row < 15) ? row + 1 : DiamondRows - row);
-        const int left = (DiamondWidth - width) / 2;
-        for (int col = 0; col < width; ++col, ++index) {
-            paint(TileX + left + col, TileY + row, DiamondPixel(index), DiamondDepth(index));
+    const auto paintDiamond = [&](const Rect &clip, unsigned short paletteMask) {
+        int index = 0;
+        for (int row = 0; row < DiamondRows; ++row) {
+            const int width = 4 * ((row < 15) ? row + 1 : DiamondRows - row);
+            const int left = (DiamondWidth - width) / 2;
+            for (int col = 0; col < width; ++col, ++index) {
+                paint(clip, paletteMask, TileX + left + col, TileY + row, DiamondPixel(index), DiamondDepth(index));
+            }
         }
-    }
-    if (index != MainBytes) std::abort();
+        if (index != MainBytes) std::abort();
+    };
+    paintDiamond(test.clip, 0);
     if (test.extra) {
         for (int i = 0; i < ExtraBytes; ++i) {
-            if (ExtraPixel(i)) paint(ExtraX + i % ExtraWidth, ExtraY + i / ExtraWidth, ExtraPixel(i), ExtraDepth(i));
+            if (ExtraPixel(i)) {
+                paint(test.clip, 0, ExtraX + i % ExtraWidth, ExtraY + i / ExtraWidth, ExtraPixel(i), ExtraDepth(i));
+            }
         }
     }
+    // Repaint through a second clip crossing several command buckets. Equal Z
+    // retains the second draw's palette, except behind the nearer seeded pixel.
+    const Rect overlayClip(TileX + 1, TileY + 5, 56, 22);
+    constexpr unsigned short overlayPaletteMask = 0x0800;
+    if (test.depthRules) paintDiamond(overlayClip, overlayPaletteMask);
 
     // Initialize the whole 16-bit index range to make unexpected lookup results
     // deterministic, while only the first three palette rows are valid colors.
@@ -194,11 +241,20 @@ void Check(const DrawCase &test)
     for (int shade = 0; shade < 3; ++shade) {
         for (int color = 0; color < 256; ++color) palette[shade * 256 + color] = ShadeColor(color, shade);
     }
-    LightConvertClass drawer{3, palette.data()};
+    constexpr int intensityLevels = 3;
+    constexpr int paletteSize = intensityLevels * 256;
+    auto overlayPalette = palette;
+    for (int i = 0; i < paletteSize; ++i) overlayPalette[i] |= overlayPaletteMask;
+    LightConvertClass drawer{intensityLevels, palette.data()};
     AlphaBuffer = &alpha;
     DepthBuffer = &depth;
     tile.Draw_Tile(&drawer, 0, dest, TileX, TileY, test.clip, TileElevation, 1000,
         true, 0, false, false, false, 0);
+    if (test.depthRules) {
+        LightConvertClass overlayDrawer{intensityLevels, overlayPalette.data()};
+        tile.Draw_Tile(&overlayDrawer, 0, dest, TileX, TileY, overlayClip, TileElevation, 1000,
+            true, 0, false, false, false, 0);
+    }
     AlphaBuffer = nullptr;
     DepthBuffer = nullptr;
 
@@ -216,6 +272,32 @@ void Check(const DrawCase &test)
             static_cast<int>(test.name.size()), test.name.data());
         std::exit(1);
     }
+#if defined(YR_DX11_TILE_CHECK)
+    if (!test.extra) {
+        using namespace YR::Display;
+        const auto clippedDiamond = [](const Rect &clip) {
+            return Prepare_Terrain_Diamond(TileX, TileY, {clip.X, clip.Y, clip.Width, clip.Height});
+        };
+        const std::array draws{
+            TerrainDiamondDraw{clippedDiamond(test.clip), {palette.data(), paletteSize}},
+            TerrainDiamondDraw{clippedDiamond(overlayClip), {overlayPalette.data(), paletteSize}},
+        };
+        const auto *record = tiles->Fetch_Record_Pointer(0);
+        if (!record) std::abort();
+        const auto *pixels = reinterpret_cast<const unsigned char*>(record + 1);
+        const auto *recordBytes = reinterpret_cast<const unsigned char*>(record);
+        const auto depthSpan = test.hasDepth
+            ? std::span<const unsigned char>{recordBytes + record->ZDataOffset, TerrainDiamondBytes}
+            : std::span<const unsigned char>{};
+        const auto expected = Copy_Ring(std::span<const unsigned short>{depthPixels, DepthWidth * RingRows},
+            test.depthOrigin, DepthWidth, surface);
+        auto *lighting = AlphaLightingRemapInit.Init(drawer.IntensityLevels);
+        Check_Gpu_Terrain_Diamond({{draws.data(), test.depthRules ? 2u : 1u},
+            SurfaceWidth, SurfaceHeight, static_cast<unsigned short>(baseDepth), {pixels, TerrainDiamondBytes},
+            depthSpan, {lighting->Get_Table(1000), 256}, gpuAlpha, gpuInitial, expected}, hardware);
+        AlphaLightingRemapInit.Deinit(lighting);
+    }
+#endif
 }
 
 } // namespace
@@ -223,6 +305,21 @@ void Check(const DrawCase &test)
 int main(int argc, char **argv)
 {
     static_assert(sizeof(void *) == 8);
+    if (argc > 2) return 2;
+    const std::string_view selection = argc == 2 ? argv[1] : "";
+#if defined(YR_DX11_TILE_CHECK)
+    const bool hardware = selection == "hardware";
+#else
+    constexpr bool hardware = false;
+#endif
+    const bool runAll = argc == 1 || hardware;
+#if defined(YR_DX11_TILE_CHECK)
+    if (runAll || selection == "coverage") {
+        YR::Display::Check_Terrain_Coverage();
+        std::puts("PASS coverage");
+        if (!runAll) return 0;
+    }
+#endif
     const std::array cases{
         DrawCase{"crop", Rect(TileX + 5, TileY + 4, 49, 21)},
         DrawCase{"alpha-wrap", Rect(TileX + 5, TileY + 4, 49, 21), false, true,
@@ -232,13 +329,15 @@ int main(int argc, char **argv)
         DrawCase{"extra", Rect(ExtraX + 1, ExtraY + 1, 3, 2), true, true,
             {ExtraX + 2, ExtraY + 1 - 3}, {ExtraX + 3, ExtraY + 1 - 3}},
         DrawCase{"without-depth", Rect(ExtraX, ExtraY, ExtraWidth, ExtraHeight), true, false},
+        DrawCase{"plain-diamond", Rect(TileX + 10, TileY, 45, TileHeight), false, false},
+        DrawCase{"depth-rules", Rect(TileX, TileY, DiamondWidth, TileHeight), false, true, {}, {}, true},
     };
     for (const auto &test : cases) {
-        if (argc == 1 || test.name == argv[1]) {
-            Check(test);
+        if (runAll || test.name == selection) {
+            Check(test, hardware);
             std::printf("PASS %.*s\n", static_cast<int>(test.name.size()), test.name.data());
-            if (argc > 1) return 0;
+            if (!runAll) return 0;
         }
     }
-    return argc == 1 ? 0 : 2;
+    return runAll ? 0 : 2;
 }

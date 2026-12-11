@@ -25,6 +25,9 @@
 #include "vq.hh"
 #include "_xmouse.h"
 #include "msglist.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "subtitle.h"
+#endif
 #include <math.h>
 #include "geometry.h"
 
@@ -222,9 +225,18 @@ void __fastcall Play_Ingame_Movie(char const * name, bool loop)
 // FUNCTION: GAMEMD 0x005BF360
 void __fastcall Ingame_Movie_Subtitle(void * data)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (const auto * subtitle = static_cast<const SubTitle *>(data)) {
+		const wchar_t * caption = subtitle->Get_Caption();
+		if (caption && *caption) {
+			Session.Messages.Add_Message(NULL, 0, caption, 0, (TextPrintType)0x4046, subtitle->Get_Display_Duration(), false);
+		}
+	}
+#else
 	if (data != NULL) {
 		Session.Messages.Add_Message(NULL, 0, ((wchar_t **)data)[5], 0, (TextPrintType)0x4046, ((int *)data)[1], false);
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005BF390

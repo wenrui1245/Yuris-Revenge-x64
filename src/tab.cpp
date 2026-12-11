@@ -278,18 +278,31 @@ void TabClass::Init_IO(void)
 // FUNCTION: GAMEMD 0x006D04A0
 void TabClass::Add_Command_Buttons(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	for (ShapeButtonClass & button : CommandBarStatics::Buttons) {
+		button.Zap();
+		Add_A_Button(button);
+	}
+#else
 	for (int p = (int)CommandBarStatics::Buttons; p < (int)(CommandBarStatics::Buttons + 25); p += sizeof(ShapeButtonClass)) {
 		((ShapeButtonClass *)p)->Zap();
 		Add_A_Button(*(ShapeButtonClass *)p);
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006D04D0
 void TabClass::Remove_Command_Buttons(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	for (ShapeButtonClass & button : CommandBarStatics::Buttons) {
+		Remove_A_Button(button);
+	}
+#else
 	for (int p = (int)CommandBarStatics::Buttons; p < (int)(CommandBarStatics::Buttons + 25); p += sizeof(ShapeButtonClass)) {
 		Remove_A_Button(*(ShapeButtonClass *)p);
 	}
+#endif
 }
 
 #include "_tooltip.h"
@@ -601,9 +614,15 @@ void __fastcall Init_Shape_Button(ShapeButtonClass * button, int id, int flags)
 // FUNCTION: GAMEMD 0x006D0FD0
 void TabClass::Setup_Command_Buttons(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	for (ShapeButtonClass & button : CommandBarStatics::Buttons) {
+		button.ShapeButtonClass::Set_Shape(NULL, 0, 0);
+	}
+#else
 	for (int p = (int)CommandBarStatics::Buttons; p < (int)(CommandBarStatics::Buttons + 25); p += sizeof(ShapeButtonClass)) {
 		((ShapeButtonClass *)p)->ShapeButtonClass::Set_Shape(NULL, 0, 0);
 	}
+#endif
 
 	Rect r = *DAT_00B0FC64;
 	int limit = r.X + r.Width;

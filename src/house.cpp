@@ -13,6 +13,9 @@ extern float DAT_007E2AC8;
 #include "fastmath.h"
 #include "techtype.h"
 #include "house.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/building_index.h"
+#endif
 #include "_logic.h"
 #include "_map.h"
 #include "_rect.h"
@@ -796,6 +799,9 @@ HouseClass * DAT_0089C374;
 // FUNCTION: GAMEMD 0x004F7140
 HouseClass::~HouseClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	BuildingIndex::Forget(this);
+#endif
 	int index;
 
 	Detach_This_From_All(this, true);
@@ -857,6 +863,15 @@ HouseStaticClass::HouseStaticClass(void) :
 {
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool HouseClass::Has_Building_Prerequisite(int type) const
+{
+	if (type < 0 || type >= BuildingTypes.Count() || BuildingTypes[type] == NULL) return false;
+	return BuildingTypes[type]->PowersUpBuilding[0] != '\0'
+		? BuildingIndex::HasUpgrade(this, type) : ABQuantity.Value(type) > 0;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004F7870
 int HouseClass::Can_Build(ObjectTypeClass const * type, bool forced, bool include_in_progress) const
 {
@@ -865,10 +880,18 @@ int HouseClass::Can_Build(ObjectTypeClass const * type, bool forced, bool includ
 	if (!forced) {
 		if (ttype->IsUnbuildable) return(0);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		TypeList<int> const & over = ttype->PrerequisiteOverride;
+#else
 		TypeList<int> over = ttype->PrerequisiteOverride;
+#endif
 		for (int ov = 0; ov < over.Count(); ov++) {
 			int building = over[ov];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Has_Building_Prerequisite(building)) goto classify;
+#else
 			if (ABQuantity.Value(building) > 0) goto classify;
+#endif
 		}
 		for (int lab = 0; lab < SecretLabs.Count(); lab++) {
 			if (SecretLabs[lab]->FUN_00459840() == ttype) goto classify;
@@ -876,7 +899,11 @@ int HouseClass::Can_Build(ObjectTypeClass const * type, bool forced, bool includ
 
 		if (ttype->Level == -1) return(0);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		TypeList<int> const & pre = ttype->Prerequisite;
+#else
 		TypeList<int> pre = ttype->Prerequisite;
+#endif
 		int level = Control.TechLevel;
 
 		if (ttype->RequiresStolenAlliedTech && !Side0TechInfiltrated) return(0);
@@ -904,6 +931,32 @@ int HouseClass::Can_Build(ObjectTypeClass const * type, bool forced, bool includ
 
 		if (!Is_Human_Player()) return(1);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		for (int i = 0; i < pre.Count(); ++i) {
+			if (pre[i] >= 0) {
+				if (!Has_Building_Prerequisite(pre[i])) return 0;
+				continue;
+			}
+			TypeList<int> const * group = NULL;
+			switch (pre[i]) {
+				case -1: group = &Rule->PrerequisitePower; break;
+				case -2: group = &Rule->PrerequisiteFactory; break;
+				case -3: group = &Rule->PrerequisiteBarracks; break;
+				case -4: group = &Rule->PrerequisiteRadar; break;
+				case -5: group = &Rule->PrerequisiteTech; break;
+				case -6: group = &Rule->PrerequisiteProc; break;
+				default: return 0;
+			}
+			bool found = false;
+			for (int j = 0; j < group->Count(); ++j) {
+				if (Has_Building_Prerequisite((*group)[j])) { found = true; break; }
+			}
+			if (!found && pre[i] == -6 && Rule->PrerequisiteProcAlternate != NULL) {
+				found = AUQuantity.Value(Rule->PrerequisiteProcAlternate->HeapID) > 0;
+			}
+			if (!found) return 0;
+		}
+#else
 		for (int i = 0; i < pre.Count(); i++) {
 			switch (pre[i]) {
 				case -1: {
@@ -1012,6 +1065,7 @@ int HouseClass::Can_Build(ObjectTypeClass const * type, bool forced, bool includ
 				break;
 			}
 		}
+#endif
 	}
 
 classify:
@@ -2198,6 +2252,9 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 						Abandon_Production(type, id, naval, false);
 						placed = true;
 					} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (exit == 1) return(false);
+#endif
 						if (tech->Fetch_RTTI() != RTTI_BUILDING) {
 							DebugString("Failed to exit object from factory - refunding money\n");
 							Abandon_Production(type, id, naval, false);
@@ -4686,6 +4743,9 @@ HRESULT STDMETHODCALLTYPE HouseClass::FindConnectionPoint(REFIID riid, IConnecti
 // FUNCTION: GAMEMD 0x005025F0
 void HouseClass::Tracking_Active_Remove(TechnoClass * techno, bool keeptiberium)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (techno->Fetch_RTTI() == RTTI_BUILDING) BuildingIndex::Remove(static_cast<BuildingClass *>(techno));
+#endif
 	if (techno->Techno_Type_Class()->ResourceGatherer) {
 		CountResourceGatherers--;
 	}
@@ -4778,6 +4838,9 @@ void HouseClass::Tracking_Active_Remove(TechnoClass * techno, bool keeptiberium)
 // FUNCTION: GAMEMD 0x00502A80
 void HouseClass::Tracking_Active_Add(TechnoClass * techno, bool ownerchange)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (techno->Fetch_RTTI() == RTTI_BUILDING) BuildingIndex::Synchronize(static_cast<BuildingClass *>(techno));
+#endif
 	if (techno->Techno_Type_Class()->ResourceGatherer) {
 		CountResourceGatherers++;
 	}
@@ -5773,6 +5836,10 @@ bool HouseClass::AI_Has_Prerequisites(TechnoTypeClass const * type, DynamicVecto
 	for (int i = 0; i < type->Prerequisite.Count(); i++) {
 		int pre = type->Prerequisite[i];
 		if (pre >= 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (pre >= BuildingTypes.Count() || BuildingTypes[pre] == NULL) return false;
+			if (BuildingTypes[pre]->PowersUpBuilding[0] && Has_Building_Prerequisite(pre)) continue;
+#endif
 			bool found = false;
 			for (int j = 0; j < ownedcount; j++) {
 				if (owned[j] == BuildingTypes[pre]) {
@@ -5794,9 +5861,18 @@ bool HouseClass::AI_Has_Prerequisites(TechnoTypeClass const * type, DynamicVecto
 				case -6: group = &Rule->BuildRefinery; break;
 				default: break;
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (group == NULL) return false;
+#endif
 			bool found = false;
 			for (int k = 0; k < group->Count(); k++) {
 				BuildingTypeClass const * entry = group->GetItem(k);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (entry != NULL && entry->PowersUpBuilding[0] && Has_Building_Prerequisite(entry->HeapID)) {
+					found = true;
+					break;
+				}
+#endif
 				for (int j = 0; j < ownedcount; j++) {
 					if (owned[j] == entry) {
 						found = true;

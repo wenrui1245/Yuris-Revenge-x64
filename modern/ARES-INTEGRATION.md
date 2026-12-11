@@ -92,7 +92,20 @@ Antares 提供原版地址和行为线索。每项改动仍需核对当前引擎
 
 v145 x64 `RelWithDebInfo` 完整构建无警告，35 项 CTest、原有 83 项原生修复专项和新增 63 项生产专项通过。改动仅作用于现代 x64 条件分支。本批没有新增配置字段、对象状态或引用，因此沿用现有类型读取、数量统计和工厂队列存档，不改变 `0x64000003` 布局版本。
 
-`tools/test-native-ares.ps1` 默认执行两组专项，GitHub 自动构建也自动覆盖新组。需要单独验证时使用 `-Suite original` 或 `-Suite production`。下一批继续生产及前置条件修正，包括工厂出厂分流和升级建筑前置条件。
+`tools/test-native-ares.ps1` 默认执行全部专项，GitHub 自动构建也自动覆盖新组。需要单独验证时使用 `-Suite original`、`-Suite production` 或 `-Suite building`。
+
+### 3.1 第二批：出厂分流与升级前置条件
+
+| 项目 | 状态与入口 |
+| --- | --- |
+| [Factory Load Sharing](https://ares-developers.github.io/Ares-docs/bugfixes/type2/factoryloadsharing.html) | 已实现。`BuildingClass::Exit_Object` 使用所属方、`Factory` 和 `Naval` 索引定位出口，保留实际出厂入口。排除失效、出售、禁用、忙碌或已有生产任务的工厂；失败时继续尝试候选，全部受阻则等待。 |
+| [BuildingType Upgrades Are Not Viable Prerequisites](https://ares-developers.github.io/Ares-docs/bugfixes/type2/buildingtypeupgradesarenotviableprerequisites.html) | 已实现。已安装升级通过事件维护的按类型计数满足具体前置条件、六个原有通用类别、`PrerequisiteOverride`、AI 规划和两个超武槽的 `AuxBuilding`。查询不遍历建筑。 |
+
+实现遵守根目录[性能约束](../AGENTS.md)，查询和生命周期设计、必要遍历的理由见[建筑索引说明](ARES-BUILDING-INDEX.md)。普通建筑总数不包含升级贡献。没有新配置开关、对象字段或存档布局变更；读档后在引用恢复完成后重建一次派生索引。
+
+新增 50 项建筑专项包括完整建筑列表为空时的缓存查询、较早建成的升级宿主、重复槽、移除升级、类型失效、变更所属方、清理、重复读档重建、失败出口及回调撤销候选。额外复现并修正玩家产线将出厂等待误当失败的问题：`HouseClass::Place_Object` 收到等待状态时保留已完成产品，不退款删除。出厂末端由受控回调模拟，真实地图放置和完整路径由实机验收覆盖。
+
+交付验证：v145 x64 `RelWithDebInfo` 完整程序和测试目标构建无警告；35 项 CTest 与三组共 196 项原生专项全部通过。对修改的原有 C++ 源文件和头文件进行条件分支剥离及词法比较，确认旧 x86 分支的有效代码保持不变。
 
 ### 4. 连续验收
 

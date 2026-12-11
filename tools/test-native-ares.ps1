@@ -6,7 +6,7 @@ param(
     [ValidateSet('Debug', 'Release', 'RelWithDebInfo')]
     [string]$Configuration = 'RelWithDebInfo',
     [switch]$SkipBuild,
-    [ValidateSet('all', 'original', 'production')]
+    [ValidateSet('all', 'original', 'production', 'building')]
     [string]$Suite = 'all'
 )
 $ErrorActionPreference = 'Stop'
@@ -35,7 +35,8 @@ $outputDir = Join-Path $BuildDir 'native-ares-check'
 $fixtures = switch ($Suite) {
     'original' { 'native_ares_check' }
     'production' { 'native_ares_production_check' }
-    default { 'native_ares_check'; 'native_ares_production_check' }
+    'building' { 'native_ares_building_check' }
+    default { 'native_ares_check'; 'native_ares_production_check'; 'native_ares_building_check' }
 }
 foreach ($fixture in $fixtures) {
     $testSource = Join-Path $repoRoot "modern/game/$fixture.cpp"

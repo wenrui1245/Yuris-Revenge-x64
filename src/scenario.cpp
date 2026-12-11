@@ -9,6 +9,9 @@ extern int WestwoodOnline_GameID;
 #include "audattr.h"
 #include "geometry.h"
 #include "scenario.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/building_index.h"
+#endif
 #include "_bench.h"
 #include "_keyboar.h"
 #include "object.h"
@@ -969,6 +972,9 @@ void Fill_In_Data(void)
 // FUNCTION: GAMEMD 0x00685120
 void Post_Load_Game(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	BuildingIndex::Rebuild();
+#endif
 	BuildingTypeClass::Post_Load_Game();
 	TiberiumClass::Post_Load_Game();
 	VeinholeMonsterClass::Init(Scen->Theater);
@@ -997,6 +1003,9 @@ void __fastcall Init_Campaigns(void);
 // FUNCTION: GAMEMD 0x006851F0
 void Clear_Scenario(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	BuildingIndex::Clear();
+#endif
 	int index;
 
 	Scen->UniqueID = 1000 * 1000;

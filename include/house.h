@@ -559,6 +559,9 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		void Production_Status_Changed(void) {IsRecalcNeeded = true;}
 
 		int Can_Build(ObjectTypeClass const * type, bool illegal, bool nofactory) const;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool Has_Building_Prerequisite(int type) const;
+#endif
 		FactoryClass * Factory_Producing_This(ObjectTypeClass const * object) const;
 
 		TechnoTypeClass const * Suggest_New_Object(RTTIType objectype, bool kennel=false) const;

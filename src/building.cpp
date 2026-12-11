@@ -8,6 +8,9 @@
 #include "ftimer.h"
 #include "geometry.h"
 #include "building.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/building_index.h"
+#endif
 #include "_convert.h"
 #include "_keyboar.h"
 #include "_map.h"
@@ -366,6 +369,9 @@ extern DynamicVectorClass<BuildingClass *> DAT_008B41E0;
 // FUNCTION: GAMEMD 0x0043BCF0
 BuildingClass::~BuildingClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	BuildingIndex::Remove(this);
+#endif
 	Audio8.EndLooping();
 	Audio7.EndLooping();
 	Audio8.FUN_00405C00();
@@ -1811,6 +1817,9 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 					levels--;
 				}
 				building->Upgrades[building->UpgradeLevel - 1] = Class;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				BuildingIndex::Synchronize(building);
+#endif
 				House->AISupers();
 				House->IsRecalcNeeded = true;
 				if (Class->IsThreatRatingNode) {
@@ -2733,6 +2742,26 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 					base->Assign_Archive_Target(ArchiveTarget);
 
 					if (Get_Mission() == MISSION_UNLOAD) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						const auto last = BuildingIndex::LastToken();
+						std::uint64_t cursor = 0;
+						while (auto candidate = BuildingIndex::NextFactory(House, Class->ToBuild, Class->Naval, cursor)) {
+							cursor = candidate.Token;
+							if (cursor > last) break;
+							BuildingClass * bldg = candidate.Building;
+							if (bldg != this && bldg->House == House && bldg->IsActive && !bldg->IsInLimbo &&
+								bldg->IsOn && bldg->Strength > 0 && bldg->Get_Mission() == MISSION_GUARD &&
+								bldg->MissionQueue != MISSION_DECONSTRUCTION && bldg->MissionQueue != MISSION_CONSTRUCTION && !bldg->Factory) {
+								FactoryClass * temp = Factory;
+								bldg->Factory = temp;
+								Factory = NULL;
+								const int result = bldg->Exit_Object(base, CELL_NONE);
+								bldg->Factory = NULL;
+								Factory = temp;
+								if (result == 2) return result;
+							}
+						}
+#else
 						int count = House->Buildings.Count();
 						for (int index = 0; index < count; index++) {
 							BuildingClass * bldg = House->Buildings[index];
@@ -2746,6 +2775,7 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 								return(retval);
 							}
 						}
+#endif
 						return(1);
 					}
 
@@ -3368,7 +3398,11 @@ void BuildingClass::Grand_Opening(bool captured)
 		}
 
 		if (!House->Is_Player_Control() && !House->Is_Ally(PlayerPtr) && !Session.MultiplayerObserver && Session.Type != GAME_NORMAL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (FirstActiveSWIdx() != SUPER_NONE) {
+#else
 			if (Class->SuperWeapon == SUPER_NONE || SuperWeapons[Class->SuperWeapon]->Class->AuxBuilding == NULL || House->ABQuantity.Value(SuperWeapons[Class->SuperWeapon]->Class->AuxBuilding->HeapID) != 0) {
+#endif
 				switch (Class->SuperWeapon) {
 					case SUPER_MULTI_MISSILE:
 						VoxClass::Play("EVA_NuclearSiloDetected");
@@ -4223,7 +4257,11 @@ int BuildingClass::Do_MISSION_GUARD(void)
 		IsReadyToCommence = true;
 		if (!Class->IsEMPulseCannon) {
 			bool idle = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Class->SuperWeapon != -1 && FirstActiveSWIdx() == SUPER_NONE) {
+#else
 			if (Class->SuperWeapon != -1 && SuperWeapons[Class->SuperWeapon]->Class->AuxBuilding && House->ABQuantity.Value(SuperWeapons[Class->SuperWeapon]->Class->AuxBuilding->HeapID) == 0) {
+#endif
 				idle = true;
 			} else if (Class->SuperWeapon == -1) {
 				idle = true;
@@ -5787,11 +5825,20 @@ void BuildingClass::Detach(AbstractClass const * target, bool all)
 	if (Class == target) {
 		Class = NULL;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	bool changed_upgrades = Class == NULL;
+#endif
 	for (int j = 0; j < BUILDING_UPGRADE_MAX; j++) {
 		if (Upgrades[j] == target) {
 			Upgrades[j] = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			changed_upgrades = true;
+#endif
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (changed_upgrades) BuildingIndex::Synchronize(this);
+#endif
 	Overpowerers.Delete((InfantryClass *)target);
 	if (ScenarioInit) {
 		Occupants.Delete((InfantryClass *)target);
@@ -6719,12 +6766,18 @@ bool BuildingClass::Remove_Upgrade(void)
 		Upgrades[UpgradeLevel-1] = NULL;
 		UpgradeLevel = 0;
 		TurretIndex = -1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		BuildingIndex::Synchronize(this);
+#endif
 		if (super) House->Update_Present_Super_Weapons();
 		return(true);
 	}
 
 	End_Anim((BAnimType)(UpgradeLevel-1));
 	Upgrades[--UpgradeLevel] = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	BuildingIndex::Synchronize(this);
+#endif
 	if (super) House->Update_Present_Super_Weapons();
 	return(true);
 }
@@ -8820,7 +8873,11 @@ int BuildingClass::FirstActiveSWIdx(void) const
 {
 	if (Class->SuperWeapon != SUPER_NONE) {
 		BuildingTypeClass const * aux = SuperWeapons[Class->SuperWeapon]->Class->AuxBuilding;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (aux != NULL && !House->Has_Building_Prerequisite(aux->HeapID)) {
+#else
 		if (aux != NULL && House->ABQuantity.Value(aux->HeapID) == 0) {
+#endif
 			return(SUPER_NONE);
 		}
 	}
@@ -8832,7 +8889,11 @@ int BuildingClass::SecondActiveSWIdx(void) const
 {
 	if (Class->SuperWeapon2 != SUPER_NONE) {
 		BuildingTypeClass const * aux = SuperWeapons[Class->SuperWeapon2]->Class->AuxBuilding;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (aux != NULL && !House->Has_Building_Prerequisite(aux->HeapID)) {
+#else
 		if (aux != NULL && House->ABQuantity.Value(aux->HeapID) == 0) {
+#endif
 			return(SUPER_NONE);
 		}
 	}

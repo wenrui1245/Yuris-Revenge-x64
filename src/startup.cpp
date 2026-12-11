@@ -7,6 +7,9 @@
 #include "always.h"
 #include "rect.h"
 #include "geometry.h"
+#if defined(YR_X64_DX11)
+#include "display/game_display.h"
+#endif
 #include "_alpha.h"
 #include "_command.h"
 #include "_convert.h"
@@ -314,9 +317,11 @@ void DirectDrawWrap::DisposeOfStuff(void)
 {
 	static bool surfaces_reset = false;
 
+#if !defined(YR_X64_DX11)
 	if (DirectDrawWrap::DoSmth) {
 		FUN_004C19B0();
 	}
+#endif
 
 	if (!surfaces_reset) {
 		if (HiddenSurface) {
@@ -702,6 +707,9 @@ static int Finish_Startup(int exit_status)
 	Audio_File_Shutdown();
 	Theme.Free_Themes();
 	Audio_Shutdown();
+#if defined(YR_X64_DX11)
+	YR::Display::Stop_Game_Display();
+#endif
 	if (!GameExit::Close_Window(MainWindow, ReadyToQuit)) exit_status = EXIT_FAILURE;
 
 	Free_Game_Modes();
@@ -1048,6 +1056,17 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 			Emergency_Exit();
 #endif
 		}
+#if defined(YR_X64_DX11)
+		const HRESULT display_result = YR::Display::Start_Game_Display(MainWindow,
+			VisibleSurface->Get_Width(), VisibleSurface->Get_Height());
+		Trace_Startup("DX11 game display attached", display_result);
+		if (FAILED(display_result)) {
+			Wide_Message_Box(MainWindow, START_TEXT("TXT_VIDEO_ERROR", 0x8a7),
+				START_TEXT("TXT_SHORT_TITLE", 0x8a8), MB_ICONWARNING);
+			delete cfile;
+			return Finish_Startup(EXIT_FAILURE);
+		}
+#endif
 		for (;;) {
 			Windows_Message_Handler();
 			if (GameInFocus) {
@@ -1079,6 +1098,9 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		Mono_Window_Init(ProgramInstance, MainWindow, WindowedMode);
 		Planning_Reset();
 		FUN_0052CB80();
+#if defined(YR_X64_DX11)
+		Game::bDirect3DIsUseable = false;
+#else
 		if (DirectDrawWrap::DoSmth) {
 			if ((result = FUN_004C1600()) != DD_OK) {
 				FUN_004C19B0();
@@ -1088,15 +1110,18 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		} else {
 			Game::bDirect3DIsUseable = false;
 		}
+#endif
 		Allocate_Surfaces(VisibleRect,
 			Rect(0, 0, VisibleRect.Width - SidebarWidth, VisibleRect.Height),
 			Rect(0, 0, VisibleRect.Width - SidebarWidth, VisibleRect.Height),
 			Rect(0, 0, SidebarWidth, VisibleRect.Height), false);
+#if !defined(YR_X64_DX11)
 		if (DirectDrawWrap::DoSmth && (result = FUN_004C16A0()) != DD_OK) {
 			FUN_004C19B0();
 			DirectDrawWrap::DoSmth = false;
 			Game::bDirect3DIsUseable = false;
 		}
+#endif
 		LogicalSurface = HiddenSurface;
 		Update_Visible_Surface(true, HiddenSurface);
 		ZBuffer *zbuf = DepthBuffer = new ZBuffer(Rect(TacticalRect.X, TacticalRect.Y, 480, 480 - TacticalRect.Y));

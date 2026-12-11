@@ -28,15 +28,14 @@ $inputs = foreach ($object in $objects) {
         '"' + $object.FullName + '"'
     }
 }
-$libs = 'kernel32', 'user32', 'gdi32', 'winmm', 'ole32', 'oleaut32', 'uuid', 'comsuppw', 'comctl32',
-    'shell32', 'advapi32', 'version', 'ws2_32', 'wsock32', 'ddraw', 'dxguid', 'dsound', 'imm32' |
-    ForEach-Object { "$_.lib" }
+. (Join-Path $PSScriptRoot 'x64_regression_dependencies.ps1')
+$dependencies = Get-X64RegressionDependencies $build
 $exe = Join-Path $output 'factory_production_check.exe'
 $response = Join-Path $output 'link.rsp'
 $argsForLink = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO',
-    ('/OUT:"' + $exe + '"'), ('"' + $fixture + '"')) + $inputs + @('"' + "$build/Release/yr_modern_core.lib" + '"') + $libs
+    ('/OUT:"' + $exe + '"'), ('"' + $fixture + '"')) + $inputs + @('"' + "$build/Release/yr_modern_core.lib" + '"') + $dependencies.Libraries
 [IO.File]::WriteAllLines($response, $argsForLink, [Text.Encoding]::Unicode)
 & link.exe "@$response"
 if ($LASTEXITCODE) { throw 'Factory regression link failed.' }
-& $exe
+Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory
 if ($LASTEXITCODE) { throw 'Factory regression failed.' }

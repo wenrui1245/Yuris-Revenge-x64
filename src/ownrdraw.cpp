@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_X64_DX11)
+#include "display/game_display.h"
+#endif
 #include "misc.h"
 #include "ownrdraw.h"
 #include "draw.h"
@@ -4621,8 +4624,15 @@ void __fastcall FUN_0060B7A0(HWND window)
 	if (Session.FUN_0069BBE0()) {
 		RECT own;
 		RECT frame;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!parent || !GetWindowRect(window, &own) || !GetClientRect(parent, &frame)) return;
+		POINT origin{own.left, own.top};
+		// MoveWindow positions a child relative to its parent's client area.
+		if (!ScreenToClient(parent, &origin)) return;
+#else
 		GetWindowRect(window, &own);
 		GetWindowRect(parent, &frame);
+#endif
 		int spanX = frame.right - frame.left;
 		int dx = 0;
 		if (spanX > DAT_007F5BE4) {
@@ -4639,8 +4649,13 @@ void __fastcall FUN_0060B7A0(HWND window)
 		} else if (spanY < DAT_007F5BF0) {
 			dy = (spanY - DAT_007F5BF0) / 2;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int x = origin.x + dx;
+		int y = origin.y + dy;
+#else
 		int x = own.left + dx;
 		int y = own.top + dy;
+#endif
 		int w = own.right - own.left;
 		int h = own.bottom - own.top;
 		if (x < 0) {
@@ -5259,9 +5274,13 @@ int __fastcall FUN_0060D380(int resource, DLGPROC proc, bool focus)
 	if (dialog != NULL) {
 		SetWindowLong(dialog, 8, (LONG)&result);
 #endif
+#if defined(YR_X64_DX11)
+		OwnerDraw::Display_Dialog(dialog);
+#else
 		ShowWindow(dialog, 1);
 		SetForegroundWindow(dialog);
 		Keyboard->Clear();
+#endif
 		if (focus) {
 			FUN_0052B9B0(dialog);
 		}
@@ -7727,6 +7746,14 @@ static inline int Line_Height(BitFont *font)
 {
 	return font->field_1C;
 }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static void Set_List_Box_Font_Height(HWND window, BitFont *font)
+{
+	if (!font) font = BitFont::Instance;
+	if (font) ListBox_SetItemHeight(window, -1, Line_Height(font) + 2);
+}
+#endif
 
 // FUNCTION: GAMEMD 0x00617250
 LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
@@ -10330,6 +10357,9 @@ HWND __fastcall UI::BeginDialog(int resource, DLGPROC proc, int param)
 
 HWND __fastcall UI::BeginDialogWithContext(int resource, DLGPROC proc, int param, void* context)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::Prepare_Game_Dialog_Window();
+#endif
 	auto templ = static_cast<LPCDLGTEMPLATE>(Fetch_Resource(MAKEINTRESOURCE(resource), RT_DIALOG));
 #else
 HWND __fastcall UI::BeginDialog(int resource, DLGPROC proc, int param)
@@ -10426,6 +10456,9 @@ void OwnerDraw::Display_Dialog(HWND window)
 {
 	ShowWindow(window, SW_SHOWNORMAL);
 	SetForegroundWindow(window);
+#if defined(YR_X64_DX11)
+	RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+#endif
 	Keyboard->Clear();
 }
 
@@ -11225,9 +11258,13 @@ int __fastcall Run_Dialog_Control(int resource, DLGPROC proc, OwnerDraw::DialogC
 		control->F1(NULL, 0);
 		return 0;
 	}
+#if defined(YR_X64_DX11)
+	OwnerDraw::Display_Dialog(dialog);
+#else
 	ShowWindow(dialog, SW_SHOWNORMAL);
 	SetForegroundWindow(dialog);
 	Keyboard->Clear();
+#endif
 	while (!control->F2() && !control->F4()) {
 		Windows_Message_Handler();
 		if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH || Session.NetOpen || Session.Suspended) {
@@ -11417,7 +11454,9 @@ static inline void Play_Static_Movie(OwnerDraw::WinData *data, HWND window, char
 // FUNCTION: GAMEMD 0x0060D540
 LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	static HBRUSH solid_brush = CreateSolidBrush(0x306030);
+#endif
 	RECT rect;
 	Get_Display_Rect(window, &rect);
 	RECT client;
@@ -12182,6 +12221,10 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 			if (data->StaticMovieHandle != NULL) {
 				if (data->StaticMovieHandle->AdvanceFrame()) {
 					InvalidateRect(window, NULL, FALSE);
+#if defined(YR_X64_DX11)
+					// Compose the decoded frame into the shared RGB565 surface.
+					UpdateWindow(window);
+#endif
 				}
 				if (data->StaticMovieHandle->FramesLeft()) {
 					if (data->StaticLoopMovie) {
@@ -12576,8 +12619,12 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 
 		case OD_SUBCLASSED:
 			data->ListBox.curSel = -1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Set_List_Box_Font_Height(window, data->Font);
+#else
 			height = data->Font->field_1C;
 			ListBox_SetItemHeight(window, -1, height + 2);
+#endif
 			break;
 
 		case LB_GETITEMDATA:
@@ -12888,11 +12935,15 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 		}
 
 		case WM_SETFONT: {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Set_List_Box_Font_Height(window, data->Font);
+#else
 			HDC dc = GetDC(window);
 			TEXTMETRIC tm;
 			GetTextMetrics(dc, &tm);
 			ReleaseDC(window, dc);
 			SendMessage(window, LB_SETITEMHEIGHT, (WPARAM)-1, (unsigned short)(LOWORD(tm.tmHeight) + 2));
+#endif
 			data->font = (HFONT)wparam;
 			return(0);
 		}
@@ -12930,7 +12981,9 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 								AlternateSurface->Fill_Rect(fill, fill_color);
 							}
 							ColumnData * column = NULL;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 							HDC dc = GetDC(window);
+#endif
 							for (int col = 0; col < columns->length(); ++col) {
 								columns->getPointer(&column, col);
 								CellData * cell;
@@ -12960,7 +13013,9 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 									}
 									int room = display_rect.right - limit - item_rect.left - display_rect.left - column->xPos;
 									if (room < 0) limit += room;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 									SendMessageA(window, OD_RESTOREDC, 0, (LPARAM)dc);
+#endif
 									Point2D dim;
 									int length = wcslen(string);
 									font->GetTextDimension(string, &dim.X, &dim.Y, 0);
@@ -12999,7 +13054,9 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 									BlendGradientRect(bar, *AlternateSurface, color, (ping << 16) / 1000);
 								}
 							}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 							ReleaseDC(window, dc);
+#endif
 						} else {
 							ArrayList<int> * row_colors = data->ListBox.rowColors;
 							int text_color;

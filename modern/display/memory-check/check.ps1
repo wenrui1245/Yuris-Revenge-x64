@@ -16,15 +16,14 @@ if ($LASTEXITCODE) { throw 'Memory surface check compilation failed.' }
 
 $fixture = Join-Path $output 'memory_surface_check.exe'
 $response = Join-Path $output 'link.rsp'
-$libs = 'kernel32', 'user32', 'gdi32', 'winmm', 'ole32', 'oleaut32', 'uuid', 'comsuppw', 'comctl32',
-    'shell32', 'advapi32', 'version', 'ws2_32', 'wsock32', 'ddraw', 'dxguid', 'dsound', 'imm32' |
-    ForEach-Object { "$_.lib" }
+. (Join-Path $PSScriptRoot '../../game/x64_regression_dependencies.ps1')
+$dependencies = Get-X64RegressionDependencies $build
 $core = Join-Path $build 'Release/yr_modern_core.lib'
 $inputs = $objects | ForEach-Object { '"' + $_.FullName + '"' }
 $argsForLink = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO',
-    ('/OUT:"' + $fixture + '"'), ('"' + $fixtureObject + '"')) + $inputs + @('"' + $core + '"') + $libs
+    ('/OUT:"' + $fixture + '"'), ('"' + $fixtureObject + '"')) + $inputs + @('"' + $core + '"') + $dependencies.Libraries
 [IO.File]::WriteAllLines($response, $argsForLink, [Text.Encoding]::Unicode)
 & link.exe "@$response"
 if ($LASTEXITCODE) { throw 'Memory surface check link failed.' }
-& $fixture
+Invoke-X64RegressionFixture $fixture $dependencies.RuntimeDirectory
 if ($LASTEXITCODE) { throw 'Memory surface check failed.' }

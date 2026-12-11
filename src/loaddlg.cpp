@@ -500,11 +500,18 @@ bool LoadOptionsClass::Dialog(void)
 								break;
 							}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							char new_filename[256];
+#endif
 							const char * filename = NULL;
 
 							if (entry && entry->Valid) {
 								filename = entry->Filename;
 							} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								Pick_Filename(new_filename);
+								filename = new_filename;
+#else
 								char test_filename[256];
 
 								{
@@ -516,6 +523,7 @@ bool LoadOptionsClass::Dialog(void)
 								}
 
 								filename = test_filename;
+#endif
 							}
 
 							if (filename != NULL) {

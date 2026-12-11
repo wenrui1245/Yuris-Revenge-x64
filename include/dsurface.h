@@ -43,10 +43,17 @@ class DSurface : public XSurface
 		// Creates an off-screen RGB565 surface with a positive, byte-counted stride.
 		// A null return means invalid dimensions or allocation failure.
 		static DSurface * Create_Memory_Surface(int width, int height);
+#if defined(YR_X64_DX11)
+		// Activate a valid memory surface after assigning it as VisibleSurface.
+		// Call on the main window's thread before destroying the previous surface.
+		void Set_As_Window_Surface();
+#endif
 		static BOOL Client_To_Surface(HWND window, POINT *point);
 		bool Uses_Window_Presentation() const;
 		void Present_Window_Frame() const;
+#if !defined(YR_X64_DX11)
 		bool Paint_Window(HDC target, RECT const &area);
+#endif
 		bool Unlock_Region(Rect const *changed) const;
 #endif
 		virtual bool Blit_From(Rect const & dcliprect, Rect const & destrect, Surface const & source, Rect const & scliprect, Rect const & sourcerect, bool trans=false, bool unknown=true) override;

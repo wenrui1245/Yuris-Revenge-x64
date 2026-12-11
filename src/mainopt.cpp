@@ -9,6 +9,10 @@
 #include "conquer.h"
 #include "window_data.h"
 #endif
+#if defined(YR_X64_DX11)
+#include <memory>
+#include <utility>
+#endif
 #include "windlg.h"
 
 #include "mainopt.h"
@@ -748,6 +752,9 @@ extern int SidebarWidth;
 Rect Get_Title_Screen_Area(void);
 void Relayout_Interface_Art(int width, int height);
 HWND WS_Next_Lower_Dialog(HWND window);
+#if defined(YR_X64_DX11)
+bool Replace_Window_Surface(DSurface *surface);
+#endif
 
 namespace OwnerDraw {
 	void __fastcall UpdateControlPosition(HWND dialog, LPARAM lparam);
@@ -767,6 +774,43 @@ bool Change_Display_Mode(int width, int height)
 	int blueleft = DSurface::Get_Blue_Left();
 	int blueright = DSurface::Get_Blue_Right();
 
+#if defined(YR_X64_DX11)
+	const HWND window = MainWindow;
+	RECT old_window{};
+	const int sidebar_gap = VisibleRect.Width - Get_Title_Screen_Area().Width;
+	if (width <= sidebar_gap || height <= 32 || !GetWindowRect(window, &old_window)) return false;
+
+	// Allocate every surface before changing the window, visible dimensions, or
+	// the mouse's RGB565 target. An allocation failure leaves the old mode live.
+	const int play_width = width - sidebar_gap;
+	auto primary = std::unique_ptr<DSurface>(DSurface::Create_Memory_Surface(width, height));
+	auto hidden = std::unique_ptr<DSurface>(DSurface::Create_Memory_Surface(width, height));
+	auto alternate = std::unique_ptr<DSurface>(DSurface::Create_Memory_Surface(width, height));
+	auto composite = std::unique_ptr<DSurface>(DSurface::Create_Memory_Surface(play_width, height));
+	auto tile = std::unique_ptr<DSurface>(DSurface::Create_Memory_Surface(play_width, height));
+	auto sidebar = std::unique_ptr<DSurface>(DSurface::Create_Memory_Surface(SidebarWidth, height));
+	if (!primary || !hidden || !alternate || !composite || !tile || !sidebar) return false;
+
+	Hide_Mouse();
+	if (!WindowData::Resize_Centered(window, width, height)) {
+		Show_Mouse();
+		return false;
+	}
+	if (!Set_Video_Mode(window, width, height, 16) || !Replace_Window_Surface(primary.get())) {
+		Set_Video_Mode(window, oldsize.X, oldsize.Y, 16);
+		SetWindowPos(window, nullptr, old_window.left, old_window.top,
+			old_window.right - old_window.left, old_window.bottom - old_window.top, SWP_NOACTIVATE | SWP_NOZORDER);
+		Show_Mouse();
+		return false;
+	}
+	primary.release();
+	VisibleRect = Rect(0, 0, width, height);
+	delete std::exchange(HiddenSurface, hidden.release());
+	delete std::exchange(AlternateSurface, alternate.release());
+	delete std::exchange(CompositeSurface, composite.release());
+	delete std::exchange(TileSurface, tile.release());
+	delete std::exchange(SidebarSurface, sidebar.release());
+#else
 	Hide_Mouse();
 
 	Wait_Blit();
@@ -883,10 +927,13 @@ bool Change_Display_Mode(int width, int height)
 		MoveWindow(MainWindow, 0, 0, windowrect.right - windowrect.left, windowrect.bottom - windowrect.top, TRUE);
 #endif
 	}
+#endif
 
 	Rect temp = Get_Title_Screen_Area();
 
+#if !defined(YR_X64_DX11)
 	Allocate_Surfaces(VisibleRect, Rect(0, 0, temp.Width, VisibleRect.Height), Rect(0, 0, temp.Width, VisibleRect.Height), Rect(0, 0, SidebarWidth, VisibleRect.Height), false);
+#endif
 	LogicalSurface = HiddenSurface;
 
 	DebugString("Recalc color remap tables\n");
@@ -948,6 +995,9 @@ bool Test_Display_Mode_Dialog(int width, int height)
 	Update_Visible_Surface();
 
 	if (!Change_Display_Mode(width, height)) {
+#if defined(YR_X64_DX11)
+		Show_Mouse();
+#endif
 		return(false);
 	}
 

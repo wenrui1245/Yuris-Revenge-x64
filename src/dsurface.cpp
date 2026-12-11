@@ -1480,7 +1480,11 @@ bool DSurface::Draw_Depth_Antialiased_Line(Rect const & cliprect, Point2D const 
 
 		void * buffer = Lock(start);
 
-		if (DepthBuffer == NULL) {
+		if (DepthBuffer == NULL
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			|| AlphaBuffer == NULL || buffer == NULL
+#endif
+		) {
 			Unlock();
 			return(false);
 		}

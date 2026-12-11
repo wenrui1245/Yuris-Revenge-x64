@@ -5,6 +5,9 @@
 
 #include "always.h"
 #include "logic.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "goptions.h"
+#endif
 #include "_bench.h"
 #include "_map.h"
 #include "_rules.h"
@@ -95,6 +98,13 @@ void __fastcall FUN_0055AF50(int value)
 // FUNCTION: GAMEMD 0x0055AF60
 unsigned Detail::GetMinFrameRate(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const unsigned wanted = 60u / static_cast<unsigned>(Options.GameSpeed < 1 ? 1 : (Options.GameSpeed > 6 ? 6 : Options.GameSpeed));
+	if (FPSCounter::CurrentFrameRate >= wanted) {
+		FPSCounter::ReducedEffects = false;
+		return wanted < Detail::MinFrameRate ? wanted : Detail::MinFrameRate;
+	}
+#endif
 	if (FPSCounter::ReducedEffects) {
 		if (FPSCounter::CurrentFrameRate >= Detail::MinFrameRate + Detail::BufferZoneWidth) {
 			FPSCounter::ReducedEffects = false;

@@ -1328,6 +1328,18 @@ void ObjectClass::Editor_Draw_It(Point2D const & point, Rect const & cliprect) c
 	Draw_It(point, cliprect);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void ObjectClass::Transfer_Attached_Bomb(ObjectClass * destination)
+{
+	if (destination == NULL || destination == this || AttachedBomb == NULL || destination->AttachedBomb != NULL) return;
+	destination->AttachedBomb = AttachedBomb;
+	AttachedBomb->Target = destination;
+	destination->BombVisible = BombVisible;
+	AttachedBomb = NULL;
+	BombVisible = false;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x005F65F0
 void ObjectClass::Delete_Me(void)
 {

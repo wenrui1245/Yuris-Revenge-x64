@@ -292,7 +292,16 @@ bool SuperClass::Discharged(bool player, Cell const & cell)
 		return(false);
 	}
 	Launch(cell, player);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	for (int index = Houses.Count() - 1; index >= 0; --index) {
+		if (Houses[index] != NULL) Houses[index]->FUN_004FAF00(this, &cell);
+	}
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Class->PostClick && !Class->PreClick) IsReady = false;
+#else
 	if (!Class->PostClick) IsReady = false;
+#endif
 	if (IsOneTime) {
 		IsOneTime = false;
 		return(Lose());

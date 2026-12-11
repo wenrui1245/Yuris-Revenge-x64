@@ -2375,6 +2375,13 @@ not_engineer_building:
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->Ivan && House->Is_Player_Control() && action == ACTION_ATTACK && !control && object->Fetch_RTTI() == RTTI_BUILDING &&
+		House->Is_Ally(object) && ((BuildingClass const *)object)->Class->Grinding &&
+		!object->IsBeingWarpedOut()) {
+		return ACTION_EATEN;
+	}
+#endif
 	if (House->Is_Player_Control() && action == ACTION_ATTACK && Class->Ivan) {
 		if (object->Class_Of()->IsBombable && object->AttachedBomb == NULL) {
 			return((ActionType)0x35);
@@ -2726,6 +2733,9 @@ undeploy:
 		if (delay > -1) {
 			return(delay);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		return 1;
+#endif
 	}
 	return(BASECLASS::Do_MISSION_UNLOAD());
 }

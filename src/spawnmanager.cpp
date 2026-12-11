@@ -137,7 +137,12 @@ SpawnManagerClass::~SpawnManagerClass(void)
 }
 
 // FUNCTION: GAMEMD 0x006B7100
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void SpawnManagerClass::KillNodes(void) { KillNodes(false); }
+void SpawnManagerClass::KillNodes(bool preserveDocked)
+#else
 void SpawnManagerClass::KillNodes(void)
+#endif
 {
 	int delay = (Owner->Strength > 0 && Owner->IsActive) ? 0 : RegenRate;
 	for (int index = SpawnedNodes.Count() - 1; index >= 0; index--) {
@@ -145,6 +150,9 @@ void SpawnManagerClass::KillNodes(void)
 			continue;
 		}
 		if (SpawnedNodes[index]->Status == SPAWN_IDLE || SpawnedNodes[index]->Status == SPAWN_RELOADING) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (preserveDocked) continue;
+#endif
 			SpawnedNodes[index]->Status = SPAWN_DEAD;
 			SpawnedNodes[index]->Unit->Delete_Me();
 			SpawnedNodes[index]->Unit = 0;

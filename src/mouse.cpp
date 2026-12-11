@@ -264,7 +264,16 @@ HRESULT MouseClass::Load(IStream * stream)
 			return(result);
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        // NoInit still default-constructs the Crates array, resetting every Location.
+        // Preserve the saved value objects across vtable/container reconstruction.
+        CrateClass loaded_crates[ARRAY_SIZE(Crates)];
+        for (int crate = 0; crate < ARRAY_SIZE(Crates); ++crate) loaded_crates[crate] = Crates[crate];
+#endif
 		new (this) MouseClass(NoInitClass());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        for (int crate = 0; crate < ARRAY_SIZE(Crates); ++crate) Crates[crate] = loaded_crates[crate];
+#endif
 
 		for (i = 0; i < SidebarClass::STRIPS; i++) {
 			for (int j = 0; j < SidebarClass::StripClass::MAX_BUILDABLES; j++) {
@@ -585,7 +594,11 @@ MouseClass::MouseStruct MouseClass::MouseControl[86] = {
 	{190, 1, 0, -1, -1, 12345, 12345},
 	{191, 7, 0, -1, -1, 12345, 12345},
 	{199, 5, 0, -1, -1, 12345, 12345},
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	{204, 5, 4, -1, -1, 12345, 12345},
+#else
 	{204, 5, 0, -1, -1, 12345, 12345},
+#endif
 	{209, 5, 0, -1, -1, 12345, 12345},
 	{214, 5, 0, -1, -1, 12345, 12345},
 	{219, 5, 0, -1, -1, 12345, 12345},
@@ -594,19 +607,39 @@ MouseClass::MouseStruct MouseClass::MouseControl[86] = {
 	{234, 5, 0, -1, -1, 12345, 12345},
 	{239, 10, 0, -1, -1, 12345, 12345},
 	{249, 10, 0, -1, -1, 12345, 12345},
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	{259, 10, 4, 516, -1, 12345, 12345},
+#else
 	{259, 10, 0, 516, -1, 12345, 12345},
+#endif
 	{269, 10, 0, -1, -1, 12345, 12345},
 	{356, 1, 0, -1, -1, 12345, 12345},
 	{279, 20, 4, 514, 1, 12345, 12345},
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	{299, 10, 4, -1, -1, 12345, 12345},
+#else
 	{299, 10, 0, -1, -1, 12345, 12345},
+#endif
 	{309, 10, 4, -1, -1, 12345, 12345},
 	{319, 10, 4, 513, 1, 12345, 12345},
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	{329, 10, 4, -1, -1, 12345, 12345},
+#else
 	{329, 10, 0, -1, -1, 12345, 12345},
+#endif
 	{339, 6, 0, -1, -1, 12345, 12345},
 	{345, 1, 0, -1, -1, 12345, 12345},
 	{346, 5, 0, -1, -1, 12345, 12345},
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	{357, 12, 4, -1, -1, 12345, 12345},
+#else
 	{357, 12, 0, -1, -1, 12345, 12345},
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	{369, 15, 4, -1, -1, 12345, 12345},
+#else
 	{369, 15, 0, -1, -1, 12345, 12345},
+#endif
 	{384, 1, 0, -1, -1, 12345, 12345},
 	{385, 1, 0, -1, -1, 12345, 12345},
 	{386, 1, 0, -1, -1, 12345, 12345},

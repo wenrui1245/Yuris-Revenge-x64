@@ -633,13 +633,24 @@ BounceResultType AnimClass::Bounce_AI(void)
 			}
 			ObjectClass * optr = Map[bounce.Get_Bounce_Coord()].Cell_Occupier();
 			while (optr != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				ObjectClass * next = optr->Next;
+#endif
 				Coord cdiff = bounce.Get_Bounce_Coord() - optr->Center_Coord();
 				int rad = abs(cdiff.X) + abs(cdiff.Y);
-				if (rad <= Type->DamageRadius) {
+				if (rad <= Type->DamageRadius
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					&& Type->Warhead != NULL && static_cast<int>(Type->Damage) != 0
+#endif
+				) {
 					int damage = (int)Type->Damage;
 					optr->Take_Damage(damage, TacticalMap->Z_Lepton_To_Pixel(rad), Type->Warhead);
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				optr = next;
+#else
 				optr = optr->Next;
+#endif
 			}
 			break;
 		}
@@ -715,8 +726,14 @@ void AnimClass::AI(void)
 				if (Type->ExpireAnim != NULL) {
 					Vector3 bouncecoord = Bounce.MyCoord;
 					new AnimClass(Type->ExpireAnim, Coord(bouncecoord.X, bouncecoord.Y, bouncecoord.Z), 0, 1, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZGRAD), -30);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (Type->Warhead != NULL && Type->Damage != 0) {
+#endif
 					Explosion_Damage(Bounce.Get_Bounce_Coord(), Type->Damage, NULL, Type->Warhead, true, NULL);
 					Combat_Lighting(Bounce.Get_Bounce_Coord(), Type->Damage, Type->Warhead);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					}
+#endif
 				}
 			}
 
@@ -875,7 +892,11 @@ void AnimClass::AI(void)
 						Start();
 					} else if (Type->MakeInfantry != -1) {
 						Clear_Occupy_Bit(PositionCoord);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (Type->MakeInfantry >= 0 && Type->MakeInfantry < Rule->AnimToInfantry.Count()) {
+#else
 						if (Type->MakeInfantry <= Rule->AnimToInfantry.Count()) {
+#endif
 							if (Owner == NULL || Owner->IsDefeated) {
 								int count = Houses.Count();
 								SideType side = SideClass::From_Name("Civilian");
@@ -888,7 +909,12 @@ void AnimClass::AI(void)
 							}
 							if (Owner != NULL) {
 								InfantryClass * infantry = (InfantryClass *)InfantryTypes[Rule->AnimToInfantry[Type->MakeInfantry]->HeapID]->Create_One_Of(Owner);
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								if (infantry != NULL && infantry->Unlimbo(PositionCoord, DIR_SE)) {
+#else
 								if (infantry->Unlimbo(PositionCoord, DIR_SE)) {
+#endif
 									Cell cell = Center_Coord().As_Cell();
 									CellClass * cellptr = &Map[cell];
 									if (cellptr != NULL && cellptr->IsUnderBridge && PositionCoord.Z > cellptr->Center_Coord().Z) {
@@ -900,8 +926,12 @@ void AnimClass::AI(void)
 										infantry->QueueMission(MISSION_HUNT, false);
 									}
 								} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+									delete infantry;
+#else
 									Animation.Set_Stage(Animation.Fetch_Stage() - 1);
 									return;
+#endif
 								}
 							}
 						}

@@ -1125,7 +1125,11 @@ void TechnoClass::Draw_Post_Render(Point2D const & point, Rect const & cliprect)
 		}
 	}
 
-	if (this != NULL && RTTI == RTTI_BUILDING && ((BuildingClass const *)((RTTI == RTTI_BUILDING) ? this : NULL))->IsRepairing) {
+	if (this != NULL && RTTI == RTTI_BUILDING && ((BuildingClass const *)((RTTI == RTTI_BUILDING) ? this : NULL))->IsRepairing
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		&& !IsBeingWarpedOut()
+#endif
+	) {
 		if (!Map[Get_Cell()].Is_Shrouded()) {
 			Point2D pixel;
 			TacticalMap->Coord_To_Pixel(Render_Coord(), pixel);
@@ -2497,7 +2501,11 @@ void TechnoClass::AI(void)
 	Point2D point;
 	Cell cell = Center_Coord().As_Cell();
 	CellClass & cover = Map[cell];
-	if (Techno_Type_Class()->CanBeHidden && cover.FUN_00487E00() && !Is_Target_Aircraft(this)) {
+	if (Techno_Type_Class()->CanBeHidden && cover.FUN_00487E00() && !Is_Target_Aircraft(this)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		&& !InOpenToppedTransport
+#endif
+	) {
 		FUN_0070F1D0(point, rect);
 	} else if (BehindAnim) {
 		if (RTTI != RTTI_BUILDING) {
@@ -3376,6 +3384,14 @@ void TechnoClass::Assign_Target(AbstractClass * target)
 		return;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (RTTI == RTTI_BUILDING) {
+		BuildingClass * building = static_cast<BuildingClass *>(this);
+		if (building->Class == Rule->PrismType || building->SupportingPrisms != 0) building->Count_Prism_Support(true);
+		building->SupportingPrisms = 0;
+		building->PrismSupportTarget = NULL;
+	}
+#endif
 	if (Airstrike != NULL && Airstrike->Owner == this) {
 		Airstrike->ClearTarget();
 	}
@@ -5216,6 +5232,9 @@ void TechnoClass::RegisterDestruction(TechnoClass * destroyer)
 				BuildingClass * building = (BuildingClass *)((destroyer->Fetch_RTTI() == RTTI_BUILDING) ? destroyer : NULL);
 				InfantryClass * occupant = building->Occupants[building->FiringOccupantIndex];
 				occupant->Veterancy.Made_A_Kill(occupant->Class->Cost_Of(House), points);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				occupant->CurrentRanking = occupant->Veterancy.Remaining_Levels();
+#endif
 			}
 			House->WhoLastHurtMe = destroyer->Owner();
 			destroyer->House->PointTotal += points;
@@ -7194,6 +7213,9 @@ int TechnoClass::VoiceHarvest(void)
 void TechnoClass::Response_Attack(AbstractClass *target)
 {
 	int voice = What_Weapon_Should_I_Use(target);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int slot = voice;
+#endif
 	WeaponTypeClass *weapon = Get_Class_Weapon_Data(voice)->Weapon;
 
 	if (weapon != NULL && weapon->Attack < 0 && Is_Type_Named("FV")) {
@@ -7204,6 +7226,12 @@ void TechnoClass::Response_Attack(AbstractClass *target)
 		} else {
 			voice = Techno_Type_Class()->VoiceSecondaryEliteWeaponAttack;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (voice == -1) {
+			voice = slot == 0 ? Techno_Type_Class()->VoicePrimaryWeaponAttack :
+				Techno_Type_Class()->VoiceSecondaryWeaponAttack;
+		}
+#endif
 	} else {
 		if (voice == 0) {
 			voice = Techno_Type_Class()->VoicePrimaryWeaponAttack;
@@ -9838,7 +9866,11 @@ void TechnoClass::Deactivate(void)
 	if (this != NULL && (AbstractFlags & 4)) {
 		((FootClass *)this)->Locomotion->Power_Off();
 	}
-	if (!Deactivated && Techno_Type_Class()->DeactivateSound != -1) {
+	if (!Deactivated && Techno_Type_Class()->DeactivateSound != -1
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		&& ScenarioActive
+#endif
+	) {
 		VocClass::PlayAt(Techno_Type_Class()->DeactivateSound, PositionCoord, NULL);
 	}
 	Deactivated = true;

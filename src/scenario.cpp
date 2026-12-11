@@ -3490,6 +3490,25 @@ extern DynamicVectorClass<BuildingClass *> DAT_008B41E0;
 void ScenarioClass::FUN_0068C050(void)
 {
 	TechnoTypeClass const * type = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int total = Rule->SecretInfantry.Count() + Rule->SecretUnits.Count() + Rule->SecretBuildings.Count();
+	for (int lab = 0; lab < DAT_008B41E0.Count(); ++lab) {
+		BuildingClass * building = DAT_008B41E0[lab];
+		if (building == NULL || building->Class->SecretInfantry != NULL ||
+			building->Class->SecretUnit != NULL || building->Class->SecretBuilding != NULL) continue;
+		building->SecretProduction = NULL;
+		if (total == 0) continue;
+		int pick = Scen->RandomNumber(0, total - 1);
+		if (pick < Rule->SecretInfantry.Count()) {
+			type = Rule->SecretInfantry[pick];
+		} else if ((pick -= Rule->SecretInfantry.Count()) < Rule->SecretUnits.Count()) {
+			type = Rule->SecretUnits[pick];
+		} else {
+			type = Rule->SecretBuildings[pick - Rule->SecretUnits.Count()];
+		}
+		building->SecretProduction = const_cast<TechnoTypeClass *>(type);
+	}
+#else
 	if (DAT_008B41E0.Count() > 0 && Rule->SecretSum > 0 && Rule->SecretSum >= DAT_008B41E0.Count()) {
 		DynamicVectorClass<int> choices;
 		for (int index = 0; index < Rule->SecretSum; index++) {
@@ -3518,6 +3537,7 @@ void ScenarioClass::FUN_0068C050(void)
 			}
 		}
 	}
+#endif
 }
 
 // TEMPLATE: GAMEMD 0x0068C200

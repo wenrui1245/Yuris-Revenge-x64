@@ -637,6 +637,9 @@ bool XSurface::Draw_Ellipse(Point2D point, int radx, int rady, Rect cliprect, in
 	int decision = radx_squared / 4 - product;
 
 	short * buffer = (short *)Lock();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (buffer == NULL) return false;
+#endif
 
 	short * bottom_right = &buffer[pitch * bottom + point.X + pt.X];
 	short * top_left = &buffer[pitch * top + point.X - pt.X];

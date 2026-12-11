@@ -2018,6 +2018,9 @@ void MapClass::Logic(void)
 // FUNCTION: GAMEMD 0x0056BC50
 int MapClass::Cell_Region(Cell const & cell)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (cell.X < 0 || cell.Y < 0 || cell.X >= MAP_CELL_W || cell.Y >= MAP_CELL_H) return -1;
+#endif
 	return((cell.X / REGION_WIDTH) + 1) + (((cell.Y / REGION_HEIGHT) + 1) * MAP_REGION_WIDTH);
 }
 
@@ -2030,8 +2033,14 @@ Cell MapClass::Region_To_Cell(int region) const
 // FUNCTION: GAMEMD 0x0056BCD0
 int MapClass::GetThreatPosed(Cell const & cell, HouseClass * house) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int region = Map.Cell_Region(cell);
+	if (house == NULL || region < 0 || region >= MAP_TOTAL_REGIONS) return 0;
+	return house->Regions[region].Threat_Value();
+#else
 	Cell c = Map[cell].Fetch_CellID();
 	return(house->Regions[Map.Cell_Region(c)].Threat_Value());
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0056BD40

@@ -24,6 +24,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "_surface.h"
 #include "ldprgmgr.h"
+#include "scenario.h"
 #endif
 
 // SYNTHETIC: GAMEMD 0x00642770 SYMBOL
@@ -166,10 +167,23 @@ static inline bool Is_Spectator(int index)
 // ProgressScreenClass::Side_Scheme
 ColorScheme * ProgressScreenClass::Side_Scheme(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int textSide = Side;
+	if (Session.Type == GAME_NORMAL && Scen != NULL) {
+		textSide = !_strnicmp(Scen->ScenarioName, "SOV", 3) ? 1 :
+			(!_strnicmp(Scen->ScenarioName, "YUR", 3) ? 2 : 0);
+	}
+	if (textSide == 2) {
+		ColorScheme * scheme = Fetch_Scheme_By_Name("YuriLoad");
+		return scheme != NULL ? scheme : Fetch_Scheme_By_Name("Purple");
+	}
+	return Fetch_Scheme_By_Name(textSide == 0 ? "AlliedLoad" : "SovietLoad");
+#else
 	if (Side == 0) {
 		return Fetch_Scheme_By_Name("AlliedLoad");
 	}
 	return Fetch_Scheme_By_Name("SovietLoad");
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00642B60
@@ -179,10 +193,14 @@ ColorScheme * ProgressScreenClass::Loading_Scheme(void) const
 	if (Is_Spectator(0)) {
 		return Fetch_Scheme_By_Name("LightGrey");
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Side_Scheme();
+#else
 	if (Side == 0) {
 		return Fetch_Scheme_By_Name("AlliedLoad");
 	}
 	return Fetch_Scheme_By_Name("SovietLoad");
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00642BB0

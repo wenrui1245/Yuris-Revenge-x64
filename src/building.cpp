@@ -283,6 +283,9 @@ BuildingClass::BuildingClass(BuildingTypeClass const * type, HouseClass * house)
 	IsOverpowered(false),
 	RegisteredAsPoweredUnitSource(false),
 	SupportingPrisms(0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	PrismSupportTarget(NULL),
+#endif
 	HasExtraPowerBonus(false),
 	HasExtraPowerDrain(false),
 	FiringOccupantIndex(0),
@@ -3561,6 +3564,12 @@ void BuildingClass::Sell_Back(int control)
 		}
 	} else {
 		if (Class->IsFirestormWall) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (AttachedBomb != NULL) {
+			AttachedBomb->Detonate();
+			if (!IsActive || Strength <= 0) return;
+		}
+#endif
 			Class->Cost_Of(House);
 			House->Is_Human_Player();
 			Limbo();
@@ -3896,9 +3905,11 @@ bool BuildingClass::Toggle_Primary(void)
 bool BuildingClass::Captured(HouseClass * newowner, bool announce)
 {
 	if (newowner != House) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		if (AttachedBomb != NULL && !Class->CanBeOccupied) {
 			AttachedBomb->Disarm();
 		}
+#endif
 		if (Class->IsCloakGenerator) {
 			newowner->HasCloakGenerator = true;
 		}
@@ -4450,6 +4461,9 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 					count--;
 				}
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (ArchiveTarget == NULL || Class->UndeploysInto == NULL) IsSurvivorless = true;
+#endif
 			if (House->Is_Player_Control() && !IsStrange()) {
 				if (!Can_Be_Undeployed()) VocClass::PlayAt(Rule->SellSound, PositionCoord);
 				if (Class->PackupSound != -1) VocClass::PlayAt(Class->PackupSound, PositionCoord, &Audio7);
@@ -4498,11 +4512,21 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 					}
 					Limbo();
 					Dir256 facing = Class->Deploy_Facing();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					++ScenarioInit;
+					const bool placed = unit->Unlimbo(place, facing);
+					--ScenarioInit;
+					if (placed) {
+#else
 					if (unit->Unlimbo(place, facing)) {
+#endif
 						unit->Strength = (int)(unit->Class_Of()->MaxStrength * ratio);
 						unit->Strength = unit->Strength > 1 ? unit->Strength : 1;
 						unit->EstimatedHealth = unit->Strength;
 						if (SlaveManager != NULL) SlaveManager->SetOwner(unit);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						Transfer_Attached_Bomb(unit);
+#endif
 						unit->Group = Group;
 						unit->Veterancy = Veterancy;
 						if (Class->IsArtillary) unit->BarrelPitch.Set(Class->StartPitch);
@@ -4529,6 +4553,9 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 						}
 						for (i = 0; i < targetters.Count(); i++) targetters[i]->Assign_Target(unit);
 					} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						delete unit;
+#endif
 						House->Refund_Money(refund);
 					}
 				} else {
@@ -4538,6 +4565,12 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 				Audio7.EndLooping();
 				Delete_Me();
 			} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (AttachedBomb != NULL) {
+					AttachedBomb->Detonate();
+					if (!IsActive || Strength <= 0) return 1;
+				}
+#endif
 				WhoLastHurtMe = HOUSE_NONE;
 				RegisterDestruction(NULL);
 				if (LightSource != NULL) LightSource->Disable(false);
@@ -4739,6 +4772,10 @@ int BuildingClass::Do_MISSION_ATTACK(void)
 						BuildingClass * building = House->Buildings[i];
 						if (building == NULL) continue;
 						if (!building->IsActive) continue;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (building->IsInLimbo || building->Strength <= 0 || !building->IsPowerOnline() ||
+							!building->IsPoweredOn || building->IsBeingWarpedOut() || building->Deactivated) continue;
+#endif
 						if (building->Class != Rule->PrismType) continue;
 						if (building->Arm != 0) continue;
 						if (building->DelayBeforeFiring != 0) continue;
@@ -4763,6 +4800,9 @@ int BuildingClass::Do_MISSION_ATTACK(void)
 				if (best != NULL) {
 					SupportingPrisms++;
 					best->Start_Delayed_Fire(2, Fire_Coord(0, Coord(0, 0, 0)));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					best->PrismSupportTarget = this;
+#endif
 				} else {
 					CoordStruct coord;
 					coord.X = 0;
@@ -5708,6 +5748,9 @@ void BuildingClass::Detach(AbstractClass const * target, bool all)
 {
 	BASECLASS::Detach(target, all);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (all && PrismSupportTarget == target) PrismSupportTarget = NULL;
+#endif
 	if (WhomToRepay == target) {
 		WhomToRepay = NULL;
 	}
@@ -6295,16 +6338,40 @@ void BuildingClass::Rotation_AI(void)
 // FUNCTION: GAMEMD 0x004503F0
 void BuildingClass::Run_Delayed_Fire(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int support = 0;
+	if (PrismStage != 0 && Class == Rule->PrismType &&
+		(IsInLimbo || Strength <= 0 || !IsPoweredOn || !IsPowerOnline() || Deactivated ||
+		 IsBeingWarpedOut() || IsBeingDrained())) {
+		Count_Prism_Support(true);
+		PrismSupportTarget = NULL;
+		PrismStage = DelayBeforeFiring = SupportingPrisms = 0;
+		return;
+	}
+#endif
 	if (PrismStage != 0) {
 		if (--DelayBeforeFiring <= 0) {
 			DelayBeforeFiring = 0;
 			switch (PrismStage) {
 				case 1:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					support = Count_Prism_Support(true);
+					SupportingPrisms = 0;
+#endif
 					if (TarCom != NULL) {
 						if (Can_Fire(TarCom, PrismTargetCoords.X, true) == FIRE_OK) {
 							BulletClass * bullet = Fire_At(TarCom, PrismTargetCoords.X);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (bullet != NULL && support != 0) {
+#else
 							if (bullet != NULL && SupportingPrisms != 0) {
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								const long long bonus = (static_cast<long long>(Rule->PrismSupportModifier) * support + 100) * 256 / 100;
+								bullet->DamageMultiplier = static_cast<unsigned>(bonus < 0 ? 0 : bonus > UINT_MAX ? UINT_MAX : bonus);
+#else
 								bullet->DamageMultiplier = (unsigned)((Rule->PrismSupportModifier * SupportingPrisms + 100) << 8) / 100;
+#endif
 								SupportingPrisms = 0;
 							}
 						}
@@ -6323,9 +6390,30 @@ void BuildingClass::Run_Delayed_Fire(void)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+int BuildingClass::Count_Prism_Support(bool clear)
+{
+	int count = 0;
+	for (int i = 0; i < ::Buildings.Count(); ++i) {
+		BuildingClass * supporter = ::Buildings[i];
+		if (supporter == NULL || supporter->PrismSupportTarget != this) continue;
+		if (supporter != this && supporter->House == House && supporter->IsActive &&
+			!supporter->IsInLimbo && supporter->Strength > 0 && supporter->IsPoweredOn &&
+			supporter->IsPowerOnline() && !supporter->Deactivated && !supporter->IsBeingWarpedOut() &&
+			!supporter->IsBeingDrained() && supporter->CurrentMission != MISSION_ATTACK &&
+			supporter->CurrentMission != MISSION_CONSTRUCTION && supporter->CurrentMission != MISSION_DECONSTRUCTION) ++count;
+		if (clear) supporter->PrismSupportTarget = NULL;
+	}
+	return count;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004504F0
 void BuildingClass::Start_Delayed_Fire(int stage, CoordStruct const & coords)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	PrismSupportTarget = NULL;
+#endif
 	DelayBeforeFiring = Class->DelayedFireDelay;
 	PrismStage = stage;
 	PrismTargetCoords = coords;
@@ -6672,6 +6760,9 @@ void BuildingClass::Set_Anim_Coords(void)
 // FUNCTION: GAMEMD 0x00451890
 void BuildingClass::PlayAnim(char const * name, BAnimType anim, bool damaged, bool garrisoned, int delay)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->NeedsEngineer && !HasEngineer && anim >= BANIM_ACTIVE_ONE && anim <= BANIM_ACTIVE_FOUR) return;
+#endif
 	Set_Anim_Damage_State(damaged);
 
 	AnimType animtype = AnimTypeClass::From_Name(name);
@@ -7608,6 +7699,9 @@ HRESULT STDMETHODCALLTYPE BuildingClass::Load(IStream * stream)
 		Audio7.Init();
 		Audio8.Init();
 		Swizzle_Pointer(&SecretProduction);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&PrismSupportTarget);
+#endif
 
 		hr = stream->Read(&count, sizeof(count), NULL);
 		if (FAILED(hr)) {
@@ -7731,6 +7825,11 @@ void BuildingClass::Compute_CRC(CRCEngine & crc) const
 	crc(FirestormWallFrame);
 	crc(IsOn);
 	crc(IsPoweredOn);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(SupportingPrisms);
+	crc(PrismStage);
+	crc(PrismSupportTarget != NULL ? PrismSupportTarget->Fetch_ID() : -1);
+#endif
 	crc(IsToRebuild);
 	crc(IsToRepair);
 	crc(IsAllowedToSell);
@@ -8607,6 +8706,9 @@ bool BuildingClass::Is_Radar_Visible(DetectedType & detected) const
 // FUNCTION: GAMEMD 0x004571E0
 void BuildingClass::Infiltrate(HouseClass * house)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (house == NULL || House->Is_Ally(house)) return;
+#endif
 	bool announce = false;
 	if (House != house) {
 		if (House->Is_Player_Control() || house->Is_Player_Control()) {

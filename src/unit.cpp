@@ -9,6 +9,9 @@
 #include "geometry.h"
 #include "rect.h"
 #include "unit.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "bomb.h"
+#endif
 #include "_bench.h"
 #include "_convert.h"
 #include "_map.h"
@@ -1438,6 +1441,9 @@ bool UnitClass::Try_To_Deploy(void)
 							}
 						}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						Transfer_Attached_Bomb(building);
+#endif
 						building->Group = Group;
 						building->Veterancy = Veterancy;
 
@@ -3125,7 +3131,11 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const *cellptr, FacingType dir, int
 					obj = obj->Next;
 					continue;
 				}
-				if (building->Class->IsBibbed) {
+				if (building->Class->IsBibbed
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					&& building->House->Is_Ally(this)
+#endif
+				) {
 					if (Map[Adjacent_Cell(cellptr->CellID, FACING_E)].Cell_Building() != building) {
 						obj = obj->Next;
 						continue;

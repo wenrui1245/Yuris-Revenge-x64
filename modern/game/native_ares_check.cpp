@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 Yuri's Revenge x64 contributors
+#include "always.h"
+#include "geometry.h"
+#include "unit.h"
+#include "unittype.h"
+#include "house.h"
+#include "houstype.h"
+#include "building.h"
+#include "builtype.h"
+#include "infantry.h"
+#include "infatype.h"
+#include "aircraft.h"
+#include "airctype.h"
+#include "spawnmgr.h"
+#include "_rules.h"
+#include "rules.h"
+#include "scenario.h"
+#include "session.h"
+#include "map.h"
+#include "cell.h"
+#include "ccini.h"
+#include "crc.h"
+#include "mouse.h"
+#include "goptions.h"
+#include "xsurface.h"
+#include "dsurface.h"
+#include "scheme.h"
+#include "progress.h"
+#include "warhead.h"
+#include "super.h"
+#include "lightstorm.h"
+#include "suprtype.h"
+#include "capmgr.h"
+#include "factory.h"
+#include "bomb.h"
+#include "temporal.h"
+#include "weapon.h"
+#include "tactical.h"
+#include "_tactica.h"
+#include "anim.h"
+#include "animtype.h"
+#include "vanim.h"
+#include "vanimtype.h"
+
+#include <cstdio>
+#include <new>
+#include <climits>
+#include <cstring>
+#include <cmath>
+#include <dbghelp.h>
+#pragma comment(lib,"dbghelp.lib")
+extern DynamicVectorClass<BuildingClass*> DAT_008B41E0;
+extern Matrix3D SlopeMatrices[];
+namespace FPSCounter { extern unsigned CurrentFrameRate; extern bool ReducedEffects; }
+namespace Detail { unsigned GetMinFrameRate(); }
+template<class T> T& Make() { return *new (new unsigned char[sizeof(T)]{}) T(NoInitClass()); }
+// Fixtures call native entry points without starting a game. Zeroed NoInit objects
+// intentionally live until process exit; their normal destructors require a live world.
+int checks=0;
+void Check(bool ok, const char* text) { std::printf("%s %s\n",ok?"PASS":"FAIL",text); if(!ok) ++checks; }
+class Building : public BuildingClass {
+ public: Building(NoInitClass const& n):BuildingClass(n){}
+ bool online=true;
+ bool IsPowerOnline() const override {return online;}
+ Coord Docking_Coord(TechnoClass*) const override {return Coord(1024,1024,0);}
+};
+class Infantry : public InfantryClass {
+ public: Infantry(NoInitClass const& n):InfantryClass(n){}
+ void Assign_Destination(AbstractClass*,bool) override {}
+};
+class Aircraft : public AircraftClass {
+ public: Aircraft(NoInitClass const& n):AircraftClass(n){}
+ int deleted=0;
+ void Delete_Me() override { ++deleted; }
+};
+
+class VoiceUnit : public UnitClass {
+ public: VoiceUnit(NoInitClass const& n):UnitClass(n){}
+ int slot=0;
+ int What_Weapon_Should_I_Use(AbstractClass*) const override {return slot;}
+ WeaponDataStruct const* Get_Class_Weapon_Data(int=0) const override {static WeaponDataStruct data{};return &data;}
+};
+class DamageTarget : public UnitClass {
+ public: DamageTarget(NoInitClass const& n):UnitClass(n){}
+ int hits=0,received=0;
+ ResultType Take_Damage(int& damage,int,WarheadTypeClass const*,TechnoClass*,bool,bool,HouseClass*) override {
+  ++hits;received=damage;damage=1;Next=nullptr;return RESULT_NONE;
+ }
+};
+class BouncingAnim : public AnimClass {
+ public: BouncingAnim(NoInitClass const& n):AnimClass(n){}
+ void Set_Coord(Coord const& c) override {Position=c;}
+};
+class LostSurface : public XSurface {
+ public: LostSurface():XSurface(256,256){}
+ void* Lock(Point2D) const override {return nullptr;}
+ int Bytes_Per_Pixel() const override {return 2;}
+ int Stride() const override {return 512;}
+};
+class TestCRC : public CRCEngine { public: using CRCEngine::Submit; };
+class MapEditClass {public: static void SetAllies(HouseClass& h,int bits){h.Allies=bits;}};
+LONG WINAPI Crash(EXCEPTION_POINTERS* e) {
+ SymInitialize(GetCurrentProcess(),nullptr,TRUE);
+ unsigned char data[sizeof(SYMBOL_INFO)+512]{};auto* symbol=reinterpret_cast<SYMBOL_INFO*>(data);symbol->SizeOfStruct=sizeof(SYMBOL_INFO);symbol->MaxNameLen=511;
+ DWORD64 delta=0;SymFromAddr(GetCurrentProcess(),e->ContextRecord->Rip,&delta,symbol);
+ std::printf("exception=%lx %s+%llu\n",e->ExceptionRecord->ExceptionCode,symbol->Name,delta);
+ return EXCEPTION_EXECUTE_HANDLER;
+}
+int main() {
+ SetUnhandledExceptionFilter(Crash);
+ std::setvbuf(stdout,nullptr,_IONBF,0);
+ Rule=&Make<RulesClass>(); Scen=&Make<ScenarioClass>();
+ Rule->VeteranRatio=10; Rule->VeteranCap=2;
+ auto& house=Make<HouseClass>(); auto& ht=Make<HouseTypeClass>();
+ house.Class=&ht; PlayerPtr=&house;Session.Type=GAME_SKIRMISH;
+ auto** cells=new CellClass*[512*512]{}; Map.Array.Resize(512*512,cells);
+ CCINIClass ini;
+ ini.Put_String("Unit","Other","present");
+ for(int i=-1;i<20;++i) Check(ini.Get_PipEnum("Unit","Pip",static_cast<PipEnum>(i))==i,"pip absent preserves exact default");
+ ini.Put_String("Unit","Pip","17"); Check(ini.Get_PipEnum("Unit","Pip",PIP_GREEN)==17,"pip numeric");
+ ini.Put_String("Unit","Pip","nonsense"); Check(ini.Get_PipEnum("Unit","Pip",PIP_RED)==PIP_RED,"pip invalid default");
+ ini.Put_String("Unit","Pip","999999999999999999999999"); Check(ini.Get_PipEnum("Unit","Pip",PIP_RED)==PIP_RED,"pip integer overflow rejected");
+ ini.Put_String("Unit","Pip","green"); Check(ini.Get_PipEnum("Unit","Pip",PIP_RED)==PIP_GREEN,"pip named");
+ struct Guard { TestCRC crc; unsigned guard=0xa19bf0ce; } crc;
+ for(int i=0;i<32;++i) crc.crc.Submit(static_cast<char>(i));
+ Check(crc.guard==0xa19bf0ce,"checksum four-byte boundary canary");
+ auto& unit=Make<UnitClass>(); auto& ut=Make<UnitTypeClass>(); unit.Class=&ut; unit.House=&house;
+ unit.InOpenToppedTransport=true; Check(unit.Approach_Target(false)==nullptr,"open topped never approaches");
+ unit.InOpenToppedTransport=false; unit.ShouldLoseTargetNow=true; Check(unit.Approach_Target(false)==nullptr,"pending lost target never approaches");
+ unit.ShouldLoseTargetNow=false; unit.CurrentMission=MISSION_GUARD;
+ auto& aircraft=Make<Aircraft>();  unit.TarCom=&aircraft;
+ Check(unit.Approach_Target(false)==nullptr,"guard does not chase aircraft");
+ auto& it=Make<InfantryTypeClass>(); auto& inf=Make<Infantry>();
+ inf.Class=&it; inf.House=&house; it.Deployer=true; it.UndeployDelay=100; inf.Doing=static_cast<DoType>(0x1e);
+ Check(inf.Do_MISSION_UNLOAD()==1,"deployed infantry never falls through default unload");
+ ht.CostUnitsMult=1; house.CostUnitsMult=1;
+ ut.CameoData=reinterpret_cast<void*>(1); ut.AltCameoData=reinterpret_cast<void*>(2); ut.IsTrainable=true;
+ house.WarFactoryInfiltrated=true;
+ Check(ut.Get_Cameo_Data()==ut.AltCameoData,"land veteran cameo");
+ ut.Naval=true; Check(ut.Get_Cameo_Data()==ut.CameoData,"naval cameo not veteran from war factory");
+ auto& building=Make<Building>(); auto& bt=Make<BuildingTypeClass>(); building.Class=&bt; building.House=&house;
+  bt.IsCanUnitRepair=true; unit.SetLinkCount(1); unit.RadioLinks[0]=&building;
+ unit.PositionCoord=Coord(1024,1024,0); building.PositionCoord=Coord(4096,4096,0);
+ Check(unit.Can_Demolish(),"sell uses docker position rather than center");
+ Check(Map.Cell_Region(Cell(-1,4))==-1 && Map.Cell_Region(Cell(512,4))==-1,"invalid threat cells rejected");
+ Check(Map.GetThreatPosed(Cell(-1,-1),&house)==0 && Map.GetThreatPosed(Cell(5,5),nullptr)==0,"invalid threat read");
+ house.Adjust_Threat(-1,100); house.Adjust_Threat(MAP_TOTAL_REGIONS,100);
+ house.Adjust_Threat(MAP_REGION_WIDTH-1,100);
+ Check(house.Regions[MAP_REGION_WIDTH].Threat_Value()==0,"threat neighbour does not wrap row");
+ Check(house.Regions[MAP_REGION_WIDTH-1].Threat_Value()==100,"valid threat center");
+ house.Adjust_Threat(0,INT_MIN); Check(house.Regions[0].Threat_Value()==0,"negative extreme threat saturates");
+ FPSCounter::ReducedEffects=true;
+ Options.GameSpeed=6; FPSCounter::CurrentFrameRate=10;
+ Check(Detail::GetMinFrameRate()<=10 && !FPSCounter::ReducedEffects,"slow desired speed retains effects");
+ Options.GameSpeed=1; FPSCounter::CurrentFrameRate=9;
+ Check(Detail::GetMinFrameRate()>9 && FPSCounter::ReducedEffects,"genuinely slow speed still reduces effects");
+ auto& spawn=Make<SpawnManagerClass>(); spawn.Owner=&unit; unit.Strength=100; unit.IsActive=true;
+ SpawnManagerClass::SpawnControl node{}; node.Status=SPAWN_IDLE; node.Unit=&aircraft; spawn.SpawnedNodes.Add(&node);
+ spawn.KillNodes(true); Check(spawn.CountDockedSpawns()==1 && !aircraft.deleted,"temporal preserves docked spawn and body state");
+ spawn.KillNodes(); Check(spawn.CountDockedSpawns()==0 && aircraft.deleted==1,"normal destruction still removes spawn");
+ auto& a=Make<Building>(); auto& b=Make<Building>(); auto& c=Make<Building>();
+ for(auto* x:{&a,&b,&c}) {x->Class=&bt;x->House=&house;x->IsActive=true;x->IsPoweredOn=true;x->Strength=100;x->CurrentMission=MISSION_GUARD;x->PrismSupportTarget=&building;Buildings.Add(x);}
+ Check(building.Count_Prism_Support(false)==3,"prism live supporters");
+ b.online=false;c.CurrentMission=MISSION_CONSTRUCTION;
+ Check(building.Count_Prism_Support(false)==1,"prism offline/construction excluded");
+ b.online=true;b.IsInLimbo=true;c.CurrentMission=MISSION_DECONSTRUCTION;
+ Check(building.Count_Prism_Support(false)==1,"prism limbo/selling excluded");
+ a.BeingWarpedOut=true; Check(building.Count_Prism_Support(false)==0,"prism temporal excluded");
+ building.Count_Prism_Support(true); Check(!a.PrismSupportTarget&&!b.PrismSupportTarget&&!c.PrismSupportTarget,"prism volley clears references");
+ a.BeingWarpedOut=false;a.PrismSupportTarget=&building;
+ building.TarCom=&unit;Rule->PrismType=&bt;
+ building.TechnoClass::Assign_Target(nullptr); Check(!a.PrismSupportTarget,"target cancellation drops support");
+ Buildings.Clear();
+ // Secret labs independently sample the flattened list. More labs than boons stay populated.
+ Rule->SecretUnits.Set_Growth_Step(1); Rule->SecretUnits.Add(&ut);
+ DAT_008B41E0.Add(&building);DAT_008B41E0.Add(&a);DAT_008B41E0.Add(&b);DAT_008B41E0.Add(&c);
+ Scen->FUN_0068C050(); Check(building.SecretProduction==&ut&&a.SecretProduction==&ut&&b.SecretProduction==&ut&&c.SecretProduction==&ut,"more labs than boons");
+ Rule->SecretUnits.Clear();Scen->FUN_0068C050();Check(!building.SecretProduction&&!a.SecretProduction,"empty secret pool safe");
+ Rule->SecretUnits.Add(&ut); bt.SecretUnit=&ut; building.SecretProduction=&bt;
+ Scen->FUN_0068C050(); Check(building.SecretProduction==&bt,"fixed secret lab untouched");bt.SecretUnit=nullptr;
+
+ Rule->SecretInfantry.Set_Growth_Step(1);Rule->SecretInfantry.Add(&it);
+ auto& u2=Make<UnitTypeClass>();auto& u3=Make<UnitTypeClass>();
+ Rule->SecretUnits.Add(&u2);Rule->SecretUnits.Add(&u3);
+ int counts[4]{};Scen->RandomNumber=Random2Class(12345);
+ for(int i=0;i<10000;++i) {Scen->FUN_0068C050();auto* x=building.SecretProduction;++counts[x==&it?0:x==&ut?1:x==&u2?2:3];}
+ Check(counts[0]>2200&&counts[0]<2800&&counts[1]>2200&&counts[1]<2800&&counts[2]>2200&&counts[2]<2800&&counts[3]>2200&&counts[3]<2800,"secret labs uniform by boon, not category");
+ Scen->RandomNumber=Random2Class(12345);Scen->FUN_0068C050();auto* first=building.SecretProduction;
+ Scen->RandomNumber=Random2Class(12345);Scen->FUN_0068C050();Check(first==building.SecretProduction,"secret lab fixed seed deterministic");
+ auto& bomb=Make<BombClass>();bomb.Target=&unit;bomb.DetonationFrame=1234;bomb.OwnerHouse=&house;
+ unit.AttachedBomb=&bomb;unit.BombVisible=true;building.AttachedBomb=nullptr;
+ unit.Transfer_Attached_Bomb(&building);
+ Check(!unit.AttachedBomb&&!unit.BombVisible&&building.AttachedBomb==&bomb&&building.BombVisible&&bomb.Target==&building&&bomb.DetonationFrame==1234&&bomb.OwnerHouse==&house,"deploy bomb preserves owner/timer/visibility");
+ building.Transfer_Attached_Bomb(&unit);
+ Check(unit.AttachedBomb==&bomb&&bomb.Target==&unit&&!building.AttachedBomb,"undeploy bomb transfer");
+ unit.Transfer_Attached_Bomb(&unit);unit.Transfer_Attached_Bomb(nullptr);
+ Check(unit.AttachedBomb==&bomb&&bomb.Target==&unit,"bomb transfer rejects self/null");
+ auto& targetType=Make<UnitTypeClass>();targetType.Warpable=false;auto& target=Make<UnitClass>();target.Class=&targetType;target.SpawnManager=&spawn;spawn.Owner=&target;
+ node.Status=SPAWN_IDLE;node.Unit=&aircraft;aircraft.deleted=0;
+ auto& temporal=Make<TemporalClass>();temporal.Owner=&unit;temporal.Fire(&target);
+ Check(node.Status==SPAWN_IDLE&&!aircraft.deleted,"unwarpable target has no temporal side effects");
+ DAT_008B41E0.Clear();
+
+ CCINIClass overlay;overlay.Put_String("General","PrismSupportMax","3");
+ Rule->PrismSupportModifier=150;Rule->General(overlay);Rule->General(overlay);
+ Check(Rule->PrismSupportModifier==150,"missing prism multiplier survives repeated overlays");
+ overlay.Put_String("General","PrismSupportModifier","250%");Rule->General(overlay);
+ Check(Rule->PrismSupportModifier==250,"explicit prism multiplier percentage");
+
+ AllowVoice=true;auto& speaker=Make<VoiceUnit>();speaker.Class=&ut;speaker.House=&house;
+ ut.VoicePrimaryEliteWeaponAttack=-1;ut.VoiceSecondaryEliteWeaponAttack=-1;
+ ut.VoicePrimaryWeaponAttack=123;ut.VoiceSecondaryWeaponAttack=456;
+ speaker.Veterancy.Set_Elite(true);speaker.Response_Attack(nullptr);
+ Check(speaker.QueuedVoiceIndex==123,"elite primary firing voice falls back to normal weapon voice");
+ speaker.slot=1;speaker.Response_Attack(nullptr);Check(speaker.QueuedVoiceIndex==456,"elite secondary firing voice fallback");
+ ut.VoiceSecondaryEliteWeaponAttack=789;speaker.Response_Attack(nullptr);Check(speaker.QueuedVoiceIndex==789,"configured elite voice retained");
+ // A pre-click is a source selection, not an actual discharge.
+ auto& sw=Make<SuperClass>();auto& swt=Make<SuperWeaponTypeClass>();
+ sw.Class=&swt;sw.House=&house;sw.CustomChargeTime=-1;sw.IsPresent=true;sw.IsReady=true;sw.Control.Start();
+ swt.Type=static_cast<SuperWeaponType>(-1);swt.PreClick=true;
+ sw.Discharged(false,Cell(2,2));Check(sw.IsReady&&!sw.AI(false),"source selection cannot cause another ready transition");
+ swt.PreClick=false;sw.Discharged(false,Cell(2,2));Check(!sw.IsReady,"actual discharge consumes charge");
+ sw.IsReady=true;sw.Control.Stop();auto before=sw.IsReady;sw.Discharged(false,Cell(2,2));Check(sw.IsReady==before,"unavailable SW rejected before state mutation");
+
+ auto& defender=Make<HouseClass>();auto& defenderType=Make<HouseTypeClass>();defender.Class=&defenderType;
+ defender.Difficulty=static_cast<DiffType>(0);defender.BaseCenter=Cell(2,2);defender.PreferredDefensiveCellStartTime=-100;
+ Houses.Add(&defender);swt.AIDefendAgainst=true;Rule->AISuperDefenseDistance=INT_MAX;Rule->AISuperDefenseProbability.Set_Growth_Step(1);Rule->AISuperDefenseProbability.Add(100);
+ house.SuperWeapon.Set_Growth_Step(1);house.SuperWeapon.Add(&sw);PlayerPtr=nullptr;
+ sw.IsReady=true;sw.Control.Start();swt.Type=SUPER_LIGHTNING_STORM;LightningStorm::Deferment=50;
+ house.Place_Special_Blast(static_cast<SuperWeaponType>(0),Cell(2,2));
+ Check(defender.PreferredDefensiveCellStartTime==-100&&sw.IsReady,"rejected active storm cannot bait force shield");
+ LightningStorm::Deferment=0;swt.Type=static_cast<SuperWeaponType>(-1);
+ house.Place_Special_Blast(static_cast<SuperWeaponType>(0),Cell(2,2));
+ Check(defender.PreferredDefensiveCellStartTime==Frame&&!sw.IsReady,"validated launch notifies defensive AI");
+ Houses.Clear();house.SuperWeapon.Clear();PlayerPtr=&house;
+
+ auto& enemy=Make<HouseClass>();enemy.Class=&ht;enemy.HeapID=static_cast<HousesType>(1);house.Enemy=static_cast<HousesType>(0);
+ Houses.Add(&enemy);unit.Cloak=CLOAKED;Technos.Add(&unit);
+ Check(house.PickIonCannonTarget()==CELL_NONE,"major super weapons ignore cloaked candidates");
+ Technos.Clear();Houses.Clear();unit.Cloak=UNCLOAKED;
+ house.HeapID=static_cast<HousesType>(0);MapEditClass::SetAllies(house,1<<1);
+ bt.Power=100;house.PowerBlackoutTimer=0;
+ building.Infiltrate(&enemy);Check(house.PowerBlackoutTimer==0,"allied spy cannot sabotage power");
+ MapEditClass::SetAllies(house,0);bt.Power=0;
+ // Campaign text color ignores the shared Yuri's Revenge CD number.
+ for(char* name:{const_cast<char*>("AlliedLoad"),const_cast<char*>("SovietLoad"),const_cast<char*>("Purple")}) {
+  auto* cs=new ColorScheme;cs->Name=name;cs->IntensityLevels=1;
+ }
+ auto* allied=ColorSchemes[0];auto* soviet=ColorSchemes[1];auto* purple=ColorSchemes[2];
+ Progress.Set_Side(2);Session.Type=GAME_NORMAL;std::strcpy(Scen->ScenarioName,"ALL01UMD.MAP");
+ Check(Progress.Side_Scheme()==allied,"allied campaign load color");
+ std::strcpy(Scen->ScenarioName,"SOV01UMD.MAP");Check(Progress.Side_Scheme()==soviet,"soviet campaign load color");
+ Session.Type=GAME_SKIRMISH;Check(Progress.Side_Scheme()==purple,"yuri load color fallback");
+ auto* yuri=new ColorScheme;yuri->Name=const_cast<char*>("YuriLoad");yuri->IntensityLevels=1;
+ Check(Progress.Side_Scheme()==yuri,"explicit yuri load color");ColorSchemes.Clear();
+ auto& capture=Make<CaptureManagerClass>();capture.Owner=&unit;building.House=&house;
+ capture.DecideUnitFate(&building);Check(building.MissionQueue==MISSION_GUARD,"freed mind-controlled building guards");
+ // Bounce delivery writes only a per-hit local damage value, even if the victim mutates it.
+ TacticalMap=&Make<Tactical>();SlopeMatrices[0].Make_Identity();
+ auto& victim1=Make<DamageTarget>();auto& victim2=Make<DamageTarget>();
+ victim1.Position=Coord(1024,1024,0);victim2.Position=Coord(1024,1024,0);victim1.Next=&victim2;
+ InvalidCell.OccupierPtr=&victim1;InvalidCell.Overlay=OVERLAY_NONE;InvalidCell.Land=LAND_CLEAR;
+ auto& at=Make<AnimTypeClass>();auto& va=Make<VoxelAnimTypeClass>();auto& wh=Make<WarheadTypeClass>();
+ auto& anim=Make<BouncingAnim>();anim.Type=&at;at.DamageRadius=1000;at.Damage=20;at.Warhead=&wh;
+ auto bounce=[&](BounceClass& b){b.MyCoord=Vector3(1024,1024,1);b.Velocity=Vector3(0,0,-10);b.Gravity=0;b.Elasticity=1;b.MaxVelocity=0;};
+ bounce(anim.Bounce);anim.Bounce_AI();Check(victim1.hits==1&&victim2.hits==1&&at.Damage==20,"bounce traversal survives current object unlink");
+ victim1.hits=victim2.hits=0;victim1.Next=&victim2;at.Warhead=nullptr;bounce(anim.Bounce);anim.Bounce_AI();
+ Check(!victim1.hits&&!victim2.hits,"bouncing animation without warhead is harmless");
+ auto& voxel=Make<VoxelAnimClass>();voxel.Class=&va;va.Damage=35;va.DamageRadius=1000;va.Warhead=&wh;va.StartSound=static_cast<VocType>(-1);
+ voxel.ECCounter=5;victim1.Next=&victim2;bounce(voxel);voxel.AI();
+ Check(victim1.received==35&&victim2.received==35&&va.Damage==35,"voxel damage shared type never mutated");
+ victim1.hits=victim2.hits=0;victim1.Next=&victim2;va.Warhead=nullptr;bounce(voxel);voxel.AI();
+ Check(!victim1.hits&&!victim2.hits,"voxel without warhead harmless");
+ InvalidCell.OccupierPtr=nullptr;
+
+ auto& factory=Make<FactoryClass>();house.Primary_ForDefenses=&factory;
+ house.Update_Factories(RTTI_BUILDINGTYPE,false,5);
+ Check(house.Primary_ForDefenses==&factory&&factory.Get_Object()==nullptr,"captured conyard retains empty combat factory safely");
+ unsigned char checksumData[32];for(int i=0;i<32;++i) checksumData[i]=static_cast<unsigned char>(i);
+ Check(static_cast<int>(crc.crc)==CRC::Memory(checksumData,32,0),"checksum result matches contiguous reference");
+
+ it.Occupier=true;inf.CurrentMission=MISSION_CAPTURE;inf.NavCom=&building;
+ building.Strength=100;building.IsActive=true;building.CurrentMission=MISSION_GUARD;building.BeingWarpedOut=true;building.AbstractFlags|=2;
+ inf.FootClass::Detach(&building,true);
+ Check(inf.NavCom==nullptr,"erased occupation target never retained despite positive health");
+ building.BeingWarpedOut=false;inf.NavCom=&building;
+ inf.FootClass::Detach(&building,false);
+ Check(inf.NavCom==&building,"live occupation target retained on temporary hiding");
+ // No render target can be locked while minimized: this must never dereference null.
+ auto* surface=new LostSurface;
+ Check(!surface->Draw_Ellipse(Point2D(100,100),20,10,Rect(0,0,256,256),0),"lost radial surface safe");
+ std::printf("failures=%d\n",checks); return checks?1:0;
+}

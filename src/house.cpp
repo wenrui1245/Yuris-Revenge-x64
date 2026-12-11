@@ -1725,19 +1725,34 @@ void HouseClass::Adjust_Threat(int region, int threat)
 		1, 0, 1,
 		2, 1,	2
 	};
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (region < 0 || region >= MAP_TOTAL_REGIONS) return;
+#endif
 	int neg;
 	int * val = &_val[0];
 	int * thr = &_thr[0];
 
 	if (threat < 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		threat = threat == INT_MIN ? INT_MAX : -threat;
+#else
 		threat = -threat;
+#endif
 		neg = true;
 	} else {
 		neg = false;
 	}
 
 	for (int lp = 0; lp < 9; lp ++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int neighbour = region + *val;
+		if (neighbour >= 0 && neighbour < MAP_TOTAL_REGIONS &&
+			abs(neighbour % MAP_REGION_WIDTH - region % MAP_REGION_WIDTH) <= 1) {
+			Regions[neighbour].Adjust_Threat(threat >> *thr, neg);
+		}
+#else
 		Regions[region + *val].Adjust_Threat(threat >> *thr, neg);
+#endif
 		val++;
 		thr++;
 	}
@@ -2110,12 +2125,14 @@ bool HouseClass::Place_Special_Blast(SuperWeaponType id, Cell const & cell)
 		linked->StopPreclickAnim(this == PlayerPtr);
 	}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	for (int index = Houses.Count() - 1; index >= 0; index--) {
 		HouseClass * house = Houses[index];
 		if (house) {
 			house->FUN_004FAF00(super, &cell);
 		}
 	}
+#endif
 
 	return(true);
 }
@@ -6842,9 +6859,11 @@ void HouseClass::Update_Factories(RTTIType rtti, bool naval, int buildcat)
 				}
 			}
 		}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		if (factory->Object == NULL && factory->QueuedObjects.Count() == 0) {
 			delete factory;
 		}
+#endif
 	}
 }
 
@@ -7164,7 +7183,11 @@ void HouseClass::Fire_GenMutator(SuperClass * super)
 		for (int i = Infantry.Count() - 1; i >= 0; i--) {
 			InfantryClass * infantry = Infantry[i];
 			int count = 0;
-			if (!infantry->IsInLimbo) {
+			if (!infantry->IsInLimbo
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				&& infantry->Cloak != CLOAKED
+#endif
+			) {
 				bool bridge = false;
 				if (infantry->IsOnBridge) {
 					bridge = true;
@@ -7178,7 +7201,11 @@ void HouseClass::Fire_GenMutator(SuperClass * super)
 						continue;
 					}
 					for (;;) {
-						if (!Is_Ally(object)) {
+						if (!Is_Ally(object)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							&& ((TechnoClass *)object)->Cloak != CLOAKED
+#endif
+						) {
 							if (!object->In_Air()) {
 								count++;
 							}
@@ -7221,7 +7248,11 @@ void HouseClass::Fire_PsyDom(SuperClass * super)
 		for (int i = Foots.Count() - 1; i >= 0; i--) {
 			FootClass * foot = Foots[i];
 			int count = 0;
-			if (!foot->IsInLimbo) {
+			if (!foot->IsInLimbo
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				&& foot->Cloak != CLOAKED
+#endif
+			) {
 				CellClass * cellptr = foot->Get_Cell_Ptr();
 				for (int j = 0; j <= MapClass::RadiusCount[3]; j++) {
 					Cell cell = Unsorted::CellSpreadTable[j] + cellptr->CellID;
@@ -7231,7 +7262,11 @@ void HouseClass::Fire_PsyDom(SuperClass * super)
 					}
 					FootClass * victim = As_Foot(cc->Cell_Occupier());
 					while (victim != NULL) {
-						if (!Is_Ally(victim) && !victim->In_Air() && victim->CanBePermaMindControlled()) {
+						if (!Is_Ally(victim) && !victim->In_Air() && victim->CanBePermaMindControlled()
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							&& victim->Cloak != CLOAKED
+#endif
+						) {
 							count++;
 						}
 						victim = As_Foot(victim->Next);
@@ -8113,6 +8148,10 @@ Cell HouseClass::PickIonCannonTarget(void)
 		int value = 0;
 		bool valid = false;
 		TechnoClass * techno = Technos[i];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (techno == NULL || techno->Cloak == CLOAKED ||
+			(techno->RTTI == RTTI_BUILDING && ((BuildingClass *)techno)->TranslucencyLevel == 15)) continue;
+#endif
 
 		if (techno->House == enemy) {
 			value = 1;
@@ -8224,6 +8263,11 @@ Cell HouseClass::PickTargetByType(QuarryType quarry)
 	if (team != NULL && team->House == this) {
 		FootClass * leader = team->Fetch_A_Leader();
 		AbstractClass * target = leader->Greatest_Threat(threat, leader->Center_Coord(), true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (target != NULL && (target->AbstractFlags & 1) &&
+			(static_cast<TechnoClass *>(target)->Cloak == CLOAKED ||
+			 (target->RTTI == RTTI_BUILDING && static_cast<BuildingClass *>(target)->TranslucencyLevel == 15))) return CELL_NONE;
+#endif
 		if (target != NULL) {
 			return target->Center_Coord().As_Cell();
 		}

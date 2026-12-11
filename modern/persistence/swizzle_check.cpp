@@ -139,9 +139,10 @@ int main()
 	CheckObjectSaves();
 	auto token = [](ULONG_PTR id) { return reinterpret_cast<void*>(id); };
 	SwizzleManagerClass manager;
-	static_assert(SaveFormat::Accepts(2, 0x64000002));
+	static_assert(SaveFormat::Accepts(2, 0x64000003));
 	static_assert(!SaveFormat::Accepts(1, 178328));
 	static_assert(!SaveFormat::Accepts(2, 0x64000001));
+	static_assert(!SaveFormat::Accepts(2, 0x64000002));
 	Require(manager.Reset() == S_OK, "empty reset");
 	void* empty = nullptr;
 	Require(manager.Swizzle(&empty) == S_OK && manager.Reset() == S_OK, "null reference");

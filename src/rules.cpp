@@ -1853,7 +1853,11 @@ bool RulesClass::General(CCINIClass const & ini)
 		MutateExplosion = ini.Get_Bool(GENERAL, "MutateExplosion", MutateExplosion);
 		PrismType = TGet_Class(ini, GENERAL, "PrismType", PrismType);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		PrismSupportModifier = int(ini.Get_Float(GENERAL, "PrismSupportModifier", PrismSupportModifier / 100.0) * 100.0);
+#else
 		PrismSupportModifier = int(ini.Get_Float(GENERAL, "PrismSupportModifier", PrismSupportModifier) * 100.0);
+#endif
 		PrismSupportMax = ini.Get_Int(GENERAL, "PrismSupportMax", PrismSupportMax);
 		PrismSupportDelay = ini.Get_Int(GENERAL, "PrismSupportDelay", PrismSupportDelay);
 		PrismSupportDuration = ini.Get_Int(GENERAL, "PrismSupportDuration", PrismSupportDuration);

@@ -410,9 +410,16 @@ bool TemporalClass::CanWarpTarget(TechnoClass * target)
 // FUNCTION: GAMEMD 0x0071AF20
 void TemporalClass::Fire(TechnoClass * target)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!CanWarpTarget(target) || Owner == NULL || Owner->TemporalTargetingMe != NULL) return;
+#endif
 	if (target != NULL) {
 		if (target->SpawnManager != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			target->SpawnManager->KillNodes(true);
+#else
 			target->SpawnManager->KillNodes();
+#endif
 		}
 		if (target->CaptureManager != NULL) {
 			target->CaptureManager->FreeAll();

@@ -557,7 +557,11 @@ void const * TechnoTypeClass::Get_Cameo_Data(void) const
 	}
 	if (PlayerPtr != NULL && PlayerPtr->WarFactoryInfiltrated) {
 		if (Fetch_RTTI() == RTTI_UNITTYPE || (Fetch_RTTI() == RTTI_BUILDINGTYPE && UndeploysInto != NULL)) {
-			if (AltCameoData != NULL && IsTrainable) {
+			if (AltCameoData != NULL && IsTrainable
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				&& !Naval
+#endif
+			) {
 				return(AltCameoData);
 			}
 		}

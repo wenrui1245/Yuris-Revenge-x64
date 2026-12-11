@@ -409,6 +409,12 @@ void CaptureManagerClass::DecideUnitFate(TechnoClass * techno)
 	if (techno->House != Owner->House) {
 		changed = true;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (techno->RTTI == RTTI_BUILDING) {
+		techno->QueueMission(MISSION_GUARD, false);
+		return;
+	}
+#endif
 	if (techno->House->IsHuman) {
 		return;
 	}

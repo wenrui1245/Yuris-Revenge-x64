@@ -3064,10 +3064,12 @@ HRESULT STDMETHODCALLTYPE CellClass::Load(IStream * stream)
 		Swizzle_Pointer(&RadSite);
 		Swizzle_Pointer(&Rubble);
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		if (Overlay == 0xb3 || Overlay == 0xf2) {
 			Overlay = OVERLAY_NONE;
 			OverlayData = 0;
 		}
+#endif
 
 		result = S_OK;
 	}

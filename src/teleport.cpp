@@ -222,7 +222,15 @@ void TeleportLocomotionClass::Check_Landing(Coord to)
 	}
 
 	bool powered = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const MZoneType zone = LinkedTo->Techno_Type_Class()->MZone;
+	if (zone == MZONE_AMPHIBIOUS || zone == MZONE_AMPHIBIOUS_CRUSHER ||
+		zone == MZONE_AMPHIBIOUS_DESTROYER || zone == MZONE_WATER_BEACH) {
+		powered = true;
+	} else if (LinkedTo->Techno_Type_Class()->Speed == SPEED_HOVER && zone != MZONE_FLYER) {
+#else
 	if (LinkedTo->Techno_Type_Class()->Speed == SPEED_HOVER) {
+#endif
 		powered = true;
 		if (LinkedTo->Techno_Type_Class()->PoweredUnit) {
 			if (!LinkedTo->House->GainedPoweredCenter(LinkedTo->Techno_Type_Class())) {

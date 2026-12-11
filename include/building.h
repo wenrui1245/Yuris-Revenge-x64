@@ -87,6 +87,10 @@ class BuildingClass : public TechnoClass
 		bool RegisteredAsPoweredUnitSource;
 
 		int SupportingPrisms;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		BuildingClass * PrismSupportTarget;
+		int Count_Prism_Support(bool clear);
+#endif
 		bool HasExtraPowerBonus;
 		bool HasExtraPowerDrain;
 		DynamicVectorClass<InfantryClass *> Overpowerers;

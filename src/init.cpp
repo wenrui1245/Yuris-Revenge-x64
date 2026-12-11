@@ -6146,10 +6146,14 @@ static bool Bootstrap(void)
 	}
 
 	CCFileClass shpfile("GRFXTXT.SHP");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FileSystem::GRFXTXT_SHP = Load_Endgame_Shape(shpfile);
+#else
 	if (shpfile.Is_Available()) {
 		FileSystem::GRFXTXT_SHP = static_cast<SHPStruct *>(Load_Alloc_Data(shpfile));
 		shpfile.Close();
 	}
+#endif
 
 	Init_Expansion_Files();
 	return true;

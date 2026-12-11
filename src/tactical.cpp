@@ -1123,9 +1123,21 @@ void Tactical::Set_Caption_Text(wchar_t const * text, int frame)
 	if (!text) {
 		Clear_Caption_Text();
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		wcsncpy_s(ScreenText, text, _TRUNCATE);
+#else
 		wcscpy(ScreenText, text);
+#endif
 	}
 	EndGameGraphicsFrame = frame;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (text && frame >= 0 && !Debug_Map && CompositeSurface && VisibleSurface) {
+		// A scenario may enter its speech wait before the next tactical render.
+		Draw_Screen_Text(ScreenText);
+		Update_Visible_Surface(false, CompositeSurface);
+		static_cast<DSurface *>(VisibleSurface)->Present_Window_Frame();
+	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006D4E00
@@ -1152,9 +1164,19 @@ void Tactical::Draw_Screen_Text(wchar_t const * text)
 
 	int frame = EndGameGraphicsFrame;
 	if (frame != -1 && FileSystem::GRFXTXT_Convert && FileSystem::GRFXTXT_SHP && FileSystem::GRFXTXT_SHP->Get_Count() > frame) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto *shape = FileSystem::GRFXTXT_SHP;
+		if (frame >= 0 && shape->GetFrameBounds(frame).Is_Valid() && shape->GetPixels(frame)) {
+			Point2D point(TacticalRect.X + (TacticalRect.Width - shape->Get_Width()) / 2,
+				TacticalRect.Y + (TacticalRect.Height - shape->Get_Height()) / 2);
+			Draw_Shape(*CompositeSurface, *FileSystem::GRFXTXT_Convert, (ShapeSet const *)shape, frame, point, TacticalRect);
+			return;
+		}
+#else
 		Point2D point((TacticalRect.Width - FileSystem::GRFXTXT_SHP->Get_Width()) / 2, (TacticalRect.Height - FileSystem::GRFXTXT_SHP->Get_Height()) / 2);
 		Draw_Shape(*CompositeSurface, *FileSystem::GRFXTXT_Convert, (ShapeSet const *)FileSystem::GRFXTXT_SHP, frame, point, TacticalRect);
 		return;
+#endif
 	}
 
 	if (text && wcslen(text) > 0) {

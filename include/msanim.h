@@ -68,6 +68,11 @@ class SHPFile : public SHPStruct
 		SHPFrame Frames[1];
 };
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+class CCFileClass;
+SHPStruct * Load_Endgame_Shape(CCFileClass &file);
+#endif
+
 class SHPReference : public SHPStruct
 {
 	public:

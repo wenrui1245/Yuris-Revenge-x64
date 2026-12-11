@@ -236,7 +236,9 @@ void Disconnect_Gracefully(void)
 extern unsigned char DAT_00A8F900;
 void __fastcall Reload_Art_Set(void);
 void __fastcall Send_Statistics_Packet(bool);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 namespace CopyProtection { bool CheckProtectedData(void); }
+#endif
 
 static inline void Report_End_Game_Statistics(void)
 {
@@ -252,9 +254,11 @@ static inline void Report_End_Game_Statistics(void)
 // FUNCTION: GAMEMD 0x0055CFD0
 bool __fastcall Main_Loop_End(void)
 {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	if ((Frame & 1023) == 0 && !CopyProtection::CheckProtectedData()) {
 		OutList.Add(EventClass(PlayerPtr->HeapID, EventClass::DESTRUCT));
 	}
+#endif
 
 	if (PlayerWins || PlayerLoses || PlayerRestarts || PlayerAborts) {
 		++Session.Suspended;

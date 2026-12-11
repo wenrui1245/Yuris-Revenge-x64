@@ -393,7 +393,9 @@ HANDLE DAT_00B0BCE8;
 DWORD DAT_00B0BCEC;
 namespace Unsorted { HANDLE AppMutex; }
 #include "stringtable.h"
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 namespace CopyProtection { void ShutDown(void); }
+#endif
 MixFileClass * DAT_00884E00;
 MixFileClass * DAT_00884E04;
 void Mono_Window_Shutdown(void);
@@ -649,7 +651,9 @@ extern int SidebarWidth;
 namespace Powerups { extern bool Naval[19]; }
 int Get_Performance_Profile(void);
 extern "C" void __cdecl set_control_word(void);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 namespace CopyProtection { bool IsLauncherRunning(void); bool NotifyLauncher(void); }
+#endif
 void __cdecl Start_Mouse_Thread(void);
 void __fastcall Mono_Window_Init(HINSTANCE, HWND, bool);
 void Planning_Reset(void);
@@ -1587,7 +1591,9 @@ void __cdecl Prog_End(void)
 	Audio_Shutdown();
 #endif
 	StringTable::Unload();
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	CopyProtection::ShutDown();
+#endif
 	FUN_007B86B0();
 }
 

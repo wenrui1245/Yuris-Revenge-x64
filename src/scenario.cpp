@@ -1110,7 +1110,9 @@ void __fastcall Audio_Level_Fade_To_Zero(AudioLevel * p);
 void __fastcall AudioLevelWaitFade(AudioLevel * p);
 void __fastcall Darken_Surface(Surface * surface, bool flag);
 bool Net2Init_Network(void);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 namespace CopyProtection { bool CheckProtectedData(void); }
+#endif
 void Disconnect_Gracefully(void);
 class MPScoreScreen { public: MPScoreScreen(void); void Present(void); };
 class STLScoreScreen { public: STLScoreScreen(void); void Present(void); };
@@ -1214,7 +1216,11 @@ void Do_Win(void)
 			Play_Movie(Scen->PreMapSelectMovie, THEME_NONE, true, true, true);
 		}
 
-		if (!CopyProtection::CheckProtectedData() || Scen->IsOneTimeOnly) {
+		if (
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
+			!CopyProtection::CheckProtectedData() ||
+#endif
+			Scen->IsOneTimeOnly) {
 			GameActive = false;
 			MouseCursor->Show_Mouse();
 			return;
@@ -1303,11 +1309,15 @@ void Do_Win(void)
 		Keyboard->Clear();
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameActive = true;
+#else
 	GameActive = CopyProtection::CheckProtectedData();
 	if (!GameActive) {
 		MouseCursor->Show_Mouse();
 		return;
 	}
+#endif
 
 	while (!Start_Scenario(Scen->ScenarioName, true, Scen->Campaign)) {
 	}

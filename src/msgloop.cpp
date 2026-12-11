@@ -40,7 +40,9 @@ static DynamicVectorClass<AcceleratorTracker> _Accelerators;
 bool (*Message_Intercept_Handler)(MSG &msg);
 
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 namespace CopyProtection { void __fastcall DispatchLauncherMessage(MSG *msg); }
+#endif
 int __fastcall Peek_Windows_Message(MSG *msg, HWND window, unsigned int filter_min, unsigned int filter_max, unsigned int remove);
 int __fastcall Get_Windows_Message(MSG *msg, HWND window, unsigned int filter_min, unsigned int filter_max);
 int MessageLoopCount;
@@ -70,8 +72,9 @@ void Windows_Message_Handler(void)
 		if (bounded_dialog && msg.message == WM_PAINT) {
 			--dialog_paints_remaining;
 		}
-#endif
+#else
 		CopyProtection::DispatchLauncherMessage(&msg);
+#endif
 
 		if (ToolTips != NULL) {
 			ToolTips->Message_Handler(&msg);

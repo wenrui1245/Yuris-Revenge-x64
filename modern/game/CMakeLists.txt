@@ -9,6 +9,8 @@ add_compile_definitions(NO_BLOWFISH_DLL)
 target_sources(yr_modern_core PRIVATE
     extensions/extension_host.cpp frame_trace.cpp frame_trace_capture.cpp ime.cpp)
 file(GLOB_RECURSE game_sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/src/*.cpp")
+# Standalone x64 does not use the legacy launcher protocol.
+list(REMOVE_ITEM game_sources "${PROJECT_SOURCE_DIR}/src/copyprotection.cpp")
 # These complete translation units already have native implementations in the core.
 list(REMOVE_ITEM game_sources
     "${PROJECT_SOURCE_DIR}/src/getcpu.cpp"

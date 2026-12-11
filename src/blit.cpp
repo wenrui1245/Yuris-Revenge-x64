@@ -256,7 +256,7 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 
 #if defined(YR_X64_DX11)
 	const bool sharedSurface = &source == &dest || zshape == &dest;
-	const bool canCapture = !sharedSurface && leftmargin == 0 && DepthBuffer && AlphaBuffer
+	const bool canCapture = !sharedSurface && DepthBuffer && AlphaBuffer
 		&& (zshape || srect.Width <= static_cast<int>(sizeof(_temp_buf)))
 		&& dest.Bytes_Per_Pixel() == sizeof(unsigned short) && YR::Display::Is_Sprite_Capture_Active(&dest);
 	const auto* gpuLitWrite = canCapture
@@ -363,7 +363,7 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 	if (capture && (!zshape || gpuShapeFits)) {
 		YR::Display::SpriteDraw sprite{
 			&dest, static_cast<unsigned short*>(dbuffer), dstride,
-			origin.X, origin.Y, srect.Width, height,
+			origin.X, origin.Y, srect.Width, height, leftmargin,
 			static_cast<const unsigned char*>(sbuffer),
 			zshape ? reinterpret_cast<const signed char*>(zshapelock) : nullptr, zshapew,
 			reinterpret_cast<unsigned short*>(zbuffer_offset), zbuffer_pitch,

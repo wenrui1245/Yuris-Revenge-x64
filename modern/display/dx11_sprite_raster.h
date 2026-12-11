@@ -31,6 +31,7 @@ struct SpriteRasterRow {
     unsigned rleSize;
     unsigned depthOffset;
     int baseZ = 0; // Absolute row depth when depthOffset is FlatDepth.
+    int leadSkip = 0; // Source pixels clipped from the left of the RLE row.
 };
 
 struct SpriteRasterInput {

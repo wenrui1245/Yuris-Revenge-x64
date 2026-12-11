@@ -108,6 +108,7 @@ struct SpriteDraw {
     unsigned short* destPixels;
     int pitch;
     int x, y, width, height;
+    int leadSkip;
     const unsigned char* encoded;
     const signed char* zShape;
     int zStride;

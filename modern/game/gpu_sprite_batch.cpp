@@ -218,14 +218,27 @@ void Decode_Row(const SpriteRasterRow& row, const unsigned char* bytes, int widt
     const auto* end = source + row.rleSize;
     const auto* zShape = row.depthOffset == SpriteRasterRow::FlatDepth
         ? nullptr : reinterpret_cast<const signed char*>(bytes + row.depthOffset);
-    for (int x = 0; x < width && source < end;) {
+    int remaining = row.leadSkip;
+    while (remaining > 0) {
+        if (source == end) return;
+        if (*source++) {
+            --remaining;
+        } else {
+            if (source == end) return;
+            remaining -= *source++;
+        }
+    }
+    // A transparent run can overshoot the clip. The Z shape starts at the first
+    // token after the skip, while color, depth and alpha advance by the overshoot.
+    const int firstX = -remaining;
+    for (int x = firstX; x < width && source < end;) {
         const unsigned index = *source++;
         if (!index) {
             if (source == end) break;
             x += *source++;
             continue;
         }
-        drawPixel(x, index, zShape ? row.baseZ - zShape[x] : row.baseZ);
+        drawPixel(x, index, zShape ? row.baseZ - zShape[x - firstX] : row.baseZ);
         ++x;
     }
 }
@@ -655,7 +668,7 @@ bool Try_Queue_Sprite(const SpriteDraw& draw)
 {
     if (!batch.capturing || draw.dest != batch.surface || !draw.destPixels || !draw.encoded ||
         !draw.alpha || !draw.depth || (!draw.darken && (!draw.shadeTable || !draw.palette || draw.paletteSize < 256)) ||
-        draw.width <= 0 || draw.height <= 0 || draw.x < 0 || draw.y < 0 ||
+        draw.width <= 0 || draw.height <= 0 || draw.x < 0 || draw.y < 0 || draw.leadSkip < 0 ||
         (draw.zShape && draw.width > draw.zStride) ||
         draw.width > draw.dest->Get_Width() - draw.x || draw.height > draw.dest->Get_Height() - draw.y ||
         draw.pitch < 2 * draw.dest->Get_Width()) return false;
@@ -690,7 +703,7 @@ bool Try_Queue_Sprite(const SpriteDraw& draw)
             const auto encodedOffset = Store_Bytes(source + 2, length - 2);
             const auto depthOffset = draw.zShape ? Store_Bytes(draw.zShape + row * draw.zStride, draw.width)
                                                 : SpriteRasterRow::FlatDepth;
-            batch.rows.push_back({encodedOffset, length - 2, depthOffset, baseZ});
+            batch.rows.push_back({encodedOffset, length - 2, depthOffset, baseZ, draw.leadSkip});
             source += length;
             if (!draw.zShape) {
                 zFraction += draw.zStepDenominator;

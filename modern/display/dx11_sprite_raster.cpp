@@ -38,6 +38,7 @@ struct Row {
     uint rleSize;
     uint depthOffset;
     int baseZ;
+    int leadSkip;
 };
 cbuffer Batch : register(b0) {
     uint width;
@@ -82,7 +83,21 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
 
         uint cursor = data.rleOffset;
         uint rleEnd = cursor + data.rleSize;
-        for (uint column = x; column < end;) {
+        int remaining = data.leadSkip;
+        while (remaining > 0) {
+            if (cursor == rleEnd) return;
+            if (ReadByte(cursor++) != 0u) {
+                --remaining;
+            } else {
+                if (cursor == rleEnd) return;
+                remaining -= int(ReadByte(cursor++));
+            }
+        }
+
+        // Match Skip_Leading_Pixels: leftover transparency advances the target
+        // planes. The signed Z shape still begins at its clipped origin.
+        uint decodedX = x + uint(-remaining);
+        for (uint column = decodedX; column < end;) {
             if (cursor == rleEnd) {
                 return;
             }
@@ -99,7 +114,7 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
                 uint packed = colorDepth[offset];
                 int z = data.baseZ;
                 if (hasDepthShape) {
-                    int depth = int(ReadByte(data.depthOffset + column - x));
+                    int depth = int(ReadByte(data.depthOffset + column - decodedX));
                     if (depth >= 128) depth -= 256;
                     z = command.baseZ - depth;
                 }
@@ -139,7 +154,7 @@ struct BatchConstants {
 
 static_assert(sizeof(unsigned) == 4 && sizeof(int) == 4);
 static_assert(sizeof(SpriteRasterCommand) == 44);
-static_assert(sizeof(SpriteRasterRow) == 16);
+static_assert(sizeof(SpriteRasterRow) == 20);
 static_assert(sizeof(BatchConstants) == 32);
 
 UINT RoundUpGroups(UINT count, UINT groupSize)
@@ -238,7 +253,8 @@ bool IsValid(const SpriteRasterInput& input)
             || input.tables.size() - command.paletteOffset < 256)) return false;
         const auto commandRows = input.rows.subspan(command.firstRow, command.height);
         for (const auto& row : commandRows) {
-            if (row.rleOffset >= byteCount || !row.rleSize || row.rleSize > byteCount - row.rleOffset) return false;
+            if (row.rleOffset >= byteCount || !row.rleSize || row.rleSize > byteCount - row.rleOffset
+                || row.leadSkip < 0) return false;
             if (row.depthOffset != SpriteRasterRow::FlatDepth
                 && (row.depthOffset >= byteCount
                     || static_cast<unsigned>(command.width) > byteCount - row.depthOffset

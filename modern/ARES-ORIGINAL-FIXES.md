@@ -1,6 +1,6 @@
 # Ares 原版修复逐项核对
 
-范围采用 [Ares 3.0 原版修复目录](https://ares-developers.github.io/Ares-docs/bugfixes/type1/index.html)，共 54 项，现已完成原生实现或确认当前引擎已具备对应行为。新增行为均限定在 x64 路径，默认启用。
+当前范围采用用户指定的本地 **Ares 3.0p1** 原版修复目录 `bugfixes/type1/index.html`，共 **56 项**；本地目录及使用顺序见[集成计划](ARES-INTEGRATION.md#参考资料与判定优先级)。此前按[在线 Ares 3.0 目录](https://ares-developers.github.io/Ares-docs/bugfixes/type1/index.html) 核对的 54 项已完成原生实现或确认当前引擎已具备对应行为，保留下表的完成记录。另两项待补充复核，尚不声明整个本地目录全部完成。新增行为均限定在 x64 路径，默认启用。
 
 “已实现”表示入口和清理路径已经接入并通过构建，不代表所有游戏场景已实机验收。自动专项的实际覆盖见下文；战役、遭遇战、联机、存读档及视觉表现仍需游戏内验收。参考实现固定为 [Antares 792ead3](https://github.com/Phobos-developers/Antares/tree/792ead301dab508f29d810590489dbf2ab3a76e6)，按当前引擎的对象生命周期重新实现。
 
@@ -60,6 +60,15 @@
 | [Visual Effects Switched Off Erratically](https://ares-developers.github.io/Ares-docs/bugfixes/type1/visualeffectsdisabled.html) | 已实现 | Detail::GetMinFrameRate，将要求的游戏速度计入降级判定 |
 | [Voxel Animation Damage Issues](https://ares-developers.github.io/Ares-docs/bugfixes/type1/voxelanimdamage.html) | 已实现 | VoxelAnimClass::AI，按命中复制伤害，空弹头不造成伤害，遍历允许当前对象脱链 |
 | [Warhead Verses‘ Special Values](https://ares-developers.github.io/Ares-docs/bugfixes/type1/warheadversesspecialvalues.html) | 已具备 | TechnoClass::CanAutoTargetObject / Is_Allowed_To_Retaliate 已将比较值统一到 float；Can_Fire 对零值检查无需改动 |
+
+## 本地 3.0p1 目录补充核对
+
+| 本地相对页面 | 项目 | 状态 |
+| --- | --- | --- |
+| `bugfixes/type1/aircraftpartitionercrash.html` | Aircraft Partitioner Crash | 待复核飞机空间跟踪、对象移除及失效引用；先确认 x64 跟踪器是否已具备修复，再补专项。 |
+| `bugfixes/type1/hoverlocomotorexploit.html` | Hover Locomotor Cliff Climbing Abuse | 待复核悬浮移动器的悬崖高度、移动与停止处理，并补充边界专项。 |
+
+这两项是本地与此前在线目录的范围差异，不据此推断其最初引入的 Ares 版本，也不自动重复移植可能已由 x64 重建解决的行为。
 
 ## 自动验证
 

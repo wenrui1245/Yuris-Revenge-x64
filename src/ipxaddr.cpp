@@ -17,6 +17,365 @@
 #include <stdio.h>
 #include "win.h"
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <algorithm>
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <new>
+#include <optional>
+#endif
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+
+int IPXProtocol = 1;
+extern int MessageLoopCount;
+
+namespace {
+
+enum class InputMode { Idle, Record, Play };
+enum class InputKind : uint32_t { Message, Cursor };
+
+// Local session.ipb version 2. Windows x64 is little-endian. All fields are
+// 32 bits, and WindowIndex refers to a registration in the current run.
+constexpr char InputFileHeader[] = { 'Y', 'R', 'I', 'P', 'B', '6', '4', 2 };
+
+struct InputRecord {
+	uint32_t Frame;
+	uint32_t Counter;
+	InputKind Kind;
+	uint32_t WindowIndex; // 0 is reserved for cursor records.
+	uint32_t WParamValue;
+	uint32_t LParamBits;
+	uint32_t Message;
+	uint32_t Time;
+	int32_t X;
+	int32_t Y;
+};
+
+static_assert(sizeof(InputRecord) == 40);
+
+// The mouse worker checks the mode. The game thread owns the file and window table.
+std::atomic<InputMode> Mode = InputMode::Idle;
+FILE * InputFile;
+std::unique_ptr<HWND[]> InputWindows;
+unsigned InputWindowCount;
+std::optional<InputRecord> PendingInput;
+std::optional<POINT> InputCursor;
+short InputKeys[256];
+
+}
+
+void __fastcall FUN_0053E3C0(HWND window)
+{
+	if (!InputWindows || !window) return;
+
+	HWND * first = InputWindows.get() + 1;
+	HWND * end = InputWindows.get() + InputWindowCount;
+	if (std::find(first, end, window) != end) return;
+
+	HWND * slot = std::find(first, end, nullptr);
+	if (slot != end) *slot = window;
+}
+
+void __fastcall FUN_0053E420(HWND window)
+{
+	if (!InputWindows || !window) return;
+
+	HWND * end = InputWindows.get() + InputWindowCount;
+	HWND * slot = std::find(InputWindows.get() + 1, end, window);
+	if (slot != end) *slot = nullptr;
+}
+
+int __fastcall Audio_File_Init(int count, int /*size*/)
+{
+	if (count <= 0 || InputWindows) return 0;
+
+	InputWindows.reset(new (std::nothrow) HWND[count]());
+	if (!InputWindows) return 0;
+
+	InputWindowCount = count;
+	FUN_0053E3C0(MainWindow);
+	return 1;
+}
+
+void __fastcall Audio_File_Close_Stream(void)
+{
+	Mode.store(InputMode::Idle, std::memory_order_relaxed);
+	PendingInput.reset();
+	InputCursor.reset();
+	memset(InputKeys, 0, sizeof(InputKeys));
+	if (InputFile) {
+		fclose(InputFile);
+		InputFile = nullptr;
+	}
+}
+
+void __fastcall Audio_File_Shutdown(void)
+{
+	Audio_File_Close_Stream();
+	InputWindows.reset();
+	InputWindowCount = 0;
+}
+
+int __fastcall Audio_File_Record(char const * name)
+{
+	if (!InputWindows || InputFile) return 0;
+
+	InputFile = fopen(name, "wb");
+	if (!InputFile) return 0;
+	if (fwrite(InputFileHeader, sizeof(InputFileHeader), 1, InputFile) != 1) {
+		Audio_File_Close_Stream();
+		return 0;
+	}
+	Mode.store(InputMode::Record, std::memory_order_relaxed);
+	return 1;
+}
+
+int __fastcall Audio_File_Open_Stream(char const * name)
+{
+	if (!InputWindows || InputFile) return 0;
+
+	InputFile = fopen(name, "rb");
+	if (!InputFile) return 0;
+	char header[sizeof(InputFileHeader)];
+	if (fread(header, sizeof(header), 1, InputFile) != 1 ||
+		memcmp(header, InputFileHeader, sizeof(header)) != 0) {
+		Audio_File_Close_Stream();
+		return 0;
+	}
+	Mode.store(InputMode::Play, std::memory_order_relaxed);
+	return 1;
+}
+
+void __fastcall StreamerThreadFlush(void)
+{
+	if (Mode.load(std::memory_order_relaxed) == InputMode::Record && fflush(InputFile) != 0) {
+		Audio_File_Close_Stream();
+	}
+}
+
+int __fastcall FUN_0053E720(void)
+{
+	return static_cast<int>(Mode.load(std::memory_order_relaxed));
+}
+
+namespace {
+
+bool Replayable_Message(UINT message)
+{
+	// TranslateMessage can regenerate character messages during playback.
+	// Capture them alongside key messages so the native copies can be ignored.
+	switch (message) {
+		case WM_KEYDOWN:
+		case WM_KEYUP:
+		case WM_SYSKEYDOWN:
+		case WM_SYSKEYUP:
+		case WM_CHAR:
+		case WM_SYSCHAR:
+		case WM_DEADCHAR:
+		case WM_SYSDEADCHAR:
+		case WM_MOUSEMOVE:
+		case WM_LBUTTONDOWN:
+		case WM_LBUTTONUP:
+		case WM_LBUTTONDBLCLK:
+		case WM_RBUTTONDOWN:
+		case WM_RBUTTONUP:
+		case WM_RBUTTONDBLCLK:
+		case WM_MBUTTONDOWN:
+		case WM_MBUTTONUP:
+		case WM_MBUTTONDBLCLK:
+		case WM_XBUTTONDOWN:
+		case WM_XBUTTONUP:
+		case WM_XBUTTONDBLCLK:
+		case WM_MOUSEWHEEL:
+		case WM_MOUSEHWHEEL:
+			return true;
+		default:
+			return false;
+	}
+}
+
+uint32_t Recordable_Window_Index(const MSG & msg)
+{
+	const auto detail = static_cast<uint32_t>(msg.lParam);
+	if (!msg.hwnd || !Replayable_Message(msg.message) || msg.wParam > UINT32_MAX ||
+		(msg.lParam != static_cast<LPARAM>(detail) && msg.lParam != static_cast<int32_t>(detail))) {
+		return 0;
+	}
+
+	HWND * first = InputWindows.get();
+	HWND * end = first + InputWindowCount;
+	HWND * slot = std::find(first + 1, end, msg.hwnd);
+	return slot == end ? 0 : static_cast<uint32_t>(slot - first);
+}
+
+void Write_Input(const InputRecord & record)
+{
+	if (fwrite(&record, sizeof(record), 1, InputFile) != 1) {
+		Audio_File_Close_Stream();
+	}
+}
+
+bool Valid_Input(const InputRecord & record)
+{
+	if (record.Kind == InputKind::Cursor) return record.WindowIndex == 0;
+	return record.Kind == InputKind::Message && record.WindowIndex != 0 &&
+		record.WindowIndex < InputWindowCount && Replayable_Message(record.Message);
+}
+
+bool Read_Input()
+{
+	if (PendingInput) return true;
+
+	InputRecord record;
+	if (fread(&record, sizeof(record), 1, InputFile) != 1 || !Valid_Input(record)) {
+		Audio_File_Close_Stream();
+		return false;
+	}
+	PendingInput = record;
+	return true;
+}
+
+void Set_Input_Cursor(int x, int y)
+{
+	InputCursor = POINT{ x, y };
+	if (MouseCursor) MouseCursor->Set_Mouse_Point(x, y);
+}
+
+void Record_Cursor()
+{
+	POINT point;
+	if (!MouseCursor || !GetCursorPos(&point)) return;
+
+	int x = point.x;
+	int y = point.y;
+	MouseCursor->Convert_Coordinate(x, y);
+	if (InputCursor && InputCursor->x == x && InputCursor->y == y) return;
+
+	Set_Input_Cursor(x, y);
+	Write_Input({ static_cast<uint32_t>(::Frame), static_cast<uint32_t>(MessageLoopCount),
+		InputKind::Cursor, 0, 0, 0, 0, 0, x, y });
+}
+
+bool Peek_Due_Input(MSG * msg, HWND window, UINT filter_min, UINT filter_max, UINT remove)
+{
+	while (Read_Input()) {
+		const InputRecord & record = *PendingInput;
+		if (record.Counter > static_cast<uint32_t>(MessageLoopCount)) return false;
+
+		if (record.Kind == InputKind::Cursor) {
+			Set_Input_Cursor(record.X, record.Y);
+		} else if (HWND target = InputWindows[record.WindowIndex]) {
+			if (window && target != window && !IsChild(window, target)) return false;
+			if ((filter_min || filter_max) && (record.Message < filter_min || record.Message > filter_max)) return false;
+
+			*msg = MSG{ target, record.Message, record.WParamValue, record.LParamBits,
+				record.Time, { record.X, record.Y } };
+			if (remove & PM_REMOVE) PendingInput.reset();
+			return true;
+		}
+		PendingInput.reset();
+	}
+	return false;
+}
+
+int Peek_Playback_Message(MSG * msg, HWND window, UINT filter_min, UINT filter_max, UINT remove)
+{
+	// Check for EOF before touching the live queue.
+	if (!Read_Input()) return 0;
+
+	// Give the recorded input a turn even when live input keeps arriving.
+	for (unsigned remaining = 32; remaining != 0 &&
+		PeekMessageA(msg, window, filter_min, filter_max, remove & ~PM_REMOVE); --remaining) {
+		if (Mode.load(std::memory_order_relaxed) != InputMode::Play) return 0;
+
+		// Leave WM_QUIT in the native queue for the caller's original peek.
+		if (msg->message == WM_QUIT) {
+			Audio_File_Close_Stream();
+			return 0;
+		}
+
+		if (msg->message == WM_KEYDOWN && msg->wParam == VK_ESCAPE) {
+			PeekMessageA(msg, window, filter_min, filter_max, remove | PM_REMOVE);
+			Audio_File_Close_Stream();
+			return 0;
+		}
+
+		if (!Recordable_Window_Index(*msg)) {
+			// The caller must dispatch live control messages. Paint and timer
+			// messages yield to due input, as they can keep refilling the queue.
+			if ((msg->message == WM_PAINT || msg->message == WM_TIMER) &&
+				Peek_Due_Input(msg, window, filter_min, filter_max, remove)) return 1;
+			return !(remove & PM_REMOVE) || PeekMessageA(msg, window, filter_min, filter_max, remove);
+		}
+
+		if (!PeekMessageA(msg, window, filter_min, filter_max, remove | PM_REMOVE)) break;
+	}
+	return Mode.load(std::memory_order_relaxed) == InputMode::Play &&
+		Peek_Due_Input(msg, window, filter_min, filter_max, remove);
+}
+
+}
+
+int __fastcall Peek_Windows_Message(MSG * msg, HWND window, unsigned int filter_min, unsigned int filter_max, unsigned int remove)
+{
+	if (Mode.load(std::memory_order_relaxed) == InputMode::Play) {
+		int result = Peek_Playback_Message(msg, window, filter_min, filter_max, remove);
+		if (result || Mode.load(std::memory_order_relaxed) == InputMode::Play) return result;
+	}
+
+	if (Mode.load(std::memory_order_relaxed) == InputMode::Record) Record_Cursor();
+
+	int result = PeekMessageA(msg, window, filter_min, filter_max, remove);
+	if (result && (remove & PM_REMOVE) && Mode.load(std::memory_order_relaxed) == InputMode::Record) {
+		if (uint32_t index = Recordable_Window_Index(*msg)) {
+			Write_Input({ static_cast<uint32_t>(::Frame), static_cast<uint32_t>(MessageLoopCount),
+				InputKind::Message, index, static_cast<uint32_t>(msg->wParam),
+				static_cast<uint32_t>(msg->lParam), msg->message, msg->time, msg->pt.x, msg->pt.y });
+		}
+	}
+	return result;
+}
+
+int __fastcall Get_Windows_Message(MSG * msg, HWND window, unsigned int filter_min, unsigned int filter_max)
+{
+	// Escape can cancel playback between the caller's preview and removal.
+	const bool playback = Mode.load(std::memory_order_relaxed) == InputMode::Play;
+	int result;
+	do {
+		result = Peek_Windows_Message(msg, window, filter_min, filter_max, PM_REMOVE);
+	} while (!result && !playback);
+	return result && msg->message != WM_QUIT;
+}
+
+void __fastcall Audio_File_Get_Cursor(int * x, int * y)
+{
+	if (InputCursor) {
+		*x = InputCursor->x;
+		*y = InputCursor->y;
+	}
+}
+
+void __fastcall Set_Key_State(int key, bool up)
+{
+	if (FUN_0053E720()) InputKeys[key & 0xff] = up ? 0 : -0x8000;
+}
+
+short __fastcall FUN_0053EC70(int key)
+{
+	if (!FUN_0053E720()) return GetKeyState(key);
+	return InputKeys[key & 0xff];
+}
+
+short __fastcall FUN_0053EC90(int key)
+{
+	if (!FUN_0053E720()) return GetAsyncKeyState(key);
+	return InputKeys[key & 0xff];
+}
+
+#else
+
 // SYNTHETIC: GAMEMD 0x0053DDE0 SYMBOL
 // _$E2
 
@@ -475,6 +834,8 @@ short __fastcall FUN_0053EC90(int key)
 	if (!DAT_00AA0444) return GetAsyncKeyState(key);
 	return DAT_00AA0168[key & 0xff];
 }
+
+#endif
 
 // FUNCTION: GAMEMD 0x0053ECB0
 IPXAddressClass::IPXAddressClass(void)

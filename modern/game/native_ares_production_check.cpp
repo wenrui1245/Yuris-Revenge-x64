@@ -4,8 +4,10 @@
 #include "geometry.h"
 #include "airctype.h"
 #include "builtype.h"
+#include "building.h"
 #include "ccini.h"
 #include "factory.h"
+#include "globals.h"
 #include "house.h"
 #include "houstype.h"
 #include "infatype.h"
@@ -14,8 +16,12 @@
 #include "scenario.h"
 #include "session.h"
 #include "unittype.h"
+#include "unit.h"
 #include <cstdio>
 #include <climits>
+#include <new>
+#include <objidl.h>
+#include <vector>
 
 namespace {
 int failures = 0;
@@ -101,6 +107,177 @@ void UncountedObject(HouseClass& owner, VehicleOrder& type)
     Queue queue(owner, type);
     Check(queue.Add(type) && !queue.Add(type) && queue.factory.Total(&type) == 2,
         "objects absent from ownership counters remain counted by the queue");
+}
+
+bool CopyCounter(CounterClass& from, CounterClass& to)
+{
+    IStream* stream = nullptr;
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream))) return false;
+    const auto saved = from.Save(stream);
+    LARGE_INTEGER zero{};
+    const auto seek = stream->Seek(zero, STREAM_SEEK_SET, nullptr);
+    const auto loaded = SUCCEEDED(saved) && SUCCEEDED(seek) ? to.Load(stream) : E_FAIL;
+    stream->Release();
+    return SUCCEEDED(loaded);
+}
+
+bool LoadCounterValue(CounterClass& counter, int id, int value)
+{
+    std::vector<int> words(static_cast<std::size_t>(id) + 3);
+    words[0] = value; words[1] = id + 1; words[id + 2] = value;
+    IStream* stream = nullptr;
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream))) return false;
+    const auto written = stream->Write(words.data(), static_cast<ULONG>(words.size() * sizeof(int)), nullptr);
+    LARGE_INTEGER zero{};
+    const auto seek = stream->Seek(zero, STREAM_SEEK_SET, nullptr);
+    const auto loaded = SUCCEEDED(written) && SUCCEEDED(seek) ? counter.Load(stream) : E_FAIL;
+    stream->Release();
+    return SUCCEEDED(loaded);
+}
+
+class CounterProbe : public CounterClass {
+public:
+    int Capacity() const { return VectorMax; }
+};
+
+void CounterReads()
+{
+    CounterProbe counter;
+    const int empty = counter.Capacity();
+    Check(counter.Peek(-1) == 0 && counter.Peek(INT_MAX) == 0 && counter.Capacity() == empty,
+        "missing counter reads do not reserve or traverse unseen index ranges");
+    counter.Increment(3);
+    const int capacity = counter.Capacity();
+    Check(counter.Peek(3) == 1 && counter.Peek(INT_MAX) == 0 && counter.Capacity() == capacity,
+        "existing counter reads preserve quantities and allocated capacity");
+}
+
+void DeploymentLimits(HouseClass& owner, HouseTypeClass& country)
+{
+    VehicleOrder core("LIMITCORE"), unrelated("LIMITUNRELATED");
+    BuildingTypeClass deployed("LIMITDEPLOYED");
+    CCINIClass links;
+    links.Put_String(core.Name(), "DeploysInto", deployed.Name());
+    links.Put_String(deployed.Name(), "UndeploysInto", core.Name());
+    Check(core.TechnoTypeClass::Read_INI(links) && deployed.TechnoTypeClass::Read_INI(links) &&
+        core.DeploysInto == &deployed && deployed.UndeploysInto == &core,
+        "native INI loading resolves both transformation type references");
+    CCINIClass overlay;
+    overlay.Put_String(core.Name(), "Name", "Deployment overlay fixture");
+    Check(core.TechnoTypeClass::Read_INI(overlay) && core.DeploysInto == &deployed,
+        "an unrelated map overlay preserves the deployed type reference");
+    core.BuildLimit = deployed.BuildLimit = 1;
+    // A NoInit building provides the real building type without loading map art.
+    auto* building = new (new unsigned char[sizeof(BuildingClass)]{}) BuildingClass(NoInitClass());
+    building->Class = &deployed; building->House = &owner;
+    owner.Tracking_Add(building);
+    Check(owner.Can_Build(&core, true, false) == -1 && owner.FUN_0050B370(&core),
+        "a deployed core exhausts the mobile type's current build limit");
+    Check(owner.Can_Build(&deployed, true, false) == -1 && owner.FUN_0050B370(&deployed),
+        "a deployed core still counts normally towards its building limit");
+    Check(owner.Can_Build(&unrelated, true, false) == 1 && !owner.FUN_0050B370(&unrelated),
+        "unrelated types retain their independent limits");
+    owner.Tracking_Remove(building);
+    Check(owner.Can_Build(&core, true, false) == 1 && !owner.FUN_0050B370(&core),
+        "destroying the deployed form restores the mobile build slot");
+    {
+        Product mobile(core, owner, RTTI_UNIT);
+        Check(owner.Can_Build(&deployed, true, false) == -1 && owner.FUN_0050B370(&deployed),
+            "a mobile core exhausts its undeployable building's limit");
+        core.BuildLimit = 2; deployed.BuildLimit = 1;
+        Check(owner.Can_Build(&core, true, false) == 1 && owner.Can_Build(&deployed, true, false) == -1,
+            "each form keeps its own configured limit against the combined count");
+        owner.Tracking_Add(building);
+        Check(owner.Can_Build(&core, true, false) == -1 && owner.FUN_0050B370(&core),
+            "mixed mobile and deployed forms both consume the limit");
+        core.BuildLimit = deployed.BuildLimit = -2;
+        Check(owner.Can_Build(&core, true, false) == 1 && owner.Can_Build(&deployed, true, false) == 1,
+            "negative limits do not substitute current quantities for production history");
+        owner.PUQuantity.Increment(core.HeapID); owner.PUQuantity.Increment(core.HeapID);
+        Check(owner.Can_Build(&core, true, false) == 0 && owner.FUN_0050B370(&core) &&
+            owner.Can_Build(&deployed, true, false) == 1,
+            "negative lifetime counters remain specific to the original product type");
+        owner.PUQuantity.Clear(); owner.Tracking_Remove(building);
+    }
+    Check(owner.Can_Build(&deployed, true, false) == 1 && !owner.FUN_0050B370(&deployed),
+        "removing the last mobile form restores building availability");
+    core.BuildLimit = 3; deployed.BuildLimit = 3; owner.Tracking_Add(building);
+    {
+        Queue queue(owner, core);
+        Check(queue.Add(core) && !queue.Add(core) && queue.factory.Total(&core) == 2,
+            "a deployed form reserves one slot while mobile orders use the remaining slots");
+        core.BuildLimit = 2;
+        Check(owner.Can_Build(&core, true, true) == 1 && owner.Can_Build(&core, true, false) == -1,
+            "in-progress production remains visible when the combined limit is reached");
+        HouseClass restored(&country);
+        Check(CopyCounter(owner.UQuantity, restored.UQuantity) && CopyCounter(owner.BQuantity, restored.BQuantity) &&
+            restored.Can_Build(&core, true, false) == -1 && restored.FUN_0050B370(&core),
+            "native counter save/load preserves the combined deployment limit");
+        core.BuildLimit = 3;
+        Check(queue.factory.Remove_From_Queue(&core) && !owner.FUN_0050B370(&core),
+            "cancelling a queued mobile order restores one combined-count slot");
+    }
+    core.BuildLimit = deployed.BuildLimit = 1;
+    HouseClass capturedBy(&country);
+    owner.Tracking_Remove(building); building->House = &capturedBy; capturedBy.Tracking_Add(building);
+    Check(!owner.FUN_0050B370(&core) && capturedBy.FUN_0050B370(&core),
+        "capture moves the deployed contribution between house counters");
+    capturedBy.Tracking_Remove(building); building->House = &owner;
+    core.DeploysInto = nullptr;
+    {
+        Product mobile(core, owner, RTTI_UNIT);
+        Check(owner.FUN_0050B370(&deployed), "the building uses its own UndeploysInto link independently");
+    }
+    deployed.UndeploysInto = nullptr; core.DeploysInto = &deployed; owner.Tracking_Add(building);
+    Check(owner.FUN_0050B370(&core), "the vehicle uses its own DeploysInto link independently");
+    owner.Tracking_Remove(building);
+    core.DeploysInto = nullptr;
+    Check(!owner.FUN_0050B370(&core) && !owner.FUN_0050B370(&deployed),
+        "missing transformation links fall back to ordinary type counts");
+    core.DeploysInto = &deployed; deployed.UndeploysInto = &core;
+    core.BuildLimit = deployed.BuildLimit = INT_MAX;
+    {
+        HouseClass huge(&country);
+        Check(LoadCounterValue(huge.UQuantity, core.HeapID, INT_MAX) &&
+            LoadCounterValue(huge.BQuantity, deployed.HeapID, INT_MAX) &&
+            huge.Can_Build(&core, true, false) == -1 && huge.Can_Build(&deployed, true, false) == -1 &&
+            huge.FUN_0050B370(&core) && huge.FUN_0050B370(&deployed),
+            "combined counters cannot wrap a large positive limit into availability");
+    }
+    core.BuildLimit = deployed.BuildLimit = INT_MIN;
+    {
+        HouseClass huge(&country);
+        Check(LoadCounterValue(huge.PBQuantity, deployed.HeapID, INT_MAX) &&
+            huge.Can_Build(&deployed, true, false) == 1 && !huge.FUN_0050B370(&deployed),
+            "the minimum signed building limit uses a wide lifetime magnitude");
+        Check(LoadCounterValue(huge.PUQuantity, core.HeapID, INT_MAX), "prepare the last mobile lifetime reservation");
+        Queue queue(huge, core);
+        Check(huge.Can_Build(&core, true, false) == 1 && !queue.Add(core),
+            "the last pending order reaches the wide mobile lifetime limit without overflow");
+    }
+}
+
+void HijackerAudit(HouseClass& owner, HouseTypeClass& country)
+{
+    InfantryOrder thief("LIMITTHIEF"); VehicleOrder stolenType("LIMITSTOLEN");
+    thief.IsVehicleThief = true; thief.BuildLimit = 1;
+    auto* stolen = new (new unsigned char[sizeof(UnitClass)]{}) UnitClass(NoInitClass());
+    stolen->Class = &stolenType; stolen->House = &owner;
+    stolen->EnteredByInfType = static_cast<InfantryType>(thief.HeapID);
+    Units.Add(stolen);
+    Check(owner.Can_Build(&thief, true, false) == -1 && owner.FUN_0050B370(&thief),
+        "the existing hijacker behavior counts passengers hidden inside stolen vehicles");
+    HouseClass other(&country); stolen->House = &other;
+    Check(owner.Can_Build(&thief, true, false) == 1 && !owner.FUN_0050B370(&thief) && other.FUN_0050B370(&thief),
+        "hijacker ownership follows the current stolen vehicle owner");
+    stolen->House = &owner; thief.BuildLimit = 2;
+    {
+        Product infantry(thief, owner, RTTI_INFANTRY);
+        Check(owner.Can_Build(&thief, true, false) == -1 && owner.FUN_0050B370(&thief),
+            "visible and hidden hijackers both consume their shared type limit");
+    }
+    Units.Delete(stolen);
+    Check(!owner.FUN_0050B370(&thief), "removing a stolen vehicle releases its hidden hijacker contribution");
 }
 }
 
@@ -216,6 +393,9 @@ int main()
     padPlane.BuildLimit = 0;
     owner.AirportDocks = 8;
     Check(owner.FUN_0050B370(&padPlane), "spare docks cannot override an explicit zero limit");
+    DeploymentLimits(owner, country);
+    HijackerAudit(owner, country);
+    CounterReads();
     std::printf("production failures=%d\n", failures);
     return failures ? 1 : 0;
 }

@@ -84,7 +84,7 @@ Antares 提供原版地址和行为线索。每项改动仍需核对当前引擎
 | 项目 | 状态与入口 |
 | --- | --- |
 | [BuildLimit and Queues](https://ares-developers.github.io/Ares-docs/bugfixes/type2/buildlimitqueues.html) | 已实现。`HouseClass::FUN_0050B370` 在正数上限下只扣除已登记到本方数量统计的当前生产对象，保留排队、暂停及完成待出厂时的唯一计数。 |
-| [Unit Instances Not Counting Towards BuildLimit](https://ares-developers.github.io/Ares-docs/bugfixes/type2/unitinstancesnotcountingtowardsbuildlimit.html) 中的机场飞机 | 已实现该子项。`AirportBound` 同时检查机位与类型数量上限；有空机位不再绕过正数、负数或零上限。部署/收起形态的联合计数仍待后续移植，未将整个目录项标为完成。 |
+| [Unit Instances Not Counting Towards BuildLimit](https://ares-developers.github.io/Ares-docs/bugfixes/type2/unitinstancesnotcountingtowardsbuildlimit.html) 中的机场飞机 | 已实现该子项。`AirportBound` 同时检查机位与类型数量上限；有空机位不再绕过正数、负数或零上限。部署/收起形态和劫持者的后续核对见第三批。 |
 
 负数 `BuildLimit` 继续按已生产数量加全部待生产订单判断，不能套用正数的扣除方式。当前对象类型不同、未登记、`DontScore` 或 `Insignificant` 时不扣除队列中的当前对象。机场机位计算仍使用所有 `PadAircraft` 的在场数量和完整待生产队列，不使用数量上限的扣除结果。
 
@@ -106,6 +106,20 @@ v145 x64 `RelWithDebInfo` 完整构建无警告，35 项 CTest、原有 83 项�
 新增 50 项建筑专项包括完整建筑列表为空时的缓存查询、较早建成的升级宿主、重复槽、移除升级、类型失效、变更所属方、清理、重复读档重建、失败出口及回调撤销候选。额外复现并修正玩家产线将出厂等待误当失败的问题：`HouseClass::Place_Object` 收到等待状态时保留已完成产品，不退款删除。出厂末端由受控回调模拟，真实地图放置和完整路径由实机验收覆盖。
 
 交付验证：v145 x64 `RelWithDebInfo` 完整程序和测试目标构建无警告；35 项 CTest 与三组共 196 项原生专项全部通过。对修改的原有 C++ 源文件和头文件进行条件分支剥离及词法比较，确认旧 x86 分支的有效代码保持不变。
+
+### 3.1 第三批：部署与收起形态的建造上限
+
+完成 [Unit Instances Not Counting Towards BuildLimit](https://ares-developers.github.io/Ares-docs/bugfixes/type2/unitinstancesnotcountingtowardsbuildlimit.html) 的部署/收起子项，并核对原有劫持者计数。机场飞机子项已在首批完成。
+
+- 车辆的正数 `BuildLimit` 使用本方该车辆数量加其 `DeploysInto` 建筑数量；建筑使用本方该建筑数量加其 `UndeploysInto` 车辆数量。建造资格和侧边栏/入队入口共用此规则。每个类型保留自己的上限值，按自身配置的直接转换引用取数，不搜索反向引用或递归合并其他类型。
+- 负数限额继续使用原类型的历史产量与待生产订单；部署形态的当前数量不会替代历史产量。车辆、建筑的合并计数、队列加法和负数限额取绝对值使用 64 位中间值，处理大数量相加以及 `INT_MIN` 边界。
+- 新增 `CounterClass::Peek` 只读入口，缺失下标直接返回零。额外的形态统计只做至多两次下标读取，不新增遍历、缓存、索引维护或对象状态。普通建筑前置条件也改用该入口，避免只为读零值而触发 `Value` 的延迟扩容和清零。既有前置条款、生产中项目检查和队列逻辑仍按各自原有流程执行。
+- 捕获、销毁、转换和读档继续依赖原有数量登记与恢复入口，无须额外缓存失效处理。没有增加对象字段或改变存档布局版本；专项覆盖原生数量计数的存读往返，完整部署动作及整局存读档仍由实机验收覆盖。
+- 劫持者子项已具备：藏在被劫车辆内的步兵按车辆当前所属方计数。专项覆盖显式步兵与隐藏劫持者相加、所属方变化及车辆移除。本批保留该既有实现，没有新增单位遍历；其旧查询热点作为后续性能优化项处理。
+
+生产专项从 63 项扩展至 95 项，新增 32 项包括 INI 引用解析、地图覆盖、两种形态混合、各自不同上限、单向与缺省引用、排队及取消、捕获、原生计数存读、只读不扩容、整数边界和劫持者行为。旧实现已复现部署后绕过上限及入队名额错误，修正后的生产专项通过。
+
+交付验证：本批行为已与用户指定的本地 Ares 3.0p1 同名页面复核。v145 x64 `RelWithDebInfo` 完整构建无警告，35 项 CTest 与三组共 228 项原生专项全部通过；旧 x86 条件分支的有效代码保持不变。本批没有增加对象字段或存档状态，继续使用 `0x64000003` 布局。
 
 ### 4. 连续验收
 

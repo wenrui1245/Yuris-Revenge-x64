@@ -864,11 +864,23 @@ HouseStaticClass::HouseStaticClass(void) :
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static std::int64_t Count_Deployment_Forms(HouseClass const & house, TechnoTypeClass const * type)
+{
+	if (type->Fetch_RTTI() == RTTI_UNITTYPE) {
+		std::int64_t count = house.UQuantity.Peek(type->Fetch_Heap_ID());
+		if (type->DeploysInto != NULL) count += house.BQuantity.Peek(type->DeploysInto->Fetch_Heap_ID());
+		return count;
+	}
+	std::int64_t count = house.BQuantity.Peek(type->Fetch_Heap_ID());
+	if (type->UndeploysInto != NULL) count += house.UQuantity.Peek(type->UndeploysInto->Fetch_Heap_ID());
+	return count;
+}
+
 bool HouseClass::Has_Building_Prerequisite(int type) const
 {
 	if (type < 0 || type >= BuildingTypes.Count() || BuildingTypes[type] == NULL) return false;
 	return BuildingTypes[type]->PowersUpBuilding[0] != '\0'
-		? BuildingIndex::HasUpgrade(this, type) : ABQuantity.Value(type) > 0;
+		? BuildingIndex::HasUpgrade(this, type) : ABQuantity.Peek(type) > 0;
 }
 #endif
 
@@ -1072,9 +1084,17 @@ classify:
 	switch (type->Fetch_RTTI()) {
 		case RTTI_UNITTYPE: {
 			int limit = ttype->BuildLimit;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (limit <= 0 && PUQuantity.Peek(type->Fetch_Heap_ID()) >= -static_cast<std::int64_t>(limit)) return(0);
+#else
 			if (ttype->BuildLimit <= 0 && PUQuantity.Value(type->Fetch_Heap_ID()) >= abs(limit)) return(0);
+#endif
 			if (limit <= 0) return(1);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto count = Count_Deployment_Forms(*this, ttype);
+#else
 			int count = UQuantity.Value(type->Fetch_Heap_ID());
+#endif
 			if (count < ttype->BuildLimit) {
 				return(1);
 			}
@@ -1117,9 +1137,17 @@ classify:
 
 		case RTTI_BUILDINGTYPE: {
 			int limit = ttype->BuildLimit;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (limit <= 0 && PBQuantity.Peek(type->Fetch_Heap_ID()) >= -static_cast<std::int64_t>(limit)) return(0);
+#else
 			if (ttype->BuildLimit <= 0 && PBQuantity.Value(type->Fetch_Heap_ID()) >= abs(limit)) return(0);
+#endif
 			if (limit <= 0) return(1);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto count = Count_Deployment_Forms(*this, ttype);
+#else
 			int count = BQuantity.Value(type->Fetch_Heap_ID());
+#endif
 			if (count < ttype->BuildLimit) {
 				return(1);
 			}
@@ -7736,12 +7764,20 @@ bool HouseClass::FUN_0050B370(TechnoTypeClass const * type)
 	switch (type->Fetch_RTTI()) {
 		case RTTI_UNITTYPE:
 			if (type->BuildLimit <= 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (static_cast<std::int64_t>(queued) + PUQuantity.Peek(type->Fetch_Heap_ID()) >= -static_cast<std::int64_t>(type->BuildLimit)) {
+#else
 				if (queued + PUQuantity.Value(type->Fetch_Heap_ID()) >= abs(type->BuildLimit)) {
+#endif
 					return(true);
 				}
 			}
 			if (type->BuildLimit > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (queued + Count_Deployment_Forms(*this, type) >= type->BuildLimit) {
+#else
 				if (queued + UQuantity.Value(type->Fetch_Heap_ID()) >= type->BuildLimit) {
+#endif
 					return(true);
 				}
 			}
@@ -7773,12 +7809,20 @@ bool HouseClass::FUN_0050B370(TechnoTypeClass const * type)
 
 		case RTTI_BUILDINGTYPE:
 			if (type->BuildLimit <= 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (static_cast<std::int64_t>(queued) + PBQuantity.Peek(type->Fetch_Heap_ID()) >= -static_cast<std::int64_t>(type->BuildLimit)) {
+#else
 				if (queued + PBQuantity.Value(type->Fetch_Heap_ID()) >= abs(type->BuildLimit)) {
+#endif
 					return(true);
 				}
 			}
 			if (type->BuildLimit > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (queued + Count_Deployment_Forms(*this, type) >= type->BuildLimit) {
+#else
 				if (queued + BQuantity.Value(type->Fetch_Heap_ID()) >= type->BuildLimit) {
+#endif
 					return(true);
 				}
 			}

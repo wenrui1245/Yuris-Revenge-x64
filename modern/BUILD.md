@@ -4,10 +4,10 @@ The game port targets x64. The original x86 engine is the behavioral
 reference. The Win32 CMake preset runs the existing standalone comparisons.
 
 Install Visual Studio 2026 with the Desktop development with C++ workload,
-the v145 toolset for x86 and x64, and a Windows SDK. Use CMake 4.2 or newer.
-The x64 preset builds the Bink helper with the x86 toolset, so it needs both
-architectures installed. In Developer PowerShell, use `cmake --version` and
-`cmake --list-presets` to check the CMake installation.
+the v145 toolset for each architecture you plan to build, and a Windows SDK.
+Use CMake 4.2 or newer. In Developer PowerShell, use `cmake --version` and
+`cmake --list-presets` to check the CMake installation. See the
+[native Bink setup](README.md) to enable Bink playback in the x64 build.
 
 From the repository root, prepare the reference headers at the revision used
 by the original build. This is the only reference checkout needed for the
@@ -44,8 +44,7 @@ Use a separate directory for each architecture.
 At `dff6501b`, both presets configured and built from empty directories with
 Visual Studio 2026, MSVC 19.51.36263.0, Windows SDK 10.0.26100.0, and
 CMake 4.3.1-msvc1. Each Release configuration passed all five CTest tests.
-The x64 build also produced the Win32 Bink helper.
+The x64 build at that revision also produced the Win32 Bink helper.
 
-These tests require no retail executable, game resources, Bink DLL, or Syringe.
-They verify the current CMake targets. The game executable still needs a
-complete modern link and startup test.
+These tests ran without a retail executable, game resources, a Bink DLL, or
+Syringe. They covered the standalone CMake targets available at that revision.

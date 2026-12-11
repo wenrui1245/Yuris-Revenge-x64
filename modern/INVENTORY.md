@@ -1,10 +1,9 @@
 # Modern build source inventory
 
 This inventory compares the reconstructed game inputs under `src/` with
-the Release targets that CMake actually configures for v145. It includes
-the separate Win32 Bink worker built by the x64 preset. The source list
-uses the CMake File API, so conditional target sources are reported for
-the architecture that selects them.
+the Release targets that CMake actually configures for v145. The CMake
+File API reports the sources selected in each of the Win32 and x64
+configurations.
 
 ## Generate the inventory
 
@@ -15,7 +14,6 @@ Run the query preparation before configuring. Python 3.10 or newer is sufficient
 python modern/source_inventory.py --prepare
 cmake --preset v145-win32
 cmake --preset v145-x64
-cmake --build --preset v145-x64 --target yr_bink_worker_x86
 python modern/source_inventory.py --output build/source-inventory.json
 ```
 
@@ -29,8 +27,8 @@ architecture before reporting the sources. The JSON has two sections.
   compile target in these builds. The optional `replacement_paths` field
   describes existing replacements at the function or feature level.
 - `configured_targets` lists the compiled inputs and emitted link-library
-  fragments for each library, test executable and Bink worker. Use the
-  target names to distinguish core coverage from files compiled only for
+  fragments for each configured library and executable. Use the target
+  names to distinguish core coverage from files compiled only for
   tests. Target membership describes configuration. Build results and
   unresolved symbols require separate diagnostics. The
   [full compile probe](COMPILE-PROBE.md) records build results by input.
@@ -45,8 +43,7 @@ architecture before reporting the sources. The JSON has two sections.
 
 These counts describe the initial inventory at `aaf93319`. The x64
 configuration now also provides [`yr_game_x64`](game/CMakeLists.txt) as an
-explicit target outside the default build. The Bink worker compiles
-`modern/bink/worker.cpp` for Win32. Regenerate the JSON for current counts.
+explicit target outside the default build. Regenerate the JSON for current counts.
 
 ## Resources and libraries for the game link
 
@@ -65,8 +62,8 @@ explicit target outside the default build. The Bink worker compiles
   verification. See the [original link configuration](../tools/exelink/link.py)
   and [import list](../tools/exelink/link_diag.py).
 - The original Bink import library is generated from
-  `tools/exelink/binkw32.def`. The modern x64 configuration has an x64
-  client and a separate Win32 worker that loads the user's `BINKW32.DLL`.
-  The generated inventory shows the worker's DirectSound link and the
-  modern CMake targets' current SDK link entries. Dynamic runtime dependencies
-  require a separate audit.
+  `tools/exelink/binkw32.def`. The x64 configuration reports
+  `modern/bink/unavailable.cpp` by default. Configure x64 with
+  `FFmpeg_ROOT` to report the native decoder and audio sources and their
+  link-library entries. See the [native Bink setup](README.md) for the
+  required runtime DLLs.

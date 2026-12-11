@@ -1,250 +1,400 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "bridge.h"
+#include "audio.h"
+#include "wwfile.h"
 
+#include <algorithm>
 #include <chrono>
-#include <memory>
-#include <objbase.h>
-#include <string>
-#include <vector>
+#include <cstdio>
+#include <limits>
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/imgutils.h>
+#include <libswscale/swscale.h>
+}
 
 namespace LegacyBink {
 namespace {
 
-thread_local std::string lastError;
+using Clock = std::chrono::steady_clock;
+
+thread_local const char* lastError = "";
+
+struct CodecDeleter {
+    void operator()(AVCodecContext* codec) const { avcodec_free_context(&codec); }
+};
+
+using Codec = std::unique_ptr<AVCodecContext, CodecDeleter>;
+
+Codec OpenCodec(const AVCodecParameters* parameters)
+{
+    const auto* decoder = avcodec_find_decoder(parameters->codec_id);
+    if (!decoder) return {};
+    Codec codec(avcodec_alloc_context3(decoder));
+    if (!codec || avcodec_parameters_to_context(codec.get(), parameters) < 0) return {};
+    // Bink has one video packet per frame. Decode in sequence without frame-thread delay.
+    codec->thread_count = 1;
+    if (avcodec_open2(codec.get(), decoder, nullptr) < 0) return {};
+    return codec;
+}
 
 struct Movie : BinkInfo {
-    OwnedHandle process;
-    OwnedHandle pipe;
-    OwnedHandle event;
-    const unsigned char* pixels{};
-    std::uint32_t cachedFormat{};
-    std::chrono::steady_clock::time_point nextWait{};
-    bool decoded{};
-    bool live = true;
+    std::unique_ptr<FileClass> file;
+    int size{};
+    int position{};
+    AVIOContext* io{};
+    AVFormatContext* input{};
+    int videoIndex{-1};
+    int audioIndex{-1};
+    Codec videoCodec;
+    Codec audioCodec;
+    std::unique_ptr<Audio> audio;
+    std::int64_t audioPosition{};
+    std::int64_t audioStart{};
+    AVPacket* packet{av_packet_alloc()};
+    AVFrame* videoFrame{av_frame_alloc()};
+    AVFrame* audioFrame{av_frame_alloc()};
+    AVFrame* pixels{av_frame_alloc()};
+    SwsContext* scaler{};
+    AVPixelFormat cachedFormat{AV_PIX_FMT_NONE};
+
+    Clock::time_point start{};
+    Clock::time_point pausedAt{};
+    unsigned int startFrame{1};
+    bool started{};
+    bool paused{};
+    bool failed{};
 
     ~Movie()
     {
-        pipe.Reset();
-        if (process && WaitForSingleObject(process.Get(), 2000) == WAIT_TIMEOUT) {
-            TerminateProcess(process.Get(), 1);
+        sws_freeContext(scaler);
+        av_frame_free(&pixels);
+        av_frame_free(&audioFrame);
+        av_frame_free(&videoFrame);
+        av_packet_free(&packet);
+        avformat_close_input(&input);
+        if (io) av_freep(&io->buffer);
+        avio_context_free(&io);
+    }
+
+    static int Read(void* opaque, std::uint8_t* data, int bytes)
+    {
+        auto& movie = *static_cast<Movie*>(opaque);
+        bytes = (std::min)(bytes, movie.size - movie.position);
+        if (bytes == 0) return AVERROR_EOF;
+        const int count = movie.file->Read(data, bytes);
+        if (count <= 0 || count > bytes) return AVERROR(EIO);
+        movie.position += count;
+        return count;
+    }
+
+    static std::int64_t Seek(void* opaque, std::int64_t offset, int whence)
+    {
+        auto& movie = *static_cast<Movie*>(opaque);
+        switch (whence & ~AVSEEK_FORCE) {
+            case AVSEEK_SIZE: return movie.size;
+            case SEEK_SET: break;
+            case SEEK_CUR:
+                if (offset < -movie.position || offset > movie.size - movie.position) return AVERROR(EINVAL);
+                offset += movie.position;
+                break;
+            case SEEK_END:
+                if (offset < -movie.size || offset > 0) return AVERROR(EINVAL);
+                offset += movie.size;
+                break;
+            default: return AVERROR(EINVAL);
         }
-        if (pixels) UnmapViewOfFile(pixels);
+        if (offset < 0 || offset > movie.size) return AVERROR(EINVAL);
+        if (movie.file->Seek(static_cast<int>(offset), SEEK_SET) != offset) return AVERROR(EIO);
+        movie.position = static_cast<int>(offset);
+        return offset;
     }
 
-    bool Start()
+    const char* Init(bool audioEnabled)
     {
-        std::wstring path(32768, L'\0');
-        const DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
-        if (!length || length == path.size()) return false;
-        path.resize(length);
-        path.resize(path.find_last_of(L"\\") + 1);
-        path += L"yr_bink_worker.exe";
+        if (!file || !file->Is_Open() || (size = file->Size()) <= 0 || file->Seek(0, SEEK_SET) != 0) {
+            return "Could not open the Bink movie stream.";
+        }
+        if (!packet || !videoFrame || !audioFrame || !pixels) return "Could not allocate Bink decoder state.";
+        constexpr int bufferSize = 32 * 1024;
+        auto* buffer = static_cast<std::uint8_t*>(av_malloc(bufferSize));
+        if (!buffer) return "Could not allocate the Bink input buffer.";
+        io = avio_alloc_context(buffer, bufferSize, 0, this, Read, nullptr, Seek);
+        if (!io) {
+            av_free(buffer);
+            return "Could not allocate the Bink input stream.";
+        }
+        input = avformat_alloc_context();
+        if (!input) return "Could not allocate the Bink format context.";
+        input->pb = io;
+        input->flags |= AVFMT_FLAG_CUSTOM_IO;
+        input->format_whitelist = av_strdup("bink");
+        if (!input->format_whitelist) return "Could not restrict the input format to Bink.";
+        if (avformat_open_input(&input, nullptr, nullptr, nullptr) < 0) {
+            return "Could not read the Bink movie header.";
+        }
+        videoIndex = av_find_best_stream(input, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+        if (videoIndex < 0) return "The movie has no supported Bink video stream.";
+        const auto& stream = *input->streams[videoIndex];
+        const auto& video = *stream.codecpar;
+        if (video.codec_id != AV_CODEC_ID_BINKVIDEO) return "The movie requires an unsupported Bink video decoder.";
+        const auto rate = stream.avg_frame_rate;
+        // The Bink demuxer reports one unit per video frame in stream.duration.
+        if (stream.duration <= 0 || stream.duration >= (std::numeric_limits<unsigned int>::max)()
+            || rate.num <= 0 || rate.den <= 0
+            || 1000LL * rate.den / rate.num > (std::numeric_limits<int>::max)()
+            || video.width <= 0 || video.height <= 0
+            || av_image_check_size(video.width, video.height, 0, nullptr) < 0) {
+            return "Invalid Bink dimensions, frame count, or frame rate.";
+        }
+        videoCodec = OpenCodec(&video);
+        if (!videoCodec) return "Could not open the native Bink video decoder.";
 
-        GUID guid{};
-        wchar_t id[40]{};
-        if (FAILED(CoCreateGuid(&guid)) || !StringFromGUID2(guid, id, 40)) return false;
-        const std::wstring pipeName = std::wstring(L"\\\\.\\pipe\\yr-bink-") + id;
-        pipe.Reset(CreateNamedPipeW(pipeName.c_str(),
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-            1, 4096, 4096, 0, nullptr));
-        if (!pipe) return false;
-
-        SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
-        OwnedHandle childPipe(CreateFileW(pipeName.c_str(), GENERIC_READ | GENERIC_WRITE,
-            0, &inherit, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr));
-        if (!childPipe) return false;
-
-        event.Reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
-        if (!event) return false;
-
-        SIZE_T attributeBytes = 0;
-        InitializeProcThreadAttributeList(nullptr, 1, 0, &attributeBytes);
-        if (!attributeBytes) return false;
-        std::vector<unsigned char> attributeStorage(attributeBytes);
-        STARTUPINFOEXW startup{};
-        startup.StartupInfo.cb = sizeof(startup);
-        startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeStorage.data());
-        if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &attributeBytes)) return false;
-        HANDLE inherited = childPipe.Get();
-        PROCESS_INFORMATION created{};
-        std::wstring command = L"\"" + path + L"\" " + std::to_wstring(Handle_Value(inherited));
-        const BOOL launched = UpdateProcThreadAttribute(startup.lpAttributeList, 0,
-            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &inherited, sizeof(inherited), nullptr, nullptr)
-            && CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, TRUE,
-                EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW, nullptr, nullptr,
-                &startup.StartupInfo, &created);
-        DeleteProcThreadAttributeList(startup.lpAttributeList);
-        if (!launched) return false;
-        CloseHandle(created.hThread);
-        process.Reset(created.hProcess);
-        return true;
+        Width = video.width;
+        Height = video.height;
+        Frames = static_cast<unsigned int>(stream.duration);
+        FrameNum = 1;
+        FrameRate = rate.num;
+        FrameRateDiv = rate.den;
+        if (audioEnabled) {
+            for (unsigned int index = 0; index < input->nb_streams; ++index) {
+                const auto* parameters = input->streams[index]->codecpar;
+                if (parameters->codec_type != AVMEDIA_TYPE_AUDIO) continue;
+                audioCodec = OpenCodec(parameters);
+                auto sink = std::make_unique<Audio>();
+                if (audioCodec && sink->Open(audioCodec->sample_rate, audioCodec->ch_layout.nb_channels)) {
+                    audioIndex = static_cast<int>(index);
+                    sink->Pause(true);
+                    audio = std::move(sink);
+                }
+                // Bink plays the first track by default; the others are alternate tracks.
+                break;
+            }
+        }
+        return nullptr;
     }
 
-    bool Transfer(void* buffer, DWORD size, bool writing)
+    bool Fail(const char* error)
     {
-        auto* bytes = static_cast<unsigned char*>(buffer);
-        while (size) {
-            OVERLAPPED io{};
-            io.hEvent = event.Get();
-            ResetEvent(io.hEvent);
-            DWORD count = 0;
-            BOOL ok = writing ? WriteFile(pipe.Get(), bytes, size, &count, &io)
-                              : ReadFile(pipe.Get(), bytes, size, &count, &io);
-            if (!ok && GetLastError() == ERROR_IO_PENDING) {
-                ok = GetOverlappedResultEx(pipe.Get(), &io, &count, 10000, FALSE);
-                if (!ok) {
-                    CancelIoEx(pipe.Get(), &io);
-                    GetOverlappedResult(pipe.Get(), &io, &count, TRUE);
+        lastError = error;
+        failed = true;
+        audio.reset();
+        return false;
+    }
+
+    void DecodeAudio()
+    {
+        if (packet->pts != AV_NOPTS_VALUE) {
+            audioPosition = av_rescale_q(packet->pts, input->streams[audioIndex]->time_base,
+                AVRational{1, audioCodec->sample_rate});
+        }
+        int status = avcodec_send_packet(audioCodec.get(), packet);
+        if (status >= 0) {
+            while ((status = avcodec_receive_frame(audioCodec.get(), audioFrame)) >= 0) {
+                const int samples = audioFrame->nb_samples;
+                const auto skip = static_cast<int>(std::clamp(audioStart - audioPosition, std::int64_t{0},
+                    static_cast<std::int64_t>(samples)));
+                const bool submitted = skip == samples || audio->Submit(*audioFrame, skip);
+                audioPosition += samples;
+                av_frame_unref(audioFrame);
+                if (!submitted) {
+                    audio.reset();
+                    return;
                 }
             }
-            if (!ok || !count) return false;
-            bytes += count;
-            size -= count;
         }
-        return true;
+        if (status != AVERROR(EAGAIN) || !audio->Commit()) audio.reset();
     }
 
-    bool Call(Request request, Reply& reply)
+    bool Decode(bool display)
     {
-        if (!live) return false;
-        const bool received = Transfer(&request, sizeof(request), true)
-            && Transfer(&reply, sizeof(reply), false) && reply.version == protocolVersion;
-        if (!received || !reply.ok) {
-            lastError = received ? reply.error : "Bink playback process stopped responding.";
-            live = false;
-            FrameNum = Frames;
-            cachedFormat = 0;
-            return false;
+        while (av_read_frame(input, packet) >= 0) {
+            const int stream = packet->stream_index;
+            if (audio && stream == audioIndex) DecodeAudio();
+            if (stream != videoIndex) {
+                av_packet_unref(packet);
+                continue;
+            }
+
+            const int sent = avcodec_send_packet(videoCodec.get(), packet);
+            av_packet_unref(packet);
+            if (sent < 0 || avcodec_receive_frame(videoCodec.get(), videoFrame) < 0) {
+                return Fail("Could not decode the next Bink video frame.");
+            }
+            if (videoFrame->width != Width || videoFrame->height != Height) {
+                return Fail("Unexpected dimensions in a Bink video frame.");
+            }
+            if (!display) av_frame_unref(videoFrame);
+            cachedFormat = AV_PIX_FMT_NONE;
+            return true;
         }
-        static_cast<BinkInfo&>(*this) = reply.info;
-        return true;
+        return Fail("The Bink movie ended before its declared frame count.");
     }
 
-    bool Call(Request request)
+    bool Due(double grace = 0) const
     {
-        Reply reply;
-        return Call(request, reply);
+        if (!started) return true;
+        const auto elapsed = std::chrono::duration<double>(Clock::now() - start).count();
+        return elapsed >= static_cast<double>(FrameNum - startFrame) * FrameRateDiv / FrameRate + grace;
     }
 
-    bool Duplicate(HANDLE handle, std::uint32_t& value) const
+    const unsigned char* Pixels(AVPixelFormat format, int& pitch)
     {
-        HANDLE remote = nullptr;
-        if (!DuplicateHandle(GetCurrentProcess(), handle, process.Get(), &remote, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
-            return false;
+        if (!videoFrame->data[0]) return nullptr;
+        if (cachedFormat != format) {
+            if (pixels->format != format || !pixels->data[0]) {
+                av_frame_unref(pixels);
+                pixels->format = format;
+                pixels->width = Width;
+                pixels->height = Height;
+                if (av_frame_get_buffer(pixels, 32) < 0) return nullptr;
+            }
+            scaler = sws_getCachedContext(scaler, Width, Height, static_cast<AVPixelFormat>(videoFrame->format),
+                Width, Height, format, SWS_BILINEAR, nullptr, nullptr, nullptr);
+            if (!scaler) return nullptr;
+            const auto* matrix = sws_getCoefficients(SWS_CS_ITU601);
+            const int fullRange = videoFrame->color_range == AVCOL_RANGE_JPEG;
+            if (sws_setColorspaceDetails(scaler, matrix, fullRange, matrix, 1, 0, 1 << 16, 1 << 16) < 0
+                || sws_scale(scaler, videoFrame->data, videoFrame->linesize, 0, Height,
+                    pixels->data, pixels->linesize) != Height) {
+                return nullptr;
+            }
+            cachedFormat = format;
         }
-        value = Handle_Value(remote);
-        return true;
+        pitch = pixels->linesize[0];
+        return pixels->data[0];
     }
 };
 
 } // namespace
 
-BinkInfo* Open(HANDLE file, std::uint64_t offset, HWND audioWindow)
+BinkInfo* Open(std::unique_ptr<FileClass> file, bool audioEnabled)
 {
-    lastError.clear();
-    if (!file || file == INVALID_HANDLE_VALUE) {
-        lastError = "Could not open Bink movie file.";
-        return nullptr;
-    }
     auto movie = std::make_unique<Movie>();
-    if (!movie->Start()) {
-        lastError = "Could not start yr_bink_worker.exe beside the game executable.";
+    movie->file = std::move(file);
+    if (const auto* error = movie->Init(audioEnabled)) {
+        lastError = error;
         return nullptr;
     }
-    Request open{protocolVersion, Command::Open};
-    open.b = static_cast<std::uint32_t>(offset);
-    open.c = static_cast<std::uint32_t>(offset >> 32);
-    open.d = Handle_Value(audioWindow);
-    if (!movie->Duplicate(file, open.a)) {
-        lastError = "Could not pass the movie file to the Bink playback process.";
-        return nullptr;
-    }
-    if (!movie->Call(open)) return nullptr;
-
-    const DWORD size = Frame_Size(*movie);
-    OwnedHandle mapping(size ? CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, size, nullptr)
-                             : nullptr);
-    Request map{protocolVersion, Command::MapFrame};
-    if (mapping) {
-        movie->pixels = static_cast<const unsigned char*>(MapViewOfFile(mapping.Get(), FILE_MAP_READ, 0, 0, size));
-    }
-    if (!movie->pixels || !movie->Duplicate(mapping.Get(), map.a)) {
-        lastError = "Could not create the shared Bink frame buffer.";
-        return nullptr;
-    }
-    if (!movie->Call(map)) return nullptr;
+    lastError = "";
     return movie.release();
 }
 
-void BinkClose(BinkInfo* movie)
+void BinkClose(BinkInfo* info)
 {
-    delete static_cast<Movie*>(movie);
+    delete static_cast<Movie*>(info);
 }
 
-void BinkSetVolume(BinkInfo* movie, int volume)
+void BinkSetVolume(BinkInfo* info, int volume)
 {
-    if (movie) static_cast<Movie*>(movie)->Call({protocolVersion, Command::Volume, static_cast<std::uint32_t>(volume)});
+    auto& movie = *static_cast<Movie*>(info);
+    if (movie.audio) movie.audio->SetVolume(volume);
 }
 
-void BinkPause(BinkInfo* movie, int pause)
+void BinkPause(BinkInfo* info, int pause)
 {
-    if (!movie) return;
-    auto* player = static_cast<Movie*>(movie);
-    player->nextWait = {};
-    player->Call({protocolVersion, Command::Pause, static_cast<std::uint32_t>(pause)});
-}
-
-void BinkGoto(BinkInfo* movie, unsigned frame, int flags)
-{
-    if (!movie || frame < 1 || frame > movie->Frames) return;
-    auto* player = static_cast<Movie*>(movie);
-    player->decoded = false;
-    player->cachedFormat = 0;
-    player->nextWait = {};
-    player->Call({protocolVersion, Command::Seek, frame, static_cast<std::uint32_t>(flags)});
-}
-
-int BinkWait(BinkInfo* movie)
-{
-    auto* player = static_cast<Movie*>(movie);
-    if (!player || !player->live || std::chrono::steady_clock::now() < player->nextWait) return 1;
-    Reply reply;
-    if (!player->Call({protocolVersion, Command::Wait}, reply)) return 1;
-    // The standalone movie loop polls continuously while it pumps window messages.
-    if (reply.value) {
-        player->nextWait = std::chrono::steady_clock::now() + std::chrono::milliseconds(1);
+    auto& movie = *static_cast<Movie*>(info);
+    if (movie.paused == (pause != 0)) return;
+    const auto now = Clock::now();
+    movie.paused = pause != 0;
+    if (movie.paused) {
+        movie.pausedAt = now;
+    } else if (movie.started) {
+        movie.start += now - movie.pausedAt;
     }
-    return reply.value;
+    if (movie.audio) movie.audio->Pause(movie.paused || !movie.started);
 }
 
-void BinkDoFrame(BinkInfo* movie)
+void BinkGoto(BinkInfo* info, unsigned int frame)
 {
-    if (!movie) return;
-    auto* player = static_cast<Movie*>(movie);
-    player->cachedFormat = 0;
-    player->decoded = player->Call({protocolVersion, Command::Decode});
+    auto& movie = *static_cast<Movie*>(info);
+    if (movie.failed) return;
+    frame = std::clamp(frame, 1u, movie.Frames);
+    if (movie.audio) {
+        movie.audio->Pause(true);
+        if (!movie.audio->Reset()) movie.audio.reset();
+    }
+    // FFmpeg's Bink demuxer rewinds on seek. Replay predictive frames with fresh decoders.
+    if (av_seek_frame(movie.input, movie.videoIndex, 0, AVSEEK_FLAG_BACKWARD) < 0) {
+        movie.Fail("Could not rewind the Bink movie.");
+        return;
+    }
+    movie.videoCodec = OpenCodec(movie.input->streams[movie.videoIndex]->codecpar);
+    if (!movie.videoCodec) {
+        movie.Fail("Could not reset the native Bink video decoder.");
+        return;
+    }
+    if (movie.audio) {
+        movie.audioCodec = OpenCodec(movie.input->streams[movie.audioIndex]->codecpar);
+        if (movie.audioCodec) {
+            // The first packet can carry audio well ahead of the video. Keep only the
+            // decoded samples at or after the new video position while replaying packets.
+            movie.audioPosition = 0;
+            movie.audioStart = av_rescale_q(frame - 1, movie.input->streams[movie.videoIndex]->time_base,
+                AVRational{1, movie.audioCodec->sample_rate});
+        } else {
+            movie.audio.reset();
+        }
+    }
+    av_frame_unref(movie.videoFrame);
+    movie.cachedFormat = AV_PIX_FMT_NONE;
+    movie.FrameNum = 1;
+    movie.LastFrameNum = 0;
+    movie.started = false;
+    while (movie.FrameNum < frame && movie.Decode(false)) ++movie.FrameNum;
 }
 
-void BinkNextFrame(BinkInfo* movie)
+bool BinkAtEnd(BinkInfo* info)
 {
-    if (movie) static_cast<Movie*>(movie)->Call({protocolVersion, Command::Next});
+    const auto& movie = *static_cast<Movie*>(info);
+    // A removed audio endpoint can leave queued buffers pending indefinitely.
+    return movie.failed || (movie.FrameNum > movie.Frames && !movie.paused && movie.Due()
+        && (!movie.audio || !movie.audio->Pending() || movie.Due(1)));
+}
+
+int BinkWait(BinkInfo* info)
+{
+    const auto& movie = *static_cast<Movie*>(info);
+    return movie.failed || movie.paused || movie.FrameNum > movie.Frames || !movie.Due();
+}
+
+bool BinkDoFrame(BinkInfo* info)
+{
+    auto& movie = *static_cast<Movie*>(info);
+    if (movie.failed || movie.paused || movie.FrameNum > movie.Frames) return false;
+    if (movie.FrameNum == movie.LastFrameNum) return true;
+    if (!movie.Decode(true)) return false;
+    if (!movie.started) {
+        movie.start = Clock::now();
+        movie.startFrame = movie.FrameNum;
+        movie.started = true;
+        if (movie.audio) movie.audio->Pause(false);
+    }
+    movie.LastFrameNum = movie.FrameNum;
+    return true;
+}
+
+void BinkNextFrame(BinkInfo* info)
+{
+    if (info->FrameNum <= info->Frames && info->FrameNum == info->LastFrameNum) ++info->FrameNum;
 }
 
 const char* BinkGetError()
 {
-    return lastError.c_str();
+    return lastError;
 }
 
-const unsigned char* Frame_Pixels(BinkInfo* movie, std::uint32_t format)
+const unsigned char* Frame_Pixels(BinkInfo* info, std::uint32_t format, int& pitch)
 {
-    auto* player = static_cast<Movie*>(movie);
-    if (!player || !player->live || !player->decoded) return nullptr;
-    if (player->cachedFormat != format) {
-        if (!player->Call({protocolVersion, Command::Copy, format})) return nullptr;
-        player->cachedFormat = format;
+    auto& movie = *static_cast<Movie*>(info);
+    switch (format) {
+        case bgr32: return movie.Pixels(AV_PIX_FMT_BGRA, pitch);
+        case rgb555: return movie.Pixels(AV_PIX_FMT_RGB555LE, pitch);
+        case rgb565: return movie.Pixels(AV_PIX_FMT_RGB565LE, pitch);
+        default: return nullptr;
     }
-    return player->pixels;
 }
 
 } // namespace LegacyBink

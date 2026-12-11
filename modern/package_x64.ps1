@@ -111,8 +111,10 @@ Build label: $Version
 3. Open that test directory in File Explorer and double-click gamemd_x64.exe.
 
 This package supplies the executable, license files, and these instructions.
-Use the game files already available in your test copy. Bink playback needs
-its separate helper and the original Bink DLL.
+Use the game files already available in your test copy. The default x64 build
+starts without FFmpeg. For a build with native Bink enabled, place the matching
+AMD64 FFmpeg runtime DLLs from the SDK's bin directory beside gamemd_x64.exe.
+Use the same SDK version that was used to build the executable.
 "@
 $readmeBytes = [Text.Encoding]::UTF8.GetBytes(($readme -replace '\r?\n', "`r`n") + "`r`n")
 

@@ -22,8 +22,11 @@ The label is supplied by the person packaging the build. The header check
 does not establish that the executable came from a particular commit.
 
 Extract the archive locally. Read `README.txt` for the double-click test with
-a separate copy of your legally installed game. The archive does not include
-retail game files or multimedia helpers.
+a separate copy of your legally installed game. The default x64 build starts
+without an FFmpeg SDK or DLLs. For an executable built with `FFmpeg_ROOT`,
+place the matching AMD64 FFmpeg runtime DLLs from the SDK's `bin` directory
+beside `gamemd_x64.exe`. See the [native Bink setup](README.md) for the
+verified SDK version and DLL list.
 
 To check an extracted copy independently, run
 `Get-FileHash -Algorithm SHA256 -LiteralPath <extracted-gamemd_x64.exe>`

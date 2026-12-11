@@ -165,11 +165,9 @@ def main():
     parser.add_argument("--prepare", action="store_true", help="request the CMake data before configuring")
     parser.add_argument("--output", type=Path, help="write the JSON inventory to this file")
     args = parser.parse_args()
-    worker = args.x64 / "yr_bink_worker_x86-prefix/src/yr_bink_worker_x86-build"
     builds = {
         "Win32": (args.win32, ROOT, "Win32"),
         "x64": (args.x64, ROOT, "x64"),
-        "Bink worker": (worker, ROOT / "modern/bink", "Win32"),
     }
     try:
         if args.prepare:

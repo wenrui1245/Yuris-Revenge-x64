@@ -54,13 +54,25 @@ handling. The MIX playback callback uses offsets relative to its movie entry.
 The CMake targets require no game EXE, assets, or Syringe. The original
 VC6 source-matching and link commands still select the original LCW code.
 
-The x64 preset also builds `yr_bink_worker.exe` with the Win32 v145
-toolset. Place it and the original `BINKW32.DLL` alongside the x64
-executable. The worker uses the legacy DLL to decode loose Bink movies
-and Bink movies inside MIX archives. It sends frame metadata and shares
-decoded pixels with the game, and opens DirectSound in the worker when
-the game enables movie audio. The original Win32 build still uses its
-direct DLL imports.
+The default x64 build runs without FFmpeg. If a Bink movie is requested, the
+movie log reports that Bink playback is unavailable and the game continues.
+To enable native playback of loose and MIX Bink 1 movies, use an AMD64 shared
+FFmpeg SDK with the Bink demuxer, Bink video decoder and both Bink audio
+decoders enabled. The verified SDK is the BtbN FFmpeg 8.1.4 win64 LGPL shared
+build. Point `FFmpeg_ROOT` to the extracted directory containing `include`,
+`lib` and `bin`.
+
+```powershell
+cmake --preset v145-x64 -DFFmpeg_ROOT=C:/path/to/ffmpeg-sdk
+cmake --build --preset v145-x64 --target yr_game_x64
+```
+
+Copy `avcodec-62.dll`, `avformat-62.dll`, `avutil-60.dll`,
+`swresample-6.dll` and `swscale-9.dll` from that SDK's `bin` directory
+to the folder containing the built `gamemd_x64.exe`. Keep the DLLs from the
+same SDK version. Windows loads them from the executable's directory.
+To return to a default build in the same build tree, reconfigure with
+`-DFFmpeg_ROOT=`. The Win32 build uses its original Bink DLL imports.
 
 The x64 port does not currently build a playable executable. The game
 still has x86 drawing and audio assembly, 32-bit assumptions in

@@ -130,18 +130,24 @@ target_compile_definitions(yr_modern_core PRIVATE
 target_include_directories(yr_modern_core PUBLIC modern PRIVATE "${legacy_headers}" "${legacy_headers}/vqalib")
 
 if(CMAKE_SIZEOF_VOID_P EQUAL 8)
-    include(ExternalProject)
-    ExternalProject_Add(yr_bink_worker_x86
-        SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/modern/bink"
-        CMAKE_GENERATOR "${CMAKE_GENERATOR}"
-        CMAKE_GENERATOR_PLATFORM Win32
-        CMAKE_GENERATOR_TOOLSET "${CMAKE_GENERATOR_TOOLSET}"
-        CMAKE_ARGS "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY:PATH=${CMAKE_BINARY_DIR}"
-        BUILD_ALWAYS TRUE
-        INSTALL_COMMAND "")
+    set(FFmpeg_ROOT "" CACHE PATH "AMD64 shared FFmpeg SDK for native Bink playback")
+    if(FFmpeg_ROOT)
+        find_path(bink_ffmpeg_include NAMES libavformat/avformat.h
+            PATHS "${FFmpeg_ROOT}/include" NO_DEFAULT_PATH NO_CACHE REQUIRED)
+        foreach(component IN ITEMS avformat avcodec avutil swscale)
+            find_library(bink_${component} NAMES ${component}
+                PATHS "${FFmpeg_ROOT}/lib" NO_DEFAULT_PATH NO_CACHE REQUIRED)
+        endforeach()
+        target_sources(yr_modern_core PRIVATE modern/bink/audio.cpp modern/bink/client.cpp)
+        target_include_directories(yr_modern_core SYSTEM PRIVATE "${bink_ffmpeg_include}")
+        target_link_libraries(yr_modern_core PRIVATE xaudio2
+            "${bink_avformat}" "${bink_avcodec}" "${bink_avutil}" "${bink_swscale}")
+    else()
+        message(STATUS "Native Bink disabled. Set FFmpeg_ROOT to enable it.")
+        target_sources(yr_modern_core PRIVATE modern/bink/unavailable.cpp)
+    endif()
 
     target_sources(yr_modern_core PRIVATE
-        modern/bink/client.cpp
         modern/cpu_clock.cpp
         modern/fpu_control.asm
         modern/network/protocol.cpp
@@ -158,7 +164,6 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
         src/movies.cpp
         src/msanim.cpp)
     target_link_libraries(yr_modern_core PRIVATE ole32)
-    add_dependencies(yr_modern_core yr_bink_worker_x86)
 endif()
 
 include(CTest)

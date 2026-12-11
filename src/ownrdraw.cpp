@@ -7728,6 +7728,14 @@ static inline int Line_Height(BitFont *font)
 	return font->field_1C;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static void Set_List_Box_Font_Height(HWND window, BitFont *font)
+{
+	if (!font) font = BitFont::Instance;
+	if (font) ListBox_SetItemHeight(window, -1, Line_Height(font) + 2);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00617250
 LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
@@ -11417,7 +11425,9 @@ static inline void Play_Static_Movie(OwnerDraw::WinData *data, HWND window, char
 // FUNCTION: GAMEMD 0x0060D540
 LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	static HBRUSH solid_brush = CreateSolidBrush(0x306030);
+#endif
 	RECT rect;
 	Get_Display_Rect(window, &rect);
 	RECT client;
@@ -12576,8 +12586,12 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 
 		case OD_SUBCLASSED:
 			data->ListBox.curSel = -1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Set_List_Box_Font_Height(window, data->Font);
+#else
 			height = data->Font->field_1C;
 			ListBox_SetItemHeight(window, -1, height + 2);
+#endif
 			break;
 
 		case LB_GETITEMDATA:
@@ -12888,11 +12902,15 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 		}
 
 		case WM_SETFONT: {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Set_List_Box_Font_Height(window, data->Font);
+#else
 			HDC dc = GetDC(window);
 			TEXTMETRIC tm;
 			GetTextMetrics(dc, &tm);
 			ReleaseDC(window, dc);
 			SendMessage(window, LB_SETITEMHEIGHT, (WPARAM)-1, (unsigned short)(LOWORD(tm.tmHeight) + 2));
+#endif
 			data->font = (HFONT)wparam;
 			return(0);
 		}
@@ -12930,7 +12948,9 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 								AlternateSurface->Fill_Rect(fill, fill_color);
 							}
 							ColumnData * column = NULL;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 							HDC dc = GetDC(window);
+#endif
 							for (int col = 0; col < columns->length(); ++col) {
 								columns->getPointer(&column, col);
 								CellData * cell;
@@ -12960,7 +12980,9 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 									}
 									int room = display_rect.right - limit - item_rect.left - display_rect.left - column->xPos;
 									if (room < 0) limit += room;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 									SendMessageA(window, OD_RESTOREDC, 0, (LPARAM)dc);
+#endif
 									Point2D dim;
 									int length = wcslen(string);
 									font->GetTextDimension(string, &dim.X, &dim.Y, 0);
@@ -12999,7 +13021,9 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 									BlendGradientRect(bar, *AlternateSurface, color, (ping << 16) / 1000);
 								}
 							}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 							ReleaseDC(window, dc);
+#endif
 						} else {
 							ArrayList<int> * row_colors = data->ListBox.rowColors;
 							int text_color;

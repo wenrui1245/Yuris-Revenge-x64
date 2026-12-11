@@ -11,7 +11,8 @@ add_executable(yr_dx11_presenter_check
     dx11_presenter_check.cpp
     ../dx11_presenter.cpp
     ../dx11_frame_renderer.cpp
-    ../dx11_sprite_raster.cpp)
+    ../dx11_sprite_raster.cpp
+    ../../spotlight_brighten.cpp)
 target_compile_features(yr_dx11_presenter_check PRIVATE cxx_std_20)
 target_compile_definitions(yr_dx11_presenter_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(yr_dx11_presenter_check PRIVATE d3d11 dxgi d3dcompiler user32)

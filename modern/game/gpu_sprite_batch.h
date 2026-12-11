@@ -132,6 +132,8 @@ struct SpriteDraw {
 
 bool Is_Sprite_Capture_Active(const Surface* surface);
 bool Try_Queue_Sprite(const SpriteDraw& draw);
+bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,
+    const Surface& mask, const Rect& maskClip, Rect maskRect);
 void Flush_Sprite_Batch();
 void Flush_Before_Surface_Access(const Surface* surface);
 

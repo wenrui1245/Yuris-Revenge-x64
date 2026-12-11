@@ -10,6 +10,12 @@ struct ID3D11ShaderResourceView;
 
 namespace YR::Display {
 
+enum class SpriteRasterMode : unsigned {
+    Lit,
+    Shadow,
+    Spotlight,
+};
+
 struct SpriteRasterCommand {
     int x;
     int y;
@@ -20,14 +26,14 @@ struct SpriteRasterCommand {
     unsigned paletteOffset;
     int baseZ;
     unsigned tint;
-    unsigned darken = 0; // 1 halves the destination RGB565 and masks it with tint.
+    SpriteRasterMode mode = SpriteRasterMode::Lit;
     unsigned depthWrite = 1; // Depth-tested sprites can leave the depth plane unchanged.
 };
 
 struct SpriteRasterRow {
     static constexpr unsigned FlatDepth = 0xffffffffu;
 
-    unsigned rleOffset;
+    unsigned rleOffset; // Literal mask bytes in Spotlight mode, SHP RLE otherwise.
     unsigned rleSize;
     unsigned depthOffset;
     int baseZ = 0; // Absolute row depth when depthOffset is FlatDepth.
@@ -38,10 +44,10 @@ struct SpriteRasterInput {
     unsigned width;
     unsigned height;
     std::span<const unsigned> pixels; // RGB565 in the low half, depth in the high half.
-    std::span<const unsigned> alpha; // A shadow-only batch does not need Alpha.
+    std::span<const unsigned> alpha; // Required by Lit commands.
     std::span<const SpriteRasterCommand> commands;
     std::span<const SpriteRasterRow> rows;
-    std::span<const unsigned> bytes; // Packed SHP and signed depth bytes with byte offsets.
+    std::span<const unsigned> bytes; // Packed SHP, signed depth and spotlight mask bytes.
     std::span<const unsigned> tables; // Lit sprites use shade[alpha] and palette[index | shade].
 };
 

@@ -5,8 +5,10 @@
 #include "display/dx11_sprite_raster.h"
 #include "display/game_display.h"
 #include "display/dx11_presenter.h"
+#include "spotlight_brighten.h"
 #include "blitblit.h"
 #include "surface.h"
+#include "xsurface.h"
 #include "_surface.h"
 
 #include <d3d11.h>
@@ -31,6 +33,7 @@ struct PendingSprite {
     unsigned rowIndex;
     unsigned shadeIndex;
     unsigned paletteIndex;
+    SpriteRasterMode mode;
     Surface* copy = nullptr;
     int copyX = 0;
     int copyY = 0;
@@ -168,7 +171,7 @@ FILE* Trace()
         const DWORD length = GetEnvironmentVariableW(L"YR_X64_GPU_SPRITE_TRACE", path, 1024);
         FILE* file = nullptr;
         if (length && length < 1024 && _wfopen_s(&file, path, L"wt") == 0) {
-            std::fputs("mode,draws,pixels,cpu_us,lit,shadow,foreground,foreground_lit\n", file);
+            std::fputs("mode,draws,pixels,cpu_us,lit,shadow,foreground,foreground_lit,spotlight\n", file);
         }
         return std::unique_ptr<FILE, decltype(&std::fclose)>{file, &std::fclose};
     }();
@@ -243,10 +246,35 @@ void Decode_Row(const SpriteRasterRow& row, const unsigned char* bytes, int widt
     }
 }
 
+void Brighten_Row(unsigned short* dest, unsigned char* bytes, const SpriteRasterRow& row, int width)
+{
+    Brighten_Color_565(bytes + row.rleOffset, dest, width, width * sizeof(*dest), width, 1);
+}
+
+void Replay_Spotlight(Surface& surface, const Rect& bounds, unsigned firstRow)
+{
+    const SpriteLockScope suppress(&surface);
+    auto* pixels = static_cast<unsigned short*>(surface.Lock(bounds.Top_Left()));
+    if (!pixels) return;
+
+    auto* bytes = reinterpret_cast<unsigned char*>(batch.bytes.data());
+    const int pitch = surface.Stride() / sizeof(*pixels);
+    for (int y = 0; y < bounds.Height; ++y) {
+        Brighten_Row(pixels + y * pitch, bytes, batch.rows[firstRow + y], bounds.Width);
+    }
+    surface.Unlock();
+}
+
 void Replay(const PendingSprite& pending)
 {
     const auto& draw = pending.draw;
     auto* copy = pending.copy;
+    if (pending.mode == SpriteRasterMode::Spotlight) {
+        Replay_Spotlight(*draw.dest, Bounds(draw), pending.rowIndex);
+        if (copy) Replay_Spotlight(*copy, Copy_Bounds(pending), pending.rowIndex);
+        return;
+    }
+
     int stride = 0;
     unsigned short* copyPixels = nullptr;
     const SpriteLockScope suppress(copy);
@@ -287,9 +315,11 @@ void Replay_Selected()
         const Rect area = Bounds(pending.draw);
         for (std::size_t earlier = 0; earlier < i; ++earlier) {
             auto& dependency = batch.pending[earlier];
-            // The tactical depth ring is shared. A copied background sprite can
-            // also affect the foreground color at its translated position.
-            if (Overlaps(area, Bounds(dependency.draw)) ||
+            // Depth-tested draws share the tactical Z ring. All draws can also
+            // affect the foreground color at their copied position.
+            const bool sharesDepth = pending.mode != SpriteRasterMode::Spotlight
+                && dependency.mode != SpriteRasterMode::Spotlight;
+            if ((sharesDepth && Overlaps(area, Bounds(dependency.draw))) ||
                 Overlaps(area, Bounds_On(dependency, pending.draw.dest)) ||
                 (pending.copy && Overlaps(Copy_Bounds(pending), Bounds_On(dependency, pending.copy)))) {
                 dependency.replay = true;
@@ -309,16 +339,21 @@ Rect Presented_Bounds(const SpriteRasterCommand& command)
 
 void Replay_Published(unsigned short* pixels, int pitch)
 {
-    const auto* bytes = reinterpret_cast<const unsigned char*>(published.bytes.data());
+    auto* bytes = reinterpret_cast<unsigned char*>(published.bytes.data());
     for (const auto& command : published.commands) {
         for (int y = 0; y < command.height; ++y) {
             const auto row = static_cast<std::size_t>(command.y + y);
             const auto offset = row * published.width + command.x;
             auto* dest = pixels + row * pitch + command.x;
-            Decode_Row(published.rows[command.firstRow + y], bytes, command.width, [&](int x, unsigned index, int z) {
+            const auto& data = published.rows[command.firstRow + y];
+            if (command.mode == SpriteRasterMode::Spotlight) {
+                Brighten_Row(dest, bytes, data, command.width);
+                continue;
+            }
+            Decode_Row(data, bytes, command.width, [&](int x, unsigned index, int z) {
                 auto& packed = published.pixels[offset + x];
                 if (z >= static_cast<int>(packed >> 16)) return;
-                if (command.darken) {
+                if (command.mode == SpriteRasterMode::Shadow) {
                     dest[x] = static_cast<unsigned short>((dest[x] >> 1) & command.tint);
                 } else {
                     const unsigned shade = published.tables[command.shadeOffset + published.alpha[offset + x]];
@@ -419,11 +454,12 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         const int top = bounds.Y + destRect.Y - sourceRect.Y;
         published.commands.push_back({left, top, draw.width, draw.height,
             pending.rowIndex, pending.shadeIndex, pending.paletteIndex, draw.baseZ,
-            draw.darken ? draw.darkenMask : draw.tint, draw.darken ? 1u : 0u, draw.depthWrite ? 1u : 0u});
+            draw.darken ? draw.darkenMask : draw.tint, pending.mode, draw.depthWrite ? 1u : 0u});
         if (source == draw.dest) {
             ++published.foreground;
-            if (!draw.darken) ++published.foregroundLit;
+            if (pending.mode == SpriteRasterMode::Lit) ++published.foregroundLit;
         }
+        if (pending.mode == SpriteRasterMode::Spotlight) continue;
         for (int y = 0; y < draw.height; ++y) {
             auto* depth = Depth_Row(draw.depth, draw.depthStride, y);
             auto* alpha = Alpha_Row(draw.alpha, draw.alphaStride, y);
@@ -589,10 +625,12 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, long&
         QueryPerformanceFrequency(&frequency);
         const double elapsed = 1000000.0 * (end.QuadPart - start.QuadPart) / frequency.QuadPart;
         const auto lit = static_cast<std::size_t>(std::count_if(published.commands.begin(),
-            published.commands.end(), [](const auto& command) { return !command.darken; }));
+            published.commands.end(), [](const auto& command) { return command.mode == SpriteRasterMode::Lit; }));
+        const auto spotlight = static_cast<std::size_t>(std::count_if(published.commands.begin(),
+            published.commands.end(), [](const auto& command) { return command.mode == SpriteRasterMode::Spotlight; }));
         const char* mode = FAILED(result) ? "cpu" : changed ? "gpu" : "gpu_reuse";
-        std::fprintf(file, "%s,%zu,%zu,%.3f,%zu,%zu,%zu,%zu\n", mode, count, area, elapsed, lit, count - lit,
-            published.foreground, published.foregroundLit);
+        std::fprintf(file, "%s,%zu,%zu,%.3f,%zu,%zu,%zu,%zu,%zu\n", mode, count, area, elapsed,
+            lit, count - lit - spotlight, published.foreground, published.foregroundLit, spotlight);
         std::fflush(file);
     }
     if (SUCCEEDED(result)) return true;
@@ -673,8 +711,10 @@ bool Try_Queue_Sprite(const SpriteDraw& draw)
         draw.width > draw.dest->Get_Width() - draw.x || draw.height > draw.dest->Get_Height() - draw.y ||
         draw.pitch < 2 * draw.dest->Get_Width()) return false;
 
-    if (!batch.pending.empty()) {
-        const auto& first = batch.pending.front().draw;
+    const auto firstSprite = std::ranges::find_if(batch.pending,
+        [](const auto& pending) { return pending.mode != SpriteRasterMode::Spotlight; });
+    if (firstSprite != batch.pending.end()) {
+        const auto& first = firstSprite->draw;
         if (first.depthStride != draw.depthStride || first.alphaStride != draw.alphaStride) return false;
     }
     if (!draw.darken) {
@@ -719,7 +759,8 @@ bool Try_Queue_Sprite(const SpriteDraw& draw)
             shade = Store_Table(draw.shadeTable, 256);
             palette = Store_Table(draw.palette, draw.paletteSize);
         }
-        batch.pending.push_back({draw, rowIndex, shade, palette});
+        const auto mode = draw.darken ? SpriteRasterMode::Shadow : SpriteRasterMode::Lit;
+        batch.pending.push_back({draw, rowIndex, shade, palette, mode});
         return true;
     } catch (const std::bad_alloc&) {
         batch.rows.resize(rowIndex);
@@ -728,6 +769,48 @@ bool Try_Queue_Sprite(const SpriteDraw& draw)
         batch.lookups.resize(lookupsBefore);
         return false;
     }
+}
+
+bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,
+    const Surface& mask, const Rect& maskClip, Rect maskRect)
+{
+    if (!batch.frameActive || batch.capturing || (&dest != CompositeSurface && &dest != TileSurface)
+        || !DepthBuffer || !AlphaBuffer || dest.Bytes_Per_Pixel() != 2 || mask.Bytes_Per_Pixel() != 1
+        || mask.Stride() < mask.Get_Width()) return false;
+
+    if (!XSurface::Clip_Software_Copy(destRect, destClip, dest.Get_Rect(), maskRect, maskClip, mask.Get_Rect())) {
+        return true;
+    }
+    const auto destPoint = destClip.Top_Left() + destRect.Top_Left();
+    if (!dest.Can_Lock(destPoint.X, destPoint.Y)) return false;
+
+    const auto* pixels = static_cast<const unsigned char*>(mask.Lock(maskClip.Top_Left() + maskRect.Top_Left()));
+    if (!pixels) return false;
+
+    const int pitch = mask.Stride();
+    const auto firstRow = static_cast<unsigned>(batch.rows.size());
+    const auto rewind = batch.bytes.size();
+    const auto width = static_cast<unsigned>(destRect.Width);
+    SpriteDraw draw{};
+    draw.dest = &dest;
+    draw.x = destPoint.X;
+    draw.y = destPoint.Y;
+    draw.width = destRect.Width;
+    draw.height = destRect.Height;
+    try {
+        for (int y = 0; y < draw.height; ++y) {
+            const auto offset = Store_Bytes(pixels + y * pitch, width);
+            batch.rows.push_back({offset, width, SpriteRasterRow::FlatDepth});
+        }
+        batch.pending.push_back({draw, firstRow, 0, 0, SpriteRasterMode::Spotlight});
+    } catch (const std::bad_alloc&) {
+        batch.rows.resize(firstRow);
+        batch.bytes.resize(rewind);
+        mask.Unlock();
+        return false;
+    }
+    mask.Unlock();
+    return true;
 }
 
 void Flush_Sprite_Batch()

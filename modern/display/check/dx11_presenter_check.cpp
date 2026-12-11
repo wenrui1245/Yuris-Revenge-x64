@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../dx11_frame_renderer.h"
 #include "../dx11_sprite_raster.h"
+#include "../../spotlight_brighten.h"
 
 #include <array>
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <span>
 
 #if !defined(_M_X64) && !defined(__x86_64__)
 #error Use an x64 compiler for this check.
@@ -87,15 +89,15 @@ int Check_Read_Only_Depth(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3
     tables[258] = 0x07e0;
 
     constexpr std::array commands{
-        SpriteRasterCommand{0, 0, 1, 1, 0, 0, 256, 0, 0, 0, 0},
+        SpriteRasterCommand{0, 0, 1, 1, 0, 0, 256, 0, 0, SpriteRasterMode::Lit, 0},
         SpriteRasterCommand{0, 0, 1, 1, 1, 0, 256, 0, 0},
-        SpriteRasterCommand{1, 0, 1, 1, 0, 0, 0, 0, 0x7bef, 1, 0},
+        SpriteRasterCommand{1, 0, 1, 1, 0, 0, 0, 0, 0x7bef, SpriteRasterMode::Shadow, 0},
         SpriteRasterCommand{1, 0, 1, 1, 2, 0, 256, 0, 0},
-        SpriteRasterCommand{2, 0, 1, 1, 0, 0, 0, 0, 0x7bef, 1, 0},
+        SpriteRasterCommand{2, 0, 1, 1, 0, 0, 0, 0, 0x7bef, SpriteRasterMode::Shadow, 0},
         SpriteRasterCommand{2, 0, 1, 1, 3, 0, 256, 0, 0},
-        SpriteRasterCommand{3, 0, 1, 1, 3, 0, 256, 0, 0, 0, 0},
+        SpriteRasterCommand{3, 0, 1, 1, 3, 0, 256, 0, 0, SpriteRasterMode::Lit, 0},
         SpriteRasterCommand{4, 0, 1, 1, 0, 0, 256, 0, 0},
-        SpriteRasterCommand{4, 0, 1, 1, 1, 0, 256, 0, 0, 0, 0},
+        SpriteRasterCommand{4, 0, 1, 1, 1, 0, 256, 0, 0, SpriteRasterMode::Lit, 0},
     };
 
     Dx11SpriteRaster raster;
@@ -105,6 +107,139 @@ int Check_Read_Only_Depth(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3
     constexpr std::array<std::uint32_t, pixels.size()> expected{0xff00ff00, 0xffff0000, 0xff7b7d7b,
         0xff0000ff, 0xffff0000};
     return CompareDraw(renderer, device, context, input.width, input.height, expected.data(), output);
+}
+
+int Compare_Spotlight_Scene(ID3D11Device& device, ID3D11DeviceContext& context,
+    ID3D11ShaderResourceView* view, const SpriteRasterInput& input, std::span<const unsigned> expected)
+{
+    if (!view) return Fail("Render spotlight scene");
+
+    ComPtr<ID3D11Resource> resource;
+    view->GetResource(resource.GetAddressOf());
+    ComPtr<ID3D11Buffer> buffer;
+    HRESULT result = resource.As(&buffer);
+    if (FAILED(result)) return Fail("Get packed scene buffer", result);
+
+    D3D11_BUFFER_DESC desc{};
+    buffer->GetDesc(&desc);
+    if (desc.ByteWidth < expected.size_bytes()) return Fail("Packed scene buffer is too small");
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.MiscFlags = 0;
+    desc.StructureByteStride = 0;
+    ComPtr<ID3D11Buffer> staging;
+    result = device.CreateBuffer(&desc, nullptr, staging.GetAddressOf());
+    if (FAILED(result)) return Fail("Create spotlight diagnostic buffer", result);
+    context.CopyResource(staging.Get(), buffer.Get());
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    result = context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+    if (FAILED(result)) return Fail("Read back spotlight diagnostic pixels", result);
+    const auto* actual = static_cast<const unsigned*>(mapped.pData);
+    bool matched = true;
+    for (unsigned i = 0; i < expected.size(); ++i) {
+        if (expected[i] != actual[i]) {
+            std::fprintf(stderr, "Spotlight mismatch at (%u,%u): expected %08X, observed %08X\n",
+                i % input.width, i / input.width, expected[i], actual[i]);
+            matched = false;
+        }
+    }
+    context.Unmap(staging.Get(), 0);
+    return matched ? 0 : 1;
+}
+
+int Check_Spotlight(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    constexpr int width = 20;
+    constexpr int height = 4;
+    constexpr int left = 2;
+    constexpr int top = 1;
+    constexpr int visibleWidth = 17;
+    constexpr int visibleHeight = 2;
+    constexpr int maskPitch = 21;
+    constexpr unsigned firstMask = maskPitch + 1;
+    constexpr unsigned farDepth = 300;
+    constexpr unsigned nearDepth = 100;
+    const auto pixel = [](int x, int y) { return y * width + x; };
+
+    // Clip one row and one column from the source origin. The bright padding
+    // exposes reads outside the visible rows and the span crosses a thread boundary.
+    std::array<unsigned char, maskPitch * (visibleHeight + 2)> mask;
+    mask.fill(255);
+    constexpr unsigned char maskRows[visibleHeight][visibleWidth]{
+        {0, 255, 127, 255, 0, 0, 255, 1, 255, 0, 128, 64, 253, 255, 32, 32, 255},
+        {1, 0, 128, 2, 255, 0, 240, 0, 64, 255, 3, 100, 0, 31, 254, 63, 17},
+    };
+    for (int row = 0; row < visibleHeight; ++row) {
+        std::memcpy(mask.data() + firstMask + row * maskPitch, maskRows[row], visibleWidth);
+    }
+    constexpr unsigned unitByte = static_cast<unsigned>(mask.size());
+    std::array<unsigned, unitByte / sizeof(unsigned) + 1> bytes{};
+    std::memcpy(bytes.data(), mask.data(), mask.size());
+    bytes.back() = 1;
+
+    std::array<unsigned short, width * height> colors;
+    colors.fill(0x6b70);
+    colors[pixel(8, 1)] = 0xc619;
+    colors[pixel(10, 1)] = 0;
+    std::array<unsigned, width * height> pixels;
+    for (int i = 0; i < width * height; ++i) {
+        pixels[i] = (farDepth << 16) | colors[i];
+    }
+
+    constexpr SpriteRasterCommand spotlight{left, top, visibleWidth, visibleHeight,
+        0, 0, 0, 0, 0, SpriteRasterMode::Spotlight, 0};
+    constexpr std::array rows{
+        SpriteRasterRow{firstMask, visibleWidth, SpriteRasterRow::FlatDepth},
+        SpriteRasterRow{firstMask + maskPitch, visibleWidth, SpriteRasterRow::FlatDepth},
+        SpriteRasterRow{unitByte, 1, SpriteRasterRow::FlatDepth, nearDepth},
+        SpriteRasterRow{unitByte, 1, SpriteRasterRow::FlatDepth, farDepth},
+    };
+
+    auto* clippedMask = mask.data() + firstMask;
+    Brighten_Color_565(clippedMask, colors.data() + pixel(left, top),
+        maskPitch, width * sizeof(colors[0]), visibleWidth, visibleHeight);
+    std::array<unsigned, width * height> expected;
+    for (int i = 0; i < width * height; ++i) {
+        expected[i] = (farDepth << 16) | colors[i];
+    }
+
+    Dx11SpriteRaster raster;
+    const SpriteRasterInput lightOnly{width, height, pixels, {}, std::span(&spotlight, 1), rows, bytes, {}};
+    if (Compare_Spotlight_Scene(device, context, raster.Render(device, context, lightOnly),
+            lightOnly, expected)) return 1;
+
+    // Before the light, a unit contributes its visible color. After the light,
+    // a near unit replaces the color while a unit at the original depth is occluded.
+    constexpr std::array commands{
+        SpriteRasterCommand{3, 1, 1, 1, 2, 0, 256, 0, 0},
+        spotlight,
+        SpriteRasterCommand{4, 1, 1, 1, 2, 0, 256, 0, 0},
+        SpriteRasterCommand{5, 1, 1, 1, 3, 0, 256, 0, 0},
+        SpriteRasterCommand{6, 1, 1, 1, 2, 0, 256, 0, 0},
+        SpriteRasterCommand{7, 1, 1, 1, 3, 0, 256, 0, 0},
+    };
+    std::array<unsigned, width * height> alpha{};
+    alpha[pixel(4, 1)] = alpha[pixel(6, 1)] = 17;
+    std::array<unsigned, 768> tables{};
+    tables[17] = 256;
+    constexpr unsigned short plainUnit = 0x39e7;
+    constexpr unsigned short shadedUnit = 0x7bef;
+    tables[257] = plainUnit;
+    tables[513] = shadedUnit;
+
+    auto illuminatedUnit = plainUnit;
+    Brighten_Color_565(clippedMask + 1, &illuminatedUnit, maskPitch, sizeof(illuminatedUnit), 1, 1);
+    expected[pixel(3, 1)] = (nearDepth << 16) | illuminatedUnit;
+    expected[pixel(4, 1)] = (nearDepth << 16) | shadedUnit;
+    expected[pixel(6, 1)] = (nearDepth << 16) | shadedUnit;
+    const SpriteRasterInput mixed{width, height, pixels, alpha, commands, rows, bytes, tables};
+    if (Compare_Spotlight_Scene(device, context, raster.Render(device, context, mixed),
+            mixed, expected)) return 1;
+
+    std::puts("Spotlight RGB565, clipped mask rows, depth and ordered units passed.");
+    return 0;
 }
 
 int CheckSpritePresentation(Dx11Presenter& presenter, Rgb565FrameView input)
@@ -231,7 +366,8 @@ int main(int argc, char** argv)
     result = renderer.Initialize(*device.Get());
     if (FAILED(result)) return Fail("Initialize frame renderer", result);
     if (device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0 &&
-        Check_Read_Only_Depth(renderer, *device.Get(), *context.Get())) return 1;
+        (Check_Read_Only_Depth(renderer, *device.Get(), *context.Get())
+            || Check_Spotlight(*device.Get(), *context.Get()))) return 1;
     result = renderer.Upload(*device.Get(), *context.Get(), view);
     if (FAILED(result)) return Fail("Upload RGB565 with padded pitch", result);
     source.fill(0);

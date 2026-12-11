@@ -911,7 +911,9 @@ CopyLimits Get_Copy_Limits(int position, int clipOrigin, int clipSize, int surfa
 	return{start - origin, end - origin};
 }
 
-bool Clip_Software_Copy(Rect& dest, const Rect& destClip, const Rect& destBounds,
+} // namespace
+
+bool XSurface::Clip_Software_Copy(Rect& dest, const Rect& destClip, const Rect& destBounds,
 	Rect& source, const Rect& sourceClip, const Rect& sourceBounds)
 {
 	// Both rectangles are relative to their clip windows. Restrict the shared
@@ -934,7 +936,6 @@ bool Clip_Software_Copy(Rect& dest, const Rect& destClip, const Rect& destBounds
 	return(true);
 }
 
-} // namespace
 #endif
 
 // FUNCTION: GAMEMD 0x007BBFF0

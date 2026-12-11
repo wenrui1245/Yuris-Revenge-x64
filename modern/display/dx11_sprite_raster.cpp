@@ -30,9 +30,13 @@ struct Command {
     uint paletteOffset;
     int baseZ;
     uint tint;
-    uint darken;
+    uint mode;
     uint depthWrite;
 };
+
+static const uint ShadowMode = 1u;
+static const uint SpotlightMode = 2u;
+
 struct Row {
     uint rleOffset;
     uint rleSize;
@@ -60,6 +64,14 @@ uint ReadByte(uint index) {
     return (spriteBytes.Load(index & ~3u) >> ((index & 3u) * 8u)) & 255u;
 }
 
+uint Brighten565(uint pixel, uint mask) {
+    uint factor = 256u + mask;
+    uint red = min(31u, (((pixel >> 11u) & 31u) * factor) >> 8u);
+    uint green = min(63u, (((pixel >> 5u) & 63u) * factor) >> 8u);
+    uint blue = min(31u, ((pixel & 31u) * factor) >> 8u);
+    return (red << 11u) | (green << 5u) | blue;
+}
+
 [numthreads(8, 8, 1)]
 void Rasterize(uint3 thread : SV_DispatchThreadID) {
     uint firstX = thread.x * 16u;
@@ -75,9 +87,21 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
         if (row >= uint(command.height) || x >= lastX || end <= firstX) continue;
 
         Row data = rows[command.firstRow + row];
+        if (data.rleOffset > byteCount || data.rleSize > byteCount - data.rleOffset) return;
+
+        if (command.mode == SpotlightMode) {
+            for (uint column = max(x, firstX); column < end; ++column) {
+                uint mask = ReadByte(data.rleOffset + (column - x));
+                if (mask == 0u) continue;
+                uint offset = scanline + column;
+                uint packed = colorDepth[offset];
+                colorDepth[offset] = (packed & 0xffff0000u) | Brighten565(packed, mask);
+            }
+            continue;
+        }
+
         bool hasDepthShape = data.depthOffset != 0xffffffffu;
-        if (data.rleOffset > byteCount || data.rleSize > byteCount - data.rleOffset
-            || (hasDepthShape && (data.depthOffset > byteCount || end - x > byteCount - data.depthOffset))) {
+        if (hasDepthShape && (data.depthOffset > byteCount || end - x > byteCount - data.depthOffset)) {
             return;
         }
 
@@ -120,7 +144,7 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
                 }
                 if (z < int(packed >> 16)) {
                     uint color;
-                    if (command.darken == 1u) {
+                    if (command.mode == ShadowMode) {
                         color = ((packed & 65535u) >> 1) & command.tint;
                     } else {
                         uint alpha = alphas[offset];
@@ -154,6 +178,8 @@ struct BatchConstants {
 
 static_assert(sizeof(unsigned) == 4 && sizeof(int) == 4);
 static_assert(sizeof(SpriteRasterCommand) == 44);
+static_assert(static_cast<unsigned>(SpriteRasterMode::Shadow) == 1);
+static_assert(static_cast<unsigned>(SpriteRasterMode::Spotlight) == 2);
 static_assert(sizeof(SpriteRasterRow) == 20);
 static_assert(sizeof(BatchConstants) == 32);
 
@@ -245,8 +271,10 @@ bool IsValid(const SpriteRasterInput& input)
             || static_cast<unsigned>(command.height) > input.height - command.y
             || command.firstRow >= input.rows.size()
             || static_cast<unsigned>(command.height) > input.rows.size() - command.firstRow
-            || command.darken > 1 || command.depthWrite > 1) return false;
-        if (!command.darken && (input.alpha.empty()
+            || command.mode > SpriteRasterMode::Spotlight || command.depthWrite > 1) return false;
+        const bool isSpotlight = command.mode == SpriteRasterMode::Spotlight;
+        if (isSpotlight && command.depthWrite != 0) return false;
+        if (command.mode == SpriteRasterMode::Lit && (input.alpha.empty()
             || command.shadeOffset >= input.tables.size()
             || input.tables.size() - command.shadeOffset < 256
             || command.paletteOffset >= input.tables.size()
@@ -255,6 +283,8 @@ bool IsValid(const SpriteRasterInput& input)
         for (const auto& row : commandRows) {
             if (row.rleOffset >= byteCount || !row.rleSize || row.rleSize > byteCount - row.rleOffset
                 || row.leadSkip < 0) return false;
+            if (isSpotlight && (row.rleSize != static_cast<unsigned>(command.width)
+                || row.depthOffset != SpriteRasterRow::FlatDepth || row.leadSkip != 0)) return false;
             if (row.depthOffset != SpriteRasterRow::FlatDepth
                 && (row.depthOffset >= byteCount
                     || static_cast<unsigned>(command.width) > byteCount - row.depthOffset

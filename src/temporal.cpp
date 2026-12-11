@@ -170,11 +170,13 @@ void TemporalClass::AI(void)
 	}
 
 	if (Target != NULL) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		if (Owner->Techno_Type_Class()->IsTrainable) {
 			TechnoTypeClass const * target_type = Target->Techno_Type_Class();
 			TechnoTypeClass const * owner_type = Owner->Techno_Type_Class();
 			Owner->Veterancy.Made_A_Kill(owner_type->Cost_Of(Owner->House), target_type->Cost_Of(Target->House));
 		}
+#endif
 
 		if (Target->RTTI == RTTI_BUILDING) {
 			BuildingClass * building = (BuildingClass *)Target;

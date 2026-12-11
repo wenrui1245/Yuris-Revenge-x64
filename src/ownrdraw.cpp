@@ -3227,6 +3227,17 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 	order[main_screen_index] = 0;
 	order[top_panel_index] = value + 1;
 	order[button_panel_index] = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Frame 10 is the empty track. Keep the last visible outgoing button on
+	// screen until an incoming button has started to slide into view.
+	const int first_button = buttons > 0 ? 0 : (any ? count - 1 : -1);
+	const int last_button = any ? count - 1 : buttons - 1;
+	const int first_visible_step = first_button >= 0 ? order[first_button] + 1 : 0;
+	const int last_visible_step = last_button >= 0 ? order[last_button] + 4 : -1;
+	if (!reverse && last_visible_step >= 0) {
+		order[top_panel_index] = last_visible_step - 5;
+	}
+#endif
 	int steps;
 	{
 		int last_start = 0;
@@ -3237,6 +3248,9 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 	}
 
 	for (int step = 0; step < steps; step++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!reverse && last_visible_step >= 0 && step > last_visible_step) break;
+#endif
 		if (animate_buttons) {
 			Point2D point = FUN_0072A9C0(&button_panel);
 			int phase = Slide_Phase(step - order[button_panel_index]);
@@ -3325,6 +3339,9 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 				Draw_Shape(*AlternateSurface, *main_screen_convert, main_screen_shape, phase * dir + main_screen_frame, point, window, SHAPE_WIN_REL);
 			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (reverse && step < first_visible_step) continue;
+#endif
 		VisibleSurface->Lock();
 		AlternateSurface->Lock();
 		VisibleSurface->Blit_From(to, *AlternateSurface, from, false, true);
@@ -3333,6 +3350,9 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 		}
 		AlternateSurface->Unlock();
 		VisibleSurface->Unlock();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		static_cast<DSurface *>(VisibleSurface)->Present_Window_Frame();
+#endif
 		Audio_Update();
 		Sleep(30);
 	}

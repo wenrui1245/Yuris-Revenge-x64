@@ -22,7 +22,11 @@ public:
 
 	Rect Region;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	char const * Text;
+#else
 	int Text;
+#endif
 
 	bool Flag;
 };

@@ -368,7 +368,11 @@ void __fastcall SetToolTip(ShapeButtonClass * button, char const * text)
 	if (button) {
 		ToolTip tip;
 		tip.ID = button->ID;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		tip.Text = text;
+#else
 		tip.Text = (int)text;
+#endif
 		tip.Region.X = button->X;
 		tip.Region.Y = button->Y;
 		tip.Region.Width = button->Width;

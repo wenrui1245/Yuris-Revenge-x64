@@ -844,10 +844,14 @@ void RadarClass::Reposition_Sidebar(void)
 
 	ToolTip tip;
 	tip.ID = 242;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	tip.Text = Session.Type == GAME_NORMAL ? "Tip:BriefingButton" : "Tip:DiplomacyButton";
+#else
 	tip.Text = (int)"Tip:BriefingButton";
 	if (Session.Type != GAME_NORMAL) {
 		tip.Text = (int)"Tip:DiplomacyButton";
 	}
+#endif
 	tip.Region.X = RadarStatics::DAT_00B04978.X;
 	tip.Region.Y = RadarStatics::DAT_00B04978.Y;
 	tip.Region.Width = RadarStatics::DAT_00B04978.Width;
@@ -856,7 +860,11 @@ void RadarClass::Reposition_Sidebar(void)
 	ToolTips->Add(&tip);
 
 	tip.ID = 243;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	tip.Text = "Tip:OptionsButton";
+#else
 	tip.Text = (int)"Tip:OptionsButton";
+#endif
 	tip.Region.X = RadarStatics::DAT_00B04910.X;
 	tip.Region.Y = RadarStatics::DAT_00B04910.Y;
 	tip.Region.Width = RadarStatics::DAT_00B04910.Width;

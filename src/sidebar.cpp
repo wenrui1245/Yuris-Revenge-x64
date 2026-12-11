@@ -2712,12 +2712,20 @@ void SidebarClass::Reposition_Sidebar(void)
 		}
 		tooltip.Flag = false;
 		tooltip.ID = 102;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		tooltip.Text = "TXT_SELL_MODE";
+#else
 		tooltip.Text = (int)"TXT_SELL_MODE";
+#endif
 		tooltip.Region.Set(Power.X, Power.Y, Power.Width, Power.Height);
 		ToolTips->Remove(tooltip.ID);
 		ToolTips->Add(&tooltip);
 		tooltip.ID = 101;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		tooltip.Text = "TXT_REPAIR_MODE";
+#else
 		tooltip.Text = (int)"TXT_REPAIR_MODE";
+#endif
 		tooltip.Region.Set(Repair.X, Repair.Y, Repair.Width, Repair.Height);
 		ToolTips->Remove(tooltip.ID);
 		ToolTips->Add(&tooltip);

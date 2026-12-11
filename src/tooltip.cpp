@@ -244,7 +244,11 @@ bool ToolTipManager::Process(void)
 {
 	ToolTip const * cur = CurrentToolTip;
 	if (cur != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const wchar_t *str = cur->Text == NULL ? (const wchar_t *)ToolTip_Text(cur->ID) : StringTable::LoadString(cur->Text, NULL, "D:\\ra2mdpost\\ToolTip.cpp", 0x233);
+#else
 		const wchar_t *str = cur->Text == 0 ? (const wchar_t *)ToolTip_Text(cur->ID) : StringTable::LoadString((char const *)cur->Text, NULL, "D:\\ra2mdpost\\ToolTip.cpp", 0x233);
+#endif
 
 		if (str != NULL && wcslen(str) > 0) {
 

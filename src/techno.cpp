@@ -3433,9 +3433,11 @@ void TechnoClass::Assign_Target(AbstractClass * target)
 		SpawnManager->SetTarget(NULL);
 	}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	if (TarCom == NULL) {
 		BurstIndex = 0;
 	}
+#endif
 
 	if (ParticleSystems[0] != NULL) {
 		if (!IsCloseEnoughToAttack(target)) {

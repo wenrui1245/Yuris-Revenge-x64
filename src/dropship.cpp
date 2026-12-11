@@ -1009,6 +1009,20 @@ void Draw_Cost(int cost, int maxcost, Surface & surface, Point2D const & drawpoi
 #endif
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+template <int NameSize, size_t TextSize>
+static void Format_Dropship_Name(wchar_t (&text)[TextSize], wchar_t const * format, TStringID<NameSize> const & name)
+{
+	wchar_t wideName[NameSize + 1];
+	if (!MultiByteToWideChar(CP_ACP, 0, name, -1, wideName, ARRAY_SIZE(wideName))) {
+		wideName[0] = L'\0';
+	}
+	if (_snwprintf_s(text, TextSize, _TRUNCATE, format, wideName) < 0 && IS_HIGH_SURROGATE(text[TextSize - 2])) {
+		text[TextSize - 2] = L'\0';
+	}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004B9890
 void Draw_Unit_Info(Surface * surface, ConvertClass * drawer, TechnoTypeClass * techtype, bool allowed)
 {
@@ -1029,7 +1043,11 @@ void Draw_Unit_Info(Surface * surface, ConvertClass * drawer, TechnoTypeClass * 
 		wchar_t armament[40];
 		wchar_t armor[30];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Format_Dropship_Name(name, L"Name: %ls", techtype->GivenName);
+#else
 		swprintf(name, L"Name: %s", (char *)techtype->GivenName);
+#endif
 
 		if (allowed) {
 			swprintf(cost, L"Cost: %d", techtype->Raw_Cost());
@@ -1038,12 +1056,20 @@ void Draw_Unit_Info(Surface * surface, ConvertClass * drawer, TechnoTypeClass * 
 		}
 
 		if (techtype->GetWeapon(0)->Weapon != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Format_Dropship_Name(armament, L"Armament: %ls", techtype->GetWeapon(0)->Weapon->GivenName);
+#else
 			swprintf(armament, L"Armament: %s", (char *)techtype->GetWeapon(0)->Weapon->GivenName);
+#endif
 		} else {
 			swprintf(armament, L"Armament: NONE");
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		_snwprintf_s(armor, ARRAY_SIZE(armor), _TRUNCATE, L"Armor: %hs", ArmorName[techtype->Armor]);
+#else
 		swprintf(armor, L"Armor: %s", ArmorName[techtype->Armor]);
+#endif
 
 		ColorScheme * scheme;
 		if (allowed) {

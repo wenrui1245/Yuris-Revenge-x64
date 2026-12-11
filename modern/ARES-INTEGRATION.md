@@ -63,7 +63,7 @@ Antares 提供原版地址和行为线索。每项改动仍需核对当前引擎
 
 ## 原版修复目录阶段状态
 
-此前在线目录的 54 项原版修复已完成原生实现或核对已有行为，详见 [逐项清单、自动覆盖及实机验收场景](ARES-ORIGINAL-FIXES.md)。本地 3.0p1 目录的 `Aircraft Partitioner Crash` 和 `Hover Locomotor Cliff Climbing Abuse` 还需补充复核与专项，尚不声明 56 项全部完成。复核时先确认 x64 移植是否已具备相应行为，再决定是否修改。
+此前在线目录的 54 项原版修复已完成原生实现或核对已有行为，详见 [逐项清单、自动覆盖及实机验收场景](ARES-ORIGINAL-FIXES.md)。本地 3.0p1 目录补充的 `Aircraft Partitioner Crash` 已修复并新增 20 项专项；`Hover Locomotor Cliff Climbing Abuse` 仍待完成，尚不声明 56 项全部完成。
 
 完整 v145 x64 构建、35 项 CTest、前四批专项及新增 83 项断言通过。行为改动限定 x64，实机验收仍由测试方完成。光棱支援引用需要新的建筑对象布局，因此本轮将原生存档布局提升为 `0x64000003`，旧布局明确拒绝。
 

@@ -139,7 +139,11 @@ FootClass::FootClass(HouseClass * house) :
 	MoveSoundDelay(0),
 	LastPathingCell(0,0),
 	LastAdjacencyCell(0,0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	LastFlightMapCoords(CELL_NONE),
+#else
 	LastFlightMapCoords(0,0),
+#endif
 	CurrentJumpjetMapCoords(0,0),
 	LastTubeCoord(0,0,0),
 	Speed(0),
@@ -194,6 +198,10 @@ FootClass::FootClass(NoInitClass const & x) :
 // FUNCTION: GAMEMD 0x004D3590
 FootClass::~FootClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Destruction is also safe if the caller did not send an invalidation first.
+	if (LastFlightMapCoords != CELL_NONE) AircraftTracker.Remove(this);
+#endif
 	if (Team != NULL && GameActive) {
 		Team->Remove(this);
 	}

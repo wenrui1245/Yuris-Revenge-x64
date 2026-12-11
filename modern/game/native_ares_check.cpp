@@ -42,6 +42,7 @@
 #include "animtype.h"
 #include "vanim.h"
 #include "vanimtype.h"
+#include "swizzle.h"
 
 #include <cstdio>
 #include <new>
@@ -99,6 +100,72 @@ class LostSurface : public XSurface {
  int Stride() const override {return 512;}
 };
 class TestCRC : public CRCEngine { public: using CRCEngine::Submit; };
+void __cdecl Detach_This_From_All(AbstractClass const*, bool);
+void CheckAircraftPartitioner() {
+ Map.MapRect=Rect(0,0,200,200);
+ AircraftTracker.Clear();
+ auto& a=Make<Aircraft>();auto& b=Make<Aircraft>();auto& c=Make<Aircraft>();
+ a.LastFlightMapCoords=b.LastFlightMapCoords=c.LastFlightMapCoords=CELL_NONE;
+ a.Position=b.Position=Coord(Cell(25,25));c.Position=Coord(Cell(125,125));
+ AircraftTracker.Add(&a);AircraftTracker.Add(&b);AircraftTracker.Add(&c);
+ const int first=AircraftTracker.GetVectorIndex(Cell(25,25));
+ const int second=AircraftTracker.GetVectorIndex(Cell(125,125));
+ Check(AircraftTracker.TrackerVectors[first].Count()==2,"partition registers local aircraft");
+ AircraftTracker.Add(&a);
+ Check(AircraftTracker.TrackerVectors[first].Count()==2,"partition repeated registration is unique");
+ AircraftTracker.Append_Bin(first);AircraftTracker.Append_Bin(second);
+ AircraftTracker.CurrentVector.Add(&a); // A repeated snapshot reference must also disappear.
+ AircraftTracker.FUN_00413490(&a);
+ Check(a.LastFlightMapCoords==CELL_NONE&&AircraftTracker.TrackerVectors[first].Count()==1,"partition invalidation removes live membership");
+ Check(AircraftTracker.CurrentVector.Count()==2&&AircraftTracker.Get()==&b&&AircraftTracker.Get()==&c&&AircraftTracker.Get()==nullptr,"partition pending query discards all dead references and preserves order");
+ Check(AircraftTracker.TrackerVectors[second].Count()==1,"partition unrelated region retained");
+ AircraftTracker.FUN_00413490(&a);
+ Check(AircraftTracker.TrackerVectors[first].Count()==1,"partition repeated invalidation is harmless");
+ AircraftTracker.Update(&b,Cell(1,1),Cell(125,125));
+ Check(AircraftTracker.TrackerVectors[first].Count()==0&&AircraftTracker.TrackerVectors[second].Count()==2,"partition movement uses recorded membership instead of stale caller cell");
+ AircraftTracker.Update(&b,Cell(125,125),Cell(126,126));
+ Check(AircraftTracker.TrackerVectors[second].Count()==2&&b.LastFlightMapCoords==Cell(126,126),"partition same region movement is unique");
+ AircraftTracker.Append_Bin(second);AircraftTracker.Remove(&b);
+ Check(b.LastFlightMapCoords==CELL_NONE&&AircraftTracker.Get()==&c&&AircraftTracker.Get()==nullptr,"partition landing clears pending query");
+ AircraftTracker.Update(&b,CELL_NONE,Cell(25,25));
+ Check(AircraftTracker.TrackerVectors[first].Count()==1&&b.LastFlightMapCoords==Cell(25,25),"partition movement can register an absent aircraft");
+ b.AbstractFlags|=2;
+ Detach_This_From_All(&b,false);
+ Check(b.LastFlightMapCoords==Cell(25,25)&&AircraftTracker.TrackerVectors[first].Count()==1,"partition temporary hiding preserves membership");
+ AircraftTracker.Append_Bin(first);
+ Detach_This_From_All(&b,true);
+ Check(b.LastFlightMapCoords==CELL_NONE&&AircraftTracker.Get()==nullptr,"partition global destruction invalidation clears query");
+ auto& ground=Make<UnitClass>();ground.LastFlightMapCoords=CELL_NONE;
+ AircraftTracker.FUN_00413490(&ground);AircraftTracker.FUN_00413490(nullptr);
+ Check(AircraftTracker.TrackerVectors[second].Count()==1,"partition unregistered and null targets leave unrelated aircraft");
+ AircraftTracker.Remove(&c);AircraftTracker.Add(&c);
+ Check(AircraftTracker.TrackerVectors[second].Count()==1,"partition landing and takeoff register once");
+ IStream* stream=nullptr;HRESULT saved=CreateStreamOnHGlobal(nullptr,TRUE,&stream);
+ if(SUCCEEDED(saved)) saved=AircraftTracker.Save(stream);
+ Check(SUCCEEDED(saved),"partition native reference vectors save");
+ if(SUCCEEDED(saved)) {
+  AircraftTracker.Clear();LARGE_INTEGER zero{};stream->Seek(zero,STREAM_SEEK_SET,nullptr);
+  HRESULT loaded=AircraftTracker.Load(stream);
+  if(SUCCEEDED(loaded)) loaded=Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(&c),&c);
+  if(SUCCEEDED(loaded)) loaded=Swizzler.Reset();
+  Check(SUCCEEDED(loaded)&&AircraftTracker.TrackerVectors[second].Count()==1&&AircraftTracker.TrackerVectors[second][0]==&c,"partition loaded aircraft references resolve");
+  AircraftTracker.Append_Bin(second);AircraftTracker.FUN_00413490(&c);
+  Check(c.LastFlightMapCoords==CELL_NONE&&AircraftTracker.TrackerVectors[second].Count()==0&&AircraftTracker.Get()==nullptr,"partition restored aircraft invalidation clears membership and query");
+  Swizzler.Discard();
+ }
+ if(stream) stream->Release();
+ auto& jumper=Make<UnitClass>();auto& flyer=Make<Infantry>();
+ jumper.LastFlightMapCoords=flyer.LastFlightMapCoords=CELL_NONE;
+ jumper.Position=flyer.Position=Coord(Cell(25,25));
+ AircraftTracker.Add(&jumper);AircraftTracker.Add(&flyer);AircraftTracker.Append_Bin(first);
+ AircraftTracker.FUN_00413490(&jumper);AircraftTracker.FUN_00413490(&flyer);
+ Check(AircraftTracker.TrackerVectors[first].Count()==0&&AircraftTracker.Get()==nullptr,"partition invalidates flying vehicles and infantry as well as aircraft");
+ AircraftTracker.Clear();
+ Check(AircraftTracker.CurrentVector.Count()==0&&AircraftTracker.TrackerVectors[second].Count()==0,"partition scenario clear drops query and region");
+ Map.MapRect=Rect(0,0,1,1);
+ Check(AircraftTracker.GetVectorIndex(Cell(-1,-1))==0&&AircraftTracker.GetVectorIndex(Cell(32767,32767))==399,"partition tiny map and boundary coordinates do not divide by zero");
+ Map.MapRect=Rect(0,0,200,200);
+}
 class MapEditClass {public: static void SetAllies(HouseClass& h,int bits){h.Allies=bits;}};
 LONG WINAPI Crash(EXCEPTION_POINTERS* e) {
  SymInitialize(GetCurrentProcess(),nullptr,TRUE);
@@ -115,6 +182,7 @@ int main() {
  auto& house=Make<HouseClass>(); auto& ht=Make<HouseTypeClass>();
  house.Class=&ht; PlayerPtr=&house;Session.Type=GAME_SKIRMISH;
  auto** cells=new CellClass*[512*512]{}; Map.Array.Resize(512*512,cells);
+ CheckAircraftPartitioner();
  CCINIClass ini;
  ini.Put_String("Unit","Other","present");
  for(int i=-1;i<20;++i) Check(ini.Get_PipEnum("Unit","Pip",static_cast<PipEnum>(i))==i,"pip absent preserves exact default");

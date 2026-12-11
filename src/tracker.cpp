@@ -188,7 +188,12 @@ void Detach_This_From_All(AbstractClass const * target, bool all)
 			DiskLasers[index]->PointerGotInvalid((AbstractClass *)target);
 		}
 		if (rtti == RTTI_INFANTRY || rtti == RTTI_UNIT || rtti == RTTI_AIRCRAFT) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Temporary hiding is not destruction: cloaked aircraft stay indexed.
+			if (all) AircraftTracker.FUN_00413490((AbstractClass *)target);
+#else
 			AircraftTracker.FUN_00413490((AbstractClass *)target);
+#endif
 		}
 		Detach_From_Command_List((AbstractClass *)target);
 		if (TacticalMap != NULL) {

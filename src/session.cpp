@@ -798,7 +798,7 @@ bool SessionClass::Log_To_File(FILE * out)
 		Session.Options.ScenarioIndex = 0;
 	}
 
-	fprintf(out, "Scenario = %s\n", Session.Scenarios[Session.Options.ScenarioIndex]->Description());
+	fprintf(out, "Scenario = %ls\n", Session.Scenarios[Session.Options.ScenarioIndex]->Description());
 	fprintf(out, "Handle = %s\n", Handle);
 
 	for (i = 0; i < NumPlayers; i++) {

@@ -105,7 +105,11 @@ bool HSVClass::operator!=(const HSVClass & that)
 // FUNCTION: GAMEMD 0x005175D0
 bool operator==(HSVClass const & a, HSVClass const & b)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return const_cast<HSVClass &>(a).operator==(const_cast<HSVClass &>(b));
+#else
 	return(a == b);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005175E0

@@ -73,7 +73,7 @@ HWND WS_Create_Dialog(HINSTANCE instance, int id, HWND parent, DLGPROC proc, BOO
 	g_Dialogs[g_DialogCount].handle = 0;
 	g_Dialogs[g_DialogCount].id = 0;
 
-	LPCDLGTEMPLATE templ = (LPCDLGTEMPLATE)Fetch_Resource((LPCSTR)id, (LPCSTR)RT_DIALOG);
+	LPCDLGTEMPLATE templ = (LPCDLGTEMPLATE)Fetch_Resource(MAKEINTRESOURCEA(id), (LPCSTR)RT_DIALOG);
 
 	if (templ == NULL) {
 		return(NULL);

@@ -7,6 +7,11 @@
 #include "lzo1x.h"
 #include "lzo_conf.h"
 #include <assert.h>
+#ifdef YR_MODERN_BUILD
+#define LZO_REGISTER
+#else
+#define LZO_REGISTER register
+#endif
 #if !defined(LZO1X) && !defined(LZO1Y)
 #  define LZO1X
 #endif
@@ -74,7 +79,7 @@ static int do_compress(const lzo_byte * in, lzo_uint  in_len,
 	lzo_byte *out, lzo_uint *out_len,
 	lzo_voidp wrkmem )
 {
-	register const lzo_byte *ip;
+	LZO_REGISTER const lzo_byte *ip;
 	lzo_uint dv;
 	lzo_byte *op;
 	const lzo_byte * const in_end = in + in_len;
@@ -92,7 +97,7 @@ static int do_compress(const lzo_byte * in, lzo_uint  in_len,
 	DVAL_NEXT(dv,ip);  UPDATE_D(dict,cycle,dv,ip); ip++;
 
 	for (;;) {
-		register const lzo_byte *m_pos;
+		LZO_REGISTER const lzo_byte *m_pos;
 		lzo_uint m_len;
 		lzo_ptrdiff_t m_off;
 		lzo_uint lit;
@@ -141,7 +146,7 @@ static int do_compress(const lzo_byte * in, lzo_uint  in_len,
 match:
 
 		if (lit > 0) {
-			register lzo_uint t = lit;
+			LZO_REGISTER lzo_uint t = lit;
 
 			if (t <= 3) {
 				assert(op - 2 > out);
@@ -150,7 +155,7 @@ match:
 				if (t <= 18) {
 					*op++ = LZO_BYTE(t - 3);
 				} else {
-					register lzo_uint tt = t - 18;
+					LZO_REGISTER lzo_uint tt = t - 18;
 
 					*op++ = 0;
 					while (tt > 255) {
@@ -245,7 +250,7 @@ m3_m4_offset:
 	}
 
 	if (in_end - ii > 0) {
-		register lzo_uint t = in_end - ii;
+		LZO_REGISTER lzo_uint t = in_end - ii;
 
 		if (op == out && t <= 238) {
 			*op++ = LZO_BYTE(17 + t);
@@ -256,7 +261,7 @@ m3_m4_offset:
 				if (t <= 18) {
 					*op++ = LZO_BYTE(t - 3);
 				} else {
-					register lzo_uint tt = t - 18;
+					LZO_REGISTER lzo_uint tt = t - 18;
 
 					*op++ = 0;
 					while (tt > 255) {

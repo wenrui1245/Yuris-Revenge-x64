@@ -17,6 +17,12 @@ class NoInitClass;
 class HouseClass;
 class MultiMission;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+typedef UINT_PTR MultiplayerModePayload;
+#else
+typedef unsigned MultiplayerModePayload;
+#endif
+
 class MultiplayerTeam
 {
 	public:
@@ -76,13 +82,13 @@ class MultiplayerGameMode
 		virtual void PopulateTeamDropdownForPlayer(HWND hwnd, int index);
 		virtual bool vt_entry_54(int index, DynamicVectorClass<int> picks);
 		virtual bool vt_entry_58(int index, DynamicVectorClass<int> picks, char const * map, char const * name);
-		virtual bool vt_entry_5C(unsigned a, unsigned b, unsigned c);
+		virtual bool vt_entry_5C(unsigned a, unsigned b, MultiplayerModePayload c);
 		virtual bool vt_entry_60(void);
 		virtual bool vt_entry_64(void);
 		virtual bool vt_entry_68(void);
 		virtual int RandomHumanCountryIndex(void);
 		virtual int RandomAICountryIndex(void);
-		virtual void vt_entry_74(unsigned a, unsigned b);
+		virtual void vt_entry_74(unsigned a, MultiplayerModePayload b);
 		virtual void vt_entry_78(HWND dialog);
 		virtual bool UnfixAlliances(void);
 		virtual bool StartingPositionsToHouseBaseCells(char unused);

@@ -1167,7 +1167,7 @@ bool DecodePubGameopt(char * options, char * name)
 					if (MultiplayerGameMode::Get(m) != NULL) {
 						FUN_004068E0("Setting Campaign info for Mode %d: %s\n", m, FUN_007350C0(MultiplayerGameMode::Get(m)->UIName.text()));
 						if (MultiplayerGameMode::Get(m)->vt_entry_58(index, picks, map, mapname)) {
-							MultiplayerGameMode::Get(m)->vt_entry_5C(a, b, (unsigned)stats);
+							MultiplayerGameMode::Get(m)->vt_entry_5C(a, b, reinterpret_cast<MultiplayerModePayload>(stats));
 						}
 					}
 				}
@@ -1180,7 +1180,7 @@ bool DecodePubGameopt(char * options, char * name)
 							free(string);
 							return(false);
 						}
-						MultiplayerGameMode::Get(m)->vt_entry_74(string[1] - '0', (unsigned)&string[2]);
+						MultiplayerGameMode::Get(m)->vt_entry_74(string[1] - '0', reinterpret_cast<MultiplayerModePayload>(&string[2]));
 					}
 				}
 			}
@@ -3433,7 +3433,11 @@ wchar_t const * __fastcall Entry_Type_Name(NodeNameType * slot)
 }
 
 // FUNCTION: GAMEMD 0x005E9AA0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void __fastcall Select_Combo_By_Data(HWND dialog, int id, INT_PTR data)
+#else
 void __fastcall Select_Combo_By_Data(HWND dialog, int id, int data)
+#endif
 {
 	HWND item = GetDlgItem(dialog, id);
 	ShowWindow(item, SW_HIDE);
@@ -3453,7 +3457,7 @@ NodeNameType * __fastcall FUN_005E9B20(HWND dialog, int id, int index)
 	if (index == -1) {
 		index = SendDlgItemMessage(dialog, id, CB_GETCURSEL, 0, 0);
 	}
-	int data = SendDlgItemMessage(dialog, id, CB_GETITEMDATA, index, 0);
+	LRESULT data = SendDlgItemMessage(dialog, id, CB_GETITEMDATA, index, 0);
 	return((data == -1) ? NULL : (NodeNameType *)data);
 }
 
@@ -4316,7 +4320,7 @@ void __fastcall FUN_005EBEC0(HWND dialog, int start, int count)
 		int id = Slot_Control_Id(i);
 		int selected = SendDlgItemMessage(dialog, id, CB_GETCURSEL, 0, 0);
 		NodeNameType * node = (NodeNameType *)SendDlgItemMessage(dialog, id, CB_GETITEMDATA, selected, 0);
-		if ((int)node != -1 && node && node != LobbyOpenEntry && node != LobbyClosedEntry && node != LobbyObserverEntry && node != LobbyWaitingEntry) {
+		if (node != reinterpret_cast<NodeNameType *>(CB_ERR) && node && node != LobbyOpenEntry && node != LobbyClosedEntry && node != LobbyObserverEntry && node != LobbyWaitingEntry) {
 			FUN_005EC9F0(dialog, id, node, false);
 		} else if (i != DAT_008316A4) {
 			if (i < limit) {
@@ -4465,7 +4469,7 @@ void __fastcall Change_Scenario_Slots(HWND dialog, int sel, int scenario)
 			name = Wstring_To_Wide(raw);
 		}
 		char buffer[0x100];
-		sprintf(buffer, "O%d%s", DAT_008316A4, Wstring_Narrow(name.get()));
+		sprintf(buffer, "O%d%s", DAT_008316A4, Wstring_Narrow(name.get()).c_str());
 		SendPublicGameopts(buffer);
 	}
 	DAT_00831700 = maxslots;
@@ -4481,7 +4485,7 @@ bool __fastcall Slots_Need_Confirm(HWND dialog, int limit, bool arg1, bool arg2)
 	for (int i = 0; i < 8; i++) {
 		int id = Slot_Control_Id(i);
 		int selected = SendDlgItemMessage(dialog, id, CB_GETCURSEL, 0, 0);
-		int data = SendDlgItemMessage(dialog, id, CB_GETITEMDATA, selected, 0);
+		LRESULT data = SendDlgItemMessage(dialog, id, CB_GETITEMDATA, selected, 0);
 		NodeNameType * node;
 		if (data == -1) {
 			node = NULL;
@@ -4547,14 +4551,22 @@ void __fastcall FUN_005EC9F0(HWND dialog, int id, NodeNameType * node, int mode)
 			if (Is_AI_Entry(node)) {
 				node = LobbyClosedEntry;
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Select_Combo_By_Data(dialog, id, reinterpret_cast<INT_PTR>(node));
+#else
 			Select_Combo_By_Data(dialog, id, (int)node);
+#endif
 		}
 	} else if (wanted == LobbyObserverEntry) {
 		bool booted = false;
 		for (int i = 0; i < 8; i++) {
 			if (i != slot && Is_AI_Entry(Session.Slots[i])) {
 				int other = Slot_Control_Id(i);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Select_Combo_By_Data(dialog, other, reinterpret_cast<INT_PTR>(LobbyClosedEntry));
+#else
 				Select_Combo_By_Data(dialog, other, (int)LobbyClosedEntry);
+#endif
 				FUN_005EC9F0(dialog, other, LobbyClosedEntry, 0);
 				booted = true;
 			}
@@ -4712,7 +4724,7 @@ void __fastcall Save_Lobby_Options(HWND dialog, SessionOptionsClass * out)
 	for (int i = 1; i < 8; i++) {
 		int id = Slot_Control_Id(i);
 		int selected = SendDlgItemMessage(dialog, id, CB_GETCURSEL, 0, 0);
-		int data = SendDlgItemMessage(dialog, id, CB_GETITEMDATA, selected, 0);
+		LRESULT data = SendDlgItemMessage(dialog, id, CB_GETITEMDATA, selected, 0);
 		NodeNameType * node;
 		if (data == -1) {
 			node = NULL;

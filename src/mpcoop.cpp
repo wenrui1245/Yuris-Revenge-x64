@@ -506,7 +506,7 @@ bool MPCooperative::vt_entry_58(int index, DynamicVectorClass<int> picks, char c
 }
 
 // FUNCTION: GAMEMD 0x005C2100
-bool MPCooperative::vt_entry_5C(unsigned a, unsigned b, unsigned c)
+bool MPCooperative::vt_entry_5C(unsigned a, unsigned b, MultiplayerModePayload c)
 {
 	if (Current == NULL) {
 		return(false);
@@ -785,7 +785,7 @@ bool MPCooperative::vt_entry_64(void)
 }
 
 // FUNCTION: GAMEMD 0x005C2A60
-void MPCooperative::vt_entry_74(unsigned a, unsigned b)
+void MPCooperative::vt_entry_74(unsigned a, MultiplayerModePayload b)
 {
 	if (a != 1) {
 		return;
@@ -1161,12 +1161,12 @@ void MPCooperative::vt_entry_A0(bool playerWon)
 	void * file;
 	Current->Get_Map(&file, -1);
 	char mapname[_MAX_PATH];
-	sprintf(mapname, "%s.MAP", file);
+	sprintf(mapname, "%s.MAP", static_cast<const char *>(file));
 	strcpy(Scen->NextScenarioName, mapname);
 	Scen->Campaign = (CampaignType)-1;
 	Scen->IsSkipScore = true;
 	int total = Session.Scenarios.Count();
-	sprintf(mapname, "%s.MAP", file);
+	sprintf(mapname, "%s.MAP", static_cast<const char *>(file));
 	int index = 0;
 	for (; index < total; index++) {
 		if (strncmp(mapname, Scenario_Filename(Session.Scenarios[index]), _MAX_PATH) == 0) {
@@ -1259,7 +1259,7 @@ void MPCooperative::DrawTeamDropdown(HWND list, DynamicVectorClass<MultiMission 
 			int map_count = maps->Count();
 			char name[260];
 			MultiMission const *found = 0;
-			sprintf(name, "%s.MAP", map);
+			sprintf(name, "%s.MAP", static_cast<const char *>(map));
 			for (int k = 0; k < map_count; k++) {
 				if (found != 0) {
 					break;
@@ -1367,7 +1367,7 @@ void MPCooperative::vt_entry_90(void)
 			char buffer[_MAX_PATH];
 			Current->Get_Map(&name, -1);
 			int n = Session.Scenarios.Count();
-			sprintf(buffer, "%s.MAP", name);
+			sprintf(buffer, "%s.MAP", static_cast<const char *>(name));
 			int i;
 			for (i = 0; i < n; i++) {
 				char const * file = Scenario_Filename(Session.Scenarios[i]);

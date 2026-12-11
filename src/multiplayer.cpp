@@ -593,7 +593,11 @@ bool MultiplayerGameMode::Create_Starting_Objects(void)
 		if (!house->Class->IsMultiplayPassive) {
 			if (!Is_Observer(house)) {
 				amount = credits;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!SpawnBaseUnits(house, 0)) {
+#else
 				if (!SpawnBaseUnits(house, (unsigned)&amount)) {
+#endif
 					return(false);
 				}
 				if (!GenerateStartingUnits(house, amount)) {

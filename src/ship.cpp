@@ -587,9 +587,9 @@ bool ShipLocomotionClass::While_Moving(bool just_started)
 
 			if (distance < tclass->SlowdownDistance) {
 				forced_speed = true;
-				speed = MAX(_deaccel, speed - tclass->MaxSpeed * tclass->DeaccelerationFactor);
+				speed = MAX(_deaccel, speed - static_cast<double>(tclass->MaxSpeed) * tclass->DeaccelerationFactor);
 			} else if (LinkedTo->IsSinking) {
-				speed = MAX(_sinking, speed - tclass->MaxSpeed * _sinking_scale);
+				speed = MAX(_sinking, speed - static_cast<double>(tclass->MaxSpeed) * _sinking_scale);
 				forced_speed = true;
 			}
 
@@ -601,7 +601,7 @@ bool ShipLocomotionClass::While_Moving(bool just_started)
 			} else if (LinkedTo->Speed < TargetSpeed) {
 				LinkedTo->Set_Speed(MIN(TargetSpeed, LinkedTo->Speed + tclass->AccelerationFactor));
 			} else if (LinkedTo->Speed > TargetSpeed) {
-				LinkedTo->Set_Speed(MAX(TargetSpeed, LinkedTo->Speed - tclass->MaxSpeed * tclass->DeaccelerationFactor));
+				LinkedTo->Set_Speed(MAX(TargetSpeed, LinkedTo->Speed - static_cast<double>(tclass->MaxSpeed) * tclass->DeaccelerationFactor));
 			}
 
 			if (LinkedTo->RTTI == RTTI_UNIT) {

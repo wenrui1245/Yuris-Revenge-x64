@@ -40,10 +40,10 @@ class MPCooperative : public MultiplayerGameMode
 		virtual void vt_entry_38(HWND dialog) override;
 		virtual void DrawTeamDropdown(HWND hwnd, DynamicVectorClass<MultiMission const *> * maps, MultiMission const * map) override;
 		virtual void PopulateTeamDropdownForPlayer(HWND hwnd, int index) override;
-		virtual bool vt_entry_5C(unsigned a, unsigned b, unsigned c) override;
+		virtual bool vt_entry_5C(unsigned a, unsigned b, MultiplayerModePayload c) override;
 		virtual bool vt_entry_60(void) override;
 		virtual bool vt_entry_64(void) override;
-		virtual void vt_entry_74(unsigned a, unsigned b) override;
+		virtual void vt_entry_74(unsigned a, MultiplayerModePayload b) override;
 		virtual void vt_entry_78(HWND dialog) override;
 		virtual bool UnfixAlliances(void) override;
 		virtual bool IsAIAllowed(void) override;

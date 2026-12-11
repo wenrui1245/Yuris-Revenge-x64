@@ -482,13 +482,18 @@ STATIC long Select_Frame(VQAHandleP *vqap)
 		}
 
 		if (config->EventHandler != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			void *frame_event = reinterpret_cast<void *>(static_cast<intptr_t>(curframe->FrameNum));
+#else
+			void *frame_event = (void *)curframe->FrameNum;
+#endif
 			if (curframe->Flags & VQAFRMF_LOOPED) {
-				config->EventHandler((VQAHandle *)vqap, VQAEVENT_LOOPED, (void *)curframe->FrameNum, vqap->LoopID);
+				config->EventHandler((VQAHandle *)vqap, VQAEVENT_LOOPED, frame_event, vqap->LoopID);
 				curframe->Flags &= ~VQAFRMF_LOOPED;
 			}
 
 			if (curframe->Flags & VQAFRMF_LOOPJMP) {
-				config->EventHandler((VQAHandle *)vqap, VQAEVENT_LOOPJUMP, (void *)curframe->FrameNum, vqap->LoopID);
+				config->EventHandler((VQAHandle *)vqap, VQAEVENT_LOOPJUMP, frame_event, vqap->LoopID);
 				curframe->Flags &= ~VQAFRMF_LOOPJMP;
 			}
 

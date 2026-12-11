@@ -9521,6 +9521,9 @@ int BuildingClass::VoiceDeploy(void)
 	if (Is_Target_Cell(ArchiveTarget)) {
 		if (As_Cell(ArchiveTarget)->Land_Type() == LAND_TIBERIUM && Class->ResourceDestination && Class->ResourceGatherer && Class->VoiceHarvest != -1) {
 			QueueVoice(Class->VoiceHarvest);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			return 1;
+#endif
 		} else {
 			return(TechnoClass::VoiceDeploy());
 		}

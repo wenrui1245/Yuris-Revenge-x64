@@ -2350,7 +2350,13 @@ int CellClass::Tiberium_Adjust(bool pregame)
 
 			int value = tiberium->CreditValue;
 			if (pregame) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (tiberium->Variety > 0) {
+					Overlay = static_cast<OverlayType>(tiberium->Overlay->HeapID + Random_Pick(0, tiberium->Variety - 1));
+				}
+#else
 				Overlay = (OverlayType)Random_Pick((int)tiberium->Overlay, (int)&tiberium->Overlay[tiberium->Variety - 1]);
+#endif
 			}
 
 			for (FacingType face = FACING_FIRST; face < FACING_COUNT; face++) {

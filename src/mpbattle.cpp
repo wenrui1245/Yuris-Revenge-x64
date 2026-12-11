@@ -72,7 +72,7 @@ bool MultiplayerGameMode::vt_entry_54(int index, DynamicVectorClass<int> picks)
 }
 
 // FUNCTION: GAMEMD 0x005C0ED0
-bool MultiplayerGameMode::vt_entry_5C(unsigned a, unsigned b, unsigned c)
+bool MultiplayerGameMode::vt_entry_5C(unsigned a, unsigned b, MultiplayerModePayload c)
 {
 	return(true);
 }
@@ -84,7 +84,7 @@ bool MultiplayerGameMode::vt_entry_68(void)
 }
 
 // FUNCTION: GAMEMD 0x005C0EF0
-void MultiplayerGameMode::vt_entry_74(unsigned a, unsigned b)
+void MultiplayerGameMode::vt_entry_74(unsigned a, MultiplayerModePayload b)
 {
 }
 

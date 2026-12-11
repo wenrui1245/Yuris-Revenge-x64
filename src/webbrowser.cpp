@@ -278,7 +278,11 @@ ULONG STDMETHODCALLTYPE WebBrowser::Release(void)
 HRESULT STDMETHODCALLTYPE WebBrowser::OnScriptQuit(void)
 {
 	if (Window) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (auto *quit = reinterpret_cast<int *>(GetWindowLongPtr(Window, DWLP_USER))) *quit = 1;
+#else
 		*(int *)GetWindowLong(Window, 8) = 1;
+#endif
 	}
 	return S_OK;
 }
@@ -424,7 +428,11 @@ void __fastcall Do_Web_Page_Dialog(const char *page)
 	}
 
 	int quit = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	SetWindowLongPtr(dialog, DWLP_USER, reinterpret_cast<LONG_PTR>(&quit));
+#else
 	SetWindowLong(dialog, 8, (LONG)&quit);
+#endif
 	FUN_00606740(dialog, true);
 	OwnerDraw::Display_Dialog(dialog);
 

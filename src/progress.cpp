@@ -219,7 +219,11 @@ void ProgressScreenClass::Set_Graphic_Data(char const * progbar, char const * ba
 		Buffer = FileSystem::LoadWholeFileEx(progbar, BufferOwned);
 		if (Buffer != 0) {
 			if (background != 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Background = background;
+#else
 				Background = (int)background;
+#endif
 				Load_Title_Page(background, false);
 			}
 			GraphicDrawer = drawer;

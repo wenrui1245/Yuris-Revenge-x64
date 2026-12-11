@@ -517,7 +517,7 @@ void EventClass::Execute(void)
 		case MEGAMISSION_F:
 		case MEGAMISSION:
 			techno = Data.MegaMission.Whom.As_Techno();
-			if (Data.MegaMission.IsPlanningEvent == true) {
+			if (Data.MegaMission.IsPlanningEvent == 1) {
 				Planning_Execute(this);
 				break;
 			}

@@ -9,8 +9,6 @@
 #if !defined(MIN)
 #define	MIN(a, b)		((a)<(b))?(a):(b)
 #endif
-
-#define	MIN(a, b)		((a)<(b))?(a):(b)
 #define	Reverse_LONG(a)	((a>>24)&0x000000FFL) | ((a>>8)&0x0000FF00L) | ((a<<8)&0x00FF0000L) | ((a<<24)&0xFF000000L)
 
 // FUNCTION: GAMEMD 0x0069D8C0

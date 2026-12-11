@@ -2508,7 +2508,11 @@ int DisplayClass::Stash_Map_State(void * stash, int)
 		unsigned int tag = 0;
 		if (cptr->Tag != NULL) {
 			if (cptr->Tag->Class != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				tag = static_cast<unsigned int>(cptr->Tag->Class->HeapID);
+#else
 				tag = (unsigned int)cptr->Tag->Class;
+#endif
 			}
 		}
 

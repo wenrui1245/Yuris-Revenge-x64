@@ -36,7 +36,7 @@ if(BUILD_TESTING)
     # Exercise the real math functions without pulling in the unused executable
     # patching/debug routines from this legacy translation unit.
     target_compile_options(yr_fastmath_check PRIVATE /Gy)
-    target_link_options(yr_fastmath_check PRIVATE /OPT:REF)
+    target_link_options(yr_fastmath_check PRIVATE /OPT:REF /INCREMENTAL:NO)
     target_link_libraries(yr_fastmath_check PRIVATE yr_modern_core)
     add_test(NAME yr_fastmath_check COMMAND yr_fastmath_check)
 endif()

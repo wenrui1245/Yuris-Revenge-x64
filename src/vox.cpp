@@ -771,6 +771,9 @@ int Aux_Stream_Hold(void)
 	if (DAT_00B1D4D8) {
 		return ++DAT_00B1D480;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return 0;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00753540

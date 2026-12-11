@@ -1301,7 +1301,12 @@ Point2D RadarClass::Coord_To_Radar_Pixel(Coord const & coord, bool clip)
 // FUNCTION: GAMEMD 0x00655890
 int RadarTrackingStruct::Hash_Old(RadarTrackingStruct const & s)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto address = reinterpret_cast<UINT_PTR>(s.Object);
+	return static_cast<unsigned int>(address ^ (address >> 32)) + 251u * s.Position.X;
+#else
 	return(((unsigned int)s.Object) + 251 * s.Position.X);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006558B0

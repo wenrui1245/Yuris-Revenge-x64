@@ -576,15 +576,35 @@ struct IMECandidateList {
 // FUNCTION: GAMEMD 0x00777E40
 void __fastcall IME_Get_Candidate_Text(HIMC context, unsigned int index, char * buffer, int length)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!buffer || length < 1) return;
+#endif
 	if (context) {
 		unsigned int size = ImmGetCandidateListA(context, index, NULL, 0);
 		if (size) {
 			IMECandidateList * list = (IMECandidateList *)malloc(size);
 			if (list) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const DWORD bytes = ImmGetCandidateListA(context, index, reinterpret_cast<CANDIDATELIST *>(list), size);
+				constexpr size_t offsets = offsetof(IMECandidateList, Offset);
+				if (bytes >= offsets && bytes <= size && list->Count <= (bytes - offsets) / sizeof(DWORD)
+					&& list->Selection < list->Count) {
+					const DWORD offset = list->Offset[list->Selection];
+					if (offset >= offsets + list->Count * sizeof(DWORD) && offset < bytes) {
+						const auto * candidate = reinterpret_cast<const char *>(list) + offset;
+						const size_t used = strnlen_s(buffer, length);
+						if (used < static_cast<size_t>(length)) {
+							const size_t available = static_cast<size_t>(length) - used - 1;
+							strncat_s(buffer, length, candidate, MIN(available, bytes - offset));
+						}
+					}
+				}
+#else
 				if (list->Count && list->Selection < list->Count) {
 					strncat(buffer, (char const *)list->Offset[list->Selection], length);
 					buffer[length - 1] = 0;
 				}
+#endif
 				free(list);
 			}
 		}

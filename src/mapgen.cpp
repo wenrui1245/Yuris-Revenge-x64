@@ -670,8 +670,8 @@ MapRegionClass * MapRegionClass::Create_Region_From_Cell(CellClass * cptr)
 			if (My_In_Radar(ncell) && ndata.RegionID == -1 && ndata.SpreadID != region_id) {
 				ndata.SpreadID = region_id;
 				if (Map[ncell].Height == cell_height) {
-					int n_has_water = Map[ncell].Is_Tile_With_Water() || Map[ncell].Is_Tile_Clear_To_Green_LAT();
-					if (!(has_water ^ n_has_water)) {
+					bool n_has_water = Map[ncell].Is_Tile_With_Water() || Map[ncell].Is_Tile_Clear_To_Green_LAT();
+					if (has_water == n_has_water) {
 						cells.Add(ncell);
 					}
 				}

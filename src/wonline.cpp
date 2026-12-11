@@ -2936,7 +2936,7 @@ void __fastcall Draw_Player_List(int keep_selection, bool flag)
 				g_UserLocales.getValue(ladder_name, locale);
 				if (locale) {
 					WideWstring locale_name = Locale_Name(locale);
-					swprintf(localestring, L"(%hs)", locale_name.get());
+					swprintf(localestring, L"(%s)", locale_name.get());
 				}
 			}
 			if (g_ActiveLadder->getValue(ladder_name, ladder)) {
@@ -14683,20 +14683,20 @@ STDMETHODIMP CChatEventSink::OnPagedUnicode(HRESULT result, User * user, const u
 	}
 	if (g_PlayingNetGame) {
 		wchar_t message[256];
-		swprintf(message, L"(%hs) %s", user->name, text);
+		swprintf(message, L"(%hs) %ls", user->name, reinterpret_cast<const wchar_t *>(text));
 		int scheme = GadgetClass::Get_Color_Scheme();
 		Session.Messages.Add_Message(NULL, 0, message, scheme, TextPrintType(0x16), int(Rule->MessageDelay * TICKS_PER_MINUTE), false);
 		Map.Flag_To_Redraw(GS_REDRAW_DIRTY);
-		SMessagePrintf(ColorPaged, L"(%hs) %s", user->name, text);
+		SMessagePrintf(ColorPaged, L"(%hs) %ls", user->name, reinterpret_cast<const wchar_t *>(text));
 	} else {
 		HWND top = WS_Top_Window();
 		while (top) {
 			if (GetDlgItem(top, 0x53F)) {
-				PMessagePrintf(ColorPaged, L"(%hs) %s", user->name, text);
+				PMessagePrintf(ColorPaged, L"(%hs) %ls", user->name, reinterpret_cast<const wchar_t *>(text));
 				break;
 			}
 			if (GetDlgItem(top, 0x5B5)) {
-				SMessagePrintf(ColorPaged, L"(%hs) %s", user->name, text);
+				SMessagePrintf(ColorPaged, L"(%hs) %ls", user->name, reinterpret_cast<const wchar_t *>(text));
 			}
 			top = WS_Next_Lower_Dialog(top);
 		}
@@ -14705,7 +14705,7 @@ STDMETHODIMP CChatEventSink::OnPagedUnicode(HRESULT result, User * user, const u
 			Darken_Surface(NULL, true);
 			top = UI::BeginDialog(0x11E, (DLGPROC)FUN_0079DB50, 0);
 			SetFocus(top);
-			PMessagePrintf(ColorPaged, L"(%hs) %s", user->name, text);
+			PMessagePrintf(ColorPaged, L"(%hs) %ls", user->name, reinterpret_cast<const wchar_t *>(text));
 			ShowWindow(top, SW_SHOWNORMAL);
 		}
 		Set_Item_Text(GetDlgItem(top, 0x718), Buddy_Name_From_List(GetDlgItem(top, 0x53F)));
@@ -14797,9 +14797,9 @@ HRESULT __stdcall CChatEventSink::OnFind(HRESULT result, Channel *channel)
 				int division = value / 8;
 				int remainder = value % 8;
 				if (division == 0)
-					sprintf(name, "%s", g_Lobbies[remainder]);
+					sprintf(name, "%ls", g_Lobbies[remainder]);
 				else
-					sprintf(name, "%s %d", g_Lobbies[remainder], division + 1);
+					sprintf(name, "%ls %d", g_Lobbies[remainder], division + 1);
 			}
 		} else {
 			if (g_BuddyFindName.length() > 0) {
@@ -15304,9 +15304,9 @@ STDMETHODIMP CChatEventSink::OnUserKick(HRESULT result, Channel * channel, User 
 		int copy = lobby / 8;
 		int slot = lobby % 8;
 		if (copy == 0) {
-			sprintf(_kickmessage, "%s", g_Lobbies[slot]);
+			sprintf(_kickmessage, "%ls", g_Lobbies[slot]);
 		} else {
-			sprintf(_kickmessage, "%s %d", g_Lobbies[slot], copy + 1);
+			sprintf(_kickmessage, "%ls %d", g_Lobbies[slot], copy + 1);
 		}
 	} else {
 		sprintf(_kickmessage, "%s", channel->name);

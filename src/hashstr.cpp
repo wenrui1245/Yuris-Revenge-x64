@@ -55,7 +55,11 @@ bool HashString::operator != (HashString const & that)
 // FUNCTION: GAMEMD 0x004F4D80
 bool operator==(HashString const & a, HashString const & b)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return const_cast<HashString &>(a).operator==(b);
+#else
 	return a == b;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004F4D90

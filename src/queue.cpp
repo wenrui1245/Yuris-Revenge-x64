@@ -2290,7 +2290,7 @@ void __fastcall Print_CRCs(EventClass *ev)
 
 				fprintf(fp, "COORD:%d,%d  Facing:%d  Mission:%d  Type:%d(%s)  TarCom:%s(%d,%d)  Speed:%d  NavCom:%s(%d,%d)\n",
 					infp->Center_Coord().X, infp->Center_Coord().Y, (int)infp->PrimaryFacing.Current().As_Dir256(), infp->Get_Mission(),
-					infp->Class->HeapID, infp->Class->Name(), tarcom_name, tarcom_x, tarcom_y, int(infp->Speed * (MPH_LIGHT_SPEED + 1.0)), navcom_name, navcom_x, navcom_y);
+					infp->Class->HeapID, infp->Class->Name(), tarcom_name, tarcom_x, tarcom_y, int(infp->Speed * (static_cast<double>(MPH_LIGHT_SPEED) + 1.0)), navcom_name, navcom_x, navcom_y);
 			}
 		}
 		FUN_005BD1F0(mono, "%s Infantry:%x\n", housep->Class->Name(), DAT_00AC51FC);
@@ -2500,7 +2500,7 @@ void __fastcall Print_CRCs(EventClass *ev)
 	#define CRC_OBJECTS(_vector_) \
 	for (j = 0; j < _vector_.Count(); j++) { \
 		_vector_[j]->Compute_CRC(*crc); \
-		fprintf(fp, "%05d      %08x\n", j, *crc); \
+		fprintf(fp, "%05d      %08x\n", j, static_cast<unsigned int>(*crc)); \
 	}
 	fprintf(fp, "\n\n*************** House Type CRCs**************\n\n");
 	fprintf(fp, "Index     CRC\n");
@@ -2579,7 +2579,7 @@ void __fastcall Print_CRCs(EventClass *ev)
 		AnimClass *anim = (AnimClass *)Anims[j];
 		if (anim->Fetch_ID() != -2) {
 			anim->Compute_CRC(*crc);
-			fprintf(fp, "%05d      %08x\n", j, *crc);
+			fprintf(fp, "%05d      %08x\n", j, static_cast<unsigned int>(*crc));
 		}
 	}
 

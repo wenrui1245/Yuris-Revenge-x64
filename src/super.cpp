@@ -397,15 +397,15 @@ int SuperClass::Anim_Stage(void) const
 		int stage;
 		if (Class->UseChargeDrain) {
 			if (ChargeDrainState == FIRESTORM_ON) {
-				stage = ANIMATION_STAGES * (1 - double(Charge_Time(this) * Rule->ChargeToDrainRatio - Control.Value()) / (Charge_Time(this) * Rule->ChargeToDrainRatio));
+				stage = static_cast<double>(ANIMATION_STAGES) * (1 - double(Charge_Time(this) * Rule->ChargeToDrainRatio - Control.Value()) / (Charge_Time(this) * Rule->ChargeToDrainRatio));
 			} else {
-				stage = ANIMATION_STAGES * (double(Charge_Time(this) - Control.Value()) / Charge_Time(this));
+				stage = static_cast<double>(ANIMATION_STAGES) * (double(Charge_Time(this) - Control.Value()) / Charge_Time(this));
 			}
 		} else {
 			if (IsReady) {
 				return(ANIMATION_STAGES);
 			}
-			stage = ANIMATION_STAGES * (double(Charge_Time(this) - Control.Value()) / Charge_Time(this));
+			stage = static_cast<double>(ANIMATION_STAGES) * (double(Charge_Time(this) - Control.Value()) / Charge_Time(this));
 		}
 		stage = MIN(stage, ANIMATION_STAGES-1);
 		return(stage);

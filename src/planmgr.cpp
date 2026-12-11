@@ -1456,7 +1456,11 @@ bool DAT_00AC4CF6;
 int DAT_00AC4BF4[5];
 bool DAT_00AC4CD0;
 bool DAT_00AC4CC8;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+PlanningNodeClass *DAT_00AC4C3C;
+#else
 int DAT_00AC4C3C;
+#endif
 bool DAT_00AC4C08;
 void __fastcall FUN_006DA740(Tactical * tactical);
 int DAT_00AC4C90;
@@ -2036,7 +2040,6 @@ void __fastcall Planning_Clear_Drawn(void)
 }
 
 extern bool DAT_00AC4CB0;
-extern int DAT_00AC4C3C;
 extern bool DAT_00AC4C08;
 int __fastcall Planning_Selection_Node_State(PlanningNodeClass * node);
 void __fastcall FUN_00634B20(PlanningNodeClass * node);
@@ -2065,7 +2068,11 @@ void __fastcall Planning_Hover(void)
 					&& (DAT_00AC4C38 == 0 || DAT_00AC4C38 == node)
 					&& Planning_Selection_Node_State(node) == -1) {
 				} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					DAT_00AC4C3C = node;
+#else
 					DAT_00AC4C3C = (int)node;
+#endif
 					node = 0;
 				}
 			}

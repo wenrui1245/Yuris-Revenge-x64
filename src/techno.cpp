@@ -7118,6 +7118,9 @@ int TechnoClass::VoiceDeploy(void)
 		}
 	}
 	unknown_bool_4F8 = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return 0;
+#endif
 }
 #pragma warning(pop)
 
@@ -9068,6 +9071,9 @@ unsigned TechnoClass::DisguiseAs(AbstractClass * target)
 		DisguiseCreationFrame = ::Frame;
 	}
 	Plot_On_Radar();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return target != nullptr;
+#endif
 }
 #pragma warning(pop)
 

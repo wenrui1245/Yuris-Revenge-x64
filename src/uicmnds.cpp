@@ -762,7 +762,12 @@ void __fastcall For_Each_If(TechnoList * list, bool (__fastcall * test)(TechnoCl
 }
 
 // FUNCTION: GAMEMD 0x00732190
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+template<typename Predicate, typename Context>
+static bool All_Of(TechnoList * list, Predicate test, Context arg)
+#else
 bool __fastcall All_Of(TechnoList * list, bool (__fastcall * test)(TechnoClass *, int), int arg)
+#endif
 {
 	int count = list->Count();
 	for (int i = 0; i < count; i++) {
@@ -1347,7 +1352,11 @@ void __fastcall FUN_007339B0(bool redraw)
 	}
 	wchar_t const * name = NULL;
 	SmartPtr<TechnoList> all(Collect_Selected());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!All_Of(all, FUN_00733C60, type)) {
+#else
 	if (!All_Of(all, (bool (__fastcall *)(TechnoClass *, int))FUN_00733C60, (int)type)) {
+#endif
 		name = StringTable::LoadString("MSG:Mixed", NULL, "D:\\ra2mdpost\\UICmnds.cpp", 0x6c3);
 	}
 	if (!name && CurrentObject.Count() > 0) {

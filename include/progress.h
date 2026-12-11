@@ -76,7 +76,11 @@ class ProgressScreenClass : public ProgressNotifier
 		wchar_t const * String;
 		void * Buffer;
 		bool BufferOwned;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		char const * Background;
+#else
 		int Background;
+#endif
 		bool IsActive;
 		char PlayerCount;
 		bool Field62;

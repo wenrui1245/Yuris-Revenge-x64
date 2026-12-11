@@ -94,9 +94,17 @@ void UDPInterfaceClass::Clear_Broadcast_Addresses(void)
 void UDPInterfaceClass::Set_Broadcast_Address (char const *address, unsigned short port)
 {
 	int addr[4];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!address || sscanf(address, "%d.%d.%d.%d", &addr[0], &addr[1], &addr[2], &addr[3]) != 4) return;
+	for (int octet : addr) {
+		if (octet < 0 || octet > 255) return;
+	}
+	unsigned char *baddr = new unsigned char[4];
+#else
 	unsigned char *baddr = new unsigned char[4];
 
 	sscanf ( address, "%d.%d.%d.%d", (unsigned char *)&addr[0], (unsigned char *)&addr[1], (unsigned char *)&addr[2], (unsigned char *)&addr[3] );
+#endif
 	baddr[0] = addr[0];
 	baddr[1] = addr[1];
 	baddr[2] = addr[2];

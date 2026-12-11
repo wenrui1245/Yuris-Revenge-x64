@@ -225,7 +225,7 @@ void UnitClass::Tunnel_AI(void)
 		Get_Coord();
 
 		DirType direction = Direction(LastTubeCoord);
-		int speed = (int)(Class->MaxSpeed * 1.5);
+		int speed = (int)(static_cast<double>(Class->MaxSpeed) * 1.5);
 
 		int height_step;
 		{
@@ -5273,11 +5273,18 @@ unsigned UnitClass::DisguiseAs(AbstractClass * target)
 				if (object->IsDisguised()) {
 					Disguise = object->GetDisguise(true);
 					DisguisedAsHouse = object->GetDisguiseHouse(true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					return TechnoClass::DisguiseAs(target);
+#else
 					TechnoClass::DisguiseAs(target);
+#endif
 				}
 				break;
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return 0;
+#endif
 }
 #pragma warning(pop)
 

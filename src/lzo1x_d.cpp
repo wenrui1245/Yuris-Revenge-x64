@@ -6,6 +6,11 @@
 #include "always.h"
 #include "lzo1x.h"
 #include <assert.h>
+#ifdef YR_MODERN_BUILD
+#define LZO_REGISTER
+#else
+#define LZO_REGISTER register
+#endif
 #if !defined(LZO1X) && !defined(LZO1Y)
 #  define LZO1X
 #endif
@@ -15,10 +20,10 @@ int lzo1x_decompress     ( const lzo_byte * in, lzo_uint  in_len,
                                  lzo_byte * out, lzo_uint * out_len,
                                  lzo_voidp )
 {
-	register lzo_byte *op;
-	register const lzo_byte *ip;
-	register lzo_uint t;
-	register const lzo_byte *m_pos;
+	LZO_REGISTER lzo_byte *op;
+	LZO_REGISTER const lzo_byte *ip;
+	LZO_REGISTER lzo_uint t;
+	LZO_REGISTER const lzo_byte *m_pos;
 	const lzo_byte * const ip_end = in + in_len;
 	*out_len = 0;
 	op = out;

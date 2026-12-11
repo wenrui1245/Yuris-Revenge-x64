@@ -1494,7 +1494,11 @@ extern SHPStruct *DAT_00B0FB30;
 extern SHPStruct *DAT_00B0FAD0;
 
 // FUNCTION: GAMEMD 0x00603810
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+Surface *FUN_00603810(HWND dialog, HWND control)
+#else
 int FUN_00603810(HWND dialog, HWND control)
+#endif
 {
 	OwnerDraw::WinData *data = NULL;
 	OwnerDraw::Dialogs.getPointer(dialog, &data);
@@ -1604,13 +1608,13 @@ void FUN_00603D30(HWND dialog, Surface *surface)
 // FUNCTION: GAMEMD 0x00603DB0
 LRESULT FUN_00603DB0(HWND window, bool value)
 {
-	return SendMessage(window, 0x4e5, 0, value & 0xff);
+	return SendMessage(window, 0x4e5, 0, value);
 }
 
 // FUNCTION: GAMEMD 0x00603DD0
 LRESULT FUN_00603DD0(HWND window, bool value)
 {
-	return SendMessage(window, 0x4e6, 0, value & 0xff);
+	return SendMessage(window, 0x4e6, 0, value);
 }
 
 // FUNCTION: GAMEMD 0x00603DF0

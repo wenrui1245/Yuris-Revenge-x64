@@ -321,7 +321,7 @@ DSurface::DSurface(int width, int height, unsigned char system_memory, bool devi
 		Description->dwWidth = width;
 		Description->dwHeight = height;
 
-		if (system_memory == true) {
+		if (system_memory == 1) {
 			Description->ddsCaps.dwCaps = DDSCAPS_SYSTEMMEMORY;
 		}
 		if (DirectDrawWrap::DoSmth && device_3d) {

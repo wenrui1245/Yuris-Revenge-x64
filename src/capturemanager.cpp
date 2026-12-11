@@ -60,6 +60,10 @@ extern "C" const CLSID CLSID_CaptureManagerClass;
 DynamicVectorClass<CaptureManagerClass *> CaptureManagerArray;
 
 #include "swizzle.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "persiststream.h"
+#include <memory>
+#endif
 
 // FUNCTION: GAMEMD 0x004717D0
 CaptureManagerClass::CaptureManagerClass(TechnoClass * owner, int damage, bool infinite) :
@@ -511,6 +515,45 @@ void CaptureManagerClass::Compute_CRC(CRCEngine & crc) const
 // FUNCTION: GAMEMD 0x00472720
 HRESULT STDMETHODCALLTYPE CaptureManagerClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HRESULT result = BASECLASS::Load(stream);
+	if (FAILED(result)) return result;
+	new (this) CaptureManagerClass(NoInitClass());
+
+	int count;
+	result = Read_Object_Count(stream, count);
+	if (FAILED(result)) return result;
+
+	try {
+		std::vector<std::unique_ptr<ControlNode>> nodes;
+		for (int index = 0; index < count; ++index) {
+			HouseClass * original;
+			TechnoClass * unit;
+			result = Read_Exact(stream, &original, sizeof(original));
+			if (FAILED(result)) return result;
+			result = Read_Exact(stream, &unit, sizeof(unit));
+			if (FAILED(result)) return result;
+			nodes.push_back(std::make_unique<ControlNode>(
+				ControlNode{unit, original, CDTimerClass<FrameTimerClass>(0)}));
+		}
+		if (!ControlNodes.Resize(count)) return E_OUTOFMEMORY;
+
+		// Register only complete records. The nodes keep stable addresses when transferred.
+		result = Swizzler.Swizzle(reinterpret_cast<void **>(&Owner));
+		if (FAILED(result)) return result;
+		for (const auto &node : nodes) {
+			result = Swizzler.Swizzle(reinterpret_cast<void **>(&node->OriginalOwner));
+			if (FAILED(result)) return result;
+			result = Swizzler.Swizzle(reinterpret_cast<void **>(&node->Unit));
+			if (FAILED(result)) return result;
+		}
+		for (int index = 0; index < count; ++index) ControlNodes[index] = nodes[index].release();
+		ControlNodes.Set_Active(count);
+		return S_OK;
+	} catch (const std::bad_alloc &) {
+		return E_OUTOFMEMORY;
+	}
+#else
 	int count;
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
@@ -545,11 +588,30 @@ HRESULT STDMETHODCALLTYPE CaptureManagerClass::Load(IStream * stream)
 		}
 	}
 	return result;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004728E0
 HRESULT STDMETHODCALLTYPE CaptureManagerClass::Save(IStream * stream, BOOL cleardirty)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HRESULT result = BASECLASS::Save(stream, FALSE);
+	if (FAILED(result)) return result;
+
+	int count = ControlNodes.Count();
+	if (count < 0 || count > 1048576) return STG_E_INVALIDHEADER;
+	result = Write_Exact(stream, &count, sizeof(count));
+	if (FAILED(result)) return result;
+	for (int index = 0; index < count; ++index) {
+		ControlNode * node = ControlNodes[index];
+		result = Write_Exact(stream, &node->OriginalOwner, sizeof(node->OriginalOwner));
+		if (FAILED(result)) return result;
+		result = Write_Exact(stream, &node->Unit, sizeof(node->Unit));
+		if (FAILED(result)) return result;
+	}
+	if (cleardirty) Dirty = false;
+	return S_OK;
+#else
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
 		int count = ControlNodes.Count();
@@ -567,6 +629,7 @@ HRESULT STDMETHODCALLTYPE CaptureManagerClass::Save(IStream * stream, BOOL clear
 		}
 	}
 	return result;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00472960

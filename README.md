@@ -43,6 +43,10 @@ cmake --preset v145-x64 "-DYR_GAME_DATA_DIR=C:/Games/YurisRevenge"
 
 Open `build/v145-x64/yr_modern.slnx` in Visual Studio 2026, select **RelWithDebInfo | x64**, and press **F5**. The `yr_game_x64` startup project runs the executable from the build directory and reads MIX, INI, and other game files from `YR_GAME_DATA_DIR`. If `FFmpeg_ROOT` is configured, the debugger adds the SDK's `bin` directory to the process PATH.
 
+## Automatic builds
+
+Every push runs the [native x64 build workflow](.github/workflows/build-x64.yml) on GitHub Actions with VS2026/v145. After a successful build and regression run, download the dated game package (including matching x64 FFmpeg DLLs) and PDB symbols from that run's **Artifacts**. Build and test logs are also retained. [CI details](modern/CI.md)
+
 ## Run the game
 
 1. Make a separate copy of an installed *Yuri's Revenge* 1.001 game directory, including its MIX archives and other assets.

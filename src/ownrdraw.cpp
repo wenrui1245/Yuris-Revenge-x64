@@ -14,6 +14,8 @@
 #include "dialog_data.h"
 #include "dialog_paint_budget.h"
 #include "window_data.h"
+
+void Trace_Startup(char const *stage, HRESULT result);
 #endif
 
 class SHPStruct;
@@ -11381,10 +11383,23 @@ static inline void Play_Static_Movie(OwnerDraw::WinData *data, HWND window, char
 	RECT drect;
 	Get_Display_Rect(window, &drect);
 	data->StaticMovieHandle = OwnerDraw_InitMovieHandle(movieName, AlternateSurface, NULL);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	char trace[224];
+	snprintf(trace, sizeof(trace), "Menu movie %.180s", movieName);
+	Trace_Startup(trace, data->StaticMovieHandle ? S_OK : E_FAIL);
+#endif
 	if (data->StaticMovieHandle != NULL) {
 		data->StaticMovieHandle->SetPosition(drect.left, drect.top);
 		MovieHandle *movie = data->StaticMovieHandle;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		SetWindowPos(window, nullptr, 0, 0, movie->Width, movie->Height,
+			SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+		if (dynamic_cast<BinkMovieHandle *>(movie) && movie->AdvanceFrame()) {
+			InvalidateRect(window, nullptr, FALSE);
+		}
+#else
 		MoveWindow(window, drect.left, drect.top, movie->Width, movie->Height, FALSE);
+#endif
 		SetTimer(window, 101, 34, NULL);
 	} else {
 		KillTimer(window, 101);
@@ -11911,6 +11926,13 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 			break;
 		}
 		if (data->StaticMovieHandle != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// A dialog repaint restores its background to AlternateSurface.
+			// Composite the current frame again before that surface is presented.
+			if (auto *movie = dynamic_cast<BinkMovieHandle *>(data->StaticMovieHandle)) {
+				movie->Blit();
+			}
+#endif
 			ValidateRect(window, NULL);
 			break;
 		}

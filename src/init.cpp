@@ -1624,13 +1624,20 @@ restart:
 	return(true);
 }
 
-static inline HWND Child_At(HWND window, LPARAM lparam)
+static inline HWND Child_At(HWND window, LPARAM lparam, bool screen_coordinates = false)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Non-client hit tests use screen coordinates, while button messages
+	// already give a point relative to this dialog's client area.
+	POINT pt{static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam))};
+	if (screen_coordinates && !ScreenToClient(window, &pt)) return nullptr;
+#else
 	POINT pt = { LOWORD(lparam), HIWORD(lparam) };
 	RECT rect;
 	GetWindowRect(window, &rect);
 	pt.x -= rect.left;
 	pt.y -= rect.top;
+#endif
 	return ChildWindowFromPointEx(window, pt, CWP_SKIPINVISIBLE);
 }
 
@@ -1703,7 +1710,7 @@ BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 
 		case WM_NCHITTEST:
 			if (DAT_00A8F7B0 == NULL) {
-				HWND child = Child_At(window, lparam);
+				HWND child = Child_At(window, lparam, true);
 				if (child) {
 					int id = GetDlgCtrlID(child);
 					if (DAT_00A8F7A8 != id) {
@@ -1774,6 +1781,9 @@ BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 							pick->Done = true;
 						}
 						if (pick->Done) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							Trace_Startup("Campaign icon selected", pick->Choice == CAMPAIGN_NONE ? E_FAIL : S_OK);
+#endif
 							ScenarioClass::WasGameSaved = false;
 							SendDlgItemMessage(window, DAT_00A8F7A8, 0x4D5, 0, 0);
 							SendDlgItemMessage(window, DAT_00A8F7A8, 0x4D4, 0, 0);

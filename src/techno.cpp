@@ -6469,6 +6469,12 @@ void TechnoClass::Detach(AbstractClass const * target, bool all)
 	if (target == MindControlledByHouse) {
 		MindControlledByHouse = NULL;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Hidden controllers can remain alive and continue controlling the unit.
+	if (all && target == MindControlledBy) {
+		MindControlledBy = NULL;
+	}
+#endif
 	if (target == TemporalTargetingMe) {
 		TemporalTargetingMe = NULL;
 	}

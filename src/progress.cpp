@@ -22,6 +22,7 @@
 #include "hsv.h"
 #include "_convert.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "_surface.h"
 #include "ldprgmgr.h"
 #endif
 
@@ -525,6 +526,11 @@ void ProgressScreenClass::Display_Progress(Point2D xpt)
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Update_Visible_Surface(true, HiddenSurface, nullptr);
+		// The window-backed surface queues a paint, but scenario loading can
+		// finish without pumping the window's messages.
+		if (Callback && VisibleSurface) {
+			static_cast<DSurface *>(VisibleSurface)->Present_Window_Frame();
+		}
 #else
 		Update_Visible_Surface(true, HiddenSurface, false);
 #endif

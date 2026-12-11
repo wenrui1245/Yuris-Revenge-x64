@@ -38,6 +38,7 @@ class DSurface : public XSurface
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		static BOOL Client_To_Surface(HWND window, POINT *point);
 		bool Uses_Window_Presentation() const;
+		void Present_Window_Frame() const;
 		bool Paint_Window(HDC target, RECT const &area);
 		bool Unlock_Region(Rect const *changed) const;
 #endif

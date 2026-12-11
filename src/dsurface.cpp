@@ -107,6 +107,13 @@ bool DSurface::Uses_Window_Presentation() const
 	return this == WindowSurface;
 }
 
+void DSurface::Present_Window_Frame() const
+{
+	if (Uses_Window_Presentation() && MainWindow) {
+		UpdateWindow(MainWindow);
+	}
+}
+
 void DSurface::Invalidate_Window(Rect const *area) const
 {
 	if (!Uses_Window_Presentation() || !MainWindow) return;

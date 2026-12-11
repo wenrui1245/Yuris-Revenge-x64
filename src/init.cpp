@@ -12,6 +12,9 @@
 #include "game/skirmish_seed.h"
 #include <bit>
 #endif
+#if defined(YR_X64_DX11)
+#include "windlg.h"
+#endif
 #include "_bench.h"
 #include "_command.h"
 #include "_convert.h"
@@ -3005,7 +3008,13 @@ void Title_Screen_Restore(bool force)
 	if (SurfacesRestored || force) {
 		SurfacesRestored = false;
 		Darken_Surface(NULL, true);
+#if defined(YR_X64_DX11)
+		if (HWND dialog = WS_Top_Window(); GameInFocus && dialog && IsWindowVisible(dialog)) {
+			RedrawWindow(dialog, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+		}
+#else
 		Update_Visible_Surface(false, HiddenSurface);
+#endif
 	}
 }
 

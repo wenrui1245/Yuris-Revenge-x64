@@ -156,6 +156,11 @@ void Focus_Restore(void)
 	if (WS_Top_Window()) {
 		SetActiveWindow(WS_Top_Window());
 		SetFocus(WS_Top_Window());
+#if defined(YR_X64_DX11)
+		if (HWND dialog = WS_Top_Window(); dialog && IsWindowVisible(dialog)) {
+			RedrawWindow(dialog, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+		}
+#endif
 	}
 }
 
@@ -414,8 +419,11 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 				if (WindowPresentation::GameWindow.Is_Attached(hwnd)) {
 					Trace_Startup(GameInFocus ? "DX11 window focus regained" : "DX11 window focus lost", S_OK);
 				}
-#endif
+				// The RGB565 surfaces survive activation. The legacy restore
+				// path would replace composed menus with their bare backdrop.
+#else
 				SurfacesRestored = true;
+#endif
 			}
 			return(0);
 

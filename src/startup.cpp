@@ -317,9 +317,11 @@ void DirectDrawWrap::DisposeOfStuff(void)
 {
 	static bool surfaces_reset = false;
 
+#if !defined(YR_X64_DX11)
 	if (DirectDrawWrap::DoSmth) {
 		FUN_004C19B0();
 	}
+#endif
 
 	if (!surfaces_reset) {
 		if (HiddenSurface) {
@@ -1096,6 +1098,9 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		Mono_Window_Init(ProgramInstance, MainWindow, WindowedMode);
 		Planning_Reset();
 		FUN_0052CB80();
+#if defined(YR_X64_DX11)
+		Game::bDirect3DIsUseable = false;
+#else
 		if (DirectDrawWrap::DoSmth) {
 			if ((result = FUN_004C1600()) != DD_OK) {
 				FUN_004C19B0();
@@ -1105,15 +1110,18 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		} else {
 			Game::bDirect3DIsUseable = false;
 		}
+#endif
 		Allocate_Surfaces(VisibleRect,
 			Rect(0, 0, VisibleRect.Width - SidebarWidth, VisibleRect.Height),
 			Rect(0, 0, VisibleRect.Width - SidebarWidth, VisibleRect.Height),
 			Rect(0, 0, SidebarWidth, VisibleRect.Height), false);
+#if !defined(YR_X64_DX11)
 		if (DirectDrawWrap::DoSmth && (result = FUN_004C16A0()) != DD_OK) {
 			FUN_004C19B0();
 			DirectDrawWrap::DoSmth = false;
 			Game::bDirect3DIsUseable = false;
 		}
+#endif
 		LogicalSurface = HiddenSurface;
 		Update_Visible_Surface(true, HiddenSurface);
 		ZBuffer *zbuf = DepthBuffer = new ZBuffer(Rect(TacticalRect.X, TacticalRect.Y, 480, 480 - TacticalRect.Y));

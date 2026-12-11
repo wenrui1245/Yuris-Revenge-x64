@@ -24,13 +24,12 @@ $fixtureObjects = foreach ($stem in 'frame_trace_capture_check', 'frame_trace_ca
 }
 $gameInputs = Get-ChildItem -LiteralPath $gameObjects -Recurse -File -Filter '*.obj' |
     ForEach-Object { '"' + $_.FullName + '"' }
-$libs = 'kernel32', 'user32', 'gdi32', 'winmm', 'ole32', 'oleaut32', 'uuid', 'comsuppw', 'comctl32',
-    'shell32', 'advapi32', 'version', 'ws2_32', 'wsock32', 'ddraw', 'dxguid', 'dsound', 'imm32' |
-    ForEach-Object { "$_.lib" }
+. (Join-Path $PSScriptRoot 'x64_regression_dependencies.ps1')
+$dependencies = Get-X64RegressionDependencies $build
 $exe = Join-Path $output 'frame_trace_capture_check.exe'
 $response = Join-Path $output 'capture-link.rsp'
 $linkArgs = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO',
-    ('/OUT:"' + $exe + '"')) + $fixtureObjects + $gameInputs + @('"' + $core + '"') + $libs
+    ('/OUT:"' + $exe + '"')) + $fixtureObjects + $gameInputs + @('"' + $core + '"') + $dependencies.Libraries
 [IO.File]::WriteAllLines($response, $linkArgs, [Text.Encoding]::Unicode)
 & link.exe "@$response"
 if ($LASTEXITCODE) { throw 'Frame capture fixture link failed.' }
@@ -47,7 +46,7 @@ try {
         $env:YR_X64_STARTUP_TRACE = if ($variant -eq 'first') { $startup } else { $null }
         # A stale trace must never count if the child fails to open its output.
         [IO.File]::WriteAllBytes($trace, [byte[]]@())
-        $capture = & $exe $variant
+        $capture = Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory @($variant)
         $address = if ($variant -eq 'relocated') { '0000000200000000' } else { '0000000100000000' }
         if ($LASTEXITCODE -ne 0 -or -not ($capture -cmatch "^RNG=([0-9a-f]{16}) ADDRESS=$address$")) {
             throw "Fixture failed for $variant (exit $LASTEXITCODE): $capture"
@@ -82,7 +81,7 @@ try {
             Join-Path $blockedParent 'invalid.trace'
         } else { $null }
 
-        & $exe first | Out-Null
+        Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory @('first') | Out-Null
         if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $startup)) {
             throw "Unexpected frame capture result for $variant."
         }
@@ -92,7 +91,7 @@ try {
     $stem = Join-Path $output "inactive-$([Guid]::NewGuid())"
     $env:YR_X64_STARTUP_TRACE = "$stem.startup.log"
     $env:YR_X64_FRAME_TRACE = "$stem.trace"
-    & $exe inactive
+    Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory @('inactive')
     if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath "$stem.startup.log") -or (Test-Path -LiteralPath "$stem.trace")) {
         throw 'An inactive skirmish tick must return without producing either trace.'
     }
@@ -115,3 +114,4 @@ if ($LASTEXITCODE -ne 1 -or $difference -cne 'DIFFER: frame 0 house[1] (expected
     throw "Expected the first difference to identify AI credits: $difference"
 }
 Write-Output $difference
+exit 0

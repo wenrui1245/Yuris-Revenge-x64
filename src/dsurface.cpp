@@ -285,13 +285,9 @@ void DSurface::Invalidate_Window(Rect const *area) const
 #endif
 }
 
+#if !defined(YR_X64_DX11)
 bool DSurface::Paint_Window(HDC target, RECT const &area)
 {
-#if defined(YR_X64_DX11)
-	(void)target;
-	(void)area;
-	return false;
-#else
 	if (!Uses_Window_Presentation() || !target) return false;
 	const Rect region = Intersect(Get_Rect(), Rect(area.left, area.top,
 		area.right - area.left, area.bottom - area.top));
@@ -303,8 +299,8 @@ bool DSurface::Paint_Window(HDC target, RECT const &area)
 		source, region.X, region.Y, SRCCOPY);
 	const bool released = ReleaseDC(source) != 0;
 	return drawn && released;
-#endif
 }
+#endif
 
 bool DSurface::Read_Surface_Description()
 {

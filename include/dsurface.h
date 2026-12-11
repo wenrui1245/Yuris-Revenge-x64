@@ -51,7 +51,9 @@ class DSurface : public XSurface
 		static BOOL Client_To_Surface(HWND window, POINT *point);
 		bool Uses_Window_Presentation() const;
 		void Present_Window_Frame() const;
+#if !defined(YR_X64_DX11)
 		bool Paint_Window(HDC target, RECT const &area);
+#endif
 		bool Unlock_Region(Rect const *changed) const;
 #endif
 		virtual bool Blit_From(Rect const & dcliprect, Rect const & destrect, Surface const & source, Rect const & scliprect, Rect const & sourcerect, bool trans=false, bool unknown=true) override;

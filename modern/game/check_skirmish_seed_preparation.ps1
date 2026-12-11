@@ -28,19 +28,18 @@ $inputs = foreach ($object in $objects) {
     '"' + $path + '"'
 }
 
-$libs = 'kernel32', 'user32', 'gdi32', 'winmm', 'ole32', 'oleaut32', 'uuid', 'comsuppw', 'comctl32',
-    'shell32', 'advapi32', 'version', 'ws2_32', 'wsock32', 'ddraw', 'dxguid', 'dsound', 'imm32' |
-    ForEach-Object { "$_.lib" }
+. (Join-Path $PSScriptRoot 'x64_regression_dependencies.ps1')
+$dependencies = Get-X64RegressionDependencies $build
 $exe = Join-Path $output 'skirmish_seed_preparation_check.exe'
 $response = Join-Path $output 'link.rsp'
 $linkArgs = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO',
-    ('/OUT:"' + $exe + '"'), ('"' + $fixture + '"')) + $inputs + @('"' + $core + '"') + $libs
+    ('/OUT:"' + $exe + '"'), ('"' + $fixture + '"')) + $inputs + @('"' + $core + '"') + $dependencies.Libraries
 [IO.File]::WriteAllLines($response, $linkArgs, [Text.Encoding]::Unicode)
 & link.exe "@$response"
 if ($LASTEXITCODE) { throw 'Skirmish seed regression link failed.' }
 
 $prepared = foreach ($trial in 'fresh', 'reopen') {
-    $result = @(& $exe $trial | Where-Object { $_ -like 'PREPARED *' })
+    $result = @(Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory @($trial) | Where-Object { $_ -like 'PREPARED *' })
     if ($LASTEXITCODE -or $result.Count -ne 1) { throw "Skirmish seed regression failed ($trial)." }
     $result[0]
 }

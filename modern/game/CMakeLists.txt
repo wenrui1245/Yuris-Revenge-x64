@@ -20,19 +20,13 @@ list(REMOVE_ITEM game_sources
 
 add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     ${game_sources}
+    ../display/dx11_frame_renderer.cpp
+    ../display/dx11_presenter.cpp
+    ../display/game_display.cpp
     endgame_shp.cpp
     shroud.cpp
     "${PROJECT_SOURCE_DIR}/src/resources/gamemd.rc")
 set_target_properties(yr_game_x64 PROPERTIES OUTPUT_NAME gamemd_x64)
-option(YR_X64_DX11 "Use the native D3D11 display in the x64 game" OFF)
-if(YR_X64_DX11)
-    target_compile_definitions(yr_game_x64 PRIVATE YR_X64_DX11)
-    target_sources(yr_game_x64 PRIVATE
-        ../display/dx11_frame_renderer.cpp
-        ../display/dx11_presenter.cpp
-        ../display/game_display.cpp)
-    target_link_libraries(yr_game_x64 PRIVATE d3d11 dxgi d3dcompiler)
-endif()
 set(YR_GAME_DATA_DIR "" CACHE PATH "Installed Yuri's Revenge game data for Visual Studio debugging")
 if(YR_GAME_DATA_DIR)
     if(NOT IS_DIRECTORY "${YR_GAME_DATA_DIR}")
@@ -49,13 +43,14 @@ if(YR_GAME_DATA_DIR)
 endif()
 target_compile_features(yr_game_x64 PRIVATE cxx_std_20)
 target_compile_definitions(yr_game_x64 PRIVATE
-    WIN32 YR_MODERN_BUILD _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
+    WIN32 YR_MODERN_BUILD YR_X64_DX11 _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
 target_compile_options(yr_game_x64 PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/Zc:strictStrings->")
 target_include_directories(yr_game_x64 PRIVATE
     "${legacy_headers}" "${legacy_headers}/vqalib" "${PROJECT_SOURCE_DIR}/src/resources")
 target_link_libraries(yr_game_x64 PRIVATE yr_modern_core
     kernel32 user32 gdi32 winmm ole32 oleaut32 uuid comsuppw comctl32
-    shell32 advapi32 version ws2_32 wsock32 ddraw dxguid dsound imm32)
+    shell32 advapi32 version ws2_32 wsock32 dxguid dsound imm32
+    d3d11 dxgi d3dcompiler)
 
 if(BUILD_TESTING)
     foreach(extension IN ITEMS sample short_table rejected_start)

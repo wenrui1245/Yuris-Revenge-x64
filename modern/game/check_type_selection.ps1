@@ -26,20 +26,19 @@ $inputs = foreach ($object in $objects) {
     $path = if ($CommandObject -and $object.FullName -eq $existing[0].FullName) { $CommandObject } else { $object.FullName }
     '"' + $path + '"'
 }
-$libs = 'kernel32', 'user32', 'gdi32', 'winmm', 'ole32', 'oleaut32', 'uuid', 'comsuppw', 'comctl32',
-    'shell32', 'advapi32', 'version', 'ws2_32', 'wsock32', 'ddraw', 'dxguid', 'dsound', 'imm32' |
-    ForEach-Object { "$_.lib" }
+. (Join-Path $PSScriptRoot 'x64_regression_dependencies.ps1')
+$dependencies = Get-X64RegressionDependencies $build
 $exe = Join-Path $output 'type_selection_check.exe'
 $response = Join-Path $output 'link.rsp'
 $linkArgs = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO',
-    ('/OUT:"' + $exe + '"'), ('"' + $fixture + '"')) + $inputs + @('"' + "$build/Release/yr_modern_core.lib" + '"') + $libs
+    ('/OUT:"' + $exe + '"'), ('"' + $fixture + '"')) + $inputs + @('"' + "$build/Release/yr_modern_core.lib" + '"') + $dependencies.Libraries
 [IO.File]::WriteAllLines($response, $linkArgs, [Text.Encoding]::Unicode)
 & link.exe "@$response"
 if ($LASTEXITCODE) { throw 'Type selection fixture link failed.' }
 
-$first = & $exe
+$first = Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory
 if ($LASTEXITCODE) { throw 'Type selection fixture failed on the first run.' }
-$second = & $exe
+$second = Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory
 if ($LASTEXITCODE) { throw 'Type selection fixture failed on the second run.' }
 if (($first -join "`n") -cne ($second -join "`n")) { throw 'Type selection runs produced different output.' }
 $first

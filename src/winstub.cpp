@@ -42,6 +42,8 @@
 #include <math.h>
 #include "geometry.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game_exit.h"
+#include "resource_ids.h"
 #include "window_data.h"
 #endif
 
@@ -166,6 +168,13 @@ extern Mouse * MouseCursor;
 
 namespace OwnerDraw { int __fastcall ServiceIMEMessage(HWND window, UINT message, WPARAM wparam, LPARAM lparam); }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static HWND Active_Main_Menu()
+{
+	return WS_Top_Window_ID() == IDD_MAIN_MENU ? WS_Top_Window() : nullptr;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x007775C0
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
@@ -174,6 +183,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 #endif
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExit::Handle_Close_Request(hwnd, MainWindow, message, wParam, ReadyToQuit, Active_Main_Menu)) return 0;
 	if (ReadyToQuit && message != WM_DESTROY) return DefWindowProc(hwnd, message, wParam, lParam);
 #endif
 	if (PacketTransport) {

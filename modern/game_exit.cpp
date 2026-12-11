@@ -34,6 +34,20 @@ int GameExit::Run(GameEntry entry, int argc, char** argv, ExceptionReporter repo
     __fastfail(FAST_FAIL_FATAL_APP_EXIT);
 }
 
+bool GameExit::Handle_Close_Request(HWND window, HWND mainWindow, UINT message, WPARAM command,
+                                   int readyToQuit, HWND (*activeMenu)())
+{
+    if (!mainWindow || window != mainWindow) return false;
+    if (message != WM_CLOSE && (message != WM_SYSCOMMAND || (command & 0xFFF0) != SC_CLOSE))
+        return false;
+
+    // The menu handles WM_CLOSE as its Exit command. Its loop owns confirmation.
+    if (!readyToQuit) {
+        if (const auto menu = activeMenu()) PostMessageW(menu, WM_CLOSE, 0, 0);
+    }
+    return true;
+}
+
 bool GameExit::Close_Window(HWND window, int& readyToQuit)
 {
     readyToQuit = 1;

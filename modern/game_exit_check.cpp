@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game_exit.h"
+#include "dialog_data.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -12,6 +13,10 @@ constexpr DWORD gameFault = 0xE1230042;
 bool reporterFaults = false;
 int exitState = 0;
 int destroyCalls = 0;
+HWND mainWindow = nullptr;
+HWND activeMenu = nullptr;
+bool exitSelected = false;
+constexpr WORD exitCommand = 1006;
 
 void Emit(const char* message)
 {
@@ -128,6 +133,8 @@ bool Check_Fault_Child(const wchar_t* mode)
 
 LRESULT CALLBACK Exit_Window_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
+    if (GameExit::Handle_Close_Request(window, mainWindow, message, wparam, exitState,
+        [] { return activeMenu; })) return 0;
     if (message == WM_DESTROY && exitState == 1) ++destroyCalls;
     return DefWindowProcW(window, message, wparam, lparam);
 }
@@ -150,6 +157,95 @@ bool Check_Window_Close()
     return closed && missing && unregistered;
 }
 
+INT_PTR CALLBACK Exit_Menu_Proc(HWND menu, UINT message, WPARAM wparam, LPARAM)
+{
+    if (DialogData::Handle_Close_Command(menu, message, wparam, exitCommand)) return TRUE;
+    if (message == WM_COMMAND && LOWORD(wparam) == exitCommand) {
+        exitSelected = true;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+HWND Create_Exit_Menu(HWND owner, HINSTANCE instance)
+{
+    struct alignas(DWORD) {
+        DLGTEMPLATE dialog;
+        WORD menu, windowClass, title;
+    } layout{};
+    layout.dialog.style = WS_POPUP;
+    layout.dialog.cx = 40;
+    layout.dialog.cy = 20;
+    return CreateDialogIndirectParamW(instance, &layout.dialog, owner, Exit_Menu_Proc, 0);
+}
+
+void Dispatch_Menu_Close(HWND menu)
+{
+    MSG message;
+    while (PeekMessageW(&message, menu, WM_CLOSE, WM_CLOSE, PM_REMOVE)) {
+        if (!IsDialogMessageW(menu, &message)) DispatchMessageW(&message);
+    }
+}
+
+bool Check_Titlebar_Close()
+{
+    const auto instance = GetModuleHandleW(nullptr);
+    const wchar_t* name = L"YRGameCloseRequestCheck";
+    WNDCLASSW windowClass{};
+    windowClass.hInstance = instance;
+    windowClass.lpfnWndProc = Exit_Window_Proc;
+    windowClass.lpszClassName = name;
+    if (!RegisterClassW(&windowClass)) return false;
+
+    mainWindow = CreateWindowExW(0, name, L"", WS_OVERLAPPEDWINDOW, 0, 0, 160, 100,
+        nullptr, nullptr, instance, nullptr);
+    bool passed = false;
+    if (mainWindow) {
+        exitState = destroyCalls = 0;
+        bool ok = !GameExit::Handle_Close_Request(mainWindow, mainWindow, WM_SYSCOMMAND,
+            SC_MINIMIZE, exitState, [] { return activeMenu; });
+        SendMessageW(mainWindow, WM_CLOSE, 0, 0);
+        ok &= IsWindow(mainWindow) && !exitSelected;
+
+        activeMenu = Create_Exit_Menu(mainWindow, instance);
+        ok &= activeMenu != nullptr;
+        if (activeMenu) {
+            ok &= !GameExit::Handle_Close_Request(activeMenu, mainWindow, WM_CLOSE, 0,
+                exitState, [] { return activeMenu; });
+            SendMessageW(mainWindow, WM_SYSCOMMAND, SC_CLOSE | 2, 0);
+            ok &= IsWindow(mainWindow) && IsWindow(activeMenu) && !exitSelected && exitState == 0;
+            Dispatch_Menu_Close(activeMenu);
+            ok &= exitSelected && IsWindow(mainWindow) && destroyCalls == 0;
+            DestroyWindow(activeMenu);
+            activeMenu = nullptr;
+        }
+
+        // The confirmation was cancelled. A freshly opened menu can request exit again.
+        activeMenu = Create_Exit_Menu(mainWindow, instance);
+        ok &= activeMenu != nullptr;
+        if (activeMenu) {
+            exitSelected = false;
+            SendMessageW(mainWindow, WM_CLOSE, 0, 0);
+            Dispatch_Menu_Close(activeMenu);
+            ok &= exitSelected && IsWindow(mainWindow) && exitState == 0;
+            exitState = 1;
+            exitSelected = false;
+            SendMessageW(mainWindow, WM_CLOSE, 0, 0);
+            Dispatch_Menu_Close(activeMenu);
+            ok &= IsWindow(mainWindow) && !exitSelected && destroyCalls == 0;
+            DestroyWindow(activeMenu);
+            activeMenu = nullptr;
+        }
+
+        const bool closed = GameExit::Close_Window(mainWindow, exitState);
+        passed = ok && closed && exitState == 2 && destroyCalls == 1 && !IsWindow(mainWindow);
+        mainWindow = nullptr;
+    }
+
+    const bool unregistered = UnregisterClassW(name, instance) != FALSE;
+    return passed && unregistered;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -164,6 +260,10 @@ int main(int argc, char** argv)
     }
     if (!Check_Fault_Child(L"game-fault") || !Check_Fault_Child(L"reporter-fault")
         || !Check_Fault_Child(L"worker-fault")) return 1;
+    if (!Check_Titlebar_Close()) {
+        std::fputs("Title bar close did not follow the deferred menu and cleanup path.\n", stderr);
+        return 1;
+    }
 
     std::puts("Game exit checks passed.");
     return 0;

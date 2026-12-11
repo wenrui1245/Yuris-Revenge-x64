@@ -14,6 +14,11 @@
 #include "timer.h"
 #include "vector.h"
 #include <cstdio>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <algorithm>
+#include <utility>
+#include <vector>
+#endif
 
 LPDIRECTDRAW DirectDrawObject;
 
@@ -652,12 +657,56 @@ int __cdecl CompareModes(const void *p1, const void *p2)
 // FUNCTION: GAMEMD 0x004A4900
 int * EnumDisplayModes(DWORD minw, DWORD minh, DWORD maxw, DWORD maxh, DWORD bitdepth)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (WindowedMode) {
+		// Windowed rendering converts the game surface to the desktop format.
+		std::vector<std::pair<DWORD, DWORD>> sizes;
+		auto add_size = [&](DWORD width, DWORD height) {
+			if (width >= minw && width <= maxw && height >= minh && height <= maxh) {
+				sizes.emplace_back(width, height);
+			}
+		};
+
+		add_size(640, 480);
+		add_size(800, 600);
+		add_size(1024, 768);
+		MONITORINFOEXA monitor{};
+		monitor.cbSize = sizeof(monitor);
+		const char * device = nullptr;
+		if (MainWindow &&
+			GetMonitorInfoA(MonitorFromWindow(MainWindow, MONITOR_DEFAULTTONEAREST), &monitor)) {
+			device = monitor.szDevice;
+		}
+		for (DWORD index = 0;; ++index) {
+			DEVMODEA mode{};
+			mode.dmSize = sizeof(mode);
+			if (!EnumDisplaySettingsA(device, index, &mode)) break;
+			add_size(mode.dmPelsWidth, mode.dmPelsHeight);
+		}
+		if (sizes.empty()) return nullptr;
+
+		std::sort(sizes.begin(), sizes.end());
+		sizes.erase(std::unique(sizes.begin(), sizes.end()), sizes.end());
+		int * list = new int[2 * sizes.size() + 1];
+		int * entry = list;
+		for (const auto & [width, height] : sizes) {
+			*entry++ = static_cast<int>(width);
+			*entry++ = static_cast<int>(height);
+		}
+		*entry = 0;
+		return list;
+	}
+#endif
 	if (DirectDrawObject != NULL) {
 		DynamicVectorClass<DDSURFACEDESC *> descs;
 		HRESULT result = DirectDrawObject->EnumDisplayModes(0, NULL, &descs, EnumDisplayModesCallback);
 
 		if (result == S_OK && descs.Count() != 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			int *list = new int[2 * descs.Count() + 1];
+#else
 			char *list = new char[2 * sizeof(int) * descs.Count() + sizeof(int)];
+#endif
 			int *l = (int *)list;
 			memset(l, 0, 2 * sizeof(int) * descs.Count() + sizeof(int));
 			int count = 0;
@@ -677,14 +726,22 @@ int * EnumDisplayModes(DWORD minw, DWORD minh, DWORD maxw, DWORD maxh, DWORD bit
 				delete descs[i];
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (count == 0) {
+				delete [] list;
+#else
 			if ((char *)l == list) {
 				delete list;
+#endif
 				return(NULL);
 			}
 			qsort(list, count, sizeof(int) + sizeof(int), CompareModes);
 
 			return((int *)(list));
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		for (int i = 0; i < descs.Count(); ++i) delete descs[i];
+#endif
 	}
 	return(NULL);
 }

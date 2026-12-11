@@ -81,6 +81,17 @@
 // _$E143
 GameOptionsClass TempOptions;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static const int * Find_Display_Mode(const int * modes, LRESULT index)
+{
+	if (!modes || index < 0) return nullptr;
+	for (; modes[0] != 0; modes += 2) {
+		if (index-- == 0) return modes;
+	}
+	return nullptr;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0055F980
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 INT_PTR CALLBACK Mode_Prompt_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
@@ -363,9 +374,17 @@ BOOL CALLBACK FUN_0055FDB0(HWND window, UINT message, WPARAM wparam, LPARAM lpar
 							HWND list = GetDlgItem(window, 0x6ED);
 							if (list) {
 								int selected = ComboBox_GetCurSel(list);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								if (selected == CB_ERR) break;
+								const int * mode = Find_Display_Mode(_modes, ComboBox_GetItemData(list, selected));
+								if (!mode) break;
+								TempOptions.ScreenWidth = mode[0];
+								TempOptions.ScreenHeight = mode[1];
+#else
 								int index = ComboBox_GetItemData(list, selected);
 								TempOptions.ScreenWidth = _modes[2 * index];
 								TempOptions.ScreenHeight = _modes[2 * index + 1];
+#endif
 								if (TempOptions.ScreenWidth != Options.ScreenWidth || TempOptions.ScreenHeight != Options.ScreenHeight) {
 									Options.ScreenWidth = TempOptions.ScreenWidth;
 									Options.ScreenHeight = TempOptions.ScreenHeight;
@@ -426,19 +445,31 @@ BOOL CALLBACK FUN_0055FDB0(HWND window, UINT message, WPARAM wparam, LPARAM lpar
 				}
 				int * modes = _modes;
 				int initial_mode = -1;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 				int mode_index = 0;
+#endif
 				int item_index = 0;
 				if (modes != NULL) {
 					while (*modes != 0) {
 						int width = *modes++;
 						int height = *modes++;
 						if (Options.AllowHiResModes || width == 640 || width == 800 || width == 1024) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							char buffer[64];
+							sprintf(buffer, WindowedMode ? "%d x %d" : "%d x %d x 16", width, height);
+							LRESULT index = SendMessage(list, 0x4BC, 0, (LPARAM)buffer);
+							if (index >= 0) {
+								ComboBox_SetItemData(list, index, item_index);
+								if (width == TempOptions.ScreenWidth && height == TempOptions.ScreenHeight) initial_mode = static_cast<int>(index);
+							}
+#else
 							if (width == TempOptions.ScreenWidth && height == TempOptions.ScreenHeight) initial_mode = mode_index;
 							char buffer[64];
 							sprintf(buffer, "%d x %d x 16", width, height);
 							int index = SendMessage(list, 0x4BC, 0, (LPARAM)buffer);
 							ComboBox_SetItemData(list, index, item_index);
 							mode_index++;
+#endif
 							item_index++;
 						} else {
 							item_index++;
@@ -446,6 +477,9 @@ BOOL CALLBACK FUN_0055FDB0(HWND window, UINT message, WPARAM wparam, LPARAM lpar
 					}
 				}
 				ComboBox_SetCurSel(list, initial_mode);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				EnableWindow(list, ComboBox_GetCount(list) > 0);
+#endif
 				_current_mode = initial_mode;
 				handle = GetDlgItem(window, 0x50F);
 				if (handle) {
@@ -1057,10 +1091,20 @@ BOOL CALLBACK Display_Options_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 						Center_Window_Within_Window(window, MainWindow);
 						HWND list = GetDlgItem(window, 0x5D9);
 						if (list) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (_current_mode != LB_ERR) {
+								const int * mode = Find_Display_Mode(_modes, ListBox_GetItemData(list, _current_mode));
+								if (mode) {
+									TempOptions.ScreenWidth = mode[0];
+									TempOptions.ScreenHeight = mode[1];
+								}
+							}
+#else
 							int index = ListBox_GetItemData(list, _current_mode);
 							int * modes = &_modes[2 * index];
 							TempOptions.ScreenWidth = modes[0];
 							TempOptions.ScreenHeight = modes[1];
+#endif
 						}
 					}
 					HWND button = GetDlgItem(window, 0x674);
@@ -1091,12 +1135,23 @@ BOOL CALLBACK Display_Options_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 			int * modes = _modes;
 			int item_index = 0;
 			int initial_mode = -1;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			int mode_index = 0;
+#endif
 			if (modes != NULL) {
 				while (*modes != 0) {
 					int width = *modes++;
 					int height = *modes++;
 					if (Options.AllowHiResModes || width == MIN_WIDTH || width == 800 || width == MAX_WIDTH) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						char buffer[64];
+						sprintf(buffer, WindowedMode ? "%d x %d" : "%d x %d x 16", width, height);
+						LRESULT index = SendMessage(list, 0x4C8, 0, (LPARAM)buffer);
+						if (index >= 0) {
+							ListBox_SetItemData(list, index, item_index);
+							if (width == TempOptions.ScreenWidth && height == TempOptions.ScreenHeight) initial_mode = static_cast<int>(index);
+						}
+#else
 						if (width == TempOptions.ScreenWidth && height == TempOptions.ScreenHeight) {
 							initial_mode = mode_index;
 						}
@@ -1105,6 +1160,7 @@ BOOL CALLBACK Display_Options_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 						int index = (int)SendMessage(list, 0x4C8, 0, (LPARAM)buffer);
 						ListBox_SetItemData(list, index, item_index);
 						mode_index++;
+#endif
 						item_index++;
 					} else {
 						item_index++;
@@ -1112,6 +1168,9 @@ BOOL CALLBACK Display_Options_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 				}
 			}
 			ListBox_SetCurSel(list, initial_mode);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			EnableWindow(list, ListBox_GetCount(list) > 0);
+#endif
 			_initialized = true;
 			_current_mode = initial_mode;
 			_previous_mode = initial_mode;

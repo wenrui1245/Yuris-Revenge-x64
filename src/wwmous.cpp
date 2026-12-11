@@ -81,12 +81,36 @@ static inline void Unblock_Mouse(void)
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if !defined(YR_X64_DX11)
 void Paint_Window_Surface(DSurface &surface, HDC target, RECT const &area)
 {
 	Block_Mouse();
 	surface.Paint_Window(target, area);
 	Unblock_Mouse();
 }
+#else
+bool Replace_Window_Surface(DSurface *surface)
+{
+	const HANDLE mutex = DAT_00B78168;
+	const DWORD wait = mutex ? WaitForSingleObject(mutex, 10000) : WAIT_OBJECT_0;
+	if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) return false;
+
+	Surface *old_surface = VisibleSurface;
+	VisibleSurface = surface;
+	surface->Set_As_Window_Surface();
+	if (_Mouse) {
+		_Mouse->Surface = surface;
+		_Mouse->Rect1 = RECT_NONE;
+		_Mouse->Rect2 = RECT_NONE;
+		_Mouse->Rect3 = RECT_NONE;
+		_Mouse->Calc_Confining_Rect();
+	}
+
+	if (mutex) ReleaseMutex(mutex);
+	delete old_surface;
+	return true;
+}
+#endif
 
 WindowPresentation::FrameView Copy_Window_Frame(DSurface& surface, std::vector<std::uint16_t>& pixels)
 {

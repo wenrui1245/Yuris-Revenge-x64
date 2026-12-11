@@ -24,6 +24,15 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     shroud.cpp
     "${PROJECT_SOURCE_DIR}/src/resources/gamemd.rc")
 set_target_properties(yr_game_x64 PROPERTIES OUTPUT_NAME gamemd_x64)
+option(YR_X64_DX11 "Use the native D3D11 display in the x64 game" OFF)
+if(YR_X64_DX11)
+    target_compile_definitions(yr_game_x64 PRIVATE YR_X64_DX11)
+    target_sources(yr_game_x64 PRIVATE
+        ../display/dx11_frame_renderer.cpp
+        ../display/dx11_presenter.cpp
+        ../display/game_display.cpp)
+    target_link_libraries(yr_game_x64 PRIVATE d3d11 dxgi d3dcompiler)
+endif()
 set(YR_GAME_DATA_DIR "" CACHE PATH "Installed Yuri's Revenge game data for Visual Studio debugging")
 if(YR_GAME_DATA_DIR)
     if(NOT IS_DIRECTORY "${YR_GAME_DATA_DIR}")

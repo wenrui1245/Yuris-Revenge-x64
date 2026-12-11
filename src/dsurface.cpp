@@ -16,6 +16,9 @@
 #include "misc.h"
 #include "swap.h"
 #include <math.h>
+#if defined(YR_X64_DX11)
+#include "display/game_display.h"
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include <algorithm>
 #include <cstddef>
@@ -183,14 +186,19 @@ static bool Is_RGB565_Surface_Format(DDPIXELFORMAT const &format)
 		&& format.dwBBitMask == RGB565BlueMask;
 }
 
-DSurface * DSurface::Create_Memory_Surface(int width, int height)
+static std::unique_ptr<unsigned short[]> Allocate_RGB565_Pixels(int width, int height)
 {
 	constexpr int bytes_per_pixel = sizeof(unsigned short);
 	constexpr int max_pixels = (std::numeric_limits<int>::max)() / bytes_per_pixel;
 	if (width <= 0 || height <= 0 || width > max_pixels / height) return nullptr;
 
-	auto pixels = std::unique_ptr<unsigned short[]>(
+	return std::unique_ptr<unsigned short[]>(
 		new (std::nothrow) unsigned short[static_cast<std::size_t>(width) * height]{});
+}
+
+DSurface * DSurface::Create_Memory_Surface(int width, int height)
+{
+	auto pixels = Allocate_RGB565_Pixels(width, height);
 	if (!pixels) return nullptr;
 	return new (std::nothrow) DSurface(width, height, std::move(pixels));
 }
@@ -217,26 +225,73 @@ bool DSurface::Uses_Window_Presentation() const
 	return this == WindowSurface;
 }
 
+#if defined(YR_X64_DX11)
+void DSurface::Set_As_Window_Surface()
+{
+	if (!MemoryPixels || !MainWindow) return;
+
+	if (WindowSurface) WindowSurface->IsPrimary = false;
+	WindowSurface = this;
+	IsPrimary = true;
+
+	RedRight = 11;
+	RedLeft = 3;
+	GreenRight = 5;
+	GreenLeft = 2;
+	BlueRight = 0;
+	BlueLeft = 3;
+	PrimaryColorMode = COLORMODE_565;
+	HalfbrightMask = static_cast<unsigned short>(Build_Hicolor_Pixel(127, 127, 127));
+	QuarterbrightMask = static_cast<unsigned short>(Build_Hicolor_Pixel(63, 63, 63));
+	EighthbrightMask = static_cast<unsigned short>(Build_Hicolor_Pixel(31, 31, 31));
+	AllowStretchBlits = true;
+	AllowHWFill = false;
+
+	// The game composites its owner-drawn children into this same surface.
+	const LONG_PTR style = GetWindowLongPtr(MainWindow, GWL_STYLE);
+	if ((style & WS_CLIPCHILDREN)
+		&& SetWindowLongPtr(MainWindow, GWL_STYLE, style & ~WS_CLIPCHILDREN)) {
+		WindowWithChildClippingDisabled = MainWindow;
+	}
+	Invalidate_Window();
+}
+#endif
+
 void DSurface::Present_Window_Frame() const
 {
 	if (Uses_Window_Presentation() && MainWindow) {
+#if defined(YR_X64_DX11)
+		YR::Display::Present_Game_Window(MainWindow);
+#else
 		UpdateWindow(MainWindow);
+#endif
 	}
 }
 
 void DSurface::Invalidate_Window(Rect const *area) const
 {
 	if (!Uses_Window_Presentation() || !MainWindow) return;
+#if defined(YR_X64_DX11)
+	// Surface rectangles are in logical pixels. The presenter scales the full frame.
+	(void)area;
+	YR::Display::Request_Game_Present();
+#else
 	if (area) {
 		const RECT rect{area->X, area->Y, area->X + area->Width, area->Y + area->Height};
 		InvalidateRect(MainWindow, &rect, FALSE);
 	} else {
 		InvalidateRect(MainWindow, nullptr, FALSE);
 	}
+#endif
 }
 
 bool DSurface::Paint_Window(HDC target, RECT const &area)
 {
+#if defined(YR_X64_DX11)
+	(void)target;
+	(void)area;
+	return false;
+#else
 	if (!Uses_Window_Presentation() || !target) return false;
 	const Rect region = Intersect(Get_Rect(), Rect(area.left, area.top,
 		area.right - area.left, area.bottom - area.top));
@@ -248,6 +303,7 @@ bool DSurface::Paint_Window(HDC target, RECT const &area)
 		source, region.X, region.Y, SRCCOPY);
 	const bool released = ReleaseDC(source) != 0;
 	return drawn && released;
+#endif
 }
 
 bool DSurface::Read_Surface_Description()
@@ -310,6 +366,12 @@ DSurface::DSurface(int width, int height, unsigned char system_memory, bool devi
 	SurfacePtr(NULL),
 	Description(NULL)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_X64_DX11)
+	(void)system_memory;
+	(void)device_3d;
+	MemoryPixels = Allocate_RGB565_Pixels(width, height);
+	if (MemoryPixels) BytesPerPixel = sizeof(unsigned short);
+#else
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!DirectDrawObject || width <= 0 || height <= 0) return;
 #endif
@@ -351,6 +413,7 @@ DSurface::DSurface(int width, int height, unsigned char system_memory, bool devi
 		}
 #endif
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004BA6B0
@@ -404,6 +467,19 @@ DSurface::DSurface(void) :
 DSurface * DSurface::Create_Primary(DSurface ** backsurface1)
 {
 	DebugString("DSurface::Create_Primary\n");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_X64_DX11)
+	if (backsurface1) *backsurface1 = nullptr;
+	if (!MainWindow) return nullptr;
+
+	auto primary = std::unique_ptr<DSurface>(Create_Memory_Surface(VideoModeWidth, VideoModeHeight));
+	if (!primary) return nullptr;
+	if (backsurface1) {
+		*backsurface1 = Create_Memory_Surface(VideoModeWidth, VideoModeHeight);
+		if (!*backsurface1) return nullptr;
+	}
+	primary->Set_As_Window_Surface();
+	return primary.release();
+#else
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (backsurface1) *backsurface1 = nullptr;
 	if (!DirectDrawObject || PaletteSurface) return nullptr;
@@ -597,6 +673,7 @@ DSurface * DSurface::Create_Primary(DSurface ** backsurface1)
 		surface = NULL;
 	}
 	return(surface);
+#endif
 #endif
 }
 

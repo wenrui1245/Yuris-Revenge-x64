@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_X64_DX11)
+#include "display/game_display.h"
+#endif
 #include "windlg.h"
 #include "arraylist.h"
 #include "data.h"
@@ -69,6 +72,9 @@ BOOL Get_Display_Rect(HWND window, LPRECT rect)
 // FUNCTION: GAMEMD 0x00775700
 HWND WS_Create_Dialog(HINSTANCE instance, int id, HWND parent, DLGPROC proc, BOOL force_show)
 {
+#if defined(YR_X64_DX11)
+	if (parent == MainWindow) YR::Display::Prepare_Game_Dialog_Window();
+#endif
 	WSDialogStruct *slot = &g_Dialogs[g_DialogCount];
 	g_Dialogs[g_DialogCount].handle = 0;
 	g_Dialogs[g_DialogCount].id = 0;

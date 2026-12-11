@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_X64_DX11)
+#include "display/game_display.h"
+#endif
 #include "misc.h"
 #include "ownrdraw.h"
 #include "draw.h"
@@ -10338,6 +10341,9 @@ HWND __fastcall UI::BeginDialog(int resource, DLGPROC proc, int param)
 
 HWND __fastcall UI::BeginDialogWithContext(int resource, DLGPROC proc, int param, void* context)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::Prepare_Game_Dialog_Window();
+#endif
 	auto templ = static_cast<LPCDLGTEMPLATE>(Fetch_Resource(MAKEINTRESOURCE(resource), RT_DIALOG));
 #else
 HWND __fastcall UI::BeginDialog(int resource, DLGPROC proc, int param)
@@ -10434,6 +10440,9 @@ void OwnerDraw::Display_Dialog(HWND window)
 {
 	ShowWindow(window, SW_SHOWNORMAL);
 	SetForegroundWindow(window);
+#if defined(YR_X64_DX11)
+	RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+#endif
 	Keyboard->Clear();
 }
 
@@ -12192,6 +12201,10 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 			if (data->StaticMovieHandle != NULL) {
 				if (data->StaticMovieHandle->AdvanceFrame()) {
 					InvalidateRect(window, NULL, FALSE);
+#if defined(YR_X64_DX11)
+					// Compose the decoded frame into the shared RGB565 surface.
+					UpdateWindow(window);
+#endif
 				}
 				if (data->StaticMovieHandle->FramesLeft()) {
 					if (data->StaticLoopMovie) {

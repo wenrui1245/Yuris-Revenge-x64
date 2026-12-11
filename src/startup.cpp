@@ -7,6 +7,9 @@
 #include "always.h"
 #include "rect.h"
 #include "geometry.h"
+#if defined(YR_X64_DX11)
+#include "display/game_display.h"
+#endif
 #include "_alpha.h"
 #include "_command.h"
 #include "_convert.h"
@@ -702,6 +705,9 @@ static int Finish_Startup(int exit_status)
 	Audio_File_Shutdown();
 	Theme.Free_Themes();
 	Audio_Shutdown();
+#if defined(YR_X64_DX11)
+	YR::Display::Stop_Game_Display();
+#endif
 	if (!GameExit::Close_Window(MainWindow, ReadyToQuit)) exit_status = EXIT_FAILURE;
 
 	Free_Game_Modes();
@@ -1048,6 +1054,17 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 			Emergency_Exit();
 #endif
 		}
+#if defined(YR_X64_DX11)
+		const HRESULT display_result = YR::Display::Start_Game_Display(MainWindow,
+			VisibleSurface->Get_Width(), VisibleSurface->Get_Height());
+		Trace_Startup("DX11 game display attached", display_result);
+		if (FAILED(display_result)) {
+			Wide_Message_Box(MainWindow, START_TEXT("TXT_VIDEO_ERROR", 0x8a7),
+				START_TEXT("TXT_SHORT_TITLE", 0x8a8), MB_ICONWARNING);
+			delete cfile;
+			return Finish_Startup(EXIT_FAILURE);
+		}
+#endif
 		for (;;) {
 			Windows_Message_Handler();
 			if (GameInFocus) {

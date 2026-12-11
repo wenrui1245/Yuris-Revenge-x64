@@ -41,6 +41,9 @@
 #include <commctrl.h>
 #include <math.h>
 #include "geometry.h"
+#if defined(YR_X64_DX11)
+#include "display/game_display.h"
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "display/window_presentation.h"
 #include "game_exit.h"
@@ -116,6 +119,7 @@ void Focus_Restore(void)
 	if (MouseCursor && DAT_00B73560 == true && !Debug_Map) {
 		MouseCursor->Capture_Mouse();
 	}
+#if !defined(YR_X64_DX11)
 	if (!WindowedMode) {
 		if (AlternateSurface != NULL) {
 			((DSurface *)AlternateSurface)->Restore_Check();
@@ -145,6 +149,7 @@ void Focus_Restore(void)
 			}
 		}
 	}
+#endif
 	Map.Flag_To_Redraw(GS_REDRAW_ALL);
 	InvalidateRect(MainWindow, 0, 0);
 	Pause_Ingame_Movie(false);
@@ -173,6 +178,32 @@ namespace OwnerDraw { int __fastcall ServiceIMEMessage(HWND window, UINT message
 static HWND Active_Main_Menu()
 {
 	return WS_Top_Window_ID() == IDD_MAIN_MENU ? WS_Top_Window() : nullptr;
+}
+#endif
+
+#if defined(YR_X64_DX11)
+extern int VideoModeWidth;
+extern int VideoModeHeight;
+void Trace_Startup(char const *stage, HRESULT result);
+
+static bool Can_Scale_Game_Window()
+{
+	return WindowedMode && GameActive && ScenarioActive && !SpecialDialog && !WS_Top_Window();
+}
+
+void YR::Display::Prepare_Game_Dialog_Window()
+{
+	const HWND window = MainWindow;
+	if (!window || !WindowedMode || IsIconic(window)) return;
+	if (VideoModeWidth <= 0 || VideoModeHeight <= 0) return;
+
+	// Native child controls are laid out in game pixels. Use that same client
+	// size before presenting a menu or dialog after a scaled game frame.
+	RECT client{};
+	if (GetClientRect(window, &client)
+		&& (client.right != VideoModeWidth || client.bottom != VideoModeHeight)) {
+		WindowData::Resize_Centered(window, VideoModeWidth, VideoModeHeight);
+	}
 }
 #endif
 
@@ -233,12 +264,28 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 		case WM_SHOWWINDOW:
 			return(0);
 
+#if defined(YR_X64_DX11)
+		case WM_TIMER:
+			if (YR::Display::Handle_Game_Present_Timer(hwnd, wParam)) return 0;
+			break;
+#endif
+
 		case WM_PAINT:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (WindowPresentation::GameWindow.On_Paint(hwnd, [](auto& pixels) {
-				return VisibleSurface ? Copy_Window_Frame(*static_cast<DSurface*>(VisibleSurface), pixels)
-					: WindowPresentation::FrameView{};
+				if (!VisibleSurface) return WindowPresentation::FrameView{};
+				const auto frame = Copy_Window_Frame(*static_cast<DSurface*>(VisibleSurface), pixels);
+#if defined(YR_X64_DX11)
+				if (!frame.pixels) YR::Display::Request_Game_Present();
+#endif
+				return frame;
 			})) return 0;
+#if defined(YR_X64_DX11)
+			if (hwnd == MainWindow) {
+				ValidateRect(hwnd, nullptr);
+				return 0;
+			}
+#else
 			if (hwnd == MainWindow && VisibleSurface) {
 				auto *surface = static_cast<DSurface *>(VisibleSurface);
 				if (surface->Uses_Window_Presentation()) {
@@ -250,6 +297,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 					return 0;
 				}
 			}
+#endif
 #endif
 			if (SpecialDialog == 0) {
 				if (GameInFocus == true || WindowedMode == true) {
@@ -317,7 +365,19 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			}
 			return(0);
 
+#if defined(YR_X64_DX11)
+		case WM_NCHITTEST:
+			if (hwnd == MainWindow && WindowedMode && !Can_Scale_Game_Window()) {
+				const LRESULT hit = DefWindowProc(hwnd, message, wParam, lParam);
+				return hit >= HTLEFT && hit <= HTBOTTOMRIGHT ? HTBORDER : hit;
+			}
+			break;
+#endif
+
 		case WM_SYSCOMMAND:
+#if defined(YR_X64_DX11)
+			if ((wParam & 0xfff0) == SC_SIZE && !Can_Scale_Game_Window()) return 0;
+#endif
 			switch (wParam) {
 				case SC_CLOSE:
 					return(0);
@@ -350,6 +410,11 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 					Focus_Restore();
 					FUN_004068E0("Focus gained\n");
 				}
+#if defined(YR_X64_DX11)
+				if (WindowPresentation::GameWindow.Is_Attached(hwnd)) {
+					Trace_Startup(GameInFocus ? "DX11 window focus regained" : "DX11 window focus lost", S_OK);
+				}
+#endif
 				SurfacesRestored = true;
 			}
 			return(0);
@@ -518,7 +583,12 @@ void Create_Main_Window(HINSTANCE instance, int command_show, int width, int hei
 #endif
 
 	if (WindowedMode) {
+#if defined(YR_X64_DX11)
+		const DWORD style = WS_SYSMENU | WS_CAPTION | WS_MINIMIZEBOX | WS_THICKFRAME | WS_CLIPCHILDREN;
+		MainWindow = CreateWindowEx(0, "Yuri's Revenge", "Yuri's Revenge", style, 0, 0, 0, 0, NULL, NULL, instance, NULL);
+#else
 		MainWindow = CreateWindowEx(0, "Yuri's Revenge", "Yuri's Revenge", WS_SYSMENU|WS_CAPTION|WS_MINIMIZEBOX|WS_CLIPCHILDREN, 0, 0, 0, 0, NULL, NULL, instance, NULL);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (!MainWindow) return;
 		WindowData::Resize_Centered(MainWindow, width, height);
@@ -529,7 +599,14 @@ void Create_Main_Window(HINSTANCE instance, int command_show, int width, int hei
 		MoveWindow(MainWindow, 0, 0, rect.right - rect.left, rect.bottom - rect.top, 1);
 #endif
 	} else {
+#if defined(YR_X64_DX11)
+		// Keep the selected logical resolution at 1:1 in the borderless window.
+		MainWindow = CreateWindowEx(WS_EX_TOPMOST, "Yuri's Revenge", "Yuri's Revenge",
+			WS_POPUP | WS_CLIPCHILDREN, 0, 0, width, height, NULL, NULL, instance, NULL);
+		if (MainWindow) WindowData::Resize_Centered(MainWindow, width, height);
+#else
 		MainWindow = CreateWindowEx(WS_EX_TOPMOST, "Yuri's Revenge", "Yuri's Revenge", WS_POPUP|WS_CLIPCHILDREN, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), NULL, NULL, instance, NULL);
+#endif
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

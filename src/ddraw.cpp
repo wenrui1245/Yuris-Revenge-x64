@@ -257,6 +257,7 @@ void Check_Overlapped_Blit_Capability(void)
 // FUNCTION: GAMEMD 0x004A3FD0
 void Prep_Direct_Draw(void)
 {
+#if !defined(YR_X64_DX11)
 	DebugString("Prep direct draw.\n");
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -290,12 +291,18 @@ void Prep_Direct_Draw(void)
 		}
 	}
 #endif
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004A40C0
 void Destroy_Direct_Draw(void)
 {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+	Set_Palette_Surface(nullptr);
+	VideoModeWidth = 0;
+	VideoModeHeight = 0;
+	VideoModeBitsPerPixel = 0;
+#elif defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Set_Palette_Surface(nullptr);
 	if (PalettePtr) {
 		PalettePtr->Release();
@@ -327,6 +334,9 @@ void Destroy_Direct_Draw(void)
 // FUNCTION: GAMEMD 0x004A4130
 DWORD GetVideoMemory(void)
 {
+#if defined(YR_X64_DX11)
+	return 0;
+#else
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	LPDIRECTDRAW device = DirectDrawObject;
 	const bool created = !device;
@@ -399,11 +409,19 @@ DWORD GetVideoMemory(void)
 #endif
 
 	return(video_memory);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004A42F0
-bool Set_Video_Mode(HWND , int w, int h, int bits_per_pixel)
+bool Set_Video_Mode(HWND window, int w, int h, int bits_per_pixel)
 {
+#if defined(YR_X64_DX11)
+	if (!window || window != MainWindow || w <= 0 || h <= 0 || bits_per_pixel != 16) return false;
+	VideoModeWidth = w;
+	VideoModeHeight = h;
+	VideoModeBitsPerPixel = bits_per_pixel;
+	return true;
+#else
 	HRESULT result;
 
 	Prep_Direct_Draw();
@@ -481,6 +499,7 @@ bool Set_Video_Mode(HWND , int w, int h, int bits_per_pixel)
 #endif
 
 	return(true);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004A44F0
@@ -508,6 +527,7 @@ void Reset_Video_Mode(void)
 // FUNCTION: GAMEMD 0x004A45C0
 unsigned int Get_Free_Video_Memory(void)
 {
+#if !defined(YR_X64_DX11)
 	DDCAPS	video_capabilities;
 
 	if (DirectDrawObject) {
@@ -520,12 +540,16 @@ unsigned int Get_Free_Video_Memory(void)
 		}
 	}
 
+#endif
 	return(0);
 }
 
 // FUNCTION: GAMEMD 0x004A4620
 unsigned Get_Video_Hardware_Capabilities(void)
 {
+#if defined(YR_X64_DX11)
+	return 0;
+#else
 	DDCAPS	video_capabilities;
 	unsigned	video;
 
@@ -556,11 +580,13 @@ unsigned Get_Video_Hardware_Capabilities(void)
 	if (video_capabilities.dwCaps & DDCAPS_BLTSTRETCH) 	video |= VIDEO_BLIT_STRETCH;
 
 	return(video);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004A4700
 void Wait_Vert_Blank(void)
 {
+#if !defined(YR_X64_DX11)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!DirectDrawObject) return;
 #endif
@@ -572,6 +598,7 @@ void Wait_Vert_Blank(void)
 		}
 		Process_DD_Result(result, false);
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004A4780
@@ -581,6 +608,7 @@ void Set_Palette(void const * palette)
 		memmove(CurrentPalette, palette, sizeof(CurrentPalette));
 	}
 
+#if !defined(YR_X64_DX11)
 	if (DirectDrawObject != NULL && PaletteSurface != NULL) {
 		unsigned char * palette_get = (unsigned char*)palette;
 		for (int index = 0; index < 256; index++) {
@@ -606,11 +634,13 @@ void Set_Palette(void const * palette)
 			PalettePtr->SetEntries(0, 0, 256, &PaletteEntries[0]);
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004A4830
 void Wait_Blit (void)
 {
+#if !defined(YR_X64_DX11)
 	HRESULT	return_code;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -622,6 +652,7 @@ void Wait_Blit (void)
 	} while (return_code == DDERR_WASSTILLDRAWING);
 #else
 	} while (return_code != DD_OK && return_code != DDERR_SURFACELOST);
+#endif
 #endif
 }
 
@@ -657,9 +688,14 @@ int __cdecl CompareModes(const void *p1, const void *p2)
 // FUNCTION: GAMEMD 0x004A4900
 int * EnumDisplayModes(DWORD minw, DWORD minh, DWORD maxw, DWORD maxh, DWORD bitdepth)
 {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+	if (bitdepth != 16) return nullptr;
+	{
+#elif defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (WindowedMode) {
-		// Windowed rendering converts the game surface to the desktop format.
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Native rendering converts the game surface to the desktop format.
 		std::vector<std::pair<DWORD, DWORD>> sizes;
 		auto add_size = [&](DWORD width, DWORD height) {
 			if (width >= minw && width <= maxw && height >= minh && height <= maxh) {
@@ -697,6 +733,7 @@ int * EnumDisplayModes(DWORD minw, DWORD minh, DWORD maxw, DWORD maxh, DWORD bit
 		return list;
 	}
 #endif
+#if !defined(YR_X64_DX11)
 	if (DirectDrawObject != NULL) {
 		DynamicVectorClass<DDSURFACEDESC *> descs;
 		HRESULT result = DirectDrawObject->EnumDisplayModes(0, NULL, &descs, EnumDisplayModesCallback);
@@ -744,6 +781,7 @@ int * EnumDisplayModes(DWORD minw, DWORD minh, DWORD maxw, DWORD maxh, DWORD bit
 #endif
 	}
 	return(NULL);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004A4AC0

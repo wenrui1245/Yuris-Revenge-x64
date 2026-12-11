@@ -5262,9 +5262,13 @@ int __fastcall FUN_0060D380(int resource, DLGPROC proc, bool focus)
 	if (dialog != NULL) {
 		SetWindowLong(dialog, 8, (LONG)&result);
 #endif
+#if defined(YR_X64_DX11)
+		OwnerDraw::Display_Dialog(dialog);
+#else
 		ShowWindow(dialog, 1);
 		SetForegroundWindow(dialog);
 		Keyboard->Clear();
+#endif
 		if (focus) {
 			FUN_0052B9B0(dialog);
 		}
@@ -11242,9 +11246,13 @@ int __fastcall Run_Dialog_Control(int resource, DLGPROC proc, OwnerDraw::DialogC
 		control->F1(NULL, 0);
 		return 0;
 	}
+#if defined(YR_X64_DX11)
+	OwnerDraw::Display_Dialog(dialog);
+#else
 	ShowWindow(dialog, SW_SHOWNORMAL);
 	SetForegroundWindow(dialog);
 	Keyboard->Clear();
+#endif
 	while (!control->F2() && !control->F4()) {
 		Windows_Message_Handler();
 		if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH || Session.NetOpen || Session.Suspended) {

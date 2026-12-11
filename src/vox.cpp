@@ -221,7 +221,11 @@ void VoxClass::PlayIndex(int index, int a, int b)
 // FUNCTION: GAMEMD 0x00752590
 void __fastcall Speech_Enqueue(VoxClass * vox, int type, int priority)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	VoxNode * node = new VoxNode;
+#else
 	VoxNode * node = (VoxNode *)operator new(0x20);
+#endif
 	ListNodeInit(node);
 	node->Vox = vox;
 	node->Priority = priority;
@@ -243,6 +247,9 @@ void __fastcall Speech_Enqueue(VoxClass * vox, int type, int priority)
 	}
 	if (DAT_00B1D3C8.prev == &DAT_00B1D3C8 && DAT_00B1D3F0.prev == &DAT_00B1D3F0) {
 		if (!DAT_00B1D4B8 || DAT_00B1D4B8->Priority < priority) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			delete DAT_00B1D4B8;
+#endif
 			DAT_00B1D4B8 = node;
 			return;
 		}

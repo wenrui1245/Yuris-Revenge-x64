@@ -6,6 +6,8 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/dialog_data.h"
+#include "../modern/game/skirmish_map_selection.h"
+#include "ccfile.h"
 #endif
 #include "skirmish.h"
 #include "_rules.h"
@@ -808,6 +810,31 @@ void __fastcall FUN_005E2EF0(HWND dialog, MultiplayerGameMode * mode);
 void __fastcall Set_Skirmish_Dialog_Text(HWND dialog);
 void FUN_0058BB30(void);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static SkirmishMapSelection::Selection<MultiplayerGameMode> Apply_Initial_Skirmish_Map()
+{
+	MultiplayerGameMode* previous = Session.MPGameMode;
+	const auto choice = SkirmishMapSelection::Select(
+		MultiplayerGameMode::Get(Session.Skirmish.MPGameMode), First_Game_Mode(),
+		Session.Skirmish.ScenIndex, Session.Scenarios,
+		[](MultiplayerGameMode* mode, int index) {
+			// The file lookup includes mounted MIX archives. Avoid disc prompts
+			// while looking for a locally available fallback.
+			if (!CCFileClass(Session.Scenarios[index]->Get_Filename()).Is_Available()) return false;
+			Session.MPGameMode = mode;
+			return Set_Scenario_Info_From_Index(index);
+		});
+	if (!choice.mode) {
+		Session.MPGameMode = previous;
+		return choice;
+	}
+
+	Session.Options.MPModeIndex = Session.Skirmish.MPGameMode = choice.mode->MPModeIndex;
+	Session.Options.ScenarioIndex = Session.Skirmish.ScenIndex = choice.index;
+	return choice;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006AE6E0
 int __fastcall Skirmish_On_WM_INITDIALOG(HWND window, WPARAM wparam, LPARAM lparam)
 {
@@ -892,6 +919,21 @@ int __fastcall Skirmish_On_WM_INITDIALOG(HWND window, WPARAM wparam, LPARAM lpar
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto choice = Apply_Initial_Skirmish_Map();
+	if (!choice.mode) {
+		if (auto* result = DialogData::Context<int>(window)) *result = 0x5c0;
+		WWMessageBox().Process(
+			StringTable::LoadString("TXT_UNABLE_READ_SCENARIO", NULL, __FILE__, __LINE__),
+			StringTable::LoadString("TXT_OK", NULL, __FILE__, __LINE__), NULL, NULL);
+		return FALSE;
+	}
+	MultiplayerGameMode* mode = choice.mode;
+	MultiMission* map = Session.Scenarios[choice.index];
+	FUN_004E5AC0();
+	FUN_004E5D60(window);
+	FUN_004E5E20(window, 0);
+#else
 	if (Session.Skirmish.MPGameMode <= 0 || Session.Skirmish.MPGameMode > Game_Mode_Total()) {
 		Session.Skirmish.MPGameMode = First_Game_Mode()->MPModeIndex;
 	}
@@ -923,6 +965,7 @@ int __fastcall Skirmish_On_WM_INITDIALOG(HWND window, WPARAM wparam, LPARAM lpar
 		Session.Options.ScenarioIndex = index;
 		strcpy(Session.ScenarioFileName, map->Get_Filename());
 	}
+#endif
 
 	Session.MPGameMode = mode;
 	FUN_004E4FC0(Skirmish_Spot_Limit(RandomMapWaypointCount(Session.Options.ScenarioIndex)));

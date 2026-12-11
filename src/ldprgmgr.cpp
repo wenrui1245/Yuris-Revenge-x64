@@ -687,11 +687,22 @@ void LoadProgressMgr::FUN_00554370(void)
 	ProgressSurface = NULL;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void LoadProgressMgr::On_Progress_Changed(void)
+{
+	FUN_00554350(HiddenSurface);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00554400
 bool LoadProgressMgr::INoticeSink_Unknown(DWORD message, DWORD extra)
 {
 	if (message == 0x11ae) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		On_Progress_Changed();
+#else
 		FUN_00554350(HiddenSurface);
+#endif
 		return true;
 	}
 	return false;

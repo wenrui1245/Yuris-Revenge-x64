@@ -22,6 +22,9 @@ class LoadProgressMgr : public INoticeSink
 		void FUN_00554370(void);
 
 		virtual bool INoticeSink_Unknown(DWORD message, DWORD extra);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void On_Progress_Changed(void);
+#endif
 
 
 		static LoadProgressMgr * Create(void);

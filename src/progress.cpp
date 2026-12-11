@@ -21,6 +21,9 @@
 #include "draw.h"
 #include "hsv.h"
 #include "_convert.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "ldprgmgr.h"
+#endif
 
 // SYNTHETIC: GAMEMD 0x00642770 SYMBOL
 // _$E2
@@ -528,27 +531,37 @@ void ProgressScreenClass::Display_Progress(Point2D xpt)
 	}
 }
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 static inline void Fill_Notice(int * data, int before, double progress)
 {
 	data[0] = before;
 	data[1] = (int)(progress * 100.0);
 }
+#endif
 
 // FUNCTION: GAMEMD 0x00643C50
 // ProgressScreenClass::Set_Progress_Percent
 void ProgressScreenClass::Set_Progress_Percent(int index, double value, Point2D pt)
 {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	int before = (int)(Get_Current_Progress() * 100.0);
+#endif
 	double prog1 = PlayerProgress[index];
 	PlayerProgress[index] = (MainProgress * 0.01) * value;
 	if (PlayerProgress[index] > MainProgress) {
 		PlayerProgress[index] = MainProgress;
 	}
 	if (PlayerProgress[index] != prog1) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		int data[2];
 		Fill_Notice(data, before, Get_Current_Progress());
+#endif
 		if (Callback != 0 && IsActive) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Callback->On_Progress_Changed();
+#else
 			Callback->INoticeSink_Unknown(0x11AE, (DWORD)data);
+#endif
 		}
 		if (Dialog != 0) {
 			SendMessage((HWND)Dialog, WM_PAINT, 0, 0);
@@ -562,7 +575,9 @@ void ProgressScreenClass::Set_Progress_Percent(int index, double value, Point2D 
 // ProgressScreenClass::Add_Progress_Percent
 void ProgressScreenClass::Add_Progress_Percent(int index, double value, Point2D pt)
 {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	int before = (int)(Get_Current_Progress() * 100.0);
+#endif
 	double prog1 = PlayerProgress[index];
 	PlayerProgress[index] += (MainProgress * 0.01) * value;
 	if (PlayerProgress[index] > MainProgress) {
@@ -575,10 +590,16 @@ void ProgressScreenClass::Add_Progress_Percent(int index, double value, Point2D 
 			Display_Progress(pt);
 		}
 	}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	int data[2];
 	Fill_Notice(data, before, Get_Current_Progress());
+#endif
 	if (Callback != 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Callback->On_Progress_Changed();
+#else
 		Callback->INoticeSink_Unknown(0x11AE, (DWORD)data);
+#endif
 	}
 }
 
@@ -598,7 +619,7 @@ void ProgressScreenClass::Clear_Dialog(void)
 
 // FUNCTION: GAMEMD 0x00643E80
 // ProgressNotifier::Set_Callback
-void ProgressNotifier::Set_Callback(INoticeSink * callback)
+void ProgressNotifier::Set_Callback(CallbackType * callback)
 {
 	Callback = callback;
 }

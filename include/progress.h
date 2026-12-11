@@ -15,13 +15,22 @@ class ShapeSet;
 class ColorScheme;
 class Surface;
 class ConvertClass;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+class LoadProgressMgr;
+#endif
 
 class ProgressNotifier
 {
 	public:
-		virtual void Set_Callback(INoticeSink * callback);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		typedef LoadProgressMgr CallbackType;
+#else
+		typedef INoticeSink CallbackType;
+#endif
 
-		INoticeSink * Callback;
+		virtual void Set_Callback(CallbackType * callback);
+
+		CallbackType * Callback;
 };
 
 class ProgressScreenClass : public ProgressNotifier

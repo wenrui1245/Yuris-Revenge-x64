@@ -48,6 +48,9 @@
 #include "mixfile.h"
 #include "overlay.h"
 #include "overtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "persiststream.h"
+#endif
 #include "pixelfx.h"
 #include "rules.h"
 #include "scheme.h"
@@ -2988,10 +2991,32 @@ bool CellClass::Can_Tiberium_Germinate(TiberiumClass const * tiberium) const
 // FUNCTION: GAMEMD 0x004839F0
 HRESULT STDMETHODCALLTYPE CellClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FOGGED_OBJECT_LIST * const previous_fogged_objects = FoggedObjects;
+#endif
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const bool has_fogged_objects = FoggedObjects != NULL;
+#endif
 		new (this) CellClass(NoInitClass());
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// The saved list address is only a presence marker.
+		FoggedObjects = NULL;
+		PixelFX = NULL;
+		delete previous_fogged_objects;
+
+		if (has_fogged_objects) {
+			try {
+				FoggedObjects = new FOGGED_OBJECT_LIST;
+				result = Load_Reference_Vector(stream, *FoggedObjects);
+			} catch (const std::bad_alloc &) {
+				return E_OUTOFMEMORY;
+			}
+			if (FAILED(result)) return result;
+		}
+#else
 		if (FoggedObjects != NULL) {
 			FoggedObjects = new FOGGED_OBJECT_LIST;
 
@@ -3015,6 +3040,7 @@ HRESULT STDMETHODCALLTYPE CellClass::Load(IStream * stream)
 		}
 
 		PixelFX = NULL;
+#endif
 
 		int id = CellID.X + CellID.Y * MAP_CELL_W;
 		if (Map.Array[id] != NULL) {
@@ -3048,6 +3074,9 @@ HRESULT STDMETHODCALLTYPE CellClass::Save(IStream * stream, BOOL cleardirty)
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
 		if (FoggedObjects != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			return Save_Reference_Vector(stream, *FoggedObjects);
+#else
 			int count = FoggedObjects->Count();
 			result = stream->Write(&count, sizeof(count), NULL);
 			if (FAILED(result)) {
@@ -3060,6 +3089,7 @@ HRESULT STDMETHODCALLTYPE CellClass::Save(IStream * stream, BOOL cleardirty)
 					return(S_OK);
 				}
 			}
+#endif
 		}
 
 		result = S_OK;

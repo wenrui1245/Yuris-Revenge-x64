@@ -136,6 +136,13 @@ void ThemeClass::Init_Themes(CCINIClass & ini)
 // FUNCTION: GAMEMD 0x00720770
 void ThemeClass::Free_Themes(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Waiting for the fade pumps callbacks. Retire the old playlist first.
+	Current = -1;
+	Score = THEME_NONE;
+	Pending = THEME_NONE;
+	IsFading = false;
+#endif
 	while (Themes.Count() > 0) {
 		delete Themes[0];
 		Themes.Delete_Index(0);
@@ -276,7 +283,19 @@ void ThemeClass::Queue_Song(ThemeType theme)
 int ThemeClass::Play_Song(ThemeType theme)
 {
 	if (ScoresPresent && FUN_00407000() && !DAT_00A8ED64) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Still_Playing() && Score == theme) {
+			// A fade-out can leave the stream playing after Score is cleared.
+			if (IsFading && static_cast<unsigned>(theme) < static_cast<unsigned>(Themes.Count())) {
+				AudioStreamerFadeIn(Stream);
+				IsFading = false;
+				Pending = IsRepeat || Themes[theme]->Repeat ? theme : THEME_NONE;
+			}
+			return(Current);
+		}
+#else
 		if (Still_Playing() && Score == theme) return(Current);
+#endif
 		Stop(false);
 		IsFading = false;
 		if (theme != THEME_NONE && theme != THEME_QUIET) {
@@ -333,7 +352,12 @@ void ThemeClass::Fade_Stream(void)
 // FUNCTION: GAMEMD 0x00720EA0
 void ThemeClass::Stop(bool fade)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (ScoresPresent && FUN_00407000() && !DAT_00A8ED64 &&
+			(Current != -1 || (!fade && Stream && IsFading))) {
+#else
 	if (ScoresPresent && FUN_00407000() && !DAT_00A8ED64 && Current != -1) {
+#endif
 		if (fade && Still_Playing() == true) {
 			FUN_004068E0("Theme::Stop(%d) - Fading\n", Score);
 			if (Stream) AudioStreamerFadeOut(Stream);
@@ -341,6 +365,9 @@ void ThemeClass::Stop(bool fade)
 		} else {
 			FUN_004068E0("Theme::Stop(%d)\n", Score);
 			if (Stream) AudioStreamerStop(Stream);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			IsFading = false;
+#endif
 		}
 		Current = -1;
 		Score = THEME_NONE;

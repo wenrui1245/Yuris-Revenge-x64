@@ -417,6 +417,11 @@ void * VocClass::PlayIndexAtPos(int voc, Coord const & coord, int flag)
 		return NULL;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DAT_00B1D3A4 == NULL) {
+		return NULL;
+	}
+#endif
 	SoundNode * node = (SoundNode *)MemoryPoolGetItem(DAT_00B1D3A4);
 	if (node == NULL) {
 		return NULL;
@@ -539,7 +544,12 @@ void FUN_007510D0(INIClass & ini)
 	char name[32];
 
 	ListInit(&DAT_00B1D320);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	static_assert(alignof(SoundNode) <= alignof(MemoryItem));
+	DAT_00B1D3A4 = MemoryPoolCreate(200, sizeof(SoundNode));
+#else
 	DAT_00B1D3A4 = MemoryPoolCreate(200, 60);
+#endif
 	Audio_Static_Sound_Count = 0;
 	Audio_Static_Sound_Maximum = 0;
 

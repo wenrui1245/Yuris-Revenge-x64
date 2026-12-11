@@ -1567,6 +1567,10 @@ void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, 
 				if (record == NULL) {
 					return;
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// The extra image can be visible even when the whole diamond is clipped.
+				use_z = use_z && record->IsHasZData;
+#endif
 
 				int spanw = ISO_DRAW_WIDTH;
 				int spanh = ISO_DRAW_HEIGHT;
@@ -1660,7 +1664,18 @@ void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, 
 
 						if (use_z) {
 
-							if (reinterpret_cast<RasterBufferAddress>(IsoDrawData.DepthPtr) + (IsoDrawData.SpanWidth + 2 + IsoDrawData.SpanHeight * DepthBuffer->BufferWidth) * sizeof(*IsoDrawData.DepthPtr) >= DepthBuffer->Get_Buffer_End()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							// A lit diamond needs the wrapping path if either ring crosses its end.
+							const bool alpha_wraps = !fill && !depth_only && !fog &&
+								reinterpret_cast<RasterBufferAddress>(IsoDrawData.AlphaPtr) +
+									(IsoDrawData.SpanWidth + 2 + IsoDrawData.SpanHeight * IsoDrawData.AlphaWidth) *
+										sizeof(*IsoDrawData.AlphaPtr) >= AlphaBuffer->Get_Buffer_End();
+#endif
+							if (reinterpret_cast<RasterBufferAddress>(IsoDrawData.DepthPtr) + (IsoDrawData.SpanWidth + 2 + IsoDrawData.SpanHeight * DepthBuffer->BufferWidth) * sizeof(*IsoDrawData.DepthPtr) >= DepthBuffer->Get_Buffer_End()
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								|| alpha_wraps
+#endif
+							) {
 								if (fill) {
 
 									for (int row = 0; row < IsoDrawData.SpanHeight; ++row) {

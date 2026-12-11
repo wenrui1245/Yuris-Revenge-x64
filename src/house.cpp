@@ -2040,12 +2040,20 @@ abandon:
 	}
 
 	fptr->Abandon();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	fptr->Resume_Queue();
+	if (!fptr->Has_Production_Target()) {
+		Assign_Primary_Factory(this, type, naval, buildcat, NULL);
+		delete fptr;
+	}
+#else
 	if (fptr->QueuedObjects.Count() == 0) {
 		Assign_Primary_Factory(this, type, naval, buildcat, NULL);
 		delete fptr;
 	} else {
 		fptr->Resume_Queue();
 	}
+#endif
 
 done:
 	return(PROD_OK);

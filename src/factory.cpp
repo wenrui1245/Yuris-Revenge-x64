@@ -420,6 +420,20 @@ void FactoryClass::Detach(AbstractClass const * target, bool all)
 // FUNCTION: GAMEMD 0x004CA5A0
 void FactoryClass::Resume_Queue(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Object != NULL || (Production.Fetch_Rate() && !IsSuspended)) return;
+
+	while (QueuedObjects.Count() != 0) {
+		// Keep this entry queued until Begin_Production returns. Its failure path
+		// can delete an empty factory.
+		const TechnoTypeClass *object = QueuedObjects[0];
+		const int id = object->Fetch_Heap_ID();
+		const bool started = id >= 0
+			&& House->Begin_Production(object->Fetch_RTTI(), id, object->Naval, true) == PROD_OK;
+		QueuedObjects.Delete_Index(0);
+		if (started) return;
+	}
+#else
 	if (QueuedObjects.Count()) {
 		if (Object == NULL && (!Production.Fetch_Rate() || IsSuspended)) {
 			const TechnoTypeClass *object = QueuedObjects[0];
@@ -430,6 +444,7 @@ void FactoryClass::Resume_Queue(void)
 			}
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004CA620

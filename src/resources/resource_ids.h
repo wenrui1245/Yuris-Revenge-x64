@@ -262,7 +262,7 @@
 #define IDD_OPT_IPX                              215
 #define IDD_OPT_DISPLAY                          216
 #define IDD_OPT_CONFIRM_MODE                     217
-#define IDD_EXCEPTION                            222
+#define IDD_EXCEPTION_DETAILS                    222
 #define IDD_WOL_PASSWORD                         225
 #define IDD_MAIN_MENU                            226
 #define IDD_WOL_NEWNICK                          230

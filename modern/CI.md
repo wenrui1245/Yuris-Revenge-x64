@@ -4,6 +4,8 @@
 
 工作流使用 `windows-2025-vs2026`、Visual Studio 2026 的 v145 工具集及 CMake x64 预设，输出 `RelWithDebInfo` 程序。TibSun 参考头文件固定到 `dbfbfbfaac40364ce7e1cd8fad7bcade5c6fb0d4`。FFmpeg 固定为已验证的 8.1.4 AMD64 LGPL shared SDK，下载时检查 SHA-256，并按哈希缓存。官方 Actions 也固定到具体提交。
 
+FFmpeg 从本仓库的[固定构建依赖 Release](https://github.com/wenrui1245/Yuris-Revenge-x64/releases/tag/build-deps-ffmpeg-8.1.4-22b33bc196) 下载。该附件是保留原许可证的上游原包，Release 说明记录了原始下载地址和 SHA-256；避免依赖上游会定期删除的每日构建附件。它不是游戏发行版。
+
 每次运行先构建完整程序和测试目标，再运行 CTest。包含原生 Ares 专项脚本的分支还会运行该专项。只有构建与测试全部通过，才调用现有 `package_x64.ps1` 生成日期命名的离线包。
 
 在仓库的 **Actions → Native x64 build → 对应运行 → Artifacts** 下载：

@@ -60,6 +60,8 @@ int main()
         || !Near(fastmath::atan2f(1, -1), 3 * pi / 4, 0.02f)
         || !Near(fastmath::atan2f(-1, -1), -3 * pi / 4, 0.02f)
         || !Near(fastmath::atan2f(-1, 1), -pi / 4, 0.02f)
+        || !Near(fastmath::atan2f(1, 1e-20f), pi / 2)
+        || !Near(fastmath::atan2f(-1, -1e-20f), -pi / 2)
         || !Near(fastmath::sqrtf(0), 0) || !Near(fastmath::sqrtf(1), 1)
         || !Near(fastmath::sqrtf(4), 2) || !Near(fastmath::sqrtf(2), std::sqrt(2.0f))) {
         std::fputs("Native fastmath function boundary checks failed.\n", stderr);

@@ -297,6 +297,15 @@ float fastmath::atan2f(float y, float x)
 
 	float result;
 	float z = y / x;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Nearly vertical vectors can exceed the integer range before the lookup.
+	float index = fabsf(z / atan_tab[ATAN_TABLE_SIZE + 1]);
+	if (index < ATAN_TABLE_SIZE + 1) {
+		result = atan_tab[static_cast<int>(index)];
+	} else {
+		result = M_PI/2;
+	}
+#else
 	int i = abs((int)(z / atan_tab[ATAN_TABLE_SIZE + 1]));
 
 	if (i < ATAN_TABLE_SIZE + 1) {
@@ -304,6 +313,7 @@ float fastmath::atan2f(float y, float x)
 	} else  {
 		result = M_PI/2;
 	}
+#endif
 
 	if (x < 0) {
 		result = M_PI - result;

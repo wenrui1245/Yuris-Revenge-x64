@@ -204,7 +204,11 @@ void FUN_005C9AA0(void)
 		DAT_00ABF958[i] = &Session.Score[i];
 	}
 	if (count > 1) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		qsort(DAT_00ABF958, count, sizeof(DAT_00ABF958[0]), Sort_Scores);
+#else
 		qsort(DAT_00ABF958, count, 4, Sort_Scores);
+#endif
 	}
 }
 
@@ -297,12 +301,16 @@ int CALLBACK FUN_005C9B10(HWND window, UINT message, WPARAM wparam, LPARAM lpara
 			item = GetDlgItem(window, 0x3ea);
 			SendMessage(item, 0x4b2, 0, (LPARAM)text);
 			MP_Tally_Scores();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			FUN_005C9AA0();
+#else
 			for (i = 0; i < Session.NumScores; i++) {
 				DAT_00ABF958[i] = &Session.Score[i];
 			}
 			if (Session.NumScores > 1) {
 				qsort(DAT_00ABF958, Session.NumScores, 4, Sort_Scores);
 			}
+#endif
 			for (i = 0; i < 2; i++) {
 				int header = DAT_0082FDFC[i];
 				item = GetDlgItem(window, header);

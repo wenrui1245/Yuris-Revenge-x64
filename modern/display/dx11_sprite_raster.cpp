@@ -31,6 +31,7 @@ struct Command {
     int baseZ;
     uint tint;
     uint darken;
+    uint depthWrite;
 };
 struct Row {
     uint rleOffset;
@@ -117,7 +118,8 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
                         }
                         color = tables[command.paletteOffset + tableIndex] | command.tint;
                     }
-                    colorDepth[offset] = (uint(z) << 16) | (color & 65535u);
+                    uint nextDepth = command.depthWrite != 0u ? (uint(z) << 16) : (packed & 0xffff0000u);
+                    colorDepth[offset] = nextDepth | (color & 65535u);
                 }
             }
             ++column;
@@ -136,7 +138,7 @@ struct BatchConstants {
 };
 
 static_assert(sizeof(unsigned) == 4 && sizeof(int) == 4);
-static_assert(sizeof(SpriteRasterCommand) == 40);
+static_assert(sizeof(SpriteRasterCommand) == 44);
 static_assert(sizeof(SpriteRasterRow) == 16);
 static_assert(sizeof(BatchConstants) == 32);
 
@@ -228,7 +230,7 @@ bool IsValid(const SpriteRasterInput& input)
             || static_cast<unsigned>(command.height) > input.height - command.y
             || command.firstRow >= input.rows.size()
             || static_cast<unsigned>(command.height) > input.rows.size() - command.firstRow
-            || command.darken > 1) return false;
+            || command.darken > 1 || command.depthWrite > 1) return false;
         if (!command.darken && (input.alpha.empty()
             || command.shadeOffset >= input.tables.size()
             || input.tables.size() - command.shadeOffset < 256

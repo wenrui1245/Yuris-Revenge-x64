@@ -2435,6 +2435,10 @@ void Tactical::Draw_Objects(bool forced)
 					if (TacticalMap->Coord_To_Pixel(obj->Center_Coord(), pixel)) {
 						obj->IsVisible = true;
 						obj->Draw_Pre_Render(pixel, TacticalRect);
+#if defined(YR_X64_DX11)
+						const bool isGroundUnit = obj->RTTI == RTTI_INFANTRY || obj->RTTI == RTTI_UNIT;
+						YR::Display::SpriteBatchScope sprites(isGroundUnit ? LogicalSurface : nullptr);
+#endif
 						obj->Render(TacticalRect, forced, false);
 					}
 				}

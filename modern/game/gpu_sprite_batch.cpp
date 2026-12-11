@@ -6,7 +6,6 @@
 #include "display/game_display.h"
 #include "display/dx11_presenter.h"
 #include "blitblit.h"
-#include "rlerle.h"
 #include "surface.h"
 #include "_surface.h"
 
@@ -65,6 +64,8 @@ struct PublishedScene {
     unsigned width = 0;
     unsigned height = 0;
     bool uploaded = false;
+    std::size_t foreground = 0;
+    std::size_t foregroundLit = 0;
     std::vector<SpriteRasterCommand> commands;
     std::vector<SpriteRasterRow> rows;
     std::vector<unsigned> bytes;
@@ -115,6 +116,13 @@ Rect Copy_Bounds(const PendingSprite& pending)
     return {pending.copyX, pending.copyY, pending.draw.width, pending.draw.height};
 }
 
+Rect Bounds_On(const PendingSprite& pending, const Surface* surface)
+{
+    if (surface == pending.draw.dest) return Bounds(pending.draw);
+    if (surface && surface == pending.copy) return Copy_Bounds(pending);
+    return {0, 0, 0, 0};
+}
+
 void Clear_Batch()
 {
     batch.pending.clear();
@@ -160,7 +168,7 @@ FILE* Trace()
         const DWORD length = GetEnvironmentVariableW(L"YR_X64_GPU_SPRITE_TRACE", path, 1024);
         FILE* file = nullptr;
         if (length && length < 1024 && _wfopen_s(&file, path, L"wt") == 0) {
-            std::fputs("mode,draws,pixels,cpu_us,lit,shadow\n", file);
+            std::fputs("mode,draws,pixels,cpu_us,lit,shadow,foreground,foreground_lit\n", file);
         }
         return std::unique_ptr<FILE, decltype(&std::fclose)>{file, &std::fclose};
     }();
@@ -251,7 +259,7 @@ void Replay(const PendingSprite& pending)
             }
             dest[x] = static_cast<unsigned short>(color);
             if (copyPixels) copyPixels[stride * y + x] = dest[x];
-            *z = static_cast<unsigned short>(incoming);
+            if (draw.depthWrite) *z = static_cast<unsigned short>(incoming);
         });
     }
     if (copyPixels) copy->Unlock();
@@ -266,7 +274,13 @@ void Replay_Selected()
         const Rect area = Bounds(pending.draw);
         for (std::size_t earlier = 0; earlier < i; ++earlier) {
             auto& dependency = batch.pending[earlier];
-            if (Overlaps(area, Bounds(dependency.draw))) dependency.replay = true;
+            // The tactical depth ring is shared. A copied background sprite can
+            // also affect the foreground color at its translated position.
+            if (Overlaps(area, Bounds(dependency.draw)) ||
+                Overlaps(area, Bounds_On(dependency, pending.draw.dest)) ||
+                (pending.copy && Overlaps(Copy_Bounds(pending), Bounds_On(dependency, pending.copy)))) {
+                dependency.replay = true;
+            }
         }
     }
     for (const auto& pending : batch.pending) {
@@ -297,7 +311,7 @@ void Replay_Published(unsigned short* pixels, int pitch)
                     const unsigned shade = published.tables[command.shadeOffset + published.alpha[offset + x]];
                     dest[x] = static_cast<unsigned short>(published.tables[command.paletteOffset + (shade | index)] | command.tint);
                 }
-                packed = static_cast<unsigned>(z) << 16;
+                if (command.depthWrite) packed = static_cast<unsigned>(z) << 16;
             });
         }
     }
@@ -327,8 +341,8 @@ void Materialize(const Surface* surface, const Rect* region)
     }
     bool replay = false;
     for (auto& pending : batch.pending) {
-        if ((surface == pending.draw.dest && (!region || Overlaps(*region, Bounds(pending.draw)))) ||
-            (surface == pending.copy && (!region || Overlaps(*region, Copy_Bounds(pending))))) {
+        const Rect area = Bounds_On(pending, surface);
+        if (area.Is_Valid() && (!region || Overlaps(*region, area))) {
             pending.replay = true;
             replay = true;
         }
@@ -339,8 +353,10 @@ void Materialize(const Surface* surface, const Rect* region)
 void Publish(Surface* dest, const Rect& destRect, const Surface* source, const Rect& sourceRect)
 {
     published.commands.clear();
+    published.foreground = 0;
+    published.foregroundLit = 0;
     if (std::none_of(batch.pending.begin(), batch.pending.end(), [&](const auto& pending) {
-            return pending.copy == source && Contains(sourceRect, Copy_Bounds(pending));
+            return Contains(sourceRect, Bounds_On(pending, source));
         })) return;
 
     const auto width = static_cast<unsigned>(dest->Get_Width());
@@ -383,13 +399,18 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
     published.bytes = batch.bytes;
     published.tables = batch.tables;
     for (const auto& pending : batch.pending) {
-        if (pending.copy != source || !Contains(sourceRect, Copy_Bounds(pending))) continue;
+        const Rect bounds = Bounds_On(pending, source);
+        if (!Contains(sourceRect, bounds)) continue;
         const auto& draw = pending.draw;
-        const int left = pending.copyX + destRect.X - sourceRect.X;
-        const int top = pending.copyY + destRect.Y - sourceRect.Y;
+        const int left = bounds.X + destRect.X - sourceRect.X;
+        const int top = bounds.Y + destRect.Y - sourceRect.Y;
         published.commands.push_back({left, top, draw.width, draw.height,
             pending.rowIndex, pending.shadeIndex, pending.paletteIndex, draw.baseZ,
-            draw.darken ? draw.darkenMask : draw.tint, draw.darken ? 1u : 0u});
+            draw.darken ? draw.darkenMask : draw.tint, draw.darken ? 1u : 0u, draw.depthWrite ? 1u : 0u});
+        if (source == draw.dest) {
+            ++published.foreground;
+            if (!draw.darken) ++published.foregroundLit;
+        }
         for (int y = 0; y < draw.height; ++y) {
             auto* depth = Depth_Row(draw.depth, draw.depthStride, y);
             auto* alpha = Alpha_Row(draw.alpha, draw.alphaStride, y);
@@ -478,9 +499,7 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
         return;
     }
     for (auto& pending : batch.pending) {
-        const bool copied = pending.copy == source;
-        if (!copied && pending.draw.dest != source) continue;
-        const Rect area = copied ? Copy_Bounds(pending) : Bounds(pending.draw);
+        const Rect area = Bounds_On(pending, source);
         if (Overlaps(area, sourceRect) && !Contains(sourceRect, area)) pending.replay = true;
     }
     Replay_Selected();
@@ -559,7 +578,8 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, long&
         const auto lit = static_cast<std::size_t>(std::count_if(published.commands.begin(),
             published.commands.end(), [](const auto& command) { return !command.darken; }));
         const char* mode = FAILED(result) ? "cpu" : changed ? "gpu" : "gpu_reuse";
-        std::fprintf(file, "%s,%zu,%zu,%.3f,%zu,%zu\n", mode, count, area, elapsed, lit, count - lit);
+        std::fprintf(file, "%s,%zu,%zu,%.3f,%zu,%zu,%zu,%zu\n", mode, count, area, elapsed, lit, count - lit,
+            published.foreground, published.foregroundLit);
         std::fflush(file);
     }
     if (SUCCEEDED(result)) return true;
@@ -634,7 +654,7 @@ bool Is_Sprite_Capture_Active(const Surface* surface)
 bool Try_Queue_Sprite(const SpriteDraw& draw)
 {
     if (!batch.capturing || draw.dest != batch.surface || !draw.destPixels || !draw.encoded ||
-        !draw.alpha || !draw.depth || (!draw.darken && (!draw.blitter || !draw.zShape)) ||
+        !draw.alpha || !draw.depth || (!draw.darken && (!draw.shadeTable || !draw.palette || draw.paletteSize < 256)) ||
         draw.width <= 0 || draw.height <= 0 || draw.x < 0 || draw.y < 0 ||
         (draw.zShape && draw.width > draw.zStride) ||
         draw.width > draw.dest->Get_Width() - draw.x || draw.height > draw.dest->Get_Height() - draw.y ||
@@ -642,8 +662,7 @@ bool Try_Queue_Sprite(const SpriteDraw& draw)
 
     if (!batch.pending.empty()) {
         const auto& first = batch.pending.front().draw;
-        if (first.depthStride != draw.depthStride || first.alphaStride != draw.alphaStride ||
-            first.pitch != draw.pitch) return false;
+        if (first.depthStride != draw.depthStride || first.alphaStride != draw.alphaStride) return false;
     }
     if (!draw.darken) {
         for (int y = 0; y < draw.height; ++y) {
@@ -684,8 +703,8 @@ bool Try_Queue_Sprite(const SpriteDraw& draw)
         unsigned shade = 0;
         unsigned palette = 0;
         if (!draw.darken) {
-            shade = Store_Table(draw.blitter->Gpu_Alpha_Table(draw.intensity), 256);
-            palette = Store_Table(draw.blitter->Gpu_Palette(), draw.blitter->Gpu_Palette_Size());
+            shade = Store_Table(draw.shadeTable, 256);
+            palette = Store_Table(draw.palette, draw.paletteSize);
         }
         batch.pending.push_back({draw, rowIndex, shade, palette});
         return true;

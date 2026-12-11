@@ -4,7 +4,6 @@
 class Surface;
 template<class T> class TRect;
 using Rect = TRect<int>;
-template<class T> class RLEBlitTransXlatAlphaZReadWrite;
 
 namespace YR::Display {
 
@@ -117,15 +116,17 @@ struct SpriteDraw {
     unsigned short* alpha;
     int alphaStride;
     int baseZ;
-    int intensity;
+    const unsigned short* shadeTable;
     unsigned short tint;
-    const RLEBlitTransXlatAlphaZReadWrite<unsigned short>* blitter;
+    const unsigned short* palette;
+    int paletteSize;
     bool darken;
     unsigned short darkenMask;
     int zFraction;
     int zStepDenominator;
     int zStepNumerator;
     int zWrapIncrement;
+    bool depthWrite;
 };
 
 bool Is_Sprite_Capture_Active(const Surface* surface);

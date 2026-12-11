@@ -21,6 +21,7 @@ struct SpriteRasterCommand {
     int baseZ;
     unsigned tint;
     unsigned darken = 0; // 1 halves the destination RGB565 and masks it with tint.
+    unsigned depthWrite = 1; // Depth-tested sprites can leave the depth plane unchanged.
 };
 
 struct SpriteRasterRow {

@@ -257,14 +257,23 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 #if defined(YR_X64_DX11)
 	const bool sharedSurface = &source == &dest || zshape == &dest;
 	const bool canCapture = !sharedSurface && leftmargin == 0 && DepthBuffer && AlphaBuffer
+		&& (zshape || srect.Width <= static_cast<int>(sizeof(_temp_buf)))
 		&& dest.Bytes_Per_Pixel() == sizeof(unsigned short) && YR::Display::Is_Sprite_Capture_Active(&dest);
-	const auto* gpuBlitter = canCapture && zshape
+	const auto* gpuLitWrite = canCapture
 		? dynamic_cast<const RLEBlitTransXlatAlphaZReadWrite<unsigned short>*>(&blitter)
 		: nullptr;
-	const auto* gpuDarken = canCapture && !zshape && srect.Width <= static_cast<int>(sizeof(_temp_buf))
+	const auto* gpuLitRead = canCapture && !gpuLitWrite
+		? dynamic_cast<const RLEBlitTransXlatAlphaZRead<unsigned short>*>(&blitter)
+		: nullptr;
+	const bool gpuLit = gpuLitWrite || gpuLitRead;
+	const auto* gpuDarkenWrite = canCapture && !gpuLit
 		? dynamic_cast<const RLEBlitTransDarkenZReadWrite<unsigned short>*>(&blitter)
 		: nullptr;
-	YR::Display::SpriteCaptureGuard capture(dest, gpuBlitter || gpuDarken);
+	const auto* gpuDarkenRead = canCapture && !gpuLit && !gpuDarkenWrite
+		? dynamic_cast<const RLEBlitTransDarkenZRead<unsigned short>*>(&blitter)
+		: nullptr;
+	const bool gpuDarken = gpuDarkenWrite || gpuDarkenRead;
+	YR::Display::SpriteCaptureGuard capture(dest, gpuLit || gpuDarken);
 	const Point2D origin = dcliprect.Top_Left() + drect.Top_Left();
 	const Rect destAccess = sharedSurface ? dest.Get_Rect()
 		: Rect(origin.X, origin.Y, srect.Width, MIN(srect.Height, drect.Height));
@@ -351,18 +360,34 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 	int height = MIN(srect.Height, drect.Height);
 
 #if defined(YR_X64_DX11)
-	if (capture && (gpuShapeFits || gpuDarken)) {
-		const YR::Display::SpriteDraw sprite{
+	if (capture && (!zshape || gpuShapeFits)) {
+		YR::Display::SpriteDraw sprite{
 			&dest, static_cast<unsigned short*>(dbuffer), dstride,
 			origin.X, origin.Y, srect.Width, height,
 			static_cast<const unsigned char*>(sbuffer),
 			zshape ? reinterpret_cast<const signed char*>(zshapelock) : nullptr, zshapew,
 			reinterpret_cast<unsigned short*>(zbuffer_offset), zbuffer_pitch,
 			reinterpret_cast<unsigned short*>(abuffer_offset), abuffer_pitch,
-			current_z, alpha, tint, gpuBlitter, gpuDarken != nullptr,
-			gpuDarken ? gpuDarken->Gpu_Mask() : static_cast<unsigned short>(0),
-			z_fraction, z_step_denominator, z_step_numerator, grad->WrapIncrement
+			current_z,
 		};
+		if (gpuLitWrite) {
+			sprite.shadeTable = gpuLitWrite->Gpu_Alpha_Table(alpha);
+			sprite.palette = gpuLitWrite->Gpu_Palette();
+			sprite.paletteSize = gpuLitWrite->Gpu_Palette_Size();
+		} else if (gpuLitRead) {
+			sprite.shadeTable = gpuLitRead->Gpu_Alpha_Table(alpha);
+			sprite.palette = gpuLitRead->Gpu_Palette();
+			sprite.paletteSize = gpuLitRead->Gpu_Palette_Size();
+		}
+		sprite.tint = tint;
+		sprite.darken = gpuDarken;
+		if (gpuDarkenWrite) sprite.darkenMask = gpuDarkenWrite->Gpu_Mask();
+		if (gpuDarkenRead) sprite.darkenMask = gpuDarkenRead->Gpu_Mask();
+		sprite.zFraction = z_fraction;
+		sprite.zStepDenominator = z_step_denominator;
+		sprite.zStepNumerator = z_step_numerator;
+		sprite.zWrapIncrement = grad->WrapIncrement;
+		sprite.depthWrite = gpuLitWrite || gpuDarkenWrite;
 		if (YR::Display::Try_Queue_Sprite(sprite)) {
 			if (zshape) zshape->Unlock();
 			dest.Unlock();

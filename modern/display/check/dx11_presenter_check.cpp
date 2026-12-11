@@ -23,7 +23,7 @@ int Fail(const char* message, HRESULT result = E_FAIL)
 }
 
 int CompareDraw(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11DeviceContext& context,
-    UINT width, UINT height, const std::uint32_t* expected)
+    UINT width, UINT height, const std::uint32_t* expected, ID3D11ShaderResourceView* scene = nullptr)
 {
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = width;
@@ -38,9 +38,9 @@ int CompareDraw(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11DeviceC
     ComPtr<ID3D11RenderTargetView> view;
     result = device.CreateRenderTargetView(rendered.Get(), nullptr, view.GetAddressOf());
     if (FAILED(result)) return Fail("Create render target view", result);
-    if (!renderer.Draw(context, *view.Get(), width, height)) {
-        return Fail("Draw retained RGB565 frame");
-    }
+    const bool drawn = scene ? renderer.Draw_Sprite_Scene(context, *view.Get(), width, height, *scene, width, height)
+                             : renderer.Draw(context, *view.Get(), width, height);
+    if (!drawn) return Fail("Draw retained RGB565 frame");
 
     desc.BindFlags = 0;
     desc.Usage = D3D11_USAGE_STAGING;
@@ -68,6 +68,43 @@ int CompareDraw(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11DeviceC
     }
     context.Unmap(staged.Get(), 0);
     return matched ? 0 : 1;
+}
+
+int Check_Read_Only_Depth(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    constexpr unsigned depth = 300u << 16;
+    constexpr std::array pixels{depth | 0x001fu, depth | 0xffffu, depth | 0xffffu, depth | 0x001fu, depth};
+    constexpr std::array<unsigned, pixels.size()> alpha{};
+    constexpr std::array rows{
+        SpriteRasterRow{0, 1, SpriteRasterRow::FlatDepth, 100},
+        SpriteRasterRow{1, 1, SpriteRasterRow::FlatDepth, 200},
+        SpriteRasterRow{0, 1, SpriteRasterRow::FlatDepth, 250},
+        SpriteRasterRow{1, 1, SpriteRasterRow::FlatDepth, 300},
+    };
+    constexpr std::array bytes{0x0201u};
+    std::array<unsigned, 512> tables{};
+    tables[257] = 0xf800;
+    tables[258] = 0x07e0;
+
+    constexpr std::array commands{
+        SpriteRasterCommand{0, 0, 1, 1, 0, 0, 256, 0, 0, 0, 0},
+        SpriteRasterCommand{0, 0, 1, 1, 1, 0, 256, 0, 0},
+        SpriteRasterCommand{1, 0, 1, 1, 0, 0, 0, 0, 0x7bef, 1, 0},
+        SpriteRasterCommand{1, 0, 1, 1, 2, 0, 256, 0, 0},
+        SpriteRasterCommand{2, 0, 1, 1, 0, 0, 0, 0, 0x7bef, 1, 0},
+        SpriteRasterCommand{2, 0, 1, 1, 3, 0, 256, 0, 0},
+        SpriteRasterCommand{3, 0, 1, 1, 3, 0, 256, 0, 0, 0, 0},
+        SpriteRasterCommand{4, 0, 1, 1, 0, 0, 256, 0, 0},
+        SpriteRasterCommand{4, 0, 1, 1, 1, 0, 256, 0, 0, 0, 0},
+    };
+
+    Dx11SpriteRaster raster;
+    const SpriteRasterInput input{static_cast<unsigned>(pixels.size()), 1, pixels, alpha, commands, rows, bytes, tables};
+    auto* output = raster.Render(device, context, input);
+    if (!output) return Fail("Render depth-tested foreground sprites");
+    constexpr std::array<std::uint32_t, pixels.size()> expected{0xff00ff00, 0xffff0000, 0xff7b7d7b,
+        0xff0000ff, 0xffff0000};
+    return CompareDraw(renderer, device, context, input.width, input.height, expected.data(), output);
 }
 
 int CheckSpritePresentation(Dx11Presenter& presenter, Rgb565FrameView input)
@@ -193,6 +230,8 @@ int main(int argc, char** argv)
     Dx11FrameRenderer renderer;
     result = renderer.Initialize(*device.Get());
     if (FAILED(result)) return Fail("Initialize frame renderer", result);
+    if (device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0 &&
+        Check_Read_Only_Depth(renderer, *device.Get(), *context.Get())) return 1;
     result = renderer.Upload(*device.Get(), *context.Get(), view);
     if (FAILED(result)) return Fail("Upload RGB565 with padded pitch", result);
     source.fill(0);

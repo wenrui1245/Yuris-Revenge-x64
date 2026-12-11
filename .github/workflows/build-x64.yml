@@ -18,7 +18,7 @@ jobs:
     env:
       FFMPEG_VERSION: ffmpeg-n8.1.4-18-g22b33bc196-win64-lgpl-shared-8.1
       FFMPEG_SHA256: a7d6e31fcb430c7c1dfcfd476b587b33be5a5e32e68c00258995787849b44784
-      FFMPEG_URL: https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-10-15-30/ffmpeg-n8.1.4-18-g22b33bc196-win64-lgpl-shared-8.1.zip
+      FFMPEG_URL: https://github.com/wenrui1245/Yuris-Revenge-x64/releases/download/build-deps-ffmpeg-8.1.4-22b33bc196/ffmpeg-n8.1.4-18-g22b33bc196-win64-lgpl-shared-8.1.zip
     steps:
       - name: Check out engine
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

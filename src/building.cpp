@@ -8865,7 +8865,11 @@ bool BuildingClass::CanBeOccupiedBy(InfantryClass * infantry) const
 	if (infantry->Class->Occupier) {
 		if (House != infantry->House && !House->Class->IsMultiplayPassive) return(false);
 		if (GetOccupantCount() == Class->MaxNumberOccupants) return(false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Is_Red_HP() && Class->Level == -1) return(false);
+#else
 		if (Is_Red_HP()) return(false);
+#endif
 		if (infantry->IsMindControlled()) return(false);
 	} else {
 		if (!infantry->Class->Assaulter) return(false);

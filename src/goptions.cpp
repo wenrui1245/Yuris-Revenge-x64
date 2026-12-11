@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/dialog_data.h"
+#include "dialog_paint_budget.h"
 #endif
 #include "goptions.h"
 #include "_keyboar.h"
@@ -365,6 +366,7 @@ int Abort_Dialog(void)
 	int rc = 0;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const DialogPaintBudget::Scope paintBudget(Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH);
 	HWND dialog = UI::BeginDialogWithContext(182, Abort_Dialog_Proc, 0, &rc);
 #else
 	HWND dialog = UI::BeginDialog(182, Abort_Dialog_Proc, 0);

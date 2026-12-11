@@ -9,6 +9,7 @@
 #include "cctooltip.h"
 #include "vector.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "dialog_paint_budget.h"
 #include "globals.h"
 #endif
 
@@ -53,11 +54,12 @@ void Windows_Message_Handler(void)
 
 	MessageLoopCount++;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	// Menu redraws can keep replacing WM_PAINT while the dialog waits for
+	// Modal redraws can keep replacing WM_PAINT while the dialog waits for
 	// this pump to return and act on its selection.
-	const bool menu_dialog = !ScenarioActive && _ModelessDialogs.Count() != 0;
-	unsigned menu_paints_remaining = 32;
-	while (menu_paints_remaining != 0 && Peek_Windows_Message(&msg, NULL, 0, 0, 0)) {
+	const bool bounded_dialog = _ModelessDialogs.Count() != 0 &&
+		(!ScenarioActive || DialogPaintBudget::Scope::Active());
+	unsigned dialog_paints_remaining = 32;
+	while (dialog_paints_remaining != 0 && Peek_Windows_Message(&msg, NULL, 0, 0, 0)) {
 #else
 	while (Peek_Windows_Message(&msg, NULL, 0, 0, 0)) {
 #endif
@@ -65,8 +67,8 @@ void Windows_Message_Handler(void)
 			return;
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (menu_dialog && msg.message == WM_PAINT) {
-			--menu_paints_remaining;
+		if (bounded_dialog && msg.message == WM_PAINT) {
+			--dialog_paints_remaining;
 		}
 #endif
 		CopyProtection::DispatchLauncherMessage(&msg);

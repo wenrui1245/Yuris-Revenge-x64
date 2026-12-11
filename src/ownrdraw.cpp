@@ -12,6 +12,7 @@
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "dialog_data.h"
+#include "dialog_paint_budget.h"
 #include "window_data.h"
 #endif
 
@@ -10358,6 +10359,11 @@ HWND __fastcall UI::BeginDialog(int resource, DLGPROC proc, int param)
 // FUNCTION: GAMEMD 0x00622720
 void __fastcall UI::EndDialog(HWND window)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Loading a game can activate the scenario before its dialog is torn down.
+	const DialogPaintBudget::Scope paintBudget(ScenarioActive &&
+		(Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH));
+#endif
 	Keyboard->Clear();
 	FUN_00608070(window);
 	DestroyWindow(window);

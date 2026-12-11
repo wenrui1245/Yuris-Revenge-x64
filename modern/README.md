@@ -17,6 +17,7 @@ From a Developer PowerShell for Visual Studio:
 
 ```powershell
 cmake --preset v145-x64
+cmake --build --preset v145-x64 --target yr_game_x64
 cmake --build --preset v145-x64
 ctest --preset v145-x64
 ```
@@ -98,10 +99,8 @@ and failed initialization, frame delivery, and release. This version
 exposes lifecycle, frame observation, and logging. The unit and command
 interfaces are later ABI work.
 
-The x64 port does not currently build a playable executable. The game
-still has x86 drawing and audio assembly, 32-bit assumptions in
-pointer handling and serialisation. Port code that uses these dependencies
-before adding those modules to the x64 link. Preserve on-disk field widths
-regardless of process pointer size.
+The `yr_game_x64` target links the standalone engine at
+`build/v145-x64/modern/game/Release/gamemd_x64.exe`. Use a separate copy of
+your installed Yuri's Revenge game directory to run it.
 
 See the [x64 migration checklist](MIGRATION.md) for current work items.

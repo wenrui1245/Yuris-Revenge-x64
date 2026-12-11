@@ -1,0 +1,59 @@
+# 尤里的复仇64位重建版
+
+[English](README.md)
+
+本项目把《命令与征服：红色警戒 2——尤里的复仇》的 `gamemd.exe` 重建为原生 Windows x64 程序，使用 Visual Studio 2026 和 MSVC v145 工具集编译。项目的目标包括实现原生 GPU 渲染，以及为 MOD 提供有文档的扩展接口。
+
+目前可以编译独立运行的 `gamemd_x64.exe`，用于测试战役和遭遇战。原生 GPU 渲染后端仍在开发，当前版本通过移植后的软件渲染器、DirectDraw 和 Windows 窗口呈现绘制游戏画面。
+
+## 项目开发者
+
+- [凌风之云awa（@wenrui1245）](https://github.com/wenrui1245)
+- [小行星（@AGAGUGUG）](https://github.com/AGAGUGUG)
+
+本项目基于 [gibbo101/ra2-decomp](https://github.com/gibbo101/ra2-decomp) 重建的引擎源码。
+
+## 在 Windows 上编译
+
+安装 Git、[Visual Studio 2026](https://visualstudio.microsoft.com/) 的 **使用 C++ 的桌面开发**工作负载、**MSVC v145 x64** 工具集、Windows SDK 和 **CMake 4.2 或更新版本**。在 Visual Studio 的 Developer PowerShell 中执行以下命令。
+
+```powershell
+git clone --branch modern/x64 https://github.com/wenrui1245/Yuris-Revenge-x64.git
+Set-Location Yuris-Revenge-x64
+
+New-Item -ItemType Directory -Force reference | Out-Null
+git clone --filter=blob:none --no-checkout https://github.com/OpenTS-Developers/TibSun.git reference/tibsun
+git -C reference/tibsun checkout --detach dbfbfbfaac40364ce7e1cd8fad7bcade5c6fb0d4
+
+cmake --preset v145-x64
+cmake --build --preset v145-x64 --target yr_game_x64
+```
+
+生成的主程序位于 `build/v145-x64/modern/game/Release/gamemd_x64.exe`。如果已检出指定版本的 TibSun，可通过 `-DTIBSUN_CODE_DIR=<检出目录>/code` 指定头文件目录。
+
+如需运行自动测试，先执行 `cmake --build --preset v145-x64` 编译测试目标，再执行 `ctest --preset v145-x64`。
+
+## 运行游戏
+
+1. 将已安装的《尤里的复仇》1.001 游戏目录复制一份，保留原有 MIX 容器和其他资源。
+2. 把 `gamemd_x64.exe` 放进游戏副本并直接运行。仓库提供引擎源码，运行时使用你自己安装的游戏资源。
+
+### 可选的 Bink 动画支持
+
+若要播放 Bink 1 动画，使用已验证的 FFmpeg 8.1.4 win64 LGPL 共享库 SDK。将 `FFmpeg_ROOT` 指向解压后的目录，该目录应包含 `include`、`lib` 和 `bin`，然后重新编译。
+
+```powershell
+$ffmpegSdk = 'C:/path/to/ffmpeg-sdk'
+cmake --preset v145-x64 "-DFFmpeg_ROOT=$ffmpegSdk"
+cmake --build --preset v145-x64 --target yr_game_x64
+```
+
+将重新编译的主程序与 SDK 的 `bin` 中的 `avcodec-62.dll`、`avformat-62.dll`、`avutil-60.dll`、`swresample-6.dll` 和 `swscale-9.dll` 一起放入游戏目录。未配置 `FFmpeg_ROOT` 的构建会跳过 Bink 动画。 [原生 Bink 构建说明](modern/README.md)
+
+## MOD 支持
+
+资源和 INI 类 MOD 沿用游戏的资源读取入口。实验性的原生扩展宿主通过 `YR_X64_EXTENSION` 加载指定的 x64 DLL。目前的 C ABI 提供启动、关闭、日志和离线对局帧回调。面向原版 32 位引擎的 DLL MOD 需要移植到 x64 ABI。 [扩展配置和 ABI](modern/README.md#native-x64-extension-host)
+
+## 许可证
+
+引擎源码采用 GPL-3.0-or-later，适用的 Electronic Arts 条款见 [COPYING.md](COPYING.md)。工具、数据和其他组件的许可见 [LICENSE](LICENSE) 及源码文件头。本项目由爱好者独立开发。

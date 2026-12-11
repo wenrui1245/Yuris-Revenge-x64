@@ -21,10 +21,8 @@ if (-not $SkipBuild) {
     & $cmake --build $BuildDir --config $Configuration --target yr_game_x64 --parallel
     if ($LASTEXITCODE -ne 0) { throw 'Native game build failed.' }
 }
-$cache = Get-Content -LiteralPath (Join-Path $BuildDir 'CMakeCache.txt')
-$ffmpegLine = $cache | Where-Object { $_ -match '^FFmpeg_ROOT:[^=]+=' } | Select-Object -First 1
-if (-not $ffmpegLine) { throw 'Configure this build with FFmpeg_ROOT first.' }
-$ffmpegRoot = ($ffmpegLine -split '=', 2)[1]
+. (Join-Path $repoRoot 'modern/game/x64_regression_dependencies.ps1')
+$dependencies = Get-X64RegressionDependencies $BuildDir $Configuration
 $objectsDir = Join-Path $BuildDir "modern/game/yr_game_x64.dir/$Configuration"
 $gameObjects = @(Get-ChildItem -LiteralPath $objectsDir -Recurse -Filter '*.obj' | Sort-Object FullName)
 if ($gameObjects.Count -lt 100) { throw 'Full native game objects were not found. Build yr_game_x64 first.' }
@@ -39,9 +37,9 @@ $responseFile = Join-Path $outputDir 'native_ares_check.rsp'
 $batchFile = Join-Path $outputDir 'run_native_ares_check.cmd'
 $headers = Join-Path $BuildDir 'legacy-headers'
 $modern = Join-Path $repoRoot 'modern'
-$response = @('/NOLOGO /DEBUG /SUBSYSTEM:CONSOLE', "/OUT:`"$testExe`"", "`"$testObject`"", "`"$core`"", "/LIBPATH:`"$ffmpegRoot/lib`"")
+$response = @('/NOLOGO /DEBUG /SUBSYSTEM:CONSOLE', "/OUT:`"$testExe`"", "`"$testObject`"", "`"$core`"")
 $response += $gameObjects | ForEach-Object { '"' + $_.FullName + '"' }
-$response += 'kernel32.lib user32.lib gdi32.lib winmm.lib ole32.lib oleaut32.lib uuid.lib comsuppw.lib comctl32.lib shell32.lib advapi32.lib version.lib ws2_32.lib wsock32.lib ddraw.lib dxguid.lib dsound.lib imm32.lib xaudio2.lib avformat.lib avcodec.lib avutil.lib swscale.lib dbghelp.lib'
+$response += $dependencies.Libraries
 [IO.File]::WriteAllLines($responseFile, [string[]]$response, (New-Object Text.UTF8Encoding($false)))
 $batch = @(
     '@echo off',
@@ -55,11 +53,5 @@ $batch = @(
 [IO.File]::WriteAllLines($batchFile, [string[]]$batch, [Text.Encoding]::Default)
 & $env:ComSpec /d /c "`"$batchFile`""
 if ($LASTEXITCODE -ne 0) { throw 'Native Ares regression executable failed to compile/link.' }
-$previousPath = $env:Path
-try {
-    $env:Path = (Join-Path $ffmpegRoot 'bin') + ';' + $previousPath
-    & $testExe
-    if ($LASTEXITCODE -ne 0) { throw "Native Ares regressions failed ($LASTEXITCODE)." }
-} finally {
-    $env:Path = $previousPath
-}
+Invoke-X64RegressionFixture $testExe $dependencies.RuntimeDirectory
+if ($LASTEXITCODE -ne 0) { throw "Native Ares regressions failed ($LASTEXITCODE)." }

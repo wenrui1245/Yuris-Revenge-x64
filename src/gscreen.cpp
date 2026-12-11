@@ -56,6 +56,10 @@ extern bool Debug_Map;
 #include "tactical.h"
 #include "dsurface.h"
 #include "bench.hh"
+#if defined(YR_X64_DX11)
+#include "game/gpu_sprite_batch.h"
+#include "globals.h"
+#endif
 
 // SYNTHETIC: GAMEMD 0x004F4010 SYMBOL
 // _$E2
@@ -206,16 +210,29 @@ extern void Multiplayer_Debug_Print(bool);
 // FUNCTION: GAMEMD 0x004F4480
 void GScreenClass::Render(void)
 {
+#if defined(YR_X64_DX11)
+	const bool drawTactical = !FUN_0053BAE0();
+	YR::Display::SpriteFrameScope frame(GameActive && ScenarioActive && TacticalActive
+		&& !DAT_00A9FA94 && drawTactical);
+#endif
 	Surface * oldpage = LogicalSurface;
 	LogicalSurface = CompositeSurface;
 
 	MouseCursor->Erase_Mouse(CompositeSurface);
 
+#if defined(YR_X64_DX11)
+	bool redraw = DrawFlags != GS_REDRAW_DIRTY || frame.Active();
+#else
 	bool redraw = DrawFlags != GS_REDRAW_DIRTY;
+#endif
 	bool complete = DrawFlags == GS_REDRAW_ALL;
 	DrawFlags = GS_REDRAW_DIRTY;
 
+#if defined(YR_X64_DX11)
+	if (drawTactical) {
+#else
 	if (!FUN_0053BAE0()) {
+#endif
 		TacticalMap->Render(CompositeSurface, redraw, DRAW_PASS_PAN);
 		TacticalMap->Render(CompositeSurface, redraw, DRAW_PASS_BACKGROUND);
 		Draw_It(complete);
@@ -393,7 +410,15 @@ void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *
 		MouseCursor->Draw_Mouse(surface, false);
 	}
 
-	VisibleSurface->Blit_From(dest_rect, *surface, src_rect, false, _dialog_count == 0);
+#if defined(YR_X64_DX11)
+	if (dest_rect.Width == src_rect.Width && dest_rect.Height == src_rect.Height) {
+		YR::Display::SpriteCopyScope copy(VisibleSurface, dest_rect, surface, src_rect);
+		if (VisibleSurface->Blit_From(dest_rect, *surface, src_rect, false, _dialog_count == 0)) copy.Commit();
+	} else
+#endif
+	{
+		VisibleSurface->Blit_From(dest_rect, *surface, src_rect, false, _dialog_count == 0);
+	}
 
 	if (flip_mouse && MouseCursor != NULL) {
 		Sleep(50);

@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_sprite_batch.h"
+#endif
 
 #include "wwmous.h"
 
@@ -97,6 +100,9 @@ bool Replace_Window_Surface(DSurface *surface)
 
 	Surface *old_surface = VisibleSurface;
 	VisibleSurface = surface;
+#if defined(YR_X64_DX11)
+	YR::Display::Forget_Sprite_Surface(old_surface);
+#endif
 	surface->Set_As_Window_Surface();
 	if (_Mouse) {
 		_Mouse->Surface = surface;
@@ -456,6 +462,9 @@ void WWMouseClass::Restore_Background(void)
 		Rect rect = Rect1;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (Surface->Uses_Window_Presentation()) {
+#if defined(YR_X64_DX11)
+			const YR::Display::SpriteLockScope cursorBatch(Surface);
+#endif
 			if (Surface->Lock()) {
 				Surface->Blit_From(rect, *field_44, Rect(0, 0, rect.Width, rect.Height), false, true);
 				Surface->Unlock_Region(&rect);
@@ -553,6 +562,9 @@ void WWMouseClass::Raw_Draw_Mouse(DSurface * surface, int xoffset, int yoffset)
 			if (surface->Uses_Window_Presentation()) {
 				const Rect clip = WindowPresentation::GameWindow.Is_Attached(hWnd)
 					? surface->Get_Rect() : Rect(0, 0, Rect0.Width, Rect0.Height);
+#if defined(YR_X64_DX11)
+				const YR::Display::SpriteLockScope cursorBatch(surface);
+#endif
 				if (surface->Lock()) {
 					Blit_Block(*surface, *MouseDrawer, mdata, Rect(0, 0, rect.Width, rect.Height), Point2D(rect.X, rect.Y), clip);
 					surface->Unlock_Region(&rect);

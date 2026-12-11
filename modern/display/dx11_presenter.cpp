@@ -2,6 +2,7 @@
 #include "dx11_presenter.h"
 
 #include "dx11_frame_renderer.h"
+#include "dx11_sprite_raster.h"
 
 #include <dxgi1_4.h>
 
@@ -48,6 +49,10 @@ struct Dx11Presenter::State {
     ComPtr<IDXGISwapChain1> swapChain;
     ComPtr<ID3D11RenderTargetView> target;
     Dx11FrameRenderer renderer;
+    Dx11SpriteRaster spriteRaster;
+    ID3D11ShaderResourceView* scene = nullptr;
+    UINT sceneWidth = 0;
+    UINT sceneHeight = 0;
     UINT bufferWidth = 0;
     UINT bufferHeight = 0;
     bool minimized = false;
@@ -139,7 +144,27 @@ HRESULT Dx11Presenter::Submit(Rgb565FrameView frame)
 {
     if (!state) return E_UNEXPECTED;
     const HRESULT result = state->renderer.Upload(*state->device.Get(), *state->context.Get(), frame);
-    return FAILED(result) ? result : Redraw();
+    if (FAILED(result)) return result;
+    state->scene = nullptr;
+    return Redraw();
+}
+
+HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene)
+{
+    if (!state) return E_UNEXPECTED;
+    state->scene = state->spriteRaster.Render(*state->device.Get(), *state->context.Get(), scene);
+    if (!state->scene) {
+        const HRESULT reason = state->device->GetDeviceRemovedReason();
+        return FAILED(reason) ? reason : E_FAIL;
+    }
+    state->sceneWidth = scene.width;
+    state->sceneHeight = scene.height;
+    return Redraw();
+}
+
+bool Dx11Presenter::Retains_Sprite_Scene() const noexcept
+{
+    return state && state->scene;
 }
 
 HRESULT Dx11Presenter::Redraw()
@@ -147,11 +172,23 @@ HRESULT Dx11Presenter::Redraw()
     if (!state) return E_UNEXPECTED;
     if (state->minimized) return S_FALSE;
     if (!state->target) return DXGI_ERROR_INVALID_CALL;
-    if (!state->renderer.Draw(*state->context.Get(), *state->target.Get(),
-        state->bufferWidth, state->bufferHeight)) {
+    if (state->scene) {
+        if (!state->renderer.Draw_Sprite_Scene(*state->context.Get(), *state->target.Get(),
+                state->bufferWidth, state->bufferHeight, *state->scene, state->sceneWidth, state->sceneHeight)) {
+            return E_FAIL;
+        }
+    } else if (!state->renderer.Draw(*state->context.Get(), *state->target.Get(),
+                   state->bufferWidth, state->bufferHeight)) {
         return S_FALSE;
     }
     return state->swapChain->Present(1, 0);
+}
+
+bool Dx11Presenter::Get_Device(ID3D11Device*& device, ID3D11DeviceContext*& context) const noexcept
+{
+    device = state ? state->device.Get() : nullptr;
+    context = state ? state->context.Get() : nullptr;
+    return device && context;
 }
 
 void Dx11Presenter::Reset() noexcept

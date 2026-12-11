@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../dx11_frame_renderer.h"
+#include "../dx11_sprite_raster.h"
 
 #include <array>
 #include <cstdio>
@@ -69,7 +70,40 @@ int CompareDraw(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11DeviceC
     return matched ? 0 : 1;
 }
 
-int CheckWindowPresenter(Dx11Driver driver, Rgb565FrameView input)
+int CheckSpritePresentation(Dx11Presenter& presenter, Rgb565FrameView input)
+{
+    constexpr std::array<unsigned, 6> pixels{0xfffff800, 0xffff07e0, 0xffff001f,
+        0xffff0000, 0xffff7bef, 0xffffffff};
+    constexpr std::array<unsigned, 6> alpha{};
+    constexpr std::array commands{SpriteRasterCommand{1, 1, 1, 1, 0, 0, 256, 5, 0}};
+    constexpr std::array rows{SpriteRasterRow{0, 1, 1}};
+    constexpr std::array bytes{1u};
+    std::array<unsigned, 512> tables{};
+    tables[257] = 0x07e0;
+    const SpriteRasterInput scene{3, 2, pixels, alpha, commands, rows, bytes, tables};
+
+    HRESULT result = presenter.Submit_Sprite_Scene(scene);
+    if (FAILED(result) || result == S_FALSE) return Fail("Submit a GPU-resident scene", result);
+    result = presenter.Redraw();
+    if (FAILED(result) || result == S_FALSE) return Fail("Redraw a GPU-resident scene", result);
+
+    if (presenter.Resize(0, 0) != S_FALSE || presenter.Redraw() != S_FALSE) {
+        return Fail("Suspend a GPU-resident scene");
+    }
+    result = presenter.Resize(224, 160);
+    if (FAILED(result)) return Fail("Restore a GPU-resident scene", result);
+    result = presenter.Redraw();
+    if (FAILED(result) || result == S_FALSE) return Fail("Redraw a retained GPU-resident scene", result);
+
+    result = presenter.Submit(input);
+    if (FAILED(result) || result == S_FALSE) return Fail("Switch back to a software frame", result);
+    result = presenter.Redraw();
+    if (FAILED(result) || result == S_FALSE) return Fail("Redraw after switching to a software frame", result);
+    std::puts("GPU-resident scene retention, suspension, and software-frame switching passed.");
+    return 0;
+}
+
+int CheckWindowPresenter(Dx11Driver driver, Rgb565FrameView input, bool supportsSprites)
 {
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSW info{};
@@ -87,6 +121,8 @@ int CheckWindowPresenter(Dx11Driver driver, Rgb565FrameView input)
         HRESULT result = presenter.Initialize(window, driver);
         if (FAILED(result)) return Fail("Create flip-model swap chain", result);
         if (presenter.Redraw() != S_FALSE) return Fail("Redraw without a frame");
+
+        if (supportsSprites && CheckSpritePresentation(presenter, input)) return 1;
 
         result = presenter.Submit(input);
         if (FAILED(result)) return Fail("Submit to HWND", result);
@@ -170,5 +206,6 @@ int main(int argc, char** argv)
 
     std::puts("RGB565, padded rows, retained image, point sampling and letterboxing passed.");
     const Rgb565FrameView windowInput{input.data() + 1, 3, 2, 9};
-    return CheckWindowPresenter(warp ? Dx11Driver::WarpOnly : Dx11Driver::HardwareOnly, windowInput);
+    return CheckWindowPresenter(warp ? Dx11Driver::WarpOnly : Dx11Driver::HardwareOnly,
+        windowInput, device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0);
 }

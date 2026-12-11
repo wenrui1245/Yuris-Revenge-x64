@@ -7,6 +7,9 @@
 #include <cstdint>
 #include <memory>
 
+struct ID3D11Device;
+struct ID3D11DeviceContext;
+
 namespace YR::Display {
 
 struct Rgb565FrameView {
@@ -15,6 +18,8 @@ struct Rgb565FrameView {
     std::uint32_t height;
     std::size_t pitch;
 };
+
+struct SpriteRasterInput;
 
 enum class Dx11Driver {
     HardwareThenWarp,
@@ -38,8 +43,11 @@ public:
 
     // The source is native-endian RGB565, top down, and borrowed only for the call.
     HRESULT Submit(Rgb565FrameView frame);
+    HRESULT Submit_Sprite_Scene(const SpriteRasterInput& scene);
+    bool Retains_Sprite_Scene() const noexcept;
     // S_FALSE indicates a suspended window or no uploaded frame.
     HRESULT Redraw();
+    bool Get_Device(ID3D11Device*& device, ID3D11DeviceContext*& context) const noexcept;
     void Reset() noexcept;
 
 private:

@@ -9,6 +9,10 @@
 #include "_zbuffer.h"
 #include "bsurface.h"
 #include "rect.h"
+#if defined(YR_X64_DX11)
+#include "rlerle.h"
+#include "game/gpu_sprite_batch.h"
+#endif
 
 // SYNTHETIC: GAMEMD 0x00437190 SYMBOL
 // _$E2
@@ -250,6 +254,24 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 	int leftmargin = srect.X - scliprect.X;
 	int topmargin = srect.Y - scliprect.Y;
 
+#if defined(YR_X64_DX11)
+	const bool sharedSurface = &source == &dest || zshape == &dest;
+	const bool canCapture = !sharedSurface && leftmargin == 0 && DepthBuffer && AlphaBuffer
+		&& dest.Bytes_Per_Pixel() == sizeof(unsigned short) && YR::Display::Is_Sprite_Capture_Active(&dest);
+	const auto* gpuBlitter = canCapture && zshape
+		? dynamic_cast<const RLEBlitTransXlatAlphaZReadWrite<unsigned short>*>(&blitter)
+		: nullptr;
+	const auto* gpuDarken = canCapture && !zshape && srect.Width <= static_cast<int>(sizeof(_temp_buf))
+		? dynamic_cast<const RLEBlitTransDarkenZReadWrite<unsigned short>*>(&blitter)
+		: nullptr;
+	YR::Display::SpriteCaptureGuard capture(dest, gpuBlitter || gpuDarken);
+	const Point2D origin = dcliprect.Top_Left() + drect.Top_Left();
+	const Rect destAccess = sharedSurface ? dest.Get_Rect()
+		: Rect(origin.X, origin.Y, srect.Width, MIN(srect.Height, drect.Height));
+	YR::Display::SpriteAccessScope cpuAccess(capture ? nullptr : &dest, destAccess);
+	bool gpuShapeFits = false;
+#endif
+
 	void * dbuffer = dest.Lock(dcliprect.Top_Left() + drect.Top_Left());
 	if (dbuffer == NULL) return(false);
 
@@ -285,6 +307,18 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 			Rect zrect = zshape->Get_Rect();
 			zshapew = zrect.Width;
 			zshapelock = (char *)zshape->Lock(Point2D(zrect.X, zrect.Y) + zpoint + Point2D(leftmargin, topmargin));
+#if defined(YR_X64_DX11)
+			if (!zshapelock) {
+				dest.Unlock();
+				return false;
+			}
+			if (capture && zshape->Bytes_Per_Pixel() == 1 && zshape->Stride() == zshapew) {
+				const int shapeX = zpoint.X + leftmargin;
+				const int shapeY = zpoint.Y + topmargin;
+				gpuShapeFits = shapeX >= 0 && shapeY >= 0 && srect.Width <= zrect.Width - shapeX
+					&& MIN(srect.Height, drect.Height) <= zrect.Height - shapeY;
+			}
+#endif
 		} else {
 			zshapelock = _temp_buf;
 		}
@@ -300,6 +334,9 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 
 	void * sbuffer = source.Lock();
 	if (sbuffer == NULL) {
+#if defined(YR_X64_DX11)
+		if (zshape && zshapelock) zshape->Unlock();
+#endif
 		dest.Unlock();
 		return(false);
 	}
@@ -312,6 +349,29 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 
 	int dstride = dest.Stride();
 	int height = MIN(srect.Height, drect.Height);
+
+#if defined(YR_X64_DX11)
+	if (capture && (gpuShapeFits || gpuDarken)) {
+		const YR::Display::SpriteDraw sprite{
+			&dest, static_cast<unsigned short*>(dbuffer), dstride,
+			origin.X, origin.Y, srect.Width, height,
+			static_cast<const unsigned char*>(sbuffer),
+			zshape ? reinterpret_cast<const signed char*>(zshapelock) : nullptr, zshapew,
+			reinterpret_cast<unsigned short*>(zbuffer_offset), zbuffer_pitch,
+			reinterpret_cast<unsigned short*>(abuffer_offset), abuffer_pitch,
+			current_z, alpha, tint, gpuBlitter, gpuDarken != nullptr,
+			gpuDarken ? gpuDarken->Gpu_Mask() : static_cast<unsigned short>(0),
+			z_fraction, z_step_denominator, z_step_numerator, grad->WrapIncrement
+		};
+		if (YR::Display::Try_Queue_Sprite(sprite)) {
+			if (zshape) zshape->Unlock();
+			dest.Unlock();
+			source.Unlock();
+			return true;
+		}
+	}
+	YR::Display::SpriteAccessScope captureFallback(capture ? &dest : nullptr, destAccess);
+#endif
 
 	for (int y = 0; y < height; y++) {
 		if (tint) {
@@ -340,6 +400,9 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 		}
 	}
 
+#if defined(YR_X64_DX11)
+	if (zshape && zshapelock) zshape->Unlock();
+#endif
 	dest.Unlock();
 	source.Unlock();
 

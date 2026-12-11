@@ -43,6 +43,7 @@
 #include "geometry.h"
 #if defined(YR_X64_DX11)
 #include "display/game_display.h"
+#include "game/gpu_sprite_batch.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "display/window_presentation.h"
@@ -276,9 +277,24 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 #endif
 
 		case WM_PAINT:
+#if defined(YR_X64_DX11)
+		{
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (WindowPresentation::GameWindow.On_Paint(hwnd, [](auto& pixels) {
+#if defined(YR_X64_DX11)
+			const YR::Display::SpritePresentScope spritePresent(VisibleSurface);
+#endif
+			if (WindowPresentation::GameWindow.On_Paint(hwnd, [&](auto& pixels) {
+#if defined(YR_X64_DX11)
+				if (!spritePresent) {
+					YR::Display::Request_Game_Present();
+					return WindowPresentation::FrameView{};
+				}
+#endif
 				if (!VisibleSurface) return WindowPresentation::FrameView{};
+#if defined(YR_X64_DX11)
+				const YR::Display::SpriteLockScope baseLayer(VisibleSurface);
+#endif
 				const auto frame = Copy_Window_Frame(*static_cast<DSurface*>(VisibleSurface), pixels);
 #if defined(YR_X64_DX11)
 				if (!frame.pixels) YR::Display::Request_Game_Present();
@@ -324,6 +340,9 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			}
 			ValidateRect(hwnd, NULL);
 			break;
+#if defined(YR_X64_DX11)
+		}
+#endif
 
 		case WM_ERASEBKGND:
 			return(1);

@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+class Surface;
+template<class T> class TRect;
+using Rect = TRect<int>;
+template<class T> class RLEBlitTransXlatAlphaZReadWrite;
+
+namespace YR::Display {
+
+class SpriteFrameScope {
+public:
+    explicit SpriteFrameScope(bool eligible);
+    ~SpriteFrameScope();
+    explicit operator bool() const { return active; }
+    bool Active() const { return active; }
+    SpriteFrameScope(const SpriteFrameScope&) = delete;
+    SpriteFrameScope& operator=(const SpriteFrameScope&) = delete;
+
+private:
+    void* mutex = nullptr;
+    bool active = false;
+};
+
+class SpriteLockScope {
+public:
+    explicit SpriteLockScope(const Surface* first, const Surface* second = nullptr);
+    ~SpriteLockScope();
+    SpriteLockScope(const SpriteLockScope&) = delete;
+    SpriteLockScope& operator=(const SpriteLockScope&) = delete;
+
+    bool Covers(const Surface* surface) const;
+
+private:
+    const SpriteLockScope* parent;
+    const Surface* first;
+    const Surface* second;
+};
+
+class SpriteAccessScope {
+public:
+    SpriteAccessScope(Surface* dest, const Rect& destRect,
+        const Surface* source = nullptr, const Rect* sourceRect = nullptr);
+
+private:
+    SpriteLockScope locks;
+};
+
+class SpriteCopyScope {
+public:
+    SpriteCopyScope(Surface* dest, const Rect& destRect, const Surface* source, const Rect& sourceRect);
+    ~SpriteCopyScope();
+    void Commit();
+
+private:
+    SpriteLockScope locks;
+    Surface* dest;
+    const Surface* source;
+    const Rect& destRect;
+    const Rect& sourceRect;
+    bool tracksCopies;
+    const SpriteCopyScope* parent;
+    friend class SpriteAccessScope;
+};
+
+class SpritePresentScope {
+public:
+    explicit SpritePresentScope(const Surface* surface);
+    ~SpritePresentScope();
+    explicit operator bool() const { return acquired; }
+    SpritePresentScope(const SpritePresentScope&) = delete;
+    SpritePresentScope& operator=(const SpritePresentScope&) = delete;
+
+private:
+    void* mutex = nullptr;
+    bool acquired = true;
+};
+
+class Dx11Presenter;
+struct Rgb565FrameView;
+bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, long& result);
+void Forget_Sprite_Surface(const Surface* surface);
+
+class SpriteBatchScope {
+public:
+    explicit SpriteBatchScope(Surface* target);
+    ~SpriteBatchScope();
+    SpriteBatchScope(const SpriteBatchScope&) = delete;
+    SpriteBatchScope& operator=(const SpriteBatchScope&) = delete;
+
+private:
+    bool owner = false;
+};
+
+class SpriteCaptureGuard {
+public:
+    SpriteCaptureGuard(Surface& target, bool eligible);
+    ~SpriteCaptureGuard();
+    SpriteCaptureGuard(const SpriteCaptureGuard&) = delete;
+    SpriteCaptureGuard& operator=(const SpriteCaptureGuard&) = delete;
+    explicit operator bool() const { return capturing; }
+
+private:
+    bool capturing = false;
+};
+
+struct SpriteDraw {
+    Surface* dest;
+    unsigned short* destPixels;
+    int pitch;
+    int x, y, width, height;
+    const unsigned char* encoded;
+    const signed char* zShape;
+    int zStride;
+    unsigned short* depth;
+    int depthStride;
+    unsigned short* alpha;
+    int alphaStride;
+    int baseZ;
+    int intensity;
+    unsigned short tint;
+    const RLEBlitTransXlatAlphaZReadWrite<unsigned short>* blitter;
+    bool darken;
+    unsigned short darkenMask;
+    int zFraction;
+    int zStepDenominator;
+    int zStepNumerator;
+    int zWrapIncrement;
+};
+
+bool Is_Sprite_Capture_Active(const Surface* surface);
+bool Try_Queue_Sprite(const SpriteDraw& draw);
+void Flush_Sprite_Batch();
+void Flush_Before_Surface_Access(const Surface* surface);
+
+} // namespace YR::Display

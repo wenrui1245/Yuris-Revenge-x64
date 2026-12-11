@@ -3,6 +3,7 @@
 
 #include "dx11_presenter.h"
 #include "window_presentation.h"
+#include "game/gpu_sprite_batch.h"
 
 #include <atomic>
 #include <dxgi.h>
@@ -29,14 +30,18 @@ bool Present_Game_Frame(void* context, HWND window, const RECT&, const WindowPre
     RECT client{};
     if (!GetClientRect(window, &client) || IsRectEmpty(&client)) return false;
 
-    const Rgb565FrameView source{frame.pixels, static_cast<std::uint32_t>(frame.width),
+    Rgb565FrameView source{frame.pixels, static_cast<std::uint32_t>(frame.width),
         static_cast<std::uint32_t>(frame.height), frame.pitch};
     HRESULT result = game.presenter.Resize(client.right, client.bottom);
-    if (SUCCEEDED(result)) result = game.presenter.Submit(source);
+    if (SUCCEEDED(result) && !Try_Present_Sprites(game.presenter, source, result)) {
+        result = game.presenter.Submit(source);
+    }
     if (result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET) {
         Trace_Startup("DX11 device reset requested", result);
         result = game.presenter.Initialize(window);
-        if (SUCCEEDED(result)) result = game.presenter.Submit(source);
+        if (SUCCEEDED(result) && !Try_Present_Sprites(game.presenter, source, result)) {
+            result = game.presenter.Submit(source);
+        }
     }
     if (FAILED(result)) {
         if (result != game.lastFailure) Trace_Startup("DX11 present failed", result);
@@ -69,6 +74,11 @@ HRESULT Start_Game_Display(HWND window, int width, int height)
     }
     display.window = window;
     return S_OK;
+}
+
+bool Get_Game_D3D11_Device(ID3D11Device*& device, ID3D11DeviceContext*& context) noexcept
+{
+    return display.presenter.Get_Device(device, context);
 }
 
 void Stop_Game_Display() noexcept

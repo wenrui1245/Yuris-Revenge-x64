@@ -8,6 +8,9 @@
 #include "zbuffer.h"
 #include "assert.h"
 #include "bsurface.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_sprite_batch.h"
+#endif
 #ifdef YR_MODERN_BUILD
 #include "raster_rows.h"
 #endif
@@ -73,6 +76,9 @@ void ZBuffer::Copy_To(Surface *surface, Rect rect)
 // FUNCTION: GAMEMD 0x007BCAE0
 void ZBuffer::Release_Surface(void)
 {
+#if defined(YR_X64_DX11)
+	if (this == DepthBuffer) YR::Display::Flush_Sprite_Batch();
+#endif
 	delete SurfacePtr;
 }
 

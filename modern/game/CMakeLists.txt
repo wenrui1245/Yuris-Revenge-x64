@@ -22,7 +22,9 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     ${game_sources}
     ../display/dx11_frame_renderer.cpp
     ../display/dx11_presenter.cpp
+    ../display/dx11_sprite_raster.cpp
     ../display/game_display.cpp
+    gpu_sprite_batch.cpp
     endgame_shp.cpp
     shroud.cpp
     "${PROJECT_SOURCE_DIR}/src/resources/gamemd.rc")

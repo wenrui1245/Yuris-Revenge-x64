@@ -15,10 +15,15 @@ public:
     HRESULT Initialize(ID3D11Device& device);
     HRESULT Upload(ID3D11Device& device, ID3D11DeviceContext& context, Rgb565FrameView frame);
     bool Draw(ID3D11DeviceContext& context, ID3D11RenderTargetView& target, UINT width, UINT height) const;
+    bool Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
+        UINT clientWidth, UINT clientHeight, ID3D11ShaderResourceView& pixels,
+        UINT sceneWidth, UINT sceneHeight) const;
 
 private:
     Microsoft::WRL::ComPtr<ID3D11VertexShader> vertexShader;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> pixelShader;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> spritePixelShader;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> spriteDimensions;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> frameTexture;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> frameView;

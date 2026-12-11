@@ -7,6 +7,9 @@
 #include "abuffer.h"
 #include "assert.h"
 #include "bsurface.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_sprite_batch.h"
+#endif
 #ifdef YR_MODERN_BUILD
 #include "raster_rows.h"
 #endif
@@ -63,6 +66,9 @@ void ABuffer::Copy_To(Surface *surface, Rect rect)
 // FUNCTION: GAMEMD 0x00410E50
 void ABuffer::Release_Surface(void)
 {
+#if defined(YR_X64_DX11)
+	if (this == AlphaBuffer) YR::Display::Flush_Sprite_Batch();
+#endif
 	delete SurfacePtr;
 	SurfacePtr = NULL;
 }

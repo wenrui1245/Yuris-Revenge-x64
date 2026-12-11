@@ -36,12 +36,16 @@ struct Command {
     uint tint;
     uint mode;
     uint depthWrite;
+    uint voxelSlot;
+    uint voxelX;
+    uint voxelY;
 };
 
 static const uint ShadowMode = 1u;
 static const uint TerrainMode = 2u;
 static const uint TerrainDepthMode = 3u;
 static const uint SpotlightMode = 4u;
+static const uint VoxelMode = 5u;
 
 struct Row {
     uint rleOffset;
@@ -68,6 +72,7 @@ ByteAddressBuffer spriteBytes : register(t3);
 StructuredBuffer<uint> tables : register(t4);
 StructuredBuffer<uint2> bins : register(t5);
 StructuredBuffer<uint> binIndices : register(t6);
+StructuredBuffer<uint> projected : register(t7);
 RWStructuredBuffer<uint> colorDepth : register(u0);
 
 uint ReadByte(uint index) {
@@ -80,6 +85,26 @@ uint Brighten565(uint pixel, uint mask) {
     uint green = min(63u, (((pixel >> 5u) & 63u) * factor) >> 8u);
     uint blue = min(31u, ((pixel & 31u) * factor) >> 8u);
     return (red << 11u) | (green << 5u) | blue;
+}
+
+bool Composite(Command command, uint offset, uint index, int z) {
+    uint packed = colorDepth[offset];
+    if (z >= int(packed >> 16)) return true;
+
+    uint color;
+    if (command.mode == ShadowMode) {
+        color = ((packed & 65535u) >> 1) & command.tint;
+    } else {
+        uint alpha = alphas[offset];
+        if (alpha >= 256u) return false;
+        uint tableIndex = index | tables[command.shadeOffset + alpha];
+        if (tableIndex >= tableCount - command.paletteOffset) return false;
+        color = tables[command.paletteOffset + tableIndex] | command.tint;
+    }
+
+    uint nextDepth = command.depthWrite != 0u ? (uint(z) << 16) : (packed & 0xffff0000u);
+    colorDepth[offset] = nextDepth | (color & 65535u);
+    return true;
 }
 
 [numthreads(8, 8, 1)]
@@ -129,6 +154,15 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
             }
             continue;
         }
+        if (command.mode == VoxelMode) {
+            uint source = command.voxelSlot * 65536u + (command.voxelY + row) * 256u + command.voxelX;
+            for (uint column = max(x, firstX); column < end; ++column) {
+                uint index = projected[source + column - x] & 255u;
+                if (index == 0u) continue;
+                if (!Composite(command, scanline + column, index, data.baseZ)) return;
+            }
+            continue;
+        }
 
         bool hasDepthShape = data.depthOffset != 0xffffffffu;
         if (hasDepthShape && (data.depthOffset > byteCount || end - x > byteCount - data.depthOffset)) {
@@ -164,32 +198,13 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
                 continue;
             }
             if (column >= firstX) {
-                uint offset = scanline + column;
-                uint packed = colorDepth[offset];
                 int z = data.baseZ;
                 if (hasDepthShape) {
                     int depth = int(ReadByte(data.depthOffset + column - decodedX));
                     if (depth >= 128) depth -= 256;
                     z = command.baseZ - depth;
                 }
-                if (z < int(packed >> 16)) {
-                    uint color;
-                    if (command.mode == ShadowMode) {
-                        color = ((packed & 65535u) >> 1) & command.tint;
-                    } else {
-                        uint alpha = alphas[offset];
-                        if (alpha >= 256u) {
-                            return;
-                        }
-                        uint tableIndex = index | tables[command.shadeOffset + alpha];
-                        if (tableIndex >= tableCount - command.paletteOffset) {
-                            return;
-                        }
-                        color = tables[command.paletteOffset + tableIndex] | command.tint;
-                    }
-                    const uint nextDepth = command.depthWrite != 0u ? (uint(z) << 16) : (packed & 0xffff0000u);
-                    colorDepth[offset] = nextDepth | (color & 65535u);
-                }
+                if (!Composite(command, scanline + column, index, z)) return;
             }
             ++column;
         }
@@ -207,12 +222,13 @@ struct BatchConstants {
 };
 
 static_assert(sizeof(unsigned) == 4 && sizeof(int) == 4);
-static_assert(sizeof(SpriteRasterCommand) == 44);
+static_assert(sizeof(SpriteRasterCommand) == 56);
 static_assert(static_cast<unsigned>(SceneRasterMode::LitSprite) == 0);
 static_assert(static_cast<unsigned>(SceneRasterMode::ShadowSprite) == 1);
 static_assert(static_cast<unsigned>(SceneRasterMode::Terrain) == 2);
 static_assert(static_cast<unsigned>(SceneRasterMode::TerrainDepth) == 3);
 static_assert(static_cast<unsigned>(SceneRasterMode::Spotlight) == 4);
+static_assert(static_cast<unsigned>(SceneRasterMode::Voxel) == 5);
 static_assert(sizeof(SpriteRasterRow) == 28);
 static_assert(sizeof(BatchConstants) == 32);
 
@@ -331,7 +347,8 @@ bool IsValid(const SpriteRasterInput& input)
     if (input.pixels.size() != count || (!input.alpha.empty() && input.alpha.size() != count)
         || !FitsBuffer(input.commands) || !FitsBuffer(input.rows)
         || !FitsBuffer(input.bytes) || !FitsBuffer(input.tables)
-        || input.commands.empty() || input.rows.empty() || input.bytes.empty()) return false;
+        || input.commands.empty() || input.rows.empty()
+        || input.voxels.size() > Dx11VoxelRaster::MaxLayers) return false;
 
     const auto byteCount = input.bytes.size_bytes();
     for (const auto& command : input.commands) {
@@ -342,14 +359,23 @@ bool IsValid(const SpriteRasterInput& input)
             || static_cast<unsigned>(command.height) > input.height - command.y
             || command.firstRow >= input.rows.size()
             || static_cast<unsigned>(command.height) > input.rows.size() - command.firstRow
-            || command.mode > SceneRasterMode::Spotlight || command.depthWrite > 1) return false;
+            || command.mode > SceneRasterMode::Voxel || command.depthWrite > 1) return false;
         const bool isSpotlight = command.mode == SceneRasterMode::Spotlight;
         if (isSpotlight && command.depthWrite != 0) return false;
-        if ((command.mode == SceneRasterMode::LitSprite || Is_Terrain(command.mode)) && (input.alpha.empty()
+        if ((command.mode == SceneRasterMode::LitSprite || Is_Terrain(command.mode)
+            || command.mode == SceneRasterMode::Voxel) && (input.alpha.empty()
             || command.shadeOffset >= input.tables.size()
             || input.tables.size() - command.shadeOffset < 256
             || command.paletteOffset >= input.tables.size()
             || input.tables.size() - command.paletteOffset < 256)) return false;
+        if (command.mode == SceneRasterMode::Voxel) {
+            if (command.voxelSlot >= input.voxels.size() || command.depthWrite
+                || command.voxelX >= Dx11VoxelRaster::Width || command.voxelY >= Dx11VoxelRaster::Height
+                || static_cast<unsigned>(command.width) > Dx11VoxelRaster::Width - command.voxelX
+                || static_cast<unsigned>(command.height) > Dx11VoxelRaster::Height - command.voxelY) return false;
+            continue;
+        }
+        if (command.voxelSlot != SpriteRasterCommand::NoVoxel) return false;
         const auto commandRows = input.rows.subspan(command.firstRow, command.height);
         for (const auto& row : commandRows) {
             if (Is_Terrain(command.mode)) {
@@ -390,6 +416,7 @@ struct Dx11SpriteRaster::State {
     InputBuffer binIndices;
     std::vector<CommandBin> cpuBins;
     std::vector<unsigned> cpuBinIndices;
+    Dx11VoxelRaster voxels;
     ComPtr<ID3D11Buffer> colorDepth;
     ComPtr<ID3D11UnorderedAccessView> colorDepthView;
     ComPtr<ID3D11ShaderResourceView> sceneView;
@@ -502,6 +529,16 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
     auto& batch = *state;
     if (!batch.EnsureInputs(input)) return nullptr;
 
+    ID3D11ShaderResourceView* projected = nullptr;
+    if (!input.voxels.empty()) {
+        try {
+            projected = batch.voxels.Project(device, context, input.voxels);
+        } catch (const std::bad_alloc&) {
+            return nullptr;
+        }
+        if (!projected) return nullptr;
+    }
+
     const auto targetBytes = static_cast<UINT>(input.pixels.size_bytes());
     UploadBuffer(context, *batch.colorDepth.Get(), 0, input.pixels.data(), targetBytes);
     if (!input.alpha.empty()) {
@@ -509,7 +546,9 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
     }
     UploadBuffer(context, *batch.commands.buffer.Get(), 0, input.commands.data(), static_cast<UINT>(input.commands.size_bytes()));
     UploadBuffer(context, *batch.rows.buffer.Get(), 0, input.rows.data(), static_cast<UINT>(input.rows.size_bytes()));
-    UploadBuffer(context, *batch.bytes.buffer.Get(), 0, input.bytes.data(), static_cast<UINT>(input.bytes.size_bytes()));
+    if (!input.bytes.empty()) {
+        UploadBuffer(context, *batch.bytes.buffer.Get(), 0, input.bytes.data(), static_cast<UINT>(input.bytes.size_bytes()));
+    }
     if (!input.tables.empty()) {
         UploadBuffer(context, *batch.tables.buffer.Get(), 0, input.tables.data(), static_cast<UINT>(input.tables.size_bytes()));
     }
@@ -526,8 +565,9 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
 
     ID3D11ShaderResourceView* views[] = {
         input.alpha.empty() ? nullptr : batch.alpha.srv.Get(), batch.commands.srv.Get(), batch.rows.srv.Get(),
-        batch.bytes.srv.Get(), input.tables.empty() ? nullptr : batch.tables.srv.Get(),
-        batch.bins.srv.Get(), batch.binIndices.srv.Get(),
+        input.bytes.empty() ? nullptr : batch.bytes.srv.Get(),
+        input.tables.empty() ? nullptr : batch.tables.srv.Get(),
+        batch.bins.srv.Get(), batch.binIndices.srv.Get(), projected,
     };
     context.CSSetShader(batch.shader.Get(), nullptr, 0);
     context.CSSetConstantBuffers(0, 1, batch.constants.GetAddressOf());

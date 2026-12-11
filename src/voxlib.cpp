@@ -10,6 +10,9 @@
 #include "wwfile.h"
 #include <climits>
 #include "surface.h"
+#if defined(YR_X64_DX11)
+#include "display/dx11_voxel_raster.h"
+#endif
 
 // SYNTHETIC: GAMEMD 0x00755C90 SYMBOL
 // _$E2
@@ -357,14 +360,13 @@ int VoxelLibrary::Memory_Used(void)
 	return(sizeof(LayerStruct) * LayerCount) + (sizeof(LayerInfoStruct) * LayerInfoCount) + (DataSize + sizeof(VoxelLayerHeaderStruct));
 }
 
-// FUNCTION: GAMEMD 0x00756590
-void VoxelLibrary::Render_Object(VoxelRenderStruct & voxel, Vector3 & center)
+#if defined(YR_X64_DX11)
+namespace {
+
+void Prepare_Voxel_Arguments(VoxelFuncArgumentStruct& arg,
+    const VoxelLibrary::LayerInfoStruct& layerinfo, VoxelRenderStruct& voxel, Vector3& center)
 {
-	LayerInfoStruct const & layerinfo = Get_Layer_Info(voxel.Layer, voxel.Info);
-	int orientation = voxel.AnchorCornerIndex;
-
-	VoxelFuncArgumentStruct arg;
-
+	const int orientation = voxel.AnchorCornerIndex;
 	unsigned char x_size = layerinfo.XSize;
 	unsigned char y_size = layerinfo.YSize;
 	unsigned char z_size = layerinfo.ZSize;
@@ -403,6 +405,101 @@ void VoxelLibrary::Render_Object(VoxelRenderStruct & voxel, Vector3 & center)
 		arg.TransformMatrix[2].K = short(float(corner_y.Z - corner_0.Z) / y_size * 256);
 		arg.TransformMatrix[3].K = short(float(corner_z.Z - corner_0.Z) / z_size * 256);
 	}
+}
+
+std::uint32_t Pack_Voxel_Position(const Vector3i16& value)
+{
+    return (static_cast<std::uint32_t>(value.J) << 16) | static_cast<unsigned short>(value.I);
+}
+
+} // namespace
+
+bool VoxelLibrary::Prepare_Dx11_Projection(VoxelRenderStruct& voxel, Vector3& center,
+    YR::Display::VoxelProjectionInput& projection)
+{
+    if (VoxelDrawSystem::EnableZBuffer || LoadFailed || !Data || DataSize <= 0
+        || voxel.Layer < 0 || static_cast<unsigned>(voxel.Layer) >= LayerCount
+        || voxel.AnchorCornerIndex < 0 || voxel.AnchorCornerIndex >= VOXEL_BOUNDS_COUNT) return false;
+
+    const auto info = static_cast<std::int64_t>(LayerHeaders[voxel.Layer].InfoIndex) + voxel.Info;
+    if (info < 0 || static_cast<std::uint64_t>(info) >= LayerInfoCount) return false;
+    const auto& layer = LayerInfos[info];
+    if (!layer.NormalType || layer.NormalType > 4 || !layer.XSize || !layer.YSize || !layer.ZSize) return false;
+
+    const auto base = reinterpret_cast<std::uintptr_t>(Data);
+    const auto bytes = static_cast<unsigned>(DataSize);
+    const auto offset = [base, bytes](const unsigned char* pointer, std::uint32_t& out) {
+        const auto address = reinterpret_cast<std::uintptr_t>(pointer);
+        if (address < base || address - base > bytes) return false;
+        out = static_cast<std::uint32_t>(address - base);
+        return true;
+    };
+    std::uint32_t start, end, data;
+    if (!offset(layer.StartOffset, start) || !offset(layer.EndOffset, end)
+        || !offset(layer.DataOffset, data)) return false;
+
+    VoxelFuncArgumentStruct args;
+    Prepare_Voxel_Arguments(args, layer, voxel, center);
+    const auto* palette = reinterpret_cast<const std::uint8_t*>(&VoxelPaletteTranslateTable);
+    projection = {{Data, bytes}, VoxelNormalTranslateTable, {palette, sizeof(VoxelPaletteTranslateTable)},
+        start, end, data, Pack_Voxel_Position(args.TransformMatrix[0]), Pack_Voxel_Position(args.TransformMatrix[1]),
+        Pack_Voxel_Position(args.TransformMatrix[2]), Pack_Voxel_Position(args.TransformMatrix[3]),
+        args.XSize, args.YSize, args.ZSize, args.StartIndex, args.StrideX, args.StrideY,
+        VoxelRenderOrientations[voxel.AnchorCornerIndex].Reversed != 0, VoxelDrawSystem::EnableLighting != 0};
+    return true;
+}
+#endif
+
+// FUNCTION: GAMEMD 0x00756590
+void VoxelLibrary::Render_Object(VoxelRenderStruct & voxel, Vector3 & center)
+{
+	LayerInfoStruct const & layerinfo = Get_Layer_Info(voxel.Layer, voxel.Info);
+	int orientation = voxel.AnchorCornerIndex;
+
+	VoxelFuncArgumentStruct arg;
+
+#if defined(YR_X64_DX11)
+	Prepare_Voxel_Arguments(arg, layerinfo, voxel, center);
+#else
+	unsigned char x_size = layerinfo.XSize;
+	unsigned char y_size = layerinfo.YSize;
+	unsigned char z_size = layerinfo.ZSize;
+
+	arg.XSize = x_size;
+	arg.YSize = y_size;
+	arg.ZSize = z_size;
+
+	arg.StartOffset = layerinfo.StartOffset;
+	arg.EndOffset = layerinfo.EndOffset;
+	arg.DataOffset = layerinfo.DataOffset;
+
+	Vector3 & corner_0 = voxel.BoxCorner[VoxelRenderOrientations[orientation].Corner0];
+	Vector3 & corner_x = voxel.BoxCorner[VoxelRenderOrientations[orientation].CornerX];
+	Vector3 & corner_y = voxel.BoxCorner[VoxelRenderOrientations[orientation].CornerY];
+	Vector3 & corner_z = voxel.BoxCorner[VoxelRenderOrientations[orientation].CornerZ];
+
+	arg.StrideX = VoxelRenderOrientations[orientation].XIndexStride;
+	arg.StrideY = x_size * VoxelRenderOrientations[orientation].YIndexStride;
+	arg.StartIndex = (x_size - 1) * VoxelRenderOrientations[orientation].ZIndexFactor + x_size * (y_size - 1) * VoxelRenderOrientations[orientation].YIndexFactor;
+
+	arg.TransformMatrix[0].I = short(float(corner_0.X + 128 - center.X) * 256);
+	arg.TransformMatrix[0].J = short(float(corner_0.Y + 128 - center.Y) * 256);
+	arg.TransformMatrix[0].K = short(float(corner_0.Z + 128 - center.Z) * 256);
+
+	arg.TransformMatrix[1].I = short(float(corner_x.X - corner_0.X) / x_size * 256);
+	arg.TransformMatrix[2].I = short(float(corner_y.X - corner_0.X) / y_size * 256);
+	arg.TransformMatrix[3].I = short(float(corner_z.X - corner_0.X) / z_size * 256);
+
+	arg.TransformMatrix[1].J = short(float(corner_x.Y - corner_0.Y) / x_size * 256);
+	arg.TransformMatrix[2].J = short(float(corner_y.Y - corner_0.Y) / y_size * 256);
+	arg.TransformMatrix[3].J = short(float(corner_z.Y - corner_0.Y) / z_size * 256);
+
+	if (VoxelDrawSystem::EnableZBuffer) {
+		arg.TransformMatrix[1].K = short(float(corner_x.Z - corner_0.Z) / x_size * 256);
+		arg.TransformMatrix[2].K = short(float(corner_y.Z - corner_0.Z) / y_size * 256);
+		arg.TransformMatrix[3].K = short(float(corner_z.Z - corner_0.Z) / z_size * 256);
+	}
+#endif
 
 	int funcnum = VoxelRenderOrientations[orientation].Reversed;
 

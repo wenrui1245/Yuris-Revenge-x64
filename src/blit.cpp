@@ -211,6 +211,72 @@ bool Bit_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 	return(true);
 }
 
+#if defined(YR_X64_DX11)
+bool Try_Queue_Voxel_Blit(Surface& dest, const Rect& clip, const Point2D& point, const Rect& source,
+	const YR::Display::VoxelProjectionInput& projection, const Blitter* blitter,
+	int zdepth, ZGradientType zgrad, int alpha, unsigned short tint)
+{
+	const auto* lit = dynamic_cast<const BlitTransXlatAlphaZRead<unsigned short>*>(blitter);
+	if (!lit || !DepthBuffer || !AlphaBuffer || dest.Bytes_Per_Pixel() != sizeof(unsigned short)
+		|| !YR::Display::Is_Sprite_Capture_Active(&dest) || !source.Is_Valid()) return false;
+
+	const Point2D origin = clip.Top_Left() + point;
+	const Rect area(origin, source.Width, source.Height);
+	const auto& zBounds = DepthBuffer->Get_Bounds();
+	const auto& aBounds = AlphaBuffer->Get_Bounds();
+	if (Intersect(area, clip) != area || Intersect(area, dest.Get_Rect()) != area
+		|| Intersect(area, Rect(0, zBounds.Y, zBounds.Width, zBounds.Height)) != area
+		|| Intersect(area, Rect(0, aBounds.Y, aBounds.Width, aBounds.Height)) != area) return false;
+
+	YR::Display::SpriteCaptureGuard capture(dest, true);
+	if (!capture) return false;
+	auto* pixels = static_cast<unsigned short*>(dest.Lock(origin));
+	if (!pixels) return false;
+
+	const Point2D zPoint(origin.X, origin.Y - zBounds.Y);
+	const Point2D aPoint(origin.X, origin.Y - aBounds.Y);
+	const auto& grad = ZGradients[zgrad];
+	YR::Display::SpriteDraw draw{};
+	draw.dest = &dest;
+	draw.destPixels = pixels;
+	draw.pitch = dest.Stride();
+	draw.x = origin.X;
+	draw.y = origin.Y;
+	draw.width = source.Width;
+	draw.height = source.Height;
+	draw.depth = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset(zPoint));
+	draw.depthStride = DepthBuffer->Get_Buffer_Width();
+	draw.alpha = reinterpret_cast<unsigned short*>(AlphaBuffer->Get_Buffer_Offset(aPoint));
+	draw.alphaStride = AlphaBuffer->Get_Buffer_Width();
+	draw.shadeTable = lit->Gpu_Alpha_Table(alpha);
+	draw.palette = lit->Gpu_Palette();
+	draw.paletteSize = lit->Gpu_Palette_Size();
+	draw.tint = tint;
+	draw.zStepDenominator = grad.StepDenominator;
+	draw.zStepNumerator = grad.StepNumerator;
+	draw.zWrapIncrement = grad.WrapIncrement;
+
+	// Match the flat scanline Z used by Bit_Blit for an uncut destination.
+	if (grad.IsTopDown) {
+		draw.baseZ = static_cast<unsigned short>(DepthBuffer->Get_Scroll_Delta(zPoint.Y)) + zdepth;
+		draw.baseZ = (draw.baseZ / grad.LineIncrement) * grad.LineIncrement;
+	} else {
+		const int ratio = grad.StepNumerator / grad.StepDenominator;
+		draw.baseZ = static_cast<unsigned short>(DepthBuffer->Get_Scroll_Delta(zPoint.Y + area.Height - 1)) + zdepth;
+		draw.baseZ = (draw.baseZ / ratio) * ratio - area.Height / ratio;
+		draw.zFraction = grad.StepNumerator - area.Height % ratio;
+		if (draw.zFraction == grad.StepNumerator) {
+			draw.zFraction = 0;
+			draw.baseZ += grad.WrapIncrement;
+		}
+	}
+
+	const bool queued = YR::Display::Try_Queue_Voxel(draw, projection, source);
+	dest.Unlock();
+	return queued;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004379A0
 bool RLE_Blit(Surface & dest, Rect const & destrect, Surface const & source, Rect const & sourcerect, RLEBlitter const & blitter, int zdepth, ZGradientType zgrad, int alpha, int unknown)
 {

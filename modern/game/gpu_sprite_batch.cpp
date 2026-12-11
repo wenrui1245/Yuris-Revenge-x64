@@ -17,6 +17,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -28,6 +29,33 @@ extern HANDLE DAT_00B78168;
 
 namespace YR::Display {
 namespace {
+
+struct OwnedVoxelProjection {
+    explicit OwnedVoxelProjection(const VoxelProjectionInput& input, const Rect& source)
+        : storage(input.bytes.size() + (input.lighting ? input.normalShades.size() + input.palette.size() : 0)),
+          projection(input), x(static_cast<unsigned>(source.X)), y(static_cast<unsigned>(source.Y))
+    {
+        auto bytes = std::span(storage);
+        auto after = std::ranges::copy(input.bytes, bytes.begin()).out;
+        projection.bytes = bytes.first(input.bytes.size());
+        projection.normalShades = {};
+        projection.palette = {};
+        if (input.lighting) {
+            after = std::ranges::copy(input.normalShades, after).out;
+            std::ranges::copy(input.palette, after);
+            projection.normalShades = bytes.subspan(input.bytes.size(), input.normalShades.size());
+            projection.palette = bytes.last(input.palette.size());
+        }
+    }
+
+    OwnedVoxelProjection(const OwnedVoxelProjection&) = delete;
+    OwnedVoxelProjection& operator=(const OwnedVoxelProjection&) = delete;
+
+    std::vector<std::uint8_t> storage;
+    VoxelProjectionInput projection;
+    unsigned x;
+    unsigned y;
+};
 
 struct PendingDraw {
     SpriteRasterCommand command;
@@ -42,6 +70,7 @@ struct PendingDraw {
     int copyX = 0;
     int copyY = 0;
     bool replay = false;
+    std::shared_ptr<const OwnedVoxelProjection> voxel;
 };
 
 struct SpriteTables {
@@ -83,6 +112,7 @@ struct PublishedScene {
     std::vector<unsigned> pixels;
     std::vector<unsigned> alpha;
     std::vector<unsigned short> fallback;
+    std::vector<std::shared_ptr<const OwnedVoxelProjection>> voxels;
 };
 
 // Scene capture and the tactical software surfaces belong to the game thread.
@@ -221,7 +251,7 @@ FILE* Trace()
         const DWORD length = GetEnvironmentVariableW(L"YR_X64_GPU_SPRITE_TRACE", path, 1024);
         FILE* file = nullptr;
         if (length && length < 1024 && _wfopen_s(&file, path, L"wt") == 0) {
-            std::fputs("mode,draws,pixels,cpu_us,lit,shadow,foreground,foreground_lit,spotlight,terrain\n", file);
+            std::fputs("mode,draws,pixels,cpu_us,lit,shadow,foreground,foreground_lit,spotlight,terrain,voxel\n", file);
         }
         return std::unique_ptr<FILE, decltype(&std::fclose)>{file, &std::fclose};
     }();
@@ -264,9 +294,48 @@ unsigned short* Alpha_Row(unsigned short* start, int pitch, int row)
     return reinterpret_cast<unsigned short*>(address);
 }
 
+void Advance_Row_Depth(const SpriteDraw& draw, int& baseZ, int& zFraction)
+{
+    zFraction += draw.zStepDenominator;
+    if (zFraction >= draw.zStepNumerator) {
+        baseZ += draw.zWrapIncrement;
+        zFraction -= draw.zStepNumerator;
+    }
+}
+
+bool Can_Queue(const SpriteDraw& draw)
+{
+    if (!batch.capturing || draw.dest != batch.surface || !draw.destPixels ||
+        !draw.alpha || !draw.depth || (!draw.darken && (!draw.shadeTable || !draw.palette || draw.paletteSize < 256)) ||
+        draw.width <= 0 || draw.height <= 0 || draw.x < 0 || draw.y < 0 || draw.leadSkip < 0 ||
+        (draw.zShape && draw.width > draw.zStride) ||
+        draw.width > draw.dest->Get_Width() - draw.x || draw.height > draw.dest->Get_Height() - draw.y ||
+        draw.pitch < 2 * draw.dest->Get_Width()) return false;
+    if (draw.depthStride != DepthBuffer->Get_Buffer_Width() ||
+        draw.alphaStride != AlphaBuffer->Get_Buffer_Width()) return false;
+    if (!draw.darken) {
+        for (int y = 0; y < draw.height; ++y) {
+            auto* alpha = Alpha_Row(draw.alpha, draw.alphaStride, y);
+            for (int x = 0; x < draw.width; ++x) {
+                if (*Blit_Wrap_A_Buffer(alpha + x) >= 256) return false;
+            }
+        }
+    }
+    return true;
+}
+
+using VoxelPixels = std::array<std::uint8_t, Dx11VoxelRaster::Pixels>;
+
+const std::uint8_t* Replay_Voxel(const OwnedVoxelProjection* voxel, VoxelPixels& pixels)
+{
+    if (!voxel) return nullptr;
+    Replay_Voxel_Projection(voxel->projection, pixels);
+    return pixels.data() + voxel->y * Dx11VoxelRaster::Width + voxel->x;
+}
+
 template<class DrawPixel>
 void Decode_Row(const SpriteRasterCommand& command, const SpriteRasterRow& row,
-    const unsigned char* bytes, DrawPixel drawPixel)
+    const unsigned char* bytes, const std::uint8_t* voxelRow, DrawPixel drawPixel)
 {
     if (Is_Terrain(command.mode)) {
         if (!row.pixelCount) return;
@@ -274,6 +343,13 @@ void Decode_Row(const SpriteRasterCommand& command, const SpriteRasterRow& row,
         for (unsigned column = 0; column < row.pixelCount; ++column) {
             const auto incoming = static_cast<unsigned short>(command.baseZ + (depth ? depth[column] : 0));
             drawPixel(row.firstColumn + column, bytes[row.rleOffset + column], incoming);
+        }
+        return;
+    }
+
+    if (voxelRow) {
+        for (int x = 0; x < command.width; ++x) {
+            if (const unsigned index = voxelRow[x]) drawPixel(x, index, row.baseZ);
         }
         return;
     }
@@ -359,11 +435,14 @@ void Replay(const PendingDraw& pending)
         stride = copy->Stride() / 2;
     }
     const auto* bytes = reinterpret_cast<const unsigned char*>(batch.bytes.data());
+    VoxelPixels voxelPixels;
+    const auto* voxel = Replay_Voxel(pending.voxel.get(), voxelPixels);
     for (int y = 0; y < command.height; ++y) {
         auto* dest = pending.destPixels + (pending.pitch / 2) * y;
         auto* depth = pending.depth ? Depth_Row(pending.depth, pending.depthStride, y) : nullptr;
         auto* alpha = Alpha_Row(pending.alpha, pending.alphaStride, y);
-        Decode_Row(command, batch.rows[command.firstRow + y], bytes, [&](int x, unsigned index, int incoming) {
+        const auto* voxelRow = voxel ? voxel + Dx11VoxelRaster::Width * y : nullptr;
+        Decode_Row(command, batch.rows[command.firstRow + y], bytes, voxelRow, [&](int x, unsigned index, int incoming) {
             auto* z = depth ? Blit_Wrap_Z_Buffer(depth + x) : nullptr;
             if (z && !Passes_Depth(command.mode, incoming, *z)) return;
             const unsigned a = command.mode == SceneRasterMode::ShadowSprite ? 0 : *Blit_Wrap_A_Buffer(alpha + x);
@@ -404,6 +483,9 @@ void Replay_Published(unsigned short* pixels, int pitch)
 {
     auto* bytes = reinterpret_cast<unsigned char*>(published.bytes.data());
     for (const auto& command : published.commands) {
+        VoxelPixels voxelPixels;
+        const auto* voxel = command.voxelSlot == SpriteRasterCommand::NoVoxel ? nullptr
+            : Replay_Voxel(published.voxels[command.voxelSlot].get(), voxelPixels);
         for (int y = 0; y < command.height; ++y) {
             const auto row = static_cast<std::size_t>(command.y + y);
             const auto offset = row * published.width + command.x;
@@ -413,7 +495,8 @@ void Replay_Published(unsigned short* pixels, int pitch)
                 Brighten_Row(dest, bytes, data, command.width);
                 continue;
             }
-            Decode_Row(command, data, bytes, [&](int x, unsigned index, int z) {
+            const auto* voxelRow = voxel ? voxel + Dx11VoxelRaster::Width * y : nullptr;
+            Decode_Row(command, data, bytes, voxelRow, [&](int x, unsigned index, int z) {
                 auto& packed = published.pixels[offset + x];
                 if (command.mode != SceneRasterMode::Terrain && !Passes_Depth(command.mode, z, packed >> 16)) return;
                 dest[x] = Resolve_Color(command, published.tables, index, published.alpha[offset + x], dest[x]);
@@ -438,6 +521,7 @@ void Materialize_Published(const Surface* surface, const Coverage<Row>* region)
         Replay_Published(pixels, surface->Stride() / 2);
         surface->Unlock();
         published.commands.clear();
+        published.voxels.clear();
     }
 }
 
@@ -469,6 +553,7 @@ void Materialize(const Surface* surface, const Rect* region)
 void Publish(Surface* dest, const Rect& destRect, const Surface* source, const Rect& sourceRect)
 {
     published.commands.clear();
+    published.voxels.clear();
     published.foreground = 0;
     published.foregroundLit = 0;
     published.terrain = 0;
@@ -521,6 +606,12 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         auto command = pending.command;
         command.x = bounds.X + destRect.X - sourceRect.X;
         command.y = bounds.Y + destRect.Y - sourceRect.Y;
+        if (pending.voxel) {
+            command.voxelSlot = static_cast<unsigned>(published.voxels.size());
+            command.voxelX = pending.voxel->x;
+            command.voxelY = pending.voxel->y;
+            published.voxels.push_back(pending.voxel);
+        }
         published.commands.push_back(command);
         if (Is_Terrain(command.mode)) {
             // Terrain capture verifies that its Z/A pointers map to the planes copied above.
@@ -649,6 +740,7 @@ void SpriteCopyScope::Commit()
             return;
         } catch (const std::bad_alloc&) {
             published.commands.clear();
+            published.voxels.clear();
         }
         // The copy already completed with the base pixels. Restore the missing
         // sprite pixels from the now-complete source before presenting it.
@@ -697,9 +789,17 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, long&
             row[x] = (row[x] & 0xffff0000u) | source[x];
         }
     }
-    const SpriteRasterInput input{published.width, published.height, published.pixels, published.alpha,
-        published.commands, published.rows, published.bytes, published.tables};
-    result = changed ? presenter.Submit_Sprite_Scene(input) : presenter.Redraw();
+    if (changed) {
+        std::array<VoxelProjectionInput, Dx11VoxelRaster::MaxLayers> projections;
+        std::ranges::transform(published.voxels, projections.begin(),
+            [](const auto& voxel) { return voxel->projection; });
+        const SpriteRasterInput input{published.width, published.height, published.pixels, published.alpha,
+            published.commands, published.rows, published.bytes, published.tables,
+            {projections.data(), published.voxels.size()}};
+        result = presenter.Submit_Sprite_Scene(input);
+    } else {
+        result = presenter.Redraw();
+    }
     published.uploaded = SUCCEEDED(result);
     if (file) {
         QueryPerformanceCounter(&end);
@@ -710,9 +810,10 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, long&
         const auto spotlight = static_cast<std::size_t>(std::count_if(published.commands.begin(),
             published.commands.end(), [](const auto& command) { return command.mode == SceneRasterMode::Spotlight; }));
         const char* mode = FAILED(result) ? "cpu" : changed ? "gpu" : "gpu_reuse";
-        std::fprintf(file, "%s,%zu,%zu,%.3f,%zu,%zu,%zu,%zu,%zu,%zu\n", mode, count, area, elapsed,
-            lit, count - lit - spotlight - published.terrain, published.foreground, published.foregroundLit,
-            spotlight, published.terrain);
+        std::fprintf(file, "%s,%zu,%zu,%.3f,%zu,%zu,%zu,%zu,%zu,%zu,%zu\n", mode, count, area, elapsed,
+            lit, count - lit - spotlight - published.terrain - published.voxels.size(),
+            published.foreground, published.foregroundLit,
+            spotlight, published.terrain, published.voxels.size());
         std::fflush(file);
     }
     if (SUCCEEDED(result)) return true;
@@ -731,6 +832,7 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, long&
         frame.pixels = published.fallback.data();
         frame.pitch = static_cast<std::size_t>(frame.width) * sizeof(*pixels);
         published.commands.clear();
+        published.voxels.clear();
         return result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET;
     }
     return true;
@@ -743,6 +845,7 @@ void Forget_Sprite_Surface(const Surface* surface)
     if (guard && published.surface == surface) {
         published.surface = nullptr;
         published.commands.clear();
+        published.voxels.clear();
     }
     std::erase_if(batch.pending, [&](const PendingDraw& pending) { return pending.dest == surface; });
     for (auto& pending : batch.pending) {
@@ -874,23 +977,7 @@ bool Try_Queue_Terrain(const TerrainDraw& draw)
 
 bool Try_Queue_Sprite(const SpriteDraw& draw)
 {
-    if (!batch.capturing || draw.dest != batch.surface || !draw.destPixels || !draw.encoded ||
-        !draw.alpha || !draw.depth || (!draw.darken && (!draw.shadeTable || !draw.palette || draw.paletteSize < 256)) ||
-        draw.width <= 0 || draw.height <= 0 || draw.x < 0 || draw.y < 0 || draw.leadSkip < 0 ||
-        (draw.zShape && draw.width > draw.zStride) ||
-        draw.width > draw.dest->Get_Width() - draw.x || draw.height > draw.dest->Get_Height() - draw.y ||
-        draw.pitch < 2 * draw.dest->Get_Width()) return false;
-
-    if (draw.depthStride != DepthBuffer->Get_Buffer_Width() ||
-        draw.alphaStride != AlphaBuffer->Get_Buffer_Width()) return false;
-    if (!draw.darken) {
-        for (int y = 0; y < draw.height; ++y) {
-            auto* alpha = Alpha_Row(draw.alpha, draw.alphaStride, y);
-            for (int x = 0; x < draw.width; ++x) {
-                if (*Blit_Wrap_A_Buffer(alpha + x) >= 256) return false;
-            }
-        }
-    }
+    if (!draw.encoded || !Can_Queue(draw)) return false;
     BatchAppend append;
     try {
         auto* source = draw.encoded;
@@ -904,13 +991,7 @@ bool Try_Queue_Sprite(const SpriteDraw& draw)
                                                 : SpriteRasterRow::FlatDepth;
             batch.rows.push_back({encodedOffset, length - 2, depthOffset, baseZ, draw.leadSkip});
             source += length;
-            if (!draw.zShape) {
-                zFraction += draw.zStepDenominator;
-                if (zFraction >= draw.zStepNumerator) {
-                    baseZ += draw.zWrapIncrement;
-                    zFraction -= draw.zStepNumerator;
-                }
-            }
+            if (!draw.zShape) Advance_Row_Depth(draw, baseZ, zFraction);
         }
         unsigned shade = 0;
         unsigned palette = 0;
@@ -965,6 +1046,48 @@ bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,
     }
     mask.Unlock();
     return true;
+}
+
+bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& projection, const Rect& sourceBounds)
+{
+    const Rect atlas{0, 0, Dx11VoxelRaster::Width, Dx11VoxelRaster::Height};
+    constexpr std::size_t maxRawBytesPerBatch = 32 * 1024 * 1024;
+    if (draw.zShape || draw.darken || draw.depthWrite || draw.leadSkip ||
+        draw.width != sourceBounds.Width || draw.height != sourceBounds.Height ||
+        !Contains(atlas, sourceBounds) || !Can_Queue(draw) || !Is_Valid_Voxel_Projection(projection)) return false;
+
+    // Count only live pending draws so software materialization immediately frees capacity.
+    std::size_t rawBytes = projection.bytes.size();
+    unsigned slots = 1;
+    for (const auto& pending : batch.pending) {
+        if (!pending.voxel) continue;
+        rawBytes += pending.voxel->projection.bytes.size();
+        ++slots;
+    }
+    if (rawBytes > maxRawBytesPerBatch || slots > Dx11VoxelRaster::MaxLayers) return false;
+
+    BatchAppend append;
+    try {
+        auto voxel = std::make_shared<const OwnedVoxelProjection>(projection, sourceBounds);
+        int baseZ = draw.baseZ;
+        int zFraction = draw.zFraction;
+        for (int y = 0; y < draw.height; ++y) {
+            batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth, baseZ});
+            Advance_Row_Depth(draw, baseZ, zFraction);
+        }
+        const auto shade = Store_Table(draw.shadeTable, 256);
+        const auto palette = Store_Table(draw.palette, draw.paletteSize);
+        const SpriteRasterCommand command{draw.x, draw.y, draw.width, draw.height,
+            append.firstRow, shade, palette, draw.baseZ, draw.tint, SceneRasterMode::Voxel, 0};
+        PendingDraw pending{command, draw.dest, draw.destPixels, draw.pitch,
+            draw.depth, draw.depthStride, draw.alpha, draw.alphaStride};
+        pending.voxel = std::move(voxel);
+        batch.pending.push_back(std::move(pending));
+        append.committed = true;
+        return true;
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
 }
 
 void Flush_Sprite_Batch()

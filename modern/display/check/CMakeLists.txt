@@ -12,6 +12,7 @@ add_executable(yr_dx11_presenter_check
     ../dx11_presenter.cpp
     ../dx11_frame_renderer.cpp
     ../dx11_sprite_raster.cpp
+    ../dx11_voxel_raster.cpp
     ../../spotlight_brighten.cpp)
 target_compile_features(yr_dx11_presenter_check PRIVATE cxx_std_20)
 target_compile_definitions(yr_dx11_presenter_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -41,7 +42,8 @@ if(TIBSUN_CODE_DIR)
     string(REPLACE "#define override" "// Native C++ override" always "${always}")
     file(CONFIGURE OUTPUT "${headers}/always.h" CONTENT "${always}" @ONLY)
 
-    add_executable(yr_dx11_clipped_sprite_check dx11_clipped_sprite_check.cpp ../dx11_sprite_raster.cpp
+    add_executable(yr_dx11_clipped_sprite_check dx11_clipped_sprite_check.cpp
+        ../dx11_sprite_raster.cpp ../dx11_voxel_raster.cpp
         "${repo}/src/abuffer.cpp" "${repo}/src/alphalighting.cpp" "${repo}/src/blit.cpp"
         "${repo}/src/buff.cpp" "${repo}/src/xsurface.cpp" "${repo}/src/zbuffer.cpp")
     target_compile_features(yr_dx11_clipped_sprite_check PRIVATE cxx_std_20)

@@ -269,12 +269,60 @@ void VoxelDrawSystem::Prep_For_Object(VoxelLibrary * voxlib, int layer, int info
 	VoxelRenderDataCount++;
 }
 
-static inline void _Render(VoxelRenderStruct ** render_data, Rect & rect, int & x, int & y)
+#if defined(YR_X64_DX11)
+void VoxelDrawSystem::Begin_Dx11_Projection()
+{
+	VoxelRenderDataCount = 0;
+	VoxelShadowRenderDataCount = 0;
+	MinVoxelBounds = Vector3(10000, 10000, 10000);
+	MaxVoxelBounds = Vector3(-10000, -10000, -10000);
+}
+
+static Vector3 Voxel_Center()
 {
 	Vector3 center;
 	center.X = (MaxVoxelBounds.X + MinVoxelBounds.X) * 0.5f;
 	center.Y = (MaxVoxelBounds.Y + MinVoxelBounds.Y) * 0.5f;
 	center.Z = (MaxVoxelBounds.Z + MinVoxelBounds.Z) * 0.5f;
+	return center;
+}
+
+static void Voxel_Render_Region(const Vector3& center, Rect& rect, int& x, int& y)
+{
+	rect.Width = MaxVoxelBounds.X - MinVoxelBounds.X;
+
+	rect.Height = MaxVoxelBounds.Y - MinVoxelBounds.Y;
+
+	rect.Set(VOXEL_BITMAP_WIDTH / 2 - rect.Width / 2, VOXEL_BITMAP_HEIGHT / 2 - rect.Height / 2, rect.Width + 8, rect.Height + 8);
+
+	rect.X -= 4;
+	rect.Y -= 4;
+	x = (int)center.X - rect.Width / 2;
+	y = (int)center.Y - rect.Height / 2;
+}
+
+bool VoxelDrawSystem::Prepare_Dx11_Projection(YR::Display::VoxelProjectionInput& projection,
+    SurfaceRegion& region)
+{
+	if (VoxelRenderDataCount != 1 || VoxelShadowRenderDataCount != 0 || EnableZBuffer) return false;
+	auto& draw = VoxelRenderData[0];
+	Vector3 center = Voxel_Center();
+	if (!draw.VoxLib->Prepare_Dx11_Projection(draw, center, projection)) return false;
+	Voxel_Render_Region(center, region.Bounds, region.Point.X, region.Point.Y);
+	return true;
+}
+#endif
+
+static inline void _Render(VoxelRenderStruct ** render_data, Rect & rect, int & x, int & y)
+{
+#if defined(YR_X64_DX11)
+	Vector3 center = Voxel_Center();
+#else
+	Vector3 center;
+	center.X = (MaxVoxelBounds.X + MinVoxelBounds.X) * 0.5f;
+	center.Y = (MaxVoxelBounds.Y + MinVoxelBounds.Y) * 0.5f;
+	center.Z = (MaxVoxelBounds.Z + MinVoxelBounds.Z) * 0.5f;
+#endif
 
 	int index;
 	for (index = 0; index < VoxelShadowRenderDataCount; index++) {
@@ -307,6 +355,10 @@ static inline void _Render(VoxelRenderStruct ** render_data, Rect & rect, int & 
 		}
 	}
 
+#if defined(YR_X64_DX11)
+	Voxel_Render_Region(center, rect, x, y);
+	LastRenderRect = rect;
+#else
 	rect.Width = MaxVoxelBounds.X - MinVoxelBounds.X;
 
 	rect.Height = MaxVoxelBounds.Y - MinVoxelBounds.Y;
@@ -319,6 +371,7 @@ static inline void _Render(VoxelRenderStruct ** render_data, Rect & rect, int & 
 
 	x = (int)center.X - rect.Width / 2;
 	y = (int)center.Y - rect.Height / 2;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x007542F0

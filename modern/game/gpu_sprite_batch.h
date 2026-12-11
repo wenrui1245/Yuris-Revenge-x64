@@ -87,6 +87,7 @@ private:
 
 class Dx11Presenter;
 struct Rgb565FrameView;
+struct VoxelProjectionInput;
 bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, long& result);
 void Forget_Sprite_Surface(const Surface* surface);
 
@@ -186,6 +187,8 @@ bool Is_Sprite_Capture_Active(const Surface* surface);
 bool Try_Queue_Sprite(const SpriteDraw& draw);
 bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,
     const Surface& mask, const Rect& maskClip, Rect maskRect);
+bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& projection,
+    const Rect& sourceBounds);
 void Flush_Sprite_Batch();
 void Flush_Before_Surface_Access(const Surface* surface);
 

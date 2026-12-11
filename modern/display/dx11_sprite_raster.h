@@ -4,6 +4,8 @@
 #include <memory>
 #include <span>
 
+#include "dx11_voxel_raster.h"
+
 struct ID3D11Device;
 struct ID3D11DeviceContext;
 struct ID3D11ShaderResourceView;
@@ -16,6 +18,7 @@ enum class SceneRasterMode : unsigned {
     Terrain = 2,
     TerrainDepth = 3,
     Spotlight = 4,
+    Voxel = 5,
 };
 
 constexpr bool Is_Terrain(SceneRasterMode mode)
@@ -23,6 +26,8 @@ constexpr bool Is_Terrain(SceneRasterMode mode)
     return mode == SceneRasterMode::Terrain || mode == SceneRasterMode::TerrainDepth;
 }
 struct SpriteRasterCommand {
+    static constexpr unsigned NoVoxel = 0xffffffffu;
+
     int x;
     int y;
     int width;
@@ -34,6 +39,9 @@ struct SpriteRasterCommand {
     unsigned tint;
     SceneRasterMode mode = SceneRasterMode::LitSprite;
     unsigned depthWrite = 1; // Depth-tested sprites can leave the depth plane unchanged.
+    unsigned voxelSlot = NoVoxel;
+    unsigned voxelX = 0;
+    unsigned voxelY = 0;
 };
 
 struct SpriteRasterRow {
@@ -52,11 +60,12 @@ struct SpriteRasterInput {
     unsigned width;
     unsigned height;
     std::span<const unsigned> pixels; // RGB565 in the low half, depth in the high half.
-    std::span<const unsigned> alpha; // Required by lit sprites and terrain.
+    std::span<const unsigned> alpha; // Required by lit sprites, terrain and voxels.
     std::span<const SpriteRasterCommand> commands;
     std::span<const SpriteRasterRow> rows;
     std::span<const unsigned> bytes; // Packed SHP, TMP, depth samples and spotlight masks addressed by byte offset.
     std::span<const unsigned> tables; // Lit sprites and TMP use shade[alpha] and palette[index | shade].
+    std::span<const VoxelProjectionInput> voxels{};
 };
 
 class Dx11SpriteRaster {

@@ -180,6 +180,8 @@ endif()
 add_subdirectory(modern/persistence)
 if(BUILD_TESTING)
     if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+        add_subdirectory(modern/display/voxel-check)
+
         add_executable(yr_fpu_control_check modern/fpu_control_check.cpp modern/fpu_control_access.asm)
         target_link_libraries(yr_fpu_control_check PRIVATE yr_modern_core)
         add_test(NAME yr_fpu_control_check COMMAND yr_fpu_control_check)

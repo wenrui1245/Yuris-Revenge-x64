@@ -131,7 +131,8 @@ set(terrain_sources
 add_executable(yr_draw_tile_check draw_tile_check.cpp ${terrain_sources})
 add_executable(yr_viewport_check viewport_check.cpp ${terrain_sources} "${repo}/modern/shroud_blit.cpp")
 add_executable(yr_dx11_tile_check draw_tile_check.cpp dx11_tile_check.cpp ${terrain_sources}
-    "${repo}/modern/display/dx11_sprite_raster.cpp")
+    "${repo}/modern/display/dx11_sprite_raster.cpp"
+    "${repo}/modern/display/dx11_voxel_raster.cpp")
 target_compile_definitions(yr_dx11_tile_check PRIVATE YR_DX11_TILE_CHECK)
 target_link_libraries(yr_dx11_tile_check PRIVATE d3d11 d3dcompiler)
 foreach(target IN ITEMS yr_draw_tile_check yr_viewport_check yr_dx11_tile_check)

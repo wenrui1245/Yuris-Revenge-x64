@@ -15,6 +15,10 @@
 class FileClass;
 class Vector3;
 
+#if defined(YR_X64_DX11)
+namespace YR::Display { struct VoxelProjectionInput; }
+#endif
+
 class VoxelLibrary
 {
 	public:
@@ -63,6 +67,11 @@ class VoxelLibrary
 		Vector3 Get_Bounding_Box_Center(int layer, int info);
 		int Memory_Used(void);
 		void Render_Object(VoxelRenderStruct & voxel, Vector3 & center);
+#if defined(YR_X64_DX11)
+		// Input spans borrow this VXL library and the current lighting tables.
+		bool Prepare_Dx11_Projection(VoxelRenderStruct& voxel, Vector3& center,
+			YR::Display::VoxelProjectionInput& projection);
+#endif
 		void Render_Shadow(VoxelShadowRenderStruct & voxel, Vector3 & center);
 		void Compute_Bounding_Box(void);
 

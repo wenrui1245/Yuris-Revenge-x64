@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <span>
+
+struct ID3D11Device;
+struct ID3D11DeviceContext;
+struct ID3D11ShaderResourceView;
+
+namespace YR::Display {
+
+struct VoxelProjectionInput {
+    std::span<const std::uint8_t> bytes;
+    std::span<const std::uint8_t> normalShades;
+    std::span<const std::uint8_t> palette;
+    std::uint32_t startTable, endTable, columnData;
+    std::uint32_t origin, stepX, stepY, stepZ;
+    std::uint32_t xCount, yCount, zCount;
+    std::int32_t startIndex, strideX, strideY;
+    bool reverse, lighting;
+};
+
+class Dx11VoxelRaster {
+public:
+    static constexpr unsigned Width = 256;
+    static constexpr unsigned Height = 256;
+    static constexpr unsigned Pixels = Width * Height;
+    static constexpr unsigned MaxLayers = 64;
+
+    Dx11VoxelRaster();
+    ~Dx11VoxelRaster();
+
+    // One 256x256 slot per input. The palette index is in the low eight bits.
+    // Uses one D3D11 immediate context. The view is borrowed until the next Project.
+    ID3D11ShaderResourceView* Project(ID3D11Device& device, ID3D11DeviceContext& context,
+        std::span<const VoxelProjectionInput> projections);
+
+private:
+    struct State;
+    std::unique_ptr<State> state;
+};
+
+bool Is_Valid_Voxel_Projection(const VoxelProjectionInput& input);
+void Replay_Voxel_Projection(const VoxelProjectionInput& input,
+    std::span<std::uint8_t, Dx11VoxelRaster::Pixels> pixels);
+
+} // namespace YR::Display

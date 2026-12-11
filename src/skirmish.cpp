@@ -7,7 +7,10 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/dialog_data.h"
 #include "../modern/game/skirmish_map_selection.h"
+#include "../modern/game/skirmish_seed.h"
 #include "ccfile.h"
+#include "mplayer.h"
+#include <algorithm>
 #endif
 #include "skirmish.h"
 #include "_rules.h"
@@ -222,12 +225,80 @@ inline int Skirmish_Spot_Limit(int count)
 	return(count);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+struct SkirmishDialogContext {
+	int result = -1;
+	std::optional<std::uint32_t> seed;
+};
+
+struct PreparationRandom {
+	Random2Class& random;
+	std::optional<Random2Class> previous;
+
+	PreparationRandom(Random2Class& random, std::optional<std::uint32_t> seed) : random(random)
+	{
+		if (seed) {
+			previous = random;
+			random = *seed;
+		}
+	}
+
+	~PreparationRandom()
+	{
+		if (previous) random = *previous;
+	}
+};
+}
+
+AISlotsType SkirmishSeed::EmptyAISlots()
+{
+	AISlotsType slots;
+	std::ranges::fill(slots.Difficulties, -1);
+	std::ranges::fill(slots.Countries, -1);
+	std::ranges::fill(slots.Colors, -1);
+	std::ranges::fill(slots.Starts, -1);
+	std::ranges::fill(slots.Allies, -1);
+	return slots;
+}
+
+void SkirmishSeed::PrepareSlots(const AISlotsType& ai_slots, int country, int color,
+	int start, int team, std::optional<std::uint32_t> seed)
+{
+	Clear_Vector(&Session.Players);
+	Session.Options.AISlots = ai_slots;
+
+	// Match loading starts its own stream from the same seed after the dialog.
+	const PreparationRandom preparation(Scen->RandomNumber, seed);
+	Session.FUN_0069B760(country, true);
+	Session.Set_Color(color, true);
+	Session.Start = start;
+	Session.Team = team;
+
+	NodeNameType* who = new NodeNameType;
+	if (who) {
+		wcscpy(who->Name, Narrow_To_Wide(Session.Handle));
+		who->Slot = {};
+		who->Set_Country(Session.House);
+		who->Set_Color(Session.PrefColor);
+		who->Slot.Start = Session.Start;
+		who->Slot.InitialStart = -1;
+		who->Slot.Team = Session.Team;
+		who->Slot.InitialTeam = -1;
+		who->Slot.Time = -1;
+		Session.Players.Add(who);
+	}
+	Session.FUN_0069B8C0();
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006ACEE0
 void __fastcall Skirmish_On_WM_COMMAND(HWND window, int id, LPARAM lparam, int code)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	int * rc = DialogData::Context<int>(window);
-	if (!rc) return;
+	auto* context = DialogData::Context<SkirmishDialogContext>(window);
+	if (!context) return;
+	int* rc = &context->result;
 #else
 	int * rc = (int *)GetWindowLong(window, DWL_USER);
 #endif
@@ -244,7 +315,11 @@ void __fastcall Skirmish_On_WM_COMMAND(HWND window, int id, LPARAM lparam, int c
 
 		case 0x617:
 		case 0x5c0: {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (code != 0 || *rc != -1) {
+#else
 			if (code != 0) {
+#endif
 				break;
 			}
 			if (id == 0x617) {
@@ -316,7 +391,11 @@ allied:
 			SendMessage(handle, 0x4b3, 20, (LPARAM)name);
 			::WideToCharString(Session.Handle, name, -1);
 			int side = FUN_004E4170(window, 0x6a1, -1);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			auto ai_slots = SkirmishSeed::EmptyAISlots();
+#else
 			Session.FUN_0069B760(side, true);
+#endif
 
 			for (i = 0; i < 7; i++) {
 				int slot = i + 1;
@@ -328,12 +407,20 @@ allied:
 				int sel = SendDlgItemMessage(window, combo, CB_GETCURSEL, 0, 0);
 				int data = SendDlgItemMessage(window, combo, CB_GETITEMDATA, sel, 0);
 				if (data == 0 || data == 1 || data == 2) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					ai_slots.Difficulties[slot] = data;
+					ai_slots.Countries[slot] = FUN_004E4170(window, country, -1);
+					ai_slots.Colors[slot] = FUN_004E4E20(window, color, -1);
+					ai_slots.Starts[slot] = FUN_004E5900(window, start, -1);
+					ai_slots.Allies[slot] = FUN_004E6030(window, team, -1);
+#else
 					sel = SendDlgItemMessage(window, combo, CB_GETCURSEL, 0, 0);
 					Session.Options.AISlots.Difficulties[slot] = SendDlgItemMessage(window, combo, CB_GETITEMDATA, sel, 0);
 					Session.Options.AISlots.Countries[slot] = FUN_004E4170(window, country, -1);
 					Session.Options.AISlots.Colors[slot] = FUN_004E4E20(window, color, -1);
 					Session.Options.AISlots.Starts[slot] = FUN_004E5900(window, start, -1);
 					Session.Options.AISlots.Allies[slot] = FUN_004E6030(window, team, -1);
+#endif
 				}
 			}
 
@@ -365,6 +452,10 @@ allied:
 			int color = FUN_004E4E20(window, 0x6a2, -1);
 			int start = FUN_004E5900(window, 0x6a3, -1);
 			int team = FUN_004E6030(window, 0x76d, -1);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			SkirmishSeed::PrepareSlots(ai_slots, side, color, start, team,
+				id == 0x617 ? context->seed : std::nullopt);
+#else
 			Session.Set_Color(color, true);
 			Session.Start = start;
 			Session.Team = team;
@@ -380,6 +471,7 @@ allied:
 				Session.Players.Add(who);
 			}
 			Session.FUN_0069B8C0();
+#endif
 
 			handle = GetDlgItem(window, 0x529);
 			if (handle) {
@@ -643,9 +735,17 @@ namespace UI {
 }
 
 // FUNCTION: GAMEMD 0x006AE2C0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool Skirmish_Mode_Dialog(std::optional<std::uint32_t> seed)
+{
+	SkirmishDialogContext context;
+	context.seed = seed;
+	int& result = context.result;
+#else
 bool Skirmish_Mode_Dialog(void)
 {
 	int result = -1;
+#endif
 
 	Rule->Do_HouseTypes(*RuleINI);
 	Rule->Do_Sides(*RuleINI);
@@ -656,7 +756,7 @@ bool Skirmish_Mode_Dialog(void)
 	FUN_0072CF40();
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	HWND dialog = UI::BeginDialogWithContext(0x102, Skirmish_Dialog_Proc, 0, &result);
+	HWND dialog = UI::BeginDialogWithContext(0x102, Skirmish_Dialog_Proc, 0, &context);
 #else
 	HWND dialog = UI::BeginDialog(0x102, Skirmish_Dialog_Proc, 0);
 #endif
@@ -922,7 +1022,7 @@ int __fastcall Skirmish_On_WM_INITDIALOG(HWND window, WPARAM wparam, LPARAM lpar
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const auto choice = Apply_Initial_Skirmish_Map();
 	if (!choice.mode) {
-		if (auto* result = DialogData::Context<int>(window)) *result = 0x5c0;
+		if (auto* context = DialogData::Context<SkirmishDialogContext>(window)) context->result = 0x5c0;
 		WWMessageBox().Process(
 			StringTable::LoadString("TXT_UNABLE_READ_SCENARIO", NULL, __FILE__, __LINE__),
 			StringTable::LoadString("TXT_OK", NULL, __FILE__, __LINE__), NULL, NULL);

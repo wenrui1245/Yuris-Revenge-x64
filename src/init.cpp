@@ -957,7 +957,27 @@ void FUN_0072DAA0(void);
 int __fastcall FUN_0060D380(int resource, DLGPROC proc, bool focus);
 #endif
 void __fastcall FUN_0053F1F0(int value);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool Skirmish_Mode_Dialog(std::optional<std::uint32_t> seed);
+
+struct SkirmishSeedConfiguration {
+	std::optional<std::uint32_t> value;
+	bool invalid = false;
+};
+
+static SkirmishSeedConfiguration Read_Skirmish_Seed()
+{
+	char text[11]; // Ten decimal digits and the terminator.
+	SetLastError(ERROR_SUCCESS);
+	const DWORD length = GetEnvironmentVariableA("YR_X64_SKIRMISH_SEED", text, sizeof(text));
+	if (length == 0 && GetLastError() == ERROR_ENVVAR_NOT_FOUND) return {};
+
+	const auto value = length < sizeof(text) ? SkirmishSeed::Parse({text, length}) : std::nullopt;
+	return {value, !value};
+}
+#else
 bool Skirmish_Mode_Dialog(void);
+#endif
 void __fastcall FUN_0078ABF0(bool a, wchar_t const * text);
 void Planning_Reset_State(void);
 void Show_Who_Was_Responsible(void);
@@ -1029,10 +1049,16 @@ bool Select_Game(bool )
 	bool gameloaded;
 	int selection;
 	bool process;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	std::optional<SkirmishSeedConfiguration> selected_skirmish_seed;
+#endif
 
 	Theme.Play_Song(Theme.From_Name("INTRO"));
 
 restart:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	selected_skirmish_seed.reset();
+#endif
 	gameloaded = false;
 	process = true;
 
@@ -1307,7 +1333,15 @@ restart:
 							continue;
 
 						case GAME_SKIRMISH:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (!Session.LoadGame && !Session.Play) {
+								selected_skirmish_seed = Read_Skirmish_Seed();
+							}
+							if (!Skirmish_Mode_Dialog(selected_skirmish_seed ? selected_skirmish_seed->value : std::nullopt)) {
+								selected_skirmish_seed.reset();
+#else
 							if (!Skirmish_Mode_Dialog()) {
+#endif
 								Session.Type = GAME_NORMAL;
 								selection = 1;
 							}
@@ -1471,17 +1505,13 @@ restart:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	std::optional<std::uint32_t> skirmish_seed;
 	if (Session.Type == GAME_SKIRMISH && !gameloaded && !Session.LoadGame && !Session.Play) {
-		char text[11]; // Ten decimal digits and the terminator.
-		SetLastError(ERROR_SUCCESS);
-		const DWORD length = GetEnvironmentVariableA("YR_X64_SKIRMISH_SEED", text, sizeof(text));
-		if (length != 0 || GetLastError() != ERROR_ENVVAR_NOT_FOUND) {
-			if (length < sizeof(text)) skirmish_seed = SkirmishSeed::Parse({text, length});
-			if (!skirmish_seed) {
-				MessageBoxA(NULL, "YR_X64_SKIRMISH_SEED must be a decimal integer from 0 to 4294967295.",
-					"x64 Skirmish", MB_OK | MB_ICONERROR);
-				return(false);
-			}
+		const auto config = selected_skirmish_seed ? *selected_skirmish_seed : Read_Skirmish_Seed();
+		if (config.invalid) {
+			MessageBoxA(NULL, "YR_X64_SKIRMISH_SEED must be a decimal integer from 0 to 4294967295.",
+				"x64 Skirmish", MB_OK | MB_ICONERROR);
+			return(false);
 		}
+		skirmish_seed = config.value;
 	}
 	if (skirmish_seed) {
 		Seed = std::bit_cast<int>(*skirmish_seed);

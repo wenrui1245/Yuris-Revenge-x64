@@ -6,6 +6,8 @@
 #include <optional>
 #include <string_view>
 
+struct AISlotsType;
+
 namespace SkirmishSeed {
 
 inline std::optional<std::uint32_t> Parse(std::string_view text)
@@ -17,5 +19,9 @@ inline std::optional<std::uint32_t> Parse(std::string_view text)
     if (result.ec != std::errc{} || result.ptr != end) return std::nullopt;
     return seed;
 }
+
+AISlotsType EmptyAISlots();
+void PrepareSlots(const AISlotsType& ai_slots, int country, int color, int start,
+    int team, std::optional<std::uint32_t> seed);
 
 } // namespace SkirmishSeed

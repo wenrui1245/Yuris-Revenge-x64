@@ -72,6 +72,7 @@
 #include <share.h>
 #include "geometry.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "dialog_paint_budget.h"
 #include "game_exit.h"
 #endif
 
@@ -153,6 +154,9 @@ void Ingame_Menu_Dialog(void)
 			}
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const DialogPaintBudget::Scope paintBudget(true);
+#endif
 		Pause_Scenario();
 		MouseCursor->Release_Mouse();
 		while (MouseCursor->Get_Mouse_State()) {

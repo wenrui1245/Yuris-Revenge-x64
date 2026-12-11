@@ -82,24 +82,55 @@ void * Movie_Lock_Surface(void)
 	return(buffptr);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void Movie_Request_Redraw(Surface const *surface)
+{
+	if (surface && surface == VisibleSurface && MainWindow
+		&& static_cast<DSurface const *>(surface)->Uses_Window_Presentation()) {
+		InvalidateRect(MainWindow, nullptr, FALSE);
+	}
+}
+
+void Movie_Blit_Frame(Surface const &surface, Rect const &source, Rect destination)
+{
+	if (!VisibleSurface || !MainWindow) return;
+
+	POINT origin{};
+	if (!DSurface::Client_To_Surface(MainWindow, &origin)) return;
+	destination.X += origin.x;
+	destination.Y += origin.y;
+	if (VisibleSurface->Blit_From(destination, surface, source)) {
+		Movie_Request_Redraw(VisibleSurface);
+	}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x005BF8B0
 bool Movie_Unlock_Surface(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Surface *surface = CurrentVQ->DrawSurface;
+	const bool unlocked = surface->Unlock();
+	if (unlocked) Movie_Request_Redraw(surface);
+	return unlocked;
+#else
 	return(CurrentVQ->DrawSurface->Unlock());
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005BF8C0
 void Movie_Blit_To_Screen(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Get_Option(OPTION_NO_BUFFER)) {
+		Movie_Blit_Frame(*CurrentVQ->DrawSurface, CurrentVQ->InitialRect, CurrentVQ->StretchRect);
+	}
+#else
 	RECT rect;
 
 	if (!Get_Option(OPTION_NO_BUFFER)) {
 		GetClientRect(MainWindow, &rect);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		DSurface::Client_To_Surface(MainWindow, (LPPOINT)&rect);
-#else
 		ClientToScreen(MainWindow, (LPPOINT)&rect);
-#endif
 
 		Rect area;
 		area.Set(rect.left + CurrentVQ->StretchRect.X, rect.top + CurrentVQ->StretchRect.Y,
@@ -111,12 +142,15 @@ void Movie_Blit_To_Screen(void)
 			CurrentVQ->InitialRect
 		);
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005BF950
 void Movie_Blit_Subtitled(void)
 {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	RECT rect;
+#endif
 
 	if (!Get_Option(OPTION_NO_BUFFER)) {
 		HiddenSurface->Blit_From(CurrentVQ->InitialRect, *CurrentVQ->DrawSurface, CurrentVQ->InitialRect);
@@ -132,12 +166,11 @@ void Movie_Blit_Subtitled(void)
 			HiddenSurface->Blit_From(dest, *sub, src, true, true);
 		}
 
-		GetClientRect(MainWindow, &rect);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		DSurface::Client_To_Surface(MainWindow, (LPPOINT)&rect);
+		Movie_Blit_Frame(*HiddenSurface, CurrentVQ->InitialRect, CurrentVQ->StretchRect);
 #else
+		GetClientRect(MainWindow, &rect);
 		ClientToScreen(MainWindow, (LPPOINT)&rect);
-#endif
 
 		Rect area;
 		area.Set(rect.left + CurrentVQ->StretchRect.X, rect.top + CurrentVQ->StretchRect.Y,
@@ -148,6 +181,7 @@ void Movie_Blit_Subtitled(void)
 			*HiddenSurface,
 			CurrentVQ->InitialRect
 		);
+#endif
 	}
 }
 

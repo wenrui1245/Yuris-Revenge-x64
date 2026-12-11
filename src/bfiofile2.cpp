@@ -326,17 +326,17 @@ void BinkHandle::FUN_00432C70(void)
 			int py = DestRect.Y + rc.top;
 			Draw_Frame(DrawSurface, px, py);
 		} else if (Draw_Frame(DrawSurface, DestRect.X, DestRect.Y)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Movie_Blit_Frame(*DrawSurface, DestRect, DestRect);
+#else
 			RECT rc;
 			GetClientRect(MainWindow, &rc);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			DSurface::Client_To_Surface(MainWindow, (POINT *)&rc);
-#else
 			ClientToScreen(MainWindow, (POINT *)&rc);
-#endif
 			Rect dest = DestRect;
 			dest.X += rc.left;
 			dest.Y += rc.top;
 			VisibleSurface->Blit_From(dest, *DrawSurface, DestRect, false, true);
+#endif
 		}
 		if (Keyboard->Check() != KN_NONE && Flag == false) {
 			if (Keyboard->Get() == (KN_ESC | KN_RLSE_BIT)) {
@@ -429,6 +429,9 @@ bool BinkHandle::Draw_Frame(Surface * surface, int x, int y)
 		}
 #endif
 		Draw_Subtitle(surface);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Movie_Request_Redraw(surface);
+#endif
 		StartFrame = Bink->FrameNum;
 		BinkNextFrame(Bink);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -488,6 +491,9 @@ void BinkHandle::Redraw_Frame(Surface * surface, int x, int y)
 	}
 #endif
 	Draw_Subtitle(surface);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Movie_Request_Redraw(surface);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004331F0
@@ -513,6 +519,9 @@ void BinkHandle::Copy_Frame(Surface * surface, int x, int y, bool subtitle)
 	}
 #endif
 	Draw_Subtitle(surface);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Movie_Request_Redraw(surface);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00433270

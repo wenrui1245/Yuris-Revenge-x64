@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "dx11_presenter.h"
+
+#include "dx11_frame_renderer.h"
+
+#include <dxgi1_4.h>
+
+#include <algorithm>
+#include <new>
+#include <utility>
+
+namespace YR::Display {
+namespace {
+
+using Microsoft::WRL::ComPtr;
+
+HRESULT CreateDevice(Dx11Driver preference, ID3D11Device** device, ID3D11DeviceContext** context)
+{
+    constexpr D3D_FEATURE_LEVEL levels[] = {
+        D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0,
+    };
+    const auto create = [&](D3D_DRIVER_TYPE kind) {
+        return D3D11CreateDevice(nullptr, kind, nullptr, D3D11_CREATE_DEVICE_SINGLETHREADED | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            levels, static_cast<UINT>(sizeof(levels) / sizeof(*levels)), D3D11_SDK_VERSION,
+            device, nullptr, context);
+    };
+    if (preference == Dx11Driver::WarpOnly) return create(D3D_DRIVER_TYPE_WARP);
+    const HRESULT result = create(D3D_DRIVER_TYPE_HARDWARE);
+    if (FAILED(result) && preference == Dx11Driver::HardwareThenWarp) {
+        return create(D3D_DRIVER_TYPE_WARP);
+    }
+    return result;
+}
+
+} // namespace
+
+struct Dx11Presenter::State {
+    HRESULT MakeTarget()
+    {
+        ComPtr<ID3D11Texture2D> backBuffer;
+        const HRESULT result = swapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.GetAddressOf()));
+        if (FAILED(result)) return result;
+        return device->CreateRenderTargetView(backBuffer.Get(), nullptr, target.GetAddressOf());
+    }
+
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    ComPtr<IDXGISwapChain1> swapChain;
+    ComPtr<ID3D11RenderTargetView> target;
+    Dx11FrameRenderer renderer;
+    UINT bufferWidth = 0;
+    UINT bufferHeight = 0;
+    bool minimized = false;
+};
+
+Dx11Presenter::Dx11Presenter() = default;
+Dx11Presenter::~Dx11Presenter()
+{
+    Reset();
+}
+
+HRESULT Dx11Presenter::Initialize(HWND window, Dx11Driver driver)
+{
+    if (!window || !IsWindow(window)) return E_INVALIDARG;
+    RECT client{};
+    if (!GetClientRect(window, &client)) {
+        const DWORD error = GetLastError();
+        return error ? HRESULT_FROM_WIN32(error) : E_FAIL;
+    }
+
+    // DXGI permits only one flip-model swap chain per HWND.
+    Reset();
+    std::unique_ptr<State> next(new (std::nothrow) State);
+    if (!next) return E_OUTOFMEMORY;
+    HRESULT result = CreateDevice(driver, next->device.GetAddressOf(), next->context.GetAddressOf());
+    if (FAILED(result)) return result;
+    result = next->renderer.Initialize(*next->device.Get());
+    if (FAILED(result)) return result;
+
+    ComPtr<IDXGIDevice> dxgiDevice;
+    result = next->device.As(&dxgiDevice);
+    if (FAILED(result)) return result;
+    ComPtr<IDXGIAdapter> adapter;
+    result = dxgiDevice->GetAdapter(adapter.GetAddressOf());
+    if (FAILED(result)) return result;
+    ComPtr<IDXGIFactory2> factory;
+    result = adapter->GetParent(IID_PPV_ARGS(factory.GetAddressOf()));
+    if (FAILED(result)) return result;
+
+    next->bufferWidth = static_cast<UINT>((std::max)(1L, client.right));
+    next->bufferHeight = static_cast<UINT>((std::max)(1L, client.bottom));
+    next->minimized = client.right <= 0 || client.bottom <= 0 || IsIconic(window);
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    desc.Width = next->bufferWidth;
+    desc.Height = next->bufferHeight;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 2;
+    desc.Scaling = DXGI_SCALING_STRETCH;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+
+    result = factory->CreateSwapChainForHwnd(next->device.Get(), window, &desc, nullptr, nullptr,
+        next->swapChain.GetAddressOf());
+    if (FAILED(result)) return result;
+    result = factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER);
+    if (FAILED(result)) return result;
+    result = next->MakeTarget();
+    if (FAILED(result)) return result;
+    state = std::move(next);
+    return S_OK;
+}
+
+HRESULT Dx11Presenter::Resize(std::uint32_t width, std::uint32_t height)
+{
+    if (!state) return E_UNEXPECTED;
+    if (width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
+        return E_INVALIDARG;
+    }
+    state->minimized = !width || !height;
+    if (state->minimized) return S_FALSE;
+
+    if (width != state->bufferWidth || height != state->bufferHeight) {
+        state->context->OMSetRenderTargets(0, nullptr, nullptr);
+        state->target.Reset();
+        const HRESULT result = state->swapChain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0);
+        if (FAILED(result)) {
+            state->MakeTarget();
+            return result;
+        }
+        state->bufferWidth = width;
+        state->bufferHeight = height;
+    }
+    return state->target ? S_OK : state->MakeTarget();
+}
+
+HRESULT Dx11Presenter::Submit(Rgb565FrameView frame)
+{
+    if (!state) return E_UNEXPECTED;
+    const HRESULT result = state->renderer.Upload(*state->device.Get(), *state->context.Get(), frame);
+    return FAILED(result) ? result : Redraw();
+}
+
+HRESULT Dx11Presenter::Redraw()
+{
+    if (!state) return E_UNEXPECTED;
+    if (state->minimized) return S_FALSE;
+    if (!state->target) return DXGI_ERROR_INVALID_CALL;
+    if (!state->renderer.Draw(*state->context.Get(), *state->target.Get(),
+        state->bufferWidth, state->bufferHeight)) {
+        return S_FALSE;
+    }
+    return state->swapChain->Present(1, 0);
+}
+
+void Dx11Presenter::Reset() noexcept
+{
+    if (!state) return;
+    // Flush deferred destruction so a new flip-model chain can use this HWND.
+    state->context->ClearState();
+    state->target.Reset();
+    state->swapChain.Reset();
+    state->context->Flush();
+    state.reset();
+}
+
+} // namespace YR::Display

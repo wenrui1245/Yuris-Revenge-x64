@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "dx11_presenter.h"
+
+#include <d3d11.h>
+#include <wrl/client.h>
+
+#include <vector>
+
+namespace YR::Display {
+
+class Dx11FrameRenderer {
+public:
+    HRESULT Initialize(ID3D11Device& device);
+    HRESULT Upload(ID3D11Device& device, ID3D11DeviceContext& context, Rgb565FrameView frame);
+    bool Draw(ID3D11DeviceContext& context, ID3D11RenderTargetView& target, UINT width, UINT height) const;
+
+private:
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> vertexShader;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> pixelShader;
+    Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> frameTexture;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> frameView;
+    std::vector<std::uint32_t> convertedPixels;
+    UINT frameWidth = 0;
+    UINT frameHeight = 0;
+};
+
+} // namespace YR::Display

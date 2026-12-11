@@ -15,6 +15,12 @@ class DSurface;
 class BSurface;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <cstdint>
+#include <vector>
+
+namespace WindowPresentation { struct FrameView; }
+
+WindowPresentation::FrameView Copy_Window_Frame(DSurface& surface, std::vector<std::uint16_t>& pixels);
 void Set_Mouse_Focus(bool focused);
 bool Stop_Mouse_Polling(void);
 void Paint_Window_Surface(DSurface &surface, HDC target, RECT const &area);

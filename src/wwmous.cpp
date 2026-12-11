@@ -18,9 +18,12 @@
 #include "win.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "mouse_worker.h"
+#include "display/window_presentation.h"
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <mutex>
+#include <new>
 #endif
 
 // SYNTHETIC: GAMEMD 0x007B84B0 SYMBOL
@@ -83,6 +86,44 @@ void Paint_Window_Surface(DSurface &surface, HDC target, RECT const &area)
 	Block_Mouse();
 	surface.Paint_Window(target, area);
 	Unblock_Mouse();
+}
+
+WindowPresentation::FrameView Copy_Window_Frame(DSurface& surface, std::vector<std::uint16_t>& pixels)
+{
+	const int width = surface.Get_Width();
+	const int height = surface.Get_Height();
+	if (width <= 0 || height <= 0) return {};
+
+	const auto row_bytes = static_cast<std::size_t>(width) * sizeof(std::uint16_t);
+	const auto count = static_cast<std::size_t>(width) * height;
+	if (count > pixels.max_size()) return {};
+	try {
+		pixels.resize(count);
+	} catch (const std::bad_alloc&) {
+		return {};
+	}
+
+	const HANDLE mutex = DAT_00B78168;
+	const DWORD wait = mutex ? WaitForSingleObject(mutex, 100) : WAIT_OBJECT_0;
+	if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) return {};
+
+	WindowPresentation::FrameView frame{};
+	if (const auto* data = static_cast<const char*>(surface.Lock())) {
+		const int pitch = surface.Stride();
+		if (surface.Bytes_Per_Pixel() == sizeof(std::uint16_t)
+			&& pitch > 0 && static_cast<std::size_t>(pitch) >= row_bytes) {
+			for (int y = 0; y < height; ++y) {
+				std::memcpy(pixels.data() + static_cast<std::size_t>(y) * width,
+					data + static_cast<std::size_t>(y) * pitch, row_bytes);
+			}
+			frame = {pixels.data(), width, height, row_bytes};
+		}
+		// A read-only unlock must not invalidate the window being painted.
+		const Rect unchanged(0, 0, 0, 0);
+		if (!surface.Unlock_Region(&unchanged)) frame = {};
+	}
+	if (mutex) ReleaseMutex(mutex);
+	return frame;
 }
 
 static void Poll_Mouse_Once(void *)
@@ -486,7 +527,8 @@ void WWMouseClass::Raw_Draw_Mouse(DSurface * surface, int xoffset, int yoffset)
 		if (surface == Surface) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (surface->Uses_Window_Presentation()) {
-				const Rect clip(0, 0, Rect0.Width, Rect0.Height);
+				const Rect clip = WindowPresentation::GameWindow.Is_Attached(hWnd)
+					? surface->Get_Rect() : Rect(0, 0, Rect0.Width, Rect0.Height);
 				if (surface->Lock()) {
 					Blit_Block(*surface, *MouseDrawer, mdata, Rect(0, 0, rect.Width, rect.Height), Point2D(rect.X, rect.Y), clip);
 					surface->Unlock_Region(&rect);
@@ -603,6 +645,14 @@ void WWMouseClass::Conditional_Show_Mouse(void)
 // FUNCTION: GAMEMD 0x007B9D90
 void WWMouseClass::Convert_Coordinate(int & x, int & y) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	POINT point{x, y};
+	if (WindowPresentation::GameWindow.Map_Screen_Point(hWnd, point)) {
+		x = point.x;
+		y = point.y;
+		return;
+	}
+#endif
 	x -= Rect0.X;
 	y -= Rect0.Y;
 	if (x < 0) x = 0;

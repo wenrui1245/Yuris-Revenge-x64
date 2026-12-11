@@ -5831,11 +5831,16 @@ void TechnoClass::FUN_00705860(Coord start, Coord end)
 	int dx = abs(end_point.X - start_point.X);
 	int dy = abs(end_point.Y - start_point.Y);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto * surface = dynamic_cast<DSurface *>(LogicalSurface);
+	if (!surface || surface->Bytes_Per_Pixel() != 2) return;
+#else
 	if (!LogicalSurface->Is_Direct_Draw()) {
 		return;
 	}
 
 	DSurface * surface = static_cast<DSurface *>(LogicalSurface);
+#endif
 	int r = NonCriticalRandomNumber(190, 270);
 	RGBClass color;
 	if (r > 255) {

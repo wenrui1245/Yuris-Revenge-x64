@@ -42,6 +42,7 @@
 #include <math.h>
 #include "geometry.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "display/window_presentation.h"
 #include "game_exit.h"
 #include "resource_ids.h"
 #include "window_data.h"
@@ -197,7 +198,27 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	LPARAM keyboard_position;
+	WindowPresentation::MappedPoint mouse{};
+	const POINTS client = MAKEPOINTS(lParam);
+	if (message >= WM_MOUSEMOVE && message <= WM_MBUTTONDBLCLK
+		&& WindowPresentation::GameWindow.Map_Client_Point(hwnd, {client.x, client.y}, mouse)) {
+		const bool press = message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK
+			|| message == WM_RBUTTONDOWN || message == WM_RBUTTONDBLCLK
+			|| message == WM_MBUTTONDOWN || message == WM_MBUTTONDBLCLK;
+		if (press && !mouse.inside) return 0;
+		LPARAM logical_position = MAKELPARAM(mouse.logical.x, mouse.logical.y);
+		Map.Message_Handler(hwnd, message, wParam, logical_position);
+		// Keyboard input maps the client position through WWMouseClass separately.
+		keyboard_position = MAKELPARAM(mouse.client.x, mouse.client.y);
+	} else {
+		Map.Message_Handler(hwnd, message, wParam, lParam);
+		keyboard_position = lParam;
+	}
+#else
 	Map.Message_Handler(hwnd, message, wParam, lParam);
+#endif
 
 	if (MainWindow) {
 		GetMenu(MainWindow);
@@ -214,6 +235,10 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 
 		case WM_PAINT:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (WindowPresentation::GameWindow.On_Paint(hwnd, [](auto& pixels) {
+				return VisibleSurface ? Copy_Window_Frame(*static_cast<DSurface*>(VisibleSurface), pixels)
+					: WindowPresentation::FrameView{};
+			})) return 0;
 			if (hwnd == MainWindow && VisibleSurface) {
 				auto *surface = static_cast<DSurface *>(VisibleSurface);
 				if (surface->Uses_Window_Presentation()) {
@@ -254,6 +279,12 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			ToolTips = new CCToolTip(hwnd);
 			break;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		case WM_SIZE:
+			WindowPresentation::GameWindow.On_Size(hwnd, wParam);
+			break;
+#endif
+
 		case WM_MOVE:
 			if (WindowedMode == true && MouseCursor != NULL) {
 				((WWMouseClass *)MouseCursor)->Calc_Confining_Rect();
@@ -263,6 +294,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 		case WM_DESTROY:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (MainWindow && hwnd != MainWindow) return DefWindowProc(hwnd, message, wParam, lParam);
+			WindowPresentation::GameWindow.Detach(hwnd);
 			UnregisterHotKey(hwnd, 1);
 			Game::hIMC = nullptr;
 			DAT_00B73560 = false;
@@ -343,7 +375,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (Keyboard && Keyboard->Message_Handler(hwnd, message, static_cast<UINT>(wParam), static_cast<LONG>(lParam))) {
+	if (Keyboard && Keyboard->Message_Handler(hwnd, message, static_cast<UINT>(wParam), static_cast<LONG>(keyboard_position))) {
 #else
 	if (Keyboard->Message_Handler(hwnd, message, wParam, lParam)) {
 #endif

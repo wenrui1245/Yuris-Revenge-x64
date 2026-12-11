@@ -61,6 +61,7 @@
 #include "geometry.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/game/frame_trace.h"
+void Trace_Startup(char const * stage, HRESULT result);
 #endif
 
 void __fastcall WideToCharString(char * dest, wchar_t const * src, int count);
@@ -578,7 +579,14 @@ bool Main_Loop(void)
 		Save_Game(name, description, 0);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool first_skirmish_frame = Frame == 0 && Session.Type == GAME_SKIRMISH && !Session.Play;
+	if (first_skirmish_frame) Trace_Startup("Skirmish frame 0: logic entered", S_OK);
+#endif
 	Logic.AI();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (first_skirmish_frame) Trace_Startup("Skirmish frame 0: logic returned", S_OK);
+#endif
 
 	int scroll = DAT_0082A030;
 	if (Keyboard->Down(Options.KeySelect1) || Keyboard->Down(Options.KeySelect2)) {
@@ -631,10 +639,16 @@ bool Main_Loop(void)
 		Process_Deferred_Deletion();
 		Planning_Update();
 		DAT_00ABCD58 = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (first_skirmish_frame) Trace_Startup("Skirmish frame 0: Main_Loop returned", S_OK);
+#endif
 		return !GameActive;
 	}
 
 	DAT_00ABCD58 = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (first_skirmish_frame) Trace_Startup("Skirmish frame 0: Main_Loop returned", S_OK);
+#endif
 	return true;
 }
 

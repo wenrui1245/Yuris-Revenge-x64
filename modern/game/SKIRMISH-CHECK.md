@@ -45,6 +45,8 @@ foreach ($trial in 'opening-a', 'opening-b') {
 
 每次从主菜单进入遭遇战，核对全部设置后开始。开局期间保持游戏在前台，让模拟自行运行几分钟，再从游戏菜单退出到桌面。比较器会检查两份文件是否有足够的完整帧。记录不足时重新运行并延长等待。每次进程只开一场，避免帧号从零重新开始。重复使用输出目录时给试验另取文件名，启动日志会在已有文件末尾追加。
 
+`YR_X64_STARTUP_TRACE` 也会记录遭遇战第 0 帧的阶段。正常顺序为 `logic entered`、`logic returned`、`sample complete`、`Main_Loop returned`。同时设置 `YR_X64_FRAME_TRACE` 并成功写完和刷新 `E` 尾行时，才会出现 `sample complete`。如果日志只有 `logic entered`，该次逻辑调用尚未返回。未激活或暂停时的提前返回不会写这组阶段。
+
 ## 比对开局
 
 ```powershell

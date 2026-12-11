@@ -7,7 +7,10 @@
 #include "logic.h"
 #include "object.h"
 #include "scenario.h"
+#include "session.h"
 #include <cstdlib>
+
+void Trace_Startup(char const * stage, HRESULT result);
 
 namespace GameTrace {
 namespace {
@@ -82,7 +85,11 @@ void Capture_Frame()
             return;
         }
     }
-    if (!writer.End()) output.Fail();
+    if (!writer.End()) {
+        output.Fail();
+    } else if (Frame == 0 && Session.Type == GAME_SKIRMISH && !Session.Play) {
+        Trace_Startup("Skirmish frame 0: sample complete", S_OK);
+    }
 }
 
 } // namespace GameTrace

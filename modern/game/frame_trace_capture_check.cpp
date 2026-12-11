@@ -8,8 +8,10 @@
 #include "house.h"
 #include "houstype.h"
 #include "logic.h"
+#include "mainloop.h"
 #include "rules.h"
 #include "scenario.h"
+#include "session.h"
 #include "unit.h"
 
 #include <cstdio>
@@ -70,6 +72,13 @@ int main(int argc, char** argv)
     static_assert(sizeof(void*) == 8 && RTTI_UNIT == 1);
     if (argc != 2) return 2;
     const std::string_view variant = argv[1];
+    if (variant == "inactive") {
+        Session.Type = GAME_SKIRMISH;
+        Session.Play = false;
+        Frame = 0;
+        GameActive = false;
+        return Main_Loop() && Frame == 0 ? 0 : 1;
+    }
     if (variant != "first" && variant != "relocated" && variant != "credits") return 2;
 
     // Force different addresses even if Windows reuses the image's ASLR base.
@@ -93,6 +102,8 @@ int main(int argc, char** argv)
         && Houses[0] == &match->human && Houses[1] == &match->ai;
     bool unchanged = false;
     if (linked) {
+        Session.Type = GAME_SKIRMISH;
+        Session.Play = false;
         Frame = 0;
         ScenarioCRC = 0x89abcdef;
         Seed = 12345;

@@ -36,10 +36,15 @@ $linkArgs = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO'
 if ($LASTEXITCODE) { throw 'Frame capture fixture link failed.' }
 
 $oldTrace = $env:YR_X64_FRAME_TRACE
+$oldStartupTrace = $env:YR_X64_STARTUP_TRACE
+$marker = 'Skirmish frame 0: sample complete: 0x00000000'
 try {
+    $startup = Join-Path $output 'first.startup.log'
+    [IO.File]::WriteAllBytes($startup, [byte[]]@())
     foreach ($variant in 'first', 'relocated', 'credits') {
         $trace = Join-Path $output "$variant.trace"
         $env:YR_X64_FRAME_TRACE = $trace
+        $env:YR_X64_STARTUP_TRACE = if ($variant -eq 'first') { $startup } else { $null }
         # A stale trace must never count if the child fails to open its output.
         [IO.File]::WriteAllBytes($trace, [byte[]]@())
         $capture = & $exe $variant
@@ -63,8 +68,38 @@ try {
         }
         Write-Output "$variant $capture"
     }
+    if (@(Get-Content -LiteralPath $startup | Where-Object { $_ -ceq $marker }).Count -ne 1) {
+        throw 'A successful sample must produce exactly one startup marker.'
+    }
+
+    # A regular file as parent forces the frame writer open to fail.
+    $blockedParent = Join-Path $output 'invalid-frame-output.parent'
+    [IO.File]::WriteAllBytes($blockedParent, [byte[]]@())
+    foreach ($variant in 'frame-disabled', 'frame-unopenable') {
+        $startup = Join-Path $output "$variant-$([Guid]::NewGuid()).startup.log"
+        $env:YR_X64_STARTUP_TRACE = $startup
+        $env:YR_X64_FRAME_TRACE = if ($variant -eq 'frame-unopenable') {
+            Join-Path $blockedParent 'invalid.trace'
+        } else { $null }
+
+        & $exe first | Out-Null
+        if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $startup)) {
+            throw "Unexpected frame capture result for $variant."
+        }
+        Write-Output "$variant produced no completion marker"
+    }
+
+    $stem = Join-Path $output "inactive-$([Guid]::NewGuid())"
+    $env:YR_X64_STARTUP_TRACE = "$stem.startup.log"
+    $env:YR_X64_FRAME_TRACE = "$stem.trace"
+    & $exe inactive
+    if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath "$stem.startup.log") -or (Test-Path -LiteralPath "$stem.trace")) {
+        throw 'An inactive skirmish tick must return without producing either trace.'
+    }
+    Write-Output 'inactive skirmish tick produced neither trace'
 } finally {
     $env:YR_X64_FRAME_TRACE = $oldTrace
+    $env:YR_X64_STARTUP_TRACE = $oldStartupTrace
 }
 
 $first = Join-Path $output 'first.trace'

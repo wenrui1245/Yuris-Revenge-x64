@@ -10,6 +10,9 @@
 #include "waypoint.h"
 #include "crc.h"
 #include "noinit.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "persiststream.h"
+#endif
 #include "sun.h"
 #include "tracker.h"
 #include "vector.h"
@@ -226,6 +229,32 @@ HRESULT STDMETHODCALLTYPE WaypointPathClass::GetClassID(CLSID * retval)
 // FUNCTION: GAMEMD 0x00763C70
 HRESULT STDMETHODCALLTYPE WaypointPathClass::Load(IStream *stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Clear();
+	HRESULT result = BASECLASS::Load(stream);
+	if (FAILED(result)) return result;
+
+	new (this) WaypointPathClass(NoInitClass());
+	// The native image includes the old vector address. Replace it before
+	// any read can fail and leave this path to be destroyed.
+	new (&Waypoints) DynamicVectorClass<WaypointClass>;
+
+	int count;
+	result = Read_Object_Count(stream, count);
+	try {
+		for (int index = 0; SUCCEEDED(result) && index < count; ++index) {
+			WaypointClass point;
+			result = Read_Exact(stream, &point, sizeof(point));
+			if (SUCCEEDED(result) && !Waypoints.Add(point)) {
+				result = E_OUTOFMEMORY;
+			}
+		}
+	} catch (const std::bad_alloc &) {
+		result = E_OUTOFMEMORY;
+	}
+	if (FAILED(result)) Clear();
+	return result;
+#else
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
 		new (this) WaypointPathClass(NoInitClass());
@@ -251,6 +280,7 @@ HRESULT STDMETHODCALLTYPE WaypointPathClass::Load(IStream *stream)
 		result = S_OK;
 	}
 	return(result);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00763D90

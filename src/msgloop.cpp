@@ -61,18 +61,26 @@ void Windows_Message_Handler(void)
 	const bool bounded_dialog = _ModelessDialogs.Count() != 0 &&
 		(!ScenarioActive || DialogPaintBudget::Scope::Active());
 	unsigned dialog_paints_remaining = 32;
-	while (dialog_paints_remaining != 0 && Peek_Windows_Message(&msg, NULL, 0, 0, 0)) {
-#else
-	while (Peek_Windows_Message(&msg, NULL, 0, 0, 0)) {
-#endif
-		if (!Get_Windows_Message(&msg, NULL, 0, 0)) {
+	bool timer_after_paints = false;
+	while (!timer_after_paints) {
+		if (dialog_paints_remaining == 0) {
+			// Invalidation can keep WM_PAINT available ahead of WM_TIMER.
+			// Let one overdue timer run before yielding to the dialog loop.
+			timer_after_paints = true;
+			if (!Peek_Windows_Message(&msg, NULL, WM_TIMER, WM_TIMER, PM_NOREMOVE)
+				|| msg.message != WM_TIMER || !Get_Windows_Message(&msg, NULL, WM_TIMER, WM_TIMER)) return;
+		} else if (!Peek_Windows_Message(&msg, NULL, 0, 0, 0)
+			|| !Get_Windows_Message(&msg, NULL, 0, 0)) {
 			return;
 		}
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (bounded_dialog && msg.message == WM_PAINT) {
 			--dialog_paints_remaining;
 		}
 #else
+	while (Peek_Windows_Message(&msg, NULL, 0, 0, 0)) {
+		if (!Get_Windows_Message(&msg, NULL, 0, 0)) {
+			return;
+		}
 		CopyProtection::DispatchLauncherMessage(&msg);
 #endif
 

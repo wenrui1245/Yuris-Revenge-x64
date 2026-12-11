@@ -2903,6 +2903,11 @@ void FootClass::Set_Coord(Coord const & coord)
 	} else {
 		BASECLASS::Set_Coord(coord);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (ParasiteEatingMe != NULL && ParasiteEatingMe->IsInLimbo) {
+		ParasiteEatingMe->Set_Coord(coord);
+	}
+#endif
 	if (moved && Techno_Type_Class()->OpenTopped) {
 		UpdatePassengerCoords();
 	}

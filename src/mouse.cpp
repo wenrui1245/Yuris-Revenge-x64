@@ -345,8 +345,16 @@ HRESULT MouseClass::Load(IStream * stream)
 			return(result);
 		}
 		for (i = 0; i < count; i++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			IUnknownPtr cell;
+			result = OleLoadFromStream(stream, IID_IUnknown, reinterpret_cast<void **>(&cell));
+			if (FAILED(result)) {
+				return(result);
+			}
+#else
 			LPVOID ptr;
 			OleLoadFromStream(stream, IID_IUnknown, &ptr);
+#endif
 		}
 
 		result = stream->Read(&count, sizeof(count), NULL);
@@ -457,7 +465,14 @@ HRESULT MouseClass::Save(IStream * stream)
 		while (cptr != NULL) {
 			Cell cell = cptr->CellID;
 			if (Is_Valid(cell)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				result = OleSaveToStream(cptr, stream);
+				if (FAILED(result)) {
+					return(result);
+				}
+#else
 				OleSaveToStream(cptr, stream);
+#endif
 				count--;
 			}
 			cptr = Iterate();

@@ -60,6 +60,8 @@ cmake --build --preset v145-x64 --target yr_game_x64
 
 Copy the rebuilt executable and `avcodec-62.dll`, `avformat-62.dll`, `avutil-60.dll`, `swresample-6.dll`, and `swscale-9.dll` from the SDK's `bin` directory into the game directory. A build with `FFmpeg_ROOT` unset skips Bink movies. [Native Bink build notes](modern/README.md)
 
+To package a build with the matching x64 FFmpeg runtime, double-click `package_x64.cmd` in the repository root. [Offline packaging](modern/OFFLINE-PACKAGE.md)
+
 ## Mod support
 
 Resource and INI mods use the game's normal file-loading paths. The experimental native extension host loads an x64 DLL selected through `YR_X64_EXTENSION`. The current C ABI provides startup, shutdown, logging, and an offline frame callback. DLL mods that target the original 32-bit engine need to be ported to the x64 ABI. [Extension setup and ABI](modern/README.md#native-x64-extension-host)

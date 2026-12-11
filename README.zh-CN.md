@@ -60,6 +60,8 @@ cmake --build --preset v145-x64 --target yr_game_x64
 
 将重新编译的主程序与 SDK 的 `bin` 中的 `avcodec-62.dll`、`avformat-62.dll`、`avutil-60.dll`、`swresample-6.dll` 和 `swscale-9.dll` 一起放入游戏目录。未配置 `FFmpeg_ROOT` 的构建会跳过 Bink 动画。 [原生 Bink 构建说明](modern/README.md)
 
+在仓库根目录双击 `package_x64.cmd`，即可将已编译的主程序和配套的 x64 FFmpeg DLL 一起打包。[离线打包说明](modern/OFFLINE-PACKAGE.md)
+
 ## MOD 支持
 
 资源和 INI 类 MOD 沿用游戏的资源读取入口。实验性的原生扩展宿主通过 `YR_X64_EXTENSION` 加载指定的 x64 DLL。目前的 C ABI 提供启动、关闭、日志和离线对局帧回调。面向原版 32 位引擎的 DLL MOD 需要移植到 x64 ABI。 [扩展配置和 ABI](modern/README.md#native-x64-extension-host)

@@ -4,7 +4,7 @@
 
 Yuri's Revenge x64 rebuilds the `gamemd.exe` engine from *Command & Conquer: Red Alert 2 — Yuri's Revenge* as a native Windows x64 program. The project uses Visual Studio 2026 and the MSVC v145 toolset. Its goals include native GPU rendering and a documented API for mods.
 
-The project currently builds a standalone `gamemd_x64.exe` for testing campaigns and skirmishes. The native GPU rendering backend is still under development. The current build uses the ported software renderer with DirectDraw and Windows window presentation.
+The project currently builds a standalone `gamemd_x64.exe` for testing campaigns and skirmishes. Direct3D 11 now presents the frame by default. Most game drawing still uses the ported software renderer; moving more of that work to the GPU remains in progress.
 
 ## Project developers
 
@@ -41,7 +41,9 @@ Regenerate the solution with the path to your installed game data.
 cmake --preset v145-x64 "-DYR_GAME_DATA_DIR=C:/Games/YurisRevenge"
 ```
 
-Open `build/v145-x64/yr_modern.slnx` in Visual Studio 2026, select **RelWithDebInfo | x64**, and press **F5**. The `yr_game_x64` startup project runs the executable from the build directory and reads MIX, INI, and other game files from `YR_GAME_DATA_DIR`. If `FFmpeg_ROOT` is configured, the debugger adds the SDK's `bin` directory to the process PATH.
+Open `YurisRevenge-x64.slnx` in the repository root with Visual Studio 2026, select **RelWithDebInfo | x64**, set `yr_game_x64` as the startup project, and press **F5**. This tracked solution references the CMake-generated game projects with relative paths. Run the configure command above after a fresh checkout or after cleaning `build`. The startup project runs the executable from the build directory and reads MIX, INI, and other game files from `YR_GAME_DATA_DIR`. If `FFmpeg_ROOT` is configured, the debugger adds the SDK's `bin` directory to the process PATH.
+
+To work with all automated test projects, open the generated `build/v145-x64/yr_modern.slnx` instead.
 
 ## Automatic builds
 

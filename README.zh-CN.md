@@ -43,6 +43,10 @@ cmake --preset v145-x64 "-DYR_GAME_DATA_DIR=C:/Games/YurisRevenge"
 
 在 Visual Studio 2026 中打开 `build/v145-x64/yr_modern.slnx`，选择 **RelWithDebInfo | x64**，按 **F5**。启动项目 `yr_game_x64` 直接运行构建目录里的主程序，从 `YR_GAME_DATA_DIR` 读取 MIX、INI 和其他游戏文件。配置了 `FFmpeg_ROOT` 时，调试器也会把 SDK 的 `bin` 目录加入进程的 PATH。
 
+## 自动构建
+
+每次推送都会通过 GitHub Actions 使用 VS2026/v145 自动构建 x64 程序并运行回归。成功后，在该次运行的 **Artifacts** 下载按日期命名的程序包（含匹配的 x64 FFmpeg DLL）和 PDB 调试符号，也可下载构建与测试日志。[自动构建说明](modern/CI.md)
+
 ## 运行游戏
 
 1. 将已安装的《尤里的复仇》1.001 游戏目录复制一份，保留原有 MIX 容器和其他资源。

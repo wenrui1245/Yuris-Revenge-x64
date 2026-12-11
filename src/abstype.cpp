@@ -11,6 +11,9 @@
 #include "stringtable.h"
 #include "vector.h"
 #include <cstdio>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <cstdint>
+#endif
 #include <math.h>
 #include "geometry.h"
 
@@ -52,8 +55,14 @@ AbstractTypeClass::AbstractTypeClass(char const * ininame) :
 	GivenName()
 {
 	if (ininame == NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		char pstr[17];
+		std::snprintf(pstr, sizeof(pstr), "%016llX",
+			static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(this)));
+#else
 		char pstr[16];
 		sprintf(pstr, "%08X", (unsigned int)this);
+#endif
 		IniName = TStringID<24>(pstr);
 	} else {
 		IniName = TStringID<24>(ininame);

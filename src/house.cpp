@@ -134,6 +134,14 @@ ThreatType __fastcall FUN_00645BB0(QuarryType quarry);
 // _$E192
 DynamicVectorClass<HouseClass::BuildChoiceClass *> HouseClass::BuildChoice;
 
+static inline bool Game_Options_Allow_Super_Weapons()
+{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Session.Type == GAME_NORMAL) return true;
+#endif
+	return Session.Options.SWAllowed;
+}
+
 // FUNCTION: GAMEMD 0x004F5190
 HouseClass::HouseClass(NoInitClass const & x) :
 	BASECLASS(x),
@@ -885,7 +893,7 @@ int HouseClass::Can_Build(ObjectTypeClass const * type, bool forced, bool includ
 
 		if (ttype->ForbiddenHouses != -1 && ((1 << Class->House) & ttype->ForbiddenHouses)) return(0);
 
-		if (!Session.Options.SWAllowed && ttype->Fetch_RTTI() == RTTI_BUILDINGTYPE) {
+		if (!Game_Options_Allow_Super_Weapons() && ttype->Fetch_RTTI() == RTTI_BUILDINGTYPE) {
 			BuildingTypeClass const * btype = (BuildingTypeClass const *)ttype;
 			if (btype->SuperWeapon != -1) {
 				if (!Rule->BuildTech.Is_In_List(btype) && SuperWeapon[btype->SuperWeapon]->Class->DisableableFromShell) return(0);
@@ -5524,6 +5532,9 @@ void HouseClass::Add_Anger(int level, HouseClass const * house)
 
 	for (i = 0; i < AngerNodes.Count(); i++) {
 		if (AngerNodes[i].House == house) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Session.Type != GAME_NORMAL && house->Class->IsMultiplayPassive) break;
+#endif
 			AngerNodes[i].Level += level;
 		}
 	}
@@ -5534,6 +5545,9 @@ void HouseClass::Add_Anger(int level, HouseClass const * house)
 	for (i = 0; i < AngerNodes.Count(); i++) {
 		HouseClass * enemy = AngerNodes[i].House;
 		if (AngerNodes[i].Level > maxanger && !enemy->IsDefeated) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Session.Type != GAME_NORMAL && enemy->Class->IsMultiplayPassive) continue;
+#endif
 			if (!Is_Ally(enemy)) {
 				maxanger = AngerNodes[i].Level;
 				mostangry = AngerNodes[i].House;
@@ -5694,7 +5708,7 @@ TechnoTypeClass const * HouseClass::FirstBuildableFromArray(DynamicVectorClass<B
 			if (b->RequiredHouses == -1 || (b->RequiredHouses & (1 << Class->House))) {
 				if (b->ForbiddenHouses == -1 || !(b->ForbiddenHouses & (1 << Class->House))) {
 					if (b->AIBasePlanningSide == -1 || b->AIBasePlanningSide == Class->Side) {
-						if (Session.Options.SWAllowed || b->SuperWeapon == -1) {
+						if (Game_Options_Allow_Super_Weapons() || b->SuperWeapon == -1) {
 							return(b);
 						}
 						if (Rule->BuildTech.Is_In_List(b)) {
@@ -5807,7 +5821,7 @@ void HouseClass::Make_Base_Nodes(void)
 		if (b->ForbiddenHouses != -1 && ((1 << Class->House) & b->ForbiddenHouses)) {
 			continue;
 		}
-		if (!Session.Options.SWAllowed && b->SuperWeapon != -1) {
+		if (!Game_Options_Allow_Super_Weapons() && b->SuperWeapon != -1) {
 			if (!Rule->BuildTech.Is_In_List(b) && SuperWeapon[b->SuperWeapon]->Class->DisableableFromShell) {
 				continue;
 			}
@@ -7501,7 +7515,7 @@ void HouseClass::Update_Present_Super_Weapons(void)
 				}
 
 				if (SuperWeapon[s]->Class->DisableableFromShell &&
-					!Session.Options.SWAllowed) {
+					!Game_Options_Allow_Super_Weapons()) {
 					present = false;
 				}
 
@@ -7573,7 +7587,7 @@ void HouseClass::AISupers(void)
 						if (found) break;
 					}
 				}
-				if (SuperWeapon[s]->Class->DisableableFromShell && !Session.Options.SWAllowed) continue;
+				if (SuperWeapon[s]->Class->DisableableFromShell && !Game_Options_Allow_Super_Weapons()) continue;
 				if (found) {
 					SuperWeapon[s]->Grant(false, this == PlayerPtr, Power_Fraction() < 1.0);
 					if (this == PlayerPtr) {

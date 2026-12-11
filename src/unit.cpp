@@ -933,8 +933,14 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 
 	if (!forced) {
 		TechnoClass * contact = FUN_0065AD30(0);
-		if (contact != NULL && contact->Fetch_RTTI() == RTTI_BUILDING && ((BuildingClass *)contact)->Class->IsWeaponsFactory) {
-			if (Map[Get_Coord()].Cell_Building() == contact) {
+		if (contact != NULL && contact->Fetch_RTTI() == RTTI_BUILDING) {
+			BuildingTypeClass const * factory = ((BuildingClass *)contact)->Class;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Exit protection belongs to land factories. A shipyard also uses IsWeaponsFactory.
+			if (factory->IsWeaponsFactory && !factory->Naval && Map[Get_Coord()].Cell_Building() == contact) {
+#else
+			if (factory->IsWeaponsFactory && Map[Get_Coord()].Cell_Building() == contact) {
+#endif
 				return(RESULT_NONE);
 			}
 		}

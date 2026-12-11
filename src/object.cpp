@@ -44,6 +44,11 @@
 #include "vector.h"
 #include "voc.h"
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <cstdint>
+#include <limits>
+#endif
+
 extern bool Debug_Map;
 
 // SYNTHETIC: GAMEMD 0x005F36F0 SYMBOL
@@ -1265,6 +1270,23 @@ int ObjectClass::Planar_Distance(AbstractClass const * target) const
 	return(dist);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static int Relative_Distance_Squared(Coord const & center, Coord const & target)
+{
+	const auto dx = static_cast<std::int64_t>(center.X) - target.X;
+	const auto dy = static_cast<std::int64_t>(center.Y) - target.Y;
+	constexpr int max_distance = std::numeric_limits<int>::max();
+	// An axis delta greater than floor(sqrt(INT_MAX)) already saturates the result.
+	constexpr int max_axis_delta = 46340;
+	if (dx < -max_axis_delta || dx > max_axis_delta ||
+		dy < -max_axis_delta || dy > max_axis_delta) {
+		return max_distance;
+	}
+	const auto distance = dx * dx + dy * dy;
+	return distance > max_distance ? max_distance : static_cast<int>(distance);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x005F6500
 int ObjectClass::Relative_Distance(AbstractClass const * target) const
 {
@@ -1274,16 +1296,24 @@ int ObjectClass::Relative_Distance(AbstractClass const * target) const
 
 	Coord center = Center_Coord();
 	Coord target_center = target->Center_Coord();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Relative_Distance_Squared(center, target_center);
+#else
 	Point2D pt(center.X - target_center.X, center.Y - target_center.Y);
 	return((pt.X * pt.X) + (pt.Y * pt.Y));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005F6560
 int ObjectClass::Relative_Distance(Coord const & coord) const
 {
 	Coord center = Center_Coord();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Relative_Distance_Squared(center, coord);
+#else
 	Point2D pt(center.X - coord.X, center.Y - coord.Y);
 	return((pt.X * pt.X) + (pt.Y * pt.Y));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005F65A0

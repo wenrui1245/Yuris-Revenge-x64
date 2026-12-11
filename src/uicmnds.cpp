@@ -277,7 +277,11 @@ void FUN_00730EA0(void)
 		for (int i = 0; i < count; i++) {
 			ObjectClass * object = CurrentObject[i];
 			if (object && (object->AbstractFlags & 1) && (object->Can_Player_Move() || object->Can_Player_Fire())) {
-				ok = ((TechnoClass *)object)->ClickedEvent(6);
+				TechnoClass * techno = (TechnoClass *)object;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (techno->Berzerk) continue;
+#endif
+				ok = techno->ClickedEvent(6);
 				if (!ok) {
 					return;
 				}

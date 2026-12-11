@@ -6514,6 +6514,12 @@ void TechnoClass::Detach(AbstractClass const * target, bool all)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Restore_Mission can assign the suspended target again.
+	if (SuspendedTarCom == target && clear_target) {
+		SuspendedTarCom = NULL;
+	}
+#endif
 	if (TarCom == target && clear_target) {
 		if (all || target->Owner_HouseClass() != House) {
 			Shorten_Targeting_Timer();
@@ -6528,9 +6534,11 @@ void TechnoClass::Detach(AbstractClass const * target, bool all)
 		}
 	}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	if (SuspendedTarCom == target && clear_target) {
 		SuspendedTarCom = NULL;
 	}
+#endif
 
 	if (House == target) {
 		House = NULL;

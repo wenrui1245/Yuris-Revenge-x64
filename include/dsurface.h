@@ -9,6 +9,10 @@
 #include "win.h"
 #include "xsurface.h"
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <memory>
+#endif
+
 enum DSurfaceColorMode {
 	COLORMODE_INVALID = -1,
 	COLORMODE_555,
@@ -36,6 +40,9 @@ class DSurface : public XSurface
 		static DSurface * Create_Primary(DSurface ** backsurface1=NULL);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Creates an off-screen RGB565 surface with a positive, byte-counted stride.
+		// A null return means invalid dimensions or allocation failure.
+		static DSurface * Create_Memory_Surface(int width, int height);
 		static BOOL Client_To_Surface(HWND window, POINT *point);
 		bool Uses_Window_Presentation() const;
 		void Present_Window_Frame() const;
@@ -68,7 +75,13 @@ class DSurface : public XSurface
 		virtual int Stride(void) const override;
 		bool In_Video_Ram(void) const {return(IsVideoRam);}
 
-		virtual bool Is_Direct_Draw(void) const override {return(true);}
+		virtual bool Is_Direct_Draw(void) const override {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			return !MemoryPixels;
+#else
+			return(true);
+#endif
+		}
 
 		virtual bool Can_Blit(void) const;
 
@@ -149,6 +162,8 @@ class DSurface : public XSurface
 	private:
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		DSurface(int width, int height, std::unique_ptr<unsigned short[]> pixels);
+		std::unique_ptr<unsigned short[]> MemoryPixels;
 		bool Read_Surface_Description();
 		void Invalidate_Window(Rect const *area = nullptr) const;
 #endif

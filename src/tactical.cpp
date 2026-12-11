@@ -1158,7 +1158,11 @@ void Tactical::Draw_Screen_Text(wchar_t const * text)
 			return;
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!CompositeSurface || CompositeSurface->Bytes_Per_Pixel() != 2) {
+#else
 	if (!CompositeSurface->Is_Direct_Draw()) {
+#endif
 		return;
 	}
 

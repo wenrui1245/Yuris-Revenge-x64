@@ -17,9 +17,95 @@
 #include "swap.h"
 #include <math.h>
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
+#include <new>
+#include <utility>
+
+namespace {
+
+struct BlitAxis {
+	std::int64_t origin;
+	int length;
+	int first;
+	int past;
+};
+
+BlitAxis Limit_Blit_Axis(int extent, int clip_origin, int clip_length, int position, int length)
+{
+	const std::int64_t origin = static_cast<std::int64_t>(clip_origin) + position;
+	const auto first = (std::max)({std::int64_t{0}, std::int64_t{clip_origin}, origin});
+	const auto past = (std::min)({std::int64_t{extent}, std::int64_t{clip_origin} + clip_length, origin + length});
+	if (past <= first) return {origin, length, 0, 0};
+	return {origin, length, static_cast<int>(first), static_cast<int>(past)};
+}
+
+std::int64_t Source_Coordinate(const BlitAxis & dest, const BlitAxis & source, int position)
+{
+	return source.origin + (position - dest.origin) * source.length / dest.length;
+}
+
+bool Blit_Scaled_Hicolor(Surface & dest, const Rect & dest_clip, const Rect & dest_rect,
+	const Surface & source, const Rect & source_clip, const Rect & source_rect, bool transparent)
+{
+	constexpr int bytes_per_pixel = sizeof(unsigned short);
+	if (dest.Bytes_Per_Pixel() != bytes_per_pixel || source.Bytes_Per_Pixel() != bytes_per_pixel) return false;
+
+	const auto dx = Limit_Blit_Axis(dest.Get_Width(), dest_clip.X, dest_clip.Width, dest_rect.X, dest_rect.Width);
+	const auto dy = Limit_Blit_Axis(dest.Get_Height(), dest_clip.Y, dest_clip.Height, dest_rect.Y, dest_rect.Height);
+	const auto sx = Limit_Blit_Axis(source.Get_Width(), source_clip.X, source_clip.Width, source_rect.X, source_rect.Width);
+	const auto sy = Limit_Blit_Axis(source.Get_Height(), source_clip.Y, source_clip.Height, source_rect.Y, source_rect.Height);
+	if (dx.first == dx.past || dy.first == dy.past || sx.first == sx.past || sy.first == sy.past) return false;
+
+	const auto * pixels = static_cast<const unsigned char *>(source.Lock());
+	if (!pixels) return false;
+	const int source_pitch = source.Stride();
+	std::unique_ptr<unsigned char[]> snapshot;
+	if (&source == &dest) {
+		// A scaled in-place copy may sample a pixel after its destination has overwritten it.
+		const auto size = static_cast<std::size_t>(source_pitch) * source.Get_Height();
+		snapshot.reset(new (std::nothrow) unsigned char[size]);
+		if (!snapshot) {
+			source.Unlock();
+			return false;
+		}
+		std::memcpy(snapshot.get(), pixels, size);
+		pixels = snapshot.get();
+	}
+
+	auto * dest_pixels = static_cast<unsigned char *>(dest.Lock());
+	if (!dest_pixels) {
+		source.Unlock();
+		return false;
+	}
+	const int dest_pitch = dest.Stride();
+	bool copied = false;
+	for (int y = dy.first; y < dy.past; ++y) {
+		const auto source_y = Source_Coordinate(dy, sy, y);
+		if (source_y < sy.first || source_y >= sy.past) continue;
+		const auto * source_row = pixels + static_cast<std::ptrdiff_t>(source_y) * source_pitch;
+		auto * dest_row = dest_pixels + static_cast<std::ptrdiff_t>(y) * dest_pitch;
+		for (int x = dx.first; x < dx.past; ++x) {
+			const auto source_x = Source_Coordinate(dx, sx, x);
+			if (source_x < sx.first || source_x >= sx.past) continue;
+			unsigned short color;
+			std::memcpy(&color, source_row + source_x * bytes_per_pixel, bytes_per_pixel);
+			if (!transparent || color != 0) {
+				std::memcpy(dest_row + x * bytes_per_pixel, &color, bytes_per_pixel);
+			}
+			copied = true;
+		}
+	}
+	const bool dest_unlocked = dest.Unlock();
+	const bool source_unlocked = source.Unlock();
+	return copied && dest_unlocked && source_unlocked;
+}
+
+} // namespace
 
 static bool Pixel_Lock_Released(HRESULT result)
 {
@@ -95,6 +181,30 @@ static bool Is_RGB565_Surface_Format(DDPIXELFORMAT const &format)
 	return (format.dwFlags & DDPF_RGB) && format.dwRGBBitCount == 16
 		&& format.dwRBitMask == RGB565RedMask && format.dwGBitMask == RGB565GreenMask
 		&& format.dwBBitMask == RGB565BlueMask;
+}
+
+DSurface * DSurface::Create_Memory_Surface(int width, int height)
+{
+	constexpr int bytes_per_pixel = sizeof(unsigned short);
+	constexpr int max_pixels = (std::numeric_limits<int>::max)() / bytes_per_pixel;
+	if (width <= 0 || height <= 0 || width > max_pixels / height) return nullptr;
+
+	auto pixels = std::unique_ptr<unsigned short[]>(
+		new (std::nothrow) unsigned short[static_cast<std::size_t>(width) * height]{});
+	if (!pixels) return nullptr;
+	return new (std::nothrow) DSurface(width, height, std::move(pixels));
+}
+
+DSurface::DSurface(int width, int height, std::unique_ptr<unsigned short[]> pixels) :
+	BASECLASS(width, height),
+	BytesPerPixel(sizeof(unsigned short)),
+	LockPtr(nullptr),
+	IsPrimary(false),
+	IsVideoRam(false),
+	SurfacePtr(nullptr),
+	Description(nullptr),
+	MemoryPixels(std::move(pixels))
+{
 }
 
 BOOL DSurface::Client_To_Surface(HWND window, POINT *point)
@@ -523,6 +633,7 @@ DSurface::DSurface(LPDIRECTDRAWSURFACE surfaceptr) :
 inline bool Restore_Surface(DSurface const * surface)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (surface->MemoryPixels) return true;
 	auto * native = surface->SurfacePtr;
 	if (!native || !surface->Description) return false;
 
@@ -579,7 +690,7 @@ HDC DSurface::GetDC(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	HDC hdc = nullptr;
-	if (Is_Locked() || !Restore_Surface(this) || SurfacePtr->GetDC(&hdc) != DD_OK || !hdc) {
+	if (!SurfacePtr || Is_Locked() || !Restore_Surface(this) || SurfacePtr->GetDC(&hdc) != DD_OK || !hdc) {
 		return nullptr;
 	}
 	LockedDC = hdc;
@@ -636,6 +747,7 @@ int DSurface::Bytes_Per_Pixel(void) const
 int DSurface::Stride(void) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (MemoryPixels) return Width * BytesPerPixel;
 	if (!Description) return 0;
 #endif
 	return(Description->lPitch);
@@ -647,6 +759,11 @@ void * DSurface::Lock(Point2D point) const
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (point.X < 0 || point.Y < 0 || point.X >= Width || point.Y >= Height
 		|| LockedDC || !Restore_Surface(this)) return nullptr;
+
+	if (MemoryPixels) {
+		BASECLASS::Lock();
+		return MemoryPixels.get() + static_cast<std::size_t>(point.Y) * Width + point.X;
+	}
 
 	if (LockCount == 0) {
 		DDSURFACEDESC desc{};
@@ -694,7 +811,7 @@ bool DSurface::Can_Lock(int x, int y) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (x < 0 || y < 0 || x >= Width || y >= Height || LockedDC || !Restore_Surface(this)) return false;
-	if (LockCount != 0) return true;
+	if (MemoryPixels || LockCount != 0) return true;
 
 	DDSURFACEDESC desc{};
 	desc.dwSize = sizeof(desc);
@@ -719,6 +836,7 @@ bool DSurface::Can_Lock(int x, int y) const
 bool DSurface::Can_Blit(void) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (MemoryPixels) return true;
 	if (!SurfacePtr) return false;
 #endif
 	return(SurfacePtr->GetBltStatus(DDGBS_CANBLT) == DD_OK);
@@ -734,7 +852,7 @@ bool DSurface::Unlock(void) const
 bool DSurface::Unlock_Region(Rect const *changed) const
 {
 	if (!LockCount || LockedDC) return false;
-	if (LockCount == 1) {
+	if (LockCount == 1 && SurfacePtr) {
 		if (!Pixel_Lock_Released(SurfacePtr->Unlock(LockPtr))) return false;
 		LockPtr = nullptr;
 	}
@@ -778,7 +896,13 @@ bool DSurface::Blit_From(Rect const & dcliprect, Rect const & destrect, Surface 
 {
 	if (!dcliprect.Is_Valid() || !scliprect.Is_Valid() || !destrect.Is_Valid() || !sourcerect.Is_Valid()) return(false);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	bool use_xsurface = !ssource.Is_Direct_Draw() || Is_Locked() || ssource.Is_Locked() || trans
+	if (destrect.Width != sourcerect.Width || destrect.Height != sourcerect.Height) {
+		const auto * source = dynamic_cast<const DSurface *>(&ssource);
+		if (MemoryPixels || (source && source->MemoryPixels)) {
+			return Blit_Scaled_Hicolor(*this, dcliprect, destrect, ssource, scliprect, sourcerect, trans);
+		}
+	}
+	bool use_xsurface = MemoryPixels || !ssource.Is_Direct_Draw() || Is_Locked() || ssource.Is_Locked() || trans
 		|| Bytes_Per_Pixel() != ssource.Bytes_Per_Pixel();
 #else
 	bool use_xsurface = false;
@@ -849,6 +973,9 @@ bool DSurface::Fill_Rect(Rect const & fillrect, int color)
 // FUNCTION: GAMEMD 0x004BB620
 bool DSurface::Fill_Rect(Rect const & cliprect, Rect const & fillrect, int color)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (MemoryPixels) return BASECLASS::Fill_Rect(cliprect, fillrect, color);
+#endif
 	if (SurfacePtr == NULL || !fillrect.Is_Valid()) return(false);
 
 	if (!AllowHWFill || Is_Locked() || !DSurface::Can_Blit()) {

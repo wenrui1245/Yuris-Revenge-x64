@@ -18,6 +18,7 @@
 #include <math.h>
 #if defined(YR_X64_DX11)
 #include "display/game_display.h"
+#include "game/gpu_sprite_batch.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include <algorithm>
@@ -415,6 +416,9 @@ DSurface::DSurface(int width, int height, unsigned char system_memory, bool devi
 // FUNCTION: GAMEMD 0x004BA6B0
 DSurface::~DSurface(void)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::Forget_Sprite_Surface(this);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (Uses_Window_Presentation()) {
 		WindowSurface = nullptr;
@@ -834,6 +838,9 @@ void * DSurface::Lock(Point2D point) const
 		|| LockedDC || !Restore_Surface(this)) return nullptr;
 
 	if (MemoryPixels) {
+#if defined(YR_X64_DX11)
+		YR::Display::Flush_Before_Surface_Access(this);
+#endif
 		BASECLASS::Lock();
 		return MemoryPixels.get() + static_cast<std::size_t>(point.Y) * Width + point.X;
 	}
@@ -1115,6 +1122,9 @@ bool DSurface::Fill_Rect_Trans(Rect const & xcliprect, const RGBClass & color, u
 	g_mask <<= (unsigned short)GreenRight;
 	b_mask <<= (unsigned short)BlueRight;
 
+#if defined(YR_X64_DX11)
+	YR::Display::SpriteAccessScope access(this, cliprect);
+#endif
 	unsigned short *ptr = (unsigned short *)Lock(cliprect.Top_Left());
 	if (ptr == NULL) {
 		return(false);

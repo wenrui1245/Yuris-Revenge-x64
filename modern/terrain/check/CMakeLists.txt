@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Standalone software tile draw check, from x64 Developer PowerShell:
+# Standalone software and DX11 tile draw checks, from x64 Developer PowerShell:
 # cmake -S modern/terrain/check -B build/draw-tile-check -A x64 -DTIBSUN_CODE_DIR=<pinned-code>
 # cmake --build build/draw-tile-check --config Release
 # ctest --test-dir build/draw-tile-check -C Release --output-on-failure
@@ -130,7 +130,11 @@ set(terrain_sources
     "${repo}/src/blit.cpp")
 add_executable(yr_draw_tile_check draw_tile_check.cpp ${terrain_sources})
 add_executable(yr_viewport_check viewport_check.cpp ${terrain_sources} "${repo}/modern/shroud_blit.cpp")
-foreach(target IN ITEMS yr_draw_tile_check yr_viewport_check)
+add_executable(yr_dx11_tile_check draw_tile_check.cpp dx11_tile_check.cpp ${terrain_sources}
+    "${repo}/modern/display/dx11_sprite_raster.cpp")
+target_compile_definitions(yr_dx11_tile_check PRIVATE YR_DX11_TILE_CHECK)
+target_link_libraries(yr_dx11_tile_check PRIVATE d3d11 d3dcompiler)
+foreach(target IN ITEMS yr_draw_tile_check yr_viewport_check yr_dx11_tile_check)
     target_compile_features(${target} PRIVATE cxx_std_20)
     target_compile_definitions(${target} PRIVATE
         WIN32 YR_MODERN_BUILD NDEBUG _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
@@ -144,5 +148,11 @@ foreach(case IN ITEMS crop alpha-wrap depth-wrap extra without-depth)
     add_test(NAME yr_draw_tile_${case} COMMAND yr_draw_tile_check ${case})
     set_tests_properties(yr_draw_tile_${case} PROPERTIES TIMEOUT 15)
 endforeach()
+foreach(case IN ITEMS crop alpha-wrap depth-wrap plain-diamond depth-rules coverage)
+    add_test(NAME yr_dx11_tile_${case} COMMAND yr_dx11_tile_check ${case})
+    set_tests_properties(yr_dx11_tile_${case} PROPERTIES TIMEOUT 30)
+endforeach()
+add_test(NAME yr_dx11_tile_hardware COMMAND yr_dx11_tile_check hardware)
+set_tests_properties(yr_dx11_tile_hardware PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)
 add_test(NAME yr_viewport_check COMMAND yr_viewport_check)
 set_tests_properties(yr_viewport_check PROPERTIES TIMEOUT 15)

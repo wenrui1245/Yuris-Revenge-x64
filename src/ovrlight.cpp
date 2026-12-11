@@ -20,6 +20,10 @@
 #include "surface.h"
 #include "tactical.h"
 
+#if defined(YR_X64_DX11)
+#include "game/gpu_sprite_batch.h"
+#endif
+
 // SYNTHETIC: GAMEMD 0x005FEFC0 SYMBOL
 // _$E2
 // SYNTHETIC: GAMEMD 0x005FEFF0 SYMBOL
@@ -211,6 +215,12 @@ void SpotLightClass::Draw_It(void)
 			bool overlapped = false;
 			Rect srect(0, 0, 255, 127);
 			Rect scliprect(0, 0, 255, 127);
+#if defined(YR_X64_DX11)
+			if (flags == 0 && SpotLightColorMode == COLORMODE_565 &&
+				YR::Display::Try_Queue_Spotlight(*dsurf, dcliprect, drect, *ssurf, scliprect, srect)) {
+				return;
+			}
+#endif
 			void * dbuffer;
 			void * sbuffer;
 			if (XSurface::Prep_For_Blit(*dsurf, dcliprect, drect, *ssurf, scliprect, srect, overlapped, dbuffer, sbuffer)) {

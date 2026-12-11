@@ -32,6 +32,40 @@ float4 PS(Vertex input) : SV_TARGET {
 }
 )";
 
+constexpr char SpriteSceneShader[] = R"(
+StructuredBuffer<uint> packedScene : register(t0);
+cbuffer SceneViewport : register(b0) {
+    uint2 sceneSize;
+    uint2 viewportOrigin;
+    uint2 viewportSize;
+    uint2 padding;
+};
+
+float4 PS(float4 position : SV_POSITION) : SV_TARGET {
+    uint2 clientPixel = uint2(position.xy) - viewportOrigin;
+    uint2 scenePixel = ((clientPixel * 2u + 1u) * sceneSize) / (viewportSize * 2u);
+    uint color = packedScene[scenePixel.y * sceneSize.x + scenePixel.x];
+    uint red = (color >> 11) & 31u;
+    uint green = (color >> 5) & 63u;
+    uint blue = color & 31u;
+    uint3 rgb = uint3((red << 3) | (red >> 2), (green << 2) | (green >> 4),
+        (blue << 3) | (blue >> 2));
+    return float4(float3(rgb) / 255.0f, 1.0f);
+}
+)";
+
+struct SceneViewportConstants {
+    UINT sceneWidth;
+    UINT sceneHeight;
+    UINT left;
+    UINT top;
+    UINT width;
+    UINT height;
+    UINT padding[2];
+};
+
+static_assert(sizeof(SceneViewportConstants) == 32);
+
 HRESULT CompileShader(const char* entry, const char* target, ID3DBlob** shader)
 {
     return D3DCompile(FrameShader, sizeof(FrameShader) - 1, "DX11 frame", nullptr, nullptr,
@@ -64,6 +98,18 @@ D3D11_VIEWPORT FitViewport(UINT width, UINT height, UINT sourceWidth, UINT sourc
         float(scaledWidth), float(scaledHeight), 0.0f, 1.0f};
 }
 
+void PrepareDraw(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
+    const D3D11_VIEWPORT& viewport, ID3D11VertexShader* vertex)
+{
+    constexpr float black[] = {0.0f, 0.0f, 0.0f, 1.0f};
+    context.ClearRenderTargetView(&target, black);
+    ID3D11RenderTargetView* output = &target;
+    context.OMSetRenderTargets(1, &output, nullptr);
+    context.RSSetViewports(1, &viewport);
+    context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context.VSSetShader(vertex, nullptr, 0);
+}
+
 } // namespace
 
 HRESULT Dx11FrameRenderer::Initialize(ID3D11Device& device)
@@ -88,7 +134,30 @@ HRESULT Dx11FrameRenderer::Initialize(ID3D11Device& device)
     desc.MaxAnisotropy = 1;
     desc.ComparisonFunc = D3D11_COMPARISON_NEVER;
     desc.MaxLOD = D3D11_FLOAT32_MAX;
-    return device.CreateSamplerState(&desc, sampler.GetAddressOf());
+    result = device.CreateSamplerState(&desc, sampler.GetAddressOf());
+    if (FAILED(result)) return result;
+
+    // The normal presenter supports feature level 10. The indexed scene shader
+    // is optional, so failure here leaves the software frame presenter active.
+    if (device.GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0) {
+        ComPtr<ID3DBlob> spriteCode;
+        ComPtr<ID3D11PixelShader> spriteShader;
+        ComPtr<ID3D11Buffer> viewportBuffer;
+        D3D11_BUFFER_DESC viewportDesc{};
+        viewportDesc.ByteWidth = sizeof(SceneViewportConstants);
+        viewportDesc.Usage = D3D11_USAGE_DEFAULT;
+        viewportDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        if (SUCCEEDED(D3DCompile(SpriteSceneShader, sizeof(SpriteSceneShader) - 1, "DX11 sprite scene",
+                nullptr, nullptr, "PS", "ps_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0,
+                spriteCode.GetAddressOf(), nullptr))
+            && SUCCEEDED(device.CreatePixelShader(spriteCode->GetBufferPointer(),
+                spriteCode->GetBufferSize(), nullptr, spriteShader.GetAddressOf()))
+            && SUCCEEDED(device.CreateBuffer(&viewportDesc, nullptr, viewportBuffer.GetAddressOf()))) {
+            spritePixelShader = std::move(spriteShader);
+            spriteDimensions = std::move(viewportBuffer);
+        }
+    }
+    return S_OK;
 }
 
 HRESULT Dx11FrameRenderer::Upload(ID3D11Device& device, ID3D11DeviceContext& context,
@@ -151,20 +220,43 @@ bool Dx11FrameRenderer::Draw(ID3D11DeviceContext& context, ID3D11RenderTargetVie
 {
     if (!frameView || !width || !height) return false;
 
-    constexpr float black[] = {0.0f, 0.0f, 0.0f, 1.0f};
-    context.ClearRenderTargetView(&target, black);
-    ID3D11RenderTargetView* output = &target;
-    context.OMSetRenderTargets(1, &output, nullptr);
     const auto viewport = FitViewport(width, height, frameWidth, frameHeight);
-    context.RSSetViewports(1, &viewport);
-    context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    context.VSSetShader(vertexShader.Get(), nullptr, 0);
+    PrepareDraw(context, target, viewport, vertexShader.Get());
     context.PSSetShader(pixelShader.Get(), nullptr, 0);
     auto* input = frameView.Get();
     auto* filter = sampler.Get();
     context.PSSetShaderResources(0, 1, &input);
     context.PSSetSamplers(0, 1, &filter);
     context.Draw(3, 0);
+    return true;
+}
+
+bool Dx11FrameRenderer::Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
+    UINT clientWidth, UINT clientHeight, ID3D11ShaderResourceView& pixels,
+    UINT sceneWidth, UINT sceneHeight) const
+{
+    if (!spritePixelShader || !spriteDimensions || !clientWidth || !clientHeight
+        || !sceneWidth || !sceneHeight) return false;
+
+    const auto viewport = FitViewport(clientWidth, clientHeight, sceneWidth, sceneHeight);
+    const SceneViewportConstants constants{
+        sceneWidth, sceneHeight,
+        static_cast<UINT>(viewport.TopLeftX), static_cast<UINT>(viewport.TopLeftY),
+        static_cast<UINT>(viewport.Width), static_cast<UINT>(viewport.Height), {},
+    };
+    context.UpdateSubresource(spriteDimensions.Get(), 0, nullptr, &constants, 0, 0);
+    PrepareDraw(context, target, viewport, vertexShader.Get());
+    context.PSSetShader(spritePixelShader.Get(), nullptr, 0);
+    context.PSSetConstantBuffers(0, 1, spriteDimensions.GetAddressOf());
+    auto* input = &pixels;
+    context.PSSetShaderResources(0, 1, &input);
+    context.Draw(3, 0);
+
+    // A subsequent sprite batch writes the same buffer as a compute UAV.
+    ID3D11ShaderResourceView* nullView = nullptr;
+    context.PSSetShaderResources(0, 1, &nullView);
+    ID3D11Buffer* nullBuffer = nullptr;
+    context.PSSetConstantBuffers(0, 1, &nullBuffer);
     return true;
 }
 

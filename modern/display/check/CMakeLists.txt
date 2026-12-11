@@ -10,7 +10,9 @@ enable_testing()
 add_executable(yr_dx11_presenter_check
     dx11_presenter_check.cpp
     ../dx11_presenter.cpp
-    ../dx11_frame_renderer.cpp)
+    ../dx11_frame_renderer.cpp
+    ../dx11_sprite_raster.cpp
+    ../../spotlight_brighten.cpp)
 target_compile_features(yr_dx11_presenter_check PRIVATE cxx_std_20)
 target_compile_definitions(yr_dx11_presenter_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(yr_dx11_presenter_check PRIVATE d3d11 dxgi d3dcompiler user32)
@@ -18,3 +20,39 @@ target_link_libraries(yr_dx11_presenter_check PRIVATE d3d11 dxgi d3dcompiler use
 add_test(NAME dx11_warp COMMAND yr_dx11_presenter_check warp)
 add_test(NAME dx11_hardware COMMAND yr_dx11_presenter_check hardware)
 set_tests_properties(dx11_hardware PROPERTIES SKIP_RETURN_CODE 77)
+
+# Supply the pinned TibSun code directory to compare against the engine blitter.
+if(TIBSUN_CODE_DIR)
+    get_filename_component(repo "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
+    if(NOT EXISTS "${TIBSUN_CODE_DIR}/always.h")
+        message(FATAL_ERROR "Set TIBSUN_CODE_DIR to the pinned TibSun code directory.")
+    endif()
+
+    set(headers "${CMAKE_CURRENT_BINARY_DIR}/legacy-headers")
+    file(GLOB_RECURSE legacy_headers CONFIGURE_DEPENDS RELATIVE "${TIBSUN_CODE_DIR}"
+        "${TIBSUN_CODE_DIR}/*.h" "${TIBSUN_CODE_DIR}/*.hh" "${TIBSUN_CODE_DIR}/*.hpp" "${TIBSUN_CODE_DIR}/*.inl")
+    foreach(header IN LISTS legacy_headers)
+        if(NOT EXISTS "${repo}/include/${header}" AND NOT header STREQUAL "always.h")
+            configure_file("${TIBSUN_CODE_DIR}/${header}" "${headers}/${header}" COPYONLY)
+        endif()
+    endforeach()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${TIBSUN_CODE_DIR}/always.h")
+    file(READ "${TIBSUN_CODE_DIR}/always.h" always)
+    string(REPLACE "#define override" "// Native C++ override" always "${always}")
+    file(CONFIGURE OUTPUT "${headers}/always.h" CONTENT "${always}" @ONLY)
+
+    add_executable(yr_dx11_clipped_sprite_check dx11_clipped_sprite_check.cpp ../dx11_sprite_raster.cpp
+        "${repo}/src/abuffer.cpp" "${repo}/src/alphalighting.cpp" "${repo}/src/blit.cpp"
+        "${repo}/src/buff.cpp" "${repo}/src/xsurface.cpp" "${repo}/src/zbuffer.cpp")
+    target_compile_features(yr_dx11_clipped_sprite_check PRIVATE cxx_std_20)
+    target_compile_definitions(yr_dx11_clipped_sprite_check PRIVATE
+        WIN32 YR_MODERN_BUILD NDEBUG _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
+    target_include_directories(yr_dx11_clipped_sprite_check PRIVATE "${repo}/include" "${headers}" "${repo}/modern")
+    target_compile_options(yr_dx11_clipped_sprite_check PRIVATE /Gy /Zc:inline /Zc:strictStrings-)
+    target_link_options(yr_dx11_clipped_sprite_check PRIVATE /OPT:REF)
+    target_link_libraries(yr_dx11_clipped_sprite_check PRIVATE d3d11 d3dcompiler)
+
+    add_test(NAME dx11_clipped_sprite_warp COMMAND yr_dx11_clipped_sprite_check warp)
+    add_test(NAME dx11_clipped_sprite_hardware COMMAND yr_dx11_clipped_sprite_check hardware)
+    set_tests_properties(dx11_clipped_sprite_hardware PROPERTIES SKIP_RETURN_CODE 77)
+endif()

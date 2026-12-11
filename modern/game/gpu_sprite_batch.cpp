@@ -1,0 +1,976 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "always.h"
+#include "game/gpu_sprite_batch.h"
+
+#include "display/dx11_sprite_raster.h"
+#include "game/gpu_sprite_coverage.h"
+#include "display/game_display.h"
+#include "display/dx11_presenter.h"
+#include "spotlight_brighten.h"
+#include "blitblit.h"
+#include "surface.h"
+#include "xsurface.h"
+#include "_surface.h"
+
+#include <d3d11.h>
+#include <dxgi.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <new>
+#include <vector>
+
+extern HANDLE DAT_00B78168;
+
+namespace YR::Display {
+namespace {
+
+struct PendingDraw {
+    SpriteRasterCommand command;
+    Surface* dest;
+    unsigned short* destPixels;
+    int pitch;
+    unsigned short* depth;
+    int depthStride;
+    unsigned short* alpha;
+    int alphaStride;
+    Surface* copy = nullptr;
+    int copyX = 0;
+    int copyY = 0;
+    bool replay = false;
+};
+
+struct SpriteTables {
+    const unsigned short* source;
+    unsigned offset;
+    int size;
+    std::vector<unsigned short> values;
+};
+
+struct Batch {
+    const Surface* surface = nullptr;
+    const Surface* terrainSurface = nullptr;
+    bool frameActive = false;
+    bool capturing = false;
+    bool capturingTerrain = false;
+    ID3D11Device* device = nullptr;
+    ID3D11DeviceContext* context = nullptr;
+    Microsoft::WRL::ComPtr<ID3D11Device> checkedDevice;
+    bool hardware = false;
+    std::vector<PendingDraw> pending;
+    std::vector<SpriteRasterRow> rows;
+    std::vector<unsigned> bytes;
+    std::vector<unsigned> tables;
+    std::vector<SpriteTables> lookups;
+};
+
+struct PublishedScene {
+    Surface* surface = nullptr;
+    unsigned width = 0;
+    unsigned height = 0;
+    bool uploaded = false;
+    std::size_t foreground = 0;
+    std::size_t foregroundLit = 0;
+    std::size_t terrain = 0;
+    std::vector<SpriteRasterCommand> commands;
+    std::vector<SpriteRasterRow> rows;
+    std::vector<unsigned> bytes;
+    std::vector<unsigned> tables;
+    std::vector<unsigned> pixels;
+    std::vector<unsigned> alpha;
+    std::vector<unsigned short> fallback;
+};
+
+// Scene capture and the tactical software surfaces belong to the game thread.
+thread_local Batch batch;
+
+struct BatchAppend {
+    const unsigned firstRow = static_cast<unsigned>(batch.rows.size());
+    const std::size_t bytesBefore = batch.bytes.size();
+    const std::size_t tablesBefore = batch.tables.size();
+    const std::size_t lookupsBefore = batch.lookups.size();
+    bool committed = false;
+
+    ~BatchAppend()
+    {
+        if (committed) return;
+        batch.rows.resize(firstRow);
+        batch.bytes.resize(bytesBefore);
+        batch.tables.resize(tablesBefore);
+        batch.lookups.resize(lookupsBefore);
+    }
+};
+
+thread_local const SpriteLockScope* lockScope = nullptr;
+thread_local const SpriteCopyScope* copyScope = nullptr;
+// The window paint and mouse polling paths share this copy under the mouse mutex.
+PublishedScene published;
+
+bool Acquire_Mouse_Mutex(void*& mutex, DWORD timeout)
+{
+    mutex = DAT_00B78168;
+    if (!mutex) return true;
+    const auto wait = WaitForSingleObject(mutex, timeout);
+    if (wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED) return true;
+    mutex = nullptr;
+    return false;
+}
+
+bool Contains(const Rect& outer, const Rect& inner)
+{
+    return outer.Is_Valid() && inner.Is_Valid() && inner.X >= outer.X && inner.Y >= outer.Y &&
+        inner.Width <= outer.Width - (inner.X - outer.X) &&
+        inner.Height <= outer.Height - (inner.Y - outer.Y);
+}
+
+Rect Bounds(const SpriteRasterCommand& command)
+{
+    return {command.x, command.y, command.width, command.height};
+}
+
+Rect Bounds_On(const PendingDraw& pending, const Surface* surface)
+{
+    if (surface == pending.dest) return Bounds(pending.command);
+    if (surface && surface == pending.copy) {
+        return {pending.copyX, pending.copyY, pending.command.width, pending.command.height};
+    }
+    return {0, 0, 0, 0};
+}
+
+template<class Row>
+struct Coverage {
+    TerrainRect bounds;
+    const Row* rows = nullptr;
+};
+
+Coverage<SpriteRasterRow> Rect_Coverage(const Rect& area)
+{
+    return {{area.X, area.Y, area.Width, area.Height}};
+}
+
+Coverage<SpriteRasterRow> Coverage_On(const PendingDraw& pending, const Surface* surface)
+{
+    auto coverage = Rect_Coverage(Bounds_On(pending, surface));
+    if (Is_Terrain(pending.command.mode)) coverage.rows = batch.rows.data() + pending.command.firstRow;
+    return coverage;
+}
+
+template<class FirstRow, class SecondRow>
+bool Overlaps(const Coverage<FirstRow>& first, const Coverage<SecondRow>& second)
+{
+    return Scene_Coverage_Overlaps(first.bounds, first.rows, second.bounds, second.rows);
+}
+
+void Clear_Batch()
+{
+    batch.pending.clear();
+    batch.rows.clear();
+    batch.bytes.clear();
+    batch.tables.clear();
+    batch.lookups.clear();
+}
+
+bool Hardware_Device()
+{
+    if (batch.checkedDevice.Get() != batch.device) {
+        batch.checkedDevice = batch.device;
+        batch.hardware = false;
+        Microsoft::WRL::ComPtr<IDXGIDevice> dxgi;
+        Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter1;
+        DXGI_ADAPTER_DESC1 description{};
+        if (SUCCEEDED(batch.checkedDevice.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(&adapter)) &&
+            SUCCEEDED(adapter.As(&adapter1)) && SUCCEEDED(adapter1->GetDesc1(&description))) {
+            batch.hardware = !(description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE);
+        }
+    }
+    return batch.hardware;
+}
+
+bool Enabled(const char* name)
+{
+    char value[2]{};
+    return GetEnvironmentVariableA(name, value, sizeof value) == 1 && value[0] == '1';
+}
+
+bool Sprites_Enabled()
+{
+    static const bool enabled = Enabled("YR_X64_GPU_SPRITES");
+    return enabled;
+}
+
+bool Terrain_Enabled()
+{
+    static const bool enabled = Enabled("YR_X64_GPU_TERRAIN");
+    return enabled;
+}
+
+bool Scene_Enabled()
+{
+    return Sprites_Enabled() || Terrain_Enabled();
+}
+
+FILE* Trace()
+{
+    static const auto stream = [] {
+        wchar_t path[1024]{};
+        const DWORD length = GetEnvironmentVariableW(L"YR_X64_GPU_SPRITE_TRACE", path, 1024);
+        FILE* file = nullptr;
+        if (length && length < 1024 && _wfopen_s(&file, path, L"wt") == 0) {
+            std::fputs("mode,draws,pixels,cpu_us,lit,shadow,foreground,foreground_lit,spotlight,terrain\n", file);
+        }
+        return std::unique_ptr<FILE, decltype(&std::fclose)>{file, &std::fclose};
+    }();
+    return stream.get();
+}
+
+unsigned Store_Bytes(const void* pixels, unsigned size)
+{
+    const auto offset = batch.bytes.size();
+    batch.bytes.resize(offset + (size + 3u) / 4u);
+    std::memcpy(batch.bytes.data() + offset, pixels, size);
+    return static_cast<unsigned>(offset * sizeof(unsigned));
+}
+
+unsigned Store_Table(const unsigned short* values, int size)
+{
+    for (const auto& lookup : batch.lookups) {
+        if (lookup.source == values && lookup.size == size &&
+            std::memcmp(lookup.values.data(), values, size * sizeof(*values)) == 0) {
+            return lookup.offset;
+        }
+    }
+    const auto offset = static_cast<unsigned>(batch.tables.size());
+    batch.lookups.push_back({values, offset, size, {values, values + size}});
+    batch.tables.insert(batch.tables.end(), values, values + size);
+    return offset;
+}
+
+unsigned short* Depth_Row(unsigned short* start, int pitch, int row)
+{
+    auto address = DepthBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(start)
+        + static_cast<RasterBufferAddress>(pitch) * row * sizeof(*start));
+    return reinterpret_cast<unsigned short*>(address);
+}
+
+unsigned short* Alpha_Row(unsigned short* start, int pitch, int row)
+{
+    auto address = AlphaBuffer->Wrap_Overflow(reinterpret_cast<RasterBufferAddress>(start)
+        + static_cast<RasterBufferAddress>(pitch) * row * sizeof(*start));
+    return reinterpret_cast<unsigned short*>(address);
+}
+
+template<class DrawPixel>
+void Decode_Row(const SpriteRasterCommand& command, const SpriteRasterRow& row,
+    const unsigned char* bytes, DrawPixel drawPixel)
+{
+    if (Is_Terrain(command.mode)) {
+        if (!row.pixelCount) return;
+        const auto* depth = command.mode == SceneRasterMode::TerrainDepth ? bytes + row.depthOffset : nullptr;
+        for (unsigned column = 0; column < row.pixelCount; ++column) {
+            const auto incoming = static_cast<unsigned short>(command.baseZ + (depth ? depth[column] : 0));
+            drawPixel(row.firstColumn + column, bytes[row.rleOffset + column], incoming);
+        }
+        return;
+    }
+
+    const auto* source = bytes + row.rleOffset;
+    const auto* end = source + row.rleSize;
+    const auto* zShape = row.depthOffset == SpriteRasterRow::FlatDepth
+        ? nullptr : reinterpret_cast<const signed char*>(bytes + row.depthOffset);
+    int remaining = row.leadSkip;
+    while (remaining > 0) {
+        if (source == end) return;
+        if (*source++) {
+            --remaining;
+        } else {
+            if (source == end) return;
+            remaining -= *source++;
+        }
+    }
+    // A transparent run can overshoot the clip. The Z shape starts at the first
+    // token after the skip, while color, depth and alpha advance by the overshoot.
+    const int firstX = -remaining;
+    for (int x = firstX; x < command.width && source < end;) {
+        const unsigned index = *source++;
+        if (!index) {
+            if (source == end) break;
+            x += *source++;
+            continue;
+        }
+        drawPixel(x, index, zShape ? row.baseZ - zShape[x - firstX] : row.baseZ);
+        ++x;
+    }
+}
+
+void Brighten_Row(unsigned short* dest, unsigned char* bytes, const SpriteRasterRow& row, int width)
+{
+    Brighten_Color_565(bytes + row.rleOffset, dest, width, width * sizeof(*dest), width, 1);
+}
+
+void Replay_Spotlight(Surface& surface, const Rect& bounds, unsigned firstRow)
+{
+    const SpriteLockScope suppress(&surface);
+    auto* pixels = static_cast<unsigned short*>(surface.Lock(bounds.Top_Left()));
+    if (!pixels) return;
+
+    auto* bytes = reinterpret_cast<unsigned char*>(batch.bytes.data());
+    const int pitch = surface.Stride() / sizeof(*pixels);
+    for (int y = 0; y < bounds.Height; ++y) {
+        Brighten_Row(pixels + y * pitch, bytes, batch.rows[firstRow + y], bounds.Width);
+    }
+    surface.Unlock();
+}
+
+bool Passes_Depth(SceneRasterMode mode, int incoming, unsigned short previous)
+{
+    return mode == SceneRasterMode::TerrainDepth ? incoming <= previous : incoming < previous;
+}
+
+unsigned short Resolve_Color(const SpriteRasterCommand& command, const std::vector<unsigned>& tables,
+    unsigned index, unsigned alpha, unsigned short before)
+{
+    if (command.mode == SceneRasterMode::ShadowSprite) {
+        return static_cast<unsigned short>((before >> 1) & command.tint);
+    }
+    const unsigned shade = tables[command.shadeOffset + alpha];
+    return static_cast<unsigned short>(tables[command.paletteOffset + (shade | index)] | command.tint);
+}
+
+void Replay(const PendingDraw& pending)
+{
+    const auto& command = pending.command;
+    auto* copy = pending.copy;
+    if (command.mode == SceneRasterMode::Spotlight) {
+        Replay_Spotlight(*pending.dest, Bounds(command), command.firstRow);
+        if (copy) Replay_Spotlight(*copy, Bounds_On(pending, copy), command.firstRow);
+        return;
+    }
+
+    int stride = 0;
+    unsigned short* copyPixels = nullptr;
+    const SpriteLockScope suppress(copy);
+    if (copy) {
+        copyPixels = static_cast<unsigned short*>(copy->Lock({pending.copyX, pending.copyY}));
+        stride = copy->Stride() / 2;
+    }
+    const auto* bytes = reinterpret_cast<const unsigned char*>(batch.bytes.data());
+    for (int y = 0; y < command.height; ++y) {
+        auto* dest = pending.destPixels + (pending.pitch / 2) * y;
+        auto* depth = pending.depth ? Depth_Row(pending.depth, pending.depthStride, y) : nullptr;
+        auto* alpha = Alpha_Row(pending.alpha, pending.alphaStride, y);
+        Decode_Row(command, batch.rows[command.firstRow + y], bytes, [&](int x, unsigned index, int incoming) {
+            auto* z = depth ? Blit_Wrap_Z_Buffer(depth + x) : nullptr;
+            if (z && !Passes_Depth(command.mode, incoming, *z)) return;
+            const unsigned a = command.mode == SceneRasterMode::ShadowSprite ? 0 : *Blit_Wrap_A_Buffer(alpha + x);
+            dest[x] = Resolve_Color(command, batch.tables, index, a, dest[x]);
+            if (copyPixels) copyPixels[stride * y + x] = dest[x];
+            if (command.depthWrite) *z = static_cast<unsigned short>(incoming);
+        });
+    }
+    if (copyPixels) copy->Unlock();
+}
+
+void Replay_Selected()
+{
+    // Materialize predecessors before a selected draw when they share depth or color.
+    // The reverse walk also discovers transitive dependencies before replay.
+    for (std::size_t i = batch.pending.size(); i-- > 0;) {
+        const auto& pending = batch.pending[i];
+        if (!pending.replay) continue;
+        const auto area = Coverage_On(pending, pending.dest);
+        const auto copyArea = Coverage_On(pending, pending.copy);
+        for (std::size_t earlier = 0; earlier < i; ++earlier) {
+            auto& dependency = batch.pending[earlier];
+            if (dependency.replay) continue;
+            if ((pending.depth && dependency.depth && Overlaps(area, Coverage_On(dependency, dependency.dest))) ||
+                Overlaps(area, Coverage_On(dependency, pending.dest)) ||
+                (pending.copy && Overlaps(copyArea, Coverage_On(dependency, pending.copy)))) {
+                dependency.replay = true;
+            }
+        }
+    }
+    for (const auto& pending : batch.pending) {
+        if (pending.replay) Replay(pending);
+    }
+    std::erase_if(batch.pending, [](const PendingDraw& pending) { return pending.replay; });
+}
+
+void Replay_Published(unsigned short* pixels, int pitch)
+{
+    auto* bytes = reinterpret_cast<unsigned char*>(published.bytes.data());
+    for (const auto& command : published.commands) {
+        for (int y = 0; y < command.height; ++y) {
+            const auto row = static_cast<std::size_t>(command.y + y);
+            const auto offset = row * published.width + command.x;
+            auto* dest = pixels + row * pitch + command.x;
+            const auto& data = published.rows[command.firstRow + y];
+            if (command.mode == SceneRasterMode::Spotlight) {
+                Brighten_Row(dest, bytes, data, command.width);
+                continue;
+            }
+            Decode_Row(command, data, bytes, [&](int x, unsigned index, int z) {
+                auto& packed = published.pixels[offset + x];
+                if (command.mode != SceneRasterMode::Terrain && !Passes_Depth(command.mode, z, packed >> 16)) return;
+                dest[x] = Resolve_Color(command, published.tables, index, published.alpha[offset + x], dest[x]);
+                if (command.depthWrite) packed = static_cast<unsigned>(z) << 16;
+            });
+        }
+    }
+}
+
+template<class Row>
+void Materialize_Published(const Surface* surface, const Coverage<Row>* region)
+{
+    if (surface != published.surface || published.commands.empty()) return;
+    if (region && std::none_of(published.commands.begin(), published.commands.end(), [&](const auto& command) {
+            auto coverage = Rect_Coverage(Bounds(command));
+            if (Is_Terrain(command.mode)) coverage.rows = published.rows.data() + command.firstRow;
+            return Overlaps(coverage, *region);
+        })) return;
+
+    const SpriteLockScope suppress(surface);
+    if (auto* pixels = static_cast<unsigned short*>(surface->Lock())) {
+        Replay_Published(pixels, surface->Stride() / 2);
+        surface->Unlock();
+        published.commands.clear();
+    }
+}
+
+template<class Row>
+void Materialize(const Surface* surface, const Coverage<Row>* region)
+{
+    if (!surface || !Scene_Enabled()) return;
+    if (surface == VisibleSurface) {
+        const SpritePresentScope guard(surface);
+        if (guard) Materialize_Published(surface, region);
+    }
+    bool replay = false;
+    for (auto& pending : batch.pending) {
+        const auto area = Coverage_On(pending, surface);
+        if (area.bounds.width > 0 && (!region || Overlaps(*region, area))) {
+            pending.replay = true;
+            replay = true;
+        }
+    }
+    if (replay) Replay_Selected();
+}
+
+void Materialize(const Surface* surface, const Rect* region)
+{
+    const auto coverage = Rect_Coverage(region ? *region : Rect(0, 0, 0, 0));
+    Materialize(surface, region ? &coverage : nullptr);
+}
+
+void Publish(Surface* dest, const Rect& destRect, const Surface* source, const Rect& sourceRect)
+{
+    published.commands.clear();
+    published.foreground = 0;
+    published.foregroundLit = 0;
+    published.terrain = 0;
+    if (std::none_of(batch.pending.begin(), batch.pending.end(), [&](const auto& pending) {
+            return Contains(sourceRect, Bounds_On(pending, source));
+        })) return;
+
+    const auto width = static_cast<unsigned>(dest->Get_Width());
+    const auto height = static_cast<unsigned>(dest->Get_Height());
+    published.surface = dest;
+    published.width = width;
+    published.height = height;
+    published.uploaded = false;
+    const auto area = static_cast<std::size_t>(width) * height;
+    published.pixels.assign(area, 0xffff0000u);
+    published.alpha.assign(area, 127);
+    published.fallback.resize(area);
+
+    // Upload the entire visible tactical region, including the software layers
+    // underneath the deferred commands. UI-only pixels use neutral Z/A.
+    const auto& zBounds = DepthBuffer->Get_Bounds();
+    const auto& aBounds = AlphaBuffer->Get_Bounds();
+    const Rect planes = Intersect(Intersect(sourceRect,
+        Rect(0, zBounds.Y, zBounds.Width, zBounds.Height)),
+        Rect(0, aBounds.Y, aBounds.Width, aBounds.Height));
+    if (planes.Is_Valid()) {
+        const int left = planes.X + destRect.X - sourceRect.X;
+        const int top = planes.Y + destRect.Y - sourceRect.Y;
+        const auto firstZ = DepthBuffer->Get_Buffer_Offset({planes.X, planes.Y - zBounds.Y});
+        const auto firstA = AlphaBuffer->Get_Buffer_Offset({planes.X, planes.Y - aBounds.Y});
+        if (firstZ && firstA) {
+            for (int y = 0; y < planes.Height; ++y) {
+                auto* depth = Depth_Row(reinterpret_cast<unsigned short*>(firstZ), zBounds.Width, y);
+                auto* alpha = Alpha_Row(reinterpret_cast<unsigned short*>(firstA), aBounds.Width, y);
+                const auto start = static_cast<std::size_t>(top + y) * width + left;
+                for (int x = 0; x < planes.Width; ++x) {
+                    published.pixels[start + x] = static_cast<unsigned>(*Blit_Wrap_Z_Buffer(depth + x)) << 16;
+                    published.alpha[start + x] = *Blit_Wrap_A_Buffer(alpha + x);
+                }
+            }
+        }
+    }
+
+    published.rows = batch.rows;
+    published.bytes = batch.bytes;
+    published.tables = batch.tables;
+    for (const auto& pending : batch.pending) {
+        const Rect bounds = Bounds_On(pending, source);
+        if (!Contains(sourceRect, bounds)) continue;
+        auto command = pending.command;
+        command.x = bounds.X + destRect.X - sourceRect.X;
+        command.y = bounds.Y + destRect.Y - sourceRect.Y;
+        published.commands.push_back(command);
+        if (Is_Terrain(command.mode)) {
+            // Terrain capture verifies that its Z/A pointers map to the planes copied above.
+            ++published.terrain;
+            continue;
+        }
+        if (source == pending.dest) {
+            ++published.foreground;
+            if (command.mode == SceneRasterMode::LitSprite) ++published.foregroundLit;
+        }
+        if (command.mode == SceneRasterMode::Spotlight) continue;
+        for (int y = 0; y < command.height; ++y) {
+            auto* depth = Depth_Row(pending.depth, pending.depthStride, y);
+            auto* alpha = Alpha_Row(pending.alpha, pending.alphaStride, y);
+            const auto start = static_cast<std::size_t>(command.y + y) * width + command.x;
+            for (int x = 0; x < command.width; ++x) {
+                published.pixels[start + x] = static_cast<unsigned>(*Blit_Wrap_Z_Buffer(depth + x)) << 16;
+                published.alpha[start + x] = *Blit_Wrap_A_Buffer(alpha + x);
+            }
+        }
+    }
+}
+
+} // namespace
+
+SpriteFrameScope::SpriteFrameScope(bool eligible)
+{
+    if (!Scene_Enabled() || batch.frameActive) return;
+    if (!eligible || !Get_Game_D3D11_Device(batch.device, batch.context) ||
+        batch.device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0 || !Hardware_Device() ||
+        !Acquire_Mouse_Mutex(mutex, 100)) {
+        Flush_Sprite_Batch();
+        Clear_Batch();
+        return;
+    }
+    // A full tactical rebuild replaces both software copies of last frame.
+    Clear_Batch();
+    batch.frameActive = true;
+    active = true;
+}
+
+SpriteFrameScope::~SpriteFrameScope()
+{
+    if (!active) return;
+    batch.frameActive = false;
+    if (mutex) ReleaseMutex(mutex);
+}
+
+SpriteLockScope::SpriteLockScope(const Surface* first, const Surface* second)
+    : parent(lockScope), first(first), second(second)
+{
+    lockScope = this;
+}
+
+SpriteLockScope::~SpriteLockScope()
+{
+    lockScope = parent;
+}
+
+bool SpriteLockScope::Covers(const Surface* surface) const
+{
+    return first == surface || second == surface || (parent && parent->Covers(surface));
+}
+
+SpriteAccessScope::SpriteAccessScope(Surface* dest, const Rect& destRect,
+    const Surface* source, const Rect* sourceRect)
+    : locks(dest, source)
+{
+    if (copyScope && copyScope->tracksCopies &&
+        dest == copyScope->dest && source == copyScope->source) return;
+    if (source) Materialize(source, sourceRect);
+    Materialize(dest, &destRect);
+}
+
+TerrainAccessScope::TerrainAccessScope(Surface* dest, const TerrainDiamond& diamond)
+    : locks(dest)
+{
+    const Coverage<TerrainDiamondRow> coverage{diamond.bounds, diamond.rows.data()};
+    Materialize(dest, &coverage);
+}
+
+SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
+    const Surface* source, const Rect& sourceRect)
+    : locks(dest, source), dest(dest), source(source), destRect(destRect), sourceRect(sourceRect),
+      tracksCopies(batch.frameActive && dest != source &&
+          destRect.Width == sourceRect.Width && destRect.Height == sourceRect.Height &&
+          Contains(dest->Get_Rect(), destRect) && Contains(source->Get_Rect(), sourceRect)),
+      parent(copyScope)
+{
+    copyScope = this;
+    // An entire replacement can discard the preceding GPU overlay on success.
+    // A partial replacement must preserve its other pixels in the software surface.
+    if (tracksCopies && dest == VisibleSurface) {
+        if (!std::ranges::all_of(published.commands, [&](const auto& command) {
+                return Contains(destRect, Bounds(command));
+            })) {
+            Materialize(dest, nullptr);
+        }
+    } else {
+        Materialize(dest, &destRect);
+    }
+    if (!tracksCopies) {
+        Materialize(source, &sourceRect);
+        return;
+    }
+    for (auto& pending : batch.pending) {
+        const Rect area = Bounds_On(pending, source);
+        if (!Contains(sourceRect, area) && Overlaps(Coverage_On(pending, source), Rect_Coverage(sourceRect))) {
+            pending.replay = true;
+        }
+    }
+    Replay_Selected();
+}
+
+SpriteCopyScope::~SpriteCopyScope()
+{
+    copyScope = parent;
+}
+
+void SpriteCopyScope::Commit()
+{
+    if (!tracksCopies) return;
+    if (dest == VisibleSurface) {
+        try {
+            Publish(dest, destRect, source, sourceRect);
+            return;
+        } catch (const std::bad_alloc&) {
+            published.commands.clear();
+        }
+        // The copy already completed with the base pixels. Restore the missing
+        // sprite pixels from the now-complete source before presenting it.
+        Flush_Sprite_Batch();
+        dest->Blit_From(destRect, *source, sourceRect);
+        return;
+    }
+    for (auto& pending : batch.pending) {
+        if (pending.dest != source || !Contains(sourceRect, Bounds(pending.command))) continue;
+        pending.copy = dest;
+        pending.copyX = pending.command.x + destRect.X - sourceRect.X;
+        pending.copyY = pending.command.y + destRect.Y - sourceRect.Y;
+    }
+}
+
+SpritePresentScope::SpritePresentScope(const Surface* surface)
+{
+    if (surface && Scene_Enabled()) acquired = Acquire_Mouse_Mutex(mutex, 100);
+}
+
+SpritePresentScope::~SpritePresentScope()
+{
+    if (mutex) ReleaseMutex(mutex);
+}
+
+bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, long& result)
+{
+    if (published.commands.empty() || published.surface != VisibleSurface ||
+        frame.width != published.width || frame.height != published.height) {
+        published.uploaded = false;
+        return false;
+    }
+
+    LARGE_INTEGER start{}, end{}, frequency{};
+    FILE* file = Trace();
+    if (file) QueryPerformanceCounter(&start);
+    const auto count = published.commands.size();
+    const auto area = published.pixels.size();
+    bool changed = !published.uploaded || !presenter.Retains_Sprite_Scene();
+    for (unsigned y = 0; y < frame.height; ++y) {
+        const auto* source = reinterpret_cast<const unsigned short*>(
+            static_cast<const char*>(frame.pixels) + y * frame.pitch);
+        auto* row = published.pixels.data() + static_cast<std::size_t>(y) * frame.width;
+        for (unsigned x = 0; x < frame.width; ++x) {
+            changed |= static_cast<unsigned short>(row[x]) != source[x];
+            row[x] = (row[x] & 0xffff0000u) | source[x];
+        }
+    }
+    const SpriteRasterInput input{published.width, published.height, published.pixels, published.alpha,
+        published.commands, published.rows, published.bytes, published.tables};
+    result = changed ? presenter.Submit_Sprite_Scene(input) : presenter.Redraw();
+    published.uploaded = SUCCEEDED(result);
+    if (file) {
+        QueryPerformanceCounter(&end);
+        QueryPerformanceFrequency(&frequency);
+        const double elapsed = 1000000.0 * (end.QuadPart - start.QuadPart) / frequency.QuadPart;
+        const auto lit = static_cast<std::size_t>(std::count_if(published.commands.begin(),
+            published.commands.end(), [](const auto& command) { return command.mode == SceneRasterMode::LitSprite; }));
+        const auto spotlight = static_cast<std::size_t>(std::count_if(published.commands.begin(),
+            published.commands.end(), [](const auto& command) { return command.mode == SceneRasterMode::Spotlight; }));
+        const char* mode = FAILED(result) ? "cpu" : changed ? "gpu" : "gpu_reuse";
+        std::fprintf(file, "%s,%zu,%zu,%.3f,%zu,%zu,%zu,%zu,%zu,%zu\n", mode, count, area, elapsed,
+            lit, count - lit - spotlight - published.terrain, published.foreground, published.foregroundLit,
+            spotlight, published.terrain);
+        std::fflush(file);
+    }
+    if (SUCCEEDED(result)) return true;
+
+    // The copied paint buffer and the legacy visible surface must both
+    // retain the scene if device recovery falls back to normal Upload.
+    auto* surface = published.surface;
+    const SpriteLockScope suppress(surface);
+    if (auto* pixels = static_cast<unsigned short*>(surface->Lock())) {
+        Replay_Published(pixels, surface->Stride() / 2);
+        for (unsigned y = 0; y < frame.height; ++y) {
+            std::copy_n(pixels + y * (surface->Stride() / 2), frame.width,
+                published.fallback.data() + static_cast<std::size_t>(y) * frame.width);
+        }
+        surface->Unlock();
+        frame.pixels = published.fallback.data();
+        frame.pitch = static_cast<std::size_t>(frame.width) * sizeof(*pixels);
+        published.commands.clear();
+        return result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET;
+    }
+    return true;
+}
+
+void Forget_Sprite_Surface(const Surface* surface)
+{
+    if (!Scene_Enabled()) return;
+    const SpritePresentScope guard(surface);
+    if (guard && published.surface == surface) {
+        published.surface = nullptr;
+        published.commands.clear();
+    }
+    std::erase_if(batch.pending, [&](const PendingDraw& pending) { return pending.dest == surface; });
+    for (auto& pending : batch.pending) {
+        if (pending.copy == surface) pending.copy = nullptr;
+    }
+}
+
+SpriteBatchScope::SpriteBatchScope(Surface* target)
+{
+    if (!Sprites_Enabled() || !batch.frameActive || !target || batch.surface || !DepthBuffer || !AlphaBuffer) return;
+    batch.surface = target;
+    owner = true;
+}
+
+SpriteBatchScope::~SpriteBatchScope()
+{
+    if (owner) batch.surface = nullptr;
+}
+
+SpriteCaptureGuard::SpriteCaptureGuard(Surface& target, bool eligible)
+{
+    capturing = eligible && batch.surface == &target && !batch.capturing;
+    if (capturing) batch.capturing = true;
+}
+
+SpriteCaptureGuard::~SpriteCaptureGuard()
+{
+    if (capturing) batch.capturing = false;
+}
+
+TerrainBatchScope::TerrainBatchScope(Surface* target)
+{
+    if (!Terrain_Enabled() || !batch.frameActive || !target || batch.terrainSurface ||
+        !DepthBuffer || !AlphaBuffer) return;
+    batch.terrainSurface = target;
+    owner = true;
+}
+
+TerrainBatchScope::~TerrainBatchScope()
+{
+    if (owner) batch.terrainSurface = nullptr;
+}
+
+TerrainCaptureGuard::TerrainCaptureGuard(Surface& target, bool eligible)
+{
+    capturing = eligible && batch.terrainSurface == &target && !batch.capturingTerrain;
+    if (capturing) batch.capturingTerrain = true;
+}
+
+TerrainCaptureGuard::~TerrainCaptureGuard()
+{
+    if (capturing) batch.capturingTerrain = false;
+}
+
+void Flush_Before_Surface_Access(const Surface* surface)
+{
+    if ((batch.capturing && surface == batch.surface) ||
+        (batch.capturingTerrain && surface == batch.terrainSurface)) return;
+    if (!lockScope || !lockScope->Covers(surface)) Materialize(surface, nullptr);
+}
+
+bool Is_Sprite_Capture_Active(const Surface* surface)
+{
+    return batch.surface && batch.surface == surface && !batch.capturing;
+}
+
+bool Try_Queue_Terrain(const TerrainDraw& draw)
+{
+    if (!batch.capturingTerrain || draw.dest != batch.terrainSurface || !draw.destPixels || !draw.indices ||
+        !draw.alpha || !draw.shadeTable || !draw.palette || draw.paletteSize < 256 ||
+        draw.dest->Bytes_Per_Pixel() != sizeof(unsigned short) || draw.pitch < 2 * draw.dest->Get_Width()) return false;
+
+    const auto& bounds = draw.diamond.bounds;
+    const Rect area(bounds.x, bounds.y, bounds.width, bounds.height);
+    const auto& aBounds = AlphaBuffer->Get_Bounds();
+    const auto& zBounds = DepthBuffer->Get_Bounds();
+    // Both the tile's per-row pointers and the scene upload must address the same ring pixels.
+    if (bounds.height > TerrainDiamondRows || !Contains(draw.dest->Get_Rect(), area) ||
+        !Contains({0, aBounds.Y, aBounds.Width, aBounds.Height}, area) ||
+        !Contains({0, zBounds.Y, zBounds.Width, zBounds.Height}, area) ||
+        draw.alphaStride != aBounds.Width ||
+        reinterpret_cast<RasterBufferAddress>(draw.alpha) !=
+            AlphaBuffer->Get_Buffer_Offset({bounds.x, bounds.y - aBounds.Y})) return false;
+    if (draw.zShape && (!draw.depth || draw.depthStride != zBounds.Width ||
+        reinterpret_cast<RasterBufferAddress>(draw.depth) !=
+            DepthBuffer->Get_Buffer_Offset({bounds.x, bounds.y - zBounds.Y}))) return false;
+
+    bool hasPixels = false;
+    for (int y = 0; y < bounds.height; ++y) {
+        const auto& row = draw.diamond.rows[y];
+        if (!row.pixelCount) continue;
+        if (row.firstColumn >= static_cast<unsigned>(bounds.width) ||
+            row.pixelCount > static_cast<unsigned>(bounds.width) - row.firstColumn ||
+            row.sourceOffset >= TerrainDiamondBytes || row.pixelCount > TerrainDiamondBytes - row.sourceOffset) {
+            return false;
+        }
+        hasPixels = true;
+        auto* alpha = Alpha_Row(draw.alpha, draw.alphaStride, y);
+        for (unsigned x = row.firstColumn; x < row.firstColumn + row.pixelCount; ++x) {
+            const unsigned a = *Blit_Wrap_A_Buffer(alpha + x);
+            if (a >= 256 || (draw.shadeTable[a] | 255) >= draw.paletteSize) return false;
+        }
+    }
+    if (!hasPixels) return false;
+
+    BatchAppend append;
+    try {
+        const unsigned indices = Store_Bytes(draw.indices, TerrainDiamondBytes);
+        const unsigned zShape = draw.zShape ? Store_Bytes(draw.zShape, TerrainDiamondBytes) : 0;
+        for (int y = 0; y < bounds.height; ++y) {
+            const auto& row = draw.diamond.rows[y];
+            const unsigned depth = draw.zShape ? zShape + row.sourceOffset : SpriteRasterRow::FlatDepth;
+            batch.rows.push_back({indices + row.sourceOffset, row.pixelCount, depth, draw.baseZ, 0,
+                row.firstColumn, row.pixelCount});
+        }
+        const unsigned shade = Store_Table(draw.shadeTable, 256);
+        const unsigned palette = Store_Table(draw.palette, draw.paletteSize);
+        const SpriteRasterCommand command{bounds.x, bounds.y, bounds.width, bounds.height,
+            append.firstRow, shade, palette, draw.baseZ, 0,
+            draw.zShape ? SceneRasterMode::TerrainDepth : SceneRasterMode::Terrain, draw.zShape ? 1u : 0u};
+        batch.pending.push_back({command, draw.dest, draw.destPixels, draw.pitch,
+            draw.zShape ? draw.depth : nullptr, draw.depthStride, draw.alpha, draw.alphaStride});
+        append.committed = true;
+        return true;
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+}
+
+bool Try_Queue_Sprite(const SpriteDraw& draw)
+{
+    if (!batch.capturing || draw.dest != batch.surface || !draw.destPixels || !draw.encoded ||
+        !draw.alpha || !draw.depth || (!draw.darken && (!draw.shadeTable || !draw.palette || draw.paletteSize < 256)) ||
+        draw.width <= 0 || draw.height <= 0 || draw.x < 0 || draw.y < 0 || draw.leadSkip < 0 ||
+        (draw.zShape && draw.width > draw.zStride) ||
+        draw.width > draw.dest->Get_Width() - draw.x || draw.height > draw.dest->Get_Height() - draw.y ||
+        draw.pitch < 2 * draw.dest->Get_Width()) return false;
+
+    if (draw.depthStride != DepthBuffer->Get_Buffer_Width() ||
+        draw.alphaStride != AlphaBuffer->Get_Buffer_Width()) return false;
+    if (!draw.darken) {
+        for (int y = 0; y < draw.height; ++y) {
+            auto* alpha = Alpha_Row(draw.alpha, draw.alphaStride, y);
+            for (int x = 0; x < draw.width; ++x) {
+                if (*Blit_Wrap_A_Buffer(alpha + x) >= 256) return false;
+            }
+        }
+    }
+    BatchAppend append;
+    try {
+        auto* source = draw.encoded;
+        int baseZ = draw.baseZ;
+        int zFraction = draw.zFraction;
+        for (int row = 0; row < draw.height; ++row) {
+            const unsigned length = source[0] | (static_cast<unsigned>(source[1]) << 8);
+            if (length < 3) return false;
+            const auto encodedOffset = Store_Bytes(source + 2, length - 2);
+            const auto depthOffset = draw.zShape ? Store_Bytes(draw.zShape + row * draw.zStride, draw.width)
+                                                : SpriteRasterRow::FlatDepth;
+            batch.rows.push_back({encodedOffset, length - 2, depthOffset, baseZ, draw.leadSkip});
+            source += length;
+            if (!draw.zShape) {
+                zFraction += draw.zStepDenominator;
+                if (zFraction >= draw.zStepNumerator) {
+                    baseZ += draw.zWrapIncrement;
+                    zFraction -= draw.zStepNumerator;
+                }
+            }
+        }
+        unsigned shade = 0;
+        unsigned palette = 0;
+        if (!draw.darken) {
+            shade = Store_Table(draw.shadeTable, 256);
+            palette = Store_Table(draw.palette, draw.paletteSize);
+        }
+        const SpriteRasterCommand command{draw.x, draw.y, draw.width, draw.height, append.firstRow, shade, palette,
+            draw.baseZ, draw.darken ? draw.darkenMask : draw.tint,
+            draw.darken ? SceneRasterMode::ShadowSprite : SceneRasterMode::LitSprite, draw.depthWrite ? 1u : 0u};
+        batch.pending.push_back({command, draw.dest, draw.destPixels, draw.pitch,
+            draw.depth, draw.depthStride, draw.alpha, draw.alphaStride});
+        append.committed = true;
+        return true;
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+}
+
+bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,
+    const Surface& mask, const Rect& maskClip, Rect maskRect)
+{
+    if (!Sprites_Enabled() || !batch.frameActive || batch.capturing
+        || (&dest != CompositeSurface && &dest != TileSurface)
+        || !DepthBuffer || !AlphaBuffer || dest.Bytes_Per_Pixel() != 2 || mask.Bytes_Per_Pixel() != 1
+        || mask.Stride() < mask.Get_Width()) return false;
+
+    if (!XSurface::Clip_Software_Copy(destRect, destClip, dest.Get_Rect(), maskRect, maskClip, mask.Get_Rect())) {
+        return true;
+    }
+    const auto destPoint = destClip.Top_Left() + destRect.Top_Left();
+    if (!dest.Can_Lock(destPoint.X, destPoint.Y)) return false;
+
+    const auto* pixels = static_cast<const unsigned char*>(mask.Lock(maskClip.Top_Left() + maskRect.Top_Left()));
+    if (!pixels) return false;
+
+    const int pitch = mask.Stride();
+    const auto width = static_cast<unsigned>(destRect.Width);
+    BatchAppend append;
+    try {
+        for (int y = 0; y < destRect.Height; ++y) {
+            const auto offset = Store_Bytes(pixels + y * pitch, width);
+            batch.rows.push_back({offset, width, SpriteRasterRow::FlatDepth});
+        }
+        const SpriteRasterCommand command{destPoint.X, destPoint.Y, destRect.Width, destRect.Height,
+            append.firstRow, 0, 0, 0, 0, SceneRasterMode::Spotlight, 0};
+        batch.pending.push_back({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
+        append.committed = true;
+    } catch (const std::bad_alloc&) {
+        mask.Unlock();
+        return false;
+    }
+    mask.Unlock();
+    return true;
+}
+
+void Flush_Sprite_Batch()
+{
+    for (auto& pending : batch.pending) Replay(pending);
+    batch.pending.clear();
+}
+
+} // namespace YR::Display

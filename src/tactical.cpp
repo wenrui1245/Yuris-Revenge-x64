@@ -74,6 +74,9 @@
 #include "fastmath.h"
 #include "goptions.h"
 #include "suprtype.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_sprite_batch.h"
+#endif
 #include <wchar.h>
 
 Tactical * TacticalMap;
@@ -467,6 +470,9 @@ void Tactical::Wipe_Depth(bool fullredraw, int xoff, int yoff, Rect const & clip
 // FUNCTION: GAMEMD 0x006D2DE0
 void Tactical::Render_Tiles(Rect const & xpanrect, Rect const & ypanrect, bool fullredraw)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::TerrainBatchScope terrain(LogicalSurface);
+#endif
 	if (fullredraw) {
 		Draw_Tiles(TacticalRect, TacticalRect);
 	} else {
@@ -697,6 +703,9 @@ void Tactical::Render_Shroud(Rect const & xpanrect, Rect const & ypanrect, Rect 
 // FUNCTION: GAMEMD 0x006D3870
 void Tactical::Render_Buildings(Rect const & xpanrect, Rect const & ypanrect, bool fullredraw)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::SpriteBatchScope sprites(TileSurface);
+#endif
 	if (CellRedrawCount > 0) {
 		for (int i = 0; i < CellRedrawCount; i++) {
 			Coord coord = Coord_Whole(Coord(CellRedraw[i]->Fetch_CellID()));
@@ -878,7 +887,14 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 
 			Surface * prevlogical = LogicalSurface;
 			LogicalSurface = TileSurface;
+#if defined(YR_X64_DX11)
+			{
+				YR::Display::SpriteLockScope lock(TileSurface);
+				TileSurface->Lock();
+			}
+#else
 			TileSurface->Lock();
+#endif
 
 			if (drawpass == DRAW_PASS_BACKGROUND || drawpass == DRAW_PASS_FULL) {
 				bool scrolled_left = LastTacPixelX > TacPixelX;
@@ -952,7 +968,12 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 	LastTacPixelY = TacPixelY;
 
 	if (drawpass == DRAW_PASS_BACKGROUND || drawpass == DRAW_PASS_FULL) {
+#if defined(YR_X64_DX11)
+		YR::Display::SpriteCopyScope copy(LogicalSurface, TacticalRect, TileSurface, TacticalRect);
+		if (LogicalSurface->Blit_From(TacticalRect, *TileSurface, TacticalRect)) copy.Commit();
+#else
 		LogicalSurface->Blit_From(TacticalRect, *TileSurface, TacticalRect);
+#endif
 		if (drawpass == DRAW_PASS_BACKGROUND) {
 			return;
 		}
@@ -962,7 +983,14 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 		int i;
 
 		Add_Buildings_To_Selectable(TacticalRect);
+#if defined(YR_X64_DX11)
+		{
+			YR::Display::SpriteLockScope lock(surface);
+			surface->Lock();
+		}
+#else
 		surface->Lock();
+#endif
 		Surface * savedlogical = LogicalSurface;
 		LogicalSurface = surface;
 		Draw_Waypoints(false);
@@ -1913,7 +1941,15 @@ void Tactical::Draw_Sparkles(Rect const & area, Rect const & cliprect)
 	Point2DStruct pixel = {0, 0};
 
 	if (FPSCounter::CurrentFrameRate >= Detail::GetMinFrameRate() && LogicalSurface->Bytes_Per_Pixel() == 2 && Options.DetailLevel != 0) {
+#if defined(YR_X64_DX11)
+		unsigned short* buffer;
+		{
+			YR::Display::SpriteLockScope lock(LogicalSurface);
+			buffer = static_cast<unsigned short*>(LogicalSurface->Lock());
+		}
+#else
 		unsigned short * buffer = (unsigned short *)LogicalSurface->Lock();
+#endif
 		if (buffer != NULL) {
 			unsigned now = timeGetTime();
 			unsigned elapsed = now - _lasttime;
@@ -1964,6 +2000,10 @@ void Tactical::Draw_Sparkles(Rect const & area, Rect const & cliprect)
 								pixel.Y += fx->OffsetY;
 								if (cliprect.Is_Point_Within(Point2D(pixel))) {
 									fx->Update(elapsed);
+#if defined(YR_X64_DX11)
+									const Rect sparkle(pixel.X, pixel.Y, 1, 1);
+									YR::Display::SpriteAccessScope access(LogicalSurface, sparkle);
+#endif
 									((unsigned short *)((char *)buffer + pixel.Y * pitch))[pixel.X] = DSurface::Build_Hicolor_Pixel(fx->Current[0], fx->Current[1], fx->Current[2]);
 								}
 							}
@@ -2398,6 +2438,10 @@ void Tactical::Draw_Objects(bool forced)
 					if (TacticalMap->Coord_To_Pixel(obj->Center_Coord(), pixel)) {
 						obj->IsVisible = true;
 						obj->Draw_Pre_Render(pixel, TacticalRect);
+#if defined(YR_X64_DX11)
+						const bool isGroundUnit = obj->RTTI == RTTI_INFANTRY || obj->RTTI == RTTI_UNIT;
+						YR::Display::SpriteBatchScope sprites(isGroundUnit ? LogicalSurface : nullptr);
+#endif
 						obj->Render(TacticalRect, forced, false);
 					}
 				}

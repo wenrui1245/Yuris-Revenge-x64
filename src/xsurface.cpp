@@ -10,6 +10,9 @@
 #include "blitblit.h"
 #include "swap.h"
 
+#if defined(YR_X64_DX11)
+#include "game/gpu_sprite_batch.h"
+#endif
 #ifdef YR_MODERN_BUILD
 #include "raster_rows.h"
 #endif
@@ -538,6 +541,9 @@ bool XSurface::Fill_Rect(Rect const & cliprect, Rect const & fillrect, int color
 	int width = crect.Width;
 	int pitch = Stride();
 
+#if defined(YR_X64_DX11)
+	YR::Display::SpriteAccessScope access(this, crect);
+#endif
 	void * buffer = Lock(crect.Top_Left());
 	if (buffer != NULL) {
 		if (Bytes_Per_Pixel() == 1) {
@@ -908,7 +914,9 @@ CopyLimits Get_Copy_Limits(int position, int clipOrigin, int clipSize, int surfa
 	return{start - origin, end - origin};
 }
 
-bool Clip_Software_Copy(Rect& dest, const Rect& destClip, const Rect& destBounds,
+} // namespace
+
+bool XSurface::Clip_Software_Copy(Rect& dest, const Rect& destClip, const Rect& destBounds,
 	Rect& source, const Rect& sourceClip, const Rect& sourceBounds)
 {
 	// Both rectangles are relative to their clip windows. Restrict the shared
@@ -931,7 +939,6 @@ bool Clip_Software_Copy(Rect& dest, const Rect& destClip, const Rect& destBounds
 	return(true);
 }
 
-} // namespace
 #endif
 
 // FUNCTION: GAMEMD 0x007BBFF0
@@ -959,6 +966,11 @@ bool XSurface::Prep_For_Blit(Surface & dest, Rect const & dcliprect, Rect & drec
 	if (&source == &dest && (srect + scliprect.Top_Left()).Is_Overlapping(drect + dcliprect.Top_Left())) {
 		overlapped = sourcePoint.Y < destPoint.Y || (sourcePoint.Y == destPoint.Y && sourcePoint.X < destPoint.X);
 	}
+#if defined(YR_X64_DX11)
+	const Rect destAccess(destPoint.X, destPoint.Y, drect.Width, drect.Height);
+	const Rect sourceAccess(sourcePoint.X, sourcePoint.Y, srect.Width, srect.Height);
+	YR::Display::SpriteAccessScope access(&dest, destAccess, &source, &sourceAccess);
+#endif
 	dbuffer = dest.Lock(destPoint);
 	if (dbuffer == NULL) return(false);
 	sbuffer = source.Lock(sourcePoint);

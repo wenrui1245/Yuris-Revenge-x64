@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+class Surface;
+template<class T> class TRect;
+using Rect = TRect<int>;
+
+namespace YR::Display {
+
+struct TerrainDiamond;
+
+class SpriteFrameScope {
+public:
+    explicit SpriteFrameScope(bool eligible);
+    ~SpriteFrameScope();
+    explicit operator bool() const { return active; }
+    bool Active() const { return active; }
+    SpriteFrameScope(const SpriteFrameScope&) = delete;
+    SpriteFrameScope& operator=(const SpriteFrameScope&) = delete;
+
+private:
+    void* mutex = nullptr;
+    bool active = false;
+};
+
+class SpriteLockScope {
+public:
+    explicit SpriteLockScope(const Surface* first, const Surface* second = nullptr);
+    ~SpriteLockScope();
+    SpriteLockScope(const SpriteLockScope&) = delete;
+    SpriteLockScope& operator=(const SpriteLockScope&) = delete;
+
+    bool Covers(const Surface* surface) const;
+
+private:
+    const SpriteLockScope* parent;
+    const Surface* first;
+    const Surface* second;
+};
+
+class SpriteAccessScope {
+public:
+    SpriteAccessScope(Surface* dest, const Rect& destRect,
+        const Surface* source = nullptr, const Rect* sourceRect = nullptr);
+
+private:
+    SpriteLockScope locks;
+};
+
+class TerrainAccessScope {
+public:
+    TerrainAccessScope(Surface* dest, const TerrainDiamond& diamond);
+
+private:
+    SpriteLockScope locks;
+};
+
+class SpriteCopyScope {
+public:
+    SpriteCopyScope(Surface* dest, const Rect& destRect, const Surface* source, const Rect& sourceRect);
+    ~SpriteCopyScope();
+    void Commit();
+
+private:
+    SpriteLockScope locks;
+    Surface* dest;
+    const Surface* source;
+    const Rect& destRect;
+    const Rect& sourceRect;
+    bool tracksCopies;
+    const SpriteCopyScope* parent;
+    friend class SpriteAccessScope;
+};
+
+class SpritePresentScope {
+public:
+    explicit SpritePresentScope(const Surface* surface);
+    ~SpritePresentScope();
+    explicit operator bool() const { return acquired; }
+    SpritePresentScope(const SpritePresentScope&) = delete;
+    SpritePresentScope& operator=(const SpritePresentScope&) = delete;
+
+private:
+    void* mutex = nullptr;
+    bool acquired = true;
+};
+
+class Dx11Presenter;
+struct Rgb565FrameView;
+bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, long& result);
+void Forget_Sprite_Surface(const Surface* surface);
+
+class SpriteBatchScope {
+public:
+    explicit SpriteBatchScope(Surface* target);
+    ~SpriteBatchScope();
+    SpriteBatchScope(const SpriteBatchScope&) = delete;
+    SpriteBatchScope& operator=(const SpriteBatchScope&) = delete;
+
+private:
+    bool owner = false;
+};
+
+class SpriteCaptureGuard {
+public:
+    SpriteCaptureGuard(Surface& target, bool eligible);
+    ~SpriteCaptureGuard();
+    SpriteCaptureGuard(const SpriteCaptureGuard&) = delete;
+    SpriteCaptureGuard& operator=(const SpriteCaptureGuard&) = delete;
+    explicit operator bool() const { return capturing; }
+
+private:
+    bool capturing = false;
+};
+
+class TerrainBatchScope {
+public:
+    explicit TerrainBatchScope(Surface* target);
+    ~TerrainBatchScope();
+    TerrainBatchScope(const TerrainBatchScope&) = delete;
+    TerrainBatchScope& operator=(const TerrainBatchScope&) = delete;
+
+private:
+    bool owner = false;
+};
+
+class TerrainCaptureGuard {
+public:
+    TerrainCaptureGuard(Surface& target, bool eligible);
+    ~TerrainCaptureGuard();
+    TerrainCaptureGuard(const TerrainCaptureGuard&) = delete;
+    TerrainCaptureGuard& operator=(const TerrainCaptureGuard&) = delete;
+    explicit operator bool() const { return capturing; }
+
+private:
+    bool capturing = false;
+};
+
+struct TerrainDraw {
+    Surface* dest;
+    unsigned short* destPixels;
+    int pitch;
+    const TerrainDiamond& diamond;
+    const unsigned char* indices;
+    const unsigned char* zShape;
+    unsigned short* depth;
+    int depthStride;
+    unsigned short* alpha;
+    int alphaStride;
+    int baseZ;
+    const unsigned short* shadeTable;
+    const unsigned short* palette;
+    int paletteSize;
+};
+
+bool Try_Queue_Terrain(const TerrainDraw& draw);
+
+struct SpriteDraw {
+    Surface* dest;
+    unsigned short* destPixels;
+    int pitch;
+    int x, y, width, height;
+    int leadSkip;
+    const unsigned char* encoded;
+    const signed char* zShape;
+    int zStride;
+    unsigned short* depth;
+    int depthStride;
+    unsigned short* alpha;
+    int alphaStride;
+    int baseZ;
+    const unsigned short* shadeTable;
+    unsigned short tint;
+    const unsigned short* palette;
+    int paletteSize;
+    bool darken;
+    unsigned short darkenMask;
+    int zFraction;
+    int zStepDenominator;
+    int zStepNumerator;
+    int zWrapIncrement;
+    bool depthWrite;
+};
+
+bool Is_Sprite_Capture_Active(const Surface* surface);
+bool Try_Queue_Sprite(const SpriteDraw& draw);
+bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,
+    const Surface& mask, const Rect& maskClip, Rect maskRect);
+void Flush_Sprite_Batch();
+void Flush_Before_Surface_Access(const Surface* surface);
+
+} // namespace YR::Display

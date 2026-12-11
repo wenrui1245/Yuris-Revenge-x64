@@ -45,6 +45,10 @@
 #include "zbuffer.h"
 #include "draw.hh"
 
+#if defined(YR_X64_DX11)
+#include "game/gpu_sprite_batch.h"
+#endif
+
 namespace Unsorted { }
 namespace FPSCounter { extern unsigned CurrentFrameRate; }
 namespace Detail { unsigned GetMinFrameRate(void); }
@@ -480,6 +484,10 @@ void ParticleClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 					if (alpha != 0) {
 						Point2D depth_point = pixel - Point2D(0, DepthBuffer->Get_Bounds().Y);
 						int zdepth = (unsigned short)(DepthBuffer->Get_Bounds().Y + DepthBuffer->Get_Scroll_Delta(pixel.Y)) - TacticalMap->Z_Lepton_To_Pixel(PositionCoord.Z) - 50;
+#if defined(YR_X64_DX11)
+						// Spark particles test scene depth before touching the color surface.
+						const YR::Display::SpriteAccessScope scenePixel(LogicalSurface, Rect(pixel.X, pixel.Y, 1, 1));
+#endif
 						int depth = *(unsigned short*)DepthBuffer->Get_Buffer_Offset(depth_point);
 						if (zdepth < depth) {
 							RGBClass color1 = ColorIndex == 0 ? Color : Class->ColorList[ColorIndex];

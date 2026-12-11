@@ -59,6 +59,11 @@ class XSurface : public Surface
 
 		virtual int Get_Pixel_Clip(Point2D const & point, Rect const & rect) const;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		static bool Clip_Software_Copy(Rect& dest, const Rect& destClip, const Rect& destBounds,
+			Rect& source, const Rect& sourceClip, const Rect& sourceBounds);
+#endif
+
 		static bool Prep_For_Blit(Surface & dest, Rect & drect, Surface const & source, Rect & srect, bool & overlapped, void * & dbuffer, void * & sbuffer);
 		static bool Prep_For_Blit(Surface & dest, Rect const & dcliprect, Rect & drect, Surface const & source, Rect const & scliprect, Rect & srect, bool & overlapped, void * & dbuffer, void * & sbuffer);
 

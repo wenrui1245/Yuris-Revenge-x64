@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Use an x64 Visual Studio developer shell and existing Release game objects.
+param(
+    [Parameter(Mandatory)][string]$BuildDirectory,
+    [Parameter(Mandatory)][string]$OutputDirectory
+)
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+$build = (Resolve-Path -LiteralPath $BuildDirectory).Path
+$output = [IO.Path]::GetFullPath($OutputDirectory)
+$null = New-Item -ItemType Directory -Force -Path $output
+$core = Join-Path $build 'Release/yr_modern_core.lib'
+$gameObjects = Join-Path $build 'modern/game/yr_game_x64.dir/Release'
+if (!(Test-Path -LiteralPath $core) -or !(Test-Path -LiteralPath $gameObjects)) {
+    throw 'Supply a Release Visual Studio build of yr_game_x64.'
+}
+
+$fixtureObjects = foreach ($stem in 'frame_trace_capture_check', 'frame_trace_capture', 'frame_trace') {
+    $object = Join-Path $output "$stem.obj"
+    & cl.exe /nologo /c /std:c++20 /O2 /EHsc /MD /DNDEBUG /DWIN32 /DYR_MODERN_BUILD /Zc:strictStrings- `
+        "/I$build/legacy-headers" "/Fo$object" (Join-Path $PSScriptRoot "$stem.cpp") | Out-Host
+    if ($LASTEXITCODE) { throw "Failed to compile $stem." }
+    '"' + $object + '"'
+}
+$gameInputs = Get-ChildItem -LiteralPath $gameObjects -Recurse -File -Filter '*.obj' |
+    ForEach-Object { '"' + $_.FullName + '"' }
+$libs = 'kernel32', 'user32', 'gdi32', 'winmm', 'ole32', 'oleaut32', 'uuid', 'comsuppw', 'comctl32',
+    'shell32', 'advapi32', 'version', 'ws2_32', 'wsock32', 'ddraw', 'dxguid', 'dsound', 'imm32' |
+    ForEach-Object { "$_.lib" }
+$exe = Join-Path $output 'frame_trace_capture_check.exe'
+$response = Join-Path $output 'capture-link.rsp'
+$linkArgs = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO',
+    ('/OUT:"' + $exe + '"')) + $fixtureObjects + $gameInputs + @('"' + $core + '"') + $libs
+[IO.File]::WriteAllLines($response, $linkArgs, [Text.Encoding]::Unicode)
+& link.exe "@$response"
+if ($LASTEXITCODE) { throw 'Frame capture fixture link failed.' }
+
+$oldTrace = $env:YR_X64_FRAME_TRACE
+try {
+    foreach ($variant in 'first', 'relocated', 'credits') {
+        $trace = Join-Path $output "$variant.trace"
+        $env:YR_X64_FRAME_TRACE = $trace
+        # A stale trace must never count if the child fails to open its output.
+        [IO.File]::WriteAllBytes($trace, [byte[]]@())
+        $capture = & $exe $variant
+        $address = if ($variant -eq 'relocated') { '0000000200000000' } else { '0000000100000000' }
+        if ($LASTEXITCODE -ne 0 -or -not ($capture -cmatch "^RNG=([0-9a-f]{16}) ADDRESS=$address$")) {
+            throw "Fixture failed for $variant (exit $LASTEXITCODE): $capture"
+        }
+        $rng = $Matches[1]
+        $cash = if ($variant -eq 'credits') { 9251 } else { 9250 }
+        $lines = Get-Content -LiteralPath $trace
+        $expected = @(
+            "F2 0 89abcdef $rng 2 2 00000000 12345",
+            'O 0 902 1 200 512 768 24 70 00000005',
+            'O 1 901 1 100 256 512 0 90 00000001',
+            'H 0 100 10000 0 -1 1 00000003',
+            "H 1 200 $cash 250 5 2 00000008"
+        )
+        if ($lines.Count -ne 6 -or $lines[5] -cnotmatch '^E [0-9a-f]{16}$' -or
+            ($lines[0..4] -join "`n") -cne ($expected -join "`n")) {
+            throw "Unexpected initial frame for ${variant}: $($lines -join ' | ')"
+        }
+        Write-Output "$variant $capture"
+    }
+} finally {
+    $env:YR_X64_FRAME_TRACE = $oldTrace
+}
+
+$first = Join-Path $output 'first.trace'
+$relocated = Join-Path $output 'relocated.trace'
+$credits = Join-Path $output 'credits.trace'
+$compare = Join-Path $PSScriptRoot 'compare_frame_traces.mjs'
+& node $compare $first $relocated
+if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $first).Hash -ne (Get-FileHash -LiteralPath $relocated).Hash) {
+    throw 'Equivalent captures at different addresses must match byte for byte.'
+}
+$difference = (& node $compare $first $credits 2>&1 | Out-String).Trim()
+if ($LASTEXITCODE -ne 1 -or $difference -cne 'DIFFER: frame 0 house[1] (expected ID 200) credits: expected 9250, actual 9251') {
+    throw "Expected the first difference to identify AI credits: $difference"
+}
+Write-Output $difference

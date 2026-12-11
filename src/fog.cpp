@@ -27,6 +27,9 @@
 #include "inline.h"
 #include "lightcon.h"
 #include "objtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "persiststream.h"
+#endif
 #include "rect.h"
 #include "scheme.h"
 #include "shapeset.h"
@@ -481,6 +484,23 @@ void Update_Fogged_Objects(void)
 // FUNCTION: GAMEMD 0x004D24A0
 HRESULT STDMETHODCALLTYPE FoggedObjectClass::Save(IStream * stream, BOOL cleardirty)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int count = Records.Count();
+	if (count < 0 || count > 1048576) return STG_E_INVALIDHEADER;
+
+	HRESULT result = BASECLASS::Save(stream, FALSE);
+	if (FAILED(result)) return result;
+
+	result = Write_Exact(stream, &count, sizeof(count));
+	if (FAILED(result)) return result;
+
+	for (int i = 0; i < count; ++i) {
+		result = Write_Exact(stream, &Records[i], sizeof(Records[i]));
+		if (FAILED(result)) return result;
+	}
+	if (cleardirty) Dirty = false;
+	return S_OK;
+#else
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
 		int index;
@@ -501,11 +521,50 @@ HRESULT STDMETHODCALLTYPE FoggedObjectClass::Save(IStream * stream, BOOL cleardi
 		result = S_OK;
 	}
 	return(result);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004D2510
 HRESULT STDMETHODCALLTYPE FoggedObjectClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Records.Clear();
+	HRESULT result = BASECLASS::Load(stream);
+	if (FAILED(result)) return result;
+
+	// Reconstruct Records to replace the saved vector's metadata and address.
+	new (this) FoggedObjectClass(NoInitClass());
+
+	int count;
+	result = Read_Object_Count(stream, count);
+	if (FAILED(result)) return result;
+
+	try {
+		if (!Records.Resize(count)) return E_OUTOFMEMORY;
+		for (int i = 0; i < count; ++i) {
+			result = Read_Exact(stream, &Records[i], sizeof(Records[i]));
+			if (FAILED(result)) {
+				Records.Clear();
+				return result;
+			}
+		}
+		Records.Set_Active(count);
+
+		// The swizzler retains slot addresses until the whole scenario is loaded.
+		result = Swizzler.Swizzle(static_cast<void **>(static_cast<void *>(&House)));
+		if (FAILED(result)) return result;
+		for (int i = 0; i < count; ++i) {
+			result = Swizzler.Swizzle(static_cast<void **>(static_cast<void *>(&Records[i].TypeClass)));
+			if (FAILED(result)) return result;
+		}
+
+		Cell cell = Get_Cell();
+		int id = cell.As_Int() - RTTI + INT_MAX;
+		return FoggedObjectIndex.Add_Index(id, this) ? S_OK : E_OUTOFMEMORY;
+	} catch (const std::bad_alloc &) {
+		return E_OUTOFMEMORY;
+	}
+#else
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
 		new (this) FoggedObjectClass(NoInitClass());
@@ -535,6 +594,7 @@ HRESULT STDMETHODCALLTYPE FoggedObjectClass::Load(IStream * stream)
 		FoggedObjectIndex.Add_Index(id, this);
 	}
 	return(result);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004D2790

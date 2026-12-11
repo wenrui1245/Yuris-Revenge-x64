@@ -183,7 +183,8 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 #endif
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (GameExit::Handle_Close_Request(hwnd, MainWindow, message, wParam, ReadyToQuit, Active_Main_Menu)) return 0;
+	if (GameExit::Handle_Close_Request(hwnd, MainWindow, message, wParam, ReadyToQuit,
+		Active_Main_Menu, GameActive && ScenarioActive)) return 0;
 	if (ReadyToQuit && message != WM_DESTROY) return DefWindowProc(hwnd, message, wParam, lParam);
 #endif
 	if (PacketTransport) {

@@ -3,6 +3,14 @@
 
 #include <intrin.h>
 
+namespace {
+
+// The main window procedure and the match loop both run on the game thread.
+enum class MatchCloseState { Disabled, Listening, Pending, ConfirmingMenu, ConfirmingWindow, ExitQueued };
+MatchCloseState matchClose = MatchCloseState::Disabled;
+
+} // namespace
+
 int GameExit::Run(GameEntry entry, int argc, char** argv, ExceptionReporter report)
 {
     if (!report) return entry(argc, argv);
@@ -35,7 +43,7 @@ int GameExit::Run(GameEntry entry, int argc, char** argv, ExceptionReporter repo
 }
 
 bool GameExit::Handle_Close_Request(HWND window, HWND mainWindow, UINT message, WPARAM command,
-                                   int readyToQuit, HWND (*activeMenu)())
+                                   int readyToQuit, HWND (*activeMenu)(), bool matchActive)
 {
     if (!mainWindow || window != mainWindow) return false;
     if (message != WM_CLOSE && (message != WM_SYSCOMMAND || (command & 0xFFF0) != SC_CLOSE))
@@ -43,9 +51,54 @@ bool GameExit::Handle_Close_Request(HWND window, HWND mainWindow, UINT message, 
 
     // The menu handles WM_CLOSE as its Exit command. Its loop owns confirmation.
     if (!readyToQuit) {
-        if (const auto menu = activeMenu()) PostMessageW(menu, WM_CLOSE, 0, 0);
+        if (const auto menu = activeMenu()) {
+            PostMessageW(menu, WM_CLOSE, 0, 0);
+        } else if (matchActive && matchClose == MatchCloseState::Listening) {
+            matchClose = MatchCloseState::Pending;
+        }
     }
     return true;
+}
+
+void GameExit::Set_Match_Close_Enabled(bool enabled)
+{
+    matchClose = enabled ? MatchCloseState::Listening : MatchCloseState::Disabled;
+}
+
+bool GameExit::Has_Match_Close_Request()
+{
+    return matchClose == MatchCloseState::Pending;
+}
+
+bool GameExit::Is_Application_Exit_Queued()
+{
+    return matchClose == MatchCloseState::ExitQueued;
+}
+
+bool GameExit::Begin_Window_Close_Confirmation()
+{
+    if (matchClose != MatchCloseState::Pending) return false;
+    matchClose = MatchCloseState::ConfirmingWindow;
+    return true;
+}
+
+void GameExit::Begin_Match_Exit_Confirmation()
+{
+    if (matchClose == MatchCloseState::Listening || matchClose == MatchCloseState::Pending) {
+        matchClose = MatchCloseState::ConfirmingMenu;
+    }
+}
+
+void GameExit::Note_Match_Exit_Queued()
+{
+    if (matchClose == MatchCloseState::ConfirmingWindow) matchClose = MatchCloseState::ExitQueued;
+}
+
+void GameExit::End_Match_Exit_Confirmation()
+{
+    if (matchClose == MatchCloseState::ConfirmingMenu || matchClose == MatchCloseState::ConfirmingWindow) {
+        matchClose = MatchCloseState::Listening;
+    }
 }
 
 bool GameExit::Close_Window(HWND window, int& readyToQuit)

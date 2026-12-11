@@ -71,6 +71,9 @@
 #include <io.h>
 #include <share.h>
 #include "geometry.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game_exit.h"
+#endif
 
 void __fastcall WideToCharString(char * dest, wchar_t const * src, int count);
 
@@ -199,9 +202,16 @@ void Ingame_Menu_Dialog(void)
 					break;
 
 				case 3:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					GameExit::Begin_Match_Exit_Confirmation();
+#endif
 					switch (Abort_Dialog()) {
 						case 2:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (Queue_Exit()) GameExit::Note_Match_Exit_Queued();
+#else
 							Queue_Exit();
+#endif
 							break;
 
 						case 3:
@@ -330,17 +340,34 @@ ret_addr:
 		_special_dialog_flag = true;
 		Session.Resume();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExit::Set_Match_Close_Enabled(!Session.Play && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH));
+#endif
 		for (;;) {
 			if (Main_Loop()) {
 				if (Main_Loop_End()) {
 					break;
 				}
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// This outer loop owns dialogs even when a nested pump received the close.
+			if (SpecialDialog == SDLG_NONE && GameExit::Begin_Window_Close_Confirmation()) {
+				SpecialDialog = SDLG_ABORT;
+			}
+#endif
 			Ingame_Menu_Dialog();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Rearm after cancellation or if the existing dialog guards declined it.
+			GameExit::End_Match_Exit_Confirmation();
+#endif
 			if (Main_Loop_End()) {
 				break;
 			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const bool exitApplication = GameExit::Is_Application_Exit_Queued();
+		GameExit::Set_Match_Close_Enabled(false);
+#endif
 		Reload_Art_Set();
 		Session.Pause();
 		ScenarioActive = false;
@@ -382,6 +409,9 @@ ret_addr:
 			Session.Play = 0;
 			MouseCursor->Show_Mouse();
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (exitApplication) break;
+#endif
 	}
 
 	if (MouseCursor != NULL) {

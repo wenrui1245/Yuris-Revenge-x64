@@ -61,6 +61,7 @@
 #include "geometry.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/game/frame_trace.h"
+#include "game_exit.h"
 void Trace_Startup(char const * stage, HRESULT result);
 #endif
 
@@ -324,6 +325,12 @@ bool __fastcall Main_Loop_End(void)
 		}
 	done:
 		--Session.Suspended;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A campaign can continue after a result took precedence over the confirmed exit.
+		if (GameActive && GameExit::Is_Application_Exit_Queued() && !Queue_Exit()) {
+			GameExit::Set_Match_Close_Enabled(true);
+		}
+#endif
 	}
 	return(!GameActive);
 }
@@ -449,6 +456,13 @@ bool Main_Loop(void)
 	DAT_00ABCD58 = true;
 
 	while (!GameInFocus) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (SpecialDialog == SDLG_NONE && GameExit::Has_Match_Close_Request()) {
+			DAT_00ABCD58 = false;
+			return false;
+		}
+		if (GameExit::Is_Application_Exit_Queued()) break;
+#endif
 		if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
 			Sleep(500);
 			Windows_Message_Handler();

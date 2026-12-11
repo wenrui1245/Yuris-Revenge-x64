@@ -12,7 +12,14 @@ int Run(GameEntry entry, int argc, char** argv, ExceptionReporter report);
 [[noreturn]] void Abort(EXCEPTION_POINTERS* exception, ExceptionReporter report);
 [[noreturn]] void Terminate(UINT code);
 bool Handle_Close_Request(HWND window, HWND mainWindow, UINT message, WPARAM command,
-                          int readyToQuit, HWND (*activeMenu)());
+                          int readyToQuit, HWND (*activeMenu)(), bool matchActive = false);
+void Set_Match_Close_Enabled(bool enabled);
+bool Has_Match_Close_Request();
+bool Is_Application_Exit_Queued();
+bool Begin_Window_Close_Confirmation();
+void Begin_Match_Exit_Confirmation();
+void Note_Match_Exit_Queued();
+void End_Match_Exit_Confirmation();
 bool Close_Window(HWND window, int& readyToQuit);
 
 } // namespace GameExit

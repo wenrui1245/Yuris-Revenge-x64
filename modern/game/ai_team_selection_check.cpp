@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Run with check_ai_team_selection.ps1 after building the x64 game.
+#define INCLUDE_COM
+#include "always.h"
+#include "geometry.h"
+#include "_rules.h"
+#include "aitrig.h"
+#include "building.h"
+#include "builtype.h"
+#include "globals.h"
+#include "house.h"
+#include "houstype.h"
+#include "rules.h"
+#include "scenario.h"
+#include "script.h"
+#include "session.h"
+#include "taskforc.h"
+#include "team.h"
+#include "teamtype.h"
+#include "unittype.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+
+namespace {
+
+void Require(bool condition, const char* label)
+{
+    if (condition) return;
+    std::fprintf(stderr, "FAIL: %s\n", label);
+    std::exit(EXIT_FAILURE);
+}
+
+void Add_Trigger(CCINIClass& ini, const char* name, TeamTypeClass const& team, int weight)
+{
+    char entry[200]{};
+    const int length = std::snprintf(entry, sizeof(entry),
+        "%s,%s,<all>,0,-1,<none>,00,%d,%d,%d,1,0,0,1,<none>,1,1,1",
+        name, static_cast<const char*>(team.IniName), weight, weight, weight);
+    Require(length >= 0 && static_cast<std::size_t>(length) < sizeof(entry), "format a valid trigger entry");
+    ini.Put_String("AITriggerTypes", name, entry);
+}
+
+void Set_Triggers(TeamTypeClass const* first, int firstWeight, TeamTypeClass const* second = nullptr, int secondWeight = 0)
+{
+    while (AITriggerTypes.Count()) delete AITriggerTypes[0];
+    CCINIClass ini;
+    if (first) Add_Trigger(ini, "first_trigger", *first, firstWeight);
+    if (second) Add_Trigger(ini, "second_trigger", *second, secondWeight);
+    AITriggerTypeClass::Read_All(ini, SCOPE_GLOBAL);
+    Require(AITriggerTypes.Count() == (first ? 1 : 0) + (second ? 1 : 0), "load expected trigger definitions");
+}
+
+TeamTypeClass const* Pick(HouseClass& house)
+{
+    const auto candidates = house.Suggested_New_Team(false);
+    Require(candidates.Count() <= 1, "at most one squad from the fixture's single-team triggers");
+    return candidates.Count() == 0 ? nullptr : candidates[0];
+}
+
+void Check_Weights(HouseClass& house, ScenarioClass& scenario, TeamTypeClass& first, TeamTypeClass& second)
+{
+    Set_Triggers(&first, 25, &second, 75);
+    scenario.RandomNumber = Random2Class(151021967);
+    auto expected = scenario.RandomNumber;
+    char sequence[41]{};
+    bool sawFirst = false;
+    bool sawSecond = false;
+    for (int draw = 0; draw < 40; ++draw) {
+        expected(1, 100); // Gate for attempting an AI trigger this round.
+        const bool preferFirst = expected(1, 100) <= 25;
+        const auto* selected = Pick(house);
+        Require(selected == (preferFirst ? &first : &second), "weighted sampling uses the expected game RNG draw");
+        sawFirst |= preferFirst;
+        sawSecond |= !preferFirst;
+        sequence[draw] = preferFirst ? 'A' : 'B';
+    }
+    const auto hash = scenario.RandomNumber.Diagnostic_State_Hash();
+    Require(sawFirst && sawSecond && hash == expected.Diagnostic_State_Hash(),
+        "both weighted choices occurred and the final RNG matches");
+    std::printf("weighted=%s rng=%016llx\n", sequence, hash);
+}
+
+void Check_Pending_And_Limits(HouseClass& house, RulesClass& rules,
+                              TeamTypeClass& preferred, TeamTypeClass& fallback, TeamTypeClass& unrelated)
+{
+    Set_Triggers(&fallback, 75, &preferred, 5000);
+    Require(Pick(house) == &preferred, "the legal override wins against a normal weight");
+
+    auto pending = std::unique_ptr<TeamClass>(preferred.Create_One_Of(&house));
+    Require(pending && !pending->IsMoving, "the normal creator registers an unstarted squad");
+    auto pendingScript = std::unique_ptr<ScriptClass>(pending->Script);
+    Set_Triggers(&preferred, 5000);
+    Require(Pick(house) == nullptr, "an unstarted squad suppresses another instance of its type");
+    Set_Triggers(&fallback, 75, &preferred, 5000);
+    Require(Pick(house) == &fallback, "an ineligible override leaves the legal fallback selectable");
+    pending->IsMoving = true;
+    Require(Pick(house) == &preferred, "a started squad does not block an otherwise eligible type");
+    pending->IsReforming = true;
+    Require(Pick(house) == &fallback, "a regrouping squad is still waiting for its type");
+    pending->IsReforming = false;
+    preferred.MaxAllowed = 1;
+    Require(Pick(house) == &fallback, "a per-type cap excludes the override before sampling");
+    pending.reset();
+    pendingScript.reset();
+
+    auto other = std::unique_ptr<TeamClass>(unrelated.Create_One_Of(&house));
+    Require(other != nullptr, "register an unrelated squad");
+    auto otherScript = std::unique_ptr<ScriptClass>(other->Script);
+    rules.TotalAITeamCap[house.Difficulty] = 1;
+    Require(Pick(house) == nullptr && Teams.Count() == 1, "a full house cap suppresses creation");
+    other.reset();
+}
+
+} // namespace
+
+int main()
+{
+    RulesClass rules;
+    Rule = &rules;
+    rules.UseMinDefenseRule = false;
+    for (int i = 0; i < 3; ++i) {
+        rules.TotalAITeamCap.Add(6);
+        rules.MaximumAIDefensiveTeams.Add(4);
+    }
+    ScenarioClass scenario;
+    Scen = &scenario;
+    scenario.IsIgnoreGlobalAITriggers = false;
+    Session.Type = GAME_SKIRMISH;
+
+    HouseTypeClass country("CHECKHOUSE");
+    UnitTypeClass unit("CHECKUNIT");
+    unit.Ownable = 1;
+    unit.Level = 1;
+    unit.MZone = MZONE_NORMAL;
+    BuildingTypeClass factoryType("CHECKFACTORY");
+    factoryType.Ownable = 1;
+    factoryType.ToBuild = RTTI_UNITTYPE;
+    TaskForceClass force("CHECKFORCE");
+    force.ClassCount = 1;
+    force.Members[0] = EnlistedMemberClass(1, &unit);
+    ScriptTypeClass script("CHECKSCRIPT");
+    TeamTypeClass preferred("PREFERRED"), fallback("FALLBACK"), unrelated("UNRELATED");
+    for (auto* team : {&preferred, &fallback, &unrelated}) {
+        team->TaskForce = &force;
+        team->Script = &script;
+        team->IsBaseDefense = team != &unrelated;
+        team->Process_Task_Force();
+    }
+
+    HouseClass house(&country);
+    house.RatioAITriggerTeam = 100;
+    house.IsAITriggersOn = true;
+    house.Difficulty = DIFF_NORMAL;
+    house.Control.TechLevel = 10;
+    BuildingClass factory(&factoryType, &house);
+    factory.IsInLimbo = false;
+    house.Buildings.Add(&factory);
+    GameActive = true;
+
+    Set_Triggers(nullptr, 0);
+    Require(Pick(house) == nullptr, "no trigger produces no candidate");
+    Set_Triggers(&fallback, 75);
+    Require(Pick(house) == &fallback, "a sole eligible trigger is selected before an enemy is assigned");
+    Check_Weights(house, scenario, preferred, fallback);
+    Check_Pending_And_Limits(house, rules, preferred, fallback, unrelated);
+    std::printf("final rng=%016llx\n", scenario.RandomNumber.Diagnostic_State_Hash());
+
+    Set_Triggers(nullptr, 0);
+    GameActive = false;
+    factory.IsInLimbo = true;
+    std::puts("PASS: first-round candidates, priority/fallback, pending teams and caps");
+}

@@ -182,6 +182,22 @@ void TeamTypeClass::Destroy_All_Of(void) const
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool Has_Pending_Trigger_Team(HouseClass const * house, AITriggerTypeClass & trigger)
+{
+	TeamTypeClass const * first = trigger.Get_First_TeamType();
+	TeamTypeClass const * second = trigger.Get_Second_TeamType();
+	for (int i = 0; i < Teams.Count(); i++) {
+		TeamClass const * team = Teams[i];
+		if (team && team->House == house && (team->IsReforming || !team->IsMoving)
+			&& (team->Class == first || (second && team->Class == second))) {
+			return true;
+		}
+	}
+	return false;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006F0AB0
 SUGGESTED_TEAM_LIST TeamTypeClass::Suggested_New_Team(HouseClass * house, bool)
 {
@@ -239,6 +255,10 @@ SUGGESTED_TEAM_LIST TeamTypeClass::Suggested_New_Team(HouseClass * house, bool)
 				AITriggerTypeClass *trig = AITriggerTypes[i];
 				if (trig != NULL) {
 					if (trig->ConditionMet(house, enemy, skip_base_defense) == true) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						// An ineligible override must not discard the other candidates.
+						if (Has_Pending_Trigger_Team(house, *trig)) continue;
+#endif
 						int weight = (int)trig->Get_Current_Weight();
 						if (weight == 5000) {
 							if (!found_override) {
@@ -266,6 +286,7 @@ SUGGESTED_TEAM_LIST TeamTypeClass::Suggested_New_Team(HouseClass * house, bool)
 		}
 	}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	for (i = 0; i < Teams.Count(); i++) {
 		TeamClass * team = Teams[i];
 		if (team->House == house && (team->IsReforming || !team->IsMoving)) {
@@ -285,6 +306,7 @@ SUGGESTED_TEAM_LIST TeamTypeClass::Suggested_New_Team(HouseClass * house, bool)
 			}
 		}
 	}
+#endif
 
 	for (i = 0; i < best.Count(); i++) {
 		TeamTypeClass *ttype = (TeamTypeClass *)best[i];

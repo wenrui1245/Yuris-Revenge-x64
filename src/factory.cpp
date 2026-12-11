@@ -214,7 +214,12 @@ bool FactoryClass::Abandon(void)
 {
 	if (Object) {
 		DebugString("Abandoning production of %s\n", (char const *)Object->Class_Of()->GivenName);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Balance starts at the purchase price and decreases as the house pays.
+		const int money = Object->PurchasePrice;
+#else
 		int money = Object->Class_Of()->Cost_Of(Object->House);
+#endif
 		House->Refund_Money(money - Balance);
 		Balance = 0;
 		if (SpecialItem) {

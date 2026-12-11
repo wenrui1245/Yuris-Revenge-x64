@@ -116,6 +116,33 @@ bool Queue_Test(HouseClass& house, Order& first, Order& invalid, Order& broken, 
     std::puts("PASS: game House/Factory queue, spending, completion, cancellation and failed orders");
     return true;
 }
+
+bool Refund_After_Cost_Change(HouseClass& house, Order& order)
+{
+    for (float startMultiplier : {1.0f, 0.75f}) {
+        house.CostUnitsMult = startMultiplier;
+        const int before = house.Available_Money();
+        if (!Check(Begin(house, order), "start production before a price change")) return false;
+        auto* factory = Factory(house);
+        if (!Check(factory && factory->Get_Object(), "create an order with a fixed purchase price")) return false;
+        Tick(*factory, 12);
+        if (!Check(house.Available_Money() < before, "charge a partial amount before a price change")) return false;
+
+        const float newMultiplier = startMultiplier == 1.0f ? 0.75f : 1.0f;
+        house.CostUnitsMult = newMultiplier;
+        const bool cancelled = Cancel(house);
+        const int after = house.Available_Money();
+        house.CostUnitsMult = 1.0f;
+        if (!Check(cancelled && !Factory(house) && after == before,
+            "refund the amount paid when the production cost changes")) {
+            std::printf("  multiplier %.2f to %.2f, credits before %d, credits after %d\n",
+                startMultiplier, newMultiplier, before, after);
+            return false;
+        }
+    }
+    std::puts("PASS: production refunds the credits paid before a discount or price increase");
+    return true;
+}
 } // namespace
 
 int main()
@@ -136,7 +163,7 @@ int main()
     first.builder = invalid.builder = broken.builder = next.builder = last.builder = &builder;
     Session.Type = GAME_NORMAL;
     Frame = 0;
-    const bool passed = Queue_Test(house, first, invalid, broken, next, last);
+    const bool passed = Queue_Test(house, first, invalid, broken, next, last) && Refund_After_Cost_Change(house, first);
     if (auto* factory = Factory(house)) {
         factory->Abandon();
         delete factory;

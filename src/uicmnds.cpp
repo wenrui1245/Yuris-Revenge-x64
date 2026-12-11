@@ -774,7 +774,12 @@ bool __fastcall All_Of(TechnoList * list, bool (__fastcall * test)(TechnoClass *
 }
 
 // FUNCTION: GAMEMD 0x007321D0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+template<typename Context>
+static bool Any_Of(TechnoList * list, bool (__fastcall * test)(TechnoClass *, Context), Context arg)
+#else
 bool __fastcall Any_Of(TechnoList * list, bool (__fastcall * test)(TechnoClass *, int), int arg)
+#endif
 {
 	int count = list->Count();
 	for (int i = 0; i < count; i++) {
@@ -970,9 +975,15 @@ void __fastcall Game::UICommands_TypeSelect_7327D0(char const * name)
 	AllowVoice = feedback;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool __fastcall Named_Selection_Test(TechnoClass * techno, NameList * names)
+{
+	bool selectable = Is_Named_Selectable(techno, names);
+#else
 static bool __fastcall Named_Selection_Test(TechnoClass * techno, int context)
 {
 	bool selectable = Is_Named_Selectable(techno, (NameList *)context);
+#endif
 	bool selected = techno->IsSelected;
 	return selectable && !selected;
 }
@@ -994,7 +1005,11 @@ void __fastcall FUN_00732950(void)
 		list = Collect_Technos(Is_Owned_Active, 0);
 	} else {
 		list = Collect_Owned_Visible();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Any_Of(list, Named_Selection_Test, names)) {
+#else
 		if (!Any_Of(list, Named_Selection_Test, (int)names)) {
+#endif
 			DAT_00B0FE64 = true;
 		}
 		if (DAT_00B0FE64) {

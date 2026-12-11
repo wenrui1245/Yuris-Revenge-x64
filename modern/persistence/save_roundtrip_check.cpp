@@ -7,6 +7,8 @@
 #include "save_file.h"
 #include "saveload.h"
 #include "load_scenario.h"
+#include "load_reference.h"
+#include "save_stream.h"
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -232,6 +234,48 @@ void NativeSave::FinishScenarioLoad()
     scenario->active = true;
 }
 
+void CheckReferenceRead()
+{
+    const SwizzleID saved = 0x123455667788ULL;
+    int previous = 13;
+    int target = 27;
+    for (ULONG size = 1; size <= sizeof(saved); ++size) {
+        IStreamPtr contents;
+        Require(CreateStreamOnHGlobal(nullptr, TRUE, &contents) == S_OK, "create reference contents");
+        CStreamClass filter;
+        Require(filter.Link_Stream(contents) == S_OK, "link reference writer");
+        Require(Write_Exact(&filter, &saved, size) == S_OK && filter.Unlink_Stream(nullptr) == S_OK,
+            "write complete compressed block with a reference record");
+        Require(NativeSave::ValidateCompressedContents(contents) == S_OK, "reference fixture passes block preflight");
+        Require(filter.Link_Stream(contents) == S_OK, "link reference reader");
+
+        int *slot = &previous;
+        SwizzleLoadScope scope;
+        Require(Swizzler.Here_I_Am(saved, &target) == S_OK, "register reference target");
+        const HRESULT result = NativeSave::ReadSwizzledReference(&filter, slot);
+        if (size < sizeof(saved)) {
+            Require(FAILED(result) && slot == &previous, "partial reference leaves live slot unchanged");
+            Require(Swizzler.Reset() == S_OK && slot == &previous, "partial reference queues no fixup");
+        } else {
+            Require(result == S_OK && slot == nullptr, "complete reference leaves slot pending");
+            Require(Swizzler.Reset() == S_OK && slot == &target, "complete reference resolves full x64 ID");
+        }
+    }
+
+    IStreamPtr nullContents;
+    Require(CreateStreamOnHGlobal(nullptr, TRUE, &nullContents) == S_OK, "create null reference contents");
+    const SwizzleID nullId = 0;
+    Require(Write_Exact(nullContents, &nullId, sizeof(nullId)) == S_OK, "write null reference");
+    LARGE_INTEGER start{};
+    Require(nullContents->Seek(start, STREAM_SEEK_SET, nullptr) == S_OK, "rewind null reference");
+    int *slot = &previous;
+    SwizzleLoadScope scope;
+    Require(NativeSave::ReadSwizzledReference(nullContents, slot) == S_OK && slot == nullptr,
+        "complete null reference clears the slot");
+    Require(Swizzler.Reset() == S_OK && slot == nullptr, "null reference queues no fixup");
+}
+
+
 void CheckProductionLoad(const SaveFixture &file)
 {
     FixtureFactory factory;
@@ -406,6 +450,7 @@ int wmain(int argc, wchar_t **argv)
         Require(Save(file) == S_OK && Load(file.path, incomplete, reads) == S_OK, "valid load succeeds after failed load");
         CheckGraph(incomplete);
         Require(COMRefCount == 0, "compressed stream interfaces balanced");
+        CheckReferenceRead();
         CheckProductionLoad(file);
     }
     CoUninitialize();

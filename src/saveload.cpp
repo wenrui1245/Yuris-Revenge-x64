@@ -13,6 +13,7 @@
 #include "persiststream.h"
 #include "persistence/save_file.h"
 #include "persistence/load_scenario.h"
+#include "persistence/load_reference.h"
 #endif
 #include "_logic.h"
 #include "_map.h"
@@ -1418,24 +1419,23 @@ int Load_Misc_Values(IStream * stream)
 	HRESULT res;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	res = Read_Exact(stream, &GasSystem, sizeof(GasSystem));
+	res = NativeSave::ReadSwizzledReference(stream, GasSystem);
+	if (FAILED(res)) return res;
+	res = NativeSave::ReadSwizzledReference(stream, PlayerPtr);
+	if (FAILED(res)) return res;
 #else
 	res = stream->Read(&GasSystem, sizeof(GasSystem), NULL);
-#endif
 	if (FAILED(res)) {
 		return(res);
 	}
 	Swizzle_Pointer(&GasSystem);
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	res = Read_Exact(stream, &PlayerPtr, sizeof(PlayerPtr));
-#else
 	res = stream->Read(&PlayerPtr, sizeof(PlayerPtr), NULL);
-#endif
 	if (FAILED(res)) {
 		return(res);
 	}
 	Swizzle_Pointer(&PlayerPtr);
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	res = Read_Exact(stream, &::Frame, sizeof(::Frame));

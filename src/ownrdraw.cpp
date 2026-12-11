@@ -4624,8 +4624,15 @@ void __fastcall FUN_0060B7A0(HWND window)
 	if (Session.FUN_0069BBE0()) {
 		RECT own;
 		RECT frame;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!parent || !GetWindowRect(window, &own) || !GetClientRect(parent, &frame)) return;
+		POINT origin{own.left, own.top};
+		// MoveWindow positions a child relative to its parent's client area.
+		if (!ScreenToClient(parent, &origin)) return;
+#else
 		GetWindowRect(window, &own);
 		GetWindowRect(parent, &frame);
+#endif
 		int spanX = frame.right - frame.left;
 		int dx = 0;
 		if (spanX > DAT_007F5BE4) {
@@ -4642,8 +4649,13 @@ void __fastcall FUN_0060B7A0(HWND window)
 		} else if (spanY < DAT_007F5BF0) {
 			dy = (spanY - DAT_007F5BF0) / 2;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int x = origin.x + dx;
+		int y = origin.y + dy;
+#else
 		int x = own.left + dx;
 		int y = own.top + dy;
+#endif
 		int w = own.right - own.left;
 		int h = own.bottom - own.top;
 		if (x < 0) {

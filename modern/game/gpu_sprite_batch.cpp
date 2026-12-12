@@ -1783,10 +1783,10 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         published.depthPatches.SetSize(width, height);
         published.alphaPatches.SetSize(width, height);
     }
-    // A retained terrain copy may find identical pixels in both CPU surfaces
-    // after a write through an old visible pointer. They no longer certify the
-    // GPU revision, even when the copy itself found no mismatching spans.
-    if (!trackedColor || !retained || (batch.terrain.tile && pixelBorrows.Exposed(dest)))
+    // An old visible pointer can make both CPU copies agree while the GPU
+    // still holds the previous color. The tactical surfaces outlive the
+    // retained prefix (budget exhaustion, unmapped draws or invalidation).
+    if (!trackedColor || !retained || (TileSurface && pixelBorrows.Exposed(dest)))
         changes.color = {0, 0, width, height};
     if (!retained || published.outsideMapping || !planes.Is_Valid() ||
         published.mapped.X != mapped.X || published.mapped.Y != mapped.Y ||

@@ -622,6 +622,26 @@ struct Fixture {
         raw[7] = screen[7] = blue;
         expected[7] = 0xffff0000u | blue;
         CHECK(publish(full));
+
+        // Exhaust the retained stream at the actual background commit.
+        // Losing its prefix does not revoke either writable pointer.
+        CHECK(!Begin_Terrain_Frame(View, false));
+        batch.terrain.extensions = 128;
+        batch.rows.push_back({});
+        {
+            SpriteCopyScope copy(composite.get(), View, tile.get(), View);
+            CHECK(copy.Copy_Terrain_Base() || composite->Blit_From(View, *tile, View));
+            copy.Commit();
+        }
+        CHECK(!batch.terrain.tile && batch.base.expired);
+        raw[8] = screen[8] = blue;
+        expected[8] = 0xffff0000u | blue;
+        CHECK(publish(full));
+        CHECK(background(true));
+        Invalidate_Terrain_Frame();
+        raw[9] = screen[9] = blue;
+        expected[9] = 0xffff0000u | blue;
+        CHECK(publish(full));
         return true;
     }
 

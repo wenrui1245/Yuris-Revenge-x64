@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Link with the x64 game's objects except gpu_sprite_batch.obj. No window or game data.
+#define INCLUDE_COM
+#include "always.h"
+#include "geometry.h"
+#include "game/gpu_sprite_batch.cpp"
+
+namespace {
+using namespace YR::Display;
+using Microsoft::WRL::ComPtr;
+
+constexpr int Width = 288, Height = 144;
+constexpr unsigned short Background = 0x39e7, Ink = 0xf81f, Z = 0x1234;
+const Rect Area(0, 0, Width, Height);
+using Pixels = std::array<unsigned short, Width * Height>;
+
+bool Check(bool ok, const char* what)
+{
+    if (!ok) std::fprintf(stderr, "%s\n", what);
+    return ok;
+}
+
+bool Read(Surface& source, Pixels& out)
+{
+    const auto* pixels = static_cast<const unsigned short*>(source.Lock());
+    if (!pixels) return false;
+    for (int y = 0; y < Height; ++y)
+        std::copy_n(pixels + y * (source.Stride() / 2), Width, out.data() + y * Width);
+    source.Unlock();
+    return true;
+}
+
+bool Render(ID3D11Device& device, ID3D11DeviceContext& context, Surface& visible, const Pixels& expected)
+{
+    SpriteLockScope inspect(&visible);
+    const auto* pixels = visible.Lock();
+    if (!pixels) return false;
+    Dx11SpriteRaster raster;
+    const SpriteRasterInput input{Width, Height, {}, {}, published.commands, published.rows,
+        published.bytes, published.tables, {},
+        {pixels, static_cast<std::size_t>(visible.Stride()), published.depth, published.alpha}};
+    auto* view = raster.Render(device, context, input);
+    visible.Unlock();
+    if (!Check(view != nullptr, "DX11 rejected the primitive commands")) return false;
+
+    // Only the off-screen regression test reads the GPU buffer back.
+    ComPtr<ID3D11Resource> resource;
+    view->GetResource(resource.GetAddressOf());
+    ComPtr<ID3D11Buffer> buffer, staging;
+    if (FAILED(resource.As(&buffer))) return false;
+    D3D11_BUFFER_DESC desc{};
+    buffer->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.BindFlags = desc.MiscFlags = desc.StructureByteStride = 0;
+    if (FAILED(device.CreateBuffer(&desc, nullptr, staging.GetAddressOf()))) return false;
+    context.CopyResource(staging.Get(), buffer.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+    bool ok = true;
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        const auto pixel = static_cast<const unsigned*>(mapped.pData)[i];
+        if (pixel == (Z << 16 | expected[i]) && published.alpha[i] == 0) continue;
+        std::fprintf(stderr, "bad RGB565/Z/alpha at %zu,%zu: %08x vs %04x/%04x\n",
+            i % Width, i / Width, pixel, expected[i], Z);
+        ok = false;
+        break;
+    }
+    context.Unmap(staging.Get(), 0);
+    return ok;
+}
+
+bool Draw_Dashes(Surface& target)
+{
+    bool pattern[16] = {true, true, false, true, false, true, true, true, false, false, false, true};
+    int phase = target.Draw_Dashed_Line({0, 138}, {287, 138}, Ink, pattern, 0);
+    if (phase != 16) return false;
+    phase = target.Draw_Dashed_Line({287, 139}, {0, 139}, 0xf800, pattern, phase);
+    if (phase != -1) return false;
+    phase = target.Draw_Dashed_Line({205, 138}, {205, 1}, 0x07e0, pattern, phase);
+    phase = target.Draw_Dashed_Line({205, 1}, {270, 134}, 0xffe0, pattern, phase);
+    target.Draw_Dashed_Line({270, 134}, {8, 44}, 0xaaaa, pattern, phase);
+    std::fill_n(pattern, 16, false);
+    return target.Draw_Dashed_Line({0, 10}, {255, 10}, 0, pattern, 3) == 3;
+}
+
+bool Draw(Surface& target)
+{
+    const Rect window(7, 5, 260, 100);
+    return !target.Draw_Line(window, {-8, -1}, {320, -1}, 1)
+        && !target.Draw_Line({-7, 1, 2, 9}, {0, 0}, {1, 8}, 1)
+        && target.Draw_Rect(window, {-30, -80, 5, 5}, Ink)
+        && target.Draw_Line({0, 0}, {Width - 1, 0}, -1)
+        && target.Draw_Line({Width - 1, Height - 1}, {Width - 1, 0}, 0x12345)
+        && target.Draw_Line(window, {-10, -10}, {0, 0}, Ink)
+        && target.Draw_Line({1, 1}, {5, 3}, 0x07e0)
+        && target.Draw_Line({19, 130}, {78, 3}, 0x001f)
+        && target.Draw_Line({181, 128}, {117, 0}, 0xffe0)
+        && target.Draw_Line({270, 9}, {13, 136}, Ink)
+        && target.Draw_Line(window, {-13, 4}, {299, 80}, 0xaaaa)
+        && target.Draw_Line({-3, 8, 63, 150}, {-16, 190}, {50, -6}, 0xf800)
+        && target.Draw_Line({0, 141}, {280, 142}, 0xffff)
+        && target.Draw_Line({286, 143}, {287, 0}, 0x07e0)
+        && target.Fill_Rect({10, 9, 31, 40}, 0)
+        && target.Draw_Rect(window, {-1, 6, 88, 64}, 0x7bef)
+        && target.Draw_Rect({11, 12, 19, 21}, 0xffe0)
+        && target.Draw_Rect({180, 7, 1, 40}, 0x7fff)
+        && target.Draw_Line({32, 33}, {115, 116}, 0x001f)
+        && target.Draw_Line({32, 33}, {32, 33}, Ink)
+        && Draw_Dashes(target);
+}
+
+bool Compare_Frame(ID3D11Device& device, ID3D11DeviceContext& context, Surface& target, Surface& visible)
+{
+    Pixels expected, actual, blank;
+    blank.fill(Background);
+    if (!target.Fill_Rect(Area, Background) || !Draw(target) || !Read(target, expected)) return false;
+    if (!Check(expected[0] == 0xffff && expected[Width - 1] == 0x2345 && expected.back() == 0x2345 &&
+        expected[Width + 2] == 0x07e0 && expected[2 * Width + 3] == 0x07e0 &&
+        expected[3 * Width + 5] == Background && expected[5 * Width + 7] == Ink &&
+        expected[33 * Width + 32] == Ink, "software reference endpoint/clip mismatch")) return false;
+    target.Fill_Rect(Area, Background);
+    batch.frameActive = true;
+    // Simulate the non-borrowing outer foreground lock, including nested fills.
+    {
+        SpriteLockScope borrow(&target);
+        if (!target.Lock()) return false;
+    }
+    {
+        PrimitiveBatchScope primitives(&target);
+        if (!Draw(target)) return false;
+    }
+    target.Unlock();
+    const auto count = batch.pending.size();
+    if (!Check(count > 80 && count < 160, "unexpected command count")) return false;
+    for (const auto& draw : batch.pending) {
+        const auto& cmd = draw.command;
+        if (!Check(!cmd.depthWrite && !draw.depth && !draw.alpha &&
+            (cmd.mode == SceneRasterMode::Solid || (cmd.mode == SceneRasterMode::GlyphMask &&
+             cmd.width <= 32 && cmd.height <= 32)), "invalid primitive bounds/depth")) return false;
+    }
+    {
+        SpriteLockScope inspect(&target);
+        if (!Read(target, actual) || !Check(actual == blank, "deferred primitive wrote the CPU base")) return false;
+        SpriteCopyScope copy(&visible, Area, &target, Area);
+        if (!copy.Copy_Visible_Base()) return false;
+        copy.Commit();
+    }
+    if (!Check(published.commands.size() == count, "publication lost commands")
+        || !Render(device, context, visible, expected)
+        || !Read(visible, actual) || !Check(actual == expected, "published replay mismatch")) return false;
+    Flush_Sprite_Batch();
+    if (!Read(target, actual) || !Check(actual == expected, "pending replay mismatch")) return false;
+    Clear_Batch();
+    return true;
+}
+
+bool Check_Access(Surface& target)
+{
+    if (!target.Draw_Line({0, 0}, {287, 143}, Ink) || !Check(batch.pending.size() == 9,
+        "long diagonal did not use nine blocks")) return false;
+    auto* alpha = AlphaBuffer;
+    AlphaBuffer = nullptr;
+    const bool ok = target.Draw_Line({0, 142}, {18, 142}, 0) && batch.pending.size() == 9 &&
+        target.Draw_Line({3, 1}, {12, 1}, 0) && batch.pending.size() == 8;
+    AlphaBuffer = alpha;
+    if (!Check(ok, "software fallback replayed unrelated blocks")) return false;
+    auto* held = static_cast<unsigned short*>(target.Lock());
+    if (!held) return false;
+    const bool immediate = batch.pending.empty() && held[Width + 3] == 0 &&
+        target.Draw_Line({0, 0}, {10, 10}, 0xffe0) && held[0] == 0xffe0 && batch.pending.empty();
+    {
+        PrimitiveBatchScope primitives(&target);
+        if (!target.Lock()) return false;
+        if (!Check(target.Draw_Rect({0, 0, 2, 2}, Ink) && held[0] == Ink && batch.pending.empty(),
+            "nested borrowed pointer did not see the rectangle")) return false;
+        target.Unlock();
+    }
+    target.Unlock();
+    return Check(immediate && !PrimitiveBatchScope::Covers(&target), "ordinary lock deferred a line");
+}
+
+bool Sweep(Surface& target, Surface& reference)
+{
+    // Cover all slopes through two block boundaries, including ties, both signs
+    // and reversed endpoints. The non-composite surface runs the original loops.
+    Pixels expected, actual;
+    bool pattern[16] = {true, false, true, true, false, false, true, false, true, true, false, true};
+    for (int dx = 0; dx <= 66; ++dx) {
+        for (int dy = -66; dy <= 66; ++dy) {
+            const Point2D a(1, 67), b(1 + dx, 67 + dy);
+            const auto& start = dy & 1 ? b : a;
+            const auto& end = dy & 1 ? a : b;
+            Clear_Batch();
+            batch.frameActive = false;
+            target.Fill_Rect(Area, Background);
+            reference.Fill_Rect(Area, Background);
+            if (!reference.Draw_Line(start, end, Ink) || !Read(reference, expected)) return false;
+            batch.frameActive = true;
+            if (!target.Draw_Line(start, end, Ink) || batch.pending.empty() || batch.pending.size() > 3 ||
+                ((!dx || !dy) && (batch.pending.size() != 1 || !batch.bytes.empty())) ||
+                !Read(target, actual) || actual != expected || !batch.pending.empty()) {
+                std::fprintf(stderr, "replay mismatch at dx=%d dy=%d\n", dx, dy);
+                return false;
+            }
+            const int phase = (dx + dy) & 15;
+            const int next = reference.Draw_Dashed_Line(end, start, 0, pattern, phase);
+            if (target.Draw_Dashed_Line(end, start, 0, pattern, phase) != next ||
+                !Read(reference, expected) || !Read(target, actual) || expected != actual) {
+                std::fprintf(stderr, "dash mask or phase mismatch at dx=%d dy=%d\n", dx, dy);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    std::unique_ptr<DSurface> target(DSurface::Create_Memory_Surface(Width, Height));
+    std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(Width, Height));
+    std::unique_ptr<DSurface> reference(DSurface::Create_Memory_Surface(Width, Height));
+    if (!target || !visible || !reference) return false;
+    ZBuffer depth(Area);
+    ABuffer alpha(Area);
+    depth.Fill(Z);
+    alpha.Fill(0);
+    DepthBuffer = &depth;
+    AlphaBuffer = &alpha;
+    LogicalSurface = CompositeSurface = target.get();
+    VisibleSurface = visible.get();
+    const bool ok = Compare_Frame(device, context, *target, *visible) && Check_Access(*target) &&
+        Sweep(*target, *reference);
+    batch.frameActive = false;
+    Clear_Batch();
+    Forget_Sprite_Surface(visible.get());
+    Shroud_Reset(alpha, false);
+    LogicalSurface = CompositeSurface = nullptr;
+    VisibleSurface = nullptr;
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+    return ok;
+}
+} // namespace
+
+int main(int argc, char** argv)
+{
+    if (argc != 2 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
+    const bool warp = !std::strcmp(argv[1], "warp");
+    SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
+    SetEnvironmentVariableA("YR_X64_GPU_TERRAIN", "1");
+    SetEnvironmentVariableA("YR_X64_GPU_SHROUD", "1");
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    if (FAILED(D3D11CreateDevice(nullptr, warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE,
+        nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf()))
+        || device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) return warp ? 1 : 77;
+    if (!Run(*device.Get(), *context.Get())) return 1;
+    std::printf("PASS %s: lines, rectangles, RGB565/Z, replay, locks, 8911 solid/dashed slopes.\n", argv[1]);
+    return 0;
+}

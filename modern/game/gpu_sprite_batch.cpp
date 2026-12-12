@@ -1732,22 +1732,164 @@ bool Can_Queue_Glyphs(const Surface* dest)
         dest->Bytes_Per_Pixel() == 2 && dest->Can_Lock() && DepthBuffer && AlphaBuffer;
 }
 
+static thread_local const Surface* primitiveTarget = nullptr;
+
+PrimitiveBatchScope::PrimitiveBatchScope(const Surface* target) : previous(primitiveTarget)
+{
+    primitiveTarget = target;
+}
+
+PrimitiveBatchScope::~PrimitiveBatchScope()
+{
+    primitiveTarget = previous;
+}
+
+bool PrimitiveBatchScope::Covers(const Surface* target)
+{
+    return target == primitiveTarget;
+}
+
+static void Append_Solid(Surface& dest, const Rect& bounds, unsigned short color)
+{
+    // All rows of a constant color share one empty descriptor.
+    const auto first = static_cast<unsigned>(batch.rows.size());
+    batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth});
+    const SpriteRasterCommand command{bounds.X, bounds.Y, bounds.Width, bounds.Height,
+        first, 0, 0, 0, color, SceneRasterMode::Solid, 0};
+    batch.pending.push_back({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
+}
+
 bool Try_Queue_Fill(Surface& dest, const Rect& bounds, unsigned short color)
 {
     if (!Can_Queue_Glyphs(&dest) || bounds.X < 0 || bounds.Y < 0 || !bounds.Is_Valid() ||
         bounds.Width > dest.Get_Width() - bounds.X || bounds.Height > dest.Get_Height() - bounds.Y) return false;
     BatchAppend append;
     try {
-        // Unlike a glyph, a constant color needs no mask or per-row data.
-        batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth});
-        const SpriteRasterCommand command{bounds.X, bounds.Y, bounds.Width, bounds.Height,
-            append.firstRow, 0, 0, 0, color, SceneRasterMode::Solid, 0};
-        batch.pending.push_back({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
+        Append_Solid(dest, bounds, color);
         append.committed = true;
     } catch (const std::bad_alloc&) {
         return false;
     }
     return true;
+}
+
+// Each block is at most 32x32. The GPU and both replay paths consume the
+// existing MSB-first glyph format, with one mask word per visible scanline.
+template<class RowMask>
+static void Append_Mask_Block(Surface& dest, const Rect& area, unsigned short color, bool up, RowMask mask)
+{
+    const auto firstRow = static_cast<unsigned>(batch.rows.size());
+    const auto rowBytes = static_cast<unsigned>(area.Width + 7) / 8;
+    const auto firstByte = static_cast<unsigned>(batch.bytes.size() * sizeof(unsigned));
+    unsigned any = 0;
+    for (int row = 0; row < area.Height; ++row) {
+        const auto bits = mask(row);
+        any |= bits;
+        const unsigned byte = firstByte + 4u * (up ? area.Height - 1 - row : row);
+        batch.bytes.push_back(_byteswap_ulong(bits));
+        batch.rows.push_back({byte, rowBytes, SpriteRasterRow::FlatDepth});
+    }
+    if (!any) {
+        batch.bytes.resize(firstByte / sizeof(unsigned));
+        batch.rows.resize(firstRow);
+        return;
+    }
+    const SpriteRasterCommand command{area.X, area.Y, area.Width, area.Height, firstRow,
+        0, 0, 0, color, SceneRasterMode::GlyphMask, 0};
+    batch.pending.push_back({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
+}
+
+bool Try_Queue_Line(Surface& dest, const Point2D& start, const Point2D& end, unsigned short color,
+    const bool* pattern, int phase, int direction)
+{
+    if (!Can_Queue_Glyphs(&dest) || start.X < 0 || start.X > end.X || end.X >= dest.Get_Width() ||
+        start.Y < 0 || end.Y < 0 || start.Y >= dest.Get_Height() || end.Y >= dest.Get_Height()) return false;
+
+    const int dx = end.X - start.X;
+    const int dy = std::abs(end.Y - start.Y);
+    const bool up = end.Y < start.Y;
+    const bool steep = dy >= dx;
+    const int major = steep ? dy : dx;
+    const int minor = steep ? dx : dy;
+    const int steps = major + (minor == 0);
+    unsigned dashes = ~0u;
+    if (pattern) {
+        // Sample at most one period. A block spans exactly two periods, so
+        // the same mask applies to every block, even when traversing backwards.
+        const int period = (std::min)(16, steps);
+        unsigned bits = 0;
+        for (int i = 0; i < period; ++i) {
+            if (pattern[(phase + i * direction) & 15]) bits |= 0x80000000u >> i;
+        }
+        if (!bits) return true;
+        if (bits != (~0u << (32 - period))) dashes = bits | (bits >> 16);
+    }
+    BatchAppend append;
+    const auto pendingBefore = batch.pending.size();
+    try {
+        if (!minor && dashes == ~0u) {
+            Append_Solid(dest, {start.X, up ? end.Y : start.Y, dx + 1, dy + 1}, color);
+            append.committed = true;
+            return true;
+        }
+
+        // XSurface steps the minor axis only for delta > 0 (ties round down)
+        // and omits the final diagonal point. Keep that phase across blocks.
+        const int bias = (major - 1) / 2;
+        const auto offset = [=](int step) {
+            return static_cast<int>((1LL * step * minor + bias) / major);
+        };
+        const auto pastRun = [=](int level) {
+            // First step of the next minor coordinate, capped at the omitted end.
+            return level >= minor ? major :
+                static_cast<int>((1LL * (level + 1) * major - bias + minor - 1) / minor);
+        };
+
+        // Limit both the mask raster work and replay bounds to 32 major steps.
+        // Long axis-aligned runs use one solid instead. No surface pixel reads.
+        for (int first = 0; first < steps;) {
+            int past = first + (std::min)(32, steps - first);
+            const int low = offset(first);
+            const int high = offset(past - 1);
+            const bool solid = low == high && dashes == ~0u;
+            if (solid) past = pastRun(low);
+            const int x = start.X + (steep ? low : first);
+            const int y = up ? start.Y - (steep ? past - 1 : high) : start.Y + (steep ? first : low);
+            const int width = steep ? high - low + 1 : past - first;
+            const int height = steep ? past - first : high - low + 1;
+            if (solid) {
+                Append_Solid(dest, {x, y, width, height}, color);
+            } else if (steep) {
+                // One column per row. Carry the remainder rather than dividing
+                // for every sample, including across reversed and dashed runs.
+                auto error = 1LL * first * minor + bias - 1LL * low * major;
+                unsigned column = 0x80000000u;
+                Append_Mask_Block(dest, {x, y, width, height}, color, up, [&](int row) {
+                    const auto bits = (dashes & (0x80000000u >> row)) ? column : 0u;
+                    error += minor;
+                    if (error >= major) {
+                        error -= major;
+                        column >>= 1;
+                    }
+                    return bits;
+                });
+            } else {
+                int left = 0;
+                Append_Mask_Block(dest, {x, y, width, height}, color, up, [&](int row) {
+                    const int right = row + 1 == height ? width : pastRun(low + row) - first;
+                    const unsigned bits = dashes & (~0u >> left) & (~0u << (32 - right));
+                    left = right;
+                    return bits;
+                });
+            }
+            first = past;
+        }
+        append.committed = true;
+        return true;
+    } catch (const std::bad_alloc&) {
+        batch.pending.resize(pendingBefore);
+        return false;
+    }
 }
 
 bool Try_Queue_Glyph(Surface& dest, int x, int y, int width, int height,

@@ -1018,6 +1018,10 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 #endif
 		Surface * savedlogical = LogicalSurface;
 		LogicalSurface = surface;
+#if defined(YR_X64_DX11)
+		// The foreground pass holds a lock but has not borrowed any pixel rows.
+		YR::Display::PrimitiveBatchScope primitives(surface);
+#endif
 		Draw_Waypoints(false);
 		Draw_Rally_Points(false);
 		Draw_Placement(false);

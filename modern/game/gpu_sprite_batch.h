@@ -2,6 +2,7 @@
 #pragma once
 
 class Surface;
+class Point2D;
 template<class T> class TRect;
 using Rect = TRect<int>;
 
@@ -193,7 +194,23 @@ bool Is_Sprite_Capture_Active(const Surface* surface);
 bool Try_Queue_Sprite(const SpriteDraw& draw);
 bool Try_Queue_Spark(Surface& dest, int x, int y, int z, int red, int green, int blue);
 bool Can_Queue_Glyphs(const Surface* dest);
+// The tactical foreground holds one lock for the pass without borrowing pixels.
+// A nested lock still requires immediate writes through the borrowed pointer.
+class PrimitiveBatchScope {
+public:
+    explicit PrimitiveBatchScope(const Surface* target);
+    ~PrimitiveBatchScope();
+    PrimitiveBatchScope(const PrimitiveBatchScope&) = delete;
+    PrimitiveBatchScope& operator=(const PrimitiveBatchScope&) = delete;
+    static bool Covers(const Surface* target);
+private:
+    const Surface* previous;
+};
+
 bool Try_Queue_Fill(Surface& dest, const Rect& bounds, unsigned short color);
+// Absolute clipped endpoints, ordered by increasing X as in XSurface::Draw_Line.
+bool Try_Queue_Line(Surface& dest, const Point2D& start, const Point2D& end, unsigned short color,
+    const bool* pattern = nullptr, int phase = 0, int direction = 1);
 bool Try_Queue_Glyph(Surface& dest, int x, int y, int width, int height,
     const unsigned char* mask, int stride, int firstBit, unsigned short color);
 bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,

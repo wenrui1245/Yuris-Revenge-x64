@@ -7,7 +7,7 @@ param(
     [string]$LinkMetadataDirectory = $BuildDirectory,
     [ValidateSet('battlefield_anim_check', 'terrain_sprite_check', 'game_cursor_check', 'airborne_sprite_check',
         'overlay_sprite_check', 'glyph_mask_check', 'indexed_sprite_check', 'fogged_sprite_check',
-        'game_shroud_check')]
+        'game_shroud_check', 'primitive_line_check')]
     [string]$Fixture = 'battlefield_anim_check'
 )
 

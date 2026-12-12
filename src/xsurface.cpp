@@ -38,6 +38,28 @@ const int CODE_TOP = 8;
 
 OutCode Compute_Code(double x, double y, Rect const & rect);
 
+#if defined(YR_X64_DX11)
+static bool Can_Defer_Primitive(XSurface const * surface, int locks)
+{
+	return !locks || (locks == 1 && YR::Display::PrimitiveBatchScope::Covers(surface));
+}
+
+// After clipping and ordering by X, the diagonal loop stops one step
+// before the endpoint. Its minor coordinate also stops short for slopes
+// where the last step would cross the half-pixel threshold.
+static Rect Line_Access_Bounds(Point2D const & start, Point2D const & end)
+{
+	int dx = end.X - start.X;
+	int dy = abs(end.Y - start.Y);
+	if (dx && dy) {
+		const int bias = ((std::max)(dx, dy) - 1) / 2;
+		dx -= dx > bias;
+		dy -= dy > bias;
+	}
+	return Rect(start.X, start.Y > end.Y ? start.Y - dy : start.Y, dx + 1, dy + 1);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x007BA5E0
 bool XSurface::Draw_Line(Point2D const & startpoint, Point2D const & endpoint, int color)
 {
@@ -50,6 +72,9 @@ bool XSurface::Draw_Line(Rect const & xcliprect, Point2D const & startpoint, Poi
 
 	// Ensure that the clipping rectangle is legal.
 	Rect cliprect = Intersect(xcliprect, Get_Rect());
+#if defined(YR_X64_DX11)
+	if (!cliprect.Is_Valid()) return false;
+#endif
 
 	// High-speed working variables for the clipping rectangle and clipping operation.
 	Point2D start = Bias_To(startpoint, cliprect);
@@ -62,6 +87,11 @@ bool XSurface::Draw_Line(Rect const & xcliprect, Point2D const & startpoint, Poi
 	}
 
 	int bpp = Bytes_Per_Pixel();
+#if defined(YR_X64_DX11)
+	if (bpp == 2 && Can_Defer_Primitive(this, LockCount) &&
+		YR::Display::Try_Queue_Line(*this, start, end, static_cast<unsigned short>(color))) return true;
+	YR::Display::SpriteAccessScope access(bpp == 2 ? this : nullptr, Line_Access_Bounds(start, end));
+#endif
 	void * buffer = Lock(start);
 	if (buffer != NULL) {
 
@@ -173,6 +203,19 @@ int XSurface::Draw_Dashed_Line(Point2D const & startpoint, Point2D const & endpo
 	}
 
 	int bpp = Bytes_Per_Pixel();
+#if defined(YR_X64_DX11)
+	if (bpp == 2 && Can_Defer_Primitive(this, LockCount) &&
+		YR::Display::Try_Queue_Line(*this, start, end, static_cast<unsigned short>(color),
+			pattern, offset, initial_offset)) {
+		const int dx = end.X - start.X;
+		const int dy = abs(end.Y - start.Y);
+		const int steps = (std::max)(dx, dy) + (!dx || !dy);
+		// The software loop normalizes before each sample, leaving -1 or 16
+		// intact after the final increment for the next connected segment.
+		return ((offset + (steps - 1) * initial_offset) & 15) + initial_offset;
+	}
+	YR::Display::SpriteAccessScope access(bpp == 2 ? this : nullptr, Line_Access_Bounds(start, end));
+#endif
 	void *ptr = Lock(start);
 
 	if (ptr != NULL) {
@@ -542,8 +585,9 @@ bool XSurface::Fill_Rect(Rect const & cliprect, Rect const & fillrect, int color
 	int pitch = Stride();
 
 #if defined(YR_X64_DX11)
-	// An existing lock promises immediate writes to the caller's pixel pointer.
-	if (!Is_Locked() && YR::Display::Try_Queue_Fill(*this, crect, static_cast<unsigned short>(color))) return true;
+	// An ordinary lock promises immediate writes to the caller's pixel pointer.
+	if (Can_Defer_Primitive(this, LockCount) &&
+		YR::Display::Try_Queue_Fill(*this, crect, static_cast<unsigned short>(color))) return true;
 	YR::Display::SpriteAccessScope access(this, crect);
 #endif
 	void * buffer = Lock(crect.Top_Left());

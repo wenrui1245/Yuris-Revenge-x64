@@ -1892,6 +1892,77 @@ bool Try_Queue_Line(Surface& dest, const Point2D& start, const Point2D& end, uns
     }
 }
 
+bool Try_Queue_Ellipse(Surface& dest, const Point2D& center, int rx, int ry,
+    const Rect& clip, unsigned short color)
+{
+    if (!Can_Queue_Glyphs(&dest) || rx <= 0 || ry <= 0 || !Contains(dest.Get_Rect(), clip)) return false;
+    // Only use the midpoint recurrence in the range where the original
+    // signed 32-bit products are representable.
+    if (rx > 32767 || ry > 32767 || 2LL * rx * ry * (std::max)(rx, ry) > INT_MAX) return false;
+
+    // Walk one quadrant in two arcs, as in XSurface::Draw_Ellipse. A block
+    // stores just the horizontal runs, reused for all four reflections.
+    const auto arc = [&](bool steep, int along, int across) {
+        const long long a2 = 1LL * along * along, b2 = 1LL * across * across;
+        int i = 0, j = across;
+        long long major = 0, minor = 2 * across * a2;
+        long long decision = a2 / 4 - across * a2;
+        const auto more = [&] { return steep ? major <= minor : major < minor; };
+        do {
+            struct Span { int left, right; };
+            Span spans[32];
+            const int first = i, outer = j;
+            int count = 0;
+            do {
+                const int x = steep ? j : i;
+                const int row = steep ? i - first : outer - j;
+                if (row == count) spans[count++] = {x, x};
+                else spans[row].right = x;
+                decision += b2 + major;
+                if (decision >= 0) {
+                    minor -= 2 * a2;
+                    decision -= minor;
+                    --j;
+                }
+                major += 2 * b2;
+                ++i;
+            } while (i - first < 32 && more());
+
+            const int left = steep ? spans[count - 1].left : first;
+            const int right = steep ? outer : i - 1;
+            const int top = steep ? first : outer - count + 1;
+            const auto reflect = [&](bool west, bool north) {
+                const int x = center.X + (west ? -right : left);
+                const int y = center.Y + (north ? 1 - top - count : top);
+                const Rect area = Intersect(clip, Rect(x, y, right - left + 1, count));
+                if (!area.Is_Valid()) return;
+                Append_Mask_Block(dest, area, color, false, [&](int row) {
+                    const int dy = std::abs(area.Y + row - center.Y);
+                    const auto span = spans[steep ? dy - first : outer - dy];
+                    const int begin = (std::max)(0, center.X - area.X + (west ? -span.right : span.left));
+                    const int end = (std::min)(area.Width, center.X - area.X + (west ? -span.left : span.right) + 1);
+                    return begin < end ? (~0u >> begin) & (~0u << (32 - end)) : 0u;
+                });
+            };
+            reflect(false, false);
+            reflect(true, false);
+            reflect(false, true);
+            reflect(true, true);
+        } while (more());
+    };
+    BatchAppend append;
+    const auto pendingBefore = batch.pending.size();
+    try {
+        arc(false, rx, ry);
+        arc(true, ry, rx);
+        append.committed = true;
+        return true;
+    } catch (const std::bad_alloc&) {
+        batch.pending.resize(pendingBefore);
+        return false;
+    }
+}
+
 bool Try_Queue_Glyph(Surface& dest, int x, int y, int width, int height,
     const unsigned char* mask, int stride, int firstBit, unsigned short color)
 {

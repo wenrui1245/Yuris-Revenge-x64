@@ -107,7 +107,11 @@ bool Draw(Surface& target)
         && target.Draw_Rect({180, 7, 1, 40}, 0x7fff)
         && target.Draw_Line({32, 33}, {115, 116}, 0x001f)
         && target.Draw_Line({32, 33}, {32, 33}, Ink)
-        && Draw_Dashes(target);
+        && Draw_Dashes(target)
+        && target.Draw_Ellipse({144, 72}, 117, 58, Area, Ink)
+        && target.Draw_Ellipse({64, 53}, 15, 48, window, 0xf800)
+        && target.Draw_Ellipse({-7, 123}, 86, 43, Area, 0x7bef)
+        && target.Draw_Ellipse({43, 32}, 0, 0, Area, 0xbbbb);
 }
 
 bool Compare_Frame(ID3D11Device& device, ID3D11DeviceContext& context, Surface& target, Surface& visible)
@@ -180,6 +184,29 @@ bool Check_Access(Surface& target)
     return Check(immediate && !PrimitiveBatchScope::Covers(&target), "ordinary lock deferred a line");
 }
 
+bool Check_Ellipses(Surface& target, Surface& reference)
+{
+    Pixels expected, actual;
+    for (int rx = 1; rx <= 69; ++rx) {
+        for (int ry = 1; ry <= 69; ++ry) {
+            Clear_Batch();
+            batch.frameActive = false;
+            target.Fill_Rect(Area, Background);
+            reference.Fill_Rect(Area, Background);
+            const Rect clip = (rx + ry) & 1 ? Area : Rect(5, 4, Width - 13, Height - 11);
+            const Point2D center(rx % 3 ? 98 : 15, ry % 3 ? 72 : 133);
+            if (!reference.Draw_Ellipse(center, rx, ry, clip, Ink) || !Read(reference, expected)) return false;
+            batch.frameActive = true;
+            if (!target.Draw_Ellipse(center, rx, ry, clip, Ink) || batch.pending.empty() ||
+                batch.pending.size() > 24 || !Read(target, actual) || actual != expected) {
+                std::fprintf(stderr, "ellipse mismatch at rx=%d ry=%d\n", rx, ry);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool Sweep(Surface& target, Surface& reference)
 {
     // Cover all slopes through two block boundaries, including ties, both signs
@@ -230,7 +257,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     LogicalSurface = CompositeSurface = target.get();
     VisibleSurface = visible.get();
     const bool ok = Compare_Frame(device, context, *target, *visible) && Check_Access(*target) &&
-        Sweep(*target, *reference);
+        Sweep(*target, *reference) && Check_Ellipses(*target, *reference);
     batch.frameActive = false;
     Clear_Batch();
     Forget_Sprite_Surface(visible.get());
@@ -256,6 +283,6 @@ int main(int argc, char** argv)
         nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf()))
         || device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) return warp ? 1 : 77;
     if (!Run(*device.Get(), *context.Get())) return 1;
-    std::printf("PASS %s: lines, rectangles, RGB565/Z, replay, locks, 8911 solid/dashed slopes.\n", argv[1]);
+    std::printf("PASS %s: lines, rectangles, RGB565/Z, replay, locks, 8911 solid/dashed slopes and 4761 ellipses.\n", argv[1]);
     return 0;
 }

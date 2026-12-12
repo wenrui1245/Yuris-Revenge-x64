@@ -211,6 +211,8 @@ bool Try_Queue_Fill(Surface& dest, const Rect& bounds, unsigned short color);
 // Absolute clipped endpoints, ordered by increasing X as in XSurface::Draw_Line.
 bool Try_Queue_Line(Surface& dest, const Point2D& start, const Point2D& end, unsigned short color,
     const bool* pattern = nullptr, int phase = 0, int direction = 1);
+bool Try_Queue_Ellipse(Surface& dest, const Point2D& center, int rx, int ry,
+    const Rect& clip, unsigned short color);
 bool Try_Queue_Glyph(Surface& dest, int x, int y, int width, int height,
     const unsigned char* mask, int stride, int firstBit, unsigned short color);
 bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,

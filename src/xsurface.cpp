@@ -668,6 +668,17 @@ bool XSurface::Fill_Rect_Trans(Rect const & rect, RGBClass const & color, unsign
 // FUNCTION: GAMEMD 0x007BB350
 bool XSurface::Draw_Ellipse(Point2D point, int radx, int rady, Rect cliprect, int color)
 {
+#if defined(YR_X64_DX11)
+	cliprect = Intersect(cliprect, Get_Rect());
+	if (radx >= 0 && rady >= 0 && radx <= 32767 && rady <= 32767) {
+		cliprect = Intersect(cliprect, Rect(point.X - radx, point.Y - rady, 2 * radx + 1, 2 * rady + 1));
+	}
+	if (!cliprect.Is_Valid()) return true;
+	if (!radx && !rady) return Draw_Line(point, point, color);
+	if (Can_Defer_Primitive(this, LockCount) &&
+		YR::Display::Try_Queue_Ellipse(*this, point, radx, rady, cliprect, static_cast<unsigned short>(color))) return true;
+	YR::Display::SpriteAccessScope access(this, cliprect);
+#endif
 	int pitch = Stride() >> 1;
 
 	int bottom = point.Y + rady;

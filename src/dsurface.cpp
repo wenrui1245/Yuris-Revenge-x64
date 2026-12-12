@@ -1350,6 +1350,9 @@ bool DSurface::Draw_Depth_Glow_Line(Rect const & cliprect, Point2D const & start
 
 	Bytes_Per_Pixel();
 #if defined(YR_X64_DX11)
+	if ((!LockCount || (LockCount == 1 && YR::Display::PrimitiveBatchScope::Covers(this))) &&
+		YR::Display::Try_Queue_Depth_Line(*this, start, end, rect.Y, zstart, zend, write_depth,
+			YR::Display::SceneRasterMode::DepthGlowLine, unsigned(glow_strength))) return true;
 	YR::Display::SpriteAccessScope access(this, Effect_Line_Bounds(start, end));
 #endif
 	void * buffer = Lock(start);

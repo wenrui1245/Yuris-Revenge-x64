@@ -15,6 +15,7 @@
 #include "surface.h"
 #include "xsurface.h"
 #include "dsurface.h"
+#include "game/gpu_effect_line.h"
 #include "_surface.h"
 
 #include <d3d11.h>
@@ -728,6 +729,23 @@ unsigned short Resolve_Color(const SpriteRasterCommand& command, const std::vect
 void Replay(const PendingDraw& pending)
 {
     const auto& command = pending.command;
+    if (Is_Depth_Line(command.mode)) {
+        const SpriteLockScope suppress(pending.dest, pending.copy);
+        auto* pixels = static_cast<unsigned short*>(pending.dest->Lock({command.x, command.y}));
+        auto* copy = pending.copy ? static_cast<unsigned short*>(pending.copy->Lock({pending.copyX, pending.copyY})) : nullptr;
+        if (!pixels && !copy) return;
+        const int stride = copy ? pending.copy->Stride() / 2 : 0;
+        Replay_Depth_Line(command, batch.rows[command.firstRow], pixels ? pixels : copy,
+            pixels ? pending.dest->Stride() / 2 : stride,
+            [&](int x, int y) -> unsigned short& {
+                return *Blit_Wrap_Z_Buffer(Depth_Row(pending.depth, pending.depthStride, y) + x);
+            }, [&](int x, int y) {
+                return *Blit_Wrap_A_Buffer(Alpha_Row(pending.alpha, pending.alphaStride, y) + x);
+            }, pixels ? copy : nullptr, stride);
+        if (copy) pending.copy->Unlock();
+        if (pixels) pending.dest->Unlock();
+        return;
+    }
     if (pending.alpha && command.mode != SceneRasterMode::ShadowSprite && !command.Unlit()) {
         Shroud_Read(Bounds(command));
     }
@@ -818,6 +836,13 @@ void Replay_Published(unsigned short* pixels, int pitch, const char* reason = "e
     published.shroud.Replay(published.alpha, published.width);
     auto* bytes = reinterpret_cast<unsigned char*>(published.bytes.data());
     for (const auto& command : published.commands) {
+        if (Is_Depth_Line(command.mode)) {
+            const auto offset = command.y * published.width + command.x;
+            Replay_Depth_Line(command, published.rows[command.firstRow], pixels + command.y * pitch + command.x, pitch,
+                [&](int x, int y) -> unsigned short& { return published.depth[offset + y * published.width + x]; },
+                [&](int x, int y) { return published.alpha[offset + y * published.width + x]; });
+            continue;
+        }
         if (Is_Integer_Primitive(command.mode)) {
             const auto* alpha = published.alpha.data() + command.y * published.width + command.x;
             Replay_Integer_Line(command, published.rows[command.firstRow], pixels + command.y * pitch + command.x,
@@ -1144,6 +1169,8 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
             ++published.foreground;
             if (command.mode == SceneRasterMode::LitSprite) ++published.foregroundLit;
         }
+        // Queued effect lines require a verified direct mapping for all accessed planes.
+        if (Is_Depth_Line(command.mode)) continue;
         // Masked lines use the mapped scene alpha directly and never own a Z span.
         if (Is_Color_Mask(command.mode) || Is_Integer_Primitive(command.mode)) continue;
         const bool inside = Contains(mapped, Bounds(command));
@@ -1436,9 +1463,10 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
     std::size_t selected = 0;
     for (auto& pending : batch.pending) {
         const Rect area = Bounds_On(pending, source);
-        if (pending.command.mode == SceneRasterMode::MaskedLine && dest != VisibleSurface &&
+        if ((pending.command.mode == SceneRasterMode::MaskedLine || Is_Depth_Line(pending.command.mode)) &&
+            dest != VisibleSurface &&
             (destRect.X != sourceRect.X || destRect.Y != sourceRect.Y) && area.Is_Overlapping(sourceRect)) {
-            // Only the final visible copy translates the scene alpha with the color.
+            // Only the final visible copy translates the scene planes with the color.
             pending.replay = true;
         } else if (Is_Warp(pending.command.mode) && area.Is_Valid()) {
             if (Overlaps(Rect_Coverage(area), Rect_Coverage(sourceRect))
@@ -2011,6 +2039,57 @@ bool Try_Queue_Masked_Line(Surface& dest, const Point2D& start, const Point2D& e
     bool drawOnZeroAlpha, const bool* pattern, int phase, int direction)
 {
     return Queue_Integer_Line(true, dest, start, end, color, drawOnZeroAlpha, pattern, phase, direction);
+}
+
+bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& end, int clipY,
+    int startDepth, int endDepth, bool writeDepth, SceneRasterMode mode, unsigned tint)
+{
+    if (!Is_Depth_Line(mode) || !Can_Queue_Glyphs(&dest) || start.X > end.X ||
+        DSurface::RedLeft != 3 || DSurface::RedRight != 11 || DSurface::GreenLeft != 2 ||
+        DSurface::GreenRight != 5 || DSurface::BlueLeft != 3 || DSurface::BlueRight != 0) return false;
+
+    const int dx = end.X - start.X, dy = std::abs(end.Y - start.Y);
+    const bool up = end.Y < start.Y;
+    const auto& zb = DepthBuffer->Get_Bounds();
+    const auto& ab = AlphaBuffer->Get_Bounds();
+    const Rect bounds(start.X, up ? end.Y : start.Y, dx + 1, dy + 1);
+    if (!Contains(dest.Get_Rect(), bounds) || !Contains({0, zb.Y, zb.Width, zb.Height}, bounds) ||
+        !Contains({0, ab.Y, ab.Width, ab.Height}, bounds) || zb.Width != DepthBuffer->Get_Buffer_Width() ||
+        ab.Width != AlphaBuffer->Get_Buffer_Width() || std::abs(1LL * endDepth - startDepth) > 65535) return false;
+    const int dz = endDepth - startDepth;
+    const unsigned length = (std::max)(dx, dy);
+    const unsigned steps = (std::max)(length, unsigned(std::abs(dz)));
+    if (!steps) return true;
+    if (steps > 65535) return false;
+    const int z0 = static_cast<unsigned short>(unsigned(startDepth) + DepthBuffer->Get_Scroll() +
+        zb.Y - start.Y - clipY);
+    auto* const depth = reinterpret_cast<unsigned short*>(
+        DepthBuffer->Get_Buffer_Offset({bounds.X, bounds.Y - zb.Y}));
+    if (!depth) return false;
+
+    BatchAppend append;
+    const auto pendingBefore = batch.pending.size();
+    try {
+        batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth, dz, int(steps), unsigned(dx), unsigned(dy)});
+        // One command per <=32 spatial steps keeps the existing local bins and
+        // partial replay bounded even when several Z steps share one pixel.
+        const unsigned block = length <= 32 ? steps : 32 * steps / length;
+        for (unsigned first = 0; first < steps; first += block) {
+            const unsigned past = (std::min)(steps, first + block);
+            const int x0 = Line_Level(first, dx, steps), x1 = Line_Level(past - 1, dx, steps);
+            const int y0 = Line_Level(first, dy, steps), y1 = Line_Level(past - 1, dy, steps);
+            const int y = start.Y + (up ? -y1 : y0);
+            const SpriteRasterCommand c{start.X + x0, y, x1 - x0 + 1, y1 - y0 + 1, append.firstRow,
+                first | (past << 16), unsigned(up), z0, tint, mode, unsigned(writeDepth)};
+            auto* z = Blit_Wrap_Z_Buffer(Depth_Row(depth, zb.Width, y - bounds.Y) + x0);
+            batch.pending.push_back({c, &dest, nullptr, 0, z, zb.Width, nullptr, 0});
+        }
+        append.committed = true;
+        return true;
+    } catch (const std::bad_alloc&) {
+        batch.pending.resize(pendingBefore);
+        return false;
+    }
 }
 
 bool Try_Queue_Ellipse(Surface& dest, const Point2D& center, int rx, int ry,

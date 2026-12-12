@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dx11_sprite_raster.h"
+#include "dx11_effect_line.h"
 #include "../terrain/dx11_tile_shader.h"
 
 #include <string>
@@ -108,6 +109,9 @@ uint SceneAlpha(uint offset) {
     return alphas[offset];
 }
 
+)"
+#include "dx11_effect_line_shader.inc"
+R"(
 // SM5 has no int64. For t <= rx*ry < 2^20, split t² exactly into
 // 1024*high + low. The validated derivative bound keeps both sums signed.
 int2 EllipseSquare(int t) {
@@ -267,8 +271,9 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
         if (row >= uint(command.height) || x >= lastX || end <= firstX) continue;
 
         if (command.mode == MaskedLineMode || command.mode == ParametricLineMode ||
-            command.mode == MidpointEllipseMode) {
-            if (command.mode == MidpointEllipseMode) DrawEllipse(command, row, max(x, firstX), end, scanline);
+            command.mode == MidpointEllipseMode || command.mode == DepthGlowLineMode) {
+            if (command.mode == DepthGlowLineMode) DrawDepthLine(command, row, firstX, end, scanline);
+            else if (command.mode == MidpointEllipseMode) DrawEllipse(command, row, max(x, firstX), end, scanline);
             else DrawIntegerLine(command, row, firstX, end, scanline);
             continue;
         }
@@ -427,6 +432,7 @@ static_assert(static_cast<unsigned>(SceneRasterMode::Warp75Unlit) == 20);
 static_assert(static_cast<unsigned>(SceneRasterMode::MaskedLine) == 21);
 static_assert(static_cast<unsigned>(SceneRasterMode::ParametricLine) == 0x300);
 static_assert(static_cast<unsigned>(SceneRasterMode::MidpointEllipse) == 0x301);
+static_assert(static_cast<unsigned>(SceneRasterMode::DepthGlowLine) == 0x302);
 static_assert(MaskedLineFlags::Steep == 1 && MaskedLineFlags::Up == 2 && MaskedLineFlags::OnZero == 4);
 static_assert(sizeof(SpriteRasterRow) == 28);
 static_assert(sizeof(BatchConstants) == 48);
@@ -847,6 +853,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
 
     const auto byteCount = input.bytes.size_bytes();
     for (const auto& command : input.commands) {
+        const bool depthLine = Is_Depth_Line(command.mode);
         const bool ellipse = command.mode == SceneRasterMode::MidpointEllipse;
         const bool line = command.mode == SceneRasterMode::MaskedLine || command.mode == SceneRasterMode::ParametricLine;
         if (command.x < 0 || command.y < 0 || command.width <= 0 || command.height <= 0
@@ -855,9 +862,13 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
             || static_cast<unsigned>(command.width) > input.width - command.x
             || static_cast<unsigned>(command.height) > input.height - command.y
             || command.firstRow >= input.rows.size()
-            || (command.mode != SceneRasterMode::Solid && !line && !ellipse &&
+            || (command.mode != SceneRasterMode::Solid && !line && !ellipse && !depthLine &&
                 static_cast<unsigned>(command.height) > input.rows.size() - command.firstRow)
-            || (!line && !ellipse && command.mode > SceneRasterMode::MaskedLine) || command.depthWrite > 1) return false;
+            || (!line && !ellipse && !depthLine && command.mode > SceneRasterMode::MaskedLine) || command.depthWrite > 1) return false;
+        if (depthLine) {
+            if (!Valid_Depth_Line(command, input.rows[command.firstRow])) return false;
+            continue;
+        }
         if (ellipse) {
             const auto& radii = input.rows[command.firstRow];
             const int rx = radii.firstColumn, ry = radii.pixelCount;

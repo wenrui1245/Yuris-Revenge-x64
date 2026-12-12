@@ -32,7 +32,7 @@ bool Read(Surface& source, Pixels& out)
 }
 
 bool Render(ID3D11Device& device, ID3D11DeviceContext& context, Surface& visible, const Pixels& expected,
-    const Pixels* expectedAlpha = nullptr, int top = 0)
+    const Pixels* expectedAlpha = nullptr, int top = 0, const Pixels* expectedDepth = nullptr)
 {
     SpriteLockScope inspect(&visible);
     const auto* pixels = visible.Lock();
@@ -80,7 +80,7 @@ bool Render(ID3D11Device& device, ID3D11DeviceContext& context, Surface& visible
     bool ok = true;
     for (std::size_t i = 0; i < expected.size(); ++i) {
         const auto pixel = static_cast<const unsigned*>(mapped.pData)[i];
-        const unsigned depth = i / Width < top ? 0xffff : Z;
+        const unsigned depth = expectedDepth ? (*expectedDepth)[i] : i / Width < top ? 0xffff : Z;
         if (pixel == (depth << 16 | expected[i]) && (mask || published.alpha[i] ==
             (expectedAlpha ? (*expectedAlpha)[i] : 0))) continue;
         std::fprintf(stderr, "bad RGB565/Z/alpha at %zu,%zu: %08x vs %04x/%04x\n",
@@ -449,6 +449,7 @@ bool Check_Effects(DSurface& target)
         }
         if (!Check(draw(), "line effect failed")) return false;
         if (defer) {
+            SpriteAccessScope nearRead(&target, Rect(0, 0, 70, 50));
             const auto* farAlpha = reinterpret_cast<const unsigned short*>(
                 Shroud_Offset(*AlphaBuffer, {256, 110}, 1, 1, true));
             if (!Check(batch.pending.size() == 1 && batch.pending[0].command.x == 256 &&
@@ -460,6 +461,79 @@ bool Check_Effects(DSurface& target)
     }
     return Check(expected == actual && actual[8 * Width + 12] == 0xf800 && actual[8 * Width + 14] == 0,
         "masked or depth effect differs from immediate rendering");
+}
+
+template<class DrawEffects>
+bool Compare_Depth_Lines(ID3D11Device& device, ID3D11DeviceContext& context,
+    DSurface& target, Surface& visible, SceneRasterMode mode, DrawEffects draw)
+{
+    Pixels expected, actual, depth, alpha, blank;
+    blank.fill(Background);
+    const auto reset = [&] {
+        Clear_Batch();
+        batch.frameActive = false;
+        if (!target.Fill_Rect(Area, Background) || !DepthBuffer->Fill(0xffff) || !AlphaBuffer->Fill(127)) return false;
+        for (int y = 0; y < Height; ++y) {
+            auto* a = reinterpret_cast<unsigned short*>(AlphaBuffer->Get_Buffer_Offset({0, y}));
+            auto* z = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset({0, y}));
+            for (int x = 0; x < Width; ++x) {
+                constexpr unsigned short samples[] = {0, 1, 63, 127, 128, 190, 255, 0};
+                alpha[y * Width + x] = *Blit_Wrap_A_Buffer(a + x) = samples[(x + 5 * y) & 7];
+                *Blit_Wrap_Z_Buffer(z + x) = x % 7 ? 65535 : (x % 3 ? 0 : DepthBuffer->Get_Scroll() - y);
+            }
+        }
+        return true;
+    };
+    const auto readDepth = [&](Pixels& out) {
+        for (int y = 0; y < Height; ++y) {
+            auto* z = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset({0, y}));
+            for (int x = 0; x < Width; ++x) out[y * Width + x] = *Blit_Wrap_Z_Buffer(z + x);
+        }
+    };
+    if (!reset() || !draw() || !Read(target, expected) || !Check(expected != blank, "empty line reference")) return false;
+    readDepth(depth);
+    if (!reset()) return false;
+    batch.frameActive = true;
+    {
+        SpriteLockScope borrow(&target);
+        if (!target.Lock()) return false;
+    }
+    {
+        PrimitiveBatchScope primitives(&target);
+        if (!Check(draw(), "depth line submission failed")) return false;
+    }
+    target.Unlock();
+    if (!Check(!batch.pending.empty() && batch.bytes.empty() && batch.tables.empty(), "missing line parameters"))
+        return false;
+    for (const auto& p : batch.pending)
+        if (!Check(p.command.mode == mode && p.depth, "unexpected depth line command")) return false;
+    {
+        SpriteLockScope inspect(&target);
+        if (!Read(target, actual) || !Check(actual == blank, "line changed the CPU base")) return false;
+        SpriteCopyScope copy(&visible, Area, &target, Area);
+        if (!copy.Copy_Visible_Base()) return false;
+        copy.Commit();
+    }
+    if (!Check(!published.commands.empty(), "depth line not published") ||
+        !Render(device, context, visible, expected, &alpha, 0, &depth) ||
+        !Read(visible, actual) || !Check(actual == expected, "published depth line mismatch")) return false;
+    Flush_Sprite_Batch();
+    if (!Read(target, actual) || !Check(actual == expected, "pending depth line mismatch")) return false;
+    readDepth(actual);
+    return Check(actual == depth, "pending line Z mismatch");
+}
+
+bool Check_Glow(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& target, Surface& visible)
+{
+    return Compare_Depth_Lines(device, context, target, visible, SceneRasterMode::DepthGlowLine, [&] {
+        return target.Draw_Depth_Glow_Line(Area, {8, 8}, {281, 98}, 63, 0, 17, true)
+            && target.Draw_Depth_Glow_Line(Area, {281, 98}, {8, 8}, 94, 17, 0, false)
+            && target.Draw_Depth_Glow_Line({5, 3, 220, 118}, {-8, 128}, {77, -15}, 127, 5, -40, false)
+            && target.Draw_Depth_Glow_Line(Area, {77, 100}, {192, 14}, 51, 37, -211, true)
+            && target.Draw_Depth_Glow_Line(Area, {110, 35}, {111, 35}, 80, 0, 24, false)
+            && target.Draw_Depth_Glow_Line(Area, {76, 35}, {76, 35}, 111, 2, 12, true)
+            && target.Draw_Depth_Glow_Line(Area, {76, 78}, {76, 9}, 111, 13, 82, true);
+    });
 }
 
 bool Check_Ellipses(Surface& target, Surface& reference)
@@ -619,7 +693,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     const bool ok = Compare_Frame(device, context, *target, *visible) && Check_Access(*target) &&
         Check_Local_Blit(*target) && Check_Replay_Selection(*target, *visible) &&
         Compare_Masked(device, context, *target, *visible) &&
-        Check_Effects(*target) && Check_Panned_Alpha(*target) && Check_Masked_Copies(*target, *reference) &&
+        Check_Effects(*target) && Check_Glow(device, context, *target, *visible) && Check_Panned_Alpha(*target) && Check_Masked_Copies(*target, *reference) &&
         Sweep(*target, *reference) && Check_Ellipses(*target, *reference);
     batch.frameActive = false;
     Clear_Batch();

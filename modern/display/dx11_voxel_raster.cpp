@@ -81,6 +81,7 @@ void ProjectDepth() {
     uint firstLane = flags >> 8;
     uint endLane = min(xCount * yCount, firstLane + 512u);
     bool reverse = (flags & 1u) != 0;
+    uint voxelBytes = (flags & 128u) ? 1u : 2u;
     uint3 delta = uint3(stepZ, stepZ >> 16, crop.w);
     [loop] for (uint lane = firstLane; lane < endLane; ++lane) {
         uint y = lane / xCount;
@@ -96,7 +97,7 @@ void ProjectDepth() {
             + x * uint3(stepX, stepX >> 16, crop.y) + y * uint3(stepY, stepY >> 16, crop.z);
         [loop] while (bytesLeft >= 3 && depthLeft > 0) {
             uint count = Byte(packed, cursor + (reverse ? 0u : 1u));
-            uint runBytes = count * 2 + 3;
+            uint runBytes = count * voxelBytes + 3;
             if (runBytes > bytesLeft) break;
             uint skip = Byte(packed, reverse ? cursor - runBytes + 1 : cursor);
             if (skip + count > depthLeft || skip + count == 0) break;
@@ -106,7 +107,7 @@ void ProjectDepth() {
                 uint pixel = xyz.y * 256u + xyz.x;
                 uint address = slot * 65536u + pixel;
                 if (xyz.z > (projected[address] >> 8)) {
-                    uint source = reverse ? cursor - (i + 1) * 2 : cursor + 2 + i * 2;
+                    uint source = reverse ? cursor - (i + 1) * voxelBytes : cursor + 2 + i * voxelBytes;
                     uint color = Byte(packed, source);
                     if ((flags & 2u) != 0) {
                         uint shade = min(Byte(lightingTables, Byte(packed, source + 1)), 31u);
@@ -164,6 +165,7 @@ void Project(uint3 dispatch : SV_DispatchThreadID) {
     if (first < 0 || last < first || uint(last) >= byteCount - columnData) return;
 
     bool reverse = (flags & 1u) != 0;
+    uint voxelBytes = (flags & 128u) ? 1u : 2u;
     uint cursor = columnData + uint(reverse ? last : first);
     uint bytesLeft = uint(last - first + 1);
     uint depthLeft = zCount;
@@ -171,14 +173,14 @@ void Project(uint3 dispatch : SV_DispatchThreadID) {
     uint order = (flags >> 8) + lane * zCount + 1;
     while (bytesLeft >= 3 && depthLeft > 0) {
         uint count = Byte(packed, cursor + (reverse ? 0u : 1u));
-        uint runBytes = count * 2 + 3;
+        uint runBytes = count * voxelBytes + 3;
         if (runBytes > bytesLeft) break;
         uint skip = Byte(packed, reverse ? cursor - runBytes + 1 : cursor);
         if (skip + count > depthLeft) break;
         if (!reverse && skip < zCount) position += SkipStep(skip);
 
         for (uint index = 0; index < count; ++index) {
-            uint source = reverse ? cursor - (index + 1) * 2 : cursor + 2 + index * 2;
+            uint source = reverse ? cursor - (index + 1) * voxelBytes : cursor + 2 + index * voxelBytes;
             uint color = Byte(packed, source);
             if ((flags & 2u) != 0) {
                 uint shade = min(Byte(lightingTables, Byte(packed, source + 1)), 31u);
@@ -337,6 +339,7 @@ static void Replay_Layer(const VoxelProjectionInput& input,
     // layer only. Software replay runs synchronously on the caller's thread.
     static thread_local std::array<std::uint8_t, Dx11VoxelRaster::Pixels> depth;
     const auto& dz = input.depth;
+    const int voxelBytes = input.colorOnly ? 1 : 2;
     if (clear) {
         std::ranges::fill(pixels, 0);
         if (dz.enabled) depth.fill(0);
@@ -368,7 +371,7 @@ static void Replay_Layer(const VoxelProjectionInput& input,
             unsigned z = dz.origin + x * dz.stepX + y * dz.stepY;
             while (remainingBytes >= 3 && remainingDepth > 0) {
                 const int count = data[cursor + (input.reverse ? 0 : 1)];
-                const int bytes = count * 2 + 3;
+                const int bytes = count * voxelBytes + 3;
                 if (bytes > remainingBytes) break;
                 const int skip = data[input.reverse ? cursor - bytes + 1 : cursor];
                 if (skip + count > remainingDepth || (dz.enabled && skip + count == 0)) break;
@@ -378,9 +381,9 @@ static void Replay_Layer(const VoxelProjectionInput& input,
                     z += dz.stepZ * skip;
                 }
                 for (int index = 0; index < count; ++index) {
-                    const int offset = input.reverse ? cursor - (index + 1) * 2 : cursor + 2 + index * 2;
+                    const int offset = input.reverse ? cursor - (index + 1) * voxelBytes : cursor + 2 + index * voxelBytes;
                     unsigned color = data[offset];
-                    if (input.lighting) {
+                    if (input.lighting && !input.colorOnly) {
                         const unsigned shade = (std::min)(static_cast<unsigned>(input.normalShades[data[offset + 1]]), 31u);
                         color = input.palette[shade * 256 + color];
                     }
@@ -686,7 +689,8 @@ struct Dx11VoxelRaster::State {
                 layer.startTable, layer.endTable, layer.columnData, slot,
                 layer.origin, layer.stepX, layer.stepY, layer.stepZ,
                 layer.startIndex, layer.strideX, layer.strideY,
-                (orderBase << 8) | static_cast<unsigned>(layer.reverse) | (static_cast<unsigned>(input.lighting) << 1)};
+                (orderBase << 8) | static_cast<unsigned>(layer.reverse)
+                    | (layer.colorOnly ? 128u : (static_cast<unsigned>(input.lighting) << 1))};
             if (layer.depth.enabled) {
                 // Reuse the crop constants for the four 8.8 Z components.
                 // Cropping before the neighbor writes would change later tests.
@@ -695,7 +699,7 @@ struct Dx11VoxelRaster::State {
                 params.width = layer.depth.stepY;
                 params.height = layer.depth.stepZ;
                 for (unsigned start = 0; start < layer.xCount * layer.yCount; start += 512) {
-                    params.flags = (params.flags & 3u) | (start << 8);
+                    params.flags = (params.flags & 255u) | (start << 8);
                     context.UpdateSubresource(constants.Get(), 0, nullptr, &params, 0, 0);
                     context.Dispatch(1, 1, 1);
                 }

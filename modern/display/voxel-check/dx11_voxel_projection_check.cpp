@@ -95,7 +95,8 @@ struct Fixture {
             static_cast<unsigned char>(input.xCount), static_cast<unsigned char>(input.yCount),
             static_cast<unsigned char>(input.zCount)};
         std::ranges::fill(VoxelDrawBuffer, 0);
-        const auto project = input.lighting
+        const auto project = input.colorOnly ? (input.reverse ? Draw_Voxel_Reverse_ASM : Draw_Voxel_Regular_ASM)
+            : input.lighting
             ? (input.reverse ? Draw_Voxel_Reverse_Lighting_Normals_ASM : Draw_Voxel_Regular_Lighting_Normals_ASM)
             : (input.reverse ? Draw_Voxel_Reverse_Normals_ASM : Draw_Voxel_Regular_Normals_ASM);
         project(&args);
@@ -151,6 +152,29 @@ bool Compare(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11ShaderRes
         }
         return true;
     });
+}
+
+bool CheckColorOnly(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    Fixture forward{2, 1, 7, false, false};
+    forward.input.colorOnly = true;
+    forward.AddColumn(0, {1, 3, 10, 0, 42, 3, 1, 2, 36, 77, 2});
+    forward.AddColumn(1, {0, 2, 14, 15, 2, 5, 0, 0});
+    auto reverse = forward;
+    reverse.input.reverse = true;
+    // Mixed VXL files share the part's light tables. Never interpret the
+    // following color or the run terminator as a normal.
+    reverse.input.lighting = true;
+    const std::array software{forward.Software(), reverse.Software()};
+    const std::array inputs{forward.View(), reverse.View()};
+    Output replay;
+    for (unsigned i = 0; i < inputs.size(); ++i) {
+        YR::Display::Replay_Voxel_Projection(inputs[i], replay);
+        if (replay != software[i]) return false;
+    }
+    Dx11VoxelRaster raster;
+    auto* view = raster.Project(device, context, inputs);
+    return view && Compare(device, context, *view, software);
 }
 
 bool CheckProjection(ID3D11Device& device, ID3D11DeviceContext& context)
@@ -741,6 +765,10 @@ int main(int argc, char** argv)
         return hardware ? 77 : 1;
     }
     if (!CheckProjection(*device.Get(), *context.Get())) return 1;
+    if (!CheckColorOnly(*device.Get(), *context.Get())) {
+        std::fputs("One-byte VXL projection mismatch\n", stderr);
+        return 1;
+    }
     if (!CheckModelReuse(*device.Get(), *context.Get(), type)) return 1;
     if (!CheckBufferedDepth(*device.Get(), *context.Get())) {
         std::fputs("Buffered neighbor write, dispatch or layer order mismatch\n", stderr);

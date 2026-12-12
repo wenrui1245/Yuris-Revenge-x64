@@ -478,12 +478,13 @@ bool Check_Layer_Limit(ID3D11Device& device, ID3D11DeviceContext& context,
         info.EndOffset = info.StartOffset + 4;
         info.DataOffset = info.StartOffset + 8;
         info.XSize = info.YSize = info.ZSize = 1;
-        info.NormalType = 4;
+        info.NormalType = (i & 1) ? 0 : 4;
         info.Scale = 1;
         info.MinBounds = Vector3(-0.5f, -0.5f, -0.5f);
         info.MaxBounds = Vector3(0.5f, 0.5f, 0.5f);
         info.Transform[0] = info.Transform[5] = info.Transform[10] = 1;
-        model->data[i] = {0, 4, {0, 1, static_cast<unsigned char>(32 + i), 0, 1}};
+        const auto color = static_cast<unsigned char>(32 + i);
+        model->data[i] = info.NormalType ? Column{0, 4, {0, 1, color, 0, 1}} : Column{0, 3, {0, 1, color, 1}};
         for (unsigned frame = 0; frame < 2; ++frame) {
             auto& m = motion->matrix[frame][i];
             m[0] = m[5] = m[10] = 1;
@@ -1067,7 +1068,7 @@ int main(int argc, char** argv)
         std::fputs("Synthetic 64-layer VXL/HVA vehicle failed\n", stderr);
         return 1;
     }
-    std::puts("PASS synthetic 64-layer VXL/HVA vehicle, cold, hot, animated and UseBuffer.");
+    std::puts("PASS synthetic 64-layer VXL/HVA vehicle, mixed normal types, cold, hot, animated and UseBuffer.");
     if (!Check_World_Voxels(*device.Get(), *context.Get(), raster, owner)) return 1;
     std::printf("PASS %s: aircraft and building VXL, cold/direct/RLE, offscreen first pose, collision, fallback, clipping, tint and RGB565/Z.\n", argv[1]);
     return 0;

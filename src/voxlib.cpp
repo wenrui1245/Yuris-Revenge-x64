@@ -437,7 +437,11 @@ bool VoxelLibrary::Prepare_Dx11_Projection(VoxelRenderStruct& voxel, Vector3& ce
     const auto info = static_cast<std::int64_t>(LayerHeaders[voxel.Layer].InfoIndex) + voxel.Info;
     if (info < 0 || static_cast<std::uint64_t>(info) >= LayerInfoCount) return false;
     const auto& layer = LayerInfos[info];
-    if (!layer.NormalType || layer.NormalType > 4 || !layer.XSize || !layer.YSize || !layer.ZSize) return false;
+    if (layer.NormalType > 4 || !layer.XSize || !layer.YSize || !layer.ZSize) return false;
+    // The legacy one-byte drawer initializes only 255 - ZSize skip entries
+    // (all 256 for ZSize == 255). Preserve software behavior where a skip
+    // could depend on an earlier draw. UseBuffer always fills all entries.
+    if (!layer.NormalType && !useDepth && layer.ZSize > 127 && layer.ZSize != 255) return false;
 
     const auto base = reinterpret_cast<std::uintptr_t>(Data);
     const auto bytes = static_cast<unsigned>(DataSize);
@@ -459,6 +463,8 @@ bool VoxelLibrary::Prepare_Dx11_Projection(VoxelRenderStruct& voxel, Vector3& ce
         Pack_Voxel_Position(args.TransformMatrix[2]), Pack_Voxel_Position(args.TransformMatrix[3]),
         args.XSize, args.YSize, args.ZSize, args.StartIndex, args.StrideX, args.StrideY,
         VoxelRenderOrientations[voxel.AnchorCornerIndex].Reversed != 0, VoxelDrawSystem::EnableLighting != 0};
+    projection.colorOnly = !layer.NormalType;
+    if (projection.colorOnly && LayerCount == 1) projection.lighting = false;
     if (useDepth) {
         const auto& m = args.TransformMatrix;
         projection.depth = {std::uint16_t(m[0].K), std::uint16_t(m[1].K),

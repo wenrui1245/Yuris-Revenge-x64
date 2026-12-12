@@ -42,6 +42,7 @@ struct VoxelProjectionInput {
     int groundZAdjust{};
     std::shared_ptr<const VoxelShadowProjection> shadow{};
     VoxelDepthTransform depth{};
+    bool colorOnly{}; // NormalType 0 stores one byte per voxel, even in a lit multi-layer draw.
 };
 
 // A first shadow owns its original mask inputs, including the pose that
@@ -64,12 +65,13 @@ struct VoxelLayerTransform {
     std::int32_t startIndex, strideX, strideY;
     bool reverse;
     VoxelDepthTransform depth{};
+    bool colorOnly{}; // NormalType 0 stores one byte per voxel, even in a lit multi-layer draw.
 
     static VoxelLayerTransform From(const VoxelProjectionInput& layer)
     {
         return {layer.startTable, layer.endTable, layer.columnData, layer.origin, layer.stepX, layer.stepY,
             layer.stepZ, layer.xCount, layer.yCount, layer.zCount, layer.startIndex, layer.strideX,
-            layer.strideY, layer.reverse, layer.depth};
+            layer.strideY, layer.reverse, layer.depth, layer.colorOnly};
     }
 
     VoxelProjectionInput View(const VoxelProjectionInput& first) const
@@ -77,6 +79,7 @@ struct VoxelLayerTransform {
         VoxelProjectionInput layer{first.bytes, first.normalShades, first.palette, startTable, endTable, columnData,
             origin, stepX, stepY, stepZ, xCount, yCount, zCount, startIndex, strideX, strideY, reverse, first.lighting};
         layer.depth = depth;
+        layer.colorOnly = colorOnly;
         return layer;
     }
 };

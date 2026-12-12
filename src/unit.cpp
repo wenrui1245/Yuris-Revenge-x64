@@ -863,7 +863,11 @@ RadioMessageType UnitClass::Receive_Message(RadioClass * from, RadioMessageType 
 				if (!loadable) {
 					return(RADIO_STATIC);
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (from && Class->Has_Room(Cargo, from->Techno_Type_Class())) {
+#else
 				if (_Has_Room(Class->MaxPassengers, Cargo, from) && from->Techno_Type_Class()->Size <= Class->SizeLimit) {
+#endif
 					return(RADIO_ROGER);
 				}
 				return(RADIO_NEGATIVE);
@@ -894,7 +898,11 @@ RadioMessageType UnitClass::Receive_Message(RadioClass * from, RadioMessageType 
 
 		case RADIO_IM_IN:
 			maxpass = Class->MaxPassengers;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if ((Class->PassengersBySize ? Cargo.GetTotalSize() : Cargo.How_Many()) == maxpass) {
+#else
 			if (Cargo.GetTotalSize() == maxpass) {
+#endif
 				APC_Close_Door();
 			}
 			return(RADIO_ATTACH);
@@ -904,6 +912,10 @@ RadioMessageType UnitClass::Receive_Message(RadioClass * from, RadioMessageType 
 				return(RADIO_NEGATIVE);
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!from || !Class->Has_Room(Cargo, from->Techno_Type_Class())) return RADIO_NEGATIVE;
+			if (FUN_0065AD30(0) != from && !HasAnyLink()) Transmit_Message(RADIO_HELLO, from);
+#else
 			if (FUN_0065AD30(0) != from) {
 				if (_Has_Room(Class->MaxPassengers, Cargo, from) && from->Techno_Type_Class()->Size <= Class->SizeLimit) {
 					if (!HasAnyLink()) {
@@ -913,6 +925,7 @@ RadioMessageType UnitClass::Receive_Message(RadioClass * from, RadioMessageType 
 					return(RADIO_NEGATIVE);
 				}
 			}
+#endif
 
 			if (NavCom == NULL) {
 				Cell cell = Get_Cell();
@@ -932,8 +945,12 @@ RadioMessageType UnitClass::Receive_Message(RadioClass * from, RadioMessageType 
 				}
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			{
+#else
 			if (Class->MaxPassengers > 0 && _Has_Room(Class->MaxPassengers, Cargo, from)
 				&& from->Techno_Type_Class()->Size <= Class->SizeLimit) {
+#endif
 				BASECLASS::Receive_Message(from, message, param);
 
 				if (!Locomotion->Is_Moving() && !IsRotating && !IsTethered) {
@@ -2147,22 +2164,20 @@ void UnitClass::Unit_Blit_Voxel(Surface * surface, Point2D drawpoint, Rect clipr
 }
 
 // FUNCTION: GAMEMD 0x0073B470
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightness, WORD tint, UnitTypeClass * drawclass)
+#else
 void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightness, WORD tint)
+#endif
 {
 	VoxelDataStruct * voxl;
 	Point2D drawpoint = xdrawpoint;
 	Matrix3D main_matrix;
 
-	UnitTypeClass * drawclass = Class;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!IsClearlyVisibleTo(PlayerPtr) && GetDisguise(true)) {
-		if (GetDisguise(true)->Fetch_RTTI() != RTTI_UNITTYPE) return;
-		drawclass = static_cast<UnitTypeClass *>(GetDisguise(true));
-	} else if (Deployed && Class->UnloadingClass != NULL) {
-		drawclass = Class->UnloadingClass;
-	}
 	if (!drawclass->Voxel.MotLib || drawclass->Voxel.MotLib->Get_Frame_Count() <= 0) return;
 #else
+	UnitTypeClass * drawclass = Class;
 	if (!IsClearlyVisibleTo(PlayerPtr)) {
 		drawclass = (UnitTypeClass *)GetDisguise(true);
 	}
@@ -2301,7 +2316,11 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	int tkey = key;
 	if (key != -1) {
 		tkey = (tkey & ~0x1f) | SecondaryFacing.Current().As_Dir32();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (drawclass->TurretOffset == 0) {
+#else
 		if (Techno_Type_Class()->TurretOffset == 0) {
+#endif
 			tkey &= ~0x3e0;
 		}
 		tkey |= (turretframe & 0xff) << 16;
@@ -2574,45 +2593,63 @@ inline bool Coord_Pixel(Coord coord, Point2D & pixel)
 }
 
 // FUNCTION: GAMEMD 0x0073C5F0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightness, int tint, UnitTypeClass * art)
+#else
 void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightness, int tint)
+#endif
 {
 	VoxelDataStruct * voxl;
-	ShapeSet const * shapefile = (ShapeSet const *)Get_Image_Data();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* shapefile = static_cast<const ShapeSet*>(art == Class ? Get_Image_Data() : art->Get_Image_Data());
 	if (!shapefile || shapefile->Get_Count() <= 0) return;
 	// A terrain disguise is already the final SHP. Never composite the real turret over it.
 	if (!IsClearlyVisibleTo(PlayerPtr) && GetDisguise(true) && GetDisguise(true) != Class) {
 		Draw_Object(shapefile, 0, xdrawpoint, xcliprect, DIR_N, 256, 0, Get_Z_Gradient(), false, brightness, 0, NULL, 0, Point2D(0, 0), SHAPE_NORMAL);
 		return;
 	}
+#else
+	UnitTypeClass * art = Class;
+	ShapeSet const * shapefile = (ShapeSet const *)Get_Image_Data();
 #endif
 	bool barrel_above_turret = true;
 	int shapenum;
 
-	if (Class->Facings == FACING_COUNT && !IsDisguised()) {
+	if (art->Facings == FACING_COUNT && !IsDisguised()) {
 		shapenum = Facing_Add(PrimaryFacing.Current().Round_To_8(), FACING_45);
 	} else {
 		shapenum = 0;
 	}
 
 	if (FiringSyncDelay >= 0) {
-		shapenum = Class->StartFiringFrame + Class->FiringFrames * shapenum + FiringSyncDelay / 2;
-	} else if (!Locomotion->Is_Moving() && Class->IdleRate == 0) {
+		shapenum = art->StartFiringFrame + art->FiringFrames * shapenum + FiringSyncDelay / 2;
+	} else if (!Locomotion->Is_Moving() && art->IdleRate == 0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		&& !(Class->AirRate > 0 && DeathCounter < 0 && Get_Height_AGL() > 0)
+#endif
+	) {
 		if (DeathCounter >= 0) {
-			int deathframe = DeathCounter / Class->DeathFrameRate;
-			int startframe = Class->StartDeathFrame;
-			int lastframe = Class->DeathFrames - 1;
+			int deathframe = DeathCounter / art->DeathFrameRate;
+			int startframe = art->StartDeathFrame;
+			int lastframe = art->DeathFrames - 1;
 			if (deathframe >= lastframe) deathframe = lastframe;
 			shapenum = startframe + deathframe;
 		} else if (IsOccupyingCell) {
-			if (Class->StandingFrames == 0) shapenum = Class->StartWalkFrame + shapenum * Class->WalkFrames;
-			else shapenum = Class->StartStandFrame + shapenum * Class->StandingFrames;
+			if (art->StandingFrames == 0) shapenum = art->StartWalkFrame + shapenum * art->WalkFrames;
+			else shapenum = art->StartStandFrame + shapenum * art->StandingFrames;
 		}
 	} else {
-		shapenum = Class->StartWalkFrame + shapenum * Class->WalkFrames + TotalFramesWalked % Class->WalkFrames;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (art->WalkFrames <= 0) shapenum = art->StartStandFrame + shapenum * art->StandingFrames;
+		else
+#endif
+		shapenum = art->StartWalkFrame + shapenum * art->WalkFrames + TotalFramesWalked % art->WalkFrames;
 	}
 
-	if (Class->IsTurretEquipped) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (art != Class && unsigned(shapenum) >= unsigned(shapefile->Get_Count())) shapenum = 0;
+#endif
+	if (art->IsTurretEquipped) {
 
 		Point2D drawpoint = xdrawpoint;
 		if (IsInTransport) {
@@ -2620,7 +2657,7 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 		}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (!Class->NoShadow && DrawShapeShadows && shapenum >= 0 && shapenum < shapefile->Get_Count() / 2) {
+		if (!art->NoShadow && DrawShapeShadows && shapenum >= 0 && shapenum < shapefile->Get_Count() / 2) {
 			if (Class->JumpJet) drawpoint.Y += TacticalMap->Z_Lepton_To_Pixel(Get_Height_AGL());
 			Draw_Shape(*LogicalSurface, *NormalDrawer, shapefile, shapenum + shapefile->Get_Count() / 2, drawpoint, xcliprect, ShapeFlags_Type(SHAPE_DARKEN | SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZGRAD), NULL, Get_Z_Adjust() - 2);
 		}
@@ -2637,11 +2674,11 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 		TerrainPalette = true;
 		UnitCompositeDirtyRect = RECT_NONE;
 
-		voxl = &Class->AuxVoxel2;
+		voxl = &art->AuxVoxel2;
 		if (voxl->VoxLib != NULL && voxl->MotLib != NULL) {
 			int key = -1;
 			Matrix3D mtx = Locomotion->Draw_Matrix(&key);
-			mtx.Translate_X(Class->TurretOffset / 8);
+			mtx.Translate_X(art->TurretOffset / 8);
 			mtx.Rotate_Z(SecondaryFacing.Current().As_Radian32() - PrimaryFacing.Current().As_Radian32());
 
 			nmtx = mtx;
@@ -2650,12 +2687,21 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 			nmtx.Translate(-trans);
 			if (TurretRecoil.State) mtx.Translate_X(-TurretRecoil.TravelSoFar);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// A borrowed turret does not grant its weapons to the vehicle.
+			const auto* weapon = Get_Class_Weapon_Data();
+			Vector3 flh = weapon ? Vector3(weapon->FireFLH.X / -8, 0, weapon->FireFLH.Z / -8) : Vector3(0, 0, 0);
+			nmtx.Translate(-flh);
+			FacingClass face = BarrelPitch;
+			if (weapon && weapon->Weapon && weapon->Weapon->Bullet && weapon->Weapon->Bullet->IsInvisible) {
+#else
 			Vector3 flh = Vector3(Get_Class_Weapon_Data()->FireFLH.X / -8, 0, Get_Class_Weapon_Data()->FireFLH.Z / -8);
 			nmtx.Translate(-flh);
 
 			FacingClass face = BarrelPitch;
 			BulletTypeClass const * bullet = Get_Class_Weapon_Data()->Weapon->Bullet;
 			if (bullet->IsInvisible) {
+#endif
 				Dir256 dir256 = face.Current().As_Dir256();
 				if (dir256 > DIR_E && dir256 <= DIR_S) {
 					dir256 = (Dir256)((dir256 - DIR_E) / 3 + DIR_E);
@@ -2675,17 +2721,21 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 		// Draw the main shape.
 		Draw_Object(shapefile, shapenum, pt, srect, DIR_N, 256, 0, ZGRAD_GROUND, 0, brightness, 0, NULL, 0, Point2D(0, 0), ShapeFlags_Type(SHAPE_ALPHA|SHAPE_ZGRAD));
 
-		voxl = &Class->AuxVoxel2;
+		voxl = &art->AuxVoxel2;
 		if (voxl->VoxLib != NULL && voxl->MotLib != NULL && !barrel_above_turret) {
-			Draw_A_VXL(Class->AuxVoxel2, 0, -1, 0, srect, pt, Get_Isometric_View_Matrix() * nmtx, brightness, ShapeFlags_Type(SHAPE_ZGRAD|SHAPE_ALPHA), 0);
+			Draw_A_VXL(art->AuxVoxel2, 0, -1, 0, srect, pt, Get_Isometric_View_Matrix() * nmtx, brightness, ShapeFlags_Type(SHAPE_ZGRAD|SHAPE_ALPHA), 0);
 		}
 
 		Dir32 d = SecondaryFacing.Current().As_Dir32();
-		Draw_Object(shapefile, ((d + 4) % 32U) + 8 * Class->WalkFrames, pt, srect, DIR_N, 256, 0, ZGRAD_GROUND, false, brightness, 0, NULL, 0, Point2D(0, 0), ShapeFlags_Type(SHAPE_NOTRANS|SHAPE_ALPHA|SHAPE_ZGRAD));
+		const auto turretFrame = ((d + 4) % 32U) + 8 * art->WalkFrames;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (turretFrame < unsigned(shapefile->Get_Count()))
+#endif
+			Draw_Object(shapefile, turretFrame, pt, srect, DIR_N, 256, 0, ZGRAD_GROUND, false, brightness, 0, NULL, 0, Point2D(0, 0), ShapeFlags_Type(SHAPE_NOTRANS|SHAPE_ALPHA|SHAPE_ZGRAD));
 
-		voxl = &Class->AuxVoxel2;
+		voxl = &art->AuxVoxel2;
 		if (voxl->VoxLib != NULL && voxl->MotLib != NULL && barrel_above_turret) {
-			Draw_A_VXL(Class->AuxVoxel2, 0, -1, 0, srect, pt, Get_Isometric_View_Matrix() * nmtx, brightness, ShapeFlags_Type(SHAPE_NOTRANS|SHAPE_ZGRAD|SHAPE_ALPHA), 0);
+			Draw_A_VXL(art->AuxVoxel2, 0, -1, 0, srect, pt, Get_Isometric_View_Matrix() * nmtx, brightness, ShapeFlags_Type(SHAPE_NOTRANS|SHAPE_ZGRAD|SHAPE_ALPHA), 0);
 		}
 
 		int apparent_brightness = Apparent_Brightness(brightness);
@@ -2773,15 +2823,28 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		ObjectTypeClass const *drawclass = Class;
-		if (!IsClearlyVisibleTo(PlayerPtr) && GetDisguise(true)) {
-			drawclass = GetDisguise(true);
-		} else if (Deployed && Class->UnloadingClass) {
-			drawclass = Class->UnloadingClass;
+		// Select art once using the cell already queried for lighting. An
+		// unrevealed disguise must not leak the underlying amphibious unit.
+		ObjectTypeClass *drawclass = Class;
+		UnitTypeClass *water = nullptr;
+		auto* disguise = !IsClearlyVisibleTo(PlayerPtr) ? GetDisguise(true) : nullptr;
+		if (disguise) {
+			drawclass = disguise;
+		} else {
+			if (Class->WaterImage) water = Class->Water_Art(cptr->Land_Type(), IsOnBridge);
+			if (water) drawclass = water;
+			else if (Deployed && Class->UnloadingClass) drawclass = Class->UnloadingClass;
 		}
 
 		if (CurrentTube == TUBE_NONE) {
+			auto* unit = const_cast<UnitClass*>(this);
 			if (drawclass->Fetch_RTTI() == RTTI_UNITTYPE && drawclass->IsVoxel) {
+				if (drawclass->Voxel.VoxLib)
+					unit->Unit_Draw_Voxel(adjusted_point, cliprect, brightness, 0, static_cast<UnitTypeClass*>(drawclass));
+			} else {
+				unit->Unit_Draw_Shape(adjusted_point, cliprect, brightness, 0, water ? water : Class);
+			}
+		}
 #else
 		UnitTypeClass * drawclass = Class;
 		if (!IsClearlyVisibleTo(PlayerPtr)) {
@@ -2793,7 +2856,6 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 
 		if (CurrentTube == TUBE_NONE) {
 			if (drawclass->IsVoxel) {
-#endif
 				if (drawclass->Voxel.VoxLib != NULL) {
 					((UnitClass *)this)->Unit_Draw_Voxel(adjusted_point, cliprect, brightness, 0);
 				}
@@ -2801,6 +2863,7 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 				((UnitClass *)this)->Unit_Draw_Shape(adjusted_point, cliprect, brightness, 0);
 			}
 		}
+#endif
 
 		((UnitClass *)this)->Class = oldclass;
 

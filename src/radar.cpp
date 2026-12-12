@@ -12,6 +12,9 @@
 #include "_convert.h"
 #include "_keyboar.h"
 #include "_map.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "mouse.h"
+#endif
 #include "_mixfile.h"
 #include "_rect.h"
 #include "_rules.h"
@@ -602,8 +605,8 @@ int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key, int mod
 			// The minimap uses the same validation, cursor and selected slot as the battlefield.
 			if ((flags & LEFTUP) || (flags & LEFTRELEASE && !drag_select_aborted)) {
 				action = Map.What_Action(cell, object, !(flags & LEFTRELEASE));
-				if (flags & LEFTUP) Map.Mouse_Left_Up(cell, shadow, object, action, true);
-				if (flags & LEFTRELEASE && !drag_select_aborted)
+				Map.Mouse_Left_Up(cell, shadow, object, action, true);
+				if (flags & LEFTRELEASE && !drag_select_aborted && !MouseClass::MiniBlocked)
 					Map.Mouse_Left_Release(coord, cell, object, action, true);
 			}
 			goto finish_input;
@@ -672,10 +675,15 @@ int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key, int mod
 					break;
 			}
 			if ((!Planning_Active() || Planning_Selection_Kind() == -1) && action != ACTION_NONE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (flags & (LEFTUP | LEFTRELEASE)) Map.Mouse_Left_Up(cell, shadow, object, action, true);
+				if (flags & LEFTRELEASE && !drag_select_aborted && !MouseClass::MiniBlocked) {
+#else
 				if (flags & LEFTUP) {
 					Map.Mouse_Left_Up(cell, shadow, object, action, true);
 				}
 				if (flags & LEFTRELEASE && !drag_select_aborted) {
+#endif
 					Map.Mouse_Left_Release(Coord(cell), cell, object, action, true);
 				}
 				goto finish_input;

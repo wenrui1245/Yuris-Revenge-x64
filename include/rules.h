@@ -535,7 +535,11 @@ class RulesClass
 		int EliteFlashTimer;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		int VeteranFlashTimer;
+		TypeList<AresNamedCursor> MouseCursors;
 		AresCursor TakeVehicle;
+		AresCursor EngineerDamageCursor;
+		bool EngineerAlwaysCaptureTech;
+		bool EnemyInsignia;
 		bool IronCurtainFlash;
 		double DeactivateDimEMP, DeactivateDimOperator, DeactivateDimPowered;
 #endif
@@ -839,6 +843,9 @@ class RulesClass
 		double RepairPercent;
 		int IRepairStep;
 		double RepairRate;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool TypeSelectUseDeploy;
+#endif
 		double URepairRate;
 		double IRepairRate;
 		double ConditionGreen;
@@ -909,7 +916,11 @@ class RulesClass
 		bool UseMinDefenseRule;
 		AnimTypeClass const * EMPulseSparkles;
 		float EngineerCaptureLevel;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		float EngineerDamage;
+#else
 		float EngineerCaptureLevel_;
+#endif
 		unsigned int TalkBubbleTime;
 		int RadDurationMultiple;
 		int RadApplicationDelay;

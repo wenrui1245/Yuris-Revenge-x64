@@ -2,6 +2,9 @@
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "always.h"
 #include "geometry.h"
+#include "game/building_index.h"
+#include "game/ares_engineer.h"
+#include "shapeset.h"
 #include "unit.h"
 #include "unittype.h"
 #include "house.h"
@@ -323,21 +326,31 @@ int main() {
  building.TechnoClass::Assign_Target(nullptr); Check(!a.PrismSupportTarget,"target cancellation drops support");
  Buildings.Clear();
  // Secret labs independently sample the flattened list. More labs than boons stay populated.
+ bt.SecretLab=true; b.IsInLimbo=false;
+ ut.Requirements.LabRequired=it.Requirements.LabRequired=~0u;
+ ut.Level=it.Level=-1;
  Rule->SecretUnits.Set_Growth_Step(1); Rule->SecretUnits.Add(&ut);
  DAT_008B41E0.Add(&building);DAT_008B41E0.Add(&a);DAT_008B41E0.Add(&b);DAT_008B41E0.Add(&c);
  Scen->FUN_0068C050(); Check(building.SecretProduction==&ut&&a.SecretProduction==&ut&&b.SecretProduction==&ut&&c.SecretProduction==&ut,"more labs than boons");
- Rule->SecretUnits.Clear();Scen->FUN_0068C050();Check(!building.SecretProduction&&!a.SecretProduction,"empty secret pool safe");
+ Rule->SecretUnits.Clear();building.BoonPicked=a.BoonPicked=false;
+ Scen->FUN_0068C050();Check(!building.SecretProduction&&!a.SecretProduction,"empty secret pool safe");
  Rule->SecretUnits.Add(&ut); bt.SecretUnit=&ut; building.SecretProduction=&bt;
  Scen->FUN_0068C050(); Check(building.SecretProduction==&bt,"fixed secret lab untouched");bt.SecretUnit=nullptr;
 
  Rule->SecretInfantry.Set_Growth_Step(1);Rule->SecretInfantry.Add(&it);
  auto& u2=Make<UnitTypeClass>();auto& u3=Make<UnitTypeClass>();
+ u2.Requirements.LabRequired=u3.Requirements.LabRequired=~0u;
+ u2.Level=u3.Level=-1;
  Rule->SecretUnits.Add(&u2);Rule->SecretUnits.Add(&u3);
  int counts[4]{};Scen->RandomNumber=Random2Class(12345);
- for(int i=0;i<10000;++i) {Scen->FUN_0068C050();auto* x=building.SecretProduction;++counts[x==&it?0:x==&ut?1:x==&u2?2:3];}
+ bt.Intelligence.GenerateOnCapture=true;
+ auto repick=[&](){AresRequirements::PickBoon(building,true);return building.SecretProduction;};
+ for(int i=0;i<10000;++i) {auto* x=repick();++counts[x==&it?0:x==&ut?1:x==&u2?2:3];}
  Check(counts[0]>2200&&counts[0]<2800&&counts[1]>2200&&counts[1]<2800&&counts[2]>2200&&counts[2]<2800&&counts[3]>2200&&counts[3]<2800,"secret labs uniform by boon, not category");
- Scen->RandomNumber=Random2Class(12345);Scen->FUN_0068C050();auto* first=building.SecretProduction;
- Scen->RandomNumber=Random2Class(12345);Scen->FUN_0068C050();Check(first==building.SecretProduction,"secret lab fixed seed deterministic");
+ Scen->RandomNumber=Random2Class(12345);auto* first=repick();
+ Scen->RandomNumber=Random2Class(12345);Check(first==repick(),"secret lab fixed seed deterministic");
+ bt.SecretLab=false;bt.Intelligence.GenerateOnCapture=false;
+ for(auto* lab:{&building,&a,&b,&c}) BuildingIndex::Remove(lab);
  auto& bomb=Make<BombClass>();bomb.Target=&unit;bomb.DetonationFrame=1234;bomb.OwnerHouse=&house;
  unit.AttachedBomb=&bomb;unit.BombVisible=true;building.AttachedBomb=nullptr;
  unit.Transfer_Attached_Bomb(&building);
@@ -357,6 +370,36 @@ int main() {
  Check(Rule->PrismSupportModifier==150,"missing prism multiplier survives repeated overlays");
  overlay.Put_String("General","PrismSupportModifier","250%");Rule->General(overlay);
  Check(Rule->PrismSupportModifier==250,"explicit prism multiplier percentage");
+ {
+  using namespace AresEngineer;
+  CCINIClass engineers;
+  engineers.Put_String("General","EngineerCaptureLevel","35%");
+  engineers.Put_String("General","EngineerDamage","34%");
+  engineers.Put_String("General","EngineerAlwaysCaptureTech","yes");
+  engineers.Put_String("General","EnemyInsignia","no");
+  Rule->General(engineers);
+  auto decide=[](bool enabled,bool tech,double health) {
+   return Decide(enabled,tech && Rule->EngineerAlwaysCaptureTech,health,Rule->EngineerCaptureLevel,Rule->EngineerDamage);
+  };
+  Check(decide(true,false,0.35)==Result::Capture && decide(true,false,0.36)==Result::Damage,"engineer exact threshold");
+  Check(decide(false,false,1)==Result::Capture && decide(true,true,1)==Result::Capture,"campaign, opt-out and technology exemptions");
+  Check(Damage(1000,Rule->EngineerDamage)==340 && Damage(101,Rule->EngineerDamage)==35,"engineer damage rounds up");
+  Check(Decide(true,false,1,.35f,0)==Result::Denied,"zero damage cannot waste engineer");
+  struct FixtureShape : ShapeSet { explicit FixtureShape(short n) { Count=n; } } pips(20),icon(2);
+  ShapeSet const *image=&pips;
+  AresInsignia icons{};
+  Check(!icons.Visible(Rule->EnemyInsignia,false) && icons.Visible(false,true),"hidden insignia visible to observer");
+  Check(icons.Rookie.Resolve(image,-1)==-1 && icons.Veteran.Resolve(image,14)==14 && icons.Elite.Resolve(image,15)==15,"stock chevrons");
+  engineers.Put_String("TEST","Insignia.ShowEnemy","yes");
+  engineers.Put_String("TEST","InsigniaFrame.Veteran","1");
+  icons.Read(engineers,"TEST");
+  icons.Veteran.Image=&icon;
+  Check(icons.Visible(false,false) && icons.Veteran.Resolve(image,14)==1 && image==&icon,"custom chevron and visibility override");
+  image=&pips;icons.Elite.Image=&icon;
+  Check(icons.Elite.Resolve(image,15)==0 && image==&icon,"custom SHP starts at frame zero");
+  image=&pips;icons.Veteran.Frame=99;
+  Check(icons.Veteran.Resolve(image,14)==14 && image==&pips,"invalid custom frame uses stock chevron");
+ }
 
  AllowVoice=true;auto& speaker=Make<VoiceUnit>();speaker.Class=&ut;speaker.House=&house;
  ut.VoicePrimaryEliteWeaponAttack=-1;ut.VoiceSecondaryEliteWeaponAttack=-1;
@@ -419,6 +462,23 @@ int main() {
  victim1.Position=Coord(1024,1024,0);victim2.Position=Coord(1024,1024,0);victim1.Next=&victim2;
  InvalidCell.OccupierPtr=&victim1;InvalidCell.Overlay=OVERLAY_NONE;InvalidCell.Land=LAND_CLEAR;
  auto& at=Make<AnimTypeClass>();auto& va=Make<VoxelAnimTypeClass>();auto& wh=Make<WarheadTypeClass>();
+ {
+  auto& delivery=Make<WeaponTypeClass>();
+  at.DamageWeapon=&delivery;
+  at.Detach(&delivery,false);
+  Check(at.DamageWeapon==&delivery,"temporary removal keeps animation delivery type");
+  at.Detach(&delivery,true);
+  Check(!at.DamageWeapon,"permanent invalidation clears animation delivery type");
+  double accum=0;
+  at.DamageDelay=3;at.Damage=4;
+  Check(at.Damage_Tick(accum,false,false)==0 && at.Damage_Tick(accum,false,false)==0,"delay counts animation advances");
+  double saved=accum;
+  Check(at.Damage_Tick(accum,false,false)==4 && accum==0 && at.Damage_Tick(saved,true,false)==20,"animation delay resumes from saved accumulator");
+  at.Damage=.25;
+  Check(at.Damage_Tick(accum,false,false)==0 && accum==.25 && at.Damage_Tick(accum,true,false)==1 && accum==.5,"fractional damage ignores delay");
+  at.DamageDelay=0;at.Damage=3;
+  Check(at.Damage_Tick(accum,false,false)==3 && accum==.5 && !at.Damage_Tick(accum,false,true),"instant and inert animation ticks");
+ }
  auto& anim=Make<BouncingAnim>();anim.Type=&at;at.DamageRadius=1000;at.Damage=20;at.Warhead=&wh;
  auto bounce=[&](BounceClass& b){b.MyCoord=Vector3(1024,1024,1);b.Velocity=Vector3(0,0,-10);b.Gravity=0;b.Elasticity=1;b.MaxVelocity=0;};
  bounce(anim.Bounce);anim.Bounce_AI();Check(victim1.hits==1&&victim2.hits==1&&at.Damage==20,"bounce traversal survives current object unlink");

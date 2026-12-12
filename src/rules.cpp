@@ -509,7 +509,7 @@ RulesClass::RulesClass(void) :
 	Paratrooper(NULL),
 	EliteFlashTimer(100),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	VeteranFlashTimer(0), TakeVehicle{},
+	VeteranFlashTimer(0), TakeVehicle{}, EngineerDamageCursor{}, EngineerAlwaysCaptureTech(true), EnemyInsignia(true),
 	IronCurtainFlash(true), DeactivateDimEMP(0.8), DeactivateDimOperator(0.65), DeactivateDimPowered(0.5),
 #endif
 	ChronoDelay(60),
@@ -799,6 +799,9 @@ RulesClass::RulesClass(void) :
 	RepairPercent(0.25),
 	IRepairStep(1),
 	RepairRate(0.016),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	TypeSelectUseDeploy(true),
+#endif
 	URepairRate(0.016),
 	IRepairRate(0.016),
 	ConditionGreen(1.0),
@@ -868,7 +871,11 @@ RulesClass::RulesClass(void) :
 	UseMinDefenseRule(true),
 	EMPulseSparkles(NULL),
 	EngineerCaptureLevel(1.0f),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	EngineerDamage(0.0f),
+#else
 	EngineerCaptureLevel_(0.0f),
+#endif
 	TalkBubbleTime(300),
 	RadDurationMultiple(0),
 	RadApplicationDelay(0),
@@ -1054,7 +1061,7 @@ void RulesClass::Initialize(CCINIClass & ini)
 bool RulesClass::Addition(CCINIClass & ini)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	TakeVehicle.Read(ini, "TakeVehicle");
+	AresNamedCursor::ReadAll(*this, ini);
 #endif
 	Color_Schemes(ini);
 	Read_ColorAdd(ini);
@@ -2017,6 +2024,9 @@ bool RulesClass::General(CCINIClass const & ini)
 		IRepairStep = ini.Get_Int(GENERAL, "IRepairStep", IRepairStep);
 		RepairRate = ini.Get_Float(GENERAL, "RepairRate", RepairRate);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		TypeSelectUseDeploy = ini.Get_Bool(GENERAL, "TypeSelectUseDeploy", TypeSelectUseDeploy);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		UnitsUnsellable = ini.Get_Bool(GENERAL, "UnitsUnsellable", UnitsUnsellable);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		ChronoInfantryCrush = ini.Get_Bool(GENERAL, "ChronoInfantryCrush", ChronoInfantryCrush);
@@ -2153,7 +2163,13 @@ bool RulesClass::General(CCINIClass const & ini)
 		MaxWaypointPathLength = ini.Get_Int(GENERAL, "MaxWaypointPathLength", MaxWaypointPathLength);
 		TreeStrength = ini.Get_Int(GENERAL, "TreeStrength", TreeStrength);
 		EngineerCaptureLevel = ini.Get_Float(GENERAL, "EngineerCaptureLevel", EngineerCaptureLevel);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		EngineerDamage = ini.Get_Float(GENERAL, "EngineerDamage", EngineerDamage);
+		EngineerAlwaysCaptureTech = ini.Get_Bool(GENERAL, "EngineerAlwaysCaptureTech", EngineerAlwaysCaptureTech);
+		EnemyInsignia = ini.Get_Bool(GENERAL, "EnemyInsignia", EnemyInsignia);
+#else
 		EngineerCaptureLevel_ = ini.Get_Float(GENERAL, "EngineerCaptureLevel", EngineerCaptureLevel_);
+#endif
 		TalkBubbleTime = int(TIMER_SECOND * ini.Get_Float(GENERAL, "TalkBubbleTime", TalkBubbleTime * (1.0f / TIMER_SECOND)));
 		return(true);
 	}
@@ -2755,7 +2771,7 @@ void RulesClass::Save(IStream * stream)
 		BridgeExplosions, IceCrackSounds, AmerParaDropInf, AmerParaDropNum,
 		AllyParaDropInf, AllyParaDropNum, SovParaDropInf, SovParaDropNum,
 		YuriParaDropInf, YuriParaDropNum, AnimToInfantry, DamageFireTypes,
-		WeatherConClouds, WeatherConBolts, RequirementGroups, RequirementMembers, BountyEnablers, DropPodTypes);
+		WeatherConClouds, WeatherConBolts, RequirementGroups, RequirementMembers, BountyEnablers, DropPodTypes, MouseCursors);
 	if (FAILED(result)) return result;
 	for (const auto &color : ColorAdd) {
 		static_assert(sizeof(color) == 3);
@@ -2915,7 +2931,7 @@ void RulesClass::Load(IStream * stream)
 		BridgeExplosions, IceCrackSounds, AmerParaDropInf, AmerParaDropNum,
 		AllyParaDropInf, AllyParaDropNum, SovParaDropInf, SovParaDropNum,
 		YuriParaDropInf, YuriParaDropNum, AnimToInfantry, DamageFireTypes,
-		WeatherConClouds, WeatherConBolts, RequirementGroups, RequirementMembers, BountyEnablers, DropPodTypes);
+		WeatherConClouds, WeatherConBolts, RequirementGroups, RequirementMembers, BountyEnablers, DropPodTypes, MouseCursors);
 	HRESULT result = Read_Object_Image(stream, this, sizeof(*this));
 	if (FAILED(result)) return result;
 	new(this) RulesClass(NoInitClass());
@@ -2949,7 +2965,7 @@ void RulesClass::Load(IStream * stream)
 		BridgeExplosions, IceCrackSounds, AmerParaDropInf, AmerParaDropNum,
 		AllyParaDropInf, AllyParaDropNum, SovParaDropInf, SovParaDropNum,
 		YuriParaDropInf, YuriParaDropNum, AnimToInfantry, DamageFireTypes,
-		WeatherConClouds, WeatherConBolts, RequirementGroups, RequirementMembers, BountyEnablers, DropPodTypes);
+		WeatherConClouds, WeatherConBolts, RequirementGroups, RequirementMembers, BountyEnablers, DropPodTypes, MouseCursors);
 	if (FAILED(result)) return result;
 	for (int i = 0; i < RequirementGroups.Count(); ++i) {
 		auto const &group = RequirementGroups[i];

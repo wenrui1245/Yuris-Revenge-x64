@@ -123,15 +123,42 @@ void CampaignSelection::Read(CCINIClass &ini)
 	if (Rows < 3) Rows = 3;
 	if (Rows > maximum) Rows = maximum;
 	static const char *defaults[] = { "ALL1", "SOV1", "TUT1", "no" };
-	char key[] = "Campaign1", name[64];
-	for (int i = 0; i < 4; ++i, ++key[8]) {
-		ini.Get_String(section, key, defaults[i], name, sizeof(name));
-		Slots[i] = stricmp(name, "no") && *name ? CampaignClass::From_Name(name) : CAMPAIGN_NONE;
+	static const char* images[] = { "fsalg.shp", "fsslg.shp", "", "fsslg.shp" };
+	static const char* palettes[] = { "fsalg.pal", "fsslg.pal", "fsbclg.pal", "" };
+	static const char* labels[] = { "STT:AlliedCampaignIcon", "STT:SovietCampaignIcon", "STT:CampaignAnimTutorial", "" };
+	Count = 0;
+	// Read each slot once per dialog, keeping duplicate battles independent.
+	for (int i = 0; i < 4; ++i) {
+		auto& icon = Icons[i];
+		icon = {};
+		Slots[i] = CAMPAIGN_NONE;
+		if (List) continue;
+		char key[32], name[64];
+		sprintf_s(key, "Campaign%d", i + 1);
+		ini.Get_String(section, key, defaults[i], name, sizeof name);
+		if (!*name || !stricmp(name, "no")) continue;
+		auto field = [&](const char* suffix, const char* value, AresUI::Name& output) {
+			sprintf_s(key, "Campaign%d.%s", i + 1, suffix);
+			ini.Get_String(section, key, value, output, sizeof output);
+		};
+		field("Image", images[i], icon.image);
+		field("Palette", palettes[i], icon.palette);
+		field("Subline", labels[i], icon.subline);
+		field("Tooltip", icon.subline, icon.tooltip);
+		if (!*icon.image) continue;
+		const auto index = CampaignClass::From_Name(name);
+		if (index == CAMPAIGN_NONE || !Campaigns[index]->ScenarioName[0]) continue;
+		Slots[i] = index;
+		++Count;
 	}
-	// The YR dialog ships with two image controls. Expose extra configured
-	// missions through its native list, without patching the dialog resource.
-	ExtraSlots = !List && (Slots[3] != CAMPAIGN_NONE ||
-		(ini.Is_Present(section, "Campaign3") && Slots[2] != CAMPAIGN_NONE));
+	ExtraSlots = Slots[2] != CAMPAIGN_NONE || Slots[3] != CAMPAIGN_NONE;
+	TopCount = Count == 4 || (Count == 3 && Slots[2] == CAMPAIGN_NONE) ? 2 : Count ? 1 : 0;
+}
+
+int CampaignSelection::Pick(int control) const
+{
+	const int slot = AresUI::CampaignIcon::Slot(control);
+	return slot < 0 || List ? CAMPAIGN_NONE : Slots[slot];
 }
 
 bool CampaignSelection::Visible(int index) const

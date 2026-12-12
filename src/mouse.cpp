@@ -9,6 +9,8 @@
 #include "mouse.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "_map.h"
+#include "_rules.h"
+#include "rules.h"
 #endif
 #include "_mixfile.h"
 #include "animtype.h"
@@ -101,6 +103,10 @@ void MouseClass::Mouse_Small(bool wsmall)
 		return;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (wsmall && MouseControl[CurrentMouseShape].SmallFrame < 0) return;
+	Frame = 0;
+#endif
 	IsSmall = wsmall;
 
 	MouseCursor->Set_Cursor(Get_Mouse_Hotspot(CurrentMouseShape), MouseShapes, Get_Mouse_Current_Frame(CurrentMouseShape, wsmall));
@@ -155,6 +161,12 @@ bool MouseClass::Override_Mouse_Shape(MouseType mouse, bool wsmall)
 {
 	MouseStruct const * control = &MouseControl[mouse];
 	static bool startup = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (mouse > MOUSE_NORMAL && int(mouse) < 86 && Rule && int(mouse) < Rule->MouseCursors.Count()) {
+		auto const &entry = Rule->MouseCursors[int(mouse)];
+		if (entry.Changed && Use_Custom(entry.Shape, wsmall, false)) return true;
+	}
+#endif
 
 	if (control->SmallFrame == -1) {
 		wsmall = false;
@@ -183,7 +195,11 @@ void MouseClass::AI(KeyNumType &input, Point2D const & xy)
 
 		Frame++;
 		if (IsSmall) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Frame %= MAX(control->SmallFrameCount, 1);
+#else
 			Frame %= control->SmallFrameCount;
+#endif
 		} else {
 			Frame %= control->FrameCount;
 		}
@@ -212,6 +228,7 @@ void MouseClass::Init_Clear(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	AresSW::ResetHover();
+	MiniBlocked = false;
 #endif
 	BASECLASS::Init_Clear();
 	IsSmall = false;
@@ -228,6 +245,7 @@ HRESULT MouseClass::Load(IStream * stream)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	AresSW::ResetHover();
+	MiniBlocked = false;
 #endif
 	int i;
 
@@ -297,6 +315,12 @@ HRESULT MouseClass::Load(IStream * stream)
 #endif
 		new (this) MouseClass(NoInitClass());
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// The transient custom slot is populated on hover, never restored from another session.
+		if (unsigned(CurrentMouseShape) >= 86 || unsigned(NormalMouseShape) >= 86) {
+			CurrentMouseShape = NormalMouseShape = MOUSE_NORMAL;
+			Frame = 0;
+			IsSmall = false;
+		}
         for (int crate = 0; crate < ARRAY_SIZE(Crates); ++crate) Crates[crate] = loaded_crates[crate];
 #endif
 
@@ -603,9 +627,23 @@ MouseClass::MouseClass(NoInitClass const & x) :
 // ??0?$DynamicVectorClass@U?$HashObject@II@@@@QAE@IPBU?$HashObject@II@@@Z
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-bool MouseClass::Use_Custom(AresCursor const &cursor, bool miniMode)
+bool MouseClass::MiniBlocked = false;
+
+AresCursor MouseClass::Stock_Cursor(int index)
 {
-	if (!cursor.Count || !MouseShapes || !cursor.Fits(MouseShapes->Get_Count(), true)) return false;
+	if (unsigned(index) >= 86) return {};
+	auto const &c = MouseControl[index];
+	return {c.StartFrame, c.FrameCount, c.FrameRate, c.SmallFrame, c.SmallFrameCount, c.X, c.Y};
+}
+
+bool MouseClass::Use_Custom(AresCursor const &cursor, bool miniMode, bool setDefault)
+{
+	if (!cursor.Count || !MouseShapes || !cursor.Fits(MouseShapes->Get_Count(), false)) return false;
+	if (miniMode && !cursor.Fits(MouseShapes->Get_Count(), true)) {
+		MiniBlocked = true;
+		Map.Set_Default_Mouse(MOUSE_NORMAL, true);
+		return true;
+	}
 	constexpr int slot = 86;
 	auto &c = MouseControl[slot];
 	if (c.StartFrame != cursor.Frame || c.FrameCount != cursor.Count || c.FrameRate != cursor.Rate ||
@@ -613,7 +651,8 @@ bool MouseClass::Use_Custom(AresCursor const &cursor, bool miniMode)
 		c = { cursor.Frame, cursor.Count, cursor.Rate, cursor.Mini, cursor.MiniCount, cursor.X, cursor.Y };
 		if (Map.CurrentMouseShape == MouseType(slot)) Map.CurrentMouseShape = MOUSE_NORMAL;
 	}
-	Map.Set_Default_Mouse(MouseType(slot), miniMode);
+	if (setDefault) Map.Set_Default_Mouse(MouseType(slot), miniMode);
+	else Map.Override_Mouse_Shape(MouseType(slot), miniMode);
 	return true;
 }
 

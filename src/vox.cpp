@@ -21,6 +21,7 @@
 #include "vox.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include <string>
+#include "game/ares_ui.h"
 #endif
 #include "audplay.h"
 #include <objidl.h>
@@ -486,6 +487,12 @@ int __fastcall Play_Taunt(char taunt)
 	if (DAT_00B1D4D8 && !DAT_00B1D480) {
 		char number = taunt & 0xf;
 		if (number >= 1 && number <= 8) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			AresUI::Name custom{};
+			if (AresUI::ForCountry(static_cast<unsigned char>(taunt) >> 4).Taunt(number, custom)) {
+				if (int result = AudioStreamerPlayWAV(DAT_00B1D4D8, custom, 0)) return result;
+			}
+#endif
 			char buffer[20];
 			switch ((taunt >> 4) & 0xf) {
 			case 0:

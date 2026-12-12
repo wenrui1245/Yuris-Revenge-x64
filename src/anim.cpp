@@ -25,6 +25,9 @@
 #include "globals.h"
 #include "goptions.h"
 #include "bullet.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "weapon.h"
+#endif
 #include "house.h"
 #include "incdec.h"
 #include "inline.h"
@@ -148,7 +151,11 @@ AnimClass::AnimClass(AnimTypeClass const * type, Coord const & coord, int timede
 	AttachedBullet(NULL),
 	Owner(NULL),
 	LoopDelay(timedelay),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Accum(type && type->DamageDelay > 0 && type->Damage >= 1 ? 0.0 : 1.0),
+#else
 	Accum(1.0),
+#endif
 	AnimFlags(flags),
 	HasExtras(false),
 	RemainingIterations(1),
@@ -840,6 +847,27 @@ void AnimClass::AI(void)
 			int stage = Animation.Fetch_Stage();
 
 			if (Type->Damage > 0 && !HasExtras) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const int damage = Type->Damage_Tick(Accum, OwnerObject && OwnerObject->Fetch_RTTI() == RTTI_TERRAIN, IsInert);
+				if (damage > 0) {
+					const Coord position = Center_Coord();
+					if (auto *weapon = Type->DamageWeapon) {
+						if (weapon->Bullet && weapon->WarheadPtr && Map.In_Radar(position.As_Cell())) {
+							auto *bullet = Create_Bullet(weapon->Bullet, &Map[position.As_Cell()], nullptr,
+								damage, weapon->WarheadPtr, 0, weapon->IsBright);
+							if (bullet) {
+								bullet->Set_Weapon_Type(weapon);
+								bullet->Limbo();
+								bullet->Detonate(position);
+								bullet->Release();
+							}
+						}
+					} else {
+						const auto *warhead = Type->Warhead ? Type->Warhead :
+							(_stricmp(Type->IniName, "INVISO") == 0 ? Rule->C4Warhead : Rule->FlameDamage2);
+						if (warhead) Explosion_Damage(position, damage, nullptr, warhead, true, nullptr);
+					}
+#else
 				if (OwnerObject != NULL && OwnerObject->Fetch_RTTI() == RTTI_TERRAIN) {
 					Accum += Type->Damage * 5;
 				} else {
@@ -849,11 +877,6 @@ void AnimClass::AI(void)
 				if (Accum >= 1 && !IsInert) {
 					int damage = Accum;
 					Accum -= damage;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			const auto *warhead = Type->Warhead ? Type->Warhead :
-				(_stricmp(Type->IniName, "INVISO") == 0 ? Rule->C4Warhead : Rule->FlameDamage2);
-			if (warhead) Explosion_Damage(Center_Coord(), damage, NULL, warhead, true, NULL);
-#else
 					if (strcmp(Type->IniName, "INVISO") == 0) {
 						Explosion_Damage(Center_Coord(), damage, NULL, Rule->C4Warhead, true, NULL);
 					} else {
@@ -1098,12 +1121,36 @@ void AnimClass::Middle(void)
 		height = Type->MiddleFrameHeight;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GasSystem && Type->NumParticles > 0 && unsigned(Type->SpawnsParticle) < unsigned(ParticleTypes.Count())) {
+		auto *particle = ParticleTypes[Type->SpawnsParticle];
+		if (particle && (Type->ParticleRange.Minimum || Type->ParticleRange.Maximum)) {
+			const Coord center = Center_Coord();
+			const int aboveGround = center.Z - Map.Get_Height_GL(center);
+			const double step = (2.0 * M_PI) / Type->NumParticles;
+			// Draw one synchronized radius and angle per sector, interleaved with particle creation.
+			for (int i = 0; i < Type->NumParticles; ++i) {
+				const auto offset = Type->ParticleRange.Offset(Scen->RandomNumber, i, step);
+				Coord pos(center.X + offset.X, center.Y + offset.Y, center.Z);
+				if (unsigned(pos.X) >= MAP_CELL_W * CELL_LEPTON_W || unsigned(pos.Y) >= MAP_CELL_H * CELL_LEPTON_H) continue;
+				auto &ground = Map[pos];
+				if (&ground == &InvalidCell) continue;
+				pos.Z = ground.Get_Height(pos) + aboveGround;
+				GasSystem->Spawn_Particle(particle, pos);
+			}
+		} else if (particle) {
+			// No extra random draws on the stock path.
+			for (int i = 0; i < Type->NumParticles; ++i) GasSystem->Spawn_Particle(particle, PositionCoord);
+		}
+	}
+#else
 	if (Type->SpawnsParticle != -1) {
 		for (int i = 0; i < Type->NumParticles; i++) {
 			Coord pos = PositionCoord;
 			GasSystem->Spawn_Particle(ParticleTypes[Type->SpawnsParticle], pos);
 		}
 	}
+#endif
 
 	if (HeightAGL < 30) {
 		if (Type->Scorch && (!Type->Crater || Scen->RandomNumber(0, 0x7FFFFFFE) * (1.0 / 2147483646.0) < 0.5)) {

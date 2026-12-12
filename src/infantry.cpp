@@ -10,6 +10,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_hijack.h"
 #include "game/ares_operator.h"
+#include "game/ares_engineer.h"
 #endif
 #include "_bench.h"
 #include "_keyboar.h"
@@ -727,6 +728,17 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 #include "capmgr.h"
 #include "revent.h"
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static AresEngineer::Result Engineer_Action(BuildingClass const &target)
+{
+	const bool enabled = Session.Type != GAME_NORMAL &&
+		(Session.Type != GAME_SKIRMISH || Session.Options.CrapEngineers);
+	const bool exempt = Rule->EngineerAlwaysCaptureTech && target.InitialOwner &&
+		target.InitialOwner->Class && target.InitialOwner->Class->IsMultiplayPassive;
+	return AresEngineer::Decide(enabled, exempt, target.HealthRatio, Rule->EngineerCaptureLevel, Rule->EngineerDamage);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00519630
 void InfantryClass::Per_Cell_Process(PCPType why)
 {
@@ -892,9 +904,21 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 							iscapturable = tech->Class->IsCaptureable;
 						}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						const auto result = Engineer_Action(*tech);
+						if (!iscapturable || result == AresEngineer::Result::Denied ||
+							tech->CurrentMission == MISSION_DECONSTRUCTION || tech->IsBeingWarpedOut()) {
+							Assign_Destination(NULL, true);
+							Scatter(tech->Center_Coord(), true, true);
+							return;
+						}
+						if (result == AresEngineer::Result::Damage) {
+							int damage = AresEngineer::Damage(tech->Class->MaxStrength, Rule->EngineerDamage);
+#else
 						if (Session.Type != GAME_NORMAL && Session.Options.CrapEngineers && tech->HealthRatio > Rule->ConditionRed) {
 							int maxdamage = tech->Strength - int(tech->Techno_Type_Class()->MaxStrength * Rule->ConditionRed / 2);
 							int damage = MIN(tech->Techno_Type_Class()->MaxStrength * ((1 - Rule->ConditionRed / 2) / 2), maxdamage);
+#endif
 							tech->Take_Damage(damage, 0, Rule->C4Warhead, this, true);
 						} else if (iscapturable) {
 							if (tech->CurrentMission == MISSION_DECONSTRUCTION) {
@@ -2450,9 +2474,15 @@ ActionType InfantryClass::What_Action(ObjectClass const * object, bool disallow_
 		if (!House->Is_Ally(bldg)) {
 			if (!bldg->House->Class->IsMultiplayPassive || !bldg->Class->CanBeOccupied || bldg->IsBeingWarpedOut()) {
 				if (bldg->Class->IsCaptureable) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					const auto result = Engineer_Action(*bldg);
+					if (result == AresEngineer::Result::Denied) return ACTION_NO_ENTER;
+					if (result == AresEngineer::Result::Damage) return ACTION_DAMAGE;
+#else
 					if (bldg->HealthRatio > Rule->EngineerCaptureLevel) {
 						return(ACTION_DAMAGE);
 					}
+#endif
 					return(ACTION_CAPTURE);
 				}
 				goto not_engineer_building;

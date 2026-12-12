@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Yuri's Revenge x64 contributors
 
-static void PayloadChecks(RulesClass &)
+#include "warhead.h"
+
+static void PayloadChecks(RulesClass &rules)
 {
     // No locomotor COM registration is needed to exercise the real cargo and occupant lists.
     struct Passenger final : InfantryClass {
@@ -114,6 +116,80 @@ static void PayloadChecks(RulesClass &)
     Swizzler.Discard();
     Check(loaded && restored.Types.Count() == 5 && restored.Types[1] == &a && restored.Types[2] == nullptr &&
         restored.Types[3] == &b && restored.Counts.Count() == 2, "payload round trip restores references and short counts");
+    Check(carrier.PassengersBySize && rules.TypeSelectUseDeploy &&
+        !_stricmp(unit.Selection_Group(), carrier.Name()), "default passenger size, deployment pairing and selection ID");
+    carrier.MaxPassengers = 2;
+    carrier.SizeLimit = 3;
+    a.Size = 2;
+    b.Size = 1;
+    unit.Cargo.Attach(a.Create_One_Of(&owner)->As_InfantryClass());
+    Check(!carrier.Has_Room(unit.Cargo, &b), "size-based boarding accounts for the current cargo");
+    CCINIClass options;
+    options.Put_String(carrier.Name(), "Passengers.Allowed", "PLFIRST, PLSECOND, PLFORT");
+    options.Put_String(carrier.Name(), "Passengers.Disallowed", "PLSECOND");
+    options.Put_String(carrier.Name(), "Passengers.BySize", "no");
+    options.Put_String(carrier.Name(), "GroupAs", "plfirst");
+    options.Put_String(carrier.Name(), "SelfHealing", "yes");
+    options.Put_Int(carrier.Name(), "AirRate", 3);
+    options.Put_String(carrier.Name(), "SelfHealing.Rate", "0.01");
+    options.Put_String(carrier.Name(), "SelfHealing.RookieMax", "50%");
+    options.Put_Int(carrier.Name(), "SelfHealing.RookieAmount", 7);
+    options.Put_Int(carrier.Name(), "SelfHealing.VeteranAmount", -3);
+    options.Put_Int(carrier.Name(), "SelfHealing.EliteAmount", 5);
+    options.Put_Int(carrier.Name(), "SelfHealing.CombatDelay", 18);
+    Check(carrier.TechnoTypeClass::Read_INI(options) && carrier.AirRate == 3, "air animation rate is independent of idle and walk");
+    Check(!carrier.PassengersBySize &&
+        carrier.Has_Room(unit.Cargo, &a) && !carrier.Has_Room(unit.Cargo, &b) &&
+        !carrier.Passengers.Permits(&plane) && carrier.Passengers.Permits(&fort),
+        "one seat per passenger, mixed type allowlist and denial precedence");
+    Check(!_stricmp(unit.Selection_Group(), a.Selection_Group()) && _stricmp(unit.Selection_Group(), b.Selection_Group()),
+        "custom selection group matches an infantry ID without changing the vehicle ID");
+    carrier.SizeLimit = 1;
+    Check(!carrier.Has_Room(unit.Cargo, &a), "one-seat boarding still enforces SizeLimit");
+    carrier.SizeLimit = 3;
+    unit.Cargo.Attach(a.Create_One_Of(&owner)->As_InfantryClass());
+    Check(!carrier.Has_Room(unit.Cargo, &a), "one-seat boarding stops at passenger count");
+    empty(unit);
+    AresPayload::Boarding masks;
+    stream = nullptr;
+    loaded = SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) && SUCCEEDED(carrier.Passengers.Save(stream)) &&
+        SUCCEEDED(stream->Seek(zero, STREAM_SEEK_SET, nullptr)) && SUCCEEDED(masks.Load(stream));
+    if (stream) stream->Release();
+    Check(loaded && masks.Permits(&a) && !masks.Permits(&b) && !masks.Permits(&plane),
+        "boarding masks survive a stream round trip");
+    masks.Allowed.DetachType(a);
+    Check(!masks.Permits(&a), "a detached passenger type loses permission");
+
+    const auto oldFrame = Frame;
+    Frame = 90;
+    carrier.MaxStrength = 100;
+    unit.Strength = 47;
+    unit.Veterancy.Experience = 0;
+    Check(unit.Self_Heal_Amount() == 3, "rookie self heal cannot overshoot the percentage cap");
+    unit.Veterancy.Experience = 1;
+    Check(!unit.Should_Self_Heal_Now(), "negative self-heal amounts clamp to zero");
+    unit.Veterancy.Experience = 2;
+    unit.Strength = 80;
+    Check(unit.Self_Heal_Amount() == 5, "elite healing has an independent default maximum");
+    WarheadTypeClass hit("PLHIT");
+    int damage = 4;
+    unit.Take_Damage(damage, 0, &hit, nullptr, true);
+    Frame += 9;
+    damage = -1;
+    unit.Take_Damage(damage, 0, &hit, nullptr, true);
+    Check(unit.Strength == 77 && !unit.Should_Self_Heal_Now() && int(unit.SelfHealDelay) == 9,
+        "damage interrupts self healing and healing weapons do not restart the delay");
+    Frame += 9;
+    Check(unit.Self_Heal_Amount() == 5, "self healing resumes on the first eligible interval");
+    ++Frame;
+    Check(!unit.Should_Self_Heal_Now(), "per-type healing interval uses minutes");
+    options.Put_Int(carrier.Name(), "SelfHealing.Amount", 6);
+    options.Put_String(carrier.Name(), "SelfHealing.Max", "80%");
+    options.Put_String(carrier.Name(), "SelfHealing.Rate", "0");
+    carrier.Healing.Read(options, carrier.Name());
+    Check(unit.Self_Heal_Amount() == 3 && carrier.Healing.Amount[1] == 6 && carrier.Healing.Limit[0] == 0.8,
+        "common settings override rank values and a zero interval heals every frame");
+    Frame = oldFrame;
     list.Detach(&a);
     Check(list.Types.Count() == 5 && !list.Types[1] && !list.Types[4] && list.Types[3] == &b,
         "removed payload types leave stable count positions");

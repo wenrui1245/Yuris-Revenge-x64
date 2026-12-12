@@ -223,7 +223,7 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	CloakingDevice(),
 	CloakDelay(0),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	SonarLock(0), WeaponLock(0),
+	SonarLock(0), WeaponLock(0), SelfHealDelay(0),
 #endif
 	WarpFactor(0),
 	unknown_bool_250(false),
@@ -833,7 +833,7 @@ TechnoClass::TechnoClass(NoInitClass const & x) :
 	ReloadTimer(x),
 	CloakDelay(x),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	SonarLock(x), WeaponLock(x),
+	SonarLock(x), WeaponLock(x), SelfHealDelay(x),
 #endif
 	Arm(x),
 	Storage(x),
@@ -1427,7 +1427,11 @@ void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect,
 		}
 
 		bool showpips = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Session.MultiplayerObserver || (PlayerPtr && (House->Is_Ally(PlayerPtr) || (SpiedBy & PlayerPtr->Spy_Mask())))) {
+#else
 		if (House->Is_Ally(PlayerPtr) || (SpiedBy & (1 << PlayerPtr->Class->House))) {
+#endif
 			showpips = true;
 		}
 		if (this != NULL && RTTI == RTTI_BUILDING) {
@@ -1482,7 +1486,11 @@ void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect,
 			Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet const *)ObjectTypeClass::PipShapes, shapenum, xpoint + offset + Point2D(2 * index, 0), cliprect, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER));
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Session.MultiplayerObserver || (PlayerPtr && (House->Is_Ally(PlayerPtr) || (SpiedBy & PlayerPtr->Spy_Mask())))) {
+#else
 		if (House->Is_Ally(PlayerPtr) || (SpiedBy & (1 << PlayerPtr->Class->House))) {
+#endif
 			Draw_Pips(xpoint + Point2D(-10, 10), xpoint, cliprect);
 		}
 	}
@@ -2747,8 +2755,13 @@ void TechnoClass::AI(void)
 		return;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (const int amount = Self_Heal_Amount()) {
+		Strength += amount;
+#else
 	if (Should_Self_Heal_Now()) {
 		Strength++;
+#endif
 		if (HealthRatio > Rule->ConditionYellow || HeightAGL < -10) {
 			if (ParticleSystems[ATTACHED_PARTICLE_DAMAGE] != NULL) {
 				ParticleSystems[ATTACHED_PARTICLE_DAMAGE]->Delete_Me();
@@ -5527,8 +5540,13 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int beforeHit = Strength;
+#endif
 	ResultType result = ObjectClass::Take_Damage(damage, distance, warhead, source, forced, no_crew, house);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!negative && Strength > 0 && Strength < beforeHit && TClass->Healing.CombatDelay > 0)
+		SelfHealDelay = TClass->Healing.CombatDelay;
 	if (warhead && warhead->Has_Hit_Effects() && Strength > 0 && !forced && result != RESULT_ALREADY_DESTROYED) {
 		Apply_Hit_Effects(*warhead, result != RESULT_NONE && damage > 0, negative, source);
 		if (DriverKilled) return result;
@@ -8317,6 +8335,30 @@ void TechnoClass::Draw_Pips(Point2D const &point, Point2D const &center, Rect co
 	if (Techno_Type_Class()->Max_Passengers() > 0) {
 		Point2D shift(0, 0);
 		int pips = Class_Of()->Max_Pips();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (pips <= 0) return;
+		int local[32];
+		int *storage = pips <= 32 ? local : new int[pips];
+		const bool sized = !building && Fetch_RTTI() == RTTI_UNIT && TClass->PassengersBySize;
+		const bool absorb = building && As_Building(this)->IsAbsorbAllowed();
+		// Cargo is LIFO. Fill from the end so that a single walk also gives us the occupied count.
+		int used = 0;
+		auto *passenger = Cargo.Attached_Object();
+		while (passenger && used < pips) {
+			const auto kind = passenger->Fetch_RTTI();
+			const int pip = kind == RTTI_INFANTRY ? static_cast<InfantryClass const *>(passenger)->Class->Pip
+				: kind == RTTI_UNIT ? (absorb ? 4 : 5) : 1;
+			if (absorb) {
+				storage[used++] = pip;
+			} else {
+				const int slots = sized ? int(passenger->Techno_Type_Class()->Size) : 1;
+				for (int k = 1; k < slots && used + 1 < pips; ++k) storage[pips - ++used] = 3;
+				storage[pips - ++used] = pip;
+			}
+			passenger = static_cast<FootClass *>(static_cast<ObjectClass *>(passenger->Next));
+		}
+		const int *colors = absorb ? storage : storage + (pips - used);
+#else
 		Techno_Type_Class();
 		int *colors = new int[pips];
 		for (int c = 0; c < pips; c++) colors[c] = 0;
@@ -8349,16 +8391,29 @@ void TechnoClass::Draw_Pips(Point2D const &point, Point2D const &center, Rect co
 				index--;
 			}
 		}
+#endif
 		int start = 0;
 		if (Techno_Type_Class()->Gunner) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Draw_Shape(*LogicalSurface, *NormalDrawer, pip_shapes, used ? colors[0] : 0, xy, window, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL));
+#else
 			Draw_Shape(*LogicalSurface, *NormalDrawer, pip_shapes, colors[0], xy, window, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL));
+#endif
 			start = 1;
 			shift = offset * 2;
 		}
 		for (int j = start; j < pips; j++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Draw_Shape(*LogicalSurface, *NormalDrawer, pip_shapes, j < used ? colors[j] : 0, xy + shift + offset * j, window, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL));
+#else
 			Draw_Shape(*LogicalSurface, *NormalDrawer, pip_shapes, colors[j], xy + shift + offset * j, window, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL));
+#endif
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (storage != local) delete[] storage;
+#else
 		delete colors;
+#endif
 	} else {
 		int pips = Pip_Count();
 		int maximum = Techno_Type_Class()->Max_Pips();
@@ -8471,6 +8526,22 @@ void TechnoClass::DrawVeterancyPips(Point2D const & point, Rect const & rect) co
 {
 	ShapeSet const * shapes = (ShapeSet const *)Class_Of()->PipShapes;
 	int frame = -1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto const &icons = Techno_Type_Class()->Insignia;
+	if (Veterancy.Is_Dumbass()) {
+		frame = 19;
+	} else if (Veterancy.Is_Elite()) {
+		frame = icons.Elite.Resolve(shapes, 15);
+	} else if (Veterancy.Is_Veteran()) {
+		frame = icons.Veteran.Resolve(shapes, 14);
+	} else {
+		if (!icons.Rookie.Frame && !icons.Rookie.Image) return;
+		frame = icons.Rookie.Resolve(shapes, -1);
+	}
+	if (frame < 0 || !shapes || frame >= shapes->Get_Count()) return;
+	if (!icons.Visible(Rule->EnemyInsignia, Session.MultiplayerObserver) &&
+		(!PlayerPtr || !House || !House->Is_Ally(PlayerPtr))) return;
+#else
 	if (Veterancy.Is_Veteran()) {
 		frame = 14;
 	}
@@ -8482,6 +8553,7 @@ void TechnoClass::DrawVeterancyPips(Point2D const & point, Rect const & rect) co
 	} else if (frame == -1) {
 		return;
 	}
+#endif
 
 	Point2D xy = point + Point2D(5, 2);
 	if (RTTI != (RTTIType)15) {
@@ -8881,9 +8953,27 @@ int TechnoClass::Get_Predator_Offset(void) const
 	return((Fetch_ID() + (int)WarpFactor) % 400);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+int TechnoClass::Self_Heal_Amount() const
+{
+	auto *type = Techno_Type_Class();
+	if (Strength <= 0 || Strength >= type->MaxStrength ||
+		(!type->IsSelfHealing && !Has_Ability(ABILITY_SELF_HEAL)) || (int)SelfHealDelay > 0) return 0;
+	auto const &heal = type->Healing;
+	const int interval = heal.Interval ? heal.Interval : AresPayload::SelfHeal::Frames(Rule->RepairRate);
+	if (::Frame % interval) return 0;
+	const int rank = 2 - Veterancy.Remaining_Levels();
+	const int missing = int(type->MaxStrength * heal.Limit[rank]) - Strength;
+	return missing > 0 ? MIN(heal.Amount[rank], missing) : 0;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0070BE80
 bool TechnoClass::Should_Self_Heal_Now(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Self_Heal_Amount() > 0;
+#else
 	if (!TClass->IsSelfHealing) {
 		if (!Has_Ability(ABILITY_SELF_HEAL)) {
 			return(false);
@@ -8900,6 +8990,7 @@ bool TechnoClass::Should_Self_Heal_Now(void) const
 		return(true);
 	}
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0070BF50
@@ -9016,7 +9107,7 @@ void TechnoClass::Compute_CRC(CRCEngine & crc) const
 	crc((int)Cloak);
 	crc((int)CloakDelay);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	crc((int)SonarLock); crc((int)WeaponLock);
+	crc((int)SonarLock); crc((int)WeaponLock); crc((int)SelfHealDelay);
 #endif
 	crc(WarpFactor);
 	crc(unknown_bool_250);

@@ -19,6 +19,7 @@ namespace BuildingIndex {
 namespace {
 struct Record {
     HouseClass* Owner = nullptr;
+    TechnoTypeClass const* Boon = nullptr;
     std::array<int, BUILDING_UPGRADE_MAX> Upgrades{-1, -1, -1};
     AresRequirements::Provider Plans;
     bool Academy = false, Cloner = false, Forwarder = false;
@@ -29,6 +30,7 @@ struct Record {
 struct OwnerState {
     AresRequirements::OwnerPlans Plans;
     std::vector<unsigned> Upgrades;
+    std::unordered_map<TechnoTypeClass const*, unsigned> Boons;
     std::array<std::map<std::uint64_t, BuildingClass*>, 8> Factories;
     std::map<std::uint64_t, BuildingClass*> Academies, Cloners;
     std::map<std::uint64_t, BuildingClass*> Walls;
@@ -55,6 +57,12 @@ int FactorySlot(RTTIType type, bool naval)
 }
 void Adjust(OwnerState& state, Record const& record, bool add)
 {
+    if (record.Boon) {
+        if (add) ++state.Boons[record.Boon];
+        else if (auto it = state.Boons.find(record.Boon); it != state.Boons.end() && !--it->second)
+            state.Boons.erase(it);
+        record.Owner->Production_Status_Changed();
+    }
     if (record.Plans.Country >= 0) {
         state.Plans.Adjust(record.Plans, record.FactorySlot, add);
         record.Owner->Production_Status_Changed();
@@ -102,6 +110,7 @@ void Synchronize(BuildingClass* building)
     }
     Record next;
     next.Owner = building->House;
+    if (building->Class->SecretLab) next.Boon = building->FUN_00459840();
     next.FactorySlot = FactorySlot(building->Class->ToBuild, building->Class->Naval);
     next.Plans = AresRequirements::Source(*building, next.FactorySlot);
     next.Academy = building->Class->FactoryRules.IsAcademy();
@@ -116,18 +125,20 @@ void Synchronize(BuildingClass* building)
             if (id >= 0 && id < BuildingTypes.Count()) { next.Upgrades[slot] = id; upgraded = true; }
         }
     }
-    if (!next.FirestormWall && !next.Academy && !next.Cloner && !next.Forwarder && next.FactorySlot < 0 && !upgraded && next.Plans.Country < 0) { Remove(building); return; }
+    if (!next.Boon && !next.FirestormWall && !next.Academy && !next.Cloner && !next.Forwarder && next.FactorySlot < 0 && !upgraded && next.Plans.Country < 0) { Remove(building); return; }
     auto& index = State();
     auto previous = index.Buildings.find(building);
     if (previous != index.Buildings.end() && previous->second.Owner == next.Owner &&
         previous->second.Academy == next.Academy && previous->second.Cloner == next.Cloner &&
         previous->second.FirestormWall == next.FirestormWall &&
         previous->second.Forwarder == next.Forwarder && previous->second.FactorySlot == next.FactorySlot) {
-        if (previous->second.Upgrades == next.Upgrades && previous->second.Plans == next.Plans) return;
+        if (previous->second.Upgrades == next.Upgrades && previous->second.Plans == next.Plans &&
+            previous->second.Boon == next.Boon) return;
         auto& owner = index.Owners.at(next.Owner);
         Adjust(owner, previous->second, false);
         Adjust(owner, next, true);
         previous->second.Upgrades = next.Upgrades;
+        previous->second.Boon = next.Boon;
         previous->second.Plans = next.Plans;
         return;
     }
@@ -151,6 +162,12 @@ unsigned FactoryCountries(HouseClass const* owner, RTTIType type, bool naval)
     const int slot = FactorySlot(type, naval);
     auto found = State().Owners.find(owner);
     return found == State().Owners.end() || slot < 0 ? 0u : found->second.Plans.Countries(slot);
+}
+
+bool HasBoon(HouseClass const* owner, TechnoTypeClass const* type)
+{
+    auto found = State().Owners.find(owner);
+    return found != State().Owners.end() && found->second.Boons.contains(type);
 }
 
 bool HasUpgrade(HouseClass const* owner, int type)

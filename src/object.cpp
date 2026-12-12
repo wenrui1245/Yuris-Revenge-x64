@@ -182,6 +182,14 @@ void const * ObjectClass::Get_Image_Data(void) const
 	return(Class_Of()->Get_Image_Data());
 }
 
+char const *ObjectClass::Selection_Group() const
+{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (auto *type = Techno_Type_Class()) return type->Selection_Group();
+#endif
+	return Class_Of()->IniName;
+}
+
 // FUNCTION: GAMEMD 0x005F3E50
 bool ObjectClass::Is_Type_Named(char const * name) const
 {

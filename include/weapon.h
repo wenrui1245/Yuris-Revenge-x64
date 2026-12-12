@@ -55,7 +55,7 @@ class WeaponTypeClass : public AbstractTypeClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		int AmmoCost;
 		AresIvan Ivan;
-		AresCursor AttackCursor, DistantCursor;
+		AresCursorRef AttackCursor, DistantCursor;
 		signed char ApplyDamage;
 		bool Deals_Damage() const { return ApplyDamage < 0 ? !IsSonic && !UseFireParticles : ApplyDamage != 0; }
 		bool HasAmmo(int current) const { return current < 0 || current >= AmmoCost; }

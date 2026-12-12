@@ -103,6 +103,9 @@ BulletTypeClass::BulletTypeClass(char const * name) :
 	AnimLow(0),
 	AnimHigh(0),
 	AnimRate(0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AnimLength(1),
+#endif
 	Flat(false)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -193,6 +196,10 @@ bool BulletTypeClass::Read_INI(CCINIClass & ini)
 		AnimLow = ArtINI.Get_Int(Graphic_Name(), "AnimLow", AnimLow);
 		AnimHigh = ArtINI.Get_Int(Graphic_Name(), "AnimHigh", AnimHigh);
 		AnimRate = ArtINI.Get_Int(Graphic_Name(), "AnimRate", AnimRate);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int length = ini.Get_Int(Name(), "AnimLength", AnimLength);
+		AnimLength = length > 0 && length <= INT_MAX / 32 ? length : 1;
+#endif
 
 		IsAnimPalette = ArtINI.Get_Bool(Graphic_Name(), "AnimPalette", IsAnimPalette);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -265,6 +272,10 @@ void BulletTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsProximityArmed);
 	crc(IsFueled);
 	crc(NoRotate);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(AnimLength);
+	crc(int(AnimRate));
+#endif
 	crc(IsInaccurate);
 	crc(FlakScatter);
 	crc(IsAntiAircraft);

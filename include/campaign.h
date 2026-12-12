@@ -6,6 +6,9 @@
 
 #include "abstype.h"
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_ui.h"
+#endif
 #include "campaign.hh"
 #include "vq.hh"
 
@@ -56,6 +59,9 @@ struct CampaignSelection {
 	bool List, ShowDebug, ShowSummary, ExtraSlots;
 	int Rows;
 	CampaignType Slots[4];
+	AresUI::CampaignIcon Icons[4];
+	int Count, TopCount;
+	int Pick(int control) const;
 	void Read(CCINIClass &ini);
 	bool Visible(int index) const;
 };

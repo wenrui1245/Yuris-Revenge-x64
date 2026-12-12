@@ -7,6 +7,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_triggers.h"
+#include "shapeset.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_firestorm.h"
@@ -741,6 +742,11 @@ int BulletClass::Shape_Number(void) const
 
 	if (Class->AnimLow || Class->AnimHigh) {
 		shapenum = AnimFrame;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	} else if (!Class->NoRotate && Class->AnimLength > 1) {
+		const int rate = Class->AnimRate ? Class->AnimRate : 1;
+		shapenum = shapenum * Class->AnimLength + (::Frame / rate) % Class->AnimLength;
+#endif
 	}
 
 	return(shapenum);
@@ -766,6 +772,9 @@ void BulletClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		if (shapeptr == NULL) return;
 
 		int shapenum = Shape_Number();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (shapenum < 0 || shapenum >= shapeptr->Get_Count()) return;
+#endif
 
 		int height_agl = HeightAGL;
 		int height_gl = Map.Get_Height_GL(Get_Coord());

@@ -21,7 +21,7 @@ struct Settings {
     bool SWExplicit, Auto, Manual, UseAI, Shroud, Show, Player, AI, Always, Initial, Virtual;
     bool IgnoreCyborg, IgnoreNotHuman, KillNatural, FirerColor;
     char Messages[NoticeCount][64], Overlay[5][64];
-    AresCursor Cursor, NoCursor;
+    AresCursorRef Cursor, NoCursor;
 };
 struct Config : Settings {
     TypeList<int> Required, Forbidden, Aux, Negative;

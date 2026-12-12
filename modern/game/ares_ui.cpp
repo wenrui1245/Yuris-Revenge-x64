@@ -95,6 +95,8 @@ bool Side::Bar(int index, Name& output) const
 void Country::Read(const CCINIClass& ini, const char* section)
 {
 	Reader get{ini, section};
+	get("LoadingTheme", loading);
+	get("File.Taunt", taunt);
 	get("File.LoadScreen", screen);
 	get("File.LoadScreenPAL", palette);
 	get("LoadScreenText.Name", title);
@@ -104,6 +106,38 @@ void Country::Read(const CCINIClass& ini, const char* section)
 	get("File.ObserverBackground", observer);
 	get("File.ObserverFlag", flag);
 	altFlag = ini.Get_Bool(section, "File.ObserverFlagAltPalette", altFlag);
+}
+
+bool Country::Taunt(int number, Name& filename) const
+{
+	if (number < 1 || number > 8 || _strnicmp(taunt, "Taunts\\", 7) || strstr(taunt, "..")) return false;
+	const char* ext = strrchr(taunt, '.');
+	const char* token = strstr(taunt, "~~");
+	if (!ext || _stricmp(ext, ".wav") || !token || token >= ext) return false;
+	strcpy_s(filename, taunt);
+	filename[token - taunt] = '0';
+	filename[token - taunt + 1] = char('0' + number);
+	return true;
+}
+
+const char* const MenuSettings::Keys[] = {
+	"SinglePlayerButton", "WWOnlineButton", "NetworkButton", "MoviesAndCreditsButton",
+	"CampaignButton", "SkirmishButton", "SneakPeeksButton", "PlayMoviesButton", "ViewCreditsButton"
+};
+
+void MenuSettings::Read(const CCINIClass& ini)
+{
+	quickExit = ini.Get_Bool("UISettings", "QuickExit", false);
+	// Each of the nine independent keys is read once upon entering the front end.
+	for (int i = 0; i < Count; ++i) {
+		Name value{};
+		ini.Get_String("UISettings", Keys[i], "", value, sizeof value);
+		actions[i] = !_stricmp(value, "disable") ? MenuAction::Disable :
+			!_stricmp(value, "hide") ? MenuAction::Hide :
+			!_stricmp(value, "message") ? MenuAction::Message :
+			!_stricmp(value, "credits") ? MenuAction::Credits :
+			!_stricmp(value, "sneakpeek") ? MenuAction::SneakPeek : MenuAction::Default;
+	}
 }
 
 void Cameo::Read(const CCINIClass& ini, const char* section, bool special)
@@ -147,6 +181,22 @@ const char* Asset(const char* custom, const char* fallback, bool palette)
 	if (!ext || _stricmp(ext, palette ? ".pal" : ".shp")) return fallback;
 	CCFileClass file(custom);
 	return file.Is_Available() && file.Size() >= (palette ? 768 : 8) ? custom : fallback;
+}
+
+ThemeType LoadingTheme(const ThemeClass& music, const char* preferred, const char* side)
+{
+	// Resolve only as far as needed. From_Name searches the playlist.
+	if (preferred && *preferred) {
+		if (!_stricmp(preferred, "none")) return THEME_NONE;
+		const auto theme = music.From_Name(preferred);
+		if (theme != THEME_NONE) return theme;
+	}
+	if (side && *side) {
+		if (!_stricmp(side, "none")) return THEME_NONE;
+		const auto theme = music.From_Name(side);
+		if (theme != THEME_NONE) return theme;
+	}
+	return music.From_Name("LOADING");
 }
 
 const char* Song(const char* custom, const char* fallback)

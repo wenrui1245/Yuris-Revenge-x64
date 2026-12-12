@@ -19,6 +19,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "dialog_data.h"
 #include "game/ares_ui.h"
+const AresUI::CampaignIcon* Campaign_Icon(HWND window, int id);
 #include "dialog_paint_budget.h"
 #include "display/trackbar_layout.h"
 #include "window_data.h"
@@ -1251,9 +1252,13 @@ bool Is_Typed_Control(HWND dialog, HWND control)
 	if (Is_Sidebar_Dialog(type) && id == 0x71c) {
 		return true;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (type == 0x94 && AresUI::CampaignIcon::Slot(id) >= 0) return true;
+#else
 	if (type == 0x94 && (id == 0x6ea || id == 0x6ec || id == 0x6eb)) {
 		return true;
 	}
+#endif
 	if (type == 0x103 && id == 0x72b) {
 		return true;
 	}
@@ -1396,6 +1401,9 @@ int Control_Volume(HWND dialog, HWND control)
 		type == 0xbc7) && id == 0x71c) {
 		return 100;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (type == 0x94 && id == AresUI::CampaignIcon::IDs[3]) return 100;
+#endif
 	if (type == 0x94 && id == 0x6ea) {
 		return 100;
 	}
@@ -1473,6 +1481,14 @@ ConvertClass *Get_Static_Drawer(HWND dialog, HWND control)
 		}
 	}
 	if (type == 0x94) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (auto icon = Campaign_Icon(dialog, id)) {
+			if (icon->drawer) return icon->drawer;
+			if (!_stricmp(icon->palette, "fsalg.pal")) return FUN_0072DAC0();
+			if (!_stricmp(icon->palette, "fsslg.pal")) return FUN_0072DAD0();
+			return id == 0x6ec || id == 0x6ed ? FUN_0072DAD0() : FUN_0072DAC0();
+		}
+#endif
 		if (id == 0x6ea) {
 			return FUN_0072DAC0();
 		}
@@ -1565,6 +1581,17 @@ SHPStruct *FUN_00603870(HWND dialog, HWND control, bool &allocated)
 		}
 	}
 	if (type == 0x94) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (auto icon = Campaign_Icon(dialog, id)) {
+			if (!_stricmp(icon->image, "fsalg.shp")) return DAT_00B0FB48;
+			if (!_stricmp(icon->image, "fsslg.shp")) return DAT_00B0FB10;
+			if (auto file = AresUI::Asset(icon->image, nullptr)) {
+				if (auto image = FileSystem::LoadWholeFileEx(file, allocated))
+					return static_cast<SHPStruct*>(image);
+			}
+			return id == 0x6ec || id == 0x6ed ? DAT_00B0FB10 : DAT_00B0FB48;
+		}
+#endif
 		if (id == 0x6ea) {
 			return DAT_00B0FB48;
 		}
@@ -1758,6 +1785,9 @@ char const * __fastcall OwnerDraw::GetTooltipStringLabel(HWND window, HWND contr
 		}
 	}
 	else if (type == 0x94) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (auto icon = Campaign_Icon(window, id)) return *icon->tooltip ? icon->tooltip : nullptr;
+#endif
 		if (id == 0x6ea) {
 			return "STT:AlliedCampaignIcon";
 		}

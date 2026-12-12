@@ -272,6 +272,7 @@ class BuildingTypeClass : public TechnoTypeClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		AresDefence::Structure Fort;
 		TypeList<int> ExtraSupers;
+		AresRequirements::SpyLab Intelligence;
 		AresFactories::Facility FactoryRules;
 		AresPrism::Config Prism;
 		struct FoundationData;

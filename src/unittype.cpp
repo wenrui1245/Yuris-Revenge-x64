@@ -22,6 +22,10 @@
 #include "rules.h"
 #include "sun.h"
 #include "tracker.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "swizzle.h"
+#include "shapeset.h"
+#endif
 #include "unit.h"
 #include "ccini.h"
 #include "color.hh"
@@ -100,6 +104,9 @@ UnitTypeClass::UnitTypeClass(char const * ininame) :
 	AltImage(NULL)
 {
 	Create_ID();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	WaterImage = nullptr;
+#endif
 	Rotation = 32;
 	UnitTypes.Add(this);
 	HeapID = (UnitType)UnitTypes.ID(this);
@@ -127,6 +134,26 @@ UnitTypeClass::~UnitTypeClass(void)
 	Detach_This_From_All(this, true);
 	UnitTypes.Delete(this);
 }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void UnitTypeClass::Detach(AbstractClass const *target, bool all)
+{
+	BASECLASS::Detach(target, all);
+	if (all && target == WaterImage) WaterImage = nullptr;
+}
+
+UnitTypeClass * UnitTypeClass::Water_Art(LandType land, bool bridge) const
+{
+	// Types can reference later entries in VehicleTypes. Check the final art
+	// format and loaded assets here, without following another WaterImage.
+	auto* art = WaterImage;
+	if (bridge || land != LAND_WATER || !art || art->IsVoxel != IsVoxel) return nullptr;
+	if (IsVoxel)
+		return art->Voxel.VoxLib && art->Voxel.MotLib && art->Voxel.MotLib->Get_Frame_Count() > 0 ? art : nullptr;
+	auto* shape = static_cast<const ShapeSet*>(art->Get_Image_Data());
+	return shape && shape->Get_Count() > 0 ? art : nullptr;
+}
+#endif
 
 // FUNCTION: GAMEMD 0x00747370
 UnitType UnitTypeClass::From_Name(char const * name)
@@ -211,6 +238,16 @@ bool UnitTypeClass::Read_INI(CCINIClass & ini)
 {
 	ini.Reset();
 	if (BASECLASS::Read_INI(ini)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (ini.Is_Present(Name(), "WaterImage")) {
+			char name[128];
+			ini.Get_String(Name(), "WaterImage", "", name, sizeof name);
+			// Resolve only declared types. Find_Or_Make would create a phantom
+			// vehicle on a typo. From_Name runs once per explicit INI override.
+			const auto id = *name ? From_Name(name) : UNIT_NONE;
+			WaterImage = id == UNIT_NONE || UnitTypes[id] == this ? nullptr : UnitTypes[id];
+		}
+#endif
 		CrateGoodie = ini.Get_Bool(Name(), "CrateGoodie", CrateGoodie);
 		DeployToFire = ini.Get_Bool(Name(), "DeployToFire", DeployToFire);
 		IsSimpleDeployer = ini.Get_Bool(Name(), "IsSimpleDeployer", IsSimpleDeployer);
@@ -391,8 +428,14 @@ void UnitTypeClass::Compute_CRC(CRCEngine & crc) const
 HRESULT STDMETHODCALLTYPE UnitTypeClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (FAILED(result)) WaterImage = nullptr;
+#endif
 	if (SUCCEEDED(result)) {
 		new (this) UnitTypeClass(NoInitClass());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&WaterImage);
+#endif
 
 		Fetch_Voxel_Image();
 		Fetch_Normal_Image();

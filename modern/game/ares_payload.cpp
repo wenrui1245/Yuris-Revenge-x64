@@ -10,8 +10,80 @@
 #include "house.h"
 #include "infantry.h"
 #include "swizzle.h"
+#include <climits>
+#include <cstdlib>
+
+bool TechnoTypeClass::Has_Room(CargoClass const &cargo, TechnoTypeClass const *candidate) const
+{
+    if (!Passengers.Permits(candidate) || MaxPassengers <= 0) return false;
+    // Aircraft retain their original seat-only admission check.
+    const auto kind = Fetch_RTTI();
+    if (kind != RTTI_AIRCRAFTTYPE && candidate->Size > SizeLimit) return false;
+    if (kind != RTTI_UNITTYPE || !PassengersBySize) return cargo.How_Many() < MaxPassengers;
+    return cargo.GetTotalSize() + candidate->Size <= MaxPassengers;
+}
 
 namespace AresPayload {
+bool Boarding::Permits(TechnoTypeClass const *candidate) const
+{
+    return candidate && (!Allowed.Any() || Allowed.ContainsType(*candidate))
+        && (!Disallowed.Any() || !Disallowed.ContainsType(*candidate));
+}
+
+void Boarding::Read(CCINIClass const &ini, char const *section)
+{
+    Allowed.Read(ini, section, "Passengers.Allowed", true);
+    Disallowed.Read(ini, section, "Passengers.Disallowed", true);
+}
+
+HRESULT Boarding::Load(IStream *stream)
+{
+    auto hr = Allowed.Words.Load(stream);
+    return FAILED(hr) ? hr : Disallowed.Words.Load(stream);
+}
+
+HRESULT Boarding::Save(IStream *stream) const
+{
+    auto hr = Allowed.Words.Save(stream);
+    return FAILED(hr) ? hr : Disallowed.Words.Save(stream);
+}
+
+int SelfHeal::Frames(double minutes)
+{
+    const double frames = minutes * TICKS_PER_MINUTE;
+    if (!(frames >= 1)) return 1;
+    return frames >= INT_MAX ? INT_MAX : int(frames);
+}
+
+static double Fraction(CCINIClass const &ini, char const *section, char const *key, double fallback)
+{
+    // Keep double precision when converting minutes to whole frames and percentages to HP.
+    char value[64];
+    if (!ini.Get_String(section, key, "", value, sizeof(value))) return fallback;
+    char *end;
+    const double parsed = strtod(value, &end);
+    if (end == value || !(parsed >= 0)) return end == value ? fallback : 0.;
+    return *end == '%' ? parsed / 100. : parsed;
+}
+
+void SelfHeal::Read(CCINIClass const &ini, char const *section)
+{
+    if (ini.Is_Present(section, "SelfHealing.Rate"))
+        Interval = Frames(Fraction(ini, section, "SelfHealing.Rate", 0));
+    CombatDelay = ini.Get_Int(section, "SelfHealing.CombatDelay", CombatDelay);
+    if (CombatDelay < 0) CombatDelay = 0;
+    static char const *const amounts[] = {"SelfHealing.RookieAmount", "SelfHealing.VeteranAmount", "SelfHealing.EliteAmount"};
+    static char const *const limits[] = {"SelfHealing.RookieMax", "SelfHealing.VeteranMax", "SelfHealing.EliteMax"};
+    const bool commonAmount = ini.Is_Present(section, "SelfHealing.Amount");
+    const bool commonLimit = ini.Is_Present(section, "SelfHealing.Max");
+    for (int i = 0; i < 3; ++i) {
+        const int n = ini.Get_Int(section, commonAmount ? "SelfHealing.Amount" : amounts[i], Amount[i]);
+        Amount[i] = n > 0 ? n : 0;
+        const double limit = Fraction(ini, section, commonLimit ? "SelfHealing.Max" : limits[i], Limit[i]);
+        Limit[i] = limit < 1. ? limit : 1.;
+    }
+}
+
 void Manifest::Read(CCINIClass const &ini, TechnoTypeClass const &type)
 {
     if (type.Fetch_RTTI() == RTTI_INFANTRYTYPE) return;

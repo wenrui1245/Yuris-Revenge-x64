@@ -61,7 +61,9 @@ class MouseClass: public ScrollClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		static MouseStruct MouseControl[87];
 		public:
-		static bool Use_Custom(AresCursor const &cursor, bool miniMode);
+		static AresCursor Stock_Cursor(int index);
+		static bool MiniBlocked;
+		static bool Use_Custom(AresCursor const &cursor, bool miniMode, bool setDefault = true);
 #else
 		static MouseStruct MouseControl[86];
 #endif

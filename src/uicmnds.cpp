@@ -955,7 +955,11 @@ void __fastcall Unselect_Units_Of_Type(char const * name)
 // FUNCTION: GAMEMD 0x00732770
 bool __fastcall Is_Player_Alive_Unit_Of(TechnoClass * techno, char const * name)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return techno && techno->IsActive && Player_Owned(techno) && !_stricmp(techno->Selection_Group(), name);
+#else
 	return techno && techno->IsActive && Player_Owned(techno) && techno->Is_Type_Named(name);
+#endif
 }
 
 namespace Unsorted { bool TypeSelecting; }
@@ -1048,10 +1052,17 @@ void __fastcall FUN_00732950(void)
 // FUNCTION: GAMEMD 0x00732C30
 bool __fastcall Is_Named_Selectable(TechnoClass * techno, DynamicVectorClass<char const *> * names)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto *group = techno->Selection_Group();
+#endif
 	int count = names->Count();
 	for (int i = 0; i < count; i++) {
 		char const * name = (*names)[i];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool matches_name = !_stricmp(group, name);
+#else
 		bool matches_name = techno->Is_Type_Named(name);
+#endif
 		if (matches_name) {
 			bool selectable_now = techno->CanBeSelectedNow();
 			if (selectable_now) {
@@ -1102,8 +1113,13 @@ static inline bool Add_Name(NameList * list, char const * name)
 {
 	int index = -1;
 	for (int i = 0; i < list->Count(); i++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!_stricmp(name, (*list)[i])) {
+			index = i;
+#else
 		if (strcmp(name, (*list)[i]) == 0) {
 			index = i;
+#endif
 			break;
 		}
 	}
@@ -1121,6 +1137,16 @@ NameList * FUN_00732D10(void)
 	int count = CurrentObject.Count();
 	for (int i = 0; i < count; i++) {
 		ObjectClass * object = CurrentObject[i];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto *type = object->Techno_Type_Class();
+		if (!type) continue;
+		Add_Name(list, type->Selection_Group());
+		// Different members of the same group may have distinct deployment pairs.
+		if (Rule->TypeSelectUseDeploy) {
+			if (type->DeploysInto) Add_Name(list, type->DeploysInto->Selection_Group());
+			if (type->UndeploysInto) Add_Name(list, type->UndeploysInto->Selection_Group());
+		}
+#else
 		if (Add_Name(list, object->Class_Of()->IniName)) {
 			if (object->Techno_Type_Class()->DeploysInto) {
 				Add_Name(list, object->Techno_Type_Class()->DeploysInto->IniName);
@@ -1129,6 +1155,7 @@ NameList * FUN_00732D10(void)
 				Add_Name(list, object->Techno_Type_Class()->UndeploysInto->IniName);
 			}
 		}
+#endif
 	}
 	return list;
 }

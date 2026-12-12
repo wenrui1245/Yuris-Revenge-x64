@@ -17,6 +17,7 @@
 #include "infatype.h"
 #include "rules.h"
 #include "scenario.h"
+#include "suprtype.h"
 #include "unittype.h"
 #include "vox.h"
 #include <climits>
@@ -191,6 +192,112 @@ void ReadGroups(RulesClass &rules, CCINIClass const &ini)
     data = merged;
 }
 
+void SpyLab::Read(CCINIClass const &ini, char const *key)
+{
+    Fake = ini.Get_Bool(key, "Fake", Fake);
+    GenerateOnCapture = ini.Get_Bool(key, "SecretLab.GenerateOnCapture", GenerateOnCapture);
+    if (ini.Is_Present(key, "SecretLab.PossibleBoons")) {
+        CustomBoons = true;
+        Boons.Clear();
+        Tokens(ini, key, "SecretLab.PossibleBoons", [&](char const *name) {
+            int id;
+            if ((id = InfantryTypeClass::From_Name(name)) >= 0) Boons.Add(InfantryTypes[id]);
+            else if ((id = UnitTypeClass::From_Name(name)) >= 0) Boons.Add(UnitTypes[id]);
+            else if ((id = BuildingTypeClass::From_Name(name)) >= 0) Boons.Add(BuildingTypes[id]);
+            else if ((id = AircraftTypeClass::From_Name(name)) >= 0) Boons.Add(AircraftTypes[id]);
+        });
+    }
+    ResetRadar = ini.Get_Bool(key, "SpyEffect.ResetRadar", ResetRadar);
+    RevealRadar = ini.Get_Bool(key, "SpyEffect.RevealRadar", RevealRadar);
+    KeepRadar = ini.Get_Bool(key, "SpyEffect.KeepRadar", KeepRadar);
+    RevealProduction = ini.Get_Bool(key, "SpyEffect.RevealProduction", RevealProduction);
+    ResetWeapons = ini.Get_Bool(key, "SpyEffect.ResetSuperweapons", ResetWeapons);
+    PermanentWeapon = ini.Get_Bool(key, "SpyEffect.SuperWeaponPermanent", PermanentWeapon);
+    char name[128];
+    if (ini.Get_String(key, "SpyEffect.SuperWeapon", "", name, sizeof(name)))
+        Weapon = SuperWeaponTypeClass::From_Name(name);
+    Amount = ini.Get_Int(key, "SpyEffect.StolenMoneyAmount", Amount);
+    Percentage = ini.Get_Float(key, "SpyEffect.StolenMoneyPercentage", Percentage);
+    Outage = ini.Get_Int(key, "SpyEffect.PowerOutageDuration", Outage);
+    Delay = ini.Get_Int(key, "SpyEffect.SabotageDelay", Delay);
+    auto rank = [&](char const *entry, unsigned flag) {
+        if (ini.Get_Bool(key, entry, (Veteran & flag) != 0)) Veteran |= flag;
+        else Veteran &= ~flag;
+    };
+    rank("SpyEffect.InfantryVeterancy", InfantryRank);
+    rank("SpyEffect.VehicleVeterancy", VehicleRank);
+    rank("SpyEffect.NavalVeterancy", NavalRank);
+    rank("SpyEffect.AircraftVeterancy", AircraftRank);
+    rank("SpyEffect.BuildingVeterancy", BuildingRank);
+}
+
+void SpyLab::CRC(CRCEngine &crc) const
+{
+    crc(Percentage); crc(Amount); crc(Outage); crc(Delay); crc(Weapon); crc(int(Veteran));
+    crc(ResetRadar); crc(RevealRadar); crc(KeepRadar); crc(RevealProduction);
+    crc(ResetWeapons); crc(PermanentWeapon); crc(Fake); crc(CustomBoons); crc(GenerateOnCapture);
+    crc(Boons.Count());
+    for (int i = 0; i < Boons.Count(); ++i) {
+        crc(Boons[i] ? int(Boons[i]->Fetch_RTTI()) : -1);
+        crc(Boons[i] ? Boons[i]->Fetch_Heap_ID() : -1);
+    }
+}
+
+int SpyLab::StolenMoney(int available) const
+{
+    if (available <= 0 || (!(Percentage > 0) && Amount <= 0)) return 0;
+    const int cap = Amount > 0 && Amount < available ? Amount : available;
+    if (Percentage > 0 && Percentage < 1) {
+        const int share = int(available * Percentage);
+        return share < cap ? share : cap;
+    }
+    return cap;
+}
+
+bool SpyVeteran(HouseClass const &owner, TechnoTypeClass const &type)
+{
+    if (!owner.SpyVeterancy || !type.IsTrainable) return false;
+    switch (type.Fetch_RTTI()) {
+        case RTTI_UNITTYPE: return owner.SpyVeterancy & (type.Naval ? NavalRank : VehicleRank);
+        case RTTI_INFANTRYTYPE: return owner.SpyVeterancy & InfantryRank;
+        case RTTI_AIRCRAFTTYPE: return owner.SpyVeterancy & AircraftRank;
+        case RTTI_BUILDINGTYPE: return owner.SpyVeterancy & BuildingRank;
+        default: return false;
+    }
+}
+
+void PickBoon(BuildingClass &building, bool captured)
+{
+    auto *owner = building.House;
+    auto *type = building.Class;
+    if (!owner || !owner->Class || owner->Class->IsMultiplayPassive || !type || !type->SecretLab ||
+        type->SecretInfantry || type->SecretUnit || type->SecretBuilding) return;
+    const auto &cfg = type->Intelligence;
+    if (building.BoonPicked && !(captured && cfg.GenerateOnCapture)) return;
+    building.BoonPicked = true;
+    building.SecretProduction = nullptr;
+    BuildingIndex::Synchronize(&building);
+    const unsigned country = Bit(owner->Class->House);
+    // One pass per assignment. Reservoir sampling avoids a scratch list or a second buildability test.
+    int choices = 0;
+    auto consider = [&](auto const &pool) {
+        for (int i = 0; i < pool.Count(); ++i) {
+            TechnoTypeClass const *boon = pool[i];
+            if (!boon || !(boon->Requirements.LabRequired & country) ||
+                (boon->Requirements.LabForbidden & country) || owner->Check_Build_Options(boon, false, true, true) > 0) continue;
+            if (++choices == 1 || Scen->RandomNumber(1, choices) == 1)
+                building.SecretProduction = const_cast<TechnoTypeClass *>(boon);
+        }
+    };
+    if (cfg.CustomBoons) consider(cfg.Boons);
+    else {
+        consider(Rule->SecretInfantry);
+        consider(Rule->SecretUnits);
+        consider(Rule->SecretBuildings);
+    }
+    BuildingIndex::Synchronize(&building);
+}
+
 void Config::Read(CCINIClass const &ini, TechnoTypeClass &type)
 {
     const char *key = type.Name();
@@ -199,6 +306,8 @@ void Config::Read(CCINIClass const &ini, TechnoTypeClass &type)
     Mask(ini, key, "SpyEffect.StolenTechIndex", SpyTech, Technology);
     Mask(ini, key, "FactoryOwners", Owners, HouseTypeClass::From_Name);
     Mask(ini, key, "FactoryOwners.Forbidden", Forbidden, HouseTypeClass::From_Name);
+    Mask(ini, key, "SecretLab.RequiredHouses", LabRequired, HouseTypeClass::From_Name);
+    Mask(ini, key, "SecretLab.ForbiddenHouses", LabForbidden, HouseTypeClass::From_Name);
     AllPlans = ini.Get_Bool(key, "FactoryOwners.HasAllPlans", AllPlans);
     Permanent = ini.Get_Bool(key, "FactoryOwners.Permanent", Permanent);
     CustomSpy = ini.Get_Bool(key, "SpyEffect.Custom", CustomSpy);
@@ -251,6 +360,7 @@ void Config::CRC(CRCEngine &crc) const
 {
     crc(int(Theaters)); crc(int(Stolen)); crc(int(Owners)); crc(int(Forbidden)); crc(int(SpyTech));
     crc(AllPlans); crc(Permanent); crc(CustomSpy);
+    crc(int(LabRequired)); crc(int(LabForbidden));
     crc(ReverseVictims); crc(Reversible); crc(UndoReverse);
     crc(ReversedAs ? int(ReversedAs->Fetch_RTTI()) : -1);
     crc(ReversedAs ? ReversedAs->Fetch_Heap_ID() : -1);

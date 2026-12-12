@@ -48,6 +48,7 @@
 #include "game/ares_delivery.h"
 #include "game/ares_sw.h"
 #include "campaign.h"
+#include "theme.h"
 #include "game/ares_defence.h"
 #include "bullet.h"
 #include "bullettype.h"

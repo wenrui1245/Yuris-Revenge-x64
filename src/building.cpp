@@ -16,6 +16,8 @@
 #include "game/ares_firestorm.h"
 #include "game/ares_emp.h"
 #include "game/ares_sensors.h"
+#include "game/ares_sw.h"
+#include <bit>
 #endif
 #include "_convert.h"
 #include "_keyboar.h"
@@ -165,8 +167,7 @@ inline wchar_t const * BuildingClass::Full_Name(void) const
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (Class->EnemyUIName[0] && House && PlayerPtr && PlayerPtr->Class && !Session.MultiplayerObserver
 		&& PlayerPtr != House && !House->Is_Ally(PlayerPtr)) {
-		const unsigned id = static_cast<unsigned>(PlayerPtr->Class->House);
-		if (id >= 32 || !(SpiedBy & (1u << id))) {
+		if (!(SpiedBy & PlayerPtr->Spy_Mask())) {
 			if (auto label = StringTable::LoadString(Class->EnemyUIName, nullptr, __FILE__, __LINE__)) return label;
 		}
 	}
@@ -351,6 +352,9 @@ BuildingClass::BuildingClass(BuildingTypeClass const * type, HouseClass * house)
 	TranslucencyLevel(0),
 	StorageFilledSlots(0),
 	SecretProduction(NULL),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	RadarViewers(0), BoonPicked(false),
+#endif
 	ColorAdd(0),
 	ColorAddG(0),
 	ColorAddB(0),
@@ -530,9 +534,14 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 					return(RADIO_NEGATIVE);
 				}
 				if (((TechnoClass *)from)->CaptureManager != NULL && ((TechnoClass *)from)->CaptureManager->IsControllingSomething()) return(RADIO_NEGATIVE);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!Class->Has_Room(Cargo, from->Techno_Type_Class())) return RADIO_NEGATIVE;
+				goto roger;
+#else
 				if (Cargo.How_Many() + 1 <= Class->MaxPassengers && ((TechnoClass *)from)->Techno_Type_Class()->Size <= Class->SizeLimit) {
 					goto roger;
 				}
+#endif
 			}
 			if (Class->Grinding) goto roger;
 			if (Class->Bunker) {
@@ -576,6 +585,9 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 				return(RADIO_NEGATIVE);
 			}
 			if (IsAbsorbAllowed()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!from || !Class->Has_Room(Cargo, from->Techno_Type_Class())) return RADIO_NEGATIVE;
+#endif
 				goto roger;
 			}
 			if (Class->IsCanUnitRepair || Class->IsCanUnitReload || Class->IsHospital || Class->IsArmory) {
@@ -604,6 +616,9 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 			break;
 
 		case RADIO_DOCKING: {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (IsAbsorbAllowed() && (!from || !Class->Has_Room(Cargo, from->Techno_Type_Class()))) return RADIO_NEGATIVE;
+#endif
 			BASECLASS::Receive_Message(from, message, param);
 
 			if (!IsOn) {
@@ -1228,6 +1243,37 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 // FUNCTION: GAMEMD 0x0043E7B0
 void BuildingClass::DrawInfoTipAndSpiedSelection(Point2D * location, Rect * rect) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!IsSelected || !House) return;
+	if (!Session.MultiplayerObserver && !(PlayerPtr && (SpiedBy & PlayerPtr->Spy_Mask()))) {
+		if (PlayerPtr && House->Is_Ally(PlayerPtr))
+			Draw_Text_Overlay(Point2D(location->X - 10, location->Y + 10), *location, *rect);
+		return;
+	}
+	if (Class->ToBuild != RTTI_NONE) {
+		auto *factory = House->Is_Human_Player() ? House->Fetch_Factory(Class->ToBuild, Class->Naval, 0) : Factory;
+		if (auto *object = factory ? factory->Get_Object() : nullptr) {
+			auto *cameo = static_cast<ShapeSet const *>(object->Techno_Type_Class()->Get_Cameo_Data());
+			if (cameo) {
+				Draw_Shape(*LogicalSurface, *NormalDrawer, cameo, 0, *location, *rect, ShapeFlags_Type(0xe00));
+				return;
+			}
+		}
+	}
+	wchar_t text[128]{};
+	if (Class->Intelligence.Fake) {
+		if (auto *label = StringTable::LoadString("TXT_FAKE", nullptr, __FILE__, __LINE__))
+			wcsncpy_s(text, label, _TRUNCATE);
+	} else if (Class->Power > 0) {
+		if (auto *format = StringTable::LoadString("TXT_POWER_DRAIN2", nullptr, __FILE__, __LINE__))
+			_snwprintf_s(text, _TRUNCATE, format, House->Power_Output(), House->Power_Drain());
+	} else if (Class->Capacity > 0) {
+		if (auto *format = StringTable::LoadString("TXT_MONEY_FORMAT_1", nullptr, __FILE__, __LINE__))
+			_snwprintf_s(text, _TRUNCATE, format, House->Available_Money());
+	}
+	if (*text) Simple_Text_Print_Wide(text, LogicalSurface, rect, location,
+		DSurface::Build_Hicolor_Pixel(House->RemapColorRGB), 0, (TextPrintType)0x149, 1);
+#else
 	Cell cell = PositionCell;
 
 	if (IsSelected) {
@@ -1250,6 +1296,7 @@ void BuildingClass::DrawInfoTipAndSpiedSelection(Point2D * location, Rect * rect
 			}
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0043E900
@@ -2108,20 +2155,7 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 		}
 		if (Class->SecretLab) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (!ScenarioInit && !FUN_00459840()) {
-				// Reservoir sampling gives every eligible boon equal weight without a temporary list.
-				int choices = 0;
-				auto consider = [&](const auto & types) {
-					for (int i = 0; i < types.Count(); ++i) {
-						const TechnoTypeClass * type = types[i];
-						if (type && House->Can_Build(type, false, true) <= 0 && Scen->RandomNumber(1, ++choices) == 1)
-							SecretProduction = const_cast<TechnoTypeClass *>(type);
-					}
-				};
-				consider(Rule->SecretInfantry);
-				consider(Rule->SecretUnits);
-				consider(Rule->SecretBuildings);
-			}
+			if (!ScenarioInit) AresRequirements::PickBoon(*this, false);
 #endif
 			House->SecretLabs.Add(this);
 		}
@@ -2158,12 +2192,17 @@ void BuildingClass::Do_Destruction(TechnoClass * last_contact, TechnoClass * sou
 {
 	Remove_Damage_Fires();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Clear_Radar_Viewers();
+	SpiedBy = 0;
+#else
 	if (SpiedBy) {
 		SpiedBy = 0;
 		if (Class->IsRadar) {
 			Update_Radar_Spied();
 		}
 	}
+#endif
 
 	if (Class->IsCloakGenerator) {
 		Disable_Cloak_Generator();
@@ -3363,6 +3402,8 @@ bool BuildingClass::Limbo(void)
 
 	if (!IsInLimbo && Class != NULL) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Clear_Radar_Viewers();
+		if (Class->SecretLab && House) House->SecretLabs.Delete(this);
 		if (House && House->FirestormDefenseActivated) AresFirestorm::Offline(*this);
 #endif
 
@@ -4274,12 +4315,16 @@ bool BuildingClass::Captured(HouseClass * newowner, bool announce)
 			}
 		}
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (House != newowner) Clear_Radar_Viewers();
+#else
 		if (SpiedBy & (1 << newowner->Class->House)) {
 			SpiedBy -= (1 << newowner->Class->House);
 			if (Class->IsRadar) {
 				Update_Radar_Spied();
 			}
 		}
+#endif
 		IsLeader = false;
 		if (Class->IsLaserFencePost) {
 			Update_Laser_Fence_Connections(0);
@@ -4447,9 +4492,13 @@ bool BuildingClass::Captured(HouseClass * newowner, bool announce)
 			UpdateSight(false, false, false, NULL, 0);
 			Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		SpiedBy &= ~newowner->Spy_Mask();
+#else
 		if (SpiedBy & (1 << newowner->Class->House)) {
 			SpiedBy &= ~(1 << newowner->Class->House);
 		}
+#endif
 		Update_Anim_Appearance();
 		if (Rule->BuildConst.Is_In_List(Class)) {
 			newowner->ConYards.Add(this);
@@ -4474,6 +4523,9 @@ bool BuildingClass::Captured(HouseClass * newowner, bool announce)
 		}
 		if (Class->SecretLab) {
 			newowner->SecretLabs.Add(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (newowner != oldowner) AresRequirements::PickBoon(*this, true);
+#endif
 		}
 		if (Class->PsychicDetectionRadius > 0) {
 			newowner->PsychicDetectionBuildings.Add(this);
@@ -6377,6 +6429,10 @@ void BuildingClass::Detach(AbstractClass const * target, bool all)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (all && (PrismSupportTarget == target || Prism.Root == target)) AresPrism::Cancel(*this);
+	if (all && SecretProduction && SecretProduction == target) {
+		SecretProduction = nullptr;
+		BuildingIndex::Synchronize(this);
+	}
 #endif
 	if (WhomToRepay == target) {
 		WhomToRepay = NULL;
@@ -6674,9 +6730,26 @@ Cell BuildingClass::Check_Point(CheckPointType cp) const
 	return(cell + Cell(xoffset, yoffset));
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void BuildingClass::Clear_Radar_Viewers()
+{
+	if (!House || !RadarViewers) return;
+	// A viewer can have several independent sources. Only visit bits set on this site.
+	while (RadarViewers) {
+		const unsigned index = std::countr_zero(RadarViewers);
+		const unsigned bit = 1u << index;
+		RadarViewers &= ~bit;
+		auto &count = House->RadarSources[index];
+		if (count && !--count && !(House->PermanentRadar & bit)) House->RadarSpied &= ~bit;
+	}
+	Map.Flag_To_Redraw(GS_REDRAW_ALL);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0044F7A0
 void BuildingClass::Update_Radar_Spied(void)
 {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	House->RadarSpied = 0;
 	int count = House->Buildings.Count();
 	for (int index = 0; index < count; index++) {
@@ -6685,6 +6758,7 @@ void BuildingClass::Update_Radar_Spied(void)
 			House->RadarSpied |= obj->SpiedBy;
 		}
 	}
+#endif
 	Map.Flag_To_Redraw(GS_REDRAW_ALL);
 }
 
@@ -8636,6 +8710,11 @@ void BuildingClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsRepairing);
 	crc(IsWrenchVisible);
 	crc(IsGoingToBlow);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(int(RadarViewers)); crc(BoonPicked);
+	crc(SecretProduction ? int(SecretProduction->Fetch_RTTI()) : -1);
+	crc(SecretProduction ? SecretProduction->Fetch_Heap_ID() : -1);
+#endif
 	crc(IsSurvivorless);
 	crc(IsCharging);
 	crc(IsCharged);
@@ -9588,11 +9667,74 @@ bool BuildingClass::Is_Radar_Visible(DetectedType & detected) const
 void BuildingClass::Infiltrate(HouseClass * house)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (house == NULL || House->Is_Ally(house)) return;
+	if (!House || !house || House == house || House->Is_Ally(house)) return;
 	if (Class->Requirements.CustomSpy) {
+		const auto &effect = Class->Intelligence;
+		const unsigned viewer = house->Spy_Mask();
+		if (effect.ResetRadar) House->ReshroudMap();
+		if (effect.RevealRadar && Class->IsRadar && viewer) {
+			if (effect.KeepRadar) House->PermanentRadar |= viewer;
+			else if (!(RadarViewers & viewer)) {
+				RadarViewers |= viewer;
+				++House->RadarSources[house->HeapID];
+			}
+			if (!(House->RadarSpied & viewer)) House->Update_Spied_Radar(house);
+		}
+		if (effect.RevealProduction) SpiedBy |= viewer;
+		if (effect.Outage > 0) House->CreatePowerOutage(effect.Outage);
+		if (effect.Amount > 0 || effect.Percentage > 0) {
+			int cash = effect.StolenMoney(House->Available_Money());
+			if (house->Credits > INT_MAX - cash) cash = INT_MAX - house->Credits;
+			if (cash) {
+				const unsigned before = House->CreditsSpent;
+				House->Spend_Money(cash);
+				const unsigned paid = House->CreditsSpent - before;
+				house->Refund_Money(paid < unsigned(cash) ? int(paid) : cash);
+			}
+		}
+		if (effect.ResetWeapons) {
+			auto reset = [&](int id) {
+				if (unsigned(id) < unsigned(House->SuperWeapon.Count()))
+					if (auto *power = House->SuperWeapon[id]; power && power->IsPresent) power->Reset();
+			};
+			auto resetType = [&](BuildingTypeClass const *provider) {
+				if (!provider) return;
+				reset(provider->SuperWeapon);
+				reset(provider->SuperWeapon2);
+				for (int i = 0; i < provider->ExtraSupers.Count(); ++i) reset(provider->ExtraSupers[i]);
+			};
+			resetType(Class);
+			for (int i = 0; i < UpgradeLevel && i < BUILDING_UPGRADE_MAX; ++i) resetType(Upgrades[i]);
+		}
+		if (unsigned(effect.Weapon) < unsigned(house->SuperWeapon.Count())) {
+			auto *power = house->SuperWeapon[effect.Weapon];
+			if (power && (!power->IsPresent || effect.PermanentWeapon)) {
+				const bool granted = !power->IsPresent || power->IsOneTime;
+				power->Grant(!effect.PermanentWeapon, house == PlayerPtr, false);
+				if (power->IsPresent && effect.PermanentWeapon) {
+					power->IsOneTime = false;
+					power->SetOnHold(false);
+					power->NeedsBuilding = false;
+					if (granted) power->Reset();
+				}
+				if (power->IsPresent && house == PlayerPtr && AresSW::Visible(*power)) {
+					Map.Add(RTTI_SPECIAL, effect.Weapon);
+					Map.RepaintSidebar(SidebarClass::GetObjectTabIdx(RTTI_SPECIAL, effect.Weapon, false));
+				}
+			}
+		}
+		if (effect.Delay) {
+			const int delay = effect.Delay > 0 ? effect.Delay : int(Rule->C4Delay * TICKS_PER_MINUTE);
+			IsGoingToBlow = true;
+			WhomToRepay = nullptr;
+			CountDown = delay;
+			Clicked_As_Target(delay / 2);
+		}
 		house->StolenTechs |= Class->Requirements.SpyTech;
+		house->SpyVeterancy |= effect.Veteran;
 		if (Class->Requirements.UndoReverse) AresRequirements::Undo(*House);
 		house->Production_Status_Changed();
+		if (house == PlayerPtr && effect.Veteran) Map.SidebarClass::IsToRedraw = true;
 		return;
 	}
 #endif

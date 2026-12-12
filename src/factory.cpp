@@ -144,6 +144,10 @@ bool FactoryClass::Set(TechnoTypeClass const & object, HouseClass & house, bool 
 	Production.Set_Rate(0);
 	Production.Set_Stage(0);
 	Object = (TechnoClass *)object.Create_One_Of(&house);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Object && Object->Veterancy.Experience < 1 && AresRequirements::SpyVeteran(house, object))
+		Object->Veterancy.Set_Veteran(true);
+#endif
 	if (!house.Is_Human_Player() && Object != NULL && Object->Fetch_RTTI() == RTTI_BUILDING) {
 		((BuildingClass *)Object)->IsToRebuild = true;
 	}

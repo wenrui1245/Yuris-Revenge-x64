@@ -8,11 +8,13 @@
 #include "objtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
+#include "game/ares_insignia.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_factories.h"
 #include "game/ares_defence.h"
 #include "game/ares_payload.h"
+#include "game/ares_weapon_options.h"
 #include "game/ares_conversion.h"
 #include "game/ares_effects.h"
 #endif
@@ -88,6 +90,9 @@ class TechnoTypeClass : public ObjectTypeClass
 
 		int WalkRate;
 		int IdleRate;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int AirRate;
+#endif
 
 		AbilityFlagsType VeteranAbilities;
 		AbilityFlagsType EliteAbilities;
@@ -256,6 +261,13 @@ class TechnoTypeClass : public ObjectTypeClass
 		int DesignatorRange, InhibitorRange;
 		AresFactories::Product ProductionRules;
 		AresPayload::Manifest InitialPayload;
+		AresPayload::Boarding Passengers;
+		bool PassengersBySize;
+		bool Has_Room(CargoClass const &cargo, TechnoTypeClass const *candidate) const;
+		AresPayload::SelfHeal Healing;
+		char GroupAs[31];
+		AresActionCursors Cursors;
+		char const *Selection_Group() const { return GroupAs[0] ? GroupAs : Name(); }
 		AresFactories::Mask Operators;
 		int HijackerEnterSound, HijackerLeaveSound, HijackerKillPilots;
 		bool HijackerAllowed, HijackerOneTime, HijackerBreakMindControl;
@@ -358,6 +370,7 @@ class TechnoTypeClass : public ObjectTypeClass
 		const void * AltCameoData;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		AresUI::Cameo Icon;
+		AresInsignia Insignia;
 		bool Use_Alternate_Icon() const;
 #endif
 		bool AltCameoAllocated;

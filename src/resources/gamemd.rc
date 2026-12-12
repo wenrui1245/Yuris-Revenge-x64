@@ -989,6 +989,9 @@ BEGIN
     CONTROL "GUI:CratesAppear", 1686, "Button", BS_AUTOCHECKBOX, 48, 210, 100, 10
     CONTROL "GUI:MCVRepacks", 1683, "Button", BS_AUTOCHECKBOX, 48, 193, 100, 10
     CONTROL "GUI:ShortGame", 1358, "Button", BS_AUTOCHECKBOX, 48, 176, 100, 10
+#ifdef YR_MODERN_BUILD
+    CONTROL "GUI:MultiEngineer", IDC_MULTI_ENGINEER, "Button", BS_AUTOCHECKBOX | NOT WS_VISIBLE, 48, 245, 140, 10
+#endif
     CONTROL "Slider4", 1321, "msctls_trackbar32", TBS_NOTICKS | TBS_BOTH, 269, 176, 85, 13
     CONTROL "GUI:GameSpeed", 1689, "Static", 0, 201, 176, 60, 10
     CONTROL "GUI:Credits", 1691, "Static", 0, 201, 193, 60, 10

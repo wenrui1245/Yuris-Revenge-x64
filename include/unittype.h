@@ -69,6 +69,11 @@ class UnitTypeClass : public TechnoTypeClass
 		};
 
 		AltName AltImageFile;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		UnitTypeClass * WaterImage;
+		UnitTypeClass * Water_Art(LandType land, bool bridge) const;
+		virtual void Detach(AbstractClass const * target, bool all = true) override;
+#endif
 
 		UnitTypeClass(NoInitClass const & x);
 		UnitTypeClass(char const * ininame = NULL);

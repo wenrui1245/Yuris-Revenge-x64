@@ -1326,6 +1326,9 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 	};
 
 	IsTentative = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	MouseClass::MiniBlocked = false;
+#endif
 
 	AbstractClass * target = NULL;
 	if (object != NULL) {
@@ -1425,6 +1428,69 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 	}
 
 	waypoint_action = (ActionType)Attack_Move_Action(waypoint_action, cell, object);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Keep cursor ownership separate from the action recipient. No second selection scan.
+	auto *actor = CurrentObject.Count() ? CurrentObject[0]->Techno_Type_Class() : nullptr;
+	auto *hover = !shadow && object ? object->Techno_Type_Class() : nullptr;
+	auto named = [wsmall](int id) { return MouseClass::Use_Custom(AresNamedCursor::At(id), wsmall); };
+	auto custom = [wsmall](AresCursorRef ref) { return ref.Id && MouseClass::Use_Custom(ref, wsmall); };
+	if (actor && (waypoint_action == ACTION_MOVE || waypoint_action == ACTION_NOMOVE ||
+		waypoint_action == ACTION_NO_IVAN_BOMB || (shadow && waypoint_action == ACTION_ATTACK))) {
+		const bool move = waypoint_action == ACTION_MOVE || (shadow &&
+			(waypoint_action == ACTION_ATTACK || (waypoint_action == ACTION_NOMOVE && actor->IsMoveToShroud)));
+		if (custom(move ? actor->Cursors.Move : actor->Cursors.NoMove)) return;
+	}
+	if (actor && waypoint_action == ACTION_NO_DEPLOY && custom(actor->Cursors.NoDeploy)) return;
+	if (!shadow) {
+		switch (waypoint_action) {
+		case ACTION_SELF:
+		case ACTION_AREA_ATTACK:
+			if (hover && hover->Fetch_RTTI() == RTTI_BUILDINGTYPE && static_cast<BuildingTypeClass const *>(hover)->Bunker) {
+				if (custom(hover->Cursors.Deploy)) return;
+			} else if (actor && custom(actor->Cursors.Deploy)) return;
+			break;
+		case ACTION_REPAIR:
+			if (IsRepairMode) break;
+			[[fallthrough]];
+		case ACTION_ENTER:
+		case ACTION_EATEN:
+			if (hover && custom(hover->Cursors.Enter)) return;
+			break;
+		case ACTION_NO_ENTER:
+			if (hover && custom(hover->Cursors.NoEnter)) return;
+			break;
+		case ACTION_CAPTURE:
+			if (actor && actor->Fetch_RTTI() == RTTI_INFANTRYTYPE &&
+				static_cast<InfantryTypeClass const *>(actor)->IsAgent &&
+				hover && hover->Fetch_RTTI() == RTTI_BUILDINGTYPE && custom(hover->Cursors.Spy)) return;
+			break;
+		case ACTION_TOTE:
+			if (named(AresNamedCursor::Tote)) return;
+			break;
+		case ACTION_TOGGLE_POWER:
+			if (named(AresNamedCursor::TogglePower)) return;
+			break;
+		case ACTION_NO_TOGGLE_POWER:
+			if (named(AresNamedCursor::NoTogglePower)) return;
+			break;
+		case ACTION_HEAL:
+			if (named(hover && (hover->Organic || hover->Fetch_RTTI() == RTTI_INFANTRYTYPE)
+				? AresNamedCursor::InfantryHeal : AresNamedCursor::UnitRepair)) return;
+			break;
+		case ACTION_GREPAIR:
+			if (hover && hover->Fetch_RTTI() == RTTI_BUILDINGTYPE) {
+				if (static_cast<BuildingTypeClass const *>(hover)->Fort.Intact.Enabled() &&
+					named(AresNamedCursor::RepairTrench)) return;
+			} else if (hover && named(AresNamedCursor::UnitRepair)) return;
+			break;
+		case ACTION_DETONATE:
+		case ACTION_DETONATE_ALL:
+			Set_Default_Mouse(MouseType(51), wsmall);
+			return;
+		default: break;
+		}
+	}
+#endif
 	if (shadow) {
 		switch (waypoint_action) {
 		case ACTION_NO_ENTER:
@@ -1609,7 +1675,11 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 			Set_Default_Mouse((MouseType)MOUSE_DISARM, wsmall);
 			break;
 		case ACTION_GREPAIR:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Set_Default_Mouse(MouseType(34), wsmall);
+#else
 			Set_Default_Mouse(MOUSE_GREPAIR, wsmall);
+#endif
 			break;
 		case ACTION_TOGGLE_SELECT:
 		case ACTION_SELECT:
@@ -1682,7 +1752,11 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 			Set_Default_Mouse((MouseType)MOUSE_AIR_STRIKE, wsmall);
 			break;
 		case ACTION_REPAIR:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Set_Default_Mouse(MouseType(IsRepairMode ? 33 : MOUSE_ENTER), wsmall);
+#else
 			Set_Default_Mouse(MOUSE_REPAIR, wsmall);
+#endif
 			break;
 		case ACTION_SELL_UNIT:
 			Set_Default_Mouse(MOUSE_SELL_UNIT, wsmall);
@@ -1733,6 +1807,10 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 			Set_Default_Mouse((MouseType)FUN_00731CB0(), wsmall);
 			break;
 		case ACTION_DAMAGE:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!MouseClass::Use_Custom(Rule->EngineerDamageCursor, wsmall))
+				Set_Default_Mouse(MouseType(51), wsmall);
+#endif
 			break;
 		default:
 			Set_Default_Mouse(MOUSE_NORMAL, wsmall);
@@ -1841,13 +1919,13 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 			action = ACTION_SELECT;
 		} else if (object->IsSelected) {
 			if (IsTypeSelecting()) {
-				Unselect_Units_Of_Type(object->Class_Of()->IniName);
+				Unselect_Units_Of_Type(object->Selection_Group());
 			} else {
 				object->Unselect();
 			}
 		} else {
 			if (IsTypeSelecting()) {
-				Game::UICommands_TypeSelect_7327D0(object->Class_Of()->IniName);
+				Game::UICommands_TypeSelect_7327D0(object->Selection_Group());
 			} else {
 				object->Select();
 			}
@@ -1859,7 +1937,7 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 		if (building->RTTI != RTTI_BUILDING || building->House->Is_Player_Control() || building->TranslucencyLevel != 15 || building->Is_Sensed_By_Player()) {
 			Unselect_All();
 			if (IsTypeSelecting()) {
-				Game::UICommands_TypeSelect_7327D0(object->Class_Of()->IniName);
+				Game::UICommands_TypeSelect_7327D0(object->Selection_Group());
 			} else {
 				object->Select();
 			}

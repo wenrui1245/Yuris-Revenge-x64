@@ -149,6 +149,11 @@ class BuildingClass : public TechnoClass
 
 		int StorageFilledSlots;
 		TechnoTypeClass * SecretProduction;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		unsigned RadarViewers;
+		bool BoonPicked;
+		void Clear_Radar_Viewers();
+#endif
 		unsigned char ColorAdd;
 		unsigned char ColorAddG;
 		unsigned char ColorAddB;

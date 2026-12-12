@@ -286,6 +286,7 @@ HouseClass::HouseClass(HouseTypeClass const * type) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	PermanentPlans(AresRequirements::NativePlans(type)),
 	StolenTechs(0),
+	SpyVeterancy(0), PermanentRadar(0), RadarSources{},
 	AuxiliaryPower(0), KeepAliveCount(0), KeepAliveBuildings(0),
 #endif
 	BarracksInfiltrated(false),
@@ -1070,9 +1071,13 @@ int HouseClass::Check_Build_Options(ObjectTypeClass const *type, bool forced, bo
 			if (ABQuantity.Value(building) > 0) goto classify;
 #endif
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (SecretLabs.Count() && BuildingIndex::HasBoon(this, ttype)) goto classify;
+#else
 		for (int lab = 0; lab < SecretLabs.Count(); lab++) {
 			if (SecretLabs[lab]->FUN_00459840() == ttype) goto classify;
 		}
+#endif
 
 		if (ttype->Level == -1) return(0);
 
@@ -4884,7 +4889,11 @@ void HouseClass::Update_Spied_Power_Plants(void)
 			if (tech && tech->Fetch_RTTI() == RTTI_BUILDING) {
 				BuildingClass *bldg = (BuildingClass *)tech;
 				if (!bldg->IsOwnedByPlayer && bldg->Class->Power > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (PlayerPtr && (bldg->SpiedBy & PlayerPtr->Spy_Mask())) {
+#else
 					if ( bldg->SpiedBy & (1<<(PlayerPtr->Class->House)) ) {
+#endif
 						bldg->Mark(MARK_CHANGE);
 					}
 				}
@@ -5284,6 +5293,7 @@ void HouseClass::Compute_CRC(CRCEngine & crc) const
 	crc(FirestormDefenseActivated);
 	crc(ActiveFirestormIndex); crc(ChronoSourceIndex); crc(ActiveBatteryCount); crc(LastSWAttack);
 	crc(static_cast<int>(StolenTechs));
+	crc(int(SpyVeterancy)); crc(int(PermanentRadar)); crc(RadarSpied);
 	crc(AuxiliaryPower); crc(KeepAliveCount); crc(KeepAliveBuildings);
 	if (UnscoredTypes.Count()) crc(&UnscoredTypes[0], int(UnscoredTypes.Count() * sizeof(int)));
 	crc(ReversedTypes.Count());
@@ -7511,7 +7521,11 @@ void HouseClass::Update_Factories(RTTIType rtti, bool naval, int buildcat)
 // FUNCTION: GAMEMD 0x005092F0
 void HouseClass::Update_Spied_Radar(HouseClass * house)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	RadarSpied |= house->Spy_Mask();
+#else
 	RadarSpied |= 1 << house->Class->House;
+#endif
 	if (house == PlayerPtr) {
 		for (int index = 0; index < Technos.Count(); index++) {
 			TechnoClass * obj = Technos[index];

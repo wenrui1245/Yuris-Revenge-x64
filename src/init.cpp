@@ -13,6 +13,7 @@
 #include "dialog_data.h"
 #include "msgloop.h"
 #include "game/skirmish_seed.h"
+#include <algorithm>
 #include <bit>
 #endif
 #if defined(YR_X64_DX11)
@@ -712,6 +713,58 @@ namespace UI {
 	int __fastcall StandardWndProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+AresUI::MenuSettings frontEnd;
+struct MenuButton { int id, index; };
+constexpr MenuButton MainButtons[] = { {0x683,0}, {0x684,1}, {0x578,2}, {0x686,3}, {0x55c,-1} };
+constexpr MenuButton SingleButtons[] = { {0x688,4}, {0x689,-1}, {0x579,5} };
+constexpr MenuButton MovieButtons[] = { {0x68d,6}, {0x68e,7}, {0x68f,8} };
+
+template<class Result, size_t N>
+bool Customize_Menu(HWND dialog, UINT message, WPARAM command, Result* result, const MenuButton (&buttons)[N])
+{
+	using AresUI::MenuAction;
+	if (message == WM_COMMAND && result) {
+		// Only button activations reach this bounded (3-5 entry) dispatch.
+		for (auto button : buttons) {
+			if (button.id != LOWORD(command) || button.index < 0) continue;
+			switch (frontEnd.actions[button.index]) {
+				case MenuAction::Hide:
+				case MenuAction::Disable: return true;
+				case MenuAction::Credits: *result = 15; return true;
+				case MenuAction::SneakPeek: *result = 13; return true;
+				case MenuAction::Message: *result = 20 + button.index; return true;
+				default: return false;
+			}
+		}
+	}
+	if (message == WM_INITDIALOG) {
+		// Preserve actual owner-draw row coordinates at each resolution. Read
+		// each row once after layout, moving survivors into earlier free rows.
+		int rows[N]{}, count = 0, next = 0;
+		for (auto button : buttons) {
+			HWND item = GetDlgItem(dialog, button.id);
+			RECT rect{};
+			if (!item || !GetWindowRect(item, &rect)) continue;
+			MapWindowPoints(nullptr, dialog, reinterpret_cast<POINT*>(&rect), 2);
+			rows[count++] = rect.top;
+			auto action = button.index < 0 ? MenuAction::Default : frontEnd.actions[button.index];
+			if (action == MenuAction::Disable || action == MenuAction::Hide) EnableWindow(item, FALSE);
+			if (action == MenuAction::Hide) {
+				ShowWindow(item, SW_HIDE);
+				continue;
+			}
+			if (rows[next] != rect.top)
+				SetWindowPos(item, nullptr, rect.left, rows[next], 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
+			++next;
+		}
+	}
+	return false;
+}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0052D640
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 INT_PTR CALLBACK Single_Player_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
@@ -732,6 +785,7 @@ BOOL CALLBACK Single_Player_Dialog_Proc(HWND window, UINT message, WPARAM wparam
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	auto* result = DialogData::Context<INT_PTR>(window);
 	if (message == WM_COMMAND && !result) return FALSE;
+	if (Customize_Menu(window, message, wparam, result, SingleButtons)) return TRUE;
 #else
 	int * result = (int *)GetWindowLong(window, 8);
 #endif
@@ -800,6 +854,7 @@ BOOL CALLBACK FUN_0052D790(HWND window, UINT message, WPARAM wparam, LPARAM lpar
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		auto* result = DialogData::Context<INT_PTR>(window);
 		if (message == WM_COMMAND && !result) return FALSE;
+		if (Customize_Menu(window, message, wparam, result, MovieButtons)) return TRUE;
 #else
 		int * result = (int *)GetWindowLong(window, 8);
 #endif
@@ -912,11 +967,24 @@ BOOL CALLBACK Movie_List_Dialog_Proc(HWND window, UINT message, WPARAM wparam, L
 	return(0);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "palette.h"
+#include "convert.h"
+void __fastcall FUN_0072ADE0(const char*, PaletteClass**, ConvertClass**);
+#endif
+
 struct CampaignPick {
 	int Choice;
 	bool Done;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	CampaignSelection Selection;
+	CampaignSelection Selection{};
+	PaletteClass* Palettes[4]{};
+	~CampaignPick() {
+		for (int i = 0; i < 4; ++i) {
+			delete Selection.Icons[i].drawer;
+			delete Palettes[i];
+		}
+	}
 #endif
 };
 
@@ -955,6 +1023,68 @@ static int Campaign_Hover_Sound(int index, int fallback)
 	return fallback;
 }
 
+const AresUI::CampaignIcon* Campaign_Icon(HWND window, int id)
+{
+	auto* pick = DialogData::Context<CampaignPick>(window);
+	const int slot = AresUI::CampaignIcon::Slot(id);
+	return pick && slot >= 0 && pick->Selection.Slots[slot] != CAMPAIGN_NONE ? &pick->Selection.Icons[slot] : nullptr;
+}
+
+static void Campaign_Create_Controls(HWND window, const CampaignSelection& settings)
+{
+	// Add only requested controls before owner-draw registers the dialog.
+	// This also works with the original external two-icon dialog resource.
+	for (int i = 2; i < 4; ++i) {
+		if (settings.Slots[i] == CAMPAIGN_NONE) continue;
+		auto add = [&](int id, DWORD style, DWORD extra) {
+			if (!GetDlgItem(window, id))
+				CreateWindowExA(extra, "Static", "", WS_CHILD | WS_VISIBLE | style, 0, 0, 260, 20,
+					window, reinterpret_cast<HMENU>(INT_PTR(id)), ProgramInstance, nullptr);
+		};
+		add(AresUI::CampaignIcon::IDs[i], SS_BLACKFRAME, WS_EX_TRANSPARENT);
+		add(0x7a7 + i, SS_CENTER, 0);
+	}
+}
+
+static void Campaign_Buttons_Init(HWND window, const CampaignSelection& settings)
+{
+	// Use the original two row anchors. Pack visible slots by ordinal, so
+	// skipping slot 3 reverses the three-button triangle without renumbering.
+	RECT anchors[2]{};
+	for (int row = 0; row < 2; ++row) {
+		GetWindowRect(GetDlgItem(window, AresUI::CampaignIcon::IDs[row]), &anchors[row]);
+		MapWindowPoints(nullptr, window, reinterpret_cast<POINT*>(&anchors[row]), 2);
+	}
+	int ordinal = 0;
+	for (int i = 0; i < 4; ++i) {
+		const auto& config = settings.Icons[i];
+		HWND image = GetDlgItem(window, AresUI::CampaignIcon::IDs[i]);
+		HWND label = GetDlgItem(window, 0x7a7 + i);
+		if (settings.Slots[i] == CAMPAIGN_NONE) {
+			if (image) ShowWindow(image, SW_HIDE);
+			if (label) ShowWindow(label, SW_HIDE);
+			continue;
+		}
+		const int row = ordinal >= settings.TopCount;
+		const int column = ordinal++ - (row ? settings.TopCount : 0);
+		const int count = row ? settings.Count - settings.TopCount : settings.TopCount;
+		if (settings.ExtraSlots) {
+			auto rect = anchors[row];
+			const int center = (rect.left + rect.right) / 2;
+			const int gap = center < 280 ? 0 : 12;
+			const int width = (std::min)(260, center - gap / 2);
+			const int x = count == 1 ? center - width / 2 : column ? center + gap / 2 : center - width - gap / 2;
+			MoveWindow(image, x, rect.top, width, 136, FALSE);
+			MoveWindow(label, x, rect.top + 138, width, 20, FALSE);
+		}
+		const auto text = *config.subline ? StringTable::LoadString(config.subline, nullptr, __FILE__, __LINE__) : L"";
+		SendMessage(label, 0x4b2, 0, reinterpret_cast<LPARAM>(text));
+		SendMessage(image, 0x4d5, 0, 0);
+		SendMessage(image, 0x4d4, 0, 0);
+		PostMessage(image, 0x4d7, 0, reinterpret_cast<LPARAM>(window));
+	}
+}
+
 static void Campaign_List_Update(HWND window, bool play)
 {
 	const int index = Campaign_List_Choice(GetDlgItem(window, 0x455));
@@ -974,9 +1104,7 @@ static void Campaign_List_Init(HWND window, HWND list, CampaignSelection const &
 	for (int id : {0x6EA, 0x6EB, 0x6EC, 1820, 0x7A7})
 		if (HWND control = GetDlgItem(window, id)) ShowWindow(control, SW_HIDE);
 	int count = 0;
-	const int limit = settings.List ? Campaigns.Count() : 4;
-	for (int slot = 0; slot < limit; ++slot) {
-		const int index = settings.List ? slot : int(settings.Slots[slot]);
+	for (int index = 0; index < Campaigns.Count(); ++index) {
 		if (!settings.Visible(index)) continue;
 		const auto row = SendMessage(list, 0x4CD, 0, (LPARAM)Campaigns[index]->Description);
 		if (row < 0) continue;
@@ -1100,6 +1228,16 @@ static CampaignType Choose_Campaign(void)
 		CCFileClass ui("UIMD.INI");
 		if (ui.Is_Available()) settings.Load(ui, false, false);
 		pick.Selection.Read(settings);
+		DAT_00A8F7B0 = nullptr;
+		DAT_00825C20 = -1;
+		for (int i = 0; i < 4; ++i) {
+			if (pick.Selection.Slots[i] == CAMPAIGN_NONE) continue;
+			auto& icon = pick.Selection.Icons[i];
+			icon.sound = Campaign_Hover_Sound(pick.Selection.Slots[i], -1);
+			if (_stricmp(icon.palette, "fsalg.pal") && _stricmp(icon.palette, "fsslg.pal"))
+				if (auto name = AresUI::Asset(icon.palette, nullptr, true))
+					FUN_0072ADE0(name, &pick.Palettes[i], &icon.drawer);
+		}
 	}
 	HWND dialog = UI::BeginDialogWithContext(0x94, Campaign_Choice_Dialog_Proc, 0, &pick);
 	if (dialog != nullptr) {
@@ -1141,6 +1279,13 @@ bool Select_Game(bool )
 	bool process;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	std::optional<SkirmishSeedConfiguration> selected_skirmish_seed;
+	int returnMenu = 0x12;
+	{
+		CCINIClass settings;
+		CCFileClass ui("UIMD.INI");
+		if (ui.Is_Available()) settings.Load(ui, false, false);
+		frontEnd.Read(settings);
+	}
 #endif
 
 	Theme.Play_Song(Theme.From_Name("INTRO"));
@@ -1222,6 +1367,9 @@ restart:
 			}
 
 			if (selection == 0x12 && !Debug_ForceScenario) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				returnMenu = 0x12;
+#endif
 				selection = Main_Menu(3600);
 			}
 
@@ -1235,6 +1383,19 @@ restart:
 
 			Call_Back();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (selection >= 20 && selection < 20 + AresUI::MenuSettings::Count) {
+				char key[64];
+				sprintf_s(key, "TXT_%s_MSG", AresUI::MenuSettings::Keys[selection - 20]);
+				_strupr_s(key);
+				auto text = StringTable::LoadString(key, nullptr, __FILE__, __LINE__);
+				auto ok = StringTable::LoadString("TXT_OK", nullptr, __FILE__, __LINE__);
+				WWMessageBox().Process(text, ok, nullptr, nullptr);
+				Darken_Surface(nullptr, true);
+				selection = returnMenu;
+				continue;
+			}
+#endif
 			switch (selection) {
 
 				case -1:
@@ -1257,6 +1418,7 @@ restart:
 				case 1:
 					Game::ObserverMode = false;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					returnMenu = 1;
 					selection = static_cast<int>(FUN_0060D380(0x100, Single_Player_Dialog_Proc, true));
 #else
 					selection = FUN_0060D380(0x100, Single_Player_Dialog_Proc, true);
@@ -1277,6 +1439,7 @@ restart:
 
 				case 4:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					returnMenu = 4;
 					selection = static_cast<int>(FUN_0060D380(0x101, FUN_0052D790, true));
 #else
 					selection = FUN_0060D380(0x101, FUN_0052D790, true);
@@ -1289,6 +1452,13 @@ restart:
 					break;
 
 				case 6: {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (frontEnd.quickExit) {
+						Options.Save_Settings();
+						selection = 7;
+						break;
+					}
+#endif
 					wchar_t const * text = StringTable::LoadString("GUI:ExitAreYouSure", NULL, "D:\\ra2mdpost\\Init.CPP", 0x9C6);
 					wchar_t const * ok = StringTable::LoadString("TXT_OK", NULL, "D:\\ra2mdpost\\Init.CPP", 0x9C7);
 					wchar_t const * cancel = StringTable::LoadString("GUI:Cancel", NULL, "D:\\ra2mdpost\\Init.CPP", 0x9C8);
@@ -1304,7 +1474,11 @@ restart:
 				}
 
 				case 13:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					selection = returnMenu;
+#else
 					selection = 4;
+#endif
 					Play_Movie("RENEGADE.BIK", THEME_NONE, 1, 1, 1, 0);
 					Darken_Surface(NULL, true);
 					break;
@@ -1323,7 +1497,11 @@ restart:
 				}
 
 				case 15:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					selection = returnMenu;
+#else
 					selection = 4;
+#endif
 					Show_Who_Was_Responsible();
 					Theme.Queue_Song(Theme.From_Name("INTRO"));
 					Darken_Surface(NULL, true);
@@ -1734,6 +1912,10 @@ BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 #endif
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (message == WM_INITDIALOG) {
+		if (auto* pick = DialogData::Context<CampaignPick>(window))
+			Campaign_Create_Controls(window, pick->Selection);
+	}
 	if (DialogData::Handle_Close_Command(window, message, wparam, 0x686)) return TRUE;
 	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
 #else
@@ -1817,6 +1999,13 @@ BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 						DAT_00825C20 = -1;
 						DAT_00A8F7A8 = 0;
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (auto icon = Campaign_Icon(window, id); icon && DAT_00A8F7A8 != id) {
+						DAT_00825C20 = icon->sound;
+						SendDlgItemMessage(window, id, 0x4D3, 0, 0);
+						DAT_00A8F7A8 = id;
+					}
+#else
 					if (id == 0x6EA) {
 						if (DAT_00A8F7A8 != id) {
 							DAT_00825C20 = DAT_00825C78;
@@ -1836,6 +2025,7 @@ BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 						SendDlgItemMessage(window, 0x6EB, 0x4D3, 0, 0);
 						DAT_00A8F7A8 = 0x6EB;
 					}
+#endif
 				} else if (DAT_00A8F7A8) {
 					SendDlgItemMessage(window, DAT_00A8F7A8, 0x4D5, 0, 0);
 					SendDlgItemMessage(window, DAT_00A8F7A8, 0x4D4, 0, 0);
@@ -1847,7 +2037,11 @@ BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 			HWND child = Child_At(window, lparam);
 			if (child) {
 				int id = GetDlgCtrlID(child);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (Campaign_Icon(window, id)) {
+#else
 				if (id == 0x6EA || id == 0x6EC || id == 0x6EB) {
+#endif
 					VocClass::PlayGlobal(Rule->GUIMainButtonSound, 1.0f, 0x2000);
 					DAT_00A8F7B0 = child;
 					SetCapture(window);
@@ -1868,9 +2062,8 @@ BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 #endif
 					if (pick) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-						const int slot = id == 0x6EA ? 0 : id == 0x6EC ? 1 : 2;
-						pick->Choice = pick->Selection.Slots[slot];
-						pick->Done = pick->Selection.Visible(pick->Choice);
+						pick->Choice = pick->Selection.Pick(id);
+						pick->Done = pick->Choice != CAMPAIGN_NONE;
 #else
 						if (id == 0x6EA) {
 							pick->Choice = CampaignClass::From_Name(DAT_00825C68);
@@ -1901,7 +2094,11 @@ BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 							}
 						}
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				} else if (Campaign_Icon(window, id)) {
+#else
 				} else if (id == 0x6EA || id == 0x6EC || id == 0x6EB) {
+#endif
 					if (DAT_00A8F7A8) {
 						SendDlgItemMessage(window, DAT_00A8F7A8, 0x4D5, 0, 0);
 						SendDlgItemMessage(window, DAT_00A8F7A8, 0x4D4, 0, 0);
@@ -1926,15 +2123,21 @@ BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 			break;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// OD_SUBCLASSED runs inside RegisterWindow, before Resize_Dialogs
+		// and owner-draw layout. Position controls after both have finished.
+		case WM_INITDIALOG: {
+#else
 		case 0x497: {
 			DAT_00825C74 = VocClass::FindIndex("SovietCampaignSelect");
 			DAT_00825C78 = VocClass::FindIndex("AlliedCampaignSelect");
 			DAT_00825C7C = VocClass::FindIndex("BootCampSelect");
+#endif
 
 			HWND list = GetDlgItem(window, 0x455);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			auto *pick = DialogData::Context<CampaignPick>(window);
-			const bool listMode = pick && list && (pick->Selection.List || pick->Selection.ExtraSlots);
+			const bool listMode = pick && list && pick->Selection.List;
 			if (listMode) {
 				Campaign_List_Init(window, list, pick->Selection);
 #else
@@ -1954,34 +2157,18 @@ BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 			}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (!listMode && pick) {
-				auto const &settings = pick->Selection;
-				DAT_00825C78 = Campaign_Hover_Sound(settings.Slots[0], DAT_00825C78);
-				DAT_00825C74 = Campaign_Hover_Sound(settings.Slots[1], DAT_00825C74);
-				DAT_00825C7C = Campaign_Hover_Sound(settings.Slots[2], DAT_00825C7C);
-				if (!settings.Visible(settings.Slots[0])) {
-					ShowWindow(GetDlgItem(window, 0x6EA), SW_HIDE);
-					ShowWindow(GetDlgItem(window, 0x7A7), SW_HIDE);
-				}
-				if (!settings.Visible(settings.Slots[1])) {
-					ShowWindow(GetDlgItem(window, 0x6EC), SW_HIDE);
-					ShowWindow(GetDlgItem(window, 0x7A8), SW_HIDE);
-				}
-			}
-#endif
+			if (!listMode && pick) Campaign_Buttons_Init(window, pick->Selection);
+#else
 			HWND icon = GetDlgItem(window, 0x7A7);
 			if (icon) {
 				SendMessage(icon, 0x4B2, 0, (LPARAM)StringTable::LoadString("STT:AlliedCampaignIcon", NULL, "D:\\ra2mdpost\\Init.CPP", 0x4A6));
 			}
 			icon = GetDlgItem(window, 0x7A8);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (icon && !listMode) {
-#else
 			if (icon) {
-#endif
 				SendMessage(icon, 0x4B2, 0, (LPARAM)StringTable::LoadString("STT:SovietCampaignIcon", NULL, "D:\\ra2mdpost\\Init.CPP", 0x4AB));
 			}
 
+#endif
 			HWND item = GetDlgItem(window, 0x50F);
 			if (item) {
 				PostMessage(item, 0x4AC, 0, 0);
@@ -1989,6 +2176,7 @@ BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 				PostMessage(item, 0x405, 1, Options.Difficulty);
 			}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			SendDlgItemMessage(window, 0x6EA, 0x4D5, 0, 0);
 			SendDlgItemMessage(window, 0x6EA, 0x4D4, 0, 0);
 			SendDlgItemMessage(window, 0x6EC, 0x4D5, 0, 0);
@@ -2005,6 +2193,7 @@ BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 				PostMessage(item, 0x4D7, 0, (LPARAM)window);
 				return(0);
 			}
+#endif
 			break;
 		}
 
@@ -3121,6 +3310,7 @@ BOOL CALLBACK Main_Menu_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LP
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	res = DialogData::Context<int>(window);
 	if (message == WM_COMMAND && !res) return FALSE;
+	if (Customize_Menu(window, message, wparam, res, MainButtons)) return TRUE;
 #else
 	res = (int *)GetWindowLong(window, DWL_USER);
 #endif
@@ -3493,7 +3683,13 @@ class TauntCommandClass : public CommandClass
 							strcpy(packet.Name, FUN_007350C0(Session.Players[0]->Name));
 							packet.Taunt.Color = Session.PrefColor;
 							packet.Taunt.NameCRC = Compute_Name_CRC_W(Session.GameName);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							const int country = Session.Players[0]->Get_Country();
+							if (unsigned(country) >= 16) return;
+							unsigned char house = static_cast<unsigned char>(country << 4);
+#else
 							unsigned char house = Session.Players[0]->Player.House << 4;
+#endif
 							packet.Taunt.ID = house ^ ((house ^ Team) & 0x0F);
 							Play_Taunt(packet.Taunt.ID);
 

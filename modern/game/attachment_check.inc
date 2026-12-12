@@ -2,6 +2,63 @@
 // Copyright 2026 Yuri's Revenge x64 contributors
 static void AttachmentChecks(HouseClass &owner)
 {
+    {
+        AnimTypeClass cloud("AE_CLOUD");
+        auto &range = cloud.ParticleRange;
+        Check(!range.Minimum && !range.Maximum, "particle spawning has no scatter by default");
+        CCINIClass art;
+        art.Put_String(cloud.Name(), "SpawnsParticle.RangeMinimum", "-0.5");
+        art.Put_String(cloud.Name(), "SpawnsParticle.RangeMaximum", "-0.5");
+        range.Read(art, cloud.Name());
+        Random2Class random(17), repeat(17);
+        bool sections = range.Minimum == -128 && range.Maximum == -128;
+        for (int sector = 0; sector < 4; ++sector) {
+            const auto point = range.Offset(random, sector, M_PI / 2);
+            const auto again = range.Offset(repeat, sector, M_PI / 2);
+            const int squared = point.X * point.X + point.Y * point.Y;
+            sections = sections && point.X == again.X && point.Y == again.Y &&
+                squared >= 126 * 126 && squared <= 129 * 129 &&
+                (sector == 0 || sector == 3 ? point.X >= 0 : point.X <= 0) &&
+                (sector < 2 ? point.Y <= 0 : point.Y >= 0);
+        }
+        Check(sections, "negative particle radii fold into reproducible individual angular sectors");
+        CCINIClass layer;
+        layer.Put_String(cloud.Name(), "SpawnsParticle.RangeMaximum", "1.25");
+        range.Read(layer, cloud.Name());
+        Check(range.Minimum == -128 && range.Maximum == 320, "particle ranges merge independent cell distances");
+        layer.Put_String(cloud.Name(), "SpawnsParticle.RangeMinimum", "2");
+        range.Read(layer, cloud.Name());
+        Check(range.Minimum == 512 && range.Maximum == 512, "reversed particle ranges cannot undercut the minimum");
+
+        BulletTypeClass shell("AE_SHELL");
+        BulletClass shot;
+        shot.Class = &shell;
+        shot.Velocity.X = 1.;
+        shot.Velocity.Y = 0.;
+        shell.NoRotate = false;
+        const auto facing = shot.Shape_Number();
+        Check(shell.AnimLength == 1 && facing >= 0 && facing < 32, "stock projectiles use one frame per facing");
+        CCINIClass rules;
+        rules.Put_String(shell.Name(), "Inviso", "yes");
+        rules.Put_Int(shell.Name(), "AnimLength", 3);
+        Check(shell.Read_INI(rules) && shell.AnimLength == 3, "projectile AnimLength loads from rules");
+        const auto oldFrame = Frame;
+        shell.AnimRate = 2;
+        Frame = 5;
+        Check(shot.Shape_Number() == facing * 3 + 2, "rotating projectile uses a contiguous strip per facing");
+        Frame = 6;
+        Check(shot.Shape_Number() == facing * 3, "rotating animation wraps by global frame");
+        shell.AnimRate = 0;
+        Frame = 7;
+        Check(shot.Shape_Number() == facing * 3 + 1, "zero projectile AnimRate safely advances each frame");
+        shell.NoRotate = true;
+        Check(!shot.Shape_Number(), "AnimLength does not animate a nonrotating sprite");
+        shell.NoRotate = false;
+        shell.AnimHigh = 8;
+        shot.AnimFrame = 6;
+        Check(shot.Shape_Number() == 6, "native AnimLow and AnimHigh sequences retain priority");
+        Frame = oldFrame;
+    }
     VehicleOrder type("AE_HOST");
     WarheadTypeClass wh("AE_TEST");
     CCINIClass ini;
@@ -84,10 +141,46 @@ static void AttachmentChecks(HouseClass &owner)
     cursor.ReadKey(ini, "TEST", "Cursor.Attack");
     Check(cursor.Fits(9, true) && !cursor.Fits(8, true) && cursor.X == 12345 &&
         cursor.Y == 54321 && !cursor.Fits(4, false), "cursor checks both sprite ranges and hotspot");
+    ini.Put_String("MouseCursors", "Default", "44");
+    ini.Put_String("MouseCursors", "Move", "21,3,1,100,2");
+    ini.Put_String("MouseCursors", "OnlyMap", "50");
+    ini.Put_String("MouseCursors", "Broken", "1,0");
+    ini.Put_String(type.Name(), "Cursor.Move", "TestCursor");
+    ini.Put_String(type.Name(), "Cursor.NoMove", "OnlyMap");
+    ini.Put_String(type.Name(), "Cursor.Deploy", "GIDeploy");
+    ini.Put_String(type.Name(), "Cursor.NoDeploy", "Broken");
+    ini.Put_String(type.Name(), "Cursor.Enter", "Move");
+    ini.Put_String(type.Name(), "Cursor.NoEnter", "NoEnter");
+    ini.Put_String(type.Name(), "Cursor.Spy", "IvanBomb");
+    AresNamedCursor::ReadAll(*Rule, ini);
+    auto &actions = type.Cursors;
+    actions.Read(ini, type.Name(), false);
+    auto shape = [](AresCursorRef ref) -> AresCursor const & { return ref; };
+    Check(AresNamedCursor::At(0).Frame == 0 && Rule->EngineerDamageCursor.Frame == 299 &&
+        Rule->TakeVehicle.Frame == 89 && AresNamedCursor::At(AresNamedCursor::InfantryHeal).Frame == 355 &&
+        shape(actions.Deploy).Frame == 239 && !actions.NoDeploy.Id && !actions.Spy.Id,
+        "built-in cursors, protected Default, invalid count and building-only infiltration");
+    Check(shape(actions.Move) == cursor && shape(actions.Enter).Frame == 21 &&
+        shape(actions.NoEnter).Frame == 99 && shape(actions.NoMove).Fits(51, false) &&
+        !shape(actions.NoMove).Fits(51, true) && !shape(actions.Enter).Fits(101, true),
+        "cursor references resolve stock overrides and disable unavailable minimap frames");
+    AresActionCursors building{};
+    building.Read(ini, type.Name(), true);
+    CCINIClass overlay;
+    overlay.Put_String("MouseCursors", "TestCursor", "10,1,0,8");
+    AresNamedCursor::ReadAll(*Rule, overlay);
+    Check(shape(building.Spy).Frame == 204 && shape(actions.Move).Frame == 10 &&
+        shape(actions.Move).Fits(11, true) && shape(actions.Enter).Frame == 21,
+        "map cursor replacement updates existing references and preserves unrelated definitions");
     Check(AresIvan::Icon(13, true, 0, 0, 1) == 12 && AresIvan::Icon(13, false, 12, 0, 12) == 11 &&
         AresIvan::Icon(4, false, 4, 1, 3) == 3 && !AresIvan::Icon(1, false, 0, 1, 1),
         "short timers and odd frame sets never overrun the indicator");
     WeaponTypeClass tool("TEST");
+    ini.Put_String("TEST", "Cursor.AttackOutOfRange", "Detonate");
+    tool.AttackCursor.ReadKey(ini, "TEST", "Cursor.Attack");
+    tool.DistantCursor.ReadKey(ini, "TEST", "Cursor.AttackOutOfRange");
+    Check(shape(tool.AttackCursor).Frame == 10 && shape(tool.DistantCursor).Frame == 299,
+        "weapon cursors use separate near and distant references");
     ini.Put_String("TEST", "IvanBomb.DeathBomb", "yes");
     ini.Put_String("TEST", "IvanBomb.Detachable", "no");
     ini.Put_String("TEST", "IvanBomb.DetonateOnSell", "no");

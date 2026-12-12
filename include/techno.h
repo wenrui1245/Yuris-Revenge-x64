@@ -167,7 +167,7 @@ class TechnoClass : public RadioClass
 		StageClass CloakingDevice;
 		CDTimerClass<FrameTimerClass> CloakDelay;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		CDTimerClass<FrameTimerClass> SonarLock, WeaponLock;
+		CDTimerClass<FrameTimerClass> SonarLock, WeaponLock, SelfHealDelay;
 		void Apply_Hit_Effects(WarheadTypeClass const& wh, bool dealtDamage, bool healing, TechnoClass* source = nullptr);
 #endif
 
@@ -386,6 +386,9 @@ class TechnoClass : public RadioClass
 		virtual bool Can_Scatter(void) const;
 		virtual bool Is_In_Team(void) const;
 		virtual bool Should_Self_Heal_Now(void) const;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int Self_Heal_Amount() const;
+#endif
 		virtual bool Is_Voxel_Loaded(void) const;
 		virtual bool Is_Ready_To_Move(void) const;
 		virtual bool Is_Ready_To_Cloak(void) const;

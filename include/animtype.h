@@ -22,6 +22,11 @@ struct AnimRandomRange
 };
 
 class WarheadTypeClass;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+class WeaponTypeClass;
+class Random2Class;
+class Point2D;
+#endif
 class OverlayTypeClass;
 
 class AnimTypeClass : public ObjectTypeClass
@@ -36,6 +41,11 @@ class AnimTypeClass : public ObjectTypeClass
 		bool unknown_2A4;
 
 		double Damage;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int DamageDelay;
+		WeaponTypeClass * DamageWeapon;
+		int Damage_Tick(double &accum, bool terrain, bool inert) const;
+#endif
 		int Rate;
 		int Start;
 		int LoopStart;
@@ -45,6 +55,13 @@ class AnimTypeClass : public ObjectTypeClass
 		AnimTypeClass * Next;
 		int SpawnsParticle;
 		int NumParticles;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		struct ParticleScatter {
+			int Minimum, Maximum;
+			void Read(CCINIClass const &ini, char const *section);
+			Point2D Offset(Random2Class &random, int sector, double step) const;
+		} ParticleRange;
+#endif
 		int DetailLevel;
 		int TranslucencyDetailLevel;
 		AnimRandomRange RandomLoopDelay;

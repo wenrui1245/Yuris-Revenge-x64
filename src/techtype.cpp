@@ -77,12 +77,18 @@
 extern char DAT_00889F64[];
 
 #include "filesystem.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "shapeset.h"
+#endif
 
 // FUNCTION: GAMEMD 0x00710AF0
 TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	BASECLASS(ininame),
 	WalkRate(1),
 	IdleRate(0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AirRate(0),
+#endif
 	SpecialThreatValue(0),
 	MyEffectivenessCoefficient(0),
 	TargetEffectivenessCoefficient(0),
@@ -196,6 +202,7 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	BuildTime{-1, -1, -1, -1, -1, -1},
 	ParachuteAnim(nullptr),
+	PassengersBySize(true), Healing{0, 0, {1, 1, 1}, {1., 1., 1.}}, GroupAs{}, Cursors{},
 	HijackerEnterSound(-1), HijackerLeaveSound(-1), HijackerKillPilots(0),
 	HijackerAllowed(true), HijackerOneTime(false), HijackerBreakMindControl(true),
 	CanDrive(false), CanBeDriven(true), AnyOperator(false),
@@ -268,7 +275,7 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	AltCameoFilename(DAT_00889F64),
 	AltCameoData(NULL),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	Icon{},
+	Icon{}, Insignia{},
 #endif
 	AltCameoAllocated(false),
 	Rotation(0),
@@ -475,7 +482,7 @@ TechnoTypeClass::TechnoTypeClass(NoInitClass const & x) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ProductionRules(x),
 	Defence(x),
-	InitialPayload(x),
+	InitialPayload(x), Passengers(x),
 	Operators(x),
 #endif
 	VeteranAbilities(x),
@@ -678,6 +685,9 @@ int TechnoTypeClass::GetRefund(HouseClass * house, bool unknown) const
 // FUNCTION: GAMEMD 0x00712040
 void const * TechnoTypeClass::Get_Cameo_Data(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (PlayerPtr && AltCameoData && AresRequirements::SpyVeteran(*PlayerPtr, *this)) return AltCameoData;
+#endif
 	if (PlayerPtr != NULL && PlayerPtr->BarracksInfiltrated) {
 		if (Fetch_RTTI() == RTTI_INFANTRYTYPE && AltCameoData != NULL && IsTrainable) {
 			return(AltCameoData);
@@ -701,6 +711,7 @@ void const * TechnoTypeClass::Get_Cameo_Data(void) const
 bool TechnoTypeClass::Use_Alternate_Icon() const
 {
 	if (!IsTrainable || !PlayerPtr) return false;
+	if (AresRequirements::SpyVeteran(*PlayerPtr, *this)) return true;
 	const auto type = Fetch_RTTI();
 	return (PlayerPtr->BarracksInfiltrated && type == RTTI_INFANTRYTYPE)
 		|| (PlayerPtr->WarFactoryInfiltrated && !Naval &&
@@ -776,6 +787,10 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		IsTypeImmune = ini.Get_Bool(IniName, "TypeImmune", IsTypeImmune);
 		WalkRate = ini.Get_Int(IniName, "WalkRate", WalkRate);
 		IdleRate = ini.Get_Int(IniName, "IdleRate", IdleRate);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AirRate = ini.Get_Int(IniName, "AirRate", AirRate);
+		if (AirRate < 0) AirRate = 0;
+#endif
 		IsMoveToShroud = ini.Get_Bool(IniName, "MoveToShroud", IsMoveToShroud);
 		IsTrain = ini.Get_Bool(IniName, "IsTrain", IsTrain);
 		IsDoubleOwned = ini.Get_Bool(IniName, "DoubleOwned", IsDoubleOwned);
@@ -997,6 +1012,14 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		DesignatorRange = ini.Get_Int(IniName, "DesignatorRange", DesignatorRange);
 		InhibitorRange = ini.Get_Int(IniName, "InhibitorRange", InhibitorRange);
 		InitialPayload.Read(ini, *this);
+		Insignia.Read(ini, IniName);
+		Passengers.Read(ini, IniName);
+		if (Fetch_RTTI() == RTTI_UNITTYPE)
+			PassengersBySize = ini.Get_Bool(IniName, "Passengers.BySize", PassengersBySize);
+		Healing.Read(ini, IniName);
+		Cursors.Read(ini, IniName, Fetch_RTTI() == RTTI_BUILDINGTYPE);
+		if (ini.Is_Present(IniName, "GroupAs"))
+			ini.Get_String(IniName, "GroupAs", "", GroupAs, sizeof(GroupAs));
 		CanDrive = ini.Get_Bool(IniName, "CanDrive", CanDrive);
 		CanBeDriven = ini.Get_Bool(IniName, "CanBeDriven", CanBeDriven);
 		HijackerAllowed = ini.Get_Bool(IniName, "VehicleThief.Allowed", HijackerAllowed);
@@ -1442,6 +1465,8 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Load(IStream * stream)
 	ProductionRules.ClonedAt.Words.Clear();
 	InitialPayload.Types.Clear();
 	InitialPayload.Counts.Clear();
+	Passengers.Allowed.Words.Clear();
+	Passengers.Disallowed.Words.Clear();
 	Operators.Words.Clear();
 #endif
 	PrerequisiteOverride.Clear();
@@ -1456,9 +1481,12 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Load(IStream * stream)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// Discard raw list addresses before any nested read can fail.
 		new (&InitialPayload) AresPayload::Manifest();
+		Insignia.Reload();
+		new (&Passengers) AresPayload::Boarding();
 		new (&Operators) AresFactories::Mask();
 		if (FAILED(result = ProductionRules.Load(stream))) return result;
 		if (FAILED(result = InitialPayload.Load(stream))) return result;
+		if (FAILED(result = Passengers.Load(stream))) return result;
 		if (FAILED(result = Operators.Words.Load(stream))) return result;
 #endif
 		Swizzle_Pointer(&DeploysInto);
@@ -1574,6 +1602,7 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Save(IStream *stream, BOOL cleardirty
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (FAILED(result = ProductionRules.Save(stream))) return result;
 		if (FAILED(result = InitialPayload.Save(stream))) return result;
+		if (FAILED(result = Passengers.Save(stream))) return result;
 		if (FAILED(result = Operators.Words.Save(stream))) return result;
 #endif
 		Dock.Save(stream);
@@ -1735,6 +1764,15 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	Defence.CRC(crc);
 	crc(DesignatorRange); crc(InhibitorRange);
 	InitialPayload.CRC(crc);
+	crc(AirRate);
+	Passengers.Allowed.CRC(crc);
+	Passengers.Disallowed.CRC(crc);
+	crc(PassengersBySize);
+	crc(Healing.Interval);
+	crc(Healing.CombatDelay);
+	crc(Healing.Amount, sizeof(Healing.Amount));
+	crc(Healing.Limit, sizeof(Healing.Limit));
+	crc(GroupAs, int(strlen(GroupAs)));
 	Operators.CRC(crc);
 	crc(AnyOperator); crc(CanDrive); crc(CanBeDriven);
 	crc(HijackerAllowed); crc(HijackerOneTime); crc(HijackerBreakMindControl);
@@ -1994,12 +2032,69 @@ void TechnoTypeClass::Detach(AbstractClass const *target, bool all)
 {
 	BASECLASS::Detach(target, all);
 	if (all && target) ProductionRules.Detach(target);
-	if (all && target) InitialPayload.Detach(target);
+	if (all && target) {
+		InitialPayload.Detach(target);
+		if (Passengers.Allowed.Any()) Passengers.Allowed.DetachType(*target);
+		if (Passengers.Disallowed.Any()) Passengers.Disallowed.DetachType(*target);
+	}
 	if (all && target && Operators.Any()) Operators.DetachType(*target);
 	if (all && target) Conversion.Detach(target);
 	if (all && target == Requirements.ReversedAs) Requirements.ReversedAs = nullptr;
 	if (all && target == ParachuteAnim) ParachuteAnim = nullptr;
 	if (all && target == EMPSparkles) EMPSparkles = nullptr;
 	if (target == Effect.Animation) Effect.Animation = nullptr;
+}
+#endif
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void AresInsignia::Badge::Reload()
+{
+	Image = File[0] ? static_cast<ShapeSet const *>(FileSystem::LoadFile(File, false)) : nullptr;
+}
+
+void AresInsignia::Badge::Read(CCINIClass const &ini, const char *section, const char *fileKey, const char *frameKey)
+{
+	if (ini.Is_Present(section, fileKey)) {
+		char name[128];
+		ini.Get_String(section, fileKey, "", name, sizeof(name));
+		File[0] = 0;
+		if (name[0] && _stricmp(name, "<none>") && strlen(name) + 5 <= sizeof(File))
+			sprintf_s(File, "%s.shp", name);
+		Reload();
+	}
+	// Zero is reserved for "automatic", including for types not yet read from INI.
+	if (ini.Is_Present(section, frameKey)) {
+		int index = ini.Get_Int(section, frameKey, -1);
+		Frame = index >= 0 && index < INT_MAX ? index + 1 : 0;
+	}
+}
+
+int AresInsignia::Badge::Resolve(ShapeSet const *&image, int fallback) const
+{
+	const auto *chosen = Image ? Image : image;
+	int index = Frame ? Frame - 1 : (Image ? 0 : fallback);
+	if (chosen && index >= 0 && index < chosen->Get_Count()) {
+		image = chosen;
+		return index;
+	}
+	return image && fallback >= 0 && fallback < image->Get_Count() ? fallback : -1;
+}
+
+void AresInsignia::Read(CCINIClass const &ini, const char *section)
+{
+	Rookie.Read(ini, section, "Insignia.Rookie", "InsigniaFrame.Rookie");
+	Veteran.Read(ini, section, "Insignia.Veteran", "InsigniaFrame.Veteran");
+	Elite.Read(ini, section, "Insignia.Elite", "InsigniaFrame.Elite");
+	if (ini.Is_Present(section, "Insignia.ShowEnemy")) {
+		OverrideVisibility = true;
+		ShowEnemy = ini.Get_Bool(section, "Insignia.ShowEnemy", true);
+	}
+}
+
+void AresInsignia::Reload()
+{
+	Rookie.Reload();
+	Veteran.Reload();
+	Elite.Reload();
 }
 #endif

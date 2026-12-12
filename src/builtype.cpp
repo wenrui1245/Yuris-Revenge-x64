@@ -430,7 +430,7 @@ BuildingTypeClass::BuildingTypeClass(NoInitClass const & x) :
 	BASECLASS(x),
 	BuildupData(NULL),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	Fort(x), ExtraSupers(x),
+	Fort(x), ExtraSupers(x), Intelligence(x),
 	FactoryRules(x),
 	Prism(x),
 #endif
@@ -1219,6 +1219,7 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Fort.Read(ini, IniName);
 		AresSW::ReadProviders(ExtraSupers, ini, IniName);
+		Intelligence.Read(ini, IniName);
 		FactoryRules.Read(ini, IniName);
 		Prism.Read(ini, IniName, GraphicName);
 #endif
@@ -1570,6 +1571,7 @@ void BuildingTypeClass::Compute_CRC(CRCEngine & crc) const
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Fort.CRC(crc);
 	crc(ExtraSupers.Count());
+	Intelligence.CRC(crc);
 	for (int i = 0; i < ExtraSupers.Count(); ++i) crc(ExtraSupers[i]);
 	FactoryRules.CRC(crc);
 	Prism.CRC(crc);
@@ -1645,6 +1647,7 @@ HRESULT STDMETHODCALLTYPE BuildingTypeClass::Load(IStream * stream)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Fort.Occupiers.Words.Clear();
 	ExtraSupers.Clear();
+	Intelligence.Boons.Clear();
 	Clear_Foundation();
 	FactoryRules.Types.Words.Clear();
 	FactoryRules.Ignore.Words.Clear();
@@ -1652,6 +1655,7 @@ HRESULT STDMETHODCALLTYPE BuildingTypeClass::Load(IStream * stream)
 #endif
 	HRESULT result = TechnoTypeClass::Load(stream);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	new (&Intelligence.Boons) TypeList<TechnoTypeClass const *>();
 	// The raw object image can contain pointers from the saving process.
 	CustomFoundation = nullptr;
 	OccupyList = ExitList = nullptr;
@@ -1669,6 +1673,8 @@ HRESULT STDMETHODCALLTYPE BuildingTypeClass::Load(IStream * stream)
 		if (FAILED(result = FactoryRules.Load(stream))) return result;
 		if (FAILED(result = Prism.Load(stream))) return result;
 		if (FAILED(result = ExtraSupers.Load(stream))) return result;
+		if (FAILED(result = Intelligence.Boons.Load(stream))) return result;
+		for (int i = 0; i < Intelligence.Boons.Count(); ++i) Swizzle_Pointer(&Intelligence.Boons[i]);
 		if (FAILED(result = Load_Foundation(stream))) return result;
 #endif
 
@@ -1739,6 +1745,7 @@ HRESULT STDMETHODCALLTYPE BuildingTypeClass::Save(IStream * stream, BOOL cleardi
 	if (FAILED(result = FactoryRules.Save(stream))) return result;
 	if (FAILED(result = Prism.Targets.Words.Save(stream))) return result;
 	if (FAILED(result = ExtraSupers.Save(stream))) return result;
+	if (FAILED(result = Intelligence.Boons.Save(stream))) return result;
 	if (FAILED(result = Save_Foundation(stream))) return result;
 #endif
 	int count = DockingOffsets.Length();
@@ -2160,6 +2167,12 @@ void BuildingTypeClass::Detach(AbstractClass const *target, bool all)
 	TechnoTypeClass::Detach(target, all);
 	if (all && target) {
 		FactoryRules.Detach(target);
+		if (Intelligence.Boons.Count() && (target->RTTI == RTTI_UNITTYPE || target->RTTI == RTTI_INFANTRYTYPE ||
+			target->RTTI == RTTI_AIRCRAFTTYPE || target->RTTI == RTTI_BUILDINGTYPE)) {
+			// The same type can occur more than once in a weighted pool.
+			for (int i = 0; i < Intelligence.Boons.Count(); ++i)
+				if (Intelligence.Boons[i] == target) Intelligence.Boons[i] = nullptr;
+		}
 		Prism.Detach(target);
 		if (Fort.Occupiers.Any()) Fort.Occupiers.DetachType(*target);
 	}

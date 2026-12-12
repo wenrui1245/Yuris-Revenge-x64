@@ -13,6 +13,24 @@ class RulesClass;
 class HouseClass;
 
 namespace AresRequirements {
+enum VeteranMask : unsigned { InfantryRank = 1, VehicleRank = 2, NavalRank = 4, AircraftRank = 8, BuildingRank = 16 };
+struct SpyLab {
+    TypeList<TechnoTypeClass const *> Boons;
+    double Percentage;
+    int Amount, Outage, Delay, Weapon;
+    unsigned Veteran;
+    bool ResetRadar, RevealRadar, KeepRadar, RevealProduction, ResetWeapons, PermanentWeapon;
+    bool Fake, CustomBoons, GenerateOnCapture;
+    SpyLab() : Percentage(0), Amount(0), Outage(0), Delay(0), Weapon(-1), Veteran(0),
+        ResetRadar(false), RevealRadar(false), KeepRadar(false), RevealProduction(false),
+        ResetWeapons(false), PermanentWeapon(false), Fake(false), CustomBoons(false), GenerateOnCapture(false) {}
+    explicit SpyLab(NoInitClass const &x) : Boons(x) {}
+    void Read(CCINIClass const &ini, char const *key);
+    void CRC(CRCEngine &crc) const;
+    int StolenMoney(int available) const;
+};
+void PickBoon(BuildingClass &building, bool captured);
+bool SpyVeteran(HouseClass const &owner, TechnoTypeClass const &type);
 struct Group {
     char Name[64];
     int Start, Count;
@@ -21,12 +39,12 @@ struct Group {
 };
 struct Config {
     TypeList<int> Negative, Alternatives;
-    unsigned Theaters, Stolen, Owners, Forbidden, SpyTech;
+    unsigned Theaters, Stolen, Owners, Forbidden, SpyTech, LabRequired, LabForbidden;
     bool AllPlans, Permanent, CustomSpy;
     bool ReverseVictims, Reversible, UndoReverse;
     TechnoTypeClass const *ReversedAs;
     Config() : Theaters(~0u), Stolen(0), Owners(0), Forbidden(0), SpyTech(0),
-        AllPlans(false), Permanent(false), CustomSpy(false),
+        LabRequired(~0u), LabForbidden(0), AllPlans(false), Permanent(false), CustomSpy(false),
         ReverseVictims(false), Reversible(true), UndoReverse(false), ReversedAs(nullptr) {}
     explicit Config(NoInitClass const &x) : Negative(x), Alternatives(x) {}
     void Read(CCINIClass const &ini, TechnoTypeClass &type);

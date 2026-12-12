@@ -2215,7 +2215,11 @@ proceed:
 			return(RADIO_ATTACH);
 
 		case RADIO_DOCKING:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (from && Class->Has_Room(Cargo, from->Techno_Type_Class())) {
+#else
 			if (Class->Max_Passengers() > 0 && Cargo.How_Many() < Class->Max_Passengers()) {
+#endif
 				BASECLASS::Receive_Message(from, message, param);
 
 				if (!Locomotion->Is_Moving()) {
@@ -2238,7 +2242,11 @@ proceed:
 			if (Class->Max_Passengers() == 0 || from == NULL || !House->Is_Ally(from)) {
 				return(RADIO_STATIC);
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			return Class->Has_Room(Cargo, from->Techno_Type_Class()) ? RADIO_ROGER : RADIO_NEGATIVE;
+#else
 			return((Cargo.How_Many() < Class->Max_Passengers()) ? RADIO_ROGER : RADIO_NEGATIVE);
+#endif
 
 		case RADIO_UNLOADED:
 			if (Class->IsCarryall && Get_Mission() == MISSION_MOVE && IsTethered) {

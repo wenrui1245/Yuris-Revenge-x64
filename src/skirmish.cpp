@@ -9,6 +9,8 @@
 #include "../modern/game/skirmish_map_selection.h"
 #include "../modern/game/skirmish_seed.h"
 #include "ccfile.h"
+#include "ccini.h"
+#include "resources/resource_ids.h"
 #include "mplayer.h"
 #include <algorithm>
 #endif
@@ -228,6 +230,7 @@ inline int Skirmish_Spot_Limit(int count)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 namespace {
 struct SkirmishDialogContext {
+	bool allowMultiEngineer = false;
 	int result = -1;
 	std::optional<std::uint32_t> seed;
 };
@@ -504,7 +507,13 @@ allied:
 			Session.Options.FogOfWar = false;
 			Session.Options.BridgeDestruction = true;
 			Session.Options.HarvTruce = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			handle = GetDlgItem(window, IDC_MULTI_ENGINEER);
+			Session.Options.CrapEngineers = !context->allowMultiEngineer || !handle ||
+				SendMessage(handle, BM_GETCHECK, 0, 0) == BST_CHECKED;
+#else
 			Session.Options.CrapEngineers = false;
+#endif
 
 			if (MultiplayerMapPreview) {
 				delete MultiplayerMapPreview;
@@ -740,6 +749,12 @@ bool Skirmish_Mode_Dialog(std::optional<std::uint32_t> seed)
 {
 	SkirmishDialogContext context;
 	context.seed = seed;
+	{
+		CCINIClass ui;
+		CCFileClass file("UIMD.INI");
+		if (file.Is_Available() && ui.Load(file, false, false))
+			context.allowMultiEngineer = ui.Get_Bool("UISettings", "AllowMultiEngineer", false);
+	}
 	int& result = context.result;
 #else
 bool Skirmish_Mode_Dialog(void)
@@ -1105,6 +1120,14 @@ int __fastcall Skirmish_On_WM_INITDIALOG(HWND window, WPARAM wparam, LPARAM lpar
 		SendMessage(handle, 0x405, 1, Session.Options.UnitCount);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (auto *ctx = DialogData::Context<SkirmishDialogContext>(window); ctx && ctx->allowMultiEngineer) {
+		if (HWND option = GetDlgItem(window, IDC_MULTI_ENGINEER)) {
+			SendMessage(option, BM_SETCHECK, Rule->MultiEngineer ? BST_CHECKED : BST_UNCHECKED, 0);
+			ShowWindow(option, SW_SHOWNA);
+		}
+	}
+#endif
 	Session.Options.ShortGame = Session.Skirmish.ShortGame;
 	Session.Options.SWAllowed = Session.Skirmish.SuperWeaponsAllowed;
 	Session.Options.BuildOffAlly = Session.Skirmish.BuildOffAlly;

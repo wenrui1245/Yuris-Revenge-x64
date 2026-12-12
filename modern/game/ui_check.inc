@@ -45,6 +45,127 @@ static void InterfaceChecks()
     country.Read(ini, id);
     Check(!strcmp(country.screen, "custom.shp") && !strcmp(country.palette, "custom.pal") &&
         !strcmp(country.special, "Name:Special") && country.altFlag, "country loading and observer assets");
+    ini.Put_String(id, "LoadingTheme", "NATION");
+    ini.Put_String(id, "File.Taunt", "Taunts\\long%country~~.wav");
+    country.Read(ini, id);
+    country.Read(overlay, id);
+    AresUI::Name wav{};
+    Check(country.Taunt(1, wav) && !strcmp(wav, "Taunts\\long%country01.wav") &&
+        country.Taunt(8, wav) && !strcmp(wav, "Taunts\\long%country08.wav") &&
+        !country.Taunt(0, wav) && !country.Taunt(9, wav), "country taunts use literal paths and bounded IDs");
+    overlay.Put_String(id, "File.Taunt", "Taunts\\bad.wav");
+    country.Read(overlay, id);
+    Check(!country.Taunt(1, wav), "invalid taunt template defers to the stock sound");
+    {
+        ThemeClass music;
+        ini.Put_String("Themes", "1", "LOADING");
+        ini.Put_String("Themes", "2", "NUMLOAD");
+        ini.Put_String("Themes", "3", "NATION");
+        music.Init_Themes(ini);
+        Check(AresUI::LoadingTheme(music, country.loading, ui.loading) == 2 &&
+            AresUI::LoadingTheme(music, "UNKNOWN", ui.loading) == 1 &&
+            AresUI::LoadingTheme(music, "", "UNKNOWN") == 0 &&
+            AresUI::LoadingTheme(music, "none", nullptr) == THEME_NONE,
+            "loading music prefers country, falls back to side and stock, and honors mission silence");
+        music.Free_Themes();
+    }
+    {
+        constexpr auto section = "UISettings";
+        AresUI::MenuSettings menu;
+        ini.Put_String(section, "QuickExit", "yes");
+        ini.Put_String(section, "NetworkButton", "DISABLE");
+        ini.Put_String(section, "CampaignButton", "hide");
+        ini.Put_String(section, "WWOnlineButton", "invalid");
+        ini.Put_String(section, "MoviesAndCreditsButton", "credits");
+        ini.Put_String(section, "SkirmishButton", "SneakPeek");
+        ini.Put_String(section, "ViewCreditsButton", "message");
+        menu.Read(ini);
+        using A = AresUI::MenuAction;
+        Check(menu.quickExit && menu.actions[0] == A::Default && menu.actions[1] == A::Default &&
+            menu.actions[2] == A::Disable && menu.actions[3] == A::Credits && menu.actions[4] == A::Hide &&
+            menu.actions[5] == A::SneakPeek && menu.actions[8] == A::Message,
+            "front end menu actions are independent and case insensitive");
+        menu.Read(overlay);
+        Check(!menu.quickExit && menu.actions[4] == A::Default, "menu reload restores exit confirmation and defaults");
+
+        CampaignClass a("UIA"), b("UIB"), c("UIC"), d("UID");
+        strcpy(a.ScenarioName, "a.map");
+        strcpy(b.ScenarioName, "b.map");
+        strcpy(c.ScenarioName, "c.map");
+        strcpy(d.ScenarioName, "d.map");
+        ini.Put_String(section, "Campaign1", "UIA");
+        ini.Put_String(section, "Campaign2", "UIB");
+        ini.Put_String(section, "Campaign3", "UIC");
+        ini.Put_String(section, "Campaign3.Image", "third.shp");
+        ini.Put_String(section, "Campaign3.Subline", "TXT_THIRD");
+        ini.Put_String(section, "Campaign4", "UID");
+        ini.Put_String(section, "Campaign4.Image", "fourth.shp");
+        ini.Put_String(section, "Campaign4.Palette", "fourth.pal");
+        ini.Put_String(section, "Campaign4.Tooltip", "TXT_FOURTH");
+        CampaignSelection choices;
+        choices.Read(ini);
+        Check(choices.Count == 4 && choices.TopCount == 2 && !choices.List &&
+            choices.Pick(0x6ea) == CampaignClass::From_Name("UIA") &&
+            choices.Pick(0x6ec) == CampaignClass::From_Name("UIB") &&
+            choices.Pick(0x6eb) == CampaignClass::From_Name("UIC") &&
+            choices.Pick(0x6ed) == CampaignClass::From_Name("UID") &&
+            !strcmp(choices.Icons[2].tooltip, "TXT_THIRD") && !strcmp(choices.Icons[3].tooltip, "TXT_FOURTH") &&
+            !strcmp(choices.Icons[3].image, "fourth.shp") && !strcmp(choices.Icons[3].palette, "fourth.pal"),
+            "four campaign controls keep their own battles, palettes, shapes and tooltips");
+        ini.Put_String(section, "Campaign4", "no");
+        choices.Read(ini);
+        Check(choices.Count == 3 && choices.TopCount == 1 && choices.Pick(0x6ed) == CAMPAIGN_NONE,
+            "third campaign forms an upright triangle");
+        ini.Put_String(section, "Campaign3", "no");
+        ini.Put_String(section, "Campaign4", "UIA");
+        choices.Read(ini);
+        Check(choices.Count == 3 && choices.TopCount == 2 && choices.Pick(0x6eb) == CAMPAIGN_NONE &&
+            choices.Pick(0x6ed) == choices.Pick(0x6ea), "fourth campaign inverts triangle and permits duplicate battles");
+    }
+    {
+        UnitTypeClass hull("UIAMPH"), water("UIFLOAT");
+        CCINIClass config;
+        config.Put_String(hull.Name(), "WaterImage", water.Name());
+        Check(hull.Read_INI(config) && hull.WaterImage == &water, "WaterImage resolves an existing vehicle type");
+        SHPStruct sprite{};
+        sprite.Count = 1;
+        water.ImageData = &sprite;
+        hull.IsVoxel = water.IsVoxel = false;
+        Check(hull.Water_Art(LAND_WATER, false) == &water && !hull.Water_Art(LAND_WATER, true) &&
+            !hull.Water_Art(LAND_CLEAR, false) && !hull.Water_Art(LAND_BEACH, false),
+            "water art only replaces the vehicle off bridges on open water");
+        water.IsVoxel = true;
+        Check(!hull.Water_Art(LAND_WATER, false), "SHP vehicles reject voxel water art");
+        hull.IsVoxel = true;
+        Check(!hull.Water_Art(LAND_WATER, false), "missing water voxel retains the original vehicle");
+        water.IsVoxel = false;
+        Check(!hull.Water_Art(LAND_WATER, false), "voxel vehicles reject SHP water art");
+        hull.IsVoxel = false;
+        water.ImageData = nullptr;
+        Check(!hull.Water_Art(LAND_WATER, false), "missing water shape retains the original vehicle");
+        CCINIClass layer;
+        layer.Put_String(hull.Name(), "CanBeach", "yes");
+        Check(hull.Read_INI(layer) && hull.WaterImage == &water, "map overlays retain an omitted WaterImage");
+        const int before = UnitTypes.Count();
+        layer.Put_String(hull.Name(), "WaterImage", "UI_UNKNOWN");
+        Check(hull.Read_INI(layer) && !hull.WaterImage && UnitTypes.Count() == before,
+            "unknown WaterImage clears the override without creating a type");
+
+        UnitTypeClass saved("UIAMPHSAVE");
+        saved.WaterImage = &water;
+        IStream* stream = nullptr;
+        bool ok = SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) && SUCCEEDED(saved.Save(stream, FALSE));
+        saved.WaterImage = nullptr;
+        ok = ok && SUCCEEDED(stream->Seek({}, STREAM_SEEK_SET, nullptr)) && SUCCEEDED(saved.Load(stream)) &&
+            SUCCEEDED(Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(&water), &hull)) && SUCCEEDED(Swizzler.Reset());
+        if (stream) stream->Release();
+        Swizzler.Discard();
+        Check(ok && saved.WaterImage == &hull, "vehicle save restores the water art reference by identity");
+        saved.Detach(&hull, false);
+        Check(saved.WaterImage == &hull, "temporary detach preserves water art");
+        saved.Detach(&hull, true);
+        Check(!saved.WaterImage, "permanent detach releases water art");
+    }
     ini.Put_String(id, "CameoPalette", "unit.pal");
     ini.Put_String(id, "CameoPCX", "unit.pcx");
     ini.Put_String(id, "AltCameoPCX", "vet.pcx");

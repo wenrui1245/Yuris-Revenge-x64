@@ -2647,6 +2647,14 @@ void FootClass::AI(void)
 				return;
 			}
 			UnitClass * unit = (this == NULL) ? NULL : (RTTI == RTTI_UNIT) ? (UnitClass *)this : NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// A skipped airborne tick must not fall through to IdleRate or DeployToLand.
+			if (TClass->AirRate > 0 && Get_Height_AGL() > 0) {
+				if (Frame % TClass->AirRate == 0 && !IsBeingWarpedOut() && !IsWarpingIn() && !IsAttackedByLocomotor)
+					++TotalFramesWalked;
+				goto walked;
+			}
+#endif
 			if ((Locomotion->Is_Moving_Now() && !IsWarpingIn()) || (TarCom != NULL && Techno_Type_Class()->HoverAttack && unit != NULL && !unit->FUN_00746D80())) {
 				if (Frame % Techno_Type_Class()->WalkRate == 0 && !IsBeingWarpedOut() && !IsWarpingIn() && !IsAttackedByLocomotor) {
 					TotalFramesWalked++;

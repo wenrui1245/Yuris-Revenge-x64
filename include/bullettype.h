@@ -71,6 +71,9 @@ class BulletTypeClass : public ObjectTypeClass
 		unsigned char AnimLow;
 		unsigned char AnimHigh;
 		unsigned char AnimRate;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int AnimLength;
+#endif
 		bool Flat;
 
 		BulletTypeClass(NoInitClass const & x);

@@ -139,6 +139,7 @@ class ObjectClass : public AbstractClass
 		virtual TechnoTypeClass const * Techno_Type_Class(void) const;
 		__declspec( property( get=Techno_Type_Class) ) TechnoTypeClass const * TClass;
 		virtual ObjectTypeClass const * Class_Of(void) const {return(0);}
+		char const *Selection_Group() const;
 		bool Is_Type_Named(char const * name) const;
 		void Clear_Line_Trail(void);
 		bool Is_Infantry(void) const {return(Fetch_RTTI() == RTTI_INFANTRY);}

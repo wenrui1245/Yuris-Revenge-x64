@@ -405,10 +405,17 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 
 	Hide_Mouse();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AresUI::Name missionTheme{};
+#endif
 	{
 		CCINIClass ini;
 		CCFileClass file(name);
 		if (ini.Load(file, true, false)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Session.Type == GAME_NORMAL)
+				ini.Get_String("Basic", "LoadingTheme", "", missionTheme, sizeof missionTheme);
+#endif
 			VQType movie = ini.Get_VQType("Basic", "Intro", VQ_NONE);
 			if (movie == VQ_NONE) {
 				movie = ini.Get_VQType("Basic", "Brief", movie);
@@ -423,13 +430,16 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 	DebugString("Reading scenario: %s\n", name);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	const char* loadingSong = "LOADING";
+	const char* loadingSong = missionTheme;
+	const char* sideSong = nullptr;
 	if (Session.Type != GAME_NORMAL && Session.Players.Count() && Session.Players[0]) {
 		int country = Session.Players[0]->Get_Country();
-		if (country >= 0 && country < HouseTypes.Count() && HouseTypes[country])
-			loadingSong = AresUI::Song(AresUI::ForSide(HouseTypes[country]->Side).loading, loadingSong);
+		if (country >= 0 && country < HouseTypes.Count() && HouseTypes[country]) {
+			loadingSong = AresUI::ForCountry(country).loading;
+			sideSong = AresUI::ForSide(HouseTypes[country]->Side).loading;
+		}
 	}
-	Theme.Play_Song(Theme.From_Name(loadingSong));
+	Theme.Play_Song(AresUI::LoadingTheme(Theme, loadingSong, sideSong));
 #else
 	Theme.Play_Song(Theme.From_Name("LOADING"));
 #endif
@@ -2133,6 +2143,10 @@ again:
 
 	if (Session.Type != GAME_NORMAL && !is_mapgen) {
 		Multiplayer_Last_Minute_Fixups(ini.Get_Bool(BASIC, "Official", false));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	} else {
+		Scen->FUN_0068C050();
+#endif
 	}
 
 	Call_Back();
@@ -3649,26 +3663,15 @@ extern DynamicVectorClass<BuildingClass *> DAT_008B41E0;
 // FUNCTION: GAMEMD 0x0068C050
 void ScenarioClass::FUN_0068C050(void)
 {
-	TechnoTypeClass const * type = NULL;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	const int total = Rule->SecretInfantry.Count() + Rule->SecretUnits.Count() + Rule->SecretBuildings.Count();
+	// Preplaced labs must see the complete set of starting prerequisites.
 	for (int lab = 0; lab < DAT_008B41E0.Count(); ++lab) {
 		BuildingClass * building = DAT_008B41E0[lab];
-		if (building == NULL || building->Class->SecretInfantry != NULL ||
-			building->Class->SecretUnit != NULL || building->Class->SecretBuilding != NULL) continue;
-		building->SecretProduction = NULL;
-		if (total == 0) continue;
-		int pick = Scen->RandomNumber(0, total - 1);
-		if (pick < Rule->SecretInfantry.Count()) {
-			type = Rule->SecretInfantry[pick];
-		} else if ((pick -= Rule->SecretInfantry.Count()) < Rule->SecretUnits.Count()) {
-			type = Rule->SecretUnits[pick];
-		} else {
-			type = Rule->SecretBuildings[pick - Rule->SecretUnits.Count()];
-		}
-		building->SecretProduction = const_cast<TechnoTypeClass *>(type);
+		if (building && building->IsActive && !building->IsInLimbo)
+			AresRequirements::PickBoon(*building, false);
 	}
 #else
+	TechnoTypeClass const * type = NULL;
 	if (DAT_008B41E0.Count() > 0 && Rule->SecretSum > 0 && Rule->SecretSum >= DAT_008B41E0.Count()) {
 		DynamicVectorClass<int> choices;
 		for (int index = 0; index < Rule->SecretSum; index++) {

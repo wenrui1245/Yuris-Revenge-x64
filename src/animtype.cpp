@@ -26,6 +26,12 @@
 #include "swizzle.h"
 #include "tracker.h"
 #include "warhead.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "weapon.h"
+#include "_weapon.h"
+#include <cmath>
+#include <cstdlib>
+#endif
 
 // SYNTHETIC: GAMEMD 0x00427320 SYMBOL
 // _$E2
@@ -63,6 +69,32 @@ extern char DAT_00889F64[];
 void FUN_005F9710(char * name);
 void FUN_005F96B0(char * name, TheaterType theater);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void AnimTypeClass::ParticleScatter::Read(CCINIClass const &ini, char const *section)
+{
+	auto distance = [&](char const *key, int previous) {
+		char value[64];
+		if (!ini.Get_String(section, key, "", value, sizeof(value))) return previous;
+		char *end;
+		const double leptons = std::strtod(value, &end) * CELL_LEPTON;
+		// Bound the signed range before the random picker subtracts its endpoints.
+		if (end == value || *end || !std::isfinite(leptons) || std::abs(leptons) > INT_MAX / 4) return previous;
+		return int(std::round(leptons));
+	};
+	Minimum = distance("SpawnsParticle.RangeMinimum", Minimum);
+	Maximum = distance("SpawnsParticle.RangeMaximum", Maximum);
+	if (Maximum < Minimum) Maximum = Minimum;
+}
+
+Point2D AnimTypeClass::ParticleScatter::Offset(Random2Class &random, int sector, double step) const
+{
+	const int radius = std::abs(random(Minimum, Maximum));
+	const double fraction = random(0, INT_MAX - 1) * (1.0 / INT_MAX);
+	const double angle = (sector + fraction) * step;
+	return Point2D(int(radius * fastmath::cos(angle)), -int(radius * fastmath::sin(angle)));
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00427530
 AnimTypeClass::AnimTypeClass(char const * ininame) :
 	BASECLASS(ininame),
@@ -72,6 +104,9 @@ AnimTypeClass::AnimTypeClass(char const * ininame) :
 	MiddleFrameHeight(0),
 	unknown_2A4(false),
 	Damage(0.0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	DamageDelay(0), DamageWeapon(nullptr),
+#endif
 	Rate(1),
 	Start(0),
 	LoopStart(0),
@@ -81,6 +116,9 @@ AnimTypeClass::AnimTypeClass(char const * ininame) :
 	Next(NULL),
 	SpawnsParticle(-1),
 	NumParticles(0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ParticleRange{},
+#endif
 	DetailLevel(0),
 	TranslucencyDetailLevel(0),
 	RandomLoopDelay(),
@@ -343,6 +381,15 @@ bool AnimTypeClass::Read_INI(CCINIClass & ini)
 		}
 
 		Damage = ini.Get_Float(Name(), "Damage", Damage);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		DamageDelay = ini.Get_Int(Name(), "Damage.Delay", DamageDelay);
+		if (ini.Is_Present(Name(), "Weapon")) {
+			char weaponName[128];
+			ini.Get_String(Name(), "Weapon", "", weaponName, sizeof(weaponName));
+			const auto id = WeaponTypeClass::From_Name(weaponName);
+			DamageWeapon = unsigned(id) < unsigned(Weapons.Count()) ? Weapons[id] : nullptr;
+		}
+#endif
 		Start = ini.Get_Int(Name(), "Start", Start);
 		End = ini.Get_Int(Name(), "End", End);
 		LoopStart = ini.Get_Int(Name(), "LoopStart", LoopStart);
@@ -421,6 +468,9 @@ bool AnimTypeClass::Read_INI(CCINIClass & ini)
 			SpawnsParticle = ParticleTypeClass::From_Name(particle);
 		}
 		NumParticles = ini.Get_Int(Name(), "NumParticles", NumParticles);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ParticleRange.Read(ini, Name());
+#endif
 
 		Point2D random_rate = ini.Get_Point(Name(), "RandomRate", Point2D(-1, -1));
 		if (random_rate.X != -1) {
@@ -457,6 +507,9 @@ HRESULT STDMETHODCALLTYPE AnimTypeClass::Load(IStream * stream)
 		Swizzle_Pointer(&BounceAnim);
 		Swizzle_Pointer(&Spawns);
 		Swizzle_Pointer(&Warhead);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&DamageWeapon);
+#endif
 		Swizzle_Pointer(&TiberiumSpawnType);
 
 		if (!DemandLoad) {
@@ -513,6 +566,10 @@ void AnimTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(Shadow);
 	crc(MiddleFrameIndex);
 	crc(Damage);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(DamageDelay);
+	if (DamageWeapon) crc(DamageWeapon->Fetch_ID());
+#endif
 	crc(TiberiumChainReaction);
 	crc(Rate);
 	crc(Start);
@@ -522,6 +579,11 @@ void AnimTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(Report);
 	crc(StopSound);
 	crc(NumParticles);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(SpawnsParticle);
+	crc(ParticleRange.Minimum);
+	crc(ParticleRange.Maximum);
+#endif
 	crc(DetailLevel);
 	crc(TranslucencyDetailLevel);
 	crc(RandomLoopDelay.Min);
@@ -539,6 +601,9 @@ AnimTypeClass * AnimTypeClass::Find_Or_Make(char const * name)
 // FUNCTION: GAMEMD 0x00428C10
 void AnimTypeClass::Detach(AbstractClass const * target, bool all)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (all && DamageWeapon == target) DamageWeapon = nullptr;
+#endif
 	if (Next == target) {
 		Next = NULL;
 	}
@@ -618,3 +683,19 @@ void AnimTypeClass::Free_Image(void)
 // TEMPLATE: GAMEMD 0x00428F70
 // ?TFind_Or_Make@@YIPAVAnimTypeClass@@PBDABV?$DynamicVectorClass@PAVAnimTypeClass@@@@@Z
 template AnimTypeClass * TFind_Or_Make<AnimTypeClass>(char const *, DynamicVectorClass<AnimTypeClass *> const &);
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Called only when Graphic_Logic advances. Accum is already saved per animation.
+int AnimTypeClass::Damage_Tick(double &accum, bool terrain, bool inert) const
+{
+	if (!(Damage > 0)) return 0;
+	const int factor = terrain ? 5 : 1;
+	const bool delayed = DamageDelay > 0 && Damage >= 1;
+	accum += delayed ? 1.0 : Damage * factor;
+	if (inert || accum < (delayed ? DamageDelay : 1)) return 0;
+	const double points = delayed ? floor(Damage) * factor : accum;
+	const int result = points >= INT_MAX ? INT_MAX : int(points);
+	accum = delayed ? 0.0 : accum - result;
+	return result;
+}
+#endif

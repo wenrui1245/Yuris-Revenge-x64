@@ -8,9 +8,105 @@
 #include "filesystem.h"
 #include "_rules.h"
 #include "rules.h"
+#include "mouse.h"
 #include "warhead.h"
 #include <cstdio>
 #include <cstring>
+
+AresCursor const &AresNamedCursor::At(int index)
+{
+    static constexpr AresCursor empty{};
+    return Rule && index >= 0 && index < Rule->MouseCursors.Count() ? Rule->MouseCursors[index].Shape : empty;
+}
+
+int AresNamedCursor::Find(RulesClass const &rules, char const *name)
+{
+    if (!name || !*name) return -1;
+    // Name lookup only when a definition or explicit reference is read, never on mouse movement.
+    for (int i = 0; i < rules.MouseCursors.Count(); ++i)
+        if (!_strnicmp(name, rules.MouseCursors[i].Name, 32)) return i;
+    return -1;
+}
+
+void AresNamedCursor::ReadAll(RulesClass &rules, CCINIClass const &ini)
+{
+    // Ares 3.0p1 extras/MouseCursors.txt. Preserve unused native slots for direct indexing.
+    static char const *const names[] = {
+        "Default", "MoveN", "MoveNE", "MoveE", "MoveSE", "MoveS", "MoveSW",
+        "MoveW", "MoveNW", "NoMoveN", "NoMoveNE", "NoMoveE", "NoMoveSE", "NoMoveS",
+        "NoMoveSW", "NoMoveW", "NoMoveNW", "Select", "Move", "NoMove", "Attack",
+        "AttackOutOfRange", "", "DesolatorDeploy", "", "Enter", "NoEnter", "Deploy",
+        "NoDeploy", "", "Sell", "SellUnit", "NoSell", "Repair", "EngineerRepair",
+        "NoRepair", "", "Disguise", "IvanBomb", "MindControl", "RemoveSquid", "Crush",
+        "SpyTech", "SpyPower", "", "GIDeploy", "", "Paradrop", "",
+        "", "LightningStorm", "Detonate", "Demolish", "Nuke", "", "Power",
+        "", "IronCurtain", "Chronosphere", "Disarm", "Disallowed", "Scroll", "ScrollESW",
+        "ScrollSW", "ScrollNSW", "ScrollNW", "ScrollNEW", "ScrollNE", "ScrollNES", "ScrollES",
+        "", "AttackMove", "", "InfantryAbsorb", "NoMindControl", "", "",
+        "", "Beacon", "ForceShield", "NoForceShield", "GeneticMutator", "AirStrike", "PsychicDominator",
+        "PsychicReveal", "SpyPlane", "Tote", "EngineerDamage", "TogglePower", "NoTogglePower", "InfantryHeal",
+        "UnitRepair", "TakeVehicle", "Sabotage", "RepairTrench",
+    };
+    static_assert(sizeof(names) / sizeof(*names) == RepairTrench + 1);
+    static constexpr int aliases[] = {54, 51, 55, 60, -1, 33, 25, 25, 33};
+    auto &table = rules.MouseCursors;
+    if (!table.Count()) {
+        if (!table.Resize(RepairTrench + 1)) return;
+        for (int i = 0; i <= RepairTrench; ++i) {
+            AresNamedCursor entry{};
+            std::strcpy(entry.Name, names[i]);
+            const int source = i < Tote ? i : aliases[i - Tote];
+            entry.Shape = source < 0 ? AresCursor{355, 1, 0, -1, -1, 12345, 12345}
+                : MouseClass::Stock_Cursor(source);
+            if (!table.Add(entry)) { table.Clear(); return; }
+        }
+    }
+    if (table.Count() <= RepairTrench) return;
+    if (auto *section = ini.Find_Section("MouseCursors")) {
+        for (auto *p = section->EntryList.First(); p && p->Is_Valid(); p = p->Next()) {
+            if (!p->Entry || !*p->Entry || std::strlen(p->Entry) > 31) continue;
+            int id = Find(rules, p->Entry);
+            if (!id) continue; // Default cannot be changed.
+            AresCursor shape{};
+            shape.Read(ini, p->Entry);
+            if (shape.Count <= 0 || shape.Frame < 0 || shape.Rate < 0) continue;
+            if (id < 0) {
+                AresNamedCursor entry{};
+                std::strcpy(entry.Name, p->Entry);
+                id = table.Count();
+                if (!table.Add(entry)) return;
+            }
+            table[id].Shape = shape;
+            table[id].Changed = true;
+        }
+    }
+    rules.TakeVehicle = table[TakeVehicle].Shape;
+    rules.EngineerDamageCursor = table[EngineerDamage].Shape;
+}
+
+void AresCursorRef::Read(CCINIClass const &ini, char const *name)
+{
+    if (!Rule) return;
+    if (!Rule->MouseCursors.Count()) AresNamedCursor::ReadAll(*Rule, ini);
+    Id = AresNamedCursor::Find(*Rule, name) + 1;
+}
+
+void AresCursorRef::ReadKey(CCINIClass const &ini, char const *section, char const *key)
+{
+    char name[64];
+    if (ini.Get_String(section, key, "", name, sizeof(name))) Read(ini, name);
+}
+
+void AresActionCursors::Read(CCINIClass const &ini, char const *section, bool building)
+{
+    Move.ReadKey(ini, section, "Cursor.Move");
+    NoMove.ReadKey(ini, section, "Cursor.NoMove");
+    Deploy.ReadKey(ini, section, "Cursor.Deploy");
+    NoDeploy.ReadKey(ini, section, "Cursor.NoDeploy");
+    Enter.ReadKey(ini, section, "Cursor.Enter");
+    NoEnter.ReadKey(ini, section, "Cursor.NoEnter");
+    if (building) Spy.ReadKey(ini, section, "Cursor.Spy");
+}
 
 void AresCursor::Read(CCINIClass const &ini, char const *name)
 {
@@ -37,8 +133,10 @@ void AresCursor::ReadKey(CCINIClass const &ini, char const *section, char const 
 
 bool AresCursor::Fits(int frames, bool miniMode) const
 {
-    if (Rate < 0 || Frame < 0 || Count <= 0 || Frame > frames - Count) return false;
-    return !miniMode || Mini == -1 || (Mini >= 0 && MiniCount > 0 && Mini <= frames - MiniCount);
+    if (frames <= 0 || Rate < 0 || Frame < 0 || Count <= 0 || Frame > frames - Count) return false;
+    if (!miniMode) return true;
+    const int count = MiniCount == -1 ? 1 : MiniCount;
+    return Mini >= 0 && count > 0 && Mini <= frames - count;
 }
 
 void AresIvan::Read(CCINIClass const &ini, char const *name)

@@ -9,6 +9,8 @@ static void RequirementsChecks(RulesClass &rules)
     Session.Type = GAME_SKIRMISH;
     Scen->Theater = THEATER_SNOW;
     HouseTypeClass home("RQHOME"), foreign("RQAUX");
+    SuperWeaponTypeClass stolenPower("RQPOWER"), extraPower("RQEXTRA");
+    stolenPower.RechargeTime = extraPower.RechargeTime = 90;
     HouseClass owner(&home), rival(&foreign);
     owner.IsHuman = true;
     owner.Control.TechLevel = 10;
@@ -37,9 +39,81 @@ static void RequirementsChecks(RulesClass &rules)
     Check(!available(), "all stolen technologies including bit 31 are required");
     ini.Put_String(plans.Name(), "SpyEffect.Custom", "yes");
     ini.Put_String(plans.Name(), "SpyEffect.StolenTechIndex", "31");
+    ini.Put_String(plans.Name(), "SpyEffect.StolenMoneyPercentage", "75%");
+    ini.Put_Int(plans.Name(), "SpyEffect.StolenMoneyAmount", 10000);
+    ini.Put_Int(plans.Name(), "SpyEffect.PowerOutageDuration", 120);
+    ini.Put_Int(plans.Name(), "SpyEffect.SabotageDelay", 45);
+    ini.Put_String(plans.Name(), "SpyEffect.RevealRadar", "yes");
+    ini.Put_String(plans.Name(), "SpyEffect.RevealProduction", "yes");
+    ini.Put_String(plans.Name(), "SpyEffect.NavalVeterancy", "yes");
+    ini.Put_String(plans.Name(), "SpyEffect.AircraftVeterancy", "yes");
+    ini.Put_String(plans.Name(), "SpyEffect.BuildingVeterancy", "yes");
+    ini.Put_String(plans.Name(), "SpyEffect.SuperWeapon", stolenPower.Name());
+    ini.Put_String(plans.Name(), "SpyEffect.ResetSuperweapons", "yes");
     plans.Requirements.Read(ini, plans);
-    BuildingClass source(&plans, &rival);
+    plans.Intelligence.Read(ini, plans.Name());
+    plans.IsRadar = true;
+    rival.Credits = 20000;
+    owner.Credits = 0;
+    // This headless fixture has neither palette converters nor a terrain cell for animation redraw.
+    struct SpyTarget final : BuildingClass {
+        using BuildingClass::BuildingClass;
+        int FlashFrames = 0;
+        void Clicked_As_Target(int frames) override { FlashFrames = frames; }
+    } source(&plans, &rival);
+    first.ExtraSupers.Add(extraPower.HeapID);
+    source.Upgrades[0] = &first;
+    source.UpgradeLevel = 1;
+    auto &reset = *rival.SuperWeapon[extraPower.HeapID];
+    auto &gift = *owner.SuperWeapon[stolenPower.HeapID];
+    reset.Grant(false, false, false);
+    reset.Forced_Charge();
     source.Infiltrate(&owner);
+    source.Upgrades[0] = nullptr;
+    source.UpgradeLevel = 0;
+    Check(rival.Credits == 10000 && owner.Credits == 10000 && rival.PowerBlackoutTimer.Value() == 120 &&
+        source.IsGoingToBlow && source.CountDown.Value() == 45 && source.FlashFrames == 22,
+        "spy combines capped money, blackout and C4 with target feedback");
+    Check(gift.IsReady && gift.IsOneTime && !reset.IsReady && reset.Control.Value() == 90,
+        "spy grants charged one-shot power and resets additional upgrade powers");
+    Check((source.SpiedBy & owner.Spy_Mask()) && (rival.RadarSpied & owner.Spy_Mask()) &&
+        owner.SpyVeterancy == (AresRequirements::NavalRank | AresRequirements::AircraftRank | AresRequirements::BuildingRank),
+        "radar, production and independent trainable categories combine");
+    plans.Intelligence.PermanentWeapon = true;
+    source.Infiltrate(&owner);
+    Check(!gift.IsReady && !gift.IsOneTime && !gift.NeedsBuilding && owner.Credits == 17500 &&
+        rival.RadarSources[owner.HeapID] == 1, "percentage below cap, repeat radar and permanent uncharged power");
+    {
+        BuildingTypeClass backup("RQBACK");
+        backup.IsRadar = backup.Requirements.CustomSpy = backup.Intelligence.RevealRadar = true;
+        BuildingClass secondRadar(&backup, &rival);
+        secondRadar.Infiltrate(&owner);
+        secondRadar.Clear_Radar_Viewers();
+        Check((rival.RadarSpied & owner.Spy_Mask()) && rival.RadarSources[owner.HeapID] == 1,
+            "losing one of two distinct radar sources keeps the remaining link");
+    }
+    source.Clear_Radar_Viewers();
+    Check(!(rival.RadarSpied & owner.Spy_Mask()) && source.SpiedBy, "production intelligence is independent of radar");
+    plans.Intelligence.Percentage = 0;
+    plans.Intelligence.KeepRadar = true;
+    source.Infiltrate(&owner);
+    source.Clear_Radar_Viewers();
+    Check(rival.Credits == 0 && owner.Credits == 20000 && (rival.RadarSpied & owner.Spy_Mask()),
+        "fixed theft respects remaining funds and retained radar survives removal");
+    {
+        VehicleOrder boat("RQBOAT");
+        boat.IsTrainable = true;
+        boat.Naval = true;
+        {
+            Queue order(owner, boat);
+            Check(order.factory.Get_Object()->Veterancy.Is_Veteran(), "spy trains newly ordered ships");
+        }
+        boat.IsTrainable = false;
+        Check(!AresRequirements::SpyVeteran(owner, boat), "nontrainable types ignore spy veterancy");
+        boat.Naval = false;
+        boat.IsTrainable = true;
+        Check(!AresRequirements::SpyVeteran(owner, boat), "naval spy training excludes land vehicles");
+    }
     Check(owner.StolenTechs == 0x80000001u && available(), "custom infiltration unlocks multiple stolen technology requirements");
     owner.ABQuantity.Clear();
     owner.ABQuantity.Increment(first.HeapID);
@@ -128,6 +202,73 @@ static void RequirementsChecks(RulesClass &rules)
     Check(AresRequirements::Reverse(grinder, miner) && AresRequirements::Reversed(owner, plans),
         "reverse as can grant a building blueprint");
     AresRequirements::Undo(owner);
+
+    AircraftTypeClass plane("RQPLANE");
+    BuildingTypeClass labType("RQLAB");
+    CCINIClass labs;
+    labs.Put_String(labType.Name(), "SecretLab", "yes");
+    labs.Put_String(labType.Name(), "SecretLab.PossibleBoons", "RQPLANE,RQWORKER");
+    labs.Put_String(plane.Name(), "SecretLab.RequiredHouses", home.Name());
+    labs.Put_String(worker.Name(), "SecretLab.ForbiddenHouses", home.Name());
+    plane.Requirements.Read(labs, plane);
+    worker.Requirements.Read(labs, worker);
+    worker.Level = plane.Level = -1;
+    Check(labType.Read_INI(labs) && labType.Intelligence.Boons.Count() == 2, "per-lab pool accepts aircraft");
+    {
+        IStream *pool = nullptr;
+        TypeList<TechnoTypeClass const *> restored;
+        bool ok = SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &pool)) &&
+            SUCCEEDED(labType.Intelligence.Boons.Save(pool)) && SUCCEEDED(pool->Seek({}, STREAM_SEEK_SET, nullptr)) &&
+            SUCCEEDED(restored.Load(pool)) && restored.Count() == 2;
+        if (ok) {
+            Swizzle_Pointer(&restored[0]);
+            Swizzle_Pointer(&restored[1]);
+            ok = SUCCEEDED(Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(&plane), &plane)) &&
+                SUCCEEDED(Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(&worker), &worker)) &&
+                SUCCEEDED(Swizzler.Reset()) && restored[0] == &plane && restored[1] == &worker;
+        }
+        Check(ok, "mixed lab boons restore ordered type references after load");
+        Swizzler.Discard();
+        if (pool) {
+            restored.Clear();
+            ULARGE_INTEGER truncated{};
+            truncated.QuadPart = sizeof(int) + sizeof(TechnoTypeClass const *);
+            Check(SUCCEEDED(pool->SetSize(truncated)) && SUCCEEDED(pool->Seek({}, STREAM_SEEK_SET, nullptr)) &&
+                FAILED(restored.Load(pool)) && !restored.Count(), "truncated lab pools discard all partial entries");
+            pool->Release();
+        }
+    }
+    BuildingClass lab(&labType, &owner);
+    lab.IsActive = true;
+    lab.IsInLimbo = false;
+    owner.SecretLabs.Add(&lab);
+    home.IsMultiplayPassive = true;
+    AresRequirements::PickBoon(lab, false);
+    Check(!lab.BoonPicked && !lab.SecretProduction, "passive lab defers its first assignment");
+    home.IsMultiplayPassive = false;
+    AresRequirements::PickBoon(lab, true);
+    Check(lab.SecretProduction == &plane && BuildingIndex::HasBoon(&owner, &plane) &&
+        owner.Can_Build(&plane, false, false) > 0, "lab filters countries and grants aircraft at pick time");
+    owner.SecretLabs.Delete(&lab);
+    lab.House = &rival;
+    rival.SecretLabs.Add(&lab);
+    BuildingIndex::Synchronize(&lab);
+    AresRequirements::PickBoon(lab, true);
+    Check(lab.SecretProduction == &plane && !BuildingIndex::HasBoon(&owner, &plane) &&
+        BuildingIndex::HasBoon(&rival, &plane), "default boon transfers without rechecking countries");
+    labType.Intelligence.GenerateOnCapture = true;
+    AresRequirements::PickBoon(lab, true);
+    Check(lab.SecretProduction == &worker && !BuildingIndex::HasBoon(&rival, &plane) &&
+        BuildingIndex::HasBoon(&rival, &worker), "capture regeneration removes stale technology");
+    rival.Buildings.Add(&lab);
+    BuildingIndex::Rebuild();
+    Check(BuildingIndex::HasBoon(&rival, &worker), "post-load rebuild restores a boon without rerolling");
+    rival.Buildings.Delete(&lab);
+    lab.IsInLimbo = true;
+    BuildingIndex::Synchronize(&lab);
+    Check(!BuildingIndex::HasBoon(&rival, &worker), "removed labs revoke their boons");
+    rival.SecretLabs.Delete(&lab);
+    lab.House = &owner;
 
     IStream *stream = nullptr;
     LARGE_INTEGER zero{};

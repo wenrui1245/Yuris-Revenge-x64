@@ -2,6 +2,9 @@
 // Copyright 2026 Yuri's Revenge x64 contributors
 #pragma once
 
+#include "theme.hh"
+
+class ThemeClass;
 class CCINIClass;
 class ConvertClass;
 class Surface;
@@ -23,8 +26,28 @@ struct Side {
 
 struct Country {
 	bool altFlag;
-	Name screen, palette, title, special, brief, color, observer, flag;
+	Name screen, palette, title, special, brief, color, observer, flag, loading, taunt;
+	bool Taunt(int number, Name& filename) const;
 	void Read(const CCINIClass& ini, const char* section);
+};
+
+enum class MenuAction { Default, Disable, Hide, Message, Credits, SneakPeek };
+struct MenuSettings {
+	static constexpr int Count = 9;
+	MenuAction actions[Count]{};
+	bool quickExit = false;
+	static const char* const Keys[Count];
+	void Read(const CCINIClass& ini);
+};
+
+struct CampaignIcon {
+	Name image, palette, subline, tooltip;
+	int sound;
+	ConvertClass* drawer;
+	static constexpr int IDs[4] = { 0x6ea, 0x6ec, 0x6eb, 0x6ed };
+	static constexpr int Slot(int id) {
+		return id == IDs[0] ? 0 : id == IDs[1] ? 1 : id == IDs[2] ? 2 : id == IDs[3] ? 3 : -1;
+	}
 };
 
 struct Cameo {
@@ -38,6 +61,7 @@ const Country& ForCountry(int id);
 int Style(int id);
 bool Yuri(int id);
 const char* Asset(const char* custom, const char* fallback, bool palette = false);
+ThemeType LoadingTheme(const ThemeClass& music, const char* preferred, const char* side);
 const char* Song(const char* custom, const char* fallback);
 void ResetAssets();
 void PrepareSide(int id);

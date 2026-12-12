@@ -7,6 +7,7 @@
 
 class BuildingClass;
 class HouseClass;
+class TechnoTypeClass;
 
 namespace BuildingIndex {
 std::map<int, BuildingClass*> const& Forwarders();
@@ -22,6 +23,7 @@ void Clear();
 void Rebuild();
 unsigned FactoryCountries(HouseClass const* owner, RTTIType type, bool naval);
 bool HasUpgrade(HouseClass const* owner, int type);
+bool HasBoon(HouseClass const* owner, TechnoTypeClass const* type);
 Candidate NextProvider(HouseClass const* owner, bool academy, std::uint64_t after);
 Candidate NextWall(HouseClass const* owner, std::uint64_t after);
 std::uint64_t LastToken();

@@ -224,7 +224,10 @@ bool Hardware_Device()
 bool Enabled(const char* name)
 {
     char value[2]{};
-    return GetEnvironmentVariableA(name, value, sizeof value) == 1 && value[0] == '1';
+    const DWORD length = GetEnvironmentVariableA(name, value, sizeof value);
+    // Use the hardware path by default. Preserve the explicit software
+    // reference switches for per-layer diagnostics.
+    return length == 0 || (length == 1 && value[0] == '1');
 }
 
 bool Sprites_Enabled()

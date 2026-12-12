@@ -120,6 +120,7 @@ RWStructuredBuffer<uint> colorDepth : register(u0);
 RWStructuredBuffer<uint> warpSnapshot : register(u1);
 
 uint SceneAlpha(uint offset) {
+    if (nativePlanes & 4u) return 127u;
     if (nativePlanes != 0u) return baseAlpha.Load(int3(offset % width, offset / width, 0));
     return alphas[offset];
 }
@@ -1038,7 +1039,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
             || (planes.depth.empty() ? (planes.depthContent && planes.depthContent->Area()) : planes.depth.size() != count)
             || (planes.depthContent && !IsValidSceneRect(*planes.depthContent, input.width, input.height))
             || !IsValidSceneRect(planes.world, input.width, input.height)
-            || (planes.alphaSource ? !planes.alpha.empty() : planes.alpha.size() != count)
+            || (!planes.alpha.empty() && (planes.alphaSource || planes.alpha.size() != count))
             || planes.pitch < input.width * sizeof(unsigned short)
             || planes.pitch > (std::numeric_limits<UINT>::max)()) return false;
         const auto& changes = planes.changes;
@@ -1295,6 +1296,7 @@ struct Dx11SpriteRaster::State {
     ScenePlane baseColor, baseDepth, baseAlpha;
     ComPtr<ID3D11Texture2D> scrollScratch;
     bool farDepth = false;
+    bool neutralAlpha = false;
     bool externalAlpha = false;
     std::uint64_t nativeSceneRevision = 0;
     InputBuffer commands;
@@ -1467,13 +1469,14 @@ struct Dx11SpriteRaster::State {
         };
         if (move.planes & ScenePlaneScroll::Color) copy(baseColor);
         if ((move.planes & ScenePlaneScroll::Depth) && !farDepth) copy(baseDepth);
-        if ((move.planes & ScenePlaneScroll::Alpha) && !external && !externalAlpha) copy(baseAlpha);
+        if ((move.planes & ScenePlaneScroll::Alpha) && !external && !externalAlpha && !neutralAlpha) copy(baseAlpha);
         return true;
     }
 
     bool RestoreNativeScene(ID3D11DeviceContext& context, const SpriteRasterInput& input)
     {
         const bool external = input.planes.alphaSource != nullptr;
+        const bool constantAlpha = !external && input.planes.alpha.empty();
         const bool clearDepth = input.planes.depth.empty();
         if (!baseColor.Matches(input.width, input.height)) {
             // Invalidate before replacing any member. A failed resize can leave
@@ -1485,7 +1488,7 @@ struct Dx11SpriteRaster::State {
         if (!clearDepth && !baseDepth.Ensure(*device.Get(), input.width, input.height, true)) return false;
         // A shroud source replaces only alpha. Do not discard the two other
         // resident textures if CPU alpha is needed again or allocation fails.
-        if (!external && !baseAlpha.Ensure(*device.Get(), input.width, input.height)) return false;
+        if (!external && !constantAlpha && !baseAlpha.Ensure(*device.Get(), input.width, input.height, true)) return false;
         const auto& planes = input.planes;
         const auto& changes = planes.changes;
         const ScenePlaneRect full{0, 0, input.width, input.height};
@@ -1493,7 +1496,7 @@ struct Dx11SpriteRaster::State {
         const bool same = changes.revision && changes.revision == nativeSceneRevision;
         const bool incremental = changes.revision && nativeSceneRevision
             && changes.previousRevision == nativeSceneRevision
-            && (same || !changes.scroll.planes || ScrollPlanes(context, changes.scroll, external));
+            && (same || !changes.scroll.planes || ScrollPlanes(context, changes.scroll, external || constantAlpha));
         if (!same) {
             const auto& color = changes.color;
             if (!incremental || !color.patches || !color.patches->SubmitSparse(color, [&](ScenePlaneRect box) {
@@ -1509,12 +1512,22 @@ struct Dx11SpriteRaster::State {
                 incremental && !farDepth ? changes.depth : ScenePlaneDamage(full));
         }
         farDepth = clearDepth;
-        if (!external && (!same || externalAlpha)) {
-            const auto damage = incremental && !externalAlpha ? changes.alpha : ScenePlaneDamage(full);
+        if (!external && !constantAlpha && (!same || externalAlpha || neutralAlpha)) {
+            // The first edit after implicit neutral alpha is relative to 127,
+            // never to the stale contents of a texture retained across a switch.
+            bool delta = incremental && !externalAlpha && !same;
+            if (delta && neutralAlpha) {
+                if (baseAlpha.target && changes.alpha.Area()) {
+                    constexpr float neutral[4]{127.0f};
+                    context.ClearRenderTargetView(baseAlpha.target.Get(), neutral);
+                } else delta = false;
+            }
+            const auto damage = delta ? changes.alpha : ScenePlaneDamage(full);
             const auto upload = [&](ScenePlaneRect box) { baseAlpha.Upload(context, planes.alpha.data(), stride, box); };
             if (!damage.patches || !damage.patches->SubmitSparse(damage, upload)) upload(damage);
         }
         externalAlpha = external;
+        neutralAlpha = constantAlpha;
         nativeSceneRevision = changes.revision;
         return true;
     }
@@ -1617,7 +1630,8 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
 
     BatchConstants constants{input.width, input.height,
         RoundUpGroups(input.width, PixelsPerThread), static_cast<UINT>(input.bytes.size_bytes()),
-        static_cast<UINT>(input.tables.size()), input.planes.color ? (batch.farDepth ? 3u : 1u) : 0u, 0, 0, {},
+        static_cast<UINT>(input.tables.size()),
+        input.planes.color ? 1u | (batch.farDepth ? 2u : 0u) | (batch.neutralAlpha ? 4u : 0u) : 0u, 0, 0, {},
         input.planes.color ? 1u : 0u, 0};
 
     ID3D11ShaderResourceView* views[] = {
@@ -1627,7 +1641,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
         batch.bins.srv.Get(), batch.binIndices.srv.Get(), projected,
         input.planes.color ? batch.baseColor.view.Get() : nullptr,
         input.planes.color && !batch.farDepth ? batch.baseDepth.view.Get() : nullptr,
-        externalAlpha ? externalAlpha : (input.planes.color ? batch.baseAlpha.view.Get() : nullptr),
+        externalAlpha ? externalAlpha : (input.planes.color && !batch.neutralAlpha ? batch.baseAlpha.view.Get() : nullptr),
         nullptr, nullptr,
         input.radar ? batch.radar.ground.Get() : nullptr, input.radar ? batch.radar.points.srv.Get() : nullptr,
         chrono ? input.chrono.source : nullptr, chrono ? batch.chronoSine.srv.Get() : nullptr,

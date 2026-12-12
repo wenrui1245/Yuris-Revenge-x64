@@ -81,7 +81,8 @@ bool Render(ID3D11Device& device, ID3D11DeviceContext& context, Surface& visible
     for (std::size_t i = 0; i < expected.size(); ++i) {
         const auto pixel = static_cast<const unsigned*>(mapped.pData)[i];
         const unsigned depth = expectedDepth ? (*expectedDepth)[i] : i / Width < top ? 0xffff : Z;
-        if (pixel == (depth << 16 | expected[i]) && (mask || published.alpha[i] ==
+        const unsigned alpha = published.alpha.empty() ? 127u : published.alpha[i];
+        if (pixel == (depth << 16 | expected[i]) && (mask || alpha ==
             (expectedAlpha ? (*expectedAlpha)[i] : 0))) continue;
         std::fprintf(stderr, "bad RGB565/Z/alpha at %zu,%zu: %08x vs %04x/%04x\n",
             i % Width, i / Width, pixel, expected[i], depth);

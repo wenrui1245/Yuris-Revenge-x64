@@ -171,7 +171,8 @@ protected:
 
 // Borrowed through Render. Color uses byte pitch. Nonempty depth and alpha
 // spans are contiguous 16-bit planes. Empty native depth denotes all 0xffff
-// and cannot accompany a nonempty depthContent rectangle.
+// and cannot accompany a nonempty depthContent rectangle. With no alphaSource,
+// empty native alpha denotes the neutral value 127.
 struct NativeScenePlanes {
     const void* color{};
     std::size_t pitch{};

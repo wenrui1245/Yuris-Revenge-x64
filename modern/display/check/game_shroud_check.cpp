@@ -104,6 +104,7 @@ bool Publish_Plane(const Rect& source, const Rect& mapped, bool gpu)
     CHECK(Shroud_Deferred() == gpu);
     copy.Commit();
     CHECK(published.commands.size() == 1 && bool(published.shroud.Source()) == gpu);
+    CHECK(!gpu || published.alpha.empty());
     return true;
 }
 

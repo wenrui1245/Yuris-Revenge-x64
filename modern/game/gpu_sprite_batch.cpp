@@ -951,6 +951,7 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
 #endif
             scene.depth.assign(std::size_t(scene.width) * scene.height, 0xffffu);
         }
+        if (scene.alpha.empty()) scene.alpha.assign(std::size_t(scene.width) * scene.height, 127);
     };
     try {
         prepare(published);
@@ -1339,17 +1340,48 @@ std::size_t Clear_Depth_Prefix(const unsigned short* pixels, std::size_t count)
     return i;
 }
 
+std::size_t Neutral_Alpha_Prefix(const unsigned short* pixels, std::size_t count)
+{
+    const auto neutral = _mm_set1_epi16(127);
+    std::size_t i = 0;
+    for (; count - i >= 32; i += 32) {
+        const auto* p = reinterpret_cast<const __m128i*>(pixels + i);
+        const auto a = _mm_or_si128(_mm_xor_si128(_mm_loadu_si128(p), neutral),
+            _mm_xor_si128(_mm_loadu_si128(p + 1), neutral));
+        const auto b = _mm_or_si128(_mm_xor_si128(_mm_loadu_si128(p + 2), neutral),
+            _mm_xor_si128(_mm_loadu_si128(p + 3), neutral));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi16(_mm_or_si128(a, b), _mm_setzero_si128())) != 0xffff) return i;
+    }
+    while (i < count && pixels[i] == 127) ++i;
+    return i;
+}
+
+// Check only mapped values, including a wrap within a row. Borrowed pointers
+// allow unannounced writes, so fill history alone cannot prove a constant.
+template<class Ring, class Prefix>
+int Constant_Rows(const Ring& ring, RasterBufferAddress first, const Rect& planes, Prefix prefix)
+{
+    const auto end = ring.Get_Buffer_End();
+    const auto pitch = ring.Get_Buffer_Width();
+    const auto columns = std::size_t(planes.Width);
+    const auto count = columns * (columns == pitch ? planes.Height : 1);
+    int rows = 0;
+    do {
+        const auto span = (std::min)(count, std::size_t(end - first) / sizeof(unsigned short));
+        auto clear = prefix(reinterpret_cast<const unsigned short*>(first), span);
+        if (clear == span && span < count) {
+            clear += prefix(reinterpret_cast<const unsigned short*>(ring.Wrap_Overflow(end)), count - span);
+        }
+        rows += static_cast<int>(clear / columns);
+        if (clear != count || rows == planes.Height) break;
+        first = ring.Wrap_Overflow(first + pitch * sizeof(unsigned short));
+    } while (true);
+    return rows;
+}
+
 int Clear_Depth_Rows(RasterBufferAddress first, const Rect& planes)
 {
-    if (planes.Width != DepthBuffer->Get_Buffer_Width()) return 0;
-    const auto end = DepthBuffer->Get_Buffer_End();
-    const auto count = std::size_t(planes.Width) * planes.Height;
-    const auto span = (std::min)(count, std::size_t(end - first) / sizeof(unsigned short));
-    auto clear = Clear_Depth_Prefix(reinterpret_cast<const unsigned short*>(first), span);
-    if (clear == span && span < count) {
-        clear += Clear_Depth_Prefix(reinterpret_cast<const unsigned short*>(DepthBuffer->Wrap_Overflow(end)), count - span);
-    }
-    return static_cast<int>(clear / planes.Width);
+    return Constant_Rows(*DepthBuffer, first, planes, Clear_Depth_Prefix);
 }
 
 void Publish(Surface* dest, const Rect& destRect, const Surface* source, const Rect& sourceRect, bool trackedColor,
@@ -1405,7 +1437,7 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         published.mapped.Width != mapped.Width || published.mapped.Height != mapped.Height) {
         published.depth.clear();
         content = {};
-        published.alpha.assign(area, 127);
+        published.alpha.clear();
         changes.depth = changes.alpha = {0, 0, width, height};
     }
     published.mapped = mapped;
@@ -1419,6 +1451,16 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
             mappedZ = firstZ;
             mappedA = firstA;
             const int clearRows = Clear_Depth_Rows(firstZ, planes);
+            const bool implicitAlpha = mask ||
+                Constant_Rows(*AlphaBuffer, firstA, planes, Neutral_Alpha_Prefix) == planes.Height;
+            if (implicitAlpha) {
+                // Retain invalidation across missed presents even if the next
+                // frame switches back to a mutable ring before submission.
+                if (!published.alpha.empty()) changes.alpha = {0, 0, width, height};
+                published.alpha.clear();
+            } else if (published.alpha.empty()) {
+                published.alpha.assign(area, 127);
+            }
             if (clearRows == planes.Height) {
                 if (content.right) changes.depth = {0, 0, width, height};
                 published.depth.clear();
@@ -1428,14 +1470,14 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
             }
             const int oldTop = content.right ? int(content.top) - top : clearRows;
             const int oldBottom = int(content.bottom) - top;
-            for (int y = mask ? (std::min)(clearRows, oldTop) : 0; y < planes.Height; ++y) {
+            for (int y = implicitAlpha ? (std::min)(clearRows, oldTop) : 0; y < planes.Height; ++y) {
                 const auto start = static_cast<std::size_t>(top + y) * width + left;
                 if (y >= clearRows || (y >= oldTop && y < oldBottom)) {
                     auto* depth = Depth_Row(reinterpret_cast<unsigned short*>(firstZ), zBounds.Width, y);
                     Copy_Plane_Row(published.depth.data() + start, *DepthBuffer, depth, planes.Width,
                         left, top + y, changes.depth, published.depthPatches, &content);
                 }
-                if (!mask) {
+                if (!implicitAlpha) {
                     auto* alpha = Alpha_Row(reinterpret_cast<unsigned short*>(firstA), aBounds.Width, y);
                     Copy_Plane_Row(published.alpha.data() + start, *AlphaBuffer, alpha, planes.Width,
                         left, top + y, changes.alpha, published.alphaPatches);
@@ -1447,7 +1489,7 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         } else {
             published.depth.clear();
             content = {};
-            std::fill(published.alpha.begin(), published.alpha.end(), 127);
+            published.alpha.clear();
             changes.depth = changes.alpha = {0, 0, width, height};
         }
     }
@@ -1516,6 +1558,7 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         if (mappedZ && (mask || mappedA)) continue;
         // A noncanonical command can still reference a live, non-far Z span.
         if (!mappedZ && published.depth.empty()) published.depth.assign(area, 0xffffu);
+        if (!mask && !mappedA && published.alpha.empty()) published.alpha.assign(area, 127);
         for (int y = 0; y < command.height; ++y) {
             const auto start = static_cast<std::size_t>(command.y + y) * width + command.x;
             if (!mappedZ) {
@@ -2061,7 +2104,7 @@ static void Pan_Visible_Base(Surface* dest, const Rect& target, unsigned short* 
                 unsigned(moved.X + moved.Width), unsigned(moved.Y + moved.Height)});
         }
     }
-    if (!changes.alpha.right && !published.shroud.Source() && !Shroud_Deferred())
+    if (!changes.alpha.right && !published.alpha.empty() && !published.shroud.Source() && !Shroud_Deferred())
         shift(published.alpha.data(), published.width, {0, 0}, ScenePlaneScroll::Alpha);
     changes.scroll = move;
 }

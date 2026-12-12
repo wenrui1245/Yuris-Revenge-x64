@@ -532,7 +532,9 @@ int CheckPublication(Device& owner)
         const bool allFar = std::ranges::all_of(scene.depth, [](unsigned z) { return z == 0xffffu; });
         if (allFar ? !published.depth.empty() : published.depth != scene.depth)
             return Fail(stage, "expected implicit far depth or exact live occluders");
-        if (published.alpha != scene.alpha) return Fail(stage, "alpha differs");
+        const bool neutral = std::ranges::all_of(scene.alpha, [](unsigned a) { return a == 127; });
+        if (neutral ? !published.alpha.empty() : published.alpha != scene.alpha)
+            return Fail(stage, "expected implicit neutral alpha or exact live samples");
         if (!submit) return 0;
         SpriteLockScope lock(dest.get());
         const auto* color = dest->Lock();
@@ -547,8 +549,8 @@ int CheckPublication(Device& owner)
         return result;
     };
     const auto full = scene.PlaneBytes();
-    if (check("publish clear ring", {full, full}) || published.depth.capacity() ||
-        CheckAllocations(2, "only color and alpha for clear Z") || check("reuse clear ring", {})) return 1;
+    if (check("publish clear ring", {full}) || published.depth.capacity() || published.alpha.capacity() ||
+        CheckAllocations(1, "only color for clear Z and alpha") || check("reuse clear ring", {})) return 1;
     const auto paint = [&](int x, int y, unsigned short value) {
         scene.color[y * scene.stride + x] = value;
         return source->Put_Pixel({x, y}, value);
@@ -571,7 +573,7 @@ int CheckPublication(Device& owner)
     if (check("zero alpha suppresses spark", {2})) return 1;
     *reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({scene.command.x, scene.command.y - 1})) = 56;
     if (check("dim spark at wrapped alpha", {2})) return 1;
-    if (!alpha.Fill(127) || check("restore sparse alpha", {2, 2, 2})) return 1;
+    if (!alpha.Fill(127) || check("restore sparse alpha", {})) return 1;
     if (Clear_Depth_Rows(z.Get_Buffer_Offset({0, 0}), ring) != ring.Height)
         return Fail("pan", "clear prefix missed the wrap");
     z.Set(z.Get_Buffer_Offset({scene.command.x, scene.command.y - 1}), 1, 99);
@@ -613,7 +615,7 @@ int CheckPublication(Device& owner)
             {2, 134, 66}, true, {3, 1})) return 1;
     } else if (check("diagonal pan without ClearView",
         {2, 134, 66, 134, 66}, true, {3, 1})) return 1;
-    if (!alpha.Fill(127) || !z.Fill(0xffff) || check("clear shifted rings", {(w - 3) * (h - 2) * 2})) return 1;
+    if (!alpha.Fill(127) || !z.Fill(0xffff) || check("clear shifted rings", {})) return 1;
     Clear_Batch();
     z.Fill(1);
     const auto* replay = static_cast<const unsigned short*>(dest->Lock());
@@ -621,7 +623,7 @@ int CheckPublication(Device& owner)
     const auto pixel = replay[scene.command.y * (dest->Stride() / 2) + scene.command.x];
     dest->Unlock();
     if (pixel != Unlit || !published.commands.empty()) return Fail("replay", "used live depth");
-    if (check("republish after replay", {full, full, full})) return 1;
+    if (check("republish after replay", {full, full})) return 1;
     Clear_Batch();
     batch.frameActive = false;
     if (!source->Fill_Rect(visible, 0)) return Fail("publication", "blank source");

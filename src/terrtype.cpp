@@ -112,10 +112,17 @@ TerrainTypeClass::TerrainTypeClass(NoInitClass const & x) :
 // FUNCTION: GAMEMD 0x0071DC00
 TerrainTypeClass::~TerrainTypeClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    // FileSystem owns cached SHP references. Theater bytes are this type's array.
+    if (ImageAllocated) delete [] static_cast<char const *>(ImageData);
+    ImageData = nullptr;
+    ImageAllocated = false;
+#else
 	if (ImageData != NULL) {
 		delete (ShapeSet *)ImageData;
 		ImageData = NULL;
 	}
+#endif
 	Detach_This_From_All(this, true);
 	TerrainTypes.Delete(this);
 }
@@ -130,12 +137,19 @@ void TerrainTypeClass::Init(TheaterType theater)
 		if (terrain->IsTheater) {
 			_makepath(fullname, NULL, NULL, terrain->Name(), Theaters[theater].Suffix);
 			if (terrain->ImageAllocated && terrain->ImageData != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                delete [] static_cast<char const *>(terrain->ImageData);
+#else
 				delete (ShapeSet *)terrain->ImageData;
+#endif
 			}
 			terrain->ImageData = NULL;
 			terrain->ImageAllocated = false;
 			CCFileClass file(fullname);
 			terrain->ImageData = Load_Alloc_Data(file);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            terrain->ImageAllocated = terrain->ImageData != nullptr;
+#endif
 		}
 	}
 }

@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Run check_battlefield_anim.ps1 -Fixture fogged_sprite_check with an x64 Release build.
+#define INCLUDE_COM
+#include "always.h"
+#include "geometry.h"
+#include "_convert.h"
+#include "_map.h"
+#include "_rect.h"
+#include "_rules.h"
+#include "_tactica.h"
+#include "animtype.h"
+#include "builtype.h"
+#include "cell.h"
+#include "fog.h"
+#include "goptions.h"
+#include "house.h"
+#include "houstype.h"
+#include "display.h"
+#include "dsurface.h"
+#include "globals.h"
+#include "lightcon.h"
+#include "msanim.h"
+#include "rules.h"
+#include "scenario.h"
+#include "scheme.h"
+#include "tactical.h"
+#include "terrain.h"
+#include "overtype.h"
+
+#include "game/gpu_sprite_batch.cpp"
+
+extern Rect TacticalDimensions;
+
+namespace {
+using namespace YR::Display;
+using Microsoft::WRL::ComPtr;
+
+constexpr int Width = 32, Height = 24;
+constexpr unsigned short Background = 0x39e7;
+const Rect SceneRect(0, 0, Width, Height);
+using Pixels = std::array<unsigned, Width * Height>;
+
+struct ColorSetup : DSurface {
+    static void Set_RGB565()
+    {
+        RedRight = 11;
+        RedLeft = 3;
+        GreenRight = 5;
+        GreenLeft = 2;
+        BlueRight = 0;
+        BlueLeft = 3;
+        PrimaryColorMode = COLORMODE_565;
+        HalfbrightMask = 0x7bef;
+        QuarterbrightMask = 0x39e7;
+        EighthbrightMask = 0x18e3;
+    }
+};
+
+// The two SHP frames share the RLE rows. Offset the shadow so it only partly overlaps the body.
+struct Shape {
+    SHPFile file{};
+    SHPFrame shadow{};
+    std::array<std::array<unsigned char, 8>, 4> rows;
+
+    explicit Shape(unsigned char ink = 1)
+    {
+        file.Width = 9;
+        file.Height = 4;
+        file.Count = 2;
+        auto& body = file.Frames[0];
+        body.Width = 6;
+        body.Height = file.Height;
+        body.Flags = 3;
+        body.Offset = static_cast<int>(reinterpret_cast<const char*>(rows.data()) -
+            reinterpret_cast<const char*>(&file));
+        rows.fill({8, 0, ink, 0, 2, ink, ink, ink});
+        shadow = body;
+        shadow.Left = 3;
+    }
+};
+
+bool Copy(Surface* dest, Surface* source)
+{
+    SpriteCopyScope copy(dest, SceneRect, source, SceneRect);
+    if (!dest->Blit_From(SceneRect, *source, SceneRect)) return false;
+    copy.Commit();
+    return true;
+}
+
+bool Compare_GPU(ID3D11Device& device, ID3D11DeviceContext& context, const Pixels& cpu)
+{
+    Dx11SpriteRaster raster;
+    SpriteLockScope lock(VisibleSurface);
+    const auto* pixels = VisibleSurface->Lock();
+    if (!pixels) return false;
+    const SpriteRasterInput input{Width, Height, {}, {}, published.commands,
+        published.rows, published.bytes, published.tables, {},
+        {pixels, static_cast<std::size_t>(VisibleSurface->Stride()), published.depth, published.alpha}};
+    auto* scene = raster.Render(device, context, input);
+    VisibleSurface->Unlock();
+    if (!scene) return false;
+    // Read back only this off-screen fixture's output to compare all RGB565 and Z values.
+    ComPtr<ID3D11Resource> result;
+    scene->GetResource(result.GetAddressOf());
+    ComPtr<ID3D11Buffer> buffer, staging;
+    if (FAILED(result.As(&buffer))) return false;
+    D3D11_BUFFER_DESC desc{};
+    buffer->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.BindFlags = desc.MiscFlags = desc.StructureByteStride = 0;
+    if (FAILED(device.CreateBuffer(&desc, nullptr, staging.GetAddressOf()))) return false;
+    context.CopyResource(staging.Get(), buffer.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+    const bool equal = !std::memcmp(cpu.data(), mapped.pData, sizeof(cpu));
+    context.Unmap(staging.Get(), 0);
+    if (!equal) std::fprintf(stderr, "GPU RGB565/Z differs from the software draw.\n");
+    return equal;
+}
+
+bool Read_Composite(Pixels& frame)
+{
+    const auto* pixels = static_cast<const unsigned short*>(CompositeSurface->Lock());
+    if (!pixels) return false;
+    for (int y = 0; y < Height; ++y) {
+        for (int x = 0; x < Width; ++x) {
+            const auto z = *reinterpret_cast<const unsigned short*>(DepthBuffer->Get_Buffer_Offset({x, y}));
+            frame[y * Width + x] = (static_cast<unsigned>(z) << 16) | pixels[y * (CompositeSurface->Stride() / 2) + x];
+        }
+    }
+    CompositeSurface->Unlock();
+    return true;
+}
+
+struct DepthShape {
+    SHPFile file{};
+    std::array<signed char, 36> samples{};
+
+    DepthShape()
+    {
+        file.Count = 1;
+        auto& frame = file.Frames[0];
+        frame.Width = file.Width = 9;
+        frame.Height = file.Height = 4;
+        frame.Offset = static_cast<int>(reinterpret_cast<const char*>(samples.data()) -
+            reinterpret_cast<const char*>(&file));
+        samples[9] = 6;
+        samples[12] = -3;
+    }
+};
+
+// Seed a single render record from cell (0,0), without changing visibility or discovery state.
+bool Register(FoggedObjectClass& snapshot, RTTIType kind)
+{
+    snapshot.RTTI = kind;
+    snapshot.Position = Coord(128, 128, 0);
+    snapshot.BoundingRect = Rect(-4, kind == RTTI_BUILDING ? -2 : 13, 9, 4);
+    return FoggedObjectClass::FoggedObjectIndex.Add_Index(INT_MAX - kind, &snapshot);
+}
+
+bool Run(ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical, CellClass& cell,
+    FoggedObjectClass& snapshot, bool dirty)
+{
+    tactical.TacPixelX = -16;
+    tactical.TacPixelY = snapshot.RTTI == RTTI_BUILDING ? -10 : 5;
+    Tactical::DirtyAreas.Clear();
+    if (dirty && !Tactical::DirtyAreas.Add(DirtyAreaStruct(Rect(14, 9, 6, 2), false))) return false;
+    const bool attachment = snapshot.Records.Count() > 1;
+    const unsigned count = attachment ? 3 : 2;
+    Pixels cpu{};
+    for (int pass = 0; pass < 3; ++pass) {
+        Clear_Batch();
+        published.commands.clear();
+        TileSurface->Fill_Rect(SceneRect, Background);
+        DepthBuffer->Fill(0xffff);
+        AlphaBuffer->Fill(127);
+        AlphaBuffer->Set(AlphaBuffer->Get_Buffer_Offset({16, 10}), 1, 255);
+        batch.frameActive = pass != 0;
+        LogicalSurface = TileSurface;
+        if (pass) {
+            snapshot.CanDraw = false;
+            tactical.Render_Fogged_Objects(RECT_NONE, RECT_NONE, !dirty);
+            snapshot.CanDraw = true;
+            snapshot.BoundingRect.X += Width;
+            tactical.Render_Fogged_Objects(RECT_NONE, RECT_NONE, !dirty);
+            snapshot.BoundingRect.X -= Width;
+            if (!batch.pending.empty()) return false;
+        }
+        tactical.Render_Fogged_Objects(RECT_NONE, RECT_NONE, !dirty);
+        if (cell.Overlay != OVERLAY_NONE || cell.OverlayData != 7) {
+            std::fprintf(stderr, "Drawing a saved overlay changed the live cell.\n");
+            return false;
+        }
+        if (batch.pending.size() != (pass ? count : 0)) {
+            std::fprintf(stderr, "Fogged type %d, dirty=%d: expected %u draws, got %zu.\n",
+                snapshot.RTTI, dirty, pass ? count : 0, batch.pending.size());
+            return false;
+        }
+        if (pass) {
+            const auto& body = batch.pending[0].command;
+            const auto& shadow = batch.pending[1].command;
+            if (body.mode != SceneRasterMode::LitSprite || !body.depthWrite ||
+                shadow.mode != SceneRasterMode::ShadowSprite || !shadow.depthWrite ||
+                body.x != (dirty ? 14 : 12) || body.y != (dirty ? 9 : 8)) return false;
+            if (snapshot.RTTI == RTTI_BUILDING &&
+                batch.rows[body.firstRow].depthOffset == SpriteRasterRow::FlatDepth) return false;
+            if (attachment && (batch.pending[2].command.mode != SceneRasterMode::LitSprite ||
+                batch.pending[2].command.depthWrite)) return false;
+        }
+        LogicalSurface = CompositeSurface;
+        if (!Copy(LogicalSurface, TileSurface)) return false;
+        if (pass == 1) {
+            if (!Copy(VisibleSurface, LogicalSurface) || published.commands.size() != count ||
+                published.foreground || !Compare_GPU(device, context, cpu)) return false;
+            continue;
+        }
+        Pixels result{};
+        if (!Read_Composite(result)) return false;
+        if (pass == 0) cpu = result;
+        else if (result != cpu) return false;
+    }
+    const auto body = cpu[10 * Width + 16];
+    const auto shadow = cpu[10 * Width + 18];
+    if (!(body & (attachment ? 0x07e0u : 0xf800u)) || (body >> 16) == 0xffffu ||
+        (shadow & 0xffffu) != ((Background >> 1) & 0x7bef) || (shadow >> 16) == 0xffffu) {
+        std::fprintf(stderr, "Missing snapshot body, attachment or shadow: %08X / %08X.\n", body, shadow);
+        return false;
+    }
+    return !dirty || ((cpu[8 * Width + 15] & 0xffffu) == Background && (cpu[10 * Width + 12] & 0xffffu) == Background);
+}
+} // namespace
+
+int main(int argc, char** argv)
+{
+    if (argc != 2 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
+    const bool warp = !std::strcmp(argv[1], "warp");
+    SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    if (FAILED(D3D11CreateDevice(nullptr, warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+            nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf()))
+        || device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) return warp ? 1 : 77;
+
+    Map.MapClass::One_Time();
+    ColorSetup::Set_RGB565();
+    RulesClass rules;
+    Rule = &rules;
+    static ScenarioClass scenario;
+    Scen = &scenario;
+    Tactical tactical;
+    TacticalRect = TacticalDimensions = SceneRect;
+    std::unique_ptr<DSurface> tile(DSurface::Create_Memory_Surface(Width, Height));
+    std::unique_ptr<DSurface> composite(DSurface::Create_Memory_Surface(Width, Height));
+    std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(Width, Height));
+    if (!tile || !composite || !visible) return 1;
+    TileSurface = tile.get();
+    CompositeSurface = composite.get();
+    VisibleSurface = visible.get();
+    ZBuffer depth(SceneRect);
+    ABuffer alpha(SceneRect);
+    DepthBuffer = &depth;
+    AlphaBuffer = &alpha;
+    PaletteClass palette(RGBClass(0, 0, 0));
+    palette[1] = RGBClass(220, 0, 0);
+    palette[2] = RGBClass(0, 210, 0);
+    LightConvertClass drawer(palette, palette, *tile);
+    Shape shape, roof(2);
+    DepthShape zShape;
+    CellClass cell;
+    Map.Array[0] = &cell;
+    cell.Set_CellID(Cell(0, 0));
+    cell.Drawer = &drawer;
+    cell.Brightness = cell.TileBrightness = 1000;
+    cell.Overlay = OVERLAY_NONE;
+    cell.OverlayData = 7;
+    DrawShapeShadows = true;
+    Options.DetailLevel = 2;
+    OverlayTypeClass cover("COVER");
+    TerrainTypeClass tree("TREE");
+    HouseTypeClass country("TESTHOUSE");
+    BuildingTypeClass building("FACILITY");
+    AnimTypeClass animation("ROOF");
+    HouseClass owner(&country);
+    ColorScheme scheme;
+    scheme.Converter = new LightConvertClass(palette, palette, *tile, 900, 450, 300);
+    owner.Scheme = ColorSchemes.ID(&scheme);
+    cover.ImageData = tree.ImageData = building.ImageData = &shape.file;
+    animation.ImageData = &roof.file;
+    BuildingTypeClass::BuildingZShape = &zShape.file;
+    building.ZShapePointMove = Point2D(4 - 144, 2 - 172);
+    animation.UseNormalLight = true;
+    animation.ShouldUseCellDrawer = true;
+
+    // Only the non-null guard in Draw_Fogged_Objects needs a window. No window is created or messaged.
+    MainWindow = HWND_MESSAGE;
+    const auto check = [&](FoggedObjectClass& snapshot) {
+        return Run(*device.Get(), *context.Get(), tactical, cell, snapshot, false)
+            && Run(*device.Get(), *context.Get(), tactical, cell, snapshot, true);
+    };
+    bool ok;
+    {
+        FoggedObjectClass snapshot;
+        snapshot.Overlay = cover.HeapID;
+        ok = Register(snapshot, RTTI_OVERLAY) && check(snapshot);
+    }
+    {
+        FoggedObjectClass snapshot;
+        ok = ok && Register(snapshot, RTTI_TERRAIN)
+            && snapshot.Records.Add({&tree}) && check(snapshot);
+    }
+    {
+        FoggedObjectClass snapshot;
+        snapshot.House = &owner;
+        ok = ok && Register(snapshot, RTTI_BUILDING)
+            && snapshot.Records.Add({&building}) && check(snapshot)
+            && snapshot.Records.Add({&animation, 0, 0, -24}) && check(snapshot);
+    }
+    MainWindow = nullptr;
+    batch.frameActive = false;
+    Clear_Batch();
+    published.commands.clear();
+    Tactical::DirtyAreas.Clear();
+    Map.Array[0] = nullptr;
+    cell.Drawer = nullptr;
+    cover.ImageData = tree.ImageData = building.ImageData = animation.ImageData = nullptr;
+    BuildingTypeClass::BuildingZShape = nullptr;
+    LogicalSurface = TileSurface = VisibleSurface = CompositeSurface = nullptr;
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+    if (!ok) return 1;
+    std::printf("PASS: Fog snapshots preserve cell data, masks, clipping, RGB565 and Z on %s and replay.\n", argv[1]);
+    return 0;
+}

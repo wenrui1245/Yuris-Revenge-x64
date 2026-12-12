@@ -618,6 +618,9 @@ void Tactical::Render_Overlays(Rect const & xpanrect, Rect const & ypanrect, boo
 // FUNCTION: GAMEMD 0x006D3470
 void Tactical::Render_Fogged_Objects(Rect const & xpanrect, Rect const & ypanrect, bool fullredraw)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::SpriteBatchScope sprites(TileSurface);
+#endif
 	if (fullredraw) {
 		Draw_Fogged_Objects(TacticalRect);
 	} else {

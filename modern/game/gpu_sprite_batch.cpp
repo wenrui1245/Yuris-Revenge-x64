@@ -37,6 +37,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <new>
 #include <vector>
@@ -1964,12 +1965,42 @@ TerrainAccessScope::TerrainAccessScope(Surface* dest, const TerrainDiamond& diam
     Materialize(dest, &coverage, "TerrainAccessScope");
 }
 
+static bool Clip_Pan_Row(SpriteRasterRow& row, SceneRasterMode mode, unsigned left, unsigned width)
+{
+    if (Is_Terrain(mode)) {
+        const unsigned start = (std::max)(left, row.firstColumn);
+        const unsigned end = (std::min)(left + width, row.firstColumn + row.pixelCount);
+        if (start < end) {
+            const unsigned skip = start - row.firstColumn;
+            row.rleOffset += skip;
+            if (Has_Terrain_Depth(mode)) row.depthOffset += skip;
+        }
+        row.firstColumn = start < end ? start - left : 0;
+        row.rleSize = row.pixelCount = start < end ? end - start : 0;
+    } else if (mode == SceneRasterMode::IndexedSprite || row.pixelCount) {
+        row.rleOffset += left;
+        row.rleSize = width;
+        if (row.pixelCount) row.pixelCount = width;
+    } else if (left) {
+        // The RLE decoder preserves a transparent run crossing the new edge.
+        // A signed Z shape begins AFTER that run, so its offset cannot be
+        // advanced by the same amount. Keep the original replay in that case.
+        if (row.depthOffset != SpriteRasterRow::FlatDepth ||
+            left > unsigned((std::numeric_limits<int>::max)() - row.leadSkip)) return false;
+        row.leadSkip += int(left);
+    }
+    return true;
+}
+
 // A pan discards the uncovered part of the old tile surface. Clip only
 // retained commands here. Ordinary copies must still preserve both sides.
 static bool Clip_For_Pan(PendingDraw& pending, const Rect& source)
 {
     auto& draw = pending.command;
-    if (!Is_Terrain(draw.mode) || pending.dest != TileSurface || pending.copy) return false;
+    if (pending.dest != TileSurface || pending.copy || pending.voxel || !pending.destPixels ||
+        !pending.alpha || (!Is_Terrain(draw.mode) && draw.mode != SceneRasterMode::LitSprite &&
+        draw.mode != SceneRasterMode::IndexedSprite && draw.mode != SceneRasterMode::ShadowSprite &&
+        !Is_Blend(draw.mode))) return false;
     const Rect kept = Intersect(Bounds(draw), source);
     if (!kept.Is_Valid()) return false;
     const unsigned left = kept.X - draw.x;
@@ -1978,21 +2009,13 @@ static bool Clip_For_Pan(PendingDraw& pending, const Rect& source)
     if (kept.Width != draw.width) {
         // Existing rows belong to the immutable published prefix. Only a
         // horizontal cut needs new spans. Visit each surviving row once to
-        // intersect its distinct TMP run without decoding or copying pixels.
+        // intersect its TMP span or SHP run without decoding or copying pixels.
         if (batch.rows.size() + kept.Height > (1u << 18)) return false;
         BatchAppend append;
         try {
             for (int y = 0; y < kept.Height; ++y) {
                 auto row = batch.rows[first + y];
-                const unsigned start = (std::max)(left, row.firstColumn);
-                const unsigned end = (std::min)(left + kept.Width, row.firstColumn + row.pixelCount);
-                const unsigned skip = start - row.firstColumn;
-                if (start < end) {
-                    row.rleOffset += skip;
-                    if (Has_Terrain_Depth(draw.mode)) row.depthOffset += skip;
-                }
-                row.firstColumn = start < end ? start - left : 0;
-                row.rleSize = row.pixelCount = start < end ? end - start : 0;
+                if (!Clip_Pan_Row(row, draw.mode, left, unsigned(kept.Width))) return false;
                 batch.rows.push_back(row);
             }
         } catch (const std::bad_alloc&) {

@@ -361,9 +361,10 @@ struct Fixture {
             CHECK(Copy(CompositeSurface, TileSurface) && Read_Composite(result));
             return true;
         };
-        Pixels initial, moved, clipped, corner, clean, replay;
+        Pixels initial, moved, clipped, corner, mark, clean, replay;
         batch.frameActive = false;
         CHECK(reference(initial, 0, 0) && reference(moved, 5, 2) && reference(clipped, 20, 0));
+        CHECK(reference(mark, -45, 0));
         CHECK(reference(corner, -20, -20));
         cell.Smudge = SMUDGE_NONE;
         CHECK(reference(clean, 0, 0));
@@ -446,24 +447,34 @@ struct Fixture {
         CHECK(batch.pending.front().command.firstRow == rows && published.prefix.rows > rows);
         CHECK(Read_Composite(replay) && replay == clipped);
         CHECK(DepthBuffer->Fill(0xffff) && Begin_Terrain_Frame(View, false) && batch.pending.empty());
-        camera(0, 0);
-        batch.frameActive = false;
-        CHECK(reset(0));
-        batch.frameActive = true;
-        LogicalSurface = TileSurface;
-        tactical.Render_Tiles(RECT_NONE, RECT_NONE, true);
+        const auto restart = [&]() {
+            camera(0, 0);
+            batch.frameActive = false;
+            CHECK(reset(0));
+            batch.frameActive = true;
+            LogicalSurface = TileSurface;
+            tactical.Render_Tiles(RECT_NONE, RECT_NONE, true);
+            return true;
+        };
         // A simultaneous left/top cut advances the Z and alpha ring pointers
         // as well as the first retained row and its source byte offsets.
+        CHECK(restart());
         CHECK(blit() && publish(initial) && pan(-20, -20, corner, true));
         CHECK(Read_Composite(replay) && replay == corner);
         CHECK(DepthBuffer->Fill(0xffff) && Begin_Terrain_Frame(View, false));
-        camera(0, 0);
-        batch.frameActive = false;
-        CHECK(reset(0));
-        batch.frameActive = true;
-        LogicalSurface = TileSurface;
-        tactical.Render_Tiles(RECT_NONE, RECT_NONE, true);
-        CHECK(blit() && AlphaBuffer->Fill(127) && Begin_Terrain_Frame(View, false));
+        // The smudge begins at x=43. Cut two pixels off a raw row or into
+        // the transparent RLE run. Neither dependency should replay on pan.
+        CHECK(restart() && blit() && publish(initial) && pan(-45, 0, mark, true));
+        CHECK(batch.pending.back().command.x == 0 && batch.pending.back().command.width == 8);
+        CHECK(Read_Composite(replay) && replay == mark);
+        CHECK(DepthBuffer->Fill(0xffff) && Begin_Terrain_Frame(View, false));
+        // Right-only clipping keeps the original signed depth origin. Cutting
+        // a Z-shaped leading run must use the conservative ordered replay.
+        SpriteRasterRow shaped{0, 9, 16, 123, 1};
+        CHECK(Clip_Pan_Row(shaped, SceneRasterMode::LitSprite, 0, 7));
+        CHECK(!Clip_Pan_Row(shaped, SceneRasterMode::LitSprite, 2, 7));
+        CHECK(shaped.leadSkip == 1 && shaped.depthOffset == 16);
+        CHECK(restart() && blit() && AlphaBuffer->Fill(127) && Begin_Terrain_Frame(View, false));
         smudge.ImageData = nullptr;
         return true;
     }

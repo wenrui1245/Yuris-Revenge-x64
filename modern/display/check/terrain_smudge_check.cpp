@@ -1,0 +1,471 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Run check_terrain_smudge.ps1 against an x64 Release build.
+#define INCLUDE_COM
+#include "always.h"
+#include "geometry.h"
+#include "_map.h"
+#include "_rect.h"
+#include "_rules.h"
+#include "_tactica.h"
+#include "ccfile.h"
+#include "cd.h"
+#include "cell.h"
+#include "display.h"
+#include "dsurface.h"
+#include "globals.h"
+#include "ini.h"
+#include "isotype.h"
+#include "lightcon.h"
+#include "mixfile.h"
+#include "msanim.h"
+#include "pk.h"
+#include "ramfile.h"
+#include "rules.h"
+#include "smudtype.h"
+#include "tactical.h"
+#include "game/gpu_sprite_batch.cpp"
+
+#include <string>
+
+extern Rect TacticalDimensions;
+extern const char Keys[];
+
+namespace {
+using namespace YR::Display;
+using Microsoft::WRL::ComPtr;
+
+constexpr int Width = 96, Height = 72, Top = 6;
+constexpr unsigned short Background = 0x39e7;
+const Rect Scene(0, 0, Width, Height), View(0, Top, Width, Height - Top);
+using Pixels = std::array<unsigned, Width * Height>;
+#define CHECK(condition) do { if (!(condition)) { std::fprintf(stderr, "Line %d: %s\n", __LINE__, #condition); return false; } } while (false)
+
+struct ColorSetup : DSurface {
+    static void Set_RGB565()
+    {
+        RedRight = 11;
+        RedLeft = 3;
+        GreenRight = 5;
+        GreenLeft = 2;
+        BlueRight = 0;
+        BlueLeft = 3;
+        PrimaryColorMode = COLORMODE_565;
+        HalfbrightMask = 0x7bef;
+        QuarterbrightMask = 0x39e7;
+        EighthbrightMask = 0x18e3;
+    }
+};
+
+struct Tile {
+    std::array<unsigned, 5> header{1, 1, 60, 30, 20};
+    IsoTileRecord record{};
+    std::array<unsigned char, TerrainDiamondBytes> indices{}, z{};
+    std::array<unsigned char, 50> extra{}, extraZ{};
+
+    Tile()
+    {
+        record.IsHasZData = true;
+        record.ZDataOffset = sizeof(record) + TerrainDiamondBytes;
+        record.ExtraOffset = record.ZDataOffset + TerrainDiamondBytes;
+        record.ExtraZOffset = record.ExtraOffset + static_cast<int>(extra.size());
+        record.ExtraX = 25;
+        record.ExtraY = 8;
+        record.ExtraWidth = 10;
+        record.ExtraHeight = 5;
+        indices.fill(1);
+        extra.fill(4);
+    }
+};
+
+// Both forms place the same cropped frame five pixels left and eight below
+// the cell anchor. The left edge of the dirty rect bisects a transparent run.
+struct Shape {
+    SHPFile file{};
+    std::array<std::array<unsigned char, 11>, 5> encoded;
+    std::array<std::array<unsigned char, 10>, 5> raw;
+
+    explicit Shape(bool rle)
+    {
+        file.Width = 16;
+        file.Height = 36;
+        file.Count = 1;
+        auto& f = file.Frames[0];
+        f.Left = 3;
+        f.Top = 26;
+        f.Width = 10;
+        f.Height = 5;
+        f.Flags = rle ? 3 : 1;
+        encoded.fill({11, 0, 2, 0, 3, 2, 3, 2, 2, 3, 2});
+        raw.fill({2, 0, 0, 0, 2, 3, 2, 2, 3, 2});
+        const auto* data = rle ? encoded[0].data() : raw[0].data();
+        f.Offset = static_cast<int>(data - reinterpret_cast<const unsigned char*>(&file));
+    }
+};
+
+bool Copy(Surface* dest, Surface* source)
+{
+    SpriteCopyScope copy(dest, Scene, source, Scene);
+    CHECK(dest->Blit_From(Scene, *source, Scene));
+    copy.Commit();
+    return true;
+}
+
+bool Read_Composite(Pixels& frame)
+{
+    const auto* pixels = static_cast<const unsigned short*>(CompositeSurface->Lock());
+    CHECK(pixels);
+    for (int y = 0; y < Height; ++y) {
+        for (int x = 0; x < Width; ++x) {
+            const unsigned z = y < Top ? 0xffff :
+                *reinterpret_cast<const unsigned short*>(DepthBuffer->Get_Buffer_Offset({x, y - Top}));
+            frame[y * Width + x] = (z << 16) | pixels[y * (CompositeSurface->Stride() / 2) + x];
+        }
+    }
+    CompositeSurface->Unlock();
+    return true;
+}
+
+bool Compare_GPU(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& context, const Pixels& cpu)
+{
+    SpriteLockScope lock(VisibleSurface);
+    const auto* pixels = VisibleSurface->Lock();
+    CHECK(pixels);
+    auto* mask = published.shroud.Source();
+    const SpriteRasterInput input{Width, Height, {}, {}, published.commands, published.rows,
+        published.bytes, published.tables, {}, {pixels, static_cast<std::size_t>(VisibleSurface->Stride()),
+        published.depth, mask ? std::span<const unsigned short>{} : published.alpha, {}, mask}};
+    auto* scene = raster.Render(device, context, input);
+    VisibleSurface->Unlock();
+    CHECK(scene);
+
+    // Read back the off-screen regression only. The game never needs the result on the CPU.
+    ComPtr<ID3D11Resource> resource;
+    scene->GetResource(&resource);
+    ComPtr<ID3D11Buffer> buffer, staging;
+    CHECK(SUCCEEDED(resource.As(&buffer)));
+    D3D11_BUFFER_DESC desc{};
+    buffer->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.BindFlags = desc.MiscFlags = desc.StructureByteStride = 0;
+    CHECK(SUCCEEDED(device.CreateBuffer(&desc, nullptr, &staging)));
+    context.CopyResource(staging.Get(), buffer.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    CHECK(SUCCEEDED(context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+    const auto* actual = static_cast<const unsigned*>(mapped.pData);
+    const auto diff = std::mismatch(cpu.begin(), cpu.end(), actual);
+    if (diff.first != cpu.end()) {
+        const int i = static_cast<int>(diff.first - cpu.begin());
+        std::fprintf(stderr, "Pixel (%d,%d) CPU=%08x GPU=%08x\n", i % Width, i / Width, cpu[i], actual[i]);
+    }
+    context.Unmap(staging.Get(), 0);
+    return diff.first == cpu.end();
+}
+
+enum class Pass { Full, Dirty, CellRedraw, Pan, Multi, Overhang, Overlap, Shroud, Original };
+
+struct Fixture {
+    ID3D11Device& device;
+    ID3D11DeviceContext& context;
+    Tactical& tactical;
+    CellClass& cell;
+    SmudgeTypeClass& smudge;
+    Dx11SpriteRaster raster;
+
+    bool Check_Pass(Pass pass, const SHPStruct& shape)
+    {
+        const bool overhang = pass == Pass::Overhang;
+        const bool pan = pass == Pass::Pan, multi = pass == Pass::Multi || overhang;
+        const bool dirty = pass == Pass::Dirty || overhang, overlap = pass == Pass::Overlap;
+        const bool full = !pan && !dirty && pass != Pass::CellRedraw;
+        const Rect stripX(0, Top, 5, View.Height), stripY(5, Top, Width - 5, 2);
+        const Rect crop(45, 33, 5, 2);
+        Tactical::DirtyAreas.Clear();
+        if (dirty) CHECK(Tactical::DirtyAreas.Add(DirtyAreaStruct(crop - View.Top_Left(), false)));
+        tactical.CellRedrawCount = pass == Pass::CellRedraw ? 1 : 0;
+        tactical.CellRedraw[0] = &cell;
+        tactical.TacPixelX = pan ? -3 : multi ? -78 : -48;
+        tactical.TacPixelY = pan ? 40 : multi ? -3 : 12;
+        Map.PlayRect = Rect(0, 0, 1, overlap ? 2 : 1);
+        cell.Smudge = smudge.HeapID;
+        cell.SmudgeData = multi ? 1 : 0;
+        smudge.ImageData = &shape;
+        smudge.Width = multi ? 2 : 1;
+        if (overhang) {
+            CHECK(!cell.Cell_Render_Rect(false).Is_Overlapping(crop));
+            CHECK(cell.Cell_Render_Rect().Is_Overlapping(crop));
+        }
+        if (pan) {
+            // Place the physical ends of the two rings inside different visible rows.
+            DepthBuffer->Pan(-5, 0, 0xffff);
+            AlphaBuffer->Pan(-6, -1, 127);
+        }
+        Pixels cpu{}, replay{};
+        for (bool capture : {false, true}) {
+            Clear_Batch();
+            published.commands.clear();
+            batch.frameActive = capture;
+            LogicalSurface = TileSurface;
+            CHECK(TileSurface->Fill_Rect(Scene, Background));
+            CHECK(DepthBuffer->Fill(0xffff) && AlphaBuffer->Fill(127));
+            // The full pass starts the smudge at unsigned scroll delta 65535.
+            // Even a pre-existing zero depth must retain its Z and take the new color.
+            DepthBuffer->Set_Scroll(32 - Top - 1);
+            DepthBuffer->Set(DepthBuffer->Get_Buffer_Offset({43, 32 - Top}), 1, 0);
+            AlphaBuffer->Set(AlphaBuffer->Get_Buffer_Offset({47, 33 - Top}), 1, 255);
+            if (pass == Pass::Shroud) {
+                const auto mask = Capture_Shroud(AlphaBuffer, View);
+                CHECK(bool(mask) == capture);
+                Raster::ClearShroudRect(*AlphaBuffer, {47, 32 - Top, 3, 3});
+            }
+            tactical.Render_Tiles(pan ? stripX : RECT_NONE, pan ? stripY : RECT_NONE, full);
+            CHECK(!Is_Sprite_Capture_Active(TileSurface) && !batch.terrainSurface);
+            CHECK(Shroud_Deferred() == (capture && pass == Pass::Shroud));
+            if (capture && pass == Pass::Full) {
+                // Inspect the backing surface without triggering CPU replay.
+                SpriteLockScope lock(TileSurface);
+                const auto* pixel = static_cast<const unsigned short*>(TileSurface->Lock({43, 32}));
+                CHECK(pixel && *pixel == Background);
+                TileSurface->Unlock();
+            }
+            LogicalSurface = CompositeSurface;
+            CHECK(Copy(LogicalSurface, TileSurface));
+            if (!capture) {
+                CHECK(batch.pending.empty() && Read_Composite(cpu));
+                continue;
+            }
+            const unsigned count = overlap ? 5 : pan ? 4 : overhang ? 1 : 2;
+            CHECK(batch.pending.size() == count && Copy(VisibleSurface, LogicalSurface));
+            CHECK(published.commands.size() == count && published.foreground == 0);
+            if (!overhang) CHECK(published.commands[0].mode == SceneRasterMode::TerrainDepth);
+            if (overlap) {
+                // A second elevated cell projects at exactly the same location.
+                CHECK(published.commands[1].mode == SceneRasterMode::TerrainExtraDepth);
+                CHECK(published.commands[3].mode == SceneRasterMode::TerrainDepth);
+                CHECK(published.commands[4].mode == SceneRasterMode::TerrainExtraDepth);
+            }
+            const auto mode = shape.HasCompression(0) ? SceneRasterMode::LitSprite : SceneRasterMode::IndexedSprite;
+            const auto& mark = published.commands[overhang ? 0 : overlap ? 2 : 1];
+            CHECK(mark.mode == mode && !mark.depthWrite && mark.baseZ < 0);
+            if (pan) {
+                CHECK(Bounds(mark) == Rect(0, Top, 5, 3));
+                CHECK(published.commands[2].mode == SceneRasterMode::TerrainDepth);
+                CHECK(published.commands[3].mode == mode && Bounds(published.commands[3]) == Rect(5, Top, 3, 2));
+            } else if (pass != Pass::Original) {
+                CHECK(Bounds(mark) == (dirty ? crop : Rect(43, 32, 10, 5)));
+                if (!dirty) CHECK(mark.baseZ == -1);
+            }
+            CHECK(Compare_GPU(raster, device, context, cpu));
+            CHECK(Read_Composite(replay) && batch.pending.empty() && cpu == replay);
+        }
+        if (pass == Pass::Full || overlap) {
+            const auto* row = cpu.data() + 32 * Width;
+            CHECK((row[43] >> 16) == 0 && row[43] != Background);
+            CHECK(((row[47] & 0xffff) == (row[44] & 0xffff)) == overlap);
+        }
+        if (dirty) CHECK((cpu[33 * Width + 44] & 0xffff) == Background &&
+            (cpu[33 * Width + 47] & 0xffff) != Background);
+        return true;
+    }
+
+    bool Check_Removal()
+    {
+        // Four cells in a 2x2 footprint all draw the same anchored image.
+        // Its opaque rectangle reaches the interior of each diamond.
+        struct LargeShape {
+            SHPFile file{};
+            std::array<unsigned char, 30 * 36> pixels{};
+        } shape;
+        shape.file.Count = 1;
+        shape.file.Width = 30;
+        shape.file.Height = 96;
+        auto& f = shape.file.Frames[0];
+        f.Width = 30;
+        f.Height = 36;
+        f.Top = 59;
+        f.Flags = 1;
+        f.Offset = static_cast<int>(shape.pixels.data() - reinterpret_cast<const unsigned char*>(&shape.file));
+        shape.pixels.fill(2);
+        smudge.ImageData = &shape.file;
+        smudge.Width = smudge.Height = 2;
+        Map.PlayRect = Rect(0, 0, 2, 2);
+        tactical.TacPixelX = -48;
+        tactical.TacPixelY = 57;
+        tactical.CellRedrawCount = 0;
+        Tactical::DirtyAreas.Clear();
+        const Rect dirty(33, 20, 30, 36);
+        const auto mark = [&](bool present) {
+            for (int i = 0; i < 4; ++i) {
+                auto& part = Map[Cell(2 + i % 2, 2 + i / 2)];
+                part.Height = 0;
+                part.Smudge = present ? smudge.HeapID : SMUDGE_NONE;
+                part.SmudgeData = present ? i : 0;
+            }
+        };
+        const auto draw = [&](bool capture, bool full) {
+            Clear_Batch();
+            published.commands.clear();
+            batch.frameActive = capture;
+            LogicalSurface = TileSurface;
+            if (full) {
+                CHECK(TileSurface->Fill_Rect(Scene, Background));
+                CHECK(DepthBuffer->Fill(0xffff) && AlphaBuffer->Fill(127));
+                DepthBuffer->Set_Scroll(0x8000);
+            }
+            tactical.Render_Tiles(RECT_NONE, RECT_NONE, full);
+            LogicalSurface = CompositeSurface;
+            CHECK(Copy(LogicalSurface, TileSurface));
+            return !capture || Copy(VisibleSurface, LogicalSurface);
+        };
+
+        // Independent full software references with and without the mark.
+        Pixels clean{}, marked{}, replay{};
+        mark(false);
+        CHECK(draw(false, true) && Read_Composite(clean));
+        mark(true);
+        CHECK(draw(false, true) && Read_Composite(marked));
+        for (Point2D p : {Point2D(48, 21), Point2D(36, 37), Point2D(60, 37), Point2D(48, 53)}) {
+            CHECK(clean[p.Y * Width + p.X] != marked[p.Y * Width + p.X]);
+        }
+
+        CHECK(draw(true, true));
+        unsigned marks = 0;
+        for (const auto& command : published.commands) {
+            if (command.mode != SceneRasterMode::IndexedSprite) continue;
+            CHECK(Bounds(command) == dirty && !command.depthWrite);
+            ++marks;
+        }
+        CHECK(marks == 4 && Compare_GPU(raster, device, context, marked));
+        // A later surface consumer materializes frame one, including its tile copy.
+        CHECK(Read_Composite(replay) && replay == marked && batch.pending.empty());
+        CHECK(TileSurface->Get_Pixel({48, 53}) == (marked[53 * Width + 48] & 0xffff));
+        mark(false);
+        CHECK(Tactical::DirtyAreas.Add(DirtyAreaStruct(dirty - View.Top_Left(), false)));
+        // Keep every pixel and Z value from the previous frame. Only redraw the dirty area.
+        CHECK(draw(true, false) && !published.commands.empty());
+        for (const auto& command : published.commands)
+            CHECK(command.mode == SceneRasterMode::TerrainDepth && Contains(dirty, Bounds(command)));
+        CHECK(Compare_GPU(raster, device, context, clean));
+        CHECK(Read_Composite(replay) && replay == clean);
+        smudge.ImageData = nullptr;
+        return true;
+    }
+
+    bool Check_Originals(const std::string& dir)
+    {
+        CD::Override_Swap(true);
+        RAMFileClass keys(const_cast<char*>(Keys), static_cast<int>(std::strlen(Keys)));
+        INIClass ini;
+        ini.Load(keys);
+        const auto key = ini.Get_PKey(true);
+        MixFileClass base((dir + "/RA2.MIX").c_str(), &key);
+        MixFileClass cache("CACHE.MIX", &key), temperate("TEMPERAT.MIX", &key);
+        CCFileClass pal("ISOTEM.PAL");
+        unsigned char values[768];
+        CHECK(pal.Is_Available() && pal.Read(values, sizeof(values)) == sizeof(values));
+        PaletteClass palette;
+        for (int i = 0; i < 256; ++i)
+            palette[i] = RGBClass(values[3*i] << 2, values[3*i+1] << 2, values[3*i+2] << 2);
+        LightConvertClass drawer(palette, palette, *TileSurface);
+        for (const char* name : {"CRATER01.TEM", "BURNT01.TEM", "CRATER06.TEM", "BURNT06.TEM",
+                "CRATER12.TEM", "BURNT12.TEM"}) {
+            SHPReference shape(name);
+            CHECK(shape.Get_Count() > 0 && !shape.Loaded);
+            auto* previous = cell.Drawer;
+            cell.Drawer = &drawer;
+            const bool ok = Check_Pass(Pass::Original, shape) && shape.Loaded && shape.Data
+                && Check_Pass(Pass::Original, *shape.Data);
+            cell.Drawer = previous;
+            smudge.ImageData = nullptr;
+            CHECK(ok);
+            std::printf("PASS %s with ISOTEM.PAL\n", name);
+        }
+        return true;
+    }
+};
+} // namespace
+
+int main(int argc, char** argv)
+{
+    if ((argc != 2 && argc != 3) || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
+    const bool warp = !std::strcmp(argv[1], "warp");
+    SetEnvironmentVariableA("YR_X64_GPU_TERRAIN", "1");
+    SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
+    SetEnvironmentVariableA("YR_X64_GPU_SHROUD", "1");
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    if (FAILED(D3D11CreateDevice(nullptr, warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE, nullptr,
+        0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)) ||
+        device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) return warp ? 1 : 77;
+
+    Map.MapClass::One_Time();
+    ColorSetup::Set_RGB565();
+    RulesClass rules;
+    Rule = &rules;
+    Tactical tactical;
+    TacticalRect = TacticalDimensions = View;
+    std::unique_ptr<DSurface> tile(DSurface::Create_Memory_Surface(Width, Height));
+    std::unique_ptr<DSurface> composite(DSurface::Create_Memory_Surface(Width, Height));
+    std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(Width, Height));
+    if (!tile || !composite || !visible) return 1;
+    TileSurface = tile.get();
+    CompositeSurface = composite.get();
+    VisibleSurface = visible.get();
+    ZBuffer depth(View);
+    ABuffer alpha(View);
+    DepthBuffer = &depth;
+    AlphaBuffer = &alpha;
+    PaletteClass palette(RGBClass(0, 0, 0));
+    for (int i = 1; i < 256; ++i) palette[i] = RGBClass(i, (i * 43) & 255, 255 - i);
+    LightConvertClass drawer(palette, palette, *tile);
+    Tile image;
+    IsometricTileTypeClass ground(ISOTILE_CLEAR, 0, 0, "CLEAR");
+    ground.ImageData = IsoTileSet::From_File_Data(&image, sizeof(image));
+    if (!ground.ImageData) return 1;
+    SmudgeTypeClass smudge("TEST");
+    const Cell locations[]{{1, 1}, {2, 2}, {1, 2}, {2, 1}, {2, 3}, {3, 2}, {3, 3}};
+    CellClass cells[std::size(locations)];
+    for (std::size_t i = 0; i < std::size(cells); ++i) {
+        auto& c = cells[i];
+        Map.Array[locations[i].X + locations[i].Y * MAP_CELL_H] = &c;
+        c.Set_CellID(locations[i]);
+        c.ITType = static_cast<IsometricTileType>(IsometricTileTypes.ID(&ground));
+        c.SubTile = 0;
+        c.Height = i == 1 ? 2 : 0;
+        c.Drawer = &drawer;
+        c.TileBrightness = 860;
+    }
+    Fixture fixture{*device.Get(), *context.Get(), tactical, cells[0], smudge};
+    bool ok = true;
+    for (bool rle : {true, false}) {
+        Shape shape(rle);
+        for (Pass pass : {Pass::Full, Pass::Dirty, Pass::CellRedraw, Pass::Pan, Pass::Multi,
+                Pass::Overhang, Pass::Overlap, Pass::Shroud}) {
+            image.record.IsHasExtraData = pass == Pass::Overlap;
+            if (!(ok = fixture.Check_Pass(pass, shape.file))) {
+                std::fprintf(stderr, "Failed pass %d, RLE=%d\n", static_cast<int>(pass), rle);
+                break;
+            }
+        }
+        smudge.ImageData = nullptr;
+        if (!ok) break;
+    }
+    if (ok && argc == 3) ok = fixture.Check_Originals(argv[2]);
+    if (ok) ok = fixture.Check_Removal();
+    batch.frameActive = false;
+    Clear_Batch();
+    published.commands.clear();
+    Tactical::DirtyAreas.Clear();
+    for (auto& c : cells) {
+        const auto location = c.Fetch_CellID();
+        Map.Array[location.X + location.Y * MAP_CELL_H] = nullptr;
+        c.Drawer = nullptr;
+    }
+    ground.ImageData = smudge.ImageData = nullptr;
+    LogicalSurface = TileSurface = VisibleSurface = CompositeSurface = nullptr;
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+    if (!ok) return 1;
+    std::printf("PASS terrain smudges: RLE/raw, full/dirty/cell/pan, 2x2 removal, depth, order, shroud and replay on %s.\n", argv[1]);
+    return 0;
+}

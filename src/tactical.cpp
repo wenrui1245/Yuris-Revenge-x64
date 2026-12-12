@@ -480,6 +480,9 @@ void Tactical::Render_Tiles(Rect const & xpanrect, Rect const & ypanrect, bool f
 {
 #if defined(YR_X64_DX11)
 	YR::Display::TerrainBatchScope terrain(LogicalSurface);
+	// CellClass draws its smudge immediately after the tile and its extra.
+	// Keep both capture paths open so the next tile can cover either one.
+	YR::Display::SpriteBatchScope smudges(LogicalSurface);
 #endif
 	if (fullredraw) {
 		Draw_Tiles(TacticalRect, TacticalRect);

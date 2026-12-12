@@ -1721,6 +1721,29 @@ Rect CellClass::Cell_Render_Rect(void) const
 	rect.Width = 60;
 	rect.Height = 30;
 
+#if defined(YR_X64_DX11)
+	// A dirty rect or pan strip can intersect only the part of a smudge
+	// outside this diamond. Match the frame-zero anchor in SmudgeTypeClass::Draw_It.
+	if (include_full_extra_bounds && Smudge >= SMUDGE_FIRST && Smudge < SmudgeTypes.Count()) {
+		const auto* type = SmudgeTypes[Smudge];
+		const auto* shape = static_cast<const SHPStruct*>(type->Get_Image_Data());
+		if (shape && shape->Flags == -1) {
+			const auto* ref = static_cast<const SHPReference*>(shape);
+			if (ref->Loaded) shape = ref->Data;
+		}
+		if (shape && type->Width > 0) {
+			Point2D anchor(point.X + 30, point.Y);
+			if (SmudgeData) {
+				anchor -= Tactical::Rectangular_To_Isometric({SmudgeData % type->Width, SmudgeData / type->Width});
+			}
+			// An unloaded reference already has the canvas header. Avoid loading
+			// its pixels just to reject an off-screen cell.
+			const Rect frame = shape->Flags == -1 ? Rect(0, 0, shape->Width, shape->Height) : shape->GetFrameBounds(0);
+			rect = Union(rect, frame + (anchor - Point2D(shape->Width / 2, shape->Height / 2)));
+		}
+	}
+#endif
+
 	if (ITType == ISOTILE_NONE) {
 		return(rect);
 	}

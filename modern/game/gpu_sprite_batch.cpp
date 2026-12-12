@@ -413,18 +413,22 @@ unsigned Max_Warp_Offset(unsigned first, int height)
     return height == 1 ? first : (std::max)(first, first ^ 3u);
 }
 
-Rect Warp_Access(Rect bounds, const Surface& surface, unsigned distance)
+Rect Warp_Access(Rect bounds, const Surface& surface, unsigned phase)
 {
     const int width = surface.Get_Width();
-    const int right = bounds.X + bounds.Width + static_cast<int>(distance);
-    if (right <= width) {
+    const int right = bounds.X + bounds.Width;
+    const int distance = static_cast<int>(Max_Warp_Offset(phase, bounds.Height));
+    if (right + distance <= width) {
         bounds.Width += distance;
         return bounds;
     }
-    // A sample spills into the start of a later scanline. Bound both
-    // ends of the scanline for the existing region-based replay checks.
+    // Rows alternate offsets. Only the last occurrence of each phase can
+    // reach the furthest scanline, even on a surface narrower than the offset.
+    const unsigned last = phase ^ ((bounds.Height & 1) ? 0u : 3u);
+    int end = right + static_cast<int>(last);
+    if (bounds.Height > 1) end = (std::max)(end, right - width + static_cast<int>(last ^ 3u));
     return {0, bounds.Y, width,
-        (std::min)(bounds.Height + (right - 1) / width, surface.Get_Height() - bounds.Y)};
+        (std::min)(bounds.Height + (end - 1) / width, surface.Get_Height() - bounds.Y)};
 }
 
 // Once, when Update_Visible_Surface stops replacing the bottom band, keep
@@ -482,8 +486,9 @@ bool Can_Copy_Warp(const PendingDraw& pending, const Surface& source, const Rect
     const Surface& dest, const Rect& destRect)
 {
     const auto bounds = Bounds_On(pending, &source);
-    const auto distance = Max_Warp_Offset(batch.rows[pending.command.firstRow].firstColumn, bounds.Height);
-    if (!Contains(sourceRect, Warp_Access(bounds, source, distance))) return false;
+    const auto phase = batch.rows[pending.command.firstRow].firstColumn;
+    if (!Contains(sourceRect, Warp_Access(bounds, source, phase))) return false;
+    const auto distance = Max_Warp_Offset(phase, bounds.Height);
     // Only an identical horizontal mapping preserves linear row-wrap samples.
     return bounds.X + bounds.Width + static_cast<int>(distance) <= source.Get_Width()
         || (source.Get_Width() == dest.Get_Width() && sourceRect.X == destRect.X
@@ -506,7 +511,7 @@ Coverage<SpriteRasterRow> Coverage_On(const PendingDraw& pending, const Surface*
     const auto bounds = Bounds_On(pending, surface);
     if (Is_Warp(pending.command.mode) && bounds.Is_Valid()) {
         const auto phase = batch.rows[pending.command.firstRow].firstColumn;
-        return Rect_Coverage(Warp_Access(bounds, *surface, Max_Warp_Offset(phase, bounds.Height)));
+        return Rect_Coverage(Warp_Access(bounds, *surface, phase));
     }
     auto coverage = Rect_Coverage(bounds);
     if (Is_Terrain(pending.command.mode)) coverage.rows = batch.rows.data() + pending.command.firstRow;
@@ -1415,8 +1420,7 @@ void Materialize_Published(const Surface* surface, const Coverage<Row>* region, 
     if (region && !barRead && std::none_of(published.commands.begin(), published.commands.end(), [&](const auto& command) {
             if (Is_Warp(command.mode)) {
                 const auto phase = published.rows[command.firstRow].firstColumn;
-                return Overlaps(Rect_Coverage(Warp_Access(Bounds(command), *surface,
-                    Max_Warp_Offset(phase, command.height))), *region);
+                return Overlaps(Rect_Coverage(Warp_Access(Bounds(command), *surface, phase)), *region);
             }
             auto coverage = Rect_Coverage(Bounds(command));
             if (Is_Terrain(command.mode)) coverage.rows = published.rows.data() + command.firstRow;

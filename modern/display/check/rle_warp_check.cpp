@@ -25,7 +25,7 @@ const Rect RightEdge(143, 7, ShapeWidth, ShapeHeight);
 const Rect LeftClipped(-2, -1, ShapeWidth, ShapeHeight);
 using RleFramePixels = std::array<unsigned, Width * Height>;
 
-enum class Delivery { Gpu, PendingReplay, PublishedReplay, NeighborWrite, CroppedCopy, WarpFirst, ConsecutiveWarp, OffsetClip };
+enum class Delivery { Gpu, PendingReplay, PublishedReplay, NeighborWrite, CroppedCopy, ContainedCopy, WarpFirst, ConsecutiveWarp, OffsetClip };
 
 bool Require(bool ok, const char* message)
 {
@@ -78,7 +78,7 @@ struct Fixture {
         DepthBuffer = nullptr;
     }
 
-    bool Reset(bool markTransparentColumn)
+    bool Reset(bool markTransparentColumn, int mappedRows)
     {
         batch.frameActive = false;
         Clear_Batch();
@@ -92,7 +92,7 @@ struct Fixture {
         }
         for (int y = 0; y < Height; ++y) {
             for (int x = 0; x < Width; ++x) {
-                const auto z = x >= Width - 2 && y == RightEdge.Y ? 0xffff
+                const auto z = y >= mappedRows || (x >= Width - 2 && y == RightEdge.Y) ? 0xffff
                     : IncomingDepth + ((x + y) % 5 - 2) * 45;
                 depth.Set(depth.Get_Buffer_Offset({x, y}), 1, z);
                 const auto a = markTransparentColumn && x == RightEdge.X + 1 ? 0xffff : (x % 4) * 85;
@@ -148,11 +148,13 @@ struct Fixture {
         SceneRasterMode mode, Delivery delivery, bool capture, RleFramePixels& frame, bool writes = false)
     {
         const bool consecutive = delivery == Delivery::ConsecutiveWarp;
-        if (!Reset(!consecutive)) return false;
+        const bool contained = delivery == Delivery::ContainedCopy;
+        const bool crop = delivery == Delivery::CroppedCopy || contained;
+        const Rect copyArea = crop ? Rect(0, 0, Width, RightEdge.Y + ShapeHeight) : Screen;
+        if (!Reset(!consecutive, contained ? copyArea.Height : Height)) return false;
         batch.frameActive = capture;
         const SpriteBatchScope batchScope(target.get());
         const Rect neighbor(0, 8, 2, 1);
-        const bool crop = delivery == Delivery::CroppedCopy;
         const bool warpFirst = delivery == Delivery::WarpFirst;
         if (!warpFirst && !Fill(neighbor, 0xffdf, capture)) return false;
         if (delivery == Delivery::OffsetClip) {
@@ -162,6 +164,10 @@ struct Fixture {
             if (!RLE_Blit(*target, Screen, RightEdge, source, sourceClip, Shape, blitter,
                 IncomingDepth - depth.Get_Scroll_Delta(RightEdge.Y), ZGRAD_GROUND, 1000, 0,
                 &signedDepth, {2, 1}, 0x001f)) return false;
+        } else if (contained) {
+            // X=142 alternates offsets 3,0. Earlier rows wrap, but the last
+            // row stays inside the copy. At X=143 the final offset is 1.
+            if (!Draw_Warp(blitter, Screen, RightEdge - Point2D(1, 0), true)) return false;
         } else if (!Draw_Warp(blitter, Screen, RightEdge, false)) return false;
         if (capture && !Require(!batch.pending.empty() && batch.pending.back().command.mode == mode
                 && batch.pending.back().command.depthWrite == unsigned(writes)
@@ -185,11 +191,20 @@ struct Fixture {
                 || !Fill(Rect(119, 11, 6, 3), 0xfd00, capture)) return false;
         }
         if (delivery == Delivery::PendingReplay) Flush_Sprite_Batch();
-        const Rect copyArea = crop ? Rect(0, 0, Width, 13) : Screen;
         {
             SpriteCopyScope copy(visible.get(), copyArea, target.get(), copyArea);
             if (!visible->Blit_From(copyArea, *target, copyArea)) return false;
             copy.Commit();
+        }
+        if (capture && contained) {
+            // A write to the first omitted row must leave both the pending
+            // command and its published copy on the GPU.
+            const Rect outside(0, copyArea.Height, 1, 1);
+            const SpriteAccessScope pending(target.get(), outside);
+            const SpriteAccessScope presented(visible.get(), outside);
+            if (!Require(batch.pending.size() == 2 && published.commands.size() == 2,
+                    "contained Warp replayed despite zero final offset")) return false;
+            return Readback(device, context, frame);
         }
         if (capture && crop && !Require(batch.pending.empty() && published.commands.empty(),
                 "copy split the Warp from its last sampled row")) return false;
@@ -256,9 +271,10 @@ int main(int argc, char** argv)
         {SceneRasterMode::Blend75, &blend75}, {SceneRasterMode::Blend50, &write50, true}};
     for (const auto& test : cases) {
         for (const auto delivery : {Delivery::Gpu, Delivery::PendingReplay, Delivery::PublishedReplay,
-                 Delivery::NeighborWrite, Delivery::CroppedCopy, Delivery::WarpFirst,
+                 Delivery::NeighborWrite, Delivery::CroppedCopy, Delivery::ContainedCopy, Delivery::WarpFirst,
                  Delivery::ConsecutiveWarp, Delivery::OffsetClip}) {
-            if (Is_Blend(test.mode) && (delivery == Delivery::NeighborWrite || delivery == Delivery::CroppedCopy)) continue;
+            if (Is_Blend(test.mode) && (delivery == Delivery::NeighborWrite || delivery == Delivery::CroppedCopy ||
+                delivery == Delivery::ContainedCopy)) continue;
             RleFramePixels expected{}, actual{};
             if (!fixture.Draw(*device.Get(), *context.Get(), *test.blitter, test.mode, delivery, false, expected)
                 || !fixture.Draw(*device.Get(), *context.Get(), *test.blitter, test.mode, delivery, true, actual, test.write)
@@ -285,7 +301,7 @@ int main(int argc, char** argv)
             }
         }
     }
-    std::printf("PASS: six RLE Warp and four unlit blends, native GPU, both replays, neighbor write and cropped copy (%s, debug %s).\n",
+    std::printf("PASS: six RLE Warp and four unlit blends, native GPU, both replays, neighbor write and both cropped phases (%s, debug %s).\n",
         argv[1], debug ? "on" : "unavailable");
     return 0;
 }

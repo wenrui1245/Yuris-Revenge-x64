@@ -4,6 +4,7 @@
 #include "ccfile.h"
 #include "draw.h"
 #include "game/menu_shapes.h"
+#include "game/menu_blit.h"
 #include "game/gpu_page_art.h"
 #include "display/dx11_page_panels.h"
 #include "_surface.h"
@@ -651,6 +652,69 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
             size.cx, size.cy);
         FUN_0072D350();
         std::printf("PASS co-op campaign backdrop and rails at %ld x %ld\n", size.cx, size.cy);
+        // The software animation fallback copies only a strip and an optional
+        // panel. Keep an unrelated GPU control live through both uploads.
+        std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(size.cx, size.cy));
+        Check(visible && visible->Fill(BaseColor), "menu transition surface");
+        auto upload = [&](FrameDamage damage) {
+            const auto* src = visible->Lock();
+            Check(src && SUCCEEDED(frame.Upload(device, context, {src, unsigned(size.cx), unsigned(size.cy),
+                unsigned(visible->Stride())}, damage)), "menu transition upload");
+            Check(visible->Unlock(), "menu transition release");
+        };
+        upload(FrameDamage::Full());
+        Rect strip = *DAT_00B0FC10;
+        strip.Height *= DAT_00B0FA20;
+        const Rect main = *DAT_00B0FC1C;
+        const RECT control{strip.X - 10, strip.Y, strip.X + 10, strip.Y + 12};
+        paint.Reset();
+        paint.Fill(control, 0x1234);
+        Check(layer.Set_Paint(context, settings, volume, paint), "control crossing menu strip");
+        // This unreported marker must not reach the texture on a strip upload.
+        Check(visible->Fill_Rect(Rect(0, 0, 1, 1), 0xffff), "outside transition marker");
+        auto compareCopy = [&](bool withPanel) {
+            const auto dirty = Copy_Menu_Frame(*visible, *screen, true, strip, strip,
+                withPanel ? &main : nullptr, withPanel ? &main : nullptr);
+            const auto expected = FrameDamage::Region(Menu_Rect(strip)).With(
+                withPanel ? FrameDamage::Region(Menu_Rect(main)) : FrameDamage{});
+            Check(dirty.edges == expected.edges && !visible->Is_Locked() && !screen->Is_Locked(),
+                "transition damage and lock balance");
+            upload(dirty);
+            const auto* ref = static_cast<const std::uint16_t*>(screen->Lock());
+            constexpr RECT exposed[2]{};
+            ComparePixels(device, context, frame, layer, size, size, settings, exposed, MenuPaintDrawn,
+                [&](POINT p) -> std::uint16_t {
+                    if (Contains(control, p)) return 0x1234;
+                    const bool copied = Contains(Menu_Rect(strip), p) || (withPanel && Contains(Menu_Rect(main), p));
+                    return copied ? ref[p.y * stride + p.x] : BaseColor;
+                });
+            screen->Unlock();
+            const auto edges = dirty.Area();
+            std::printf("PASS menu %s at %ld x %ld, upload %ld x %ld\n", withPanel ? "strip + panel" : "strip",
+                size.cx, size.cy, edges.right - edges.left, edges.bottom - edges.top);
+        };
+        compareCopy(false);
+        Check(visible->Fill_Rect(Rect(0, 0, 1, 1), BaseColor), "restore marker");
+        compareCopy(true);
+        Check(layer.Remove(volume), "release transition control");
+        const Rect dest(-3, 12, 27, 28), src(12, -5, 27, 28);
+        const auto clipped = Copy_Menu_Frame(*visible, *screen, true, dest, src);
+        Check(clipped.edges == FrameDamage::Region({0, 17, 24, 40}).edges, "both menu clips");
+        upload(clipped);
+        const auto* result = static_cast<const std::uint16_t*>(visible->Lock());
+        ComparePixels(device, context, frame, layer, size, {871, 631}, settings, clear, 0,
+            [&](POINT p) { return result[p.y * stride + p.x]; });
+        visible->Unlock();
+        const Rect missing(size.cx, size.cy, 1, 1);
+        Check(Copy_Menu_Frame(*visible, *screen, true, strip, strip, &missing, &missing).edges == UINT64_MAX
+            && Copy_Menu_Frame(*visible, *screen, true, Rect(0, 0, 1, 1), Rect(0, 0, 2, 2)).edges == UINT64_MAX
+            && Copy_Menu_Frame(*visible, *screen, false, strip, strip).edges == UINT64_MAX,
+            "failed second copy, scaling and game dialogs retain full damage");
+        Check(visible->Lock() && Copy_Menu_Frame(*visible, *screen, true, strip, strip).edges == UINT64_MAX
+            && visible->Is_Locked() && visible->Unlock() && !visible->Is_Locked(), "outer writer owns damage");
+        PendingFrameDamage pending;
+        pending.Add(clipped.Area());
+        Check(pending.Take().edges == UINT64_MAX, "pending full update survives a clipped copy");
         Free_Interface_Rects();
     }
     FUN_0072EF60();

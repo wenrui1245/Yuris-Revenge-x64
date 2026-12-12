@@ -5241,10 +5241,19 @@ void TechnoClass::RegisterDestruction(TechnoClass * destroyer)
 				}
 			} else if (destroyer->CanOccupyFire() && destroyer->Fetch_RTTI() == RTTI_BUILDING) {
 				BuildingClass * building = (BuildingClass *)((destroyer->Fetch_RTTI() == RTTI_BUILDING) ? destroyer : NULL);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const int seat = building->FiringOccupantIndex;
+			auto *occupant = seat >= 0 && seat < building->Occupants.Count() ? building->Occupants[seat] : nullptr;
+			if (occupant && occupant->Class->IsTrainable) {
+				occupant->Veterancy.Made_A_Kill(occupant->Class->Cost_Of(House), points);
+				occupant->CurrentRanking = occupant->Veterancy.Remaining_Levels();
+			}
+#else
 				InfantryClass * occupant = building->Occupants[building->FiringOccupantIndex];
 				occupant->Veterancy.Made_A_Kill(occupant->Class->Cost_Of(House), points);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				occupant->CurrentRanking = occupant->Veterancy.Remaining_Levels();
+#endif
 #endif
 			}
 			House->WhoLastHurtMe = destroyer->Owner();

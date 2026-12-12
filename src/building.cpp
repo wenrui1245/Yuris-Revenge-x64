@@ -9088,7 +9088,12 @@ bool BuildingClass::CanBeOccupiedBy(InfantryClass * infantry) const
 	if (IsBeingWarpedOut()) return(false);
 
 	if (infantry->Class->Occupier) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (House != infantry->House && !House->Class->IsMultiplayPassive &&
+			!(Session.Type == GAME_NORMAL && House->Is_Player_Control() && infantry->House->Is_Player_Control())) return false;
+#else
 		if (House != infantry->House && !House->Class->IsMultiplayPassive) return(false);
+#endif
 		if (GetOccupantCount() == Class->MaxNumberOccupants) return(false);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (Is_Red_HP() && Class->Level == -1) return(false);
@@ -9279,10 +9284,19 @@ void BuildingClass::KillOccupants(TechnoClass *killer)
 		for (int index = Occupants.Count() - 1; index >= 0; --index) {
 			Coord coord(TacticalMap->Pixel_To_Lepton(Class->MuzzleFlash[index]), 0);
 			coord = coord + Render_Coord();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			auto *slot = killer->Get_Class_Weapon_Data(0);
+			if (slot && slot->Weapon && slot->Weapon->AssaultAnim) {
+				auto *anim = new AnimClass(slot->Weapon->AssaultAnim, coord, 0, 1, ShapeFlags_Type(0x600), 0, false);
+				anim->ZAdjust = -200;
+			}
+			Occupants[index]->RegisterDestruction(killer);
+#else
 			AnimClass *anim = new AnimClass(killer->Get_Class_Weapon_Data(0)->Weapon->AssaultAnim, coord, 0, 1,
 			                                ShapeFlags_Type(0x600), 0, false);
 			anim->ZAdjust = -200;
 			killer->RegisterDestruction(Occupants[index]);
+#endif
 			Occupants[index]->Delete_Me();
 		}
 	}

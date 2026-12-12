@@ -1638,6 +1638,12 @@ void UnitClass::Per_Cell_Process(PCPType why)
 			}
 
 			building->House->Refund_Money(Refund_Amount());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (EnteredByInfType >= 0 && EnteredByInfType < InfantryTypes.Count()) {
+				auto *thief = InfantryTypes[EnteredByInfType];
+				if (thief && thief->IsVehicleThief) building->House->Refund_Money(thief->GetRefund(House, false));
+			}
+#endif
 
 			while (Cargo.Is_Something_Attached()) {
 				FootClass * passenger = RemoveFirstPassenger();
@@ -2530,10 +2536,14 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 			int passengers = Cargo.How_Many();
 			FacingType facing = Desired_Load_Dir(NULL, cell);
 			if (passengers && cell != CELL_NONE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			NonPassengerCount = Class->Gunner && passengers > 1 ? 1 : 0;
+#else
 				if (Has_Turret_Weapons()) {
 					if (passengers == 1) NonPassengerCount = 0;
 					else NonPassengerCount = 1;
 				}
+#endif
 				Locomotion->Do_Turn((DirStruct &)DirType(facing));
 				Status = MANEUVERING;
 				return(1);

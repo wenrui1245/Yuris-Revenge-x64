@@ -212,8 +212,13 @@ bool Is_Valid_Voxel_Projection(const VoxelProjectionInput& input, unsigned* laye
 {
     if (layers) *layers = 1;
     if (input.parts.empty()) return input.indexTranslation.empty() && IsValidLayer(input);
-    if (input.parts.size() > Dx11VoxelRaster::MaxParts || input.indexTranslation.size() != 256
+    if (input.parts.size() > Dx11VoxelRaster::MaxParts
         || input.lighting || !input.bytes.empty() || !input.normalShades.empty() || !input.palette.empty()) return false;
+    if (input.indexTranslation.empty()) {
+        const auto& part = input.parts.front();
+        if (input.parts.size() != 1 || part.sourceX || part.sourceY || part.destX || part.destY
+            || part.width != Dx11VoxelRaster::Width || part.height != Dx11VoxelRaster::Height) return false;
+    } else if (input.indexTranslation.size() != 256) return false;
     const auto fits = [](unsigned x, unsigned y, unsigned width, unsigned height) {
         return width && height && x < Dx11VoxelRaster::Width && y < Dx11VoxelRaster::Height
             && width <= Dx11VoxelRaster::Width - x && height <= Dx11VoxelRaster::Height - y;
@@ -294,6 +299,13 @@ static void Replay_Layer(const VoxelProjectionInput& input,
     }
 }
 
+static void Replay_Part(const VoxelProjectionPart& part,
+    std::span<std::uint8_t, Dx11VoxelRaster::Pixels> pixels)
+{
+    Replay_Layer(part.layer, pixels);
+    for (const auto& transform : part.extra.View()) Replay_Layer(transform.View(part.layer), pixels, false);
+}
+
 void Replay_Voxel_Projection(const VoxelProjectionInput& input,
     std::span<std::uint8_t, Dx11VoxelRaster::Pixels> pixels)
 {
@@ -305,12 +317,15 @@ void Replay_Voxel_Projection(const VoxelProjectionInput& input,
         Replay_Layer(input, pixels);
         return;
     }
+    if (input.indexTranslation.empty()) {
+        Replay_Part(input.parts.front(), pixels);
+        return;
+    }
 
     std::ranges::fill(pixels, 0);
     std::array<std::uint8_t, Dx11VoxelRaster::Pixels> scratch;
     for (const auto& part : input.parts) {
-        Replay_Layer(part.layer, scratch);
-        for (const auto& transform : part.extra.View()) Replay_Layer(transform.View(part.layer), scratch, false);
+        Replay_Part(part, scratch);
         for (unsigned row = 0; row < part.height; ++row) {
             const auto* source = scratch.data() + (part.sourceY + row) * Dx11VoxelRaster::Width + part.sourceX;
             auto* dest = pixels.data() + (part.destY + row) * Dx11VoxelRaster::Width + part.destX;
@@ -505,7 +520,7 @@ struct Dx11VoxelRaster::State {
     }
 
     bool ProjectLayer(ID3D11DeviceContext& context, const VoxelProjectionInput& input, unsigned slot,
-        const VoxelProjectionPart* part = nullptr)
+        std::span<const VoxelLayerTransform> extra = {}, const VoxelProjectionPart* crop = nullptr)
     {
         auto* model = ModelView(input.bytes);
         if (!model) return false;
@@ -517,12 +532,12 @@ struct Dx11VoxelRaster::State {
                 layer.origin, layer.stepX, layer.stepY, layer.stepZ,
                 layer.startIndex, layer.strideX, layer.strideY,
                 (orderBase << 8) | static_cast<unsigned>(layer.reverse) | (static_cast<unsigned>(input.lighting) << 1)};
-            if (part) {
+            if (crop) {
                 params.flags |= 4u;
-                params.sourceX = part->sourceX;
-                params.sourceY = part->sourceY;
-                params.width = part->width;
-                params.height = part->height;
+                params.sourceX = crop->sourceX;
+                params.sourceY = crop->sourceY;
+                params.width = crop->width;
+                params.height = crop->height;
             }
             context.UpdateSubresource(constants.Get(), 0, nullptr, &params, 0, 0);
             context.Dispatch((layer.xCount * layer.yCount + 63u) / 64u, 1, 1);
@@ -530,10 +545,10 @@ struct Dx11VoxelRaster::State {
         context.CSSetShaderResources(0, 2, sources);
         dispatch(input, 0);
         // Keep the same model, lighting, crop and target bound. Index zero
-        // overwrites within a part, becoming transparent only at Compose.
-        if (part && part->extra.count) {
+        // overwrites within a part, becoming transparent only when sampled.
+        if (!extra.empty()) {
             auto order = LayerVolume(input);
-            for (const auto& layer : part->extra.View()) {
+            for (const auto& layer : extra) {
                 dispatch(layer, order);
                 order += layer.xCount * layer.yCount * layer.zCount;
             }
@@ -562,7 +577,7 @@ struct Dx11VoxelRaster::State {
         unsigned right = 0;
         unsigned bottom = 0;
         for (const auto& part : input.parts) {
-            if (!ProjectLayer(context, part.layer, params.count, &part)) return false;
+            if (!ProjectLayer(context, part.layer, params.count, part.extra.View(), &part)) return false;
             params.parts[params.count++] = {part.sourceX, part.sourceY, part.width, part.height, part.destX, part.destY};
             params.left = (std::min)(params.left, part.destX);
             params.top = (std::min)(params.top, part.destY);
@@ -639,9 +654,14 @@ ID3D11ShaderResourceView* Dx11VoxelRaster::Project(ID3D11Device& device,
     unsigned slot = 0;
     bool scratchCleared = false;
     for (const auto& input : projections) {
-        const bool projected = input.parts.empty()
-            ? state->ProjectLayer(context, input, slot) : state->ProjectComposite(context, input, slot, scratchCleared);
-        if (!projected) break;
+        if (input.parts.empty()) {
+            if (!state->ProjectLayer(context, input, slot)) break;
+        } else if (input.indexTranslation.empty()) {
+            // One shared VXL and lighting table. Order all layers directly in
+            // the final slot, without allocating scratch or dispatching Compose.
+            const auto& part = input.parts.front();
+            if (!state->ProjectLayer(context, part.layer, slot, part.extra.View())) break;
+        } else if (!state->ProjectComposite(context, input, slot, scratchCleared)) break;
         ++slot;
     }
     ID3D11UnorderedAccessView* noOutput = nullptr;

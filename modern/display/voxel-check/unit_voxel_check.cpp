@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Off-screen test using the local installation's vehicle VXL, HVA and VPL data.
+// Off-screen test using local VXL, HVA and VPL data.
 #define INCLUDE_COM
 #include "always.h"
 #include "geometry.h"
 #include "_convert.h"
 #include "_map.h"
 #include "_rules.h"
+#include "aircraft.h"
+#include "airctype.h"
 #include "bsurface.h"
 #include "building.h"
 #include "builtype.h"
@@ -214,7 +216,7 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
     CacheStart start = CacheStart::Current)
 {
     unit.SecondaryFacing.Set(facing);
-    const auto draw = [&] { unit.Unit_Draw_Voxel(point, clip, 1200, 0); };
+    const auto draw = [&] { unit.Unit_Draw_Voxel(point, clip, 1200, 0, unit.Class); };
     const auto fill = [&] {
         LogicalSurface->Fill_Rect(Area, Background);
         for (int y = 0; y < Height; ++y) {
@@ -319,9 +321,9 @@ bool Check_Full_Batch(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
     const auto draw = [&] {
         ObjectTypeClass::Clear_Voxel_Indexes();
         SpriteBatchScope sprites(LogicalSurface);
-        for (unsigned i = 0; i < draws; ++i) unit.Unit_Draw_Voxel({19, 38}, Area, 1200, 0);
+        for (unsigned i = 0; i < draws; ++i) unit.Unit_Draw_Voxel({19, 38}, Area, 1200, 0, unit.Class);
         ObjectTypeClass::Clear_Voxel_Indexes();
-        unit.Unit_Draw_Voxel({72, 38}, Area, 1200, 0);
+        unit.Unit_Draw_Voxel({72, 38}, Area, 1200, 0, unit.Class);
     };
     Pixels expected, blank;
     auto& cell = Map[unit.Get_Cell()];
@@ -338,6 +340,184 @@ bool Check_Full_Batch(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
         && batch.pending[draws].command.mode == SceneRasterMode::IndexedSprite
         && batch.pending[draws + 1].command.mode == SceneRasterMode::IndexedSprite
         && Check_Submission(device, context, raster, blank, expected, draws);
+}
+
+struct AircraftProbe : AircraftClass {
+    int Get_Z_Adjust() const override { return -50; } // No terrain tiles in the fixture.
+};
+
+bool Check_World_Model(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
+    TechnoClass& object, VoxelDataStruct& model, VoxelIndexClass& cache)
+{
+    const bool aircraft = object.Fetch_RTTI() == RTTI_AIRCRAFT;
+    const auto layers = model.VoxLib->Get_Layer_Count();
+    const Matrix3D first = Get_Isometric_View_Matrix();
+    Matrix3D tilted = first;
+    tilted.Rotate_Z(1.2f);
+    tilted.Rotate_Y(-0.35f);
+    const auto draw = [&](int key, int frame, const Matrix3D& matrix, const Point2D& point,
+                          const Rect& clip, int light, unsigned short tint, ShapeFlags_Type negflags = SHAPE_NORMAL) {
+        if (aircraft) {
+            static_cast<AircraftClass&>(object).Draw_A_VXL(model, frame, key, &cache, clip, point,
+                matrix, light, negflags, tint);
+        } else {
+            object.Draw_Voxel(model, frame, key, &cache, clip, point, matrix, light, tint, negflags);
+        }
+    };
+    enum class Start { Cold, Direct, Offscreen, Collision, Recovery, Special, Rle };
+    const auto check = [&](int key, Start start, Point2D point, Rect clip, int light, unsigned short tint) {
+        const bool hot = start != Start::Cold;
+        ObjectTypeClass::Clear_Voxel_Indexes();
+        batch.frameActive = false;
+        const Point2D firstPoint(start == Start::Offscreen ? -256 : 42, 36);
+        if (hot) draw(key, 0, first, firstPoint, Area, 1000, 0);
+        const auto* entry = hot ? cache[key] : nullptr;
+        if (hot && (!entry || !UnitVoxelPoses.Find(*entry, model.VoxLib))) return false;
+        const int bottom = clip.Y + (hot ? point.Y + entry->Y + entry->Height : clip.Height);
+        const int z = DepthBuffer->Get_Scroll_Delta(bottom - 1) + object.Get_Z_Adjust();
+        for (int y = 0; y < Height; ++y) {
+            for (int x = 0; x < Width; ++x) {
+                const int threshold = z / 3 * 3 - (bottom - 1 - y) / 3;
+                const int depth = x % 5 == 0 ? 0 : x % 5 == 1 ? 0xffff : threshold + x % 3 - 1;
+                DepthBuffer->Set(DepthBuffer->Get_Buffer_Offset({x, y}), 1, depth);
+                AlphaBuffer->Set(AlphaBuffer->Get_Buffer_Offset({x, y}), 1, x % 2 ? 127 : 255);
+            }
+        }
+        Pixels blank, expected, special;
+        LogicalSurface->Fill_Rect(Area, Background);
+        if (!Read(*LogicalSurface, blank)) return false;
+        draw(key, 1, tilted, point, clip, light, tint);
+        if (!Read(*LogicalSurface, expected) || expected == blank) return false;
+        if (start == Start::Special) {
+            LogicalSurface->Fill_Rect(Area, Background);
+            draw(key, 1, tilted, point, clip, light, tint, SHAPE_ALPHA);
+            if (!Read(*LogicalSurface, special) || special == blank) return false;
+        }
+
+        // Cold draws must project without generating a CPU image or RLE entry.
+        // Hot draws must use the first pose even though the matrix has changed.
+        if (start != Start::Rle) ObjectTypeClass::Clear_Voxel_Indexes();
+        if (UnitVoxelPoses.Find_Direct(cache, key, model.VoxLib)) return false;
+        if (start == Start::Offscreen) {
+            LogicalSurface->Fill_Rect(Area, Background);
+            batch.frameActive = true;
+            draw(key, 0, first, firstPoint, Area, 1000, 0);
+            Pixels unchanged;
+            if (!batch.pending.empty() || cache.Count() || !UnitVoxelPoses.Find_Direct(cache, key, model.VoxLib)
+                || !Read(*LogicalSurface, unchanged) || unchanged != blank) return false;
+            batch.frameActive = false;
+        }
+        const bool recover = start == Start::Recovery || start == Start::Special;
+        if (start == Start::Direct || start == Start::Collision || recover) {
+            Pixels firstExpected;
+            LogicalSurface->Fill_Rect(Area, Background);
+            draw(-1, 0, first, {42, 36}, Area, 1000, 0);
+            if (!Read(*LogicalSurface, firstExpected)) return false;
+            LogicalSurface->Fill_Rect(Area, Background);
+            batch.frameActive = true;
+            draw(key, 0, first, {42, 36}, Area, 1000, 0);
+            if (!UnitVoxelPoses.Find_Direct(cache, key, model.VoxLib) || cache.Count()
+                || !Check_Submission(device, context, raster, blank, firstExpected, 1)) return false;
+        }
+        if (start == Start::Collision) {
+            // Search only in the test, since pointer hashing varies with ASLR.
+            int other = 1;
+            while (other < 65536 && UnitVoxelPoses.Can_Remember_Direct(cache, other, *model.VoxLib)) ++other;
+            if (other == 65536) return false;
+            batch.frameActive = true;
+            draw(other, 1, tilted, point, clip, light, tint);
+            batch.frameActive = false;
+            if (!cache[other] || !batch.pending.empty() || !UnitVoxelPoses.Find_Direct(cache, key, model.VoxLib))
+                return false;
+        }
+        if (recover) {
+            // Disable capture or request a nonstandard blitter between same-key
+            // draws. Fallback must keep A and allow the next GPU draw to reuse A.
+            LogicalSurface->Fill_Rect(Area, Background);
+            batch.frameActive = start == Start::Special;
+            draw(key, 1, tilted, point, clip, light, tint, start == Start::Special ? SHAPE_ALPHA : SHAPE_NORMAL);
+            batch.frameActive = false;
+            Pixels fallback;
+            entry = cache[key];
+            if (!entry || !Read(*LogicalSurface, fallback)
+                || fallback != (start == Start::Special ? special : expected)) return false;
+        }
+        LogicalSurface->Fill_Rect(Area, Background);
+        auto& center = VoxelDrawSystem::Get_Surface_Buffer()[128 * 256 + 128];
+        const auto before = center;
+        center ^= 0xff;
+        batch.frameActive = true;
+        draw(key, 1, tilted, point, clip, light, tint);
+        const bool untouched = center == (before ^ 0xff);
+        center = before;
+        const bool rle = start == Start::Rle || recover;
+        if (!untouched || cache.Count() != int(rle || start == Start::Collision) || (rle && cache[key] != entry)
+            || batch.pending.size() != 1 || !batch.pending.front().voxel) return false;
+        const auto& queued = *batch.pending.front().voxel;
+        const auto& projection = queued.projection;
+        if (queued.layerCount != layers || !projection.indexTranslation.empty()
+            || queued.rawSize != model.VoxLib->Get_Data_Size()
+            || projection.parts.size() != unsigned(layers > 1)
+            || (layers > 1 && projection.parts.front().extra.count + 1 != layers)) return false;
+        const auto& cmd = batch.pending.front().command;
+        if (hot) {
+            for (int y = 0; y < cmd.height; ++y) {
+                if (batch.rows[cmd.firstRow + y].baseZ != z / 3 * 3 - (bottom - 1 - cmd.y - y) / 3) return false;
+            }
+        }
+        return Check_Submission(device, context, raster, blank, expected, 1);
+    };
+    if (!check(-1, Start::Cold, {44, 38}, Area, 1200, 0)
+        || !check(0, Start::Cold, {9, 7}, {5, 4, 78, 65}, 775, 0x0421)
+        || !check(0, Start::Direct, {71, 57}, {3, 6, 75, 62}, 1200, 0x0821)
+        || !check(0, Start::Offscreen, {45, 37}, Area, 950, 0x0401)
+        || !check(0, Start::Collision, {45, 37}, Area, 950, 0x0401)
+        || !check(0, Start::Recovery, {71, 57}, {3, 6, 75, 62}, 1200, 0x0821)
+        || !check(0, Start::Special, {45, 37}, Area, 950, 0)
+        || !check(0, Start::Rle, {45, 37}, Area, 950, 0)
+        || !check(0, Start::Rle, {71, 57}, {3, 6, 75, 62}, 1200, 0x0821)) {
+        std::fprintf(stderr, "Direct %s projection failed (%u layers, %zu pending)\n",
+            aircraft ? "aircraft" : "building", layers, batch.pending.size());
+        return false;
+    }
+    // A missing side record must defer to the surviving RLE entry.
+    UnitVoxelPoses.Invalidate_Model(*model.VoxLib);
+    batch.frameActive = true;
+    {
+        SpriteBatchScope sprites(LogicalSurface);
+        draw(0, 1, tilted, {43, 38}, Area, 1000, 0);
+    }
+    const bool fallback = batch.pending.size() == 1 && !batch.pending.front().voxel;
+    Flush_Sprite_Batch();
+    batch.frameActive = false;
+    Clear_Batch();
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    return fallback;
+}
+
+bool Check_World_Voxels(ID3D11Device& device, ID3D11DeviceContext& context,
+    Dx11SpriteRaster& raster, HouseClass& owner)
+{
+    AircraftTypeClass airType("DX11AIR");
+    BuildingTypeClass buildingType("DX11VXL");
+    if (!Load_Part(airType.Voxel, "SHAD.VXL", "SHAD.HVA")
+        || !Load_Part(buildingType.AuxVoxel, "SCHP.VXL", "SCHP.HVA")
+        || !Load_Part(buildingType.AuxVoxel2, "HTNKTUR.VXL", "HTNKTUR.HVA")) return false;
+    AircraftProbe plane;
+    plane.Class = &airType;
+    plane.House = &owner;
+    plane.Cloak = UNCLOAKED;
+    plane.PositionCoord = Coord(1664, 1664, 0);
+    BuildingClass building;
+    building.Class = &buildingType;
+    building.House = &owner;
+    building.Cloak = UNCLOAKED;
+    building.PositionCoord = plane.PositionCoord;
+    buildingType.IsTurretAnimAVoxel = true;
+    UseVoxelCache = true;
+    return Check_World_Model(device, context, raster, plane, airType.Voxel, airType.VoxelIndex)
+        && Check_World_Model(device, context, raster, building, buildingType.AuxVoxel, buildingType.AuxVoxelIndex)
+        && Check_World_Model(device, context, raster, building, buildingType.AuxVoxel2, buildingType.AuxVoxel2Index);
 }
 } // namespace
 
@@ -474,7 +654,7 @@ int main(int argc, char** argv)
         batch.frameActive = true;
         {
             SpriteBatchScope sprites(LogicalSurface);
-            grizzly.Unit_Draw_Voxel({43, 38}, Area, 1200, 0);
+            grizzly.Unit_Draw_Voxel({43, 38}, Area, 1200, 0, grizzly.Class);
         }
         const bool ok = check();
         Flush_Sprite_Batch();
@@ -566,5 +746,7 @@ int main(int argc, char** argv)
     std::printf("PASS %s: SCHP and SHAD three-layer VXL, direct, cold, warm, clipped animation and layer budget.\n", argv[1]);
     std::printf("PASS %s: MTNK key 0 hits and cached ground shadow match CPU RGB565/Z, with in-place reload and arena reuse.\n", argv[1]);
     std::printf("PASS %s: Rhino draw orders, clipping, ground shadow, keyed animation and both replay paths match CPU RGB565/Z.\n", argv[1]);
+    if (!Check_World_Voxels(*device.Get(), *context.Get(), raster, owner)) return 1;
+    std::printf("PASS %s: aircraft and building VXL, cold/direct/RLE, offscreen first pose, collision, fallback, clipping, tint and RGB565/Z.\n", argv[1]);
     return 0;
 }

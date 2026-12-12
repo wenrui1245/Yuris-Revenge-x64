@@ -23,6 +23,23 @@ struct CachedUnitVoxelPart {
     VoxelExtraLayers extra{};
 };
 
+inline bool Begin_Voxel_Part(VoxelLibrary& voxel, const MotionLibrary& motion, int frame, const Matrix3D& matrix)
+{
+    const auto layers = voxel.Get_Layer_Count();
+    if (voxel.Load_Failed() || !layers || layers > VoxelExtraLayers::Max + 1
+        || motion.Load_Failed() || motion.Get_Layer_Count() < static_cast<int>(layers)
+        || motion.Get_Frame_Count() < 1) return false;
+
+    VoxelDrawSystem::Begin_Dx11_Projection();
+    // Each uncached pose needs the HVA transform of every layer (at most
+    // three) to compute the shared center and depth order before projection.
+    for (unsigned i = 0; i < layers; ++i) {
+        if (static_cast<unsigned>(voxel.Get_Layer(i).InfoIndex) >= voxel.Get_Layer_Info_Count()) return false;
+        VoxelDrawSystem::Prep_For_Object(&voxel, i, 0, VoxelCameraMatrix * (matrix * motion.Get_Layer_Matrix(i, frame)));
+    }
+    return true;
+}
+
 inline bool Prepare_Unit_Voxel_Part(const VoxelLibrary& model, VoxelProjectionInput& layer,
     VoxelExtraLayers& extra, SurfaceRegion& region)
 {
@@ -61,57 +78,52 @@ inline bool Prepare_Unit_Voxel_Part(const VoxelLibrary& model, VoxelProjectionIn
     return true;
 }
 
-// Game draw thread only. A slot supplements an existing RLE entry and has no
-// bearing on its lifetime, key or allocation. A collision falls back to RLE.
+// Game draw thread only. A pose either supplements a real RLE entry or
+// remembers a GPU-first draw by its type's index and key. Never insert a
+// placeholder in a legacy index: its readers require actual RLE pixels.
 class UnitVoxelPoseCache {
 public:
     void Remember(const StaticBufferClass::Entry& entry, const VoxelLibrary& model, const SurfaceRegion& rendered)
     {
+        if (!Available(&entry, -1, model)) return;
         VoxelProjectionInput layer{};
         VoxelExtraLayers extra{};
         SurfaceRegion region;
         if (!Prepare_Unit_Voxel_Part(model, layer, extra, region)
             || region.Point != rendered.Point || region.Bounds != rendered.Bounds
             || !Is_Valid_Voxel_Projection(layer)) return;
-
-        if (layer.lighting) {
-            // Normally shared by every lit VXL. Keep the colors used by the
-            // RLE entry even if the global VPL is subsequently overwritten.
-            if (!hasPalette || std::memcmp(palette.data(), layer.palette.data(), palette.size()) != 0) {
-                Invalidate();
-                std::ranges::copy(layer.palette, palette.begin());
-                hasPalette = true;
-            }
-            layer.palette = palette;
-        }
-
-        auto& slot = Slot_For(entry);
-        slot.entry = &entry;
-        slot.model = &model;
-        slot.generation = generation;
-        auto& modelSlot = Model_Slot(model);
-        if (modelSlot.model != &model) {
-            modelSlot.model = &model;
-            ++modelSlot.generation;
-        }
-        slot.modelGeneration = modelSlot.generation;
-        if (layer.lighting) {
-            std::ranges::copy(layer.normalShades, slot.normalShades.begin());
-            layer.normalShades = slot.normalShades;
-        } else {
-            layer.normalShades = {};
-            layer.palette = {};
-        }
-        slot.part = {layer, region.Point.X, region.Point.Y, region.Bounds.X, region.Bounds.Y,
-            region.Bounds.Width, region.Bounds.Height, extra};
+        Store(&entry, -1, model, layer, extra, region);
     }
 
     const CachedUnitVoxelPart* Find(const StaticBufferClass::Entry& entry, const VoxelLibrary* model)
     {
-        const auto& slot = Slot_For(entry);
-        if (!model || slot.generation != generation || slot.entry != &entry || slot.model != model) return nullptr;
-        const auto& modelSlot = Model_Slot(*model);
-        return modelSlot.model == model && modelSlot.generation == slot.modelGeneration ? &slot.part : nullptr;
+        return Lookup(&entry, -1, model);
+    }
+
+    bool Can_Remember_Direct(const VoxelIndexClass& index, int key, const VoxelLibrary& model)
+    {
+        return Available(&index, key, model);
+    }
+
+    void Remember_Materialized(const StaticBufferClass::Entry& entry, const VoxelLibrary& model,
+        const VoxelIndexClass& index, int key, const CachedUnitVoxelPart& pose, const SurfaceRegion& region)
+    {
+        // The RLE entry now owns the first pose. Release its direct slot even
+        // when the entry address hashes to that very slot.
+        Slot_For(&index, key).generation = 0;
+        if (Available(&entry, -1, model)) Store(&entry, -1, model, pose.layer, pose.extra, region);
+    }
+
+    void Remember_Direct(const VoxelIndexClass& index, int key, const VoxelLibrary& model,
+        const VoxelProjectionPart& part, const SurfaceRegion& region)
+    {
+        // The caller validated the complete projection even when fully clipped.
+        Store(&index, key, model, part.layer, part.extra, region);
+    }
+
+    const CachedUnitVoxelPart* Find_Direct(const VoxelIndexClass& index, int key, const VoxelLibrary* model)
+    {
+        return Lookup(&index, key, model);
     }
 
     void Invalidate()
@@ -129,8 +141,69 @@ public:
     }
 
 private:
+    // A direct pose has no RLE backing. Protect both its slot and its model
+    // generation until reset/unload. A colliding cold key uses real RLE instead.
+    bool Available(const void* owner, int key, const VoxelLibrary& model)
+    {
+        const auto& target = Model_Slot(model);
+        if (target.model && target.model != &model && target.directGeneration == generation) return false;
+        const auto& slot = Slot_For(owner, key);
+        if (slot.generation != generation || slot.key == -1) return true;
+        const auto& previous = models[Index(slot.model)];
+        return previous.model != slot.model || previous.generation != slot.modelGeneration;
+    }
+
+    void Store(const void* owner, int key, const VoxelLibrary& model, VoxelProjectionInput layer,
+        const VoxelExtraLayers& extra, const SurfaceRegion& region)
+    {
+        if (layer.lighting) {
+            // Normally shared by every lit VXL. Keep the colors used by the
+            // RLE entry even if the global VPL is subsequently overwritten.
+            if (!hasPalette || std::memcmp(palette.data(), layer.palette.data(), palette.size()) != 0) {
+                Invalidate();
+                std::ranges::copy(layer.palette, palette.begin());
+                hasPalette = true;
+            }
+            layer.palette = palette;
+        }
+
+        auto& slot = Slot_For(owner, key);
+        slot.owner = owner;
+        slot.key = key;
+        slot.model = &model;
+        slot.generation = generation;
+        auto& modelSlot = Model_Slot(model);
+        if (modelSlot.model != &model) {
+            modelSlot.model = &model;
+            ++modelSlot.generation;
+            modelSlot.directGeneration = 0;
+        }
+        if (key != -1) modelSlot.directGeneration = generation;
+        slot.modelGeneration = modelSlot.generation;
+        if (layer.lighting) {
+            if (layer.normalShades.data() != slot.normalShades.data())
+                std::ranges::copy(layer.normalShades, slot.normalShades.begin());
+            layer.normalShades = slot.normalShades;
+        } else {
+            layer.normalShades = {};
+            layer.palette = {};
+        }
+        slot.part = {layer, region.Point.X, region.Point.Y, region.Bounds.X, region.Bounds.Y,
+            region.Bounds.Width, region.Bounds.Height, extra};
+    }
+
+    const CachedUnitVoxelPart* Lookup(const void* owner, int key, const VoxelLibrary* model)
+    {
+        const auto& slot = Slot_For(owner, key);
+        if (!model || slot.generation != generation || slot.owner != owner || slot.key != key
+            || slot.model != model) return nullptr;
+        const auto& modelSlot = Model_Slot(*model);
+        return modelSlot.model == model && modelSlot.generation == slot.modelGeneration ? &slot.part : nullptr;
+    }
+
     struct Slot {
-        const StaticBufferClass::Entry* entry;
+        const void* owner;
+        int key;
         const VoxelLibrary* model;
         std::uint64_t generation;
         std::uint64_t modelGeneration;
@@ -140,17 +213,19 @@ private:
     struct ModelSlot {
         const VoxelLibrary* model;
         std::uint64_t generation;
+        std::uint64_t directGeneration;
     };
 
-    static std::size_t Index(const void* pointer)
+    static std::size_t Index(const void* pointer, int key = -1)
     {
         auto address = reinterpret_cast<std::uintptr_t>(pointer);
+        address ^= static_cast<unsigned>(key) + 1u;
         address ^= address >> 17;
         address *= 0x9e3779b97f4a7c15ULL;
         return address >> (64 - IndexBits);
     }
 
-    Slot& Slot_For(const StaticBufferClass::Entry& entry) { return slots[Index(&entry)]; }
+    Slot& Slot_For(const void* owner, int key) { return slots[Index(owner, key)]; }
     ModelSlot& Model_Slot(const VoxelLibrary& model) { return models[Index(&model)]; }
 
     static constexpr unsigned IndexBits = 10;
@@ -177,16 +252,7 @@ public:
         auto* voxel = model.VoxLib;
         auto* motion = model.MotLib;
         if (!voxel || !motion) return true; // Draw_Voxel skips missing parts.
-        const auto layers = voxel->Get_Layer_Count();
-        if (count == parts.size() || voxel->Load_Failed() || !layers || layers > VoxelExtraLayers::Max + 1
-            || motion->Load_Failed() || motion->Get_Layer_Count() < static_cast<int>(layers)
-            || motion->Get_Frame_Count() < 1) return false;
-
-        VoxelDrawSystem::Begin_Dx11_Projection();
-        for (unsigned i = 0; i < layers; ++i) {
-            if (static_cast<unsigned>(voxel->Get_Layer(i).InfoIndex) >= voxel->Get_Layer_Info_Count()) return false;
-            VoxelDrawSystem::Prep_For_Object(voxel, i, 0, VoxelCameraMatrix * (matrix * motion->Get_Layer_Matrix(i, frame)));
-        }
+        if (count == parts.size() || !Begin_Voxel_Part(*voxel, *motion, frame, matrix)) return false;
         return Add_Prepared(*voxel, anchor, atlas, &matrix);
     }
 

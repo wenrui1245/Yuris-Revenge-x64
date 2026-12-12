@@ -130,7 +130,7 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #if defined(YR_X64_DX11)
 #include "display/dx11_voxel_raster.h"
 #include "game/gpu_sprite_batch.h"
-#include "game/unit_voxel_projection.h"
+#include "game/world_voxel_projection.h"
 #include "motlib.h"
 #endif
 
@@ -7066,37 +7066,35 @@ void TechnoClass::Draw_Voxel(VoxelDataStruct const & voxeldata, int frame, int k
 	}
 
 #if defined(YR_X64_DX11)
-	const bool directWorldVoxel = (RTTI == RTTI_AIRCRAFT || RTTI == RTTI_BUILDING)
+	if (key != -1 && (!cache || Techno_Type_Class()->DisableVoxelCache)) key = -1;
+	auto* entry = key != -1 ? (*cache)[key] : nullptr;
+	const bool worldVoxel = RTTI == RTTI_AIRCRAFT || RTTI == RTTI_BUILDING;
+	const auto* pose = worldVoxel && key != -1
+		? (entry ? YR::Display::UnitVoxelPoses.Find(*entry, voxeldata.VoxLib)
+		         : YR::Display::UnitVoxelPoses.Find_Direct(*cache, key, voxeldata.VoxLib))
+		: nullptr;
+	const bool directWorldVoxel = worldVoxel
+		&& (!entry || pose)
 		&& LogicalSurface && LogicalSurface == CompositeSurface
 		&& negflags == SHAPE_NORMAL && flags == (SHAPE_ZGRAD | SHAPE_ALPHA)
 		&& !IsBeingWarpedOut() && !IsWarpingIn() && !IsSinking && SinkingYOffset <= 0
 		&& !(House->Is_Player_Control() && IsDisguised())
 		&& !Techno_Type_Class()->UseBuffer && !VoxelDrawSystem::EnableZBuffer;
 	if (YR::Display::SpriteBatchScope sprites(directWorldVoxel ? LogicalSurface : nullptr);
-		directWorldVoxel && YR::Display::Is_Sprite_Capture_Active(LogicalSurface)) {
-		VoxelLibrary* voxlib = voxeldata.VoxLib;
-		MotionLibrary* motlib = voxeldata.MotLib;
-		if (voxlib && !voxlib->Load_Failed() && voxlib->Get_Layer_Count() == 1
-			&& static_cast<unsigned>(voxlib->Get_Layer(0).InfoIndex) < voxlib->Get_Layer_Info_Count()
-			&& motlib && !motlib->Load_Failed() && motlib->Get_Layer_Count() > 0 && motlib->Get_Frame_Count() > 0) {
-			VoxelDrawSystem::Begin_Dx11_Projection();
-			VoxelDrawSystem::Prep_For_Object(voxlib, 0, 0, VoxelCameraMatrix * (matrix * motlib->Get_Layer_Matrix(0, frame)));
-
-			YR::Display::VoxelProjectionInput projection{};
-			SurfaceRegion region;
-			if (VoxelDrawSystem::Prepare_Dx11_Projection(projection, region)) {
-				VoxelDrawSystem::Precalculate_Light(voxlib, 0, 0, matrix, VoxelCameraMatrix, VoxelLightSource, 3.0f);
-				auto* converter = GetRemapColour();
-				if (converter && Try_Queue_Voxel_Blit(*LogicalSurface, cliprect, region.Point + point, region.Bounds,
-					projection, converter->Blitter_From_Flags(flags), Get_Z_Adjust(), Get_Z_Gradient(), brightness, tint)) {
-					converter->Set_Remap(nullptr);
-					return;
-				}
-			}
-		}
+		directWorldVoxel && YR::Display::Is_Sprite_Capture_Active(LogicalSurface)
+		&& YR::Display::Try_Queue_World_Voxel(*this, *LogicalSurface, voxeldata, frame, matrix,
+			pose, cache, key, cliprect, point, flags, brightness, tint)) {
+		return;
 	}
-#endif
 
+	if (!entry && pose) {
+		entry = YR::Display::Materialize_World_Voxel(*pose, *voxeldata.VoxLib, *cache, key);
+	}
+	if (entry != NULL) {
+		Techno_Blit_Voxel(*entry, point, cliprect, flags, brightness, tint);
+		return;
+	}
+#else
 	if (key != -1) {
 		if (cache != NULL && !Techno_Type_Class()->DisableVoxelCache) {
 			StaticBufferClass::Entry * entry = (*cache)[key];
@@ -7108,6 +7106,7 @@ void TechnoClass::Draw_Voxel(VoxelDataStruct const & voxeldata, int frame, int k
 			key = -1;
 		}
 	}
+#endif
 
 	if (voxeldata.VoxLib != NULL && voxeldata.MotLib != NULL) {
 		SurfaceRegion region = Techno_Render_Voxel_Object(voxeldata, matrix, point, cliprect, frame, flags, brightness, tint);
@@ -7137,7 +7136,7 @@ void TechnoClass::Draw_Voxel(VoxelDataStruct const & voxeldata, int frame, int k
 #endif
 			}
 #if defined(YR_X64_DX11)
-			if (added && data && RTTI == RTTI_UNIT && static_cast<const UnitClass*>(this)->TerrainPalette
+			if (added && data && (worldVoxel || (RTTI == RTTI_UNIT && static_cast<const UnitClass*>(this)->TerrainPalette))
 				&& !Techno_Type_Class()->UseBuffer
 				&& voxeldata.VoxLib->Get_Layer_Count() <= YR::Display::VoxelExtraLayers::Max + 1) {
 				YR::Display::UnitVoxelPoses.Remember(*data, *voxeldata.VoxLib, region);

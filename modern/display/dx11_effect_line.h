@@ -25,6 +25,8 @@ inline unsigned Line_Level(unsigned step, unsigned delta, unsigned steps)
 // column of the clipped line even on a later block.
 inline unsigned Line_Alpha_Back(const SpriteRasterCommand& c, const SpriteRasterRow& row)
 {
+    // AA subtracts the horizontal viewport origin only from alpha.
+    if (c.mode == SceneRasterMode::DepthAntialiasLine) return row.depthOffset;
     return c.mode == SceneRasterMode::RgbMultiplyingLine
         ? Line_Level(c.shadeOffset & 65535u, row.firstColumn, row.leadSkip) : 0;
 }
@@ -37,7 +39,7 @@ inline bool Valid_Depth_Line(const SpriteRasterCommand& c, const SpriteRasterRow
         const bool steep = row.firstColumn <= row.pixelCount;
         return c.voxelSlot == SpriteRasterCommand::NoVoxel && c.paletteOffset <= 15 &&
             c.shadeOffset <= 0x3f800000u && unsigned(c.baseZ) <= 65535 && c.tint <= 0xffffff &&
-            !row.rleOffset && !row.rleSize && row.baseZ >= -65535 && row.baseZ <= 65535 &&
+            row.depthOffset <= unsigned(c.x) && !row.rleOffset && !row.rleSize && row.baseZ >= -65535 && row.baseZ <= 65535 &&
             row.firstColumn == unsigned(c.width - 1 - int(steep)) &&
             row.pixelCount == unsigned(c.height - 1 - int(!steep)) &&
             c.width >= 2 && c.height >= 2 && row.leadSkip > 0 &&

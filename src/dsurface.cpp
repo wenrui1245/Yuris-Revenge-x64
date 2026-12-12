@@ -1289,8 +1289,12 @@ static unsigned short * Effect_Line_Alpha(Point2D const & point, Rect const & ar
 	// These readers traverse a bounded part of the ring, including upward lines.
 	if (YR::Display::Shroud_Deferred()) {
 		const Rect & bounds = AlphaBuffer->Get_Bounds();
-		if (pitch == AlphaBuffer->Get_Buffer_Width() && Intersect(area, bounds) == area) {
-			YR::Display::Shroud_Read(area);
+		// The ring and deferred shroud have local X. Only the AA reader
+		// subtracts the left sidebar offset from its screen coordinates.
+		const Rect samples(point.X, area.Y, area.Width, area.Height);
+		if (pitch == AlphaBuffer->Get_Buffer_Width() &&
+			Intersect(samples, Rect(0, bounds.Y, bounds.Width, bounds.Height)) == samples) {
+			YR::Display::Shroud_Read(samples);
 			return reinterpret_cast<unsigned short *>(YR::Display::Shroud_Offset(*AlphaBuffer, point, 1, 1, true));
 		}
 	}

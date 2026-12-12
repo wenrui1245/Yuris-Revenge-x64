@@ -465,7 +465,7 @@ bool Check_Effects(DSurface& target)
 
 template<class DrawEffects>
 bool Compare_Depth_Lines(ID3D11Device& device, ID3D11DeviceContext& context,
-    DSurface& target, Surface& visible, SceneRasterMode mode, DrawEffects draw)
+    DSurface& target, Surface& visible, SceneRasterMode mode, DrawEffects draw, bool mixed = false)
 {
     Pixels expected, actual, depth, alpha, blank;
     blank.fill(Background);
@@ -478,7 +478,7 @@ bool Compare_Depth_Lines(ID3D11Device& device, ID3D11DeviceContext& context,
             auto* z = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset({0, y}));
             for (int x = 0; x < Width; ++x) {
                 constexpr unsigned short samples[] = {0, 1, 63, 127, 128, 190, 255, 0};
-                alpha[y * Width + x] = *Blit_Wrap_A_Buffer(a + x) = samples[(x + 5 * y) & 7];
+                alpha[y * Width + x] = *Blit_Wrap_A_Buffer(a + x) = samples[(x + x / 11 + 5 * y) & 7];
                 *Blit_Wrap_Z_Buffer(z + x) = x % 7 ? 65535 : (x % 3 ? 0 : DepthBuffer->Get_Scroll() - y);
             }
         }
@@ -505,8 +505,13 @@ bool Compare_Depth_Lines(ID3D11Device& device, ID3D11DeviceContext& context,
     target.Unlock();
     if (!Check(!batch.pending.empty() && batch.bytes.empty() && batch.tables.empty(), "missing line parameters"))
         return false;
-    for (const auto& p : batch.pending)
-        if (!Check(p.command.mode == mode && p.depth, "unexpected depth line command")) return false;
+    bool found = false;
+    for (const auto& p : batch.pending) {
+        if (p.command.mode == mode && p.depth) found = true;
+        else if (!Check(mixed && (p.command.mode == SceneRasterMode::Solid || Is_Depth_Line(p.command.mode)),
+            "unexpected depth line command")) return false;
+    }
+    if (!Check(found, "missing expected depth mode")) return false;
     {
         SpriteLockScope inspect(&target);
         if (!Read(target, actual) || !Check(actual == blank, "line changed the CPU base")) return false;
@@ -564,6 +569,26 @@ bool Check_Antialias(ID3D11Device& device, ID3D11DeviceContext& context, DSurfac
             && target.Draw_Depth_Antialiased_Line(Area, {72, 9}, {72, 128}, ink, -38, -38, false, true, true, true, 0.5f)
             && target.Draw_Depth_Antialiased_Line(Area, {2, 69}, {230, 69}, ink, -56, -88, false, false, false, false, 0.0f);
     });
+}
+
+bool Check_Left_Antialias(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& target, Surface& visible)
+{
+    ABuffer left(Rect(168, 0, Width, Height));
+    auto* saved = std::exchange(AlphaBuffer, &left);
+    left.Pan(-19, -3, 127);
+    RGBClass ink(253, 73, 155);
+    const Rect view(168, 3, 111, 134);
+    const bool ok = Compare_Depth_Lines(device, context, target, visible, SceneRasterMode::DepthAntialiasLine, [&] {
+        return target.Draw_Line({178, 36}, {268, 36}, 0x7fe0)
+            && target.Draw_Depth_Antialiased_Line(view, {-4, 32}, {103, 32}, ink, 40, -1, true, true, false, true, 0.7f)
+            && target.Draw_Depth_Shaded_Line(view, {70, 100}, {87, 5}, 0x1bdf, 2, 20, true)
+            && target.Draw_Depth_Antialiased_Line(view, {27, 123}, {55, 7}, ink, -17, 24, true, true, true, false, 0.1f)
+            && target.Draw_Depth_Glow_Line(view, {12, 97}, {72, 3}, 79, -45, -3, false);
+    }, true);
+    Flush_Sprite_Batch();
+    Shroud_Reset(left, false);
+    AlphaBuffer = saved;
+    return ok;
 }
 
 bool Check_Trail(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& target, Surface& visible)
@@ -888,6 +913,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
         Compare_Masked(device, context, *target, *visible) &&
         Check_Effects(*target) && Check_Glow(device, context, *target, *visible) &&
         Check_Shaded(device, context, *target, *visible) && Check_Antialias(device, context, *target, *visible) &&
+        Check_Left_Antialias(device, context, *target, *visible) &&
         Check_Trail(device, context, *target, *visible) && Check_Multiply(device, context, *target, *visible) &&
         Check_Gradient(device, context, *target, *visible) &&
         Check_Panned_Alpha(*target) && Check_Masked_Copies(*target, *reference) &&

@@ -771,7 +771,11 @@ void Replay(const PendingDraw& pending)
         if (command.mode == SceneRasterMode::RgbMultiplyingLine) {
             const int back = Line_Alpha_Back(command, batch.rows[command.firstRow]);
             Shroud_Read(Rect(command.x - back, command.y, 1, command.height));
-        } else if (pending.alpha) Shroud_Read(Bounds(command));
+        } else if (pending.alpha) {
+            auto alphaArea = Bounds(command);
+            alphaArea.X -= int(Line_Alpha_Back(command, batch.rows[command.firstRow]));
+            Shroud_Read(alphaArea);
+        }
         const SpriteLockScope suppress(pending.dest, pending.copy);
         auto* pixels = static_cast<unsigned short*>(pending.dest->Lock({command.x, command.y}));
         auto* copy = pending.copy ? static_cast<unsigned short*>(pending.copy->Lock({pending.copyX, pending.copyY})) : nullptr;
@@ -1760,9 +1764,10 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
     std::size_t selected = 0;
     for (auto& pending : batch.pending) {
         const Rect area = Bounds_On(pending, source);
-        if (pending.command.mode == SceneRasterMode::RgbMultiplyingLine && area.Is_Overlapping(sourceRect) &&
+        if ((pending.command.mode == SceneRasterMode::RgbMultiplyingLine ||
+             pending.command.mode == SceneRasterMode::DepthAntialiasLine) && area.Is_Overlapping(sourceRect) &&
             area.X - int(Line_Alpha_Back(pending.command, batch.rows[pending.command.firstRow])) < sourceRect.X) {
-            // The copy would lose the line's fixed alpha column.
+            // The copy would lose part of the line's original alpha footprint.
             pending.replay = true;
         } else if ((pending.command.mode == SceneRasterMode::MaskedLine || Is_Depth_Line(pending.command.mode)) &&
             dest != VisibleSurface &&
@@ -2377,7 +2382,8 @@ bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& en
     const bool aa = mode == SceneRasterMode::DepthAntialiasLine;
     Rect bounds(start.X, up ? end.Y : start.Y, dx + 1, dy + 1);
     if (aa) {
-        if (ab.X || (!dx && !dy) || parameter > 7 || !(intensity >= 0.0f && intensity <= 1.0f)) return false;
+        if (ab.X < 0 || ab.X > start.X || (!dx && !dy) || parameter > 7 ||
+            !(intensity >= 0.0f && intensity <= 1.0f)) return false;
         if (dx <= dy) ++bounds.Width;
         else {
             ++bounds.Height;
@@ -2400,14 +2406,15 @@ bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& en
     if (!depth) return false;
     const bool lit = mode != SceneRasterMode::DepthGlowLine;
     auto* const alpha = lit ? reinterpret_cast<unsigned short*>(Shroud_Offset(*AlphaBuffer,
-        {bounds.X, bounds.Y - ab.Y}, bounds.Width, bounds.Height, true)) : nullptr;
+        {bounds.X - (aa ? ab.X : 0), bounds.Y - ab.Y}, bounds.Width, bounds.Height, true)) : nullptr;
     if (lit && !alpha) return false;
 
     BatchAppend append;
     const auto pendingBefore = batch.pending.size();
     try {
         const bool multiply = mode == SceneRasterMode::RgbMultiplyingLine;
-        const unsigned extra = (mode == SceneRasterMode::TrailLine || multiply) ? parameter : SpriteRasterRow::FlatDepth;
+        const unsigned extra = aa ? unsigned(ab.X) :
+            (mode == SceneRasterMode::TrailLine || multiply) ? parameter : SpriteRasterRow::FlatDepth;
         batch.rows.push_back({0, 0, extra, dz, int(steps), unsigned(dx), unsigned(dy)});
         if (aa) {
             const SpriteRasterCommand c{bounds.X, bounds.Y, bounds.Width, bounds.Height, append.firstRow,

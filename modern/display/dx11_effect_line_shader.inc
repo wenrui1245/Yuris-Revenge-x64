@@ -107,7 +107,7 @@ void RasterAntialias(uint3 thread : SV_DispatchThreadID) {
         const uint delta = (i * min(dz, d) + ((d - 1u) >> 1)) / d;
         const uint z = (uint(c.baseZ) + (up ? y : -y) + (s.baseZ < 0 ? -delta : delta)) & 65535u;
         if (z >= (colorDepth[offset] >> 16)) continue;
-        const int cov = int(SceneAlpha(offset));
+        const int cov = int(SceneAlpha(offset - s.depthOffset));
         if (!cov) continue;
         const uint primary = doubled ? origin + 2u * i : offset;
         const uint neighbor = primary + (steep ? 1u : up ? -width : width);

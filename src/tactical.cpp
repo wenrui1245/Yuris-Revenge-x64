@@ -567,6 +567,9 @@ void Tactical::Render_Tile_Shadows(Rect const & xpanrect, Rect const & ypanrect,
 // FUNCTION: GAMEMD 0x006D3290
 void Tactical::Render_Overlays(Rect const & xpanrect, Rect const & ypanrect, bool fullredraw)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::SpriteBatchScope sprites(TileSurface);
+#endif
 	if (fullredraw) {
 		Draw_Overlays(TacticalRect);
 	} else {

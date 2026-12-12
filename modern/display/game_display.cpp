@@ -3,6 +3,8 @@
 
 #include "dx11_presenter.h"
 #include "dx11_menu_layer.h"
+#include "dx11_movie_layer.h"
+#include "game_movie.h"
 #include "window_presentation.h"
 #include "game/gpu_sprite_batch.h"
 
@@ -17,9 +19,18 @@ void Trace_Startup(const char* stage, HRESULT result);
 namespace YR::Display {
 namespace {
 
+struct MenuMovie {
+    BinkInfo* owner = nullptr;
+    HWND dialog = nullptr;
+    HWND control = nullptr;
+    Dx11MovieLayer layer;
+    bool traced = false;
+};
+
 struct GameDisplay {
     Dx11Presenter presenter;
     Dx11MenuLayer menu;
+    MenuMovie movie;
     HWND window = nullptr;
     HRESULT lastFailure = S_OK;
     HRESULT lastCursorFailure = S_OK;
@@ -78,13 +89,21 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                 result = game.presenter.Submit(rgb565);
             }
             if (result == S_OK) {
-                if (game.menu.Has_Items()) {
+                if (game.movie.dialog || game.menu.Has_Items()) {
                     RECT occlusion[2]{};
                     ID3D11Device* device;
                     ID3D11DeviceContext* renderContext;
                     const HWND menu = Active_Game_Menu(occlusion);
-                    if (menu == game.menu.Owner() && game.presenter.Get_Device(device, renderContext)) {
-                        menuDrawn = game.menu.Draw(*renderContext, menu, client, logical, occlusion);
+                    if (menu && game.presenter.Get_Device(device, renderContext)) {
+                        auto& movie = game.movie;
+                        if (menu == movie.dialog && IsWindowVisible(movie.control)
+                            && movie.layer.Draw(*renderContext, client, logical, occlusion) && !movie.traced) {
+                            Trace_Startup("DX11 menu movie", S_OK);
+                            movie.traced = true;
+                        }
+                        if (menu == game.menu.Owner()) {
+                            menuDrawn = game.menu.Draw(*renderContext, menu, client, logical, occlusion);
+                        }
                     }
                 }
                 const HRESULT overlay = game.presenter.Draw_Cursor(Get_Game_Cursor(), logical);
@@ -103,7 +122,9 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
     if (game.window != window) return {};
     if (result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET) {
         Trace_Startup("DX11 device reset requested", result);
-        const HWND menu = game.menu.Owner();
+        const HWND menu = game.movie.dialog ? game.movie.dialog : game.menu.Owner();
+        game.movie.layer = {};
+        game.movie.dialog = nullptr;
         game.menu = {};
         result = Initialize_Presenter(game.presenter, window);
         if (result == S_OK && menu && IsWindowVisible(menu)) {
@@ -165,6 +186,45 @@ HRESULT Start_Game_Display(HWND window, int width, int height)
     return S_OK;
 }
 
+void Register_Menu_Movie(BinkInfo* movie) noexcept
+{
+    wchar_t enabled[2]{};
+    if (!display.gpuMenu || (GetEnvironmentVariableW(L"YR_X64_GPU_MOVIE", enabled, 2) == 1
+        && enabled[0] == L'0')) return;
+    display.movie = {};
+    display.movie.owner = movie;
+}
+
+void Unregister_Menu_Movie(BinkInfo* movie) noexcept
+{
+    if (display.movie.owner != movie) return;
+    const bool redraw = display.movie.dialog != nullptr;
+    display.movie = {};
+    if (redraw) Request_Cursor_Present();
+}
+
+bool Try_Upload_Menu_Movie(BinkInfo* movie, int x, int y)
+{
+    auto& layer = display.movie;
+    if (movie != layer.owner) return false;
+    RECT cover[2]{};
+    HWND dialog = Active_Game_Menu(cover);
+    HWND control = dialog ? GetDlgItem(dialog, 0x71A) : nullptr;
+    LegacyBink::VideoPlanes frame{};
+    ID3D11Device* device;
+    ID3D11DeviceContext* context;
+    if (control && IsWindowVisible(control) && LegacyBink::Frame_Planes(movie, frame)
+        && display.presenter.Get_Device(device, context)
+        && layer.layer.Upload(*device, *context, frame, {x, y})) {
+        layer.dialog = dialog;
+        layer.control = control;
+        Request_Cursor_Present();
+        return true;
+    }
+    layer.dialog = nullptr;
+    return false;
+}
+
 bool Game_Menu_Enabled() noexcept
 {
     return display.gpuMenu;
@@ -223,6 +283,7 @@ void Stop_Game_Display() noexcept
         WindowPresentation::GameWindow.Detach(display.window);
     }
     display.menu = {};
+    display.movie = {};
     display.presenter.Reset();
     display.window = nullptr;
     display.lastFailure = S_OK;

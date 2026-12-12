@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "../dx11_frame_renderer.h"
+#include "../dx11_movie_layer.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+extern "C" {
+#include <libavutil/cpu.h>
+#include <libavutil/frame.h>
+#include <libswscale/swscale.h>
+}
+
+namespace {
+using namespace YR::Display;
+using Microsoft::WRL::ComPtr;
+constexpr SIZE Logical{800, 600};
+constexpr int Width = 632, Height = 570;
+constexpr unsigned short Base = 0x39e7;
+constexpr RECT Clear[2]{}, Cover[2]{{0, 39, 93, 176}, {500, 220, 760, 521}};
+
+void Check(bool ok, const char* what)
+{
+    if (ok) return;
+    std::fprintf(stderr, "Movie layer: %s failed\n", what);
+    std::exit(1);
+}
+
+unsigned Rgba(unsigned color)
+{
+    const auto r = color >> 11, g = (color >> 5) & 63, b = color & 31;
+    return 0xff000000u | (r << 3 | r >> 2) | ((g << 2 | g >> 4) << 8) | ((b << 3 | b >> 2) << 16);
+}
+
+struct Source {
+    AVFrame* yuv = av_frame_alloc();
+    AVFrame* rgb = av_frame_alloc();
+    SwsContext* scaler = nullptr;
+
+    Source()
+    {
+        Check(yuv && rgb, "allocate frames");
+        yuv->width = rgb->width = Width;
+        yuv->height = rgb->height = Height;
+        yuv->format = AV_PIX_FMT_YUV420P;
+        rgb->format = AV_PIX_FMT_RGB565LE;
+        Check(av_frame_get_buffer(yuv, 32) >= 0 && av_frame_get_buffer(rgb, 32) >= 0, "allocate planes");
+        Check(yuv->linesize[0] == 640 && yuv->linesize[1] == 320 && yuv->linesize[2] == 320, "menu pitch");
+        scaler = sws_getCachedContext(nullptr, Width, Height, AV_PIX_FMT_YUV420P,
+            Width, Height, AV_PIX_FMT_RGB565LE, SWS_BILINEAR, nullptr, nullptr, nullptr);
+        Check(scaler != nullptr, "create scaler");
+    }
+
+    ~Source()
+    {
+        sws_freeContext(scaler);
+        av_frame_free(&yuv);
+        av_frame_free(&rgb);
+    }
+
+    LegacyBink::VideoPlanes Prepare(unsigned seed, unsigned serial, bool full)
+    {
+        LegacyBink::VideoPlanes frame{};
+        frame.width = Width;
+        frame.height = Height;
+        frame.serial = serial;
+        frame.fullRange = full;
+        for (int i = 0; i < 3; ++i) {
+            frame.data[i] = yuv->data[i];
+            frame.pitch[i] = yuv->linesize[i];
+            for (int n = 0; n < frame.pitch[i] * (i ? Height / 2 : Height); ++n) {
+                seed = 1664525u * seed + 1013904223u;
+                yuv->data[i][n] = static_cast<unsigned char>(seed >> 24);
+            }
+        }
+        const int* matrix = sws_getCoefficients(SWS_CS_ITU601);
+        Check(sws_setColorspaceDetails(scaler, matrix, full, matrix, 1, 0, 1 << 16, 1 << 16) >= 0 &&
+            sws_scale(scaler, yuv->data, yuv->linesize, 0, Height, rgb->data, rgb->linesize) == Height, "reference");
+        return frame;
+    }
+};
+
+void Compare(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRenderer& base,
+    const Dx11MovieLayer& layer, const AVFrame* movie, SIZE client, POINT origin, const RECT (&cover)[2])
+{
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = client.cx;
+    desc.Height = client.cy;
+    desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> target, staging;
+    ComPtr<ID3D11RenderTargetView> view;
+    Check(SUCCEEDED(device.CreateTexture2D(&desc, nullptr, &target))
+        && SUCCEEDED(device.CreateRenderTargetView(target.Get(), nullptr, &view)), "create target");
+    desc.BindFlags = 0;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    Check(SUCCEEDED(device.CreateTexture2D(&desc, nullptr, &staging)), "create readback");
+    Check(base.Draw(context, *view.Get(), desc.Width, desc.Height), "draw menu");
+    Check(layer.Draw(context, client, Logical, cover) == (movie != nullptr), "draw movie");
+    const auto viewport = WindowPresentation::Fit_Viewport(client, Logical);
+    D3D11_VIEWPORT restored{};
+    UINT count = 1;
+    context.RSGetViewports(&count, &restored);
+    Check(count == 1 && restored.TopLeftX == viewport.left && restored.TopLeftY == viewport.top &&
+        restored.Width == viewport.right - viewport.left && restored.Height == viewport.bottom - viewport.top,
+        "restore viewport");
+    context.OMSetRenderTargets(0, nullptr, nullptr);
+    context.CopyResource(staging.Get(), target.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    Check(SUCCEEDED(context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "read result");
+    for (LONG y = 0; y < client.cy; ++y) {
+        const auto* row = reinterpret_cast<const unsigned*>(static_cast<const unsigned char*>(mapped.pData)
+            + y * mapped.RowPitch);
+        for (LONG x = 0; x < client.cx; ++x) {
+            const auto point = WindowPresentation::Map_Viewport_Point(viewport, Logical, {x, y});
+            unsigned expected = point.inside ? Base : 0;
+            const auto sx = point.logical.x - origin.x, sy = point.logical.y - origin.y;
+            if (movie && point.inside && sx >= 0 && sx < Width && sy >= 0 && sy < Height
+                && !PtInRect(&cover[0], point.logical) && !PtInRect(&cover[1], point.logical)) {
+                expected = reinterpret_cast<const unsigned short*>(movie->data[0] + sy * movie->linesize[0])[sx];
+            }
+            if (row[x] != Rgba(expected)) {
+                std::fprintf(stderr, "%ldx%ld (%ld,%ld) source (%ld,%ld) got %08X expected %08X\n",
+                    client.cx, client.cy, x, y, sx, sy, row[x], Rgba(expected));
+                std::exit(1);
+            }
+        }
+    }
+    context.Unmap(staging.Get(), 0);
+}
+
+void Run(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    Source source;
+    Dx11MovieLayer layer;
+    Dx11FrameRenderer base;
+    std::vector<unsigned short> backdrop(Logical.cx * Logical.cy, Base);
+    Check(SUCCEEDED(base.Initialize(device)) && SUCCEEDED(base.Upload(device, context, {
+        backdrop.data(), Logical.cx, Logical.cy, Logical.cx * sizeof(unsigned short)})), "upload menu");
+    for (unsigned session = 1; session <= 2; ++session) {
+        auto movie = source.Prepare(session, 1, false);
+        Check(layer.Upload(device, context, movie, {0, 0}), "first frame");
+        Compare(device, context, base, layer, source.rgb, Logical, {0, 0}, Clear);
+        // A repeated serial relocates the existing frame, even after the decoder reuses its memory.
+        std::memset(source.yuv->data[0], 0, Height * movie.pitch[0]);
+        Check(layer.Upload(device, context, movie, {-37, -19}), "same serial");
+        Compare(device, context, base, layer, source.rgb, {1365, 769}, {-37, -19}, Cover);
+        movie = source.Prepare(session + 8, 2, true);
+        Check(layer.Upload(device, context, movie, {219, 77}), "next frame");
+        movie.pitch[1] = Width / 2 - 1;
+        Check(!layer.Upload(device, context, movie, {0, 0}), "reject truncated UV pitch");
+        Compare(device, context, base, layer, source.rgb, {517, 481}, {219, 77}, Cover);
+        layer = {};
+        Compare(device, context, base, layer, nullptr, {691, 395}, {}, Clear);
+    }
+}
+} // namespace
+
+int main(int argc, char** argv)
+{
+    if (argc != 2 || (std::strcmp(argv[1], "hardware") && std::strcmp(argv[1], "warp"))) return 2;
+    if (!(av_get_cpu_flags() & AV_CPU_FLAG_SSSE3)) return 77;
+    const bool hardware = !std::strcmp(argv[1], "hardware");
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    const auto result = D3D11CreateDevice(nullptr, hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP,
+        nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context);
+    if (hardware && FAILED(result)) return 77;
+    Check(SUCCEEDED(result), "create device");
+    Run(*device.Get(), *context.Get());
+    std::printf("PASS %s: 632x570 YUV420P, scaling, clipping, occlusion, frame reuse and reset.\n", argv[1]);
+    return 0;
+}

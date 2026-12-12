@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "bridge.h"
+#include "video_planes.h"
 #include "audio.h"
 #include "wwfile.h"
 
@@ -11,6 +12,7 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/cpu.h>
 #include <libavutil/imgutils.h>
 #include <libswscale/swscale.h>
 }
@@ -59,6 +61,7 @@ struct Movie : BinkInfo {
     AVFrame* pixels{av_frame_alloc()};
     SwsContext* scaler{};
     AVPixelFormat cachedFormat{AV_PIX_FMT_NONE};
+    std::uint64_t serial = 0;
 
     Clock::time_point start{};
     Clock::time_point pausedAt{};
@@ -227,6 +230,7 @@ struct Movie : BinkInfo {
                 return Fail("Unexpected dimensions in a Bink video frame.");
             }
             if (!display) av_frame_unref(videoFrame);
+            else ++serial;
             cachedFormat = AV_PIX_FMT_NONE;
             return true;
         }
@@ -384,6 +388,28 @@ void BinkNextFrame(BinkInfo* info)
 const char* BinkGetError()
 {
     return lastError;
+}
+
+bool Frame_Planes(BinkInfo* info, VideoPlanes& frame) noexcept
+{
+    if (!info) return false;
+    const auto& movie = *static_cast<Movie*>(info);
+    const auto* decoded = movie.videoFrame;
+    // The shader matches swscale's x64 unscaled 4:2:0 -> RGB565 conversion.
+    // Unusual strides or a different colour conversion path stay with swscale.
+    if (!decoded || decoded->format != AV_PIX_FMT_YUV420P || decoded->width < 16 ||
+        (decoded->width & 1) || (decoded->height & 1) || decoded->height <= 0 ||
+        !(av_get_cpu_flags() & AV_CPU_FLAG_SSSE3)) return false;
+    for (int i = 0; i < 3; ++i) {
+        if (!decoded->data[i] || decoded->linesize[i] < (i == 0 ? decoded->width : decoded->width / 2)) return false;
+        frame.data[i] = decoded->data[i];
+        frame.pitch[i] = decoded->linesize[i];
+    }
+    frame.width = decoded->width;
+    frame.height = decoded->height;
+    frame.fullRange = decoded->color_range == AVCOL_RANGE_JPEG;
+    frame.serial = movie.serial;
+    return true;
 }
 
 const unsigned char* Frame_Pixels(BinkInfo* info, std::uint32_t format, int& pitch)

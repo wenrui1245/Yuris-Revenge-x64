@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Configure with -DFFmpeg_ROOT=<the x64 shared FFmpeg SDK used by yr_game_x64>.
+cmake_minimum_required(VERSION 3.25)
+project(yr_dx11_movie_check LANGUAGES CXX)
+if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "Use a Windows x64 toolchain.")
+endif()
+
+set(FFmpeg_ROOT "" CACHE PATH "Shared FFmpeg SDK")
+find_path(ffmpeg_headers NAMES libswscale/swscale.h PATHS "${FFmpeg_ROOT}/include" NO_DEFAULT_PATH REQUIRED)
+find_library(swscale NAMES swscale PATHS "${FFmpeg_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
+find_library(avutil NAMES avutil PATHS "${FFmpeg_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
+enable_testing()
+add_executable(movie_color_check movie_color_check.cpp)
+add_executable(movie_layer_check movie_layer_check.cpp ../dx11_frame_renderer.cpp)
+foreach(target IN ITEMS movie_color_check movie_layer_check)
+    target_compile_features(${target} PRIVATE cxx_std_20)
+    target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_options(${target} PRIVATE "$<$<CXX_COMPILER_ID:MSVC>:/utf-8>")
+    target_include_directories(${target} SYSTEM PRIVATE "${ffmpeg_headers}")
+    target_link_libraries(${target} PRIVATE "${swscale}" "${avutil}" d3d11 d3dcompiler user32)
+    foreach(driver IN ITEMS hardware warp)
+        add_test(NAME ${target}_${driver} COMMAND ${target} ${driver})
+        set_tests_properties(${target}_${driver} PROPERTIES SKIP_RETURN_CODE 77
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${FFmpeg_ROOT}/bin")
+    endforeach()
+endforeach()

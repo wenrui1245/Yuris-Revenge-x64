@@ -5,6 +5,9 @@
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "bink/bridge.h"
+#if defined(YR_X64_DX11)
+#include "display/game_movie.h"
+#endif
 #endif
 #include "always.h"
 #include "rect.h"
@@ -52,6 +55,10 @@ static void Copy_Native_Bink_Frame(BinkInfo * movie, Surface * surface, int x, i
 	const Rect clip = Intersect(Rect(0, 0, surface->Get_Width(), surface->Get_Height()),
 		Rect(x, y, movie->Width, movie->Height));
 	if (clip.Width <= 0 || clip.Height <= 0) return;
+#if defined(YR_X64_DX11)
+	if (surface == AlternateSurface && format == LegacyBink::rgb565
+		&& YR::Display::Try_Upload_Menu_Movie(movie, x, y)) return;
+#endif
 	int sourceStride = 0;
 	const auto* pixels = LegacyBink::Frame_Pixels(movie, format, sourceStride);
 	if (!pixels) return;
@@ -142,6 +149,9 @@ BinkHandle::~BinkHandle(void)
 		Subtitles = NULL;
 	}
 	if (Bink != NULL) {
+#if defined(YR_X64_DX11)
+		YR::Display::Unregister_Menu_Movie(Bink);
+#endif
 		BinkClose(Bink);
 		Bink = NULL;
 	}
@@ -210,6 +220,15 @@ bool BinkHandle::Open(char const * name)
 	DestRect = Intersect(DrawSurface->Get_Rect(), draw);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	CopyFlags = Bink_Surface_Format();
+#if defined(YR_X64_DX11)
+	// Only the opaque main-menu background is composited above the base.
+	// Other clips can be sampled by software effects or have subtitles.
+	if (DrawSurface == AlternateSurface && CopyFlags == LegacyBink::rgb565
+		&& (!Subtitles || !Subtitles->mSubTitles)
+		&& (!_stricmp(name, "Ra2ts_l.bik") || !_stricmp(name, "Ra2ts_s.bik"))) {
+		YR::Display::Register_Menu_Movie(Bink);
+	}
+#endif
 #else
 	CopyFlags = BinkDDSurfaceType(((DSurface *)VisibleSurface)->Get_DD_Surface());
 #endif
@@ -224,6 +243,9 @@ void BinkHandle::Close(void)
 		Subtitles = NULL;
 	}
 	if (Bink != NULL) {
+#if defined(YR_X64_DX11)
+		YR::Display::Unregister_Menu_Movie(Bink);
+#endif
 		BinkClose(Bink);
 		Bink = NULL;
 	}

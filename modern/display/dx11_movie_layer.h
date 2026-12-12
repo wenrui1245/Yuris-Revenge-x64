@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "../bink/video_planes.h"
+#include "dx11_movie_color.h"
+#include "window_viewport.h"
+
+#include <array>
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <utility>
+#include <wrl/client.h>
+
+namespace YR::Display {
+
+// A menu movie has exactly one live frame. Upload raw decoder planes only
+// when the frame changes. The PS samples at the same pixel centres as the UI.
+class Dx11MovieLayer {
+    using Texture = Microsoft::WRL::ComPtr<ID3D11Texture2D>;
+    using View = Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>;
+    struct Geometry {
+        SIZE logical;
+        POINT origin;
+        SIZE extent;
+        POINT position;
+        RECT occlusion[2];
+        UINT fullRange;
+        UINT padding[3];
+    };
+    static_assert(sizeof(Geometry) == 80);
+    static constexpr char PixelShader[] = R"(
+Texture2D<uint> luma : register(t0);
+Texture2D<uint> cb : register(t1);
+Texture2D<uint> cr : register(t2);
+cbuffer Geometry : register(b0) {
+    uint2 logical;
+    uint2 origin;
+    uint2 extent;
+    int2 topLeft;
+    int4 cover[2];
+    uint fullRange;
+};
+bool Inside(int2 p, int4 rect) {
+    return all(p >= rect.xy) && all(p < rect.zw);
+}
+float4 PS(float4 position : SV_POSITION) : SV_TARGET {
+    uint2 client = uint2(position.xy) - origin;
+    int2 screen = int2(((2u * client + 1u) * logical) / (2u * extent));
+    if (Inside(screen, cover[0]) || Inside(screen, cover[1])) discard;
+    uint2 p = uint2(screen - topLeft);
+    uint y = luma.Load(int3(p, 0));
+    uint u = cb.Load(int3(p / 2u, 0));
+    uint v = cr.Load(int3(p / 2u, 0));
+    uint color = fullRange ? Movie_RGB565_Full(y, u, v, p) : Movie_RGB565(y, u, v, p);
+    uint3 rgb = uint3(color >> 11, (color >> 5) & 63u, color & 31u);
+    rgb = (rgb << uint3(3, 2, 3)) | (rgb >> uint3(2, 4, 2));
+    return float4(float3(rgb) / 255.0f, 1.0f);
+}
+)";
+
+    bool Initialize(ID3D11Device& device, int width, int height)
+    {
+        constexpr auto source = [] {
+            std::array<char, sizeof(MovieColorShader) + sizeof(PixelShader) - 1> joined{};
+            std::copy_n(MovieColorShader, sizeof(MovieColorShader) - 1, joined.begin());
+            std::copy_n(PixelShader, sizeof(PixelShader), joined.begin() + sizeof(MovieColorShader) - 1);
+            return joined;
+        }();
+        Microsoft::WRL::ComPtr<ID3DBlob> code;
+        if (FAILED(D3DCompile(source.data(), source.size() - 1, "Menu movie", nullptr, nullptr,
+                "PS", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, code.GetAddressOf(), nullptr)) ||
+            FAILED(device.CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(),
+                nullptr, shader.GetAddressOf()))) return false;
+        D3D11_BUFFER_DESC cb{};
+        cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        cb.ByteWidth = sizeof(Geometry);
+        if (FAILED(device.CreateBuffer(&cb, nullptr, geometry.GetAddressOf()))) return false;
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Format = DXGI_FORMAT_R8_UINT;
+        desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        for (int i = 0; i < 3; ++i) {
+            desc.Width = i ? width / 2 : width;
+            desc.Height = i ? height / 2 : height;
+            if (FAILED(device.CreateTexture2D(&desc, nullptr, planes[i].GetAddressOf())) ||
+                FAILED(device.CreateShaderResourceView(planes[i].Get(), nullptr, views[i].GetAddressOf()))) return false;
+        }
+        size = {width, height};
+        return true;
+    }
+
+    static LONG Edge(LONG edge, LONG display, LONG source)
+    {
+        if (edge <= 0) return 0;
+        if (edge >= source) return display;
+        return LONG((2LL * edge * display + source - 1) / (2LL * source));
+    }
+
+public:
+    bool Upload(ID3D11Device& device, ID3D11DeviceContext& context,
+        const LegacyBink::VideoPlanes& frame, POINT origin)
+    {
+        if (frame.width <= 0 || frame.height <= 0 || ((frame.width | frame.height) & 1)
+            || frame.width > 8192 || frame.height > 8192) return false;
+        for (int i = 0; i < 3; ++i) {
+            if (!frame.data[i] || frame.pitch[i] < (i ? frame.width / 2 : frame.width)) return false;
+        }
+        if (size.cx != frame.width || size.cy != frame.height) {
+            Dx11MovieLayer next;
+            if (!next.Initialize(device, frame.width, frame.height)) return false;
+            *this = std::move(next);
+        }
+        if (!ready || frame.serial != serial) {
+            for (int i = 0; i < 3; ++i) {
+                context.UpdateSubresource(planes[i].Get(), 0, nullptr, frame.data[i], frame.pitch[i], 0);
+            }
+            serial = frame.serial;
+            fullRange = frame.fullRange;
+            ready = true;
+        }
+        position = origin;
+        return true;
+    }
+
+    bool Draw(ID3D11DeviceContext& context, SIZE client, SIZE logical, const RECT (&cover)[2]) const
+    {
+        const RECT viewport = WindowPresentation::Fit_Viewport(client, logical);
+        if (!ready || IsRectEmpty(&viewport)) return false;
+        const SIZE extent{viewport.right - viewport.left, viewport.bottom - viewport.top};
+        const LONG left = viewport.left + Edge(position.x, extent.cx, logical.cx);
+        const LONG top = viewport.top + Edge(position.y, extent.cy, logical.cy);
+        const LONG right = viewport.left + Edge(position.x + size.cx, extent.cx, logical.cx);
+        const LONG bottom = viewport.top + Edge(position.y + size.cy, extent.cy, logical.cy);
+        if (left >= right || top >= bottom) return false;
+        const D3D11_VIEWPORT area{float(left), float(top), float(right - left), float(bottom - top), 0, 1};
+        const Geometry data{logical, {viewport.left, viewport.top}, extent, position,
+            {cover[0], cover[1]}, UINT(fullRange), {}};
+        context.UpdateSubresource(geometry.Get(), 0, nullptr, &data, 0, 0);
+        ID3D11ShaderResourceView* sources[]{views[0].Get(), views[1].Get(), views[2].Get()};
+        context.PSSetShader(shader.Get(), nullptr, 0);
+        context.PSSetConstantBuffers(0, 1, geometry.GetAddressOf());
+        context.PSSetShaderResources(0, 3, sources);
+        context.RSSetViewports(1, &area);
+        context.Draw(3, 0);
+        const D3D11_VIEWPORT restore{float(viewport.left), float(viewport.top),
+            float(extent.cx), float(extent.cy), 0, 1};
+        context.RSSetViewports(1, &restore);
+        ID3D11ShaderResourceView* empty[3]{};
+        ID3D11Buffer* unbound = nullptr;
+        context.PSSetShaderResources(0, 3, empty);
+        context.PSSetConstantBuffers(0, 1, &unbound);
+        return true;
+    }
+
+private:
+    std::array<Texture, 3> planes;
+    std::array<View, 3> views;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> shader;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> geometry;
+    SIZE size{};
+    POINT position{};
+    std::uint64_t serial{};
+    bool ready{}, fullRange{};
+};
+
+} // namespace YR::Display

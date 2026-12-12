@@ -234,10 +234,12 @@ struct PauseRegion {
     // WWMessageBox replaces VisibleSurface with shell art before opening.
     // Save/load wait dialogs instead preserve the current visible frame.
     bool shellBackdrop{};
-    // A fixed pause radar can extend the panel to the right. Pixels above
-    // and below this rectangle still belong to the software controls.
+    // Only exposed artwork between the title and first button extends
+    // the panel to the right. The abort dialog has no title.
     RECT radar{};
     int radarTopRows{}; // Bottom rows of TOP.SHP immediately above the radar.
+    int radarBottomRows{}; // First rows of SIDE1.SHP below the radar.
+    bool credits{}; // Entire CREDITS.SHP above TOP.SHP.
 };
 void Pause_Shell_Backdrop() noexcept;
 PageCommands* Begin_Pause_Art(HWND window, const PauseRegion& region, bool popup);

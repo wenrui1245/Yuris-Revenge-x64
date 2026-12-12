@@ -66,16 +66,16 @@ inline bool Pause_Control_Area(HWND dialog, int type, PauseControls& controls)
 
 inline Rect Pause_Rect(RECT r) { return {r.left, r.top, r.right - r.left, r.bottom - r.top}; }
 
-// Keep the right strip transparent except for the static radar frame.
-// A custom layout that overlaps a caption or a button stays in software.
+// A custom layout that overlaps a caption, prompt or button stays in software.
 inline bool Reserve_Pause_Radar(PauseRegion& region, const Rect& at, const SHPStruct& image,
-    int width, const RECT& title, const RECT& button)
+    int width, const RECT& title, const RECT& button, bool untitled = false)
 {
     if (at.X != region.bounds.right || at.X + at.Width != width
         || at.Y < region.bounds.top || at.Y + at.Height > region.bounds.bottom
-        || image.Flags == -1 || !image.Get_Count() || at.Width != image.Get_Width()
-        || at.Height != image.Get_Height() || IsRectEmpty(&title) || IsRectEmpty(&button)
-        || title.bottom + 8 > at.Y || button.top - 8 < at.Y + at.Height) return false;
+        || image.Flags == -1 || image.Get_Count() <= 0 || at.Width != image.Get_Width()
+        || at.Height != image.Get_Height() || region.controls.right > at.X
+        || (untitled ? !IsRectEmpty(&title) : IsRectEmpty(&title) || title.bottom + 8 > at.Y)
+        || IsRectEmpty(&button) || button.top - 8 < at.Y + at.Height) return false;
     const auto frame = image.GetFrameBounds(0);
     if (frame.X < 0 || frame.Y < 0 || !frame.Is_Valid()
         || frame.X + frame.Width > at.Width || frame.Y + frame.Height > at.Height) return false;
@@ -84,37 +84,44 @@ inline bool Reserve_Pause_Radar(PauseRegion& region, const Rect& at, const SHPSt
     return true;
 }
 
-// A title can straddle CREDITS.SHP and TOP.SHP. Keep its background
-// and shadow in software. Only a raw, aligned frame can be sliced directly.
-inline int Pause_Top_Rows(const RECT& radar, const RECT& title, const Rect& at, const SHPStruct& image)
+// Only an aligned, uncompressed index plane can be sliced by row.
+inline bool Pause_Strip_Frame(const RECT& radar, const Rect& at, const SHPStruct& image)
 {
-    if (IsRectEmpty(&radar) || IsRectEmpty(&title) || at.X != radar.left || at.Y < 0
-        || at.Y + at.Height != radar.top || at.Width != radar.right - radar.left
-        || image.Flags == -1 || !image.Get_Count() || image.HasCompression(0)
-        || image.Get_Width() != at.Width || image.Get_Height() != at.Height) return 0;
+    if (IsRectEmpty(&radar) || at.X != radar.left || at.Y < 0 || !at.Is_Valid()
+        || at.Width != radar.right - radar.left || image.Flags == -1 || image.Get_Count() <= 0
+        || image.HasCompression(0) || image.Get_Width() != at.Width || image.Get_Height() != at.Height) return false;
     const auto frame = image.GetFrameBounds(0);
-    if (frame.X || frame.Y || frame.Width != at.Width || frame.Height != at.Height) return 0;
+    return !frame.X && !frame.Y && frame.Width == at.Width && frame.Height == at.Height;
+}
+
+inline int Pause_Top_Rows(const RECT& radar, const RECT& title, const Rect& at, const SHPStruct& image,
+    bool untitled = false)
+{
+    if (at.Y + at.Height != radar.top || !Pause_Strip_Frame(radar, at, image)) return 0;
+    if (IsRectEmpty(&title)) return untitled ? at.Height : 0;
     const int first = (std::max)(at.Y, int(title.bottom) + 8);
     return (std::max)(0, int(radar.top) - first);
 }
 
-inline bool Record_Pause_Top(PageCommands& list, const PauseRegion& region,
-    ConvertClass& colors, const SHPStruct& image)
+inline int Pause_Bottom_Rows(const PauseRegion& region, const RECT& button, const Rect& at,
+    const SHPStruct& image)
 {
-    const auto& r = region.radar;
-    const int width = r.right - r.left, rows = region.radarTopRows;
-    const auto* pixels = image.GetPixels(0);
-    if (!pixels || colors.Bytes_Per_Pixel() != 2 || rows <= 0 || rows > image.Get_Height()) return false;
-    colors.Set_Remap(nullptr);
-    return list.Shape(r.left, r.top - rows, width, rows, r.right, r.top,
-        pixels + (image.Get_Height() - rows) * width, false, colors.Get_Translate_Table());
+    if (IsRectEmpty(&button) || at.Y != region.radar.bottom || !Pause_Strip_Frame(region.radar, at, image)) return 0;
+    const int end = (std::min)(button.top - 8, region.bounds.bottom);
+    return (std::clamp)(end - at.Y, 0, at.Height);
 }
 
-inline bool Record_Pause_Radar(PageCommands& list, const PauseRegion& region, ConvertClass& colors,
-    SHPStruct* image)
+inline bool Record_Pause_Strip(PageCommands& list, ConvertClass& colors, const SHPStruct& image,
+    const RECT& radar, int y, int rows, int skip)
 {
-    const auto rect = Pause_Rect(region.radar);
-    return image && rect.Is_Valid() && Page_Shape(list, colors, image, rect.Top_Left(), rect);
+    const int width = radar.right - radar.left;
+    if (colors.Bytes_Per_Pixel() != 2 || rows <= 0 || skip < 0 || skip + rows > image.Get_Height()
+        || width != image.Get_Width()) return false;
+    const auto* pixels = image.GetPixels(0);
+    if (!pixels) return false;
+    colors.Set_Remap(nullptr);
+    return list.Shape(radar.left, y, width, rows, radar.right, y + rows,
+        pixels + skip * width, false, colors.Get_Translate_Table());
 }
 
 inline bool Record_Pause_Art(PageCommands& list, const PauseRegion& region, ConvertClass& colors,
@@ -158,23 +165,73 @@ inline void Pause_Title_Base(Surface& dest, ConvertClass& colors, SHPStruct* ima
         {at.X, at.Y, at.X + at.Width, at.Y + at.Height - retainedRows});
 }
 
-inline void Pause_Modal_Top(Surface& dest, ConvertClass& colors, SHPStruct* image,
-    const PauseRegion& region, RECT popup)
+inline void Pause_Button_Base(Surface& dest, ConvertClass& colors, SHPStruct* image,
+    const Rect& at, int retainedRows)
 {
-    const auto& r = region.radar;
-    const RECT top{r.left, r.top - region.radarTopRows, r.right, r.top};
-    RECT part{};
-    if (IntersectRect(&part, &top, &popup))
-        Pause_Patch(dest, colors, image, {r.left, r.top - image->Get_Height()}, {popup.left, popup.top}, part);
+    Pause_Patch(dest, colors, image, {at.X, at.Y}, {},
+        {at.X, at.Y + retainedRows, at.X + at.Width, at.Y + at.Height});
 }
 
-inline void Pause_Modal_Radar(Surface& dest, ConvertClass& colors, SHPStruct* image,
-    const PauseRegion& region, RECT popup)
+inline void Pause_Modal_Strip(Surface& dest, ConvertClass& colors, SHPStruct* image,
+    const RECT& radar, int y, int rows, int skip, RECT popup)
 {
+    const RECT strip{radar.left, y, radar.right, y + rows};
     RECT part{};
-    if (IntersectRect(&part, &region.radar, &popup))
-        Pause_Patch(dest, colors, image, {region.radar.left, region.radar.top}, {popup.left, popup.top}, part);
+    if (IntersectRect(&part, &strip, &popup))
+        Pause_Patch(dest, colors, image, {radar.left, y - skip}, {popup.left, popup.top}, part);
 }
+
+// Borrow these resources only while painting. Device recreation uses the
+// indexed rows copied into PageCommands, never this view of the MIX data.
+struct PauseRadarArt {
+    ConvertClass* side;
+    SHPStruct *credits, *top;
+    ConvertClass* radarColors;
+    SHPStruct *radar, *bottom;
+
+    void Trim(PauseRegion& region, const RECT& title, const RECT& button, bool untitled,
+        const Rect& heading, const Rect& above, const Rect& below) const
+    {
+        region.credits = false;
+        region.radarTopRows = region.radarBottomRows = 0;
+        if (!side) return;
+        if (top) {
+            region.radarTopRows = Pause_Top_Rows(region.radar, title, above, *top, untitled);
+            region.credits = untitled && region.radarTopRows > 0 && region.radarTopRows == above.Height && credits
+                && heading.Y == 0 && heading.Height == above.Y && Pause_Strip_Frame(region.radar, heading, *credits);
+        }
+        if (bottom) region.radarBottomRows = Pause_Bottom_Rows(region, button, below, *bottom);
+    }
+
+    bool Record(PageCommands& list, const PauseRegion& region) const
+    {
+        const auto& r = region.radar;
+        const int upper = region.radarTopRows, lower = region.radarBottomRows;
+        const Rect rect = Pause_Rect(r);
+        if (!radar || !radarColors || !rect.Is_Valid()) return false;
+        if (region.credits && (!side || !credits
+            || !Record_Pause_Strip(list, *side, *credits, r, 0, credits->Get_Height(), 0))) return false;
+        if (upper && (!side || !top || !Record_Pause_Strip(list, *side, *top, r, r.top - upper, upper,
+            top->Get_Height() - upper))) return false;
+        if (!Page_Shape(list, *radarColors, radar, rect.Top_Left(), rect)) return false;
+        return !lower || (side && bottom && Record_Pause_Strip(list, *side, *bottom, r, r.bottom, lower, 0));
+    }
+
+    void Restore(Surface& dest, const PauseRegion& region, RECT popup) const
+    {
+        const auto& r = region.radar;
+        if (IsRectEmpty(&r) || popup.right <= r.left || popup.left >= r.right) return;
+        const int upper = region.radarTopRows, lower = region.radarBottomRows;
+        if (region.credits && side && credits)
+            Pause_Modal_Strip(dest, *side, credits, r, 0, credits->Get_Height(), 0, popup);
+        if (upper && side && top)
+            Pause_Modal_Strip(dest, *side, top, r, r.top - upper, upper, top->Get_Height() - upper, popup);
+        if (radar && radarColors)
+            Pause_Modal_Strip(dest, *radarColors, radar, r, r.top, r.bottom - r.top, 0, popup);
+        if (lower && side && bottom)
+            Pause_Modal_Strip(dest, *side, bottom, r, r.bottom, lower, 0, popup);
+    }
+};
 
 inline void Pause_Modal_Band(Surface& dest, ConvertClass& colors, SHPStruct* shape,
     POINT target, RECT part, const RECT& controls)
@@ -197,6 +254,11 @@ inline void Pause_Modal_Base(Surface& dest, ConvertClass& colors, SHPStruct* sha
 {
     RECT part{};
     if (!IntersectRect(&part, &region.bounds, &popup)) return;
+    // The separate side shapes restore their own footprint.
+    if (!IsRectEmpty(&region.radar)) {
+        part.right = (std::min)(part.right, region.radar.left);
+        if (part.left >= part.right) return;
+    }
     const POINT target{popup.left, popup.top};
     const auto bands = Pause_Bands(region.controls);
     if (!IsRectEmpty(&bands.lower) && part.bottom > bands.lower.top) {

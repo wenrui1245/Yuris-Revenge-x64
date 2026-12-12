@@ -3223,20 +3223,25 @@ static SHPStruct* Pause_Image()
 	return VideoModeWidth == 640 ? DAT_00B0FAD4 : VideoModeWidth == 800 ? DAT_00B0FAC8 : DAT_00B0FA50;
 }
 
+static YR::Display::PauseRadarArt Pause_Radar_Art()
+{
+	return {OwnerDraw::GetSideButtonConvert(), DAT_00B0FB08, RadarFrameShape,
+		FUN_0072F510(), RadarAnimShape, DAT_00B0FA70};
+}
+
 void YR::Display::Restore_Pause_Modal_Base(Surface& surface, RECT area)
 {
 	PauseRegion region{};
 	if (Pause_Underlay(region) && DAT_00B0FC0C && Pause_Image() && FUN_0072F530()) {
 		Pause_Modal_Base(surface, *FUN_0072F530(), Pause_Image(), region, area);
-		if (region.radarTopRows && RadarFrameShape && OwnerDraw::GetSideButtonConvert())
-			Pause_Modal_Top(surface, *OwnerDraw::GetSideButtonConvert(), RadarFrameShape, region, area);
-		if (!IsRectEmpty(&region.radar) && RadarAnimShape && FUN_0072F510())
-			Pause_Modal_Radar(surface, *FUN_0072F510(), RadarAnimShape, region, area);
+		Pause_Radar_Art().Restore(surface, region, area);
 	}
 }
 
-static bool Pause_Radar(HWND dialog, int type, YR::Display::PauseRegion& region, int width)
+static bool Pause_Radar(HWND dialog, int type, YR::Display::PauseRegion& region, int width,
+	const YR::Display::PauseRadarArt& art)
 {
+	using namespace YR::Display;
 	int first;
 	switch (type) {
 	case IDD_OPT_CTRL_SP:
@@ -3244,19 +3249,30 @@ static bool Pause_Radar(HWND dialog, int type, YR::Display::PauseRegion& region,
 	case IDD_MISSION_LOAD: first = 1039; break;
 	case IDD_MISSION_SAVE: first = 1735; break;
 	case IDD_MISSION_DELETE: first = 1736; break;
+	case IDD_MISSION_ABORT: first = 1737; break;
 	default: return false;
 	}
 	RECT title{}, button{};
-	if (!RadarAnimShape || !FUN_0072F510() || !DAT_00B0FC3C || DAT_00B0FC30->Width != region.bounds.right
-		|| !Get_Display_Rect(GetDlgItem(dialog, 1684), &title)
-		|| !Get_Display_Rect(GetDlgItem(dialog, first), &button)
-		|| !YR::Display::Reserve_Pause_Radar(region, *DAT_00B0FC3C, *RadarAnimShape, width, title, button)) return false;
-	if (RadarFrameShape && DAT_00B0FC38 && OwnerDraw::GetSideButtonConvert())
-		region.radarTopRows = YR::Display::Pause_Top_Rows(region.radar, title, *DAT_00B0FC38, *RadarFrameShape);
+	if (!art.radar || !art.radarColors || !DAT_00B0FC3C || DAT_00B0FC30->Width != region.bounds.right
+		|| !Get_Display_Rect(GetDlgItem(dialog, first), &button) || IsRectEmpty(&button)) return false;
+	const auto caption = GetDlgItem(dialog, 1684);
+	const bool untitled = type == IDD_MISSION_ABORT && !caption;
+	if (!untitled && !Get_Display_Rect(caption, &title)) return false;
+	if (type == IDD_MISSION_ABORT) {
+		// The restart/observe button can be hidden. Protect it even before
+		// the dialog has finished choosing its labels and visibility.
+		RECT restart{}, resume{};
+		if (!Get_Display_Rect(GetDlgItem(dialog, 1810), &restart) || IsRectEmpty(&restart)
+			|| !Get_Display_Rect(GetDlgItem(dialog, 1670), &resume) || IsRectEmpty(&resume)) return false;
+		button.top = (std::min)(button.top, (std::min)(restart.top, resume.top));
+	}
+	if (!Reserve_Pause_Radar(region, *DAT_00B0FC3C, *art.radar, width, title, button, untitled)) return false;
+	if (DAT_00B0FC38 && DAT_00B0FC44)
+		art.Trim(region, title, button, untitled, *DAT_00B0FC34, *DAT_00B0FC38, *DAT_00B0FC44);
 	return true;
 }
 
-static bool Pause_Background(HWND dialog, int type, Surface& surface, const Rect& area, bool& gpuRadar, int& topRows)
+static bool Pause_Background(HWND dialog, int type, Surface& surface, const Rect& area, YR::Display::PauseRegion& retained)
 {
 	using namespace YR::Display;
 	if (!Pause_Dialog(type) || area.X || area.Y || area.Width != VideoModeWidth || area.Height != VideoModeHeight
@@ -3266,18 +3282,17 @@ static bool Pause_Background(HWND dialog, int type, Surface& surface, const Rect
 	PauseRegion region{{0, 0, (std::min)(DAT_00B0FC34->X, DAT_00B0FC30->Width),
 		(std::min)(DAT_00B0FC58->Y, DAT_00B0FC30->Height)}};
 	if (!Pause_Control_Area(dialog, type, region.controls)) return false;
-	IntersectRect(&region.controls, &region.controls, &region.bounds);
 	const auto background = region.bounds;
-	const bool radar = Pause_Radar(dialog, type, region, area.Width);
+	const auto strips = Pause_Radar_Art();
+	const bool radar = Pause_Radar(dialog, type, region, area.Width, strips);
+	IntersectRect(&region.controls, &region.controls, &background);
 	auto* list = Begin_Pause_Art(dialog, region, false);
 	auto& colors = *FUN_0072F530();
 	auto* art = Pause_Image();
 	if (!list || !Record_Pause_Art(*list, region, colors, art, false)
-		|| (region.radarTopRows && !Record_Pause_Top(*list, region, *OwnerDraw::GetSideButtonConvert(), *RadarFrameShape))
-		|| (radar && !Record_Pause_Radar(*list, region, *FUN_0072F510(), RadarAnimShape))
+		|| (radar && !strips.Record(*list, region))
 		|| !Show_Pause_Art(false)) return false;
-	gpuRadar = radar;
-	topRows = region.radarTopRows;
+	retained = region;
 	Pause_Patch(surface, colors, art, {}, {}, region.controls);
 	Pause_Patch(surface, colors, art, {}, {}, {background.right, 0, area.Width, background.bottom});
 	Pause_Patch(surface, colors, art, {}, {}, {0, region.bounds.bottom, area.Width, area.Height});
@@ -3300,12 +3315,12 @@ void __fastcall FUN_0072F540(Surface * surface, Rect const * area, bool flag)
 	pt.X = DAT_00B0FC30->X;
 	pt.Y = DAT_00B0FC30->Y;
 #if defined(YR_X64_DX11)
-	bool gpuRadar = false;
-	int topRows = 0;
-	if (!Pause_Background(dialog, type, *surface, *area, gpuRadar, topRows)) {
+	YR::Display::PauseRegion retained{};
+	if (!Pause_Background(dialog, type, *surface, *area, retained)) {
 		YR::Display::Clear_Pause_Art(dialog, false);
 		Draw_Shape(*surface, *FUN_0072F530(), (ShapeSet const *)Pause_Image(), 0, pt, *area, SHAPE_WIN_REL);
 	}
+	if (!retained.credits) {
 #else
 	if (VideoModeWidth == 0x280) {
 		Draw_Shape(*surface, *FUN_0072F530(), (ShapeSet const *)DAT_00B0FAD4, 0, pt, *area, SHAPE_WIN_REL);
@@ -3319,8 +3334,10 @@ void __fastcall FUN_0072F540(Surface * surface, Rect const * area, bool flag)
 	pt.Y = DAT_00B0FC34->Y;
 	Draw_Shape(*surface, *OwnerDraw::GetSideButtonConvert(), (ShapeSet const *)DAT_00B0FB08, 0, pt, *area, SHAPE_WIN_REL);
 #if defined(YR_X64_DX11)
-	if (topRows) {
-		YR::Display::Pause_Title_Base(*surface, *OwnerDraw::GetSideButtonConvert(), RadarFrameShape, *DAT_00B0FC38, topRows);
+	}
+	if (retained.radarTopRows) {
+		YR::Display::Pause_Title_Base(*surface, *OwnerDraw::GetSideButtonConvert(), RadarFrameShape,
+			*DAT_00B0FC38, retained.radarTopRows);
 	} else {
 #endif
 	pt.X = DAT_00B0FC38->X;
@@ -3328,17 +3345,24 @@ void __fastcall FUN_0072F540(Surface * surface, Rect const * area, bool flag)
 	Draw_Shape(*surface, *OwnerDraw::GetSideButtonConvert(), (ShapeSet const *)RadarFrameShape, 0, pt, *area, SHAPE_WIN_REL);
 #if defined(YR_X64_DX11)
 	}
-	if (!gpuRadar) {
+	if (IsRectEmpty(&retained.radar)) {
 #endif
 	pt.X = DAT_00B0FC3C->X;
 	pt.Y = DAT_00B0FC3C->Y;
 	Draw_Shape(*surface, *FUN_0072F510(), (ShapeSet const *)RadarAnimShape, 0, pt, *area, SHAPE_WIN_REL);
 #if defined(YR_X64_DX11)
 	}
+	if (retained.radarBottomRows) {
+		YR::Display::Pause_Button_Base(*surface, *OwnerDraw::GetSideButtonConvert(), DAT_00B0FA70,
+			*DAT_00B0FC44, retained.radarBottomRows);
+	} else {
 #endif
 	pt.X = DAT_00B0FC44->X;
 	pt.Y = DAT_00B0FC44->Y;
 	Draw_Shape(*surface, *OwnerDraw::GetSideButtonConvert(), (ShapeSet const *)DAT_00B0FA70, 0, pt, *area, SHAPE_WIN_REL);
+#if defined(YR_X64_DX11)
+	}
+#endif
 	pt.X = DAT_00B0FC48->X;
 	pt.Y = DAT_00B0FC48->Y;
 	for (int i = 0; i < DAT_00B0FADC; i++) {

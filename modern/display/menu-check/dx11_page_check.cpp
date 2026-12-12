@@ -321,39 +321,66 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, SHPStruct* bg,
     Check(Reserve_Pause_Radar(expanded, at, *radar, 800, title, firstButton), "pause radar layout");
     auto topArt = Load("TOP.SHP");
     auto* top = reinterpret_cast<SHPStruct*>(topArt.data());
-    const Rect border(632, 16, 168, 32);
-    expanded.radarTopRows = Pause_Top_Rows(expanded.radar, title, border, *top);
-    Check(expanded.radarTopRows == 17
+    auto creditsArt = Load("CREDITS.SHP"), bottomArt = Load("SIDE1.SHP");
+    auto* credits = reinterpret_cast<SHPStruct*>(creditsArt.data());
+    auto* bottom = reinterpret_cast<SHPStruct*>(bottomArt.data());
+    const PauseRadarArt art{&side, credits, top, &side, radar, bottom};
+    const Rect heading(632, 0, 168, 16), border(632, 16, 168, 32), below(632, 158, 168, 69);
+    art.Trim(expanded, title, firstButton, false, heading, border, below);
+    Check(!expanded.credits && expanded.radarTopRows == 17
         && Pause_Top_Rows(expanded.radar, {637, 1, 799, 8}, border, *top) == 32
         && !Pause_Top_Rows(expanded.radar, {637, 2, 799, 40}, border, *top)
         && !Pause_Top_Rows(expanded.radar, title, {632, 17, 168, 32}, *top), "pause title protection");
+    Check(expanded.radarBottomRows == 32
+        && !Pause_Bottom_Rows(expanded, {653, 166, 800, 191}, below, *bottom)
+        && !Pause_Bottom_Rows(expanded, firstButton, {632, 157, 168, 69}, *bottom)
+        && !Pause_Bottom_Rows(expanded, firstButton, below, *top)
+        && Pause_Bottom_Rows(expanded, {653, 260, 800, 285}, below, *bottom) == 69,
+        "bottom bounds, button shadow and mismatched art");
     constexpr unsigned short untouched = 0x4163;
     cache.Fill_Rect(border, untouched);
     expected.Fill_Rect(border, untouched);
+    cache.Fill_Rect(below, untouched);
+    expected.Fill_Rect(below, untouched);
+    Draw_Shape(expected, side, reinterpret_cast<ShapeSet*>(bottom), 0, below.Top_Left(), expected.Get_Rect(), SHAPE_WIN_REL);
+    Pause_Button_Base(cache, side, bottom, below, expanded.radarBottomRows);
     Draw_Shape(expected, side, reinterpret_cast<ShapeSet*>(top), 0, border.Top_Left(), expected.Get_Rect(), SHAPE_WIN_REL);
     Pause_Title_Base(cache, side, top, border, expanded.radarTopRows);
     const auto* cpu = static_cast<const unsigned short*>(cache.Lock());
     const auto* original = static_cast<const unsigned short*>(expected.Lock());
-    // Inspect all 168x32 source pixels once per device. Final screen equality
-    // alone cannot detect a redundant CPU pass underneath the GPU overlay.
+    // Inspect both trim strips once per device. Final screen equality alone
+    // cannot detect a redundant CPU pass underneath the GPU overlay.
     const int oldStride = expected.Stride() / 2, cpuStride = cache.Stride() / 2;
-    unsigned omitted = 0;
-    for (int y = border.Y; y < at.Y; ++y) {
-        for (int x = border.X; x < at.X + at.Width; ++x) {
-            const bool kept = y < at.Y - expanded.radarTopRows;
-            const auto old = original[y * oldStride + x];
-            if (!kept && old != untouched) ++omitted;
-            Check(cpu[y * cpuStride + x] == (kept ? old : untouched), "software title rows only");
+    auto checkStrip = [&](const Rect& strip, int first, int end) {
+        unsigned omitted = 0;
+        for (int y = strip.Y; y < strip.Y + strip.Height; ++y) {
+            for (int x = strip.X; x < strip.X + strip.Width; ++x) {
+                const bool kept = y < first || y >= end;
+                const auto old = original[y * oldStride + x];
+                if (!kept && old != untouched) ++omitted;
+                Check(cpu[y * cpuStride + x] == (kept ? old : untouched), "software control rows only");
+            }
         }
-    }
+        return omitted;
+    };
+    const auto omitted = checkStrip(border, at.Y - expanded.radarTopRows, at.Y);
+    const auto omittedBelow = checkStrip(below, below.Y, below.Y + expanded.radarBottomRows);
     expected.Unlock();
     cache.Unlock();
-    Check(omitted != 0, "nonempty TOP.SHP rows moved off CPU");
+    Check(omitted && omittedBelow, "nonempty trim rows moved off CPU");
+    auto compressed = bottomArt;
+    auto* custom = reinterpret_cast<SHPFile*>(compressed.data());
+    custom->Frames[0].Flags |= 2;
+    Check(!Pause_Bottom_Rows(expanded, firstButton, below, *custom), "compressed trim stays in software");
+    auto missing = art;
+    missing.bottom = nullptr;
+    auto fallback = expanded;
+    missing.Trim(fallback, title, firstButton, false, heading, border, below);
+    Check(!fallback.radarBottomRows && fallback.radarTopRows == 17, "missing lower strip resets only its rows");
     auto showRadar = [&](const PauseRegion& layout) {
         auto* list = pause.Begin(parent, parent, PanelSlot::Preview, layout.bounds, nullptr);
         Check(list && Record_Pause_Art(*list, layout, drawer, bg, false)
-            && Record_Pause_Top(*list, layout, side, *top)
-            && Record_Pause_Radar(*list, layout, side, radar) && pause.Commit(device, gpu), "pause radar");
+            && art.Record(*list, layout) && pause.Commit(device, gpu), "pause radar");
     };
     // The software strips and the selected list row must show through.
     const Rect topLabel(635, 1, 152, 19), sideButton(656, 207, 118, 24);
@@ -372,19 +399,21 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, SHPStruct* bg,
     Check(pause.Recreate(device, gpu), "recover pause radar");
     compare(expected, cache, false);
     // A confirmation over the right edge captures only the affected patch.
-    const Rect crossing(487, 19, 226, 190);
+    const Rect crossing(487, 7, 226, 202);
     DSurface local(crossing.Width, crossing.Height, true);
-    local.Blit_From(local.Get_Rect(), cache, crossing, false, true);
-    constexpr RECT popupArea{487, 19, 713, 209};
-    Pause_Modal_Base(local, drawer, bg, expanded, popupArea);
-    Pause_Modal_Top(local, side, top, expanded, popupArea);
-    Pause_Modal_Radar(local, side, radar, expanded, popupArea);
-    composed.Blit_From(composed.Get_Rect(), cache, cache.Get_Rect(), false, true);
-    composed.Blit_From(crossing, local, local.Get_Rect(), false, true);
-    constexpr RECT popupCover[2]{popupArea, {}};
-    Compare_Panels(device, gpu, expected, static_cast<const unsigned short*>(composed.Lock()), none,
-        [&](SIZE client, SIZE logical) { return pause.Draw(gpu, parent, client, logical, popupCover) != 0; });
-    composed.Unlock();
+    auto crossRadar = [&](const PauseRegion& layout) {
+        local.Blit_From(local.Get_Rect(), cache, crossing, false, true);
+        constexpr RECT popupArea{487, 7, 713, 209};
+        Pause_Modal_Base(local, drawer, bg, layout, popupArea);
+        art.Restore(local, layout, popupArea);
+        composed.Blit_From(composed.Get_Rect(), cache, cache.Get_Rect(), false, true);
+        composed.Blit_From(crossing, local, local.Get_Rect(), false, true);
+        constexpr RECT popupCover[2]{popupArea, {}};
+        Compare_Panels(device, gpu, expected, static_cast<const unsigned short*>(composed.Lock()), none,
+            [&](SIZE client, SIZE logical) { return pause.Draw(gpu, parent, client, logical, popupCover) != 0; });
+        composed.Unlock();
+    };
+    crossRadar(expanded);
     expanded.controls = {};
     showRadar(expanded);
     // The retained panel fills transparent background pixels with black.
@@ -392,6 +421,42 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, SHPStruct* bg,
     Draw_Shape(expected, drawer, reinterpret_cast<ShapeSet*>(bg), 0, {0, 0}, expected.Get_Rect(), SHAPE_WIN_REL);
     compare(expected, cache, false);
     Check(pause.Remove(parent) && !pause.Owner(), "release pause radar");
+    PauseRegion abort{region.bounds};
+    Add_Pause_Control(abort.controls, -1, {150, 269, 628, 300});
+    Check(!Reserve_Pause_Radar(abort, at, *radar, 800, {}, firstButton, true), "prompt overlaps sidebar");
+    abort.controls = {};
+    Add_Pause_Control(abort.controls, -1, {150, 269, 495, 300});
+    const RECT leave{653, 227, 778, 252};
+    Check(!Reserve_Pause_Radar(abort, at, *radar, 800, {}, leave)
+        && !Reserve_Pause_Radar(abort, at, *radar, 800, title, leave, true)
+        && Reserve_Pause_Radar(abort, at, *radar, 800, {}, leave, true), "only explicit untitled layouts");
+    art.Trim(abort, {}, leave, true, heading, border, below);
+    Check(abort.credits && abort.radarTopRows == 32 && abort.radarBottomRows == 61, "untitled abort strips");
+    auto shifted = abort;
+    art.Trim(shifted, {}, leave, true, {632, 1, 168, 16}, border, below);
+    Check(!shifted.credits && shifted.radarTopRows == 32, "offset heading stays in software");
+    cache.Fill(0);
+    expected.Fill(0);
+    Draw_Shape(expected, drawer, reinterpret_cast<ShapeSet*>(bg), 0, {0, 0}, expected.Get_Rect(), SHAPE_WIN_REL);
+    Draw_Shape(expected, side, reinterpret_cast<ShapeSet*>(credits), 0, heading.Top_Left(), expected.Get_Rect(), SHAPE_WIN_REL);
+    Draw_Shape(expected, side, reinterpret_cast<ShapeSet*>(top), 0, border.Top_Left(), expected.Get_Rect(), SHAPE_WIN_REL);
+    Draw_Shape(expected, side, reinterpret_cast<ShapeSet*>(radar), 0, at.Top_Left(), expected.Get_Rect(), SHAPE_WIN_REL);
+    Draw_Shape(expected, side, reinterpret_cast<ShapeSet*>(bottom), 0, below.Top_Left(), expected.Get_Rect(), SHAPE_WIN_REL);
+    Pause_Patch(cache, drawer, bg, {}, {}, abort.controls);
+    const Rect question(206, 274, 202, 13);
+    cache.Fill_Rect(question, 0x8b75);
+    expected.Fill_Rect(question, 0x8b75);
+    Pause_Title_Base(cache, side, top, border, abort.radarTopRows);
+    Pause_Button_Base(cache, side, bottom, below, abort.radarBottomRows);
+    showRadar(abort);
+    compare(expected, cache, false);
+    crossRadar(abort);
+    pause.Release_Device();
+    Check(pause.Recreate(device, gpu), "rebuild untitled strips");
+    compare(expected, cache, false);
+    Check(pause.Remove(parent) && !pause.Owner(), "close abort");
+    std::printf("PASS SIDE1.SHP, %d rows retained, %u changed pixels omitted from software, abort CREDITS+TOP+SIDE1 16+32+61\n",
+        expanded.radarBottomRows, omittedBelow);
     std::puts("PASS pause radar, title and buttons, list mask, popup crossing, restore and teardown");
     std::printf("PASS pause TOP.SHP, %d rows retained and %u changed pixels omitted from software\n",
         expanded.radarTopRows, omitted);

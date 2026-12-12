@@ -170,6 +170,7 @@ struct SidebarHudPass {
     Rect bounds{0, 0, 0, 0};
     std::shared_ptr<SidebarHudShapes> shapes;
     std::shared_ptr<SidebarPanels> panels;
+    std::shared_ptr<RadarPanel> header, animation;
     RadarMap radar;
     std::shared_ptr<const RadarOverlays> overlays;
     std::shared_ptr<const RadarGradients> gradients;
@@ -183,9 +184,16 @@ struct SidebarHudPass {
         if (map.Is_Valid()) return Rect(map.X - 1, map.Y - 1, map.Width + 2, map.Height + 2);
         return gradients ? Hud_Union(view, gradients->bounds + radarOrigin) : view;
     }
+    bool Hits_Radar_Art(const Rect& area) const
+    {
+        return (header && area.Is_Overlapping(header->bounds)) ||
+            (animation && area.Is_Overlapping(animation->bounds));
+    }
     void Update_Bounds()
     {
         bounds = shapes ? Hud_Union(shapes->bounds, Radar_Bounds()) : Radar_Bounds();
+        if (header) bounds = Hud_Union(bounds, header->bounds);
+        if (animation) bounds = Hud_Union(bounds, animation->bounds);
         if (panels) bounds = Hud_Union(bounds, panels->bounds);
     }
 
@@ -234,6 +242,8 @@ struct SidebarHudPass {
                 if (run) run->Publish(shift, outCommands, outRows, outBytes, tables);
         }
         if (shapes) shapes->Publish(shift, outCommands, outRows, outBytes, tables);
+        if (header) header->Publish(shift, outCommands, outRows, outBytes, tables);
+        if (animation) animation->Publish(shift, outCommands, outRows, outBytes, tables);
         if (gradients) gradients->Publish(shift + radarOrigin, outCommands, outRows);
         if (!view.Is_Valid()) return;
         // All solid edges share a single empty row, even after a nonempty tactical packet.

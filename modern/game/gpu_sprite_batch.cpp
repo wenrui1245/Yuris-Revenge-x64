@@ -229,6 +229,7 @@ thread_local const SpriteCopyScope* copyScope = nullptr;
 // The window paint and mouse polling paths share this copy under the mouse mutex.
 PublishedScene published;
 thread_local std::optional<SidebarHudPass> sidebarPips;
+thread_local bool drawingRadarHeader = false;
 thread_local RadarGradientSource radarSource;
 thread_local bool copyingSidebarHud = false;
 thread_local bool sidebarHudUsed = false;
@@ -1033,6 +1034,8 @@ bool Replay_Sidebar_Hud(const SidebarHudPass& pass, const Surface& surface, cons
     };
     if (pass.panels) for (const auto& run : pass.panels->runs) if (run) replay(*run);
     if (pass.shapes) replay(*pass.shapes);
+    if (pass.header) pass.header->Replay(pixels, static_cast<int>(pitch), pass.bounds.Top_Left());
+    if (pass.animation) pass.animation->Replay(pixels, static_cast<int>(pitch), pass.bounds.Top_Left());
     if (pass.map.Is_Valid()) {
         auto* dest = pixels + (pass.map.Y - pass.bounds.Y) * pitch + (pass.map.X - pass.bounds.X);
         pass.radar.Replay(dest, static_cast<int>(pitch));
@@ -1128,8 +1131,16 @@ void Resolve_Sidebar_Area(const Rect& region)
     const bool shapes = sidebarPips->shapes && sidebarPips->shapes->Hits_Controls(region);
     const auto radar = sidebarPips->Radar_Bounds();
     const bool view = radar.Is_Valid() && region.Is_Overlapping(radar);
+    // The framed map lies above the activation animation. Resolve its
+    // underlay first, without touching the separate header on a map update.
+    const auto hits = [&](const auto& part) {
+        return part && (region.Is_Overlapping(part->bounds) || (view && radar.Is_Overlapping(part->bounds)));
+    };
+    const bool header = hits(sidebarPips->header), animation = hits(sidebarPips->animation);
     Resolve_Panels(region);
     if (view && sidebarPips) Resolve_Panels(radar);
+    if (header && sidebarPips) Resolve_Panels(sidebarPips->header->bounds);
+    if (animation && sidebarPips) Resolve_Panels(sidebarPips->animation->bounds);
     if (shapes && sidebarPips) {
         const auto& controls = *sidebarPips->shapes;
         if (controls.meter.Is_Valid()) Resolve_Panels(controls.meter);
@@ -1137,9 +1148,11 @@ void Resolve_Sidebar_Area(const Rect& region)
     }
     if (!sidebarPips) return;
     auto& pass = *sidebarPips;
-    if (shapes || view) {
+    if (shapes || view || header || animation) {
         SidebarHudPass layer;
         if (shapes) layer.shapes = pass.shapes;
+        if (header) layer.header = pass.header;
+        if (animation) layer.animation = pass.animation;
         if (view) {
             layer.overlays = pass.overlays;
             layer.gradients = pass.gradients;
@@ -1152,6 +1165,8 @@ void Resolve_Sidebar_Area(const Rect& region)
         layer.Update_Bounds();
         if (!Replay_Sidebar_Hud(layer, *pass.target, {0, 0})) return;
         if (shapes) pass.shapes.reset();
+        if (header) pass.header.reset();
+        if (animation) pass.animation.reset();
         if (view) {
             pass.overlays.reset();
             pass.gradients.reset();
@@ -1248,7 +1263,7 @@ void Materialize(const Surface* surface, const Coverage<Row>* region, const char
     }
     if (surface == radarSource.surface && Hits_Hud(region, radarSource.lines->bounds)) Materialize_Radar_Gradients();
     if (sidebarPips && surface == sidebarPips->target && Hits_Hud(region, sidebarPips->bounds)) {
-        if (region && sidebarPips->panels) {
+        if (region && (sidebarPips->panels || sidebarPips->header || sidebarPips->animation)) {
             const auto& r = region->bounds;
             Resolve_Sidebar_Area({r.x, r.y, r.width, r.height});
         } else Materialize_Sidebar_Source();
@@ -1511,7 +1526,8 @@ void Begin_Sidebar_Pips(Surface& target)
     if (controls.meter.Is_Valid()) Resolve_Panels(controls.meter);
     if (sidebarPips && controls.buttons.Is_Valid()) Resolve_Panels(controls.buttons);
     if (!sidebarPips) return;
-    if (!sidebarPips->panels && !sidebarPips->Radar_Bounds().Is_Valid()) {
+    if (!sidebarPips->panels && !sidebarPips->header && !sidebarPips->animation &&
+        !sidebarPips->Radar_Bounds().Is_Valid()) {
         Materialize_Sidebar_Source();
         return;
     }
@@ -1534,6 +1550,7 @@ bool Can_Queue_Sidebar(Surface& target)
 
 void Begin_Sidebar_Commands(Surface& target)
 {
+    if (drawingRadarHeader) return;
     // A fresh forced pair can share the current meter. Finish any previous
     // pair first, including when its visible copy has already been consumed.
     if (sidebarPips && sidebarPips->target == &target && sidebarPips->shapes &&
@@ -1549,7 +1566,12 @@ static bool Queue_Sidebar_Shape(Surface& target, const ConvertClass& convert, co
         button ? SHAPE_NORMAL : SHAPE_WIN_REL);
     if (!draw) return false;
     if (!sidebarPips) sidebarPips.emplace().target = &target;
-    if (sidebarPips->target != &target || draw->dest.Is_Overlapping(sidebarPips->Radar_Bounds())) return false;
+    if (sidebarPips->target != &target) return false;
+    if (button && drawingRadarHeader) {
+        return sidebarPips->header && Contains(sidebarPips->header->bounds, draw->dest) &&
+            sidebarPips->header->Append_Shape(*draw);
+    }
+    if (draw->dest.Is_Overlapping(sidebarPips->Radar_Bounds()) || sidebarPips->Hits_Radar_Art(draw->dest)) return false;
     if (!sidebarPips->Append(*draw)) {
         if (!sidebarPips->bounds.Is_Valid()) sidebarPips.reset();
         return false;
@@ -1574,6 +1596,7 @@ bool Try_Queue_Sidebar_Button(Surface& target, const ConvertClass& convert, cons
 }
 
 #include "game/gpu_radar_overlays.inc"
+#include "game/gpu_radar_panel.inc"
 
 bool Radar_Enabled()
 {
@@ -1617,7 +1640,10 @@ bool Try_Draw_Sidebar_Radar(Surface& target, const Surface& radar, const Rect& a
         radar.Get_Width() != area.Width || radar.Get_Height() != area.Height) return false;
     const Rect frame(area.X - 1, area.Y - 1, area.Width + 2, area.Height + 2);
     if (!Contains(target.Get_Rect(), frame)) return false;
-    Resolve_Panels(frame);
+    if (sidebarPips && sidebarPips->Hits_Radar_Art(frame)) {
+        Resolve_Sidebar_Area(frame);
+        if (sidebarPips && sidebarPips->Hits_Radar_Art(frame)) return false;
+    } else Resolve_Panels(frame);
 
     // The base copy clips to the radar. Discard the old view only if the copy
     // erases it completely or the new outline repaints the same pixels.
@@ -1651,6 +1677,8 @@ bool Try_Draw_Sidebar_Radar(Surface& target, const Surface& radar, const Rect& a
     if (previous) {
         pass.shapes = std::move(previous->shapes);
         pass.panels = std::move(previous->panels);
+        pass.header = std::move(previous->header);
+        pass.animation = std::move(previous->animation);
     }
     pass.view = view;
     pass.ink = color;
@@ -1673,9 +1701,20 @@ static bool Covers_Sidebar_Update(const Rect& destRect, const Rect& sourceRect)
     // A map patch can cross an unchanged edge. Moving the view must replace
     // both positions. Retained SHPs must be the very same immutable snapshot.
     const auto& prior = sidebarCopy.pass;
-    if (prior && (prior->map.Is_Valid() || sidebarPips->map.Is_Valid())) {
-        if (sidebarPips->map != prior->map ||
-            (sidebarPips->ink != prior->ink && !Contains(sourceRect, sidebarPips->Radar_Bounds()))) return false;
+    if (prior) {
+        const auto covered = [&](const auto& before, const auto& after) {
+            return before == after || ((!before || Contains(sourceRect, before->bounds)) &&
+                (!after || Contains(sourceRect, after->bounds)));
+        };
+        if (!covered(prior->header, sidebarPips->header) || !covered(prior->animation, sidebarPips->animation))
+            return false;
+    }
+    if (prior && prior->map != sidebarPips->map) {
+        // Activation and shutdown replace the framed map, not the header.
+        if ((prior->map.Is_Valid() && !Contains(sourceRect, prior->Radar_Bounds())) ||
+            (sidebarPips->map.Is_Valid() && !Contains(sourceRect, sidebarPips->Radar_Bounds()))) return false;
+    } else if (prior && prior->map.Is_Valid()) {
+        if (sidebarPips->ink != prior->ink && !Contains(sourceRect, sidebarPips->Radar_Bounds())) return false;
         if (prior->overlays != sidebarPips->overlays) {
             const auto origin = sidebarPips->map.Top_Left();
             if ((prior->overlays && !Contains(sourceRect, prior->overlays->bounds + origin)) ||
@@ -1696,10 +1735,12 @@ static bool Covers_Sidebar_Update(const Rect& destRect, const Rect& sourceRect)
             ((!prior->gradients || Contains(sourceRect, prior->gradients->bounds + prior->radarOrigin)) &&
              (!sidebarPips->gradients || Contains(sourceRect, sidebarPips->gradients->bounds + sidebarPips->radarOrigin)))) &&
         prior->shapes == sidebarPips->shapes &&
-        (sidebarPips->view.Is_Valid() || sidebarPips->panels || prior->panels) &&
+        (sidebarPips->view.Is_Valid() || sidebarPips->header || sidebarPips->animation ||
+            sidebarPips->panels || prior->panels) &&
         SidebarPanels::Same_Outside(prior->panels.get(), sidebarPips->panels.get(), sourceRect) &&
         ((prior->view == sidebarPips->view && prior->ink == sidebarPips->ink) ||
-            (Contains(sourceRect, prior->view) && Contains(sourceRect, sidebarPips->view)));
+            ((!prior->view.Is_Valid() || Contains(sourceRect, prior->view)) &&
+             (!sidebarPips->view.Is_Valid() || Contains(sourceRect, sidebarPips->view))));
 }
 
 bool Blit_Sidebar_Hud(Surface& dest, const Rect& destRect, Surface& source, const Rect& sourceRect)

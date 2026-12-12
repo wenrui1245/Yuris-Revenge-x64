@@ -10,6 +10,7 @@ static bool Queue_Panel_Draw(Surface& target, const HudShapeDraw& draw)
     // Independent overlays publish last. Resolve an older overlapping one
     // before inserting art at its location.
     if (sidebarPips && ((sidebarPips->shapes && sidebarPips->shapes->Hits_Controls(draw.dest)) ||
+        sidebarPips->Hits_Radar_Art(draw.dest) ||
         (sidebarPips->Radar_Bounds().Is_Valid() && draw.dest.Is_Overlapping(sidebarPips->Radar_Bounds()))))
         Resolve_Sidebar_Area(draw.dest);
     if (!sidebarPips) sidebarPips.emplace().target = &target;

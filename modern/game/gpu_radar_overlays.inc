@@ -5,10 +5,10 @@ thread_local RadarOverlayScope* radarScope = nullptr;
 thread_local std::shared_ptr<RadarOverlays> radarScratch, radarLast;
 }
 
-void RadarOverlays::Replay(unsigned short* dest, int pitch) const
+void RadarOverlays::Replay(unsigned short* dest, int pitch, Point2D origin) const
 {
     for (const auto& command : commands) {
-        auto* at = dest + command.y * pitch + command.x;
+        auto* at = dest + (command.y - origin.Y) * pitch + (command.x - origin.X);
         const auto& row = rows[command.firstRow];
         if (command.mode == SceneRasterMode::RadarAlarm) {
             Replay_Line(command, bytes.data() + row.rleOffset / 4, at, pitch);

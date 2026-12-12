@@ -44,7 +44,8 @@ struct RadarOverlays {
                 // the actual table so changes made in place are also captured.
                 if (!firstColor || std::memcmp(draw.palette, palettes.data() + firstColor - 256, 512))
                     palettes.insert(palettes.end(), draw.palette, draw.palette + 256);
-                commands.push_back(Hud_Shape_Command(draw, firstRow, 0, static_cast<unsigned>(palettes.size()) - 256));
+                commands.push_back(Hud_Shape_Command(draw, firstRow, SpriteRasterCommand::NoShade,
+                    static_cast<unsigned>(palettes.size()) - 256));
                 bounds = Hud_Union(bounds, draw.dest);
                 return true;
             }
@@ -109,7 +110,7 @@ struct RadarOverlays {
         }
     }
 
-    void Replay(unsigned short* dest, int pitch) const;
+    void Replay(unsigned short* dest, int pitch, Point2D origin = {0, 0}) const;
 
     void Publish(const Point2D& shift, std::vector<SpriteRasterCommand>& outCommands,
         std::vector<SpriteRasterRow>& outRows, std::vector<unsigned>& outBytes, std::vector<unsigned>& tables) const
@@ -117,21 +118,15 @@ struct RadarOverlays {
         // Only visible edges and SHP rows are relocated, once per publication.
         const auto first = static_cast<unsigned>(outRows.size());
         const auto offset = static_cast<unsigned>(outBytes.size()) * 4u;
-        const auto shade = static_cast<unsigned>(tables.size());
-        if (!palettes.empty()) {
-            tables.resize(shade + 256, 0);
-            tables.insert(tables.end(), palettes.begin(), palettes.end());
-        }
+        const auto tableOffset = static_cast<unsigned>(tables.size());
+        tables.insert(tables.end(), palettes.begin(), palettes.end());
         outBytes.insert(outBytes.end(), bytes.begin(), bytes.end());
         for (auto row : rows) {
             row.rleOffset += offset;
             outRows.push_back(row);
         }
         for (auto command : commands) {
-            if (command.mode != SceneRasterMode::RadarAlarm) {
-                command.shadeOffset = shade;
-                command.paletteOffset += shade + 256;
-            }
+            if (command.mode != SceneRasterMode::RadarAlarm) command.paletteOffset += tableOffset;
             command.firstRow += first;
             command.x += shift.X;
             command.y += shift.Y;
@@ -139,6 +134,54 @@ struct RadarOverlays {
         }
     }
 };
+
+// Original RADARY.SHP has five successive transparent frames. Keep their
+// indexed data by reference until the next opaque frame, including reverse
+// playback. Publishing and recovery must visit these layers in draw order.
+// Bound custom transparent runs so repeated redraws cannot grow the chain.
+struct RadarPanel : RadarOverlays {
+    static constexpr unsigned MaxLayers = 8;
+    std::shared_ptr<const RadarPanel> under;
+    unsigned layers = 1;
+    int frame = -1;
+
+    bool Same_Animation(const RadarPanel& next) const
+    {
+        // Only compare the bounded, captured SHP packet on a repeated frame
+        // (up to 168x110 in the original sets). The palette can change in
+        // place, and asset addresses can be recycled between sides. Retaining
+        // a duplicate would resend all its rows on every subsequent present.
+        return frame == next.frame && bounds == next.bounds &&
+            commands.front().mode == next.commands.front().mode && palettes == next.palettes &&
+            rows.size() == next.rows.size() && bytes == next.bytes &&
+            !std::memcmp(rows.data(), next.rows.data(), rows.size() * sizeof(SpriteRasterRow));
+    }
+
+    void Clear()
+    {
+        under.reset();
+        layers = 1;
+        RadarOverlays::Clear();
+    }
+
+    void Replay(unsigned short* dest, int pitch, Point2D origin) const
+    {
+        if (under) under->Replay(dest, pitch, origin);
+        RadarOverlays::Replay(dest, pitch, origin);
+    }
+
+    void Publish(const Point2D& shift, std::vector<SpriteRasterCommand>& outCommands,
+        std::vector<SpriteRasterRow>& outRows, std::vector<unsigned>& outBytes, std::vector<unsigned>& tables) const
+    {
+        if (under) under->Publish(shift, outCommands, outRows, outBytes, tables);
+        RadarOverlays::Publish(shift, outCommands, outRows, outBytes, tables);
+    }
+};
+
+bool Queue_Radar_Header(Surface& target, ConvertClass& convert, const ShapeSet* shape, Point2D position,
+    ShapeButtonClass& briefing, ShapeButtonClass& options);
+bool Queue_Radar_Animation(Surface& target, ConvertClass& convert, const ShapeSet* shape,
+    int frame, Point2D position);
 
 // Only intercept the event and beacon calls made between the map update
 // and its sidebar copy. A failed capture restores all preceding layers once.

@@ -860,6 +860,7 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
 }
 
 #include "radar_map_check.inc"
+#include "radar_panel_check.inc"
 
 struct OverlayFont : BitFont {
     unsigned short symbols[128]{};
@@ -1156,7 +1157,8 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix)
     const auto* art = reinterpret_cast<const ShapeSet*>(&buttons.header);
     return Check_Range_Rays(device, context, raster) && Check_Overlay_Text(device, context, raster) &&
         Check_Commands(device, context, raster, uiPalette, art, art) &&
-        (!mix || Check_Mix_Commands(device, context, raster, mix));
+        (!mix || (Check_Mix_Commands(device, context, raster, mix) &&
+            Check_Radar_Panels(device, context, raster, mix)));
 }
 } // namespace
 

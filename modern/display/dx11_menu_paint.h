@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "menu_paint.h"
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+#include <bit>
+#include <unordered_map>
+
+namespace YR::Display {
+
+class Dx11MenuPaint {
+    template<class T> using Ptr = Microsoft::WRL::ComPtr<T>;
+    struct Batch {
+        Ptr<ID3D11Buffer> data;
+        Ptr<ID3D11ShaderResourceView> view;
+        unsigned capacity{}, count{};
+        Batch *prev{}, *next{};
+        MenuPlane plane{};
+    };
+    struct Chain { Batch *head{}, *tail{}; };
+    struct Geometry {
+        SIZE logical, extent;
+        POINT origin;
+        unsigned plane, padding;
+        RECT cover[2];
+    };
+    static_assert(sizeof(Geometry) == 64);
+
+    std::unordered_map<HWND, Batch> batches;
+    Chain controls[3]{};
+    Ptr<ID3D11VertexShader> vertex;
+    Ptr<ID3D11PixelShader> pixel;
+    Ptr<ID3D11Buffer> geometry;
+
+    void Unlink(Batch& b) noexcept
+    {
+        auto& chain = controls[unsigned(b.plane)];
+        if (b.prev) b.prev->next = b.next;
+        else chain.head = b.next;
+        if (b.next) b.next->prev = b.prev;
+        else chain.tail = b.prev;
+    }
+
+    bool Initialize(ID3D11Device& device)
+    {
+        if (geometry) return true;
+        Ptr<ID3DBlob> vs, ps;
+        if (FAILED(D3DCompile(Shader, sizeof Shader - 1, "menu paint", nullptr, nullptr, "VS", "vs_4_0",
+                D3DCOMPILE_ENABLE_STRICTNESS, 0, vs.GetAddressOf(), nullptr))
+            || FAILED(D3DCompile(Shader, sizeof Shader - 1, "menu paint", nullptr, nullptr, "PS", "ps_4_0",
+                D3DCOMPILE_ENABLE_STRICTNESS, 0, ps.GetAddressOf(), nullptr))
+            || FAILED(device.CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr,
+                vertex.ReleaseAndGetAddressOf()))
+            || FAILED(device.CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr,
+                pixel.ReleaseAndGetAddressOf()))) return false;
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth = sizeof(Geometry);
+        desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        return SUCCEEDED(device.CreateBuffer(&desc, nullptr, geometry.GetAddressOf()));
+    }
+
+public:
+    bool Empty() const noexcept { return batches.empty(); }
+    void Clear() noexcept
+    {
+        batches.clear();
+        controls[0] = controls[1] = controls[2] = {};
+    }
+
+    bool Remove(HWND window) noexcept
+    {
+        const auto it = batches.find(window);
+        if (it == batches.end()) return false;
+        Unlink(it->second);
+        batches.erase(it);
+        return true;
+    }
+
+    bool Set(ID3D11DeviceContext& context, HWND window, const MenuPaint& paint, MenuPlane plane)
+    {
+        if (!window || paint.failed || unsigned(plane) > 2 || paint.quads.size() > MenuPaint::MaxQuads
+            || paint.bytes.size() > MenuPaint::MaxBytes) return false;
+        if (paint.quads.empty()) {
+            Remove(window);
+            return true;
+        }
+        auto it = batches.find(window);
+        if (it == batches.end() && batches.size() >= 128) return false;
+        const UINT header = 4 + UINT(paint.quads.size() * sizeof(MenuPaint::Quad));
+        const UINT required = header + UINT(paint.bytes.size());
+        Batch fresh;
+        auto& destination = it == batches.end() ? fresh : it->second;
+        auto& upload = destination.capacity < required ? fresh : destination;
+        if (!upload.capacity) {
+            Ptr<ID3D11Device> device;
+            context.GetDevice(device.GetAddressOf());
+            if (!Initialize(*device.Get())) return false;
+            D3D11_BUFFER_DESC desc{};
+            desc.ByteWidth = std::bit_ceil(required);
+            desc.Usage = D3D11_USAGE_DYNAMIC;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+            srv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+            srv.Format = DXGI_FORMAT_R32_UINT;
+            srv.Buffer.NumElements = desc.ByteWidth / 4;
+            if (FAILED(device->CreateBuffer(&desc, nullptr, fresh.data.GetAddressOf()))
+                || FAILED(device->CreateShaderResourceView(fresh.data.Get(), &srv, fresh.view.GetAddressOf()))) return false;
+            fresh.capacity = desc.ByteWidth;
+        }
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(context.Map(upload.data.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+        *static_cast<UINT*>(mapped.pData) = header;
+        std::memcpy(static_cast<char*>(mapped.pData) + 4, paint.quads.data(), header - 4);
+        if (!paint.bytes.empty()) std::memcpy(static_cast<char*>(mapped.pData) + header, paint.bytes.data(), paint.bytes.size());
+        context.Unmap(upload.data.Get(), 0);
+        if (it == batches.end()) it = batches.try_emplace(window).first;
+        else Unlink(it->second);
+        auto& batch = it->second;
+        if (&upload == &fresh) batch = std::move(fresh);
+        batch.count = UINT(paint.quads.size());
+        batch.plane = plane;
+        auto& chain = controls[unsigned(plane)];
+        batch.prev = chain.tail;
+        batch.next = nullptr;
+        if (batch.prev) batch.prev->next = &batch;
+        else chain.head = &batch;
+        chain.tail = &batch;
+        return true;
+    }
+
+    unsigned Draw(ID3D11DeviceContext& context, SIZE logical, RECT viewport, const RECT (&cover)[2]) const
+    {
+        if (Empty()) return 0;
+        Ptr<ID3D11VertexShader> restore;
+        context.VSGetShader(restore.GetAddressOf(), nullptr, nullptr);
+        context.VSSetShader(vertex.Get(), nullptr, 0);
+        context.PSSetShader(pixel.Get(), nullptr, 0);
+        context.VSSetConstantBuffers(0, 1, geometry.GetAddressOf());
+        context.PSSetConstantBuffers(0, 1, geometry.GetAddressOf());
+        Geometry g{logical, {viewport.right - viewport.left, viewport.bottom - viewport.top},
+            {viewport.left, viewport.top}, 0, 0, {cover[0], cover[1]}};
+        // Present only submitted controls, in paint order. A batch owns one
+        // independently replaceable SRV. Repacking every unchanged glyph on
+        // each paint to combine the draws would also require a full UI walk.
+        auto draw = [&](unsigned plane) {
+            if (!controls[plane].head) return;
+            g.plane = plane;
+            context.UpdateSubresource(geometry.Get(), 0, nullptr, &g, 0, 0);
+            for (auto* b = controls[plane].head; b; b = b->next) {
+                context.VSSetShaderResources(0, 1, b->view.GetAddressOf());
+                context.PSSetShaderResources(0, 1, b->view.GetAddressOf());
+                context.DrawInstanced(6, b->count, 0, 0);
+            }
+        };
+        draw(0);
+        draw(1);
+        draw(2);
+        ID3D11ShaderResourceView* noView{};
+        ID3D11Buffer* noBuffer{};
+        context.VSSetShaderResources(0, 1, &noView);
+        context.PSSetShaderResources(0, 1, &noView);
+        context.VSSetConstantBuffers(0, 1, &noBuffer);
+        context.PSSetConstantBuffers(0, 1, &noBuffer);
+        context.VSSetShader(restore.Get(), nullptr, 0);
+        return MenuPaintDrawn;
+    }
+
+private:
+    static constexpr char Shader[] = R"(
+Buffer<uint> src : register(t0);
+cbuffer Geometry : register(b0) {
+    uint2 logical, extent;
+    uint2 origin;
+    uint plane, padding;
+    int4 drop, tip;
+};
+struct Vertex {
+    float4 position : SV_POSITION;
+    nointerpolation int4 bounds : TEXCOORD0;
+    nointerpolation uint4 image : TEXCOORD1;
+    nointerpolation uint4 style : TEXCOORD2;
+};
+Vertex VS(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
+    Vertex o;
+    uint i = 1 + 12 * instance;
+    o.bounds = int4(src[i], src[i+1], src[i+2], src[i+3]);
+    o.image = uint4(src[i+4], src[0] + src[i+5], src[i+6], src[i+7]);
+    o.style = uint4(src[i+8], src[i+9], src[i+10], src[i+11]);
+    bool right = vertex == 1 || vertex == 4 || vertex == 5;
+    bool bottom = vertex == 2 || vertex == 3 || vertex == 5;
+    int2 corner = int2(right ? o.bounds.z : o.bounds.x, bottom ? o.bounds.w : o.bounds.y);
+    uint2 edge = uint2(clamp(corner, int2(0,0), int2(logical)));
+    uint2 target = (2u * edge * extent + logical - 1u) / (2u * logical);
+    o.position = float4(float2(target) / float2(extent) * float2(2,-2) + float2(-1,1), 0, 1);
+    return o;
+}
+bool Inside(int2 p, int4 r) { return all(p >= r.xy) && all(p < r.zw); }
+uint ByteAt(uint address) { return (src[address >> 2] >> ((address & 3u) * 8u)) & 255u; }
+float4 PS(Vertex v) : SV_TARGET {
+    uint2 client = uint2(v.position.xy) - origin;
+    int2 p = int2(((client * 2u + 1u) * logical) / (2u * extent));
+    if ((plane == 0 && Inside(p,drop)) || (plane < 2 && Inside(p,tip))) discard;
+    uint2 q = uint2(p - v.bounds.xy);
+    uint color = v.style.x;
+    if (v.image.x == 1) {
+        uint x = q.x + v.image.w;
+        uint bits = ByteAt(v.image.y + v.image.z * q.y + (x >> 3));
+        if (!(bits & (128u >> (x & 7u)))) discard;
+    }
+    uint3 rgb = uint3(color >> 11, (color >> 5) & 63u, color & 31u);
+    rgb = (rgb << uint3(3,2,3)) | (rgb >> uint3(2,4,2));
+    return float4(float3(rgb) / 255.0f, 1.0f);
+}
+)";
+};
+
+} // namespace YR::Display

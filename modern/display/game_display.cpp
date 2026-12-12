@@ -216,6 +216,9 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
     if ((menuDrawn & MenuTrackDrawn) && !(game.tracedMenuItems & MenuTrackDrawn)) {
         Trace_Startup("DX11 menu track", result);
     }
+    if ((menuDrawn & MenuPaintDrawn) && !(game.tracedMenuItems & MenuPaintDrawn)) {
+        Trace_Startup("DX11 menu controls", result);
+    }
     game.tracedMenuItems |= menuDrawn;
     if (!game.presented && result == S_OK) {
         Trace_Startup("DX11 first present", result);
@@ -387,6 +390,16 @@ bool Set_Menu_Decoration(HWND dialog, HWND control, RECT area, const std::uint8_
     ID3D11DeviceContext* context;
     return display.gpuMenu && display.presenter.Get_Device(device, context)
         && display.menu.Set_Decoration(*context, dialog, control, area, indices, palette);
+}
+
+bool Set_Menu_Paint(HWND dialog, HWND window, const MenuPaint& paint, MenuPlane plane)
+{
+    ID3D11Device* device;
+    ID3D11DeviceContext* context;
+    if (!display.gpuMenu || !display.presenter.Get_Device(device, context)
+        || !display.menu.Set_Paint(*context, dialog, window, paint, plane)) return false;
+    Request_Cursor_Present();
+    return true;
 }
 
 void Remove_Game_Menu_Item(HWND window) noexcept

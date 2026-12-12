@@ -13,6 +13,7 @@
 #include <string.h>
 #if defined(YR_X64_DX11)
 #include "game/gpu_sprite_batch.h"
+#include "display/menu_paint.h"
 
 namespace {
 // Bind only the current borrowed pixel lock. Other surfaces and nested fonts
@@ -450,11 +451,23 @@ int BitFont::Blit(unsigned short ch, int x, int y, int unknown)
 		glyph = (unsigned char *)Missing_Char(&color);
 		if (!glyph) return x;
 	}
+#if !defined(YR_X64_DX11)
 	if (!pGraphBuffer) return x;
+#endif
 	unsigned char * data = glyph + 1;
 	int width = *glyph;
 	int height = InternalPTR->FontHeight;
 #if defined(YR_X64_DX11)
+	if (auto* capture = YR::Display::MenuCapture::current; capture && capture->font == this) {
+		LTRBStruct rect{x, y, x + width - 1, y + height - 1};
+		LTRBStruct clipped = rect;
+		if (!field_41 || Clip_Rect(&clipped, &rect, &Bounds)) {
+			capture->paint.Glyph({clipped.Left, clipped.Top, clipped.Right + 1, clipped.Bottom + 1},
+				data + field_18 * (clipped.Top - y), field_18, clipped.Left - x, color);
+		}
+		return State_2C + width + x;
+	}
+	if (!pGraphBuffer) return x;
 	if (glyphLock.font == this) {
 		Surface * target = glyphLock.surface;
 		LTRBStruct rect{x, y, x + width - 1, y + height - 1};
@@ -678,7 +691,9 @@ void BitFont::Lock(Surface * surface)
 {
 #if defined(YR_X64_DX11)
 	if (glyphLock.font == this) glyphLock = {};
-	if (!glyphLock.font && YR::Display::Can_Queue_Glyphs(surface)) {
+	if (auto* capture = YR::Display::MenuCapture::current; capture && capture->surface == surface) {
+		capture->font = this;
+	} else if (!glyphLock.font && YR::Display::Can_Queue_Glyphs(surface)) {
 		YR::Display::SpriteLockScope borrow(surface);
 		pGraphBuffer = (short *)surface->Lock(Point2D(0, 0));
 		if (pGraphBuffer) glyphLock = {this, surface};
@@ -705,6 +720,11 @@ void BitFont::Lock(Surface * surface)
 void BitFont::UnLock(Surface * surface)
 {
 #if defined(YR_X64_DX11)
+	if (auto* capture = YR::Display::MenuCapture::current; capture && capture->font == this) {
+		capture->font = nullptr;
+		PitchDiv2 = 0;
+		return;
+	}
 	if (glyphLock.font == this) glyphLock = {};
 #endif
 	surface->Unlock();

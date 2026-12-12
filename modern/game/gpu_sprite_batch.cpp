@@ -8,6 +8,7 @@
 #include "game/gpu_shroud.h"
 
 #include "display/dx11_sprite_raster.h"
+#include "game/gpu_depth_ring.h"
 #include "game/gpu_sprite_coverage.h"
 #include "game/gpu_midpoint_ellipse.h"
 #include "game/gpu_terrain_history.h"
@@ -42,6 +43,7 @@
 #include <memory>
 #include <new>
 #include <vector>
+#include <bit>
 
 extern HANDLE DAT_00B78168;
 extern "C" float sin_tab[];
@@ -353,6 +355,7 @@ struct PublishedScene {
     ScenePlanePatches depthPatches;
     ScenePlanePatches alphaPatches;
     ScenePlaneRect depthContent{};
+    std::uint64_t depthBands{}; // Logical rows of the last sparse snapshot. Zero also marks a dense copy.
     PublishedShroud shroud;
     Rect mapped{0, 0, 0, 0};
     bool outsideMapping = false;
@@ -1618,23 +1621,6 @@ void Copy_Plane_Row(unsigned short* out, const Buffer& ring, const unsigned shor
     }
 }
 
-// Legacy blitters can write through borrowed Z pointers after the tactical clear.
-// Prove clear rows from the source alone, in place of comparing them with the
-// published plane. Stop at the first mixed cache line and use normal damage there.
-std::size_t Clear_Depth_Prefix(const unsigned short* pixels, std::size_t count)
-{
-    const auto ones = _mm_set1_epi16(-1);
-    std::size_t i = 0;
-    for (; count - i >= 32; i += 32) {
-        const auto* p = reinterpret_cast<const __m128i*>(pixels + i);
-        const auto a = _mm_and_si128(_mm_loadu_si128(p), _mm_loadu_si128(p + 1));
-        const auto b = _mm_and_si128(_mm_loadu_si128(p + 2), _mm_loadu_si128(p + 3));
-        if (_mm_movemask_epi8(_mm_cmpeq_epi16(_mm_and_si128(a, b), ones)) != 0xffff) return i;
-    }
-    while (i < count && pixels[i] == 0xffffu) ++i;
-    return i;
-}
-
 std::size_t Neutral_Alpha_Prefix(const unsigned short* pixels, std::size_t count)
 {
     const auto neutral = _mm_set1_epi16(127);
@@ -1677,6 +1663,72 @@ int Constant_Rows(const Ring& ring, RasterBufferAddress first, const Rect& plane
 int Clear_Depth_Rows(RasterBufferAddress first, const Rect& planes)
 {
     return Constant_Rows(*DepthBuffer, first, planes, Clear_Depth_Prefix);
+}
+
+// Bits describe the CPU base only. Deferred depth writes stay in the ordered
+// GPU stream. Recheck borrowed pages here, even if Pan saw no writers earlier.
+void Publish_Depth(PublishedScene& scene, RasterBufferAddress first, const Rect& planes)
+{
+    auto& content = scene.depthContent;
+    auto& damage = scene.changes.depth;
+    const auto& mapped = scene.mapped;
+    const int pitch = DepthBuffer->Get_Buffer_Width();
+    const auto previous = scene.depth.empty() ? 0 : scene.depthBands;
+    scene.depthBands = 0;
+    const unsigned bandHeight = (unsigned(planes.Height) + 63) / 64;
+    const unsigned bandWords = bandHeight * pitch;
+    DepthRingWrites writes;
+    const bool whole = planes.Width == pitch && planes.Height == DepthBuffer->Get_Buffer_Height();
+    const bool watched = whole && writes.Read(*DepthBuffer);
+    int clearRows;
+    if (watched) {
+        writes.Spans(*DepthBuffer, first, [&](const unsigned short* data, unsigned start, unsigned count) {
+            if (Clear_Depth_Prefix(data, count) == count) return;
+            const unsigned lo = start / bandWords, hi = (start + count - 1) / bandWords;
+            scene.depthBands |= (~0ull << lo) & (~0ull >> (63 - hi));
+        });
+        if (!scene.depthBands && !writes.Empty()) DepthRingWrites::Reset_Far(*DepthBuffer);
+        clearRows = scene.depthBands ? int(std::countr_zero(scene.depthBands) * bandHeight) : planes.Height;
+    } else {
+        clearRows = Clear_Depth_Rows(first, planes);
+        // A dense CPU frame can become far again without a full Fill. Re-arm
+        // on that transition only, never from a clipped or historical sample.
+        if (whole && !scene.depth.empty() && clearRows == planes.Height)
+            DepthRingWrites::Reset_Far(*DepthBuffer);
+    }
+    if (clearRows == planes.Height) {
+        if (content.right) damage = {0, 0, scene.width, scene.height};
+        scene.depth.clear();
+        content = {};
+        return;
+    }
+    if (scene.depth.empty()) scene.depth.assign(std::size_t(scene.width) * scene.height, 0xffffu);
+    const auto copy = [&](int y) {
+        const auto offset = std::size_t(mapped.Y + y) * scene.width + mapped.X;
+        auto* row = Depth_Row(reinterpret_cast<unsigned short*>(first), pitch, y);
+        Copy_Plane_Row(scene.depth.data() + offset, *DepthBuffer, row, planes.Width,
+            mapped.X, mapped.Y + y, damage, scene.depthPatches, &content);
+    };
+    if (watched && (previous || !content.right)) {
+        // Include the previous locations once to erase departed occluders.
+        // The CPU snapshot stays complete for replay and device replacement.
+        for (auto bits = previous | scene.depthBands; bits; bits &= bits - 1) {
+            const unsigned start = std::countr_zero(bits) * bandHeight;
+            const unsigned end = (std::min)(start + bandHeight, unsigned(planes.Height));
+            for (unsigned y = start; y < end; ++y) copy(y);
+        }
+        const unsigned bottom = mapped.Y + std::bit_width(scene.depthBands) * bandHeight;
+        content.bottom = (std::min)(content.bottom, bottom);
+    } else {
+        // An untracked or cropped ring, or the first transition from dense Z.
+        const int oldTop = content.right ? int(content.top) - mapped.Y : clearRows;
+        const int oldBottom = int(content.bottom) - mapped.Y;
+        for (int y = (std::min)(clearRows, oldTop); y < planes.Height; ++y) {
+            if (y >= clearRows || y < oldBottom) copy(y);
+        }
+    }
+    content.top = (std::max)(content.top, unsigned(mapped.Y + clearRows));
+    if (content.top >= content.bottom) content = {};
 }
 
 void Publish(Surface* dest, const Rect& destRect, const Surface* source, const Rect& sourceRect, bool trackedColor,
@@ -1740,6 +1792,7 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         published.mapped.X != mapped.X || published.mapped.Y != mapped.Y ||
         published.mapped.Width != mapped.Width || published.mapped.Height != mapped.Height) {
         published.depth.clear();
+        published.depthBands = 0;
         content = {};
         published.alpha.clear();
         changes.depth = changes.alpha = {0, 0, width, height};
@@ -1754,7 +1807,7 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         if (firstZ && (mask || firstA)) {
             mappedZ = firstZ;
             mappedA = firstA;
-            const int clearRows = Clear_Depth_Rows(firstZ, planes);
+            Publish_Depth(published, firstZ, planes);
             const bool implicitAlpha = mask ||
                 Constant_Rows(*AlphaBuffer, firstA, planes, Neutral_Alpha_Prefix) == planes.Height;
             if (implicitAlpha) {
@@ -1765,33 +1818,17 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
             } else if (published.alpha.empty()) {
                 published.alpha.assign(area, 127);
             }
-            if (clearRows == planes.Height) {
-                if (content.right) changes.depth = {0, 0, width, height};
-                published.depth.clear();
-                content = {};
-            } else if (published.depth.empty()) {
-                published.depth.assign(area, 0xffffu);
-            }
-            const int oldTop = content.right ? int(content.top) - top : clearRows;
-            const int oldBottom = int(content.bottom) - top;
-            for (int y = implicitAlpha ? (std::min)(clearRows, oldTop) : 0; y < planes.Height; ++y) {
-                const auto start = static_cast<std::size_t>(top + y) * width + left;
-                if (y >= clearRows || (y >= oldTop && y < oldBottom)) {
-                    auto* depth = Depth_Row(reinterpret_cast<unsigned short*>(firstZ), zBounds.Width, y);
-                    Copy_Plane_Row(published.depth.data() + start, *DepthBuffer, depth, planes.Width,
-                        left, top + y, changes.depth, published.depthPatches, &content);
-                }
-                if (!implicitAlpha) {
+            if (!implicitAlpha) {
+                for (int y = 0; y < planes.Height; ++y) {
+                    const auto start = static_cast<std::size_t>(top + y) * width + left;
                     auto* alpha = Alpha_Row(reinterpret_cast<unsigned short*>(firstA), aBounds.Width, y);
                     Copy_Plane_Row(published.alpha.data() + start, *AlphaBuffer, alpha, planes.Width,
                         left, top + y, changes.alpha, published.alphaPatches);
                 }
             }
-            // Old occluders in the verified prefix are damage but no longer content.
-            content.top = (std::max)(content.top, unsigned(top + clearRows));
-            if (content.top >= content.bottom) content = {};
         } else {
             published.depth.clear();
+            published.depthBands = 0;
             content = {};
             published.alpha.clear();
             changes.depth = changes.alpha = {0, 0, width, height};
@@ -1853,6 +1890,7 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
             reinterpret_cast<RasterBufferAddress>(pending.depth) != DepthBuffer->Wrap_Overflow(mappedZ +
                 (std::size_t(command.y - mapped.Y) * zBounds.Width + command.x - mapped.X) * sizeof(unsigned short)))) {
             mappedZ = 0;
+            published.depthBands = 0; // Later spans may override arbitrary logical rows.
         }
         if (mappedA && (!inside || pending.alphaStride != aBounds.Width ||
             reinterpret_cast<RasterBufferAddress>(pending.alpha) != AlphaBuffer->Wrap_Overflow(mappedA +
@@ -2532,7 +2570,9 @@ static void Pan_Visible_Base(Surface* dest, const Rect& target, unsigned short* 
         move.planes |= plane;
     };
     if (!changes.color.right) shift(color, pitch, target.Top_Left(), ScenePlaneScroll::Color);
-    if (!changes.depth.right && published.depthContent.right) {
+    // Sparse Z compares old and new bands in place. Moving the entire
+    // snapshot would both lose the old band mapping and copy untouched rows.
+    if (!changes.depth.right && published.depthContent.right && !published.depthBands) {
         shift(published.depth.data(), published.width, {0, 0}, ScenePlaneScroll::Depth);
         if (move.planes & ScenePlaneScroll::Depth) {
             auto& content = published.depthContent;

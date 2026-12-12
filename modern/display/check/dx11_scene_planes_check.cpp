@@ -661,6 +661,7 @@ int CheckPublication(Device& owner)
     dest->Unlock();
     return recovered && !dest->Is_Locked() ? 0 : Fail("borrowed recovery", "retry did not replay or release the lock");
 }
+#include "dx11_depth_ring_check.inc"
 #include "dx11_chrono_game_check.inc"
 #include "dx11_ripple_game_check.inc"
 #include "dx11_wave_game_check.inc"
@@ -675,7 +676,7 @@ int CheckPlanes(Device& owner, D3D_DRIVER_TYPE driver)
     Set_Native_Scene_Plane_Checks(CountUpload, AllowAllocation);
     if (CheckWave(owner) || CheckRipple(owner) || CheckChrono(owner)) return 1;
 #ifdef YR_MODERN_BUILD
-    if (CheckPublication(owner) || CheckChronoGame(owner, driver) ||
+    if (CheckPublication(owner) || CheckDepthRing(owner, driver) || CheckChronoGame(owner, driver) ||
         CheckRippleGame(owner) || CheckWaveGame(owner)) return 1;
 #endif
     if (CheckDepthClear(owner) || CheckColorClear(owner) || CheckTerrainExtra(owner) || CheckAlphaSwitch(owner)) return 1;

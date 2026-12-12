@@ -9,7 +9,11 @@
 #include "assert.h"
 #include "bsurface.h"
 #if defined(YR_X64_DX11)
+#include "display/gpu_surface_trace.h"
+#include "game/gpu_depth_ring.h"
 #include "game/gpu_sprite_batch.h"
+#include <algorithm>
+#include <cstring>
 #endif
 #ifdef YR_MODERN_BUILD
 #include "raster_rows.h"
@@ -27,6 +31,81 @@ ZGradStruct ZGradients[ZGRAD_COUNT] = {
 
 ZBuffer *DepthBuffer;
 
+#if defined(YR_X64_DX11)
+namespace {
+// Keep the same address for the lifetime of the ring. BSurface borrows the
+// watched storage, or owns an ordinary buffer if VirtualAlloc was unavailable.
+class DepthSurface final : public BSurface {
+public:
+	DepthSurface(int width, int height, void* storage) :
+		BSurface(width, height, ZBUFFER_BPP, storage), watched(storage) {}
+	~DepthSurface() override
+	{
+		if (watched) VirtualFree(watched, 0, MEM_RELEASE);
+	}
+
+	void* const watched;
+	bool armed = false;
+};
+
+void Clear_Far_Span(unsigned short* data, unsigned count)
+{
+	std::memset(data, 0xff, count * sizeof(*data));
+	if (auto* work = YR::Display::surfaceWork) work->fill.Add(count, 1);
+}
+
+// Intersect one logical rectangle and any exposed full rows with pages
+// that could contain CPU Z. A diagonal pan clears the corner only once.
+void Clear_Written(const ZBuffer& ring, const YR::Display::DepthRingWrites& writes,
+	RasterBufferAddress origin, const Rect& area, unsigned y0 = 0, unsigned y1 = 0)
+{
+	const unsigned pitch = ring.Get_Buffer_Width();
+	const unsigned x0 = area.X, x1 = x0 + area.Width;
+	writes.Spans(ring, origin, [&](unsigned short* data, unsigned first, unsigned length) {
+		unsigned row = first / pitch;
+		unsigned col = first % pitch;
+		while (length) {
+			const unsigned n = (std::min)(length, pitch - col);
+			const bool vertical = row >= y0 && row < y1;
+			const unsigned left = vertical ? col : (std::max)(col, x0);
+			const unsigned right = vertical ? col + n : (std::min)(col + n, x1);
+			if (left < right && (vertical || row - unsigned(area.Y) < unsigned(area.Height))) {
+				Clear_Far_Span(data + (left - col), right - left);
+			}
+			data += n;
+			length -= n;
+			col = 0;
+			++row;
+		}
+	});
+}
+} // namespace
+
+void YR::Display::DepthRingWrites::Reset_Far(const ZBuffer& ring)
+{
+	auto& surface = *static_cast<DepthSurface*>(ring.Get_Surface());
+	surface.armed = surface.watched && ResetWriteWatch(surface.watched, ring.Get_Buffer_Width() *
+		ring.Get_Buffer_Height() * sizeof(unsigned short)) == 0;
+}
+
+bool YR::Display::DepthRingWrites::Read(const ZBuffer& ring)
+{
+	auto& surface = *static_cast<DepthSurface*>(ring.Get_Surface());
+	if (!surface.armed) return false;
+	ULONG_PTR n = Limit + 1;
+	DWORD bytes;
+	// Non-destructive: an outstanding non-far sample must survive ANY number
+	// of pans, missed submissions and raw writes between Pan and publication.
+	if (GetWriteWatch(0, surface.watched, ring.Get_Buffer_Width() * ring.Get_Buffer_Height() *
+		sizeof(unsigned short), pages, &n, &bytes) || n > Limit || bytes != PageBytes) {
+		surface.armed = false;
+		return false;
+	}
+	count = unsigned(n);
+	return true;
+}
+#endif
+
 // SYNTHETIC: GAMEMD 0x007BC950 SYMBOL
 // _$E2
 
@@ -37,7 +116,17 @@ ZBuffer::ZBuffer(Rect rect) :
 {
 	Bounds = rect;
 	BufferSize = BufferWidth * BufferHeight * ZBUFFER_BPP;
+#if defined(YR_X64_DX11)
+	// Reserve write watching for rings where the bounded page list covers
+	// at most a quarter of the plane. Small buffers use the original path.
+	using YR::Display::DepthRingWrites;
+	SurfacePtr = new DepthSurface(BufferWidth, BufferHeight,
+		BufferSize >= 4 * DepthRingWrites::PageBytes * DepthRingWrites::Limit
+			? VirtualAlloc(nullptr, BufferSize, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE)
+			: nullptr);
+#else
 	SurfacePtr = new BSurface(BufferWidth, BufferHeight, ZBUFFER_BPP);
+#endif
 
 	Fill(ZBUFFER_COLOR);
 
@@ -132,6 +221,24 @@ void ZBuffer::Pan(int x, int y, unsigned short value)
 		ScrollOffset = ZBUFFER_MAX;
 
 	} else {
+#if defined(YR_X64_DX11)
+		YR::Display::DepthRingWrites writes;
+		if ((x || y) && value == ZBUFFER_COLOR && writes.Read(*this)) {
+			const auto delta = (static_cast<long long>(y) * BufferWidth + x) * ZBUFFER_BPP;
+			auto next = (SurfaceOffset + delta) % BufferSize;
+			if (next < 0) next += BufferSize;
+			SurfaceOffset = static_cast<int>(next);
+			ScrollOffset -= y;
+			if (!writes.Empty()) {
+				// The exposed columns are at the left (x < 0) or right (x > 0)
+				// of every logical row, even across a physical row seam.
+				const Rect columns(x > 0 ? BufferWidth - x : 0, 0, abs(x), BufferHeight);
+				const unsigned top = y > 0 ? BufferHeight - y : 0;
+				Clear_Written(*this, writes, BufferStart + SurfaceOffset, columns, top, top + abs(y));
+			}
+			return;
+		}
+#endif
 		target_col = current_col + x_delta;
 
 		if (x_delta != 0) {
@@ -202,8 +309,22 @@ bool ZBuffer::Fill(unsigned short value)
 {
 #if defined(YR_X64_DX11)
 	if (this == DepthBuffer) YR::Display::Invalidate_Terrain_Frame();
-#endif
+	YR::Display::DepthRingWrites writes;
+	if (value == ZBUFFER_COLOR && writes.Read(*this)) {
+		if (!writes.Empty()) {
+			writes.Spans(*this, BufferStart, [](unsigned short* data, unsigned, unsigned count) {
+				Clear_Far_Span(data, count);
+			});
+			YR::Display::DepthRingWrites::Reset_Far(*this);
+		}
+		return true;
+	}
+	const bool ok = SurfacePtr->Fill_Rect(Rect(0, 0, BufferWidth, BufferHeight), value);
+	if (ok && value == ZBUFFER_COLOR) YR::Display::DepthRingWrites::Reset_Far(*this);
+	return ok;
+#else
 	return(SurfacePtr->Fill_Rect(Rect(0, 0, BufferWidth, BufferHeight), value));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x007BCF90
@@ -215,6 +336,21 @@ bool ZBuffer::Fill(unsigned short value, Rect rect)
 // FUNCTION: GAMEMD 0x007BCFB0
 void ZBuffer::Update(Rect rect)
 {
+#if defined(YR_X64_DX11)
+	// Avoid dirtying previously far pages just to write far again. For small
+	// wipes the existing row loop can check its own spans more cheaply than
+	// querying write watch once per rectangle. Never probe a whole screen.
+	const bool tracked = static_cast<DepthSurface*>(SurfacePtr)->armed && rect.Is_Valid() &&
+		rect.X >= 0 && rect.Y >= 0 && rect.Width <= BufferWidth - rect.X && rect.Height <= BufferHeight - rect.Y;
+	const bool probeRows = tracked && rect.Size() <= 16384;
+	if (tracked && !probeRows) {
+		YR::Display::DepthRingWrites writes;
+		if (writes.Read(*this)) {
+			if (!writes.Empty()) Clear_Written(*this, writes, BufferStart + SurfaceOffset, rect);
+			return;
+		}
+	}
+#endif
 	RasterBufferAddress buffptr = Get_Buffer_Offset(Point2D(rect.X, rect.Y));
 
 	for (int i = 0; i < rect.Height; ++i) {
@@ -224,7 +360,12 @@ void ZBuffer::Update(Rect rect)
 			size = (BufferEnd - buffptr) / ZBUFFER_BPP;
 			Set(buffptr, size, ZBUFFER_COLOR);
 			Set(BufferStart, rect.Width - size, ZBUFFER_COLOR);
+#if defined(YR_X64_DX11)
+		} else if (!probeRows || YR::Display::Clear_Depth_Prefix(
+			reinterpret_cast<const unsigned short*>(buffptr), rect.Width) != unsigned(rect.Width)) {
+#else
 		} else {
+#endif
 			Set(buffptr, rect.Width, ZBUFFER_COLOR);
 		}
 

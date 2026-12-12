@@ -14,6 +14,7 @@
 #include "dsurface.h"
 #include "globals.h"
 #include "goptions.h"
+#include "lightcon.h"
 #include "msanim.h"
 #include "particle.h"
 #include "ptype.h"
@@ -34,9 +35,10 @@ constexpr unsigned short Background = 0x39e7;
 const Rect Bounds(0, 0, Width, Height);
 using ScenePixels = std::array<unsigned, Width * Height>;
 
-// A single real SHP frame with a transparent run between opaque indices.
+// The optional second SHP frame shares the body's RLE rows at a different offset.
 struct Shape {
     SHPFile file{};
+    SHPFrame shadow{};
     std::array<std::array<unsigned char, 8>, 3> rows;
 
     explicit Shape(unsigned char ink)
@@ -52,6 +54,14 @@ struct Shape {
         frame.Offset = static_cast<int>(reinterpret_cast<const char*>(rows.data()) -
             reinterpret_cast<const char*>(&file));
         rows.fill({8, 0, ink, 0, 2, ink, ink, ink});
+    }
+
+    void Add_Shadow()
+    {
+        file.Count = 2;
+        file.Width = 9;
+        shadow = file.Frames[0];
+        shadow.Left = 3;
     }
 };
 
@@ -270,8 +280,12 @@ int main(int argc, char** argv)
     warp.anim.PositionCoord = Coord(614, 666, 0);
     warp.anim.AnimFlags = ShapeFlags_Type(warp.anim.AnimFlags | SHAPE_PREDATOR);
     warp.type.Translucency = 50;
-    Animation building("BUILD", 3, 0, false);
+    LightConvertClass buildingDrawer(palette, palette, *scene.target, 300, 900, 450);
+    Animation building("BUILD", 3, -4, false);
+    building.shape.Add_Shadow();
+    // BuildingClass::PlayAnim creates a depth-reading attachment in the tactical object layer.
     building.anim.IsBuildingAnim = true;
+    building.anim.AnimFlags = ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ZREAD);
     Animation delayed("DELAYED", 3, 0, false);
     delayed.anim.LoopDelay = 1;
     Animation fogged("FOGGED", 3, 0, false);
@@ -315,9 +329,36 @@ int main(int argc, char** argv)
     std::puts("PASS: RLE warp samples the preceding sprite outside its own rectangle.");
 
     if (!draw({&building.anim}, false, {}, cpu) || !Require(cpu != empty, "building fixture did not draw")
-        || !draw({&building.anim, &delayed.anim, &fogged.anim, &offscreen.anim}, true, {}, fallback)
-        || !Compare(cpu, fallback) || !Require(!offscreen.anim.IsVisible, "offscreen animation marked visible")) return 1;
-    std::puts("PASS: Building animations remain on CPU; delayed, fogged and offscreen animations do not queue.");
+        || !draw({&building.anim, &delayed.anim, &fogged.anim, &offscreen.anim}, true, {{false}}, gpu)
+        || !Compare(cpu, gpu) || !Require(!offscreen.anim.IsVisible, "offscreen animation marked visible")) return 1;
+
+    building.type.UseNormalLight = false;
+    building.type.ShouldUseCellDrawer = true;
+    building.anim.LightConvert = &buildingDrawer;
+    building.anim.TintColor = 850;
+    ScenePixels lit{};
+    if (!draw({&building.anim}, false, {}, lit) || !Require(lit != cpu, "attachment ignored its light converter")
+        || !draw({&building.anim}, true, {{false}}, gpu) || !Compare(lit, gpu)) return 1;
+    building.type.Shadow = true;
+    if (!draw({&building.anim}, false, {}, cpu) || !Require(lit != cpu, "attachment shadow did not affect output")
+        || !draw({&building.anim}, true, {{false}, {false, SceneRasterMode::ShadowSprite}}, gpu)
+        || !Compare(cpu, gpu)) return 1;
+
+    building.anim.TranslucencyLevel = 7;
+    const auto attachments = {&first.anim, &building.anim, &second.anim};
+    const std::initializer_list<ExpectedSprite> ordered{
+        {true}, {false, SceneRasterMode::Blend50}, {false, SceneRasterMode::ShadowSprite}, {false}};
+    if (!draw({&first.anim, &second.anim}, false, {}, cpu)
+        || !draw(attachments, false, {}, blended) || !Require(blended != cpu, "attachment was fully occluded")
+        || !draw(attachments, true, ordered, gpu) || !Compare(blended, gpu)
+        || !draw(attachments, true, ordered, fallback, true) || !Compare(blended, fallback)) return 1;
+    building.anim.IsFogged = true;
+    building.type.ShouldFogRemove = true;
+    if (!draw({&building.anim}, true, {}, gpu) || !Compare(empty, gpu)) return 1;
+    building.anim.IsFogged = false;
+    building.anim.TranslucencyLevel = 16;
+    if (!draw({&building.anim}, true, {}, gpu) || !Compare(empty, gpu)) return 1;
+    std::puts("PASS: Building attachments preserve independent lighting, shadows, order, replay and visibility.");
 
     // Scene::Draw replaces only the ground layer. Keep the same particle above it on the air layer.
     Shape smokeFrame(3);

@@ -2470,7 +2470,7 @@ void Tactical::Draw_Objects(bool forced)
 							continue;
 						}
 #if defined(YR_X64_DX11)
-						YR::Display::SpriteBatchScope sprites(anim->IsBuildingAnim ? nullptr : LogicalSurface);
+						YR::Display::SpriteBatchScope sprites(LogicalSurface);
 #endif
 						obj->Render(TacticalRect, forced, false);
 					}

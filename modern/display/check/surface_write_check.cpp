@@ -146,6 +146,92 @@ bool Copies(ID3D11Device& device, ID3D11DeviceContext& context)
     return true;
 }
 
+bool Scaling(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    DSurface target(Width, Height), visible(Width, Height), reference(Width, Height);
+    CompositeSurface = &target;
+    VisibleSurface = &visible;
+    Clear_Batch();
+    batch.frameActive = false;
+    std::array<unsigned char, 1 + 17 * 13 * 2> storage{};
+    BSurface image(17, 13, 2, storage.data() + 1);
+    for (int i = 0; i < 17 * 13; ++i) {
+        const unsigned short value = i % 3 ? 0x8800 + i : 0;
+        std::memcpy(storage.data() + 1 + i * 2, &value, 2);
+    }
+    CHECK(target.Fill(Base) && reference.Fill(Base));
+    const auto paint = [&](DSurface& out, bool capture) {
+        CHECK(out.Blit_From({41, 2, 13, 17}, image, {1, 2, 13, 3}));
+        if (capture) CHECK(batch.rows.size() == 17 && batch.bytes.size() == 3 * 7 &&
+            batch.rows[0].rleOffset == batch.rows[5].rleOffset);
+        CHECK(out.Blit_From({3, 2, 29, 17}, {-4, -2, 37, 20}, image,
+            {2, 1, 13, 11}, {-2, -1, 15, 14}, true));
+        CHECK(out.Blit_From({4, 21, 11, 7}, {-2, -1, 13, 8}, image,
+            {0, 0, 17, 13}, {0, 0, 17, 13}));
+        CHECK(out.Blit_From({43, 4, 18, 15}, out, {41, 2, 13, 17}, true));
+        const auto words = batch.bytes.size();
+        CHECK(out.Blit_From({12, 32, 15, 6}, image, {0, 0, 1, 1}, true));
+        CHECK(out.Blit_From({29, 33, 19, 5}, image, {1, 0, 1, 1}));
+        if (capture) CHECK(batch.pending.size() == 4 && batch.bytes.size() == words &&
+            batch.pending.back().command.mode == SceneRasterMode::Solid);
+        return true;
+    };
+    CHECK(paint(reference, false));
+    Colors expected;
+    const auto* pixels = reference.Lock();
+    CHECK(pixels);
+    std::memcpy(expected.data(), pixels, sizeof(expected));
+    CHECK(reference.Unlock());
+    Measure m;
+    batch.frameActive = true;
+    CHECK(paint(target, true));
+    CHECK(!m.work.scale.calls && !m.work.lock.calls);
+    storage.fill(0);
+    CHECK(Check_Frame(device, context, target, visible, expected, 4));
+    auto* raw = static_cast<unsigned short*>(target.Lock());
+    CHECK(raw && target.Blit_From({1, 1, 7, 5}, image, {0, 0, 17, 13}) &&
+        raw[Width + 1] == 0 && target.Unlock());
+    CHECK(target.Blit_From({1, 1, 7, 5}, image, {0, 0, 17, 13}));
+    raw[Width + 1] = 0x1122;
+    CHECK(target.Get_Pixel({1, 1}) == 0x1122 && m.work.scale.calls == 2 && batch.pending.empty());
+    std::puts("6 stretches, 0 software scales before alias, 17 output rows from 3 packed rows, 2 alias fallbacks");
+    batch.frameActive = false;
+    return true;
+}
+
+bool Check_Phases()
+{
+    DSurface target(Width, Height), reference(Width, Height), source(19, 15);
+    CompositeSurface = &target;
+    VisibleSurface = nullptr;
+    auto* raw = static_cast<unsigned short*>(source.Lock());
+    CHECK(raw && source.Unlock());
+    for (int i = 0; i < 19 * 15; ++i) raw[i] = i % 4 ? i : 0;
+    const Rect clip(4, 2, 31, 25), src(2, 1, 15, 13);
+    unsigned hits = 0;
+    for (int i = 0; i < 384; ++i) {
+        const Rect dst(-i % 7, -(i / 7) % 5, 2 + i % 41, 2 + i % 29);
+        const Rect part(i % 5 - 2, i % 3 - 1, 1 + i % 19, 1 + i % 15);
+        Clear_Batch();
+        batch.frameActive = false;
+        CHECK(target.Fill(Base) && reference.Fill(Base));
+        const bool expected = reference.Blit_From(clip, dst, source, src, part, i & 1);
+        Measure m;
+        batch.frameActive = true;
+        CHECK(target.Blit_From(clip, dst, source, src, part, i & 1) == expected);
+        CHECK(!m.work.scale.calls && !m.work.blit.calls);
+        hits += !batch.pending.empty();
+        Flush_Sprite_Batch();
+        const SpriteLockScope inspect(&target, &reference);
+        const auto* a = target.Lock();
+        const auto* b = reference.Lock();
+        CHECK(a && b && !std::memcmp(a, b, sizeof(Colors)));
+        CHECK(target.Unlock() && reference.Unlock());
+    }
+    std::printf("384 clipped sampling phases, %u queued draws, all pixels match software\n", hits);
+    return hits > 200;
+}
+
 bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
 {
     ZBuffer depth(Area);
@@ -153,7 +239,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     CHECK(depth.Fill(Depth));
     DepthBuffer = &depth;
     AlphaBuffer = &alpha;
-    const bool ok = Copies(device, context);
+    const bool ok = Copies(device, context) && Scaling(device, context) && Check_Phases();
     batch.frameActive = false;
     Clear_Batch();
     VisibleSurface = CompositeSurface = nullptr;

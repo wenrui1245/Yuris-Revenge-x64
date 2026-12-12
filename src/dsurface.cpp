@@ -74,7 +74,7 @@ bool Clip_Scaled_Axis(BlitAxis & dest, BlitAxis & source)
 }
 
 bool Blit_Scaled_Hicolor(Surface & dest, const Rect & dest_clip, const Rect & dest_rect,
-	const Surface & source, const Rect & source_clip, const Rect & source_rect, bool transparent)
+	const Surface & source, const Rect & source_clip, const Rect & source_rect, bool transparent, int locks)
 {
 	constexpr int bytes_per_pixel = sizeof(unsigned short);
 	if (dest.Bytes_Per_Pixel() != bytes_per_pixel || source.Bytes_Per_Pixel() != bytes_per_pixel) return false;
@@ -87,6 +87,9 @@ bool Blit_Scaled_Hicolor(Surface & dest, const Rect & dest_clip, const Rect & de
 	const Rect target(dx.first, dy.first, dx.past - dx.first, dy.past - dy.first);
 	const Rect samples(sx.first, sy.first, sx.past - sx.first, sy.past - sy.first);
 #if defined(YR_X64_DX11)
+	if ((!locks || (locks == 1 && YR::Display::PrimitiveBatchScope::Covers(&dest))) &&
+		YR::Display::Try_Queue_Scaled_Copy(dest, target, source, samples, dest_rect, source_rect,
+			{int(dx.first - dx.origin), int(dy.first - dy.origin)}, transparent)) return true;
 	YR::Display::SpriteAccessScope access(&dest, target, &source, &samples);
 #endif
 	const auto * pixels = static_cast<const unsigned char *>(source.Lock(samples.Top_Left()));
@@ -1009,7 +1012,7 @@ bool DSurface::Blit_From(Rect const & dcliprect, Rect const & destrect, Surface 
 	if (destrect.Width != sourcerect.Width || destrect.Height != sourcerect.Height) {
 		const auto * source = dynamic_cast<const DSurface *>(&ssource);
 		if (MemoryPixels || (source && source->MemoryPixels)) {
-			return Blit_Scaled_Hicolor(*this, dcliprect, destrect, ssource, scliprect, sourcerect, trans);
+			return Blit_Scaled_Hicolor(*this, dcliprect, destrect, ssource, scliprect, sourcerect, trans, LockCount);
 		}
 	}
 	bool use_xsurface = MemoryPixels || !ssource.Is_Direct_Draw() || Is_Locked() || ssource.Is_Locked() || trans

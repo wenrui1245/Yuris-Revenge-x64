@@ -1552,8 +1552,12 @@ void BuildingClass::AI(void)
 	}
 
 	if (!IsBeingWarpedOut() && !IsWarpingIn()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Class->ProduceCashDelay > 0 && CashProductionTimer == 0) {
+#else
 		if (CashProductionTimer == 1) {
 			CashProductionTimer = 0;
+#endif
 			Produce_Cash();
 		}
 
@@ -1973,6 +1977,22 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 			House->CloningVats.Add(this);
 		}
 		if (Class->SecretLab) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!ScenarioInit && !FUN_00459840()) {
+				// Reservoir sampling gives every eligible boon equal weight without a temporary list.
+				int choices = 0;
+				auto consider = [&](const auto & types) {
+					for (int i = 0; i < types.Count(); ++i) {
+						const TechnoTypeClass * type = types[i];
+						if (type && House->Can_Build(type, false, true) <= 0 && Scen->RandomNumber(1, ++choices) == 1)
+							SecretProduction = const_cast<TechnoTypeClass *>(type);
+					}
+				};
+				consider(Rule->SecretInfantry);
+				consider(Rule->SecretUnits);
+				consider(Rule->SecretBuildings);
+			}
+#endif
 			House->SecretLabs.Add(this);
 		}
 		if (Class->PsychicDetectionRadius > 0) {
@@ -2404,7 +2424,11 @@ void BuildingClass::Drop_Debris(AbstractClass * source)
 				InfantryClass * i = NULL;
 				const InfantryTypeClass * typ = Crew_Type();
 				if (typ != NULL) i = new InfantryClass(typ, House);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (i) DebugString("Creating survivor type '%s' from building type '%s'\n", (char *)i->Class->GivenName, (char *)Class->GivenName);
+#else
 				DebugString("Creating survivor type '%s' from building type '%s'\n", (char *)i->Class->GivenName, (char *)Class->GivenName);
+#endif
 				if (i != NULL) {
 					if (HasBuildupData && i->Class->IsNominal) i->IsTechnician = true;
 					ScenarioInit++;
@@ -3487,7 +3511,11 @@ void BuildingClass::Grand_Opening(bool captured)
 				}
 
 				if (placed) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					unit->QueueMission(unit->Class->Harvester ? MISSION_HARVEST : MISSION_GUARD_AREA, false);
+#else
 					unit->QueueMission(MISSION_HARVEST, false);
+#endif
 					unit->Commence();
 				}
 			} else {
@@ -3949,10 +3977,15 @@ bool BuildingClass::Captured(HouseClass * newowner, bool announce)
 		}
 		if (House->Class->IsMultiplayPassive) {
 			int startup_cash = Class->ProduceCashStartup;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (startup_cash) newowner->Refund_Money(startup_cash);
+			CashProductionTimer = Class->ProduceCashDelay;
+#else
 			if (startup_cash) {
 				newowner->Refund_Money(startup_cash);
 				CashProductionTimer = Class->ProduceCashDelay;
 			}
+#endif
 		}
 		if (SpiedBy & (1 << newowner->Class->House)) {
 			SpiedBy -= (1 << newowner->Class->House);
@@ -4476,7 +4509,11 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 				if (GetOccupantCount() > 0) FUN_00457DE0(false, true);
 				while (count) {
 					InfantryTypeClass const * crew = Crew_Type();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (!crew || (engineer && crew->IsEngineer)) { --count; continue; }
+#else
 					while (crew->IsEngineer && engineer) crew = Crew_Type();
+#endif
 					if (crew->IsEngineer) engineer = true;
 					InfantryClass * infantry = NULL;
 					if (crew != NULL) infantry = new InfantryClass(crew, House);
@@ -5857,9 +5894,15 @@ InfantryTypeClass const * BuildingClass::Crew_Type(void) const
 // FUNCTION: GAMEMD 0x0044EB60
 void BuildingClass::Abandon_Orphaned_Production(FactoryClass * factory)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (factory != NULL && !IsInLimbo && factory->Get_Object() != this) {
+		TechnoClass * object = factory->Get_Object();
+		bool limbo = IsInLimbo;
+#else
 	if (factory != NULL) {
 		TechnoClass * object = factory->Get_Object();
 		bool limbo = IsInLimbo;
+#endif
 		IsInLimbo = true;
 		if (object != NULL && !object->Techno_Type_Class()->Who_Can_Build_Me(true, false, false, House)) {
 			House->Abandon_Production(Class->ToBuild, object->Techno_Type_Class()->Fetch_Heap_ID(), false, false);

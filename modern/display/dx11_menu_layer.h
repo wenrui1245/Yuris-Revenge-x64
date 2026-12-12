@@ -22,13 +22,31 @@ class Dx11MenuLayer {
 public:
     HWND Owner() const noexcept { return owner; }
     bool Has_Items() const noexcept { return visible != 0 || !paint.Empty(); }
+    bool Has_Backdrop(HWND dialog) const noexcept { return owner == dialog && paint.Has_Backdrop(); }
+
+    unsigned Draw_Backdrop(ID3D11DeviceContext& context, HWND dialog, SIZE client, SIZE logical,
+        const RECT (&occlusion)[2]) const
+    {
+        if (!Has_Backdrop(dialog)) return 0;
+        const RECT viewport = WindowPresentation::Fit_Viewport(client, logical);
+        if (IsRectEmpty(&viewport)) return 0;
+        return paint.Draw(context, logical, viewport, occlusion, true);
+    }
 
     bool Set_Paint(ID3D11DeviceContext& context, HWND dialog, HWND window,
         const MenuPaint& list, MenuPlane plane = MenuPlane::Control)
     {
-        if (!dialog || !window || list.failed) return false;
-        Select(dialog);
-        return paint.Set(context, window, list, plane);
+        if (!dialog || !window || list.failed || (plane == MenuPlane::Backdrop && dialog != window)) return false;
+        if (dialog == owner) return paint.Set(context, window, list, plane);
+        if (list.quads.empty()) return true;
+        // Commit an owner change only after its first upload succeeds.
+        // The old owner can remain visible if setup of a modal dialog fails.
+        if (!paint.Replace(context, window, list, plane)) return false;
+        owner = dialog;
+        visible = 0;
+        gripSize = {};
+        numberFont = 0;
+        return true;
     }
 
     void Select(HWND dialog) noexcept

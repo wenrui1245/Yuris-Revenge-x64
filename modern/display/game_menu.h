@@ -77,7 +77,7 @@ HWND Active_Game_Menu(RECT (&occlusion)[2]) noexcept;
 // Native SHP rows have a two-byte length including the header. Their zero
 // tokens skip transparent pixels. The caller owns the trusted SHP resource.
 inline bool Decode_Menu_Shp_Rows(const std::uint8_t* source, unsigned width, unsigned height,
-    std::uint8_t* indices) noexcept
+    std::uint8_t* indices, bool clipTrailingSkip = false) noexcept
 {
     for (unsigned y = 0; y < height; ++y) {
         const unsigned length = source[0] | (unsigned(source[1]) << 8);
@@ -92,7 +92,10 @@ inline bool Decode_Menu_Shp_Rows(const std::uint8_t* source, unsigned width, uns
                 indices[x++] = index;
             } else {
                 if (source == end) return false;
-                const unsigned skip = *source++;
+                unsigned skip = *source++;
+                // FSALG.SHP includes a trailing transparent run one pixel
+                // past the frame. RLEBlitTransXlat stops at the logical width.
+                if (clipTrailingSkip && source == end && skip > width - x) skip = width - x;
                 if (skip == 0 || skip > width - x) return false;
                 std::memset(indices + x, 0, skip);
                 x += skip;

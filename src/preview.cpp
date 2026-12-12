@@ -74,10 +74,16 @@ MapPreviewClass::MapPreviewClass(void) :
 }
 
 #include "filesystem.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_page_art.h"
+#endif
 
 // FUNCTION: GAMEMD 0x006406F0
 MapPreviewClass::~MapPreviewClass(void)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::Remove_Game_Preview(this);
+#endif
 	if (SurfacePtr != NULL) {
 		delete SurfacePtr;
 		SurfacePtr = NULL;
@@ -106,6 +112,9 @@ void MapPreviewClass::Blit_Preview(HWND window)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!AlternateSurface || !GetDlgItem(window, IDC_PREVIEW_FRAME)) return;
 	if (!SurfacePtr) {
+#if defined(YR_X64_DX11)
+		YR::Display::Remove_Game_Menu_Item(GetDlgItem(window, IDC_PREVIEW_FRAME));
+#endif
 		RECT bounds;
 		Get_Display_Rect(GetDlgItem(window, IDC_PREVIEW_FRAME), &bounds);
 		AlternateSurface->Fill_Rect(Rect(bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top), 0);
@@ -127,8 +136,27 @@ void MapPreviewClass::Blit_Preview(HWND window)
 		destrect.Y = framerect.Y + framerect.Height / 2 - (scale * srcrect.Height) / 2000;
 		destrect.Width = (scale * srcrect.Width) / 1000;
 		destrect.Height = (scale * srcrect.Height) / 1000;
+#if defined(YR_X64_DX11)
+		using namespace YR::Display;
+		const auto control = GetDlgItem(window, IDC_PREVIEW_FRAME);
+		// Starting positions on a map edge can spill outside the image.
+		// Reserve transparent margins so the original marker and number survive.
+		RECT panel = winrect;
+		InflateRect(&panel, 32, 32);
+		auto* page = Begin_Game_Panel(window, control, PanelSlot::Preview, panel, this);
+		PageCapture capture(AlternateSurface, page);
+		if (page) {
+			Page_Box(*page, framerect, 0);
+			if (!Page_Bitmap(*page, destrect, *SurfacePtr)) page = capture.list = nullptr;
+		}
+		if (!page) {
+			Remove_Game_Menu_Item(control);
+#endif
 		AlternateSurface->Fill_Rect(framerect, 0);
 		AlternateSurface->Blit_From(destrect, *SurfacePtr, SurfacePtr->Get_Rect(), false, false);
+#if defined(YR_X64_DX11)
+		}
+#endif
 
 		bool allocated = false;
 		static ShapeSet * button = Load_Shape_File("STARTBUT.SHP", allocated);
@@ -144,6 +172,14 @@ void MapPreviewClass::Blit_Preview(HWND window)
 				int x = ((Scen->StartingPoints[i].X - Scen->StartX) * 1000 / Scen->Width) * destrect.Width / 1000 + destrect.X;
 				int y = ((Scen->StartingPoints[i].Y - Scen->StartY) * 1000 / Scen->Height) * destrect.Height / 1000 + destrect.Y;
 				if (button != NULL) {
+#if defined(YR_X64_DX11)
+					if (page && !Page_Shape(*page, *convert, reinterpret_cast<SHPStruct*>(button),
+							Point2D(x - 9, y - 6), AlternateSurface->Get_Rect())) {
+						Replay_Page(*AlternateSurface, *page);
+						page = capture.list = nullptr;
+					}
+					if (!page)
+#endif
 					Draw_Shape(*AlternateSurface, *convert, button, 0, Point2D(x - 9, y - 6), AlternateSurface->Get_Rect(), (ShapeFlags_Type)0x400);
 				}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -157,6 +193,9 @@ void MapPreviewClass::Blit_Preview(HWND window)
 #endif
 			}
 		}
+#if defined(YR_X64_DX11)
+		if (page && !Show_Game_Panel()) Replay_Page(*AlternateSurface, *page);
+#endif
 	}
 }
 
@@ -203,6 +242,12 @@ void MapPreviewClass::DrawMap(XSurface & surface)
 			}
 		}
 
+#if defined(YR_X64_DX11)
+		using namespace YR::Display;
+		auto* page = PageCapture::For(&surface);
+		auto mark = [&](const Rect& rect) { SurfacePtr->Fill_Rect(SurfacePtr->Get_Rect(), rect, 0); };
+		auto clearStarts = [&](auto&& clear) {
+#endif
 		for (int j = 0; j < count; j++) {
 			if (j == 0 || j <= i) {
 				if (Scen->Is_Valid_Waypoint(j)) {
@@ -211,11 +256,18 @@ void MapPreviewClass::DrawMap(XSurface & surface)
 					int x = 2 * offset.X - 1;
 					int y = offset.Y - 1;
 					Rect rect(x, y, 4, 4);
+#if defined(YR_X64_DX11)
+					clear(rect);
+#else
 					SurfacePtr->Fill_Rect(SurfacePtr->Get_Rect(), rect, DSurface::Build_Hicolor_Pixel(0, 0, 0));
+#endif
 				}
 			}
 		}
 
+#if defined(YR_X64_DX11)
+		};
+#endif
 		Rect framerect;
 		if (VideoModeWidth == DAT_007F5BE4) {
 			framerect = Rect(499, 379, 216, 166);
@@ -236,8 +288,37 @@ void MapPreviewClass::DrawMap(XSurface & surface)
 		destrect.Height = framerect.Height - 2 * dy;
 		destrect.Y = dy;
 
+#if defined(YR_X64_DX11)
+		DSurface* surf = nullptr;
+		if (page) {
+			Page_Box(*page, framerect, 0);
+			const Rect image(framerect.X + dx, framerect.Y + dy, destrect.Width, destrect.Height);
+			if (Page_Bitmap(*page, image, *SurfacePtr)) {
+				// The old source-space holes are sampled at floor(dst * src / size).
+				// Invert that mapping at both edges without painting the decoded map.
+				clearStarts([&](Rect r) {
+					auto edge = [](int v, int src, int dst) {
+						return ((std::clamp)(v, 0, src) * dst + src - 1) / src;
+					};
+					int x = edge(r.X, srcrect.Width, image.Width);
+					int y = edge(r.Y, srcrect.Height, image.Height);
+					page->Box(image.X + x, image.Y + y, edge(r.X + 4, srcrect.Width, image.Width) - x,
+						edge(r.Y + 4, srcrect.Height, image.Height) - y, 0);
+				});
+			} else {
+				Fall_Back_Page(surface);
+				page = nullptr;
+			}
+		}
+		if (!page) {
+			clearStarts(mark);
+			surf = new DSurface(framerect.Width, framerect.Height, true);
+			surf->Blit_From(destrect, *SurfacePtr, SurfacePtr->Get_Rect(), false, false);
+		}
+#else
 		DSurface * surf = new DSurface(framerect.Width, framerect.Height, true);
 		surf->Blit_From(destrect, *SurfacePtr, SurfacePtr->Get_Rect(), false, false);
+#endif
 
 		bool allocated = false;
 		ShapeSet * shape = Load_Shape_File("mmpb.shp", allocated);
@@ -252,6 +333,19 @@ void MapPreviewClass::DrawMap(XSurface & surface)
 						if (shape != NULL && convert != NULL) {
 							int x = (pixel.X * 1000000 / Scen->Width) * destrect.Width / 1000000 + destrect.X - 3;
 							int y = (pixel.Y * 1000000 / Scen->Height) * destrect.Height / 1000000 + destrect.Y - 2;
+#if defined(YR_X64_DX11)
+							if (page) {
+								if (!Page_Shape(*page, *convert, reinterpret_cast<SHPStruct*>(shape),
+									Point2D(framerect.X + x, framerect.Y + y), framerect)) {
+									Fall_Back_Page(surface);
+									page = nullptr;
+								} else continue;
+							}
+							if (!surf) {
+								Draw_Shape(surface, *convert, shape, 0, Point2D(x, y), framerect, (ShapeFlags_Type)0x400);
+								continue;
+							}
+#endif
 							Draw_Shape(*surf, *convert, shape, 0, Point2D(x, y), surf->Get_Rect(), (ShapeFlags_Type)0x400);
 						}
 					}
@@ -259,6 +353,9 @@ void MapPreviewClass::DrawMap(XSurface & surface)
 			}
 		}
 
+#if defined(YR_X64_DX11)
+		if (!surf) return;
+#endif
 		surface.Fill_Rect(framerect, 0);
 		surface.Blit_From(framerect, *surf, surf->Get_Rect(), false, false);
 		delete surf;

@@ -2,6 +2,7 @@
 #pragma once
 
 class Surface;
+class RLEBlitter;
 class Point2D;
 template<class T> class TRect;
 using Rect = TRect<int>;
@@ -62,10 +63,13 @@ public:
     SpriteCopyScope(Surface* dest, const Rect& destRect, const Surface* source, const Rect& sourceRect);
     ~SpriteCopyScope();
     // For the opaque, unscaled tactical copy only. False requests the original blit.
+    bool Copy_Terrain_Base();
     bool Copy_Visible_Base();
     void Commit();
 
 private:
+    friend bool Pan_Terrain_Frame(const Rect&, const Rect&);
+    SpriteCopyScope(Surface* dest, const Rect& destRect, const Surface* source, const Rect& sourceRect, bool pan);
     SpriteLockScope locks;
     Surface* dest;
     const Surface* source;
@@ -91,9 +95,14 @@ private:
 };
 
 class Dx11Presenter;
+void Set_Scene_Pan(int dx, int dy) noexcept;
+bool Begin_Terrain_Frame(const Rect& view, bool full);
+void Invalidate_Terrain_Frame() noexcept;
+bool Pan_Terrain_Frame(const Rect& destRect, const Rect& sourceRect);
 struct Rgb565FrameView;
 struct VoxelProjectionInput;
 bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool baseChanged, long& result);
+void Release_Sprite_Device() noexcept;
 void Forget_Sprite_Surface(const Surface* surface);
 bool Try_Copy_Sidebar_Base(Surface& dest, const Rect& destRect, const Surface& source, const Rect& sourceRect);
 
@@ -186,11 +195,13 @@ struct SpriteDraw {
     int zStepNumerator;
     int zWrapIncrement;
     bool depthWrite;
+    bool unlitBlend = false;
     int indexStride = 0; // Raw index rows use encoded as the first clipped source pixel.
     unsigned warpOffset = 0; // Actual first-row phase, including any top clipping.
 };
 
 bool Is_Sprite_Capture_Active(const Surface* surface);
+bool Configure_Sprite(SpriteDraw& draw, const RLEBlitter& blitter, int alpha, unsigned short tint);
 bool Try_Queue_Sprite(const SpriteDraw& draw);
 bool Try_Queue_Spark(Surface& dest, int x, int y, int z, int red, int green, int blue);
 bool Can_Queue_Glyphs(const Surface* dest);
@@ -208,11 +219,17 @@ private:
 };
 
 bool Try_Queue_Fill(Surface& dest, const Rect& bounds, unsigned short color);
+bool Try_Queue_Blended_Fill(Surface& dest, const Rect& bounds, unsigned short color, unsigned opacity);
 // Absolute clipped endpoints, ordered by increasing X as in XSurface::Draw_Line.
 bool Try_Queue_Line(Surface& dest, const Point2D& start, const Point2D& end, unsigned short color,
     const bool* pattern = nullptr, int phase = 0, int direction = 1);
 bool Try_Queue_Masked_Line(Surface& dest, const Point2D& start, const Point2D& end, unsigned short color,
     bool drawOnZeroAlpha, const bool* pattern = nullptr, int phase = 0, int direction = 1);
+bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& end, int clipY,
+    int startDepth, int endDepth, bool writeDepth, SceneRasterMode mode, unsigned tint,
+    unsigned parameter = 0, float intensity = 0.0f);
+bool Try_Queue_Gradient_Line(Surface& dest, const Point2D& start, const Point2D& end,
+    unsigned from, unsigned to, float& step, float& position);
 bool Try_Queue_Ellipse(Surface& dest, const Point2D& center, int rx, int ry,
     const Rect& clip, unsigned short color);
 bool Try_Queue_Glyph(Surface& dest, int x, int y, int width, int height,

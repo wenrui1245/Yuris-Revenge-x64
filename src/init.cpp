@@ -281,6 +281,9 @@ static bool Use_Local_Expansion_Mixfiles()
 
 void __cdecl DebugStringNoPrefix(char const * text, ...);
 bool Init_Secondary_Mixfiles(void);
+#if defined(YR_X64_DX11)
+#include "game/gpu_page_art.h"
+#endif
 void FUN_005312A0(void);
 void Init_Campaigns(void);
 bool Init_Bulk_Data(void);
@@ -338,6 +341,14 @@ int Init_Game(int, char *[])
 	DebugStringNoPrefix(" ...OK\n");
 	Play_Movie("EA_WWLOGO", THEME_NONE, 1, 1, 1, 0);
 	FUN_005312A0();
+#if defined(YR_X64_DX11)
+	struct StartupPageScope {
+		void Close() {
+			if (YR::Display::gamePage.type == YR::Display::PageType::Startup) YR::Display::Close_Game_Page();
+		}
+		~StartupPageScope() { Close(); }
+	} startupPage;
+#endif
 	FUN_004068E0("Init Campaigns\n");
 	Init_Campaigns();
 	FUN_004068E0("Init Heaps\n");
@@ -426,6 +437,9 @@ int Init_Game(int, char *[])
 		Sleep(10);
 #endif
 	}
+#if defined(YR_X64_DX11)
+	startupPage.Close();
+#endif
 	FUN_0052CB50();
 	Session.MaxPlayers = Rule->MaxPlayers;
 	GadgetClass::Set_Color_Scheme(DEFAULT_GADGET_SCHEME);
@@ -2549,6 +2563,9 @@ void __fastcall Darken_Surface(Surface * surface, bool flag)
 	surface->Blit_From(*image, false, true);
 	delete image;
 	if (flag) {
+#if defined(YR_X64_DX11)
+		if (surface == HiddenSurface) YR::Display::Pause_Shell_Backdrop();
+#endif
 		Update_Visible_Surface(false, surface);
 	}
 }
@@ -2947,6 +2964,16 @@ void FUN_005312A0(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Rect bounds = HiddenSurface->Get_Rect();
+#if defined(YR_X64_DX11)
+	using namespace YR::Display;
+	const bool gpu = !TacticalActive && !Map.ScreenX && !Map.ScreenY
+		&& (!TacticalMap || TacticalMap->ZoomFactor == 1.0)
+		&& VisibleSurface && VisibleSurface->Get_Rect() == bounds
+		&& Begin_Game_Page(PageType::Startup, bounds.Width, bounds.Height);
+	PageCapture capture(HiddenSurface, gpu ? &gamePage.background : nullptr);
+	if (gpu) Page_Box(*capture.list, bounds, 0);
+	else
+#endif
 	HiddenSurface->Fill(0);
 	CCFileClass palette_file("GLSMD.PAL");
 	unsigned char colors[256 * 3];
@@ -2963,7 +2990,14 @@ void FUN_005312A0(void)
 			PaletteClass palette(colors);
 			ConvertClass convert(palette, GamePalette, *HiddenSurface, 1, false);
 			Point2D position((bounds.Width - shape->Get_Width()) / 2, (bounds.Height - shape->Get_Height()) / 2);
+#if defined(YR_X64_DX11)
+			if (!capture.list || !Page_Shape(*capture.list, convert, const_cast<SHPStruct*>(shape), position, bounds)) {
+				if (capture.list) Fall_Back_Page(*HiddenSurface);
+#endif
 			Draw_Shape(*HiddenSurface, convert, reinterpret_cast<const ShapeSet *>(shape), 0, position, bounds);
+#if defined(YR_X64_DX11)
+			}
+#endif
 		}
 	}
 #else
@@ -3034,6 +3068,12 @@ void FUN_005312A0(void)
 #endif
 	Fancy_Text_Print_Wide(text, HiddenSurface, &bounds, &textpt, 0xFFFF, 0, (TextPrintType)0x16);
 
+#if defined(YR_X64_DX11)
+	const bool submitted = capture.list && Show_Game_Page();
+	if (!submitted && capture.list) Fall_Back_Page(*HiddenSurface);
+	capture.list = nullptr;
+	if (!submitted)
+#endif
 	Update_Visible_Surface(true, HiddenSurface);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	static_cast<DSurface *>(VisibleSurface)->Present_Window_Frame();

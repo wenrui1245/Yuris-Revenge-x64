@@ -273,8 +273,9 @@ void PowerClass::Draw_It(bool complete)
 			Rect rect = SidebarSurface->Get_Rect();
 #if defined(YR_X64_DX11)
 			ShapeSet const *shape = (ShapeSet const *)PowerPipShape;
-			// Forced tactical radar redraws lock the whole sidebar while drawing their outline.
-			const bool defer = !complete || !Is_Radar_Tactical();
+			// The HUD resolves overlapping map writes locally. Keep pips over
+			// the retained background even on a forced tactical redraw.
+			const bool defer = YR::Display::Can_Queue_Sidebar(*SidebarSurface);
 			if (defer) YR::Display::Begin_Sidebar_Pips(*SidebarSurface);
 #endif
 

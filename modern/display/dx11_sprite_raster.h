@@ -16,6 +16,8 @@ struct ID3D11ShaderResourceView;
 
 namespace YR::Display {
 
+struct RadarMap;
+
 enum class SceneRasterMode : unsigned {
     LitSprite = 0,
     ShadowSprite = 1,
@@ -38,9 +40,23 @@ enum class SceneRasterMode : unsigned {
     Warp25Unlit = 18,
     Warp50Unlit = 19,
     Warp75Unlit = 20,
+    PingPongGradient = 0x307,
+    RgbMultiplyingLine = 0x306,
+    TrailLine = 0x305,
+    DepthAntialiasLine = 0x304,
+    DepthShadedLine = 0x303,
+    DepthGlowLine = 0x302,
     MidpointEllipse = 0x301, // One clipped quadrant block. Relative center in baseZ/shadeOffset.
     ParametricLine = 0x300, // Ordinary XSurface lines share the integer slope and dash representation.
     MaskedLine = 21, // RGB565 line gated by zero/nonzero scene alpha, no Z test or write.
+    HudImage = 22, // Direct RGB565 rows. Tint 1 skips zero pixels (observer art).
+    HudShade = 23, // Owner-draw black backdrop. Tint = 255 - alpha, one empty row.
+    Wave = 0x400, // Ordered scene samples, read-only depth.
+    Ripple = 0x401, // Mirrored ion-blast displacement mask.
+    Chrono = 0x402, // Rotation samples a frozen scene, never the prior transition frame.
+    Radar = 0x403, // Retained terrain and visibility/house data, no scene depth access.
+    RadarAlarm = 0x404, // One clipped gradient edge, endpoints in shadeOffset/paletteOffset.
+    WhiteBlend = 0x405, // In-place channel-wise fade toward white.
 };
 
 constexpr bool Is_Blend(SceneRasterMode mode)
@@ -75,13 +91,14 @@ constexpr bool Is_Terrain(SceneRasterMode mode)
 
 struct SpriteRasterCommand {
     static constexpr unsigned NoVoxel = 0xffffffffu;
+    static constexpr unsigned NoShade = 0xffffffffu; // Unlit RLE blends and HUD art use raw palette indices.
 
     int x;
     int y;
     int width;
     int height;
     unsigned firstRow;
-    unsigned shadeOffset;
+    unsigned shadeOffset; // Solid: 0 for opaque, otherwise Fill_Rect_Trans weight + 1.
     unsigned paletteOffset;
     int baseZ;
     unsigned tint;
@@ -90,7 +107,15 @@ struct SpriteRasterCommand {
     unsigned voxelSlot = NoVoxel;
     unsigned voxelX = 0;
     unsigned voxelY = 0;
+
+    bool Unlit() const { return Is_Unlit_Warp(mode) || (Is_Blend(mode) && shadeOffset == NoShade); }
 };
+
+inline bool Is_Hud_Art(const SpriteRasterCommand& c)
+{
+    return c.shadeOffset == SpriteRasterCommand::NoShade && c.baseZ == -1 && !c.depthWrite &&
+        (c.mode == SceneRasterMode::IndexedSprite || c.mode == SceneRasterMode::LitSprite || Is_Blend(c.mode));
+}
 
 struct SpriteRasterRow {
     static constexpr unsigned FlatDepth = 0xffffffffu;
@@ -101,7 +126,7 @@ struct SpriteRasterRow {
     int baseZ = 0; // Absolute row depth when depthOffset is FlatDepth.
     int leadSkip = 0; // Source pixels clipped from the left, or first glyph bit within a byte.
     unsigned firstColumn = 0; // TMP span start, or the forward sample distance for Warp.
-    unsigned pixelCount = 0;
+    unsigned pixelCount = 0; // Also the raw index count for uncompressed shadow/blend rows.
 };
 
 // MaskedLine shares one slope row across all blocks (firstColumn = minor,
@@ -124,6 +149,14 @@ struct NativeSceneChanges {
     ScenePlaneDamage color;
     ScenePlaneDamage depth;
     ScenePlaneDamage alpha;
+    ScenePlaneScroll scroll{}; // Apply before damage only on an exact revision match.
+};
+
+// A nonzero id identifies one append-only background stream. The counts
+// exclude transient foreground and HUD data appended after the tile copy.
+struct TerrainStreamPrefix {
+    std::uint64_t id{};
+    unsigned rows{}, words{}, tables{};
 };
 
 // A deferred alpha plane can rebuild its view on the actual rendering device.
@@ -136,8 +169,10 @@ protected:
     ~NativeAlphaSource() = default;
 };
 
-// Complete snapshots borrowed through Render, also needed on a cache miss.
-// Color uses byte pitch. Depth and alpha are contiguous 16-bit planes.
+// Borrowed through Render. Color uses byte pitch. Nonempty depth and alpha
+// spans are contiguous 16-bit planes. Empty native depth denotes all 0xffff
+// and cannot accompany a nonempty depthContent rectangle. With no alphaSource,
+// empty native alpha denotes the neutral value 127.
 struct NativeScenePlanes {
     const void* color{};
     std::size_t pitch{};
@@ -151,6 +186,13 @@ struct NativeScenePlanes {
     // Candidate for a uniform RGB565 fill on a full upload. The borrowed
     // pixels are authoritative, including writes made after publication.
     ScenePlaneRect world{};
+    TerrainStreamPrefix terrain{};
+};
+
+struct ChronoView {
+    ID3D11ShaderResourceView* source{}; // Packed color/depth, top down at the source width.
+    std::span<const float> sine; // The engine's immutable 10240-entry table, uploaded once per device.
+    unsigned width{}, height{};
 };
 
 struct SpriteRasterInput {
@@ -164,6 +206,8 @@ struct SpriteRasterInput {
     std::span<const unsigned> tables; // Lit sprites and TMP use shade[alpha] and palette[index | shade].
     std::span<const VoxelProjectionInput> voxels{};
     NativeScenePlanes planes{}; // Alternative to packed pixels and 32-bit alpha.
+    const RadarMap* radar{}; // Borrowed from the immutable sidebar placement.
+    ChronoView chrono{};
 };
 
 class Dx11SpriteRaster {

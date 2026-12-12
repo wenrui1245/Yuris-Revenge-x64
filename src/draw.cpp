@@ -12,6 +12,9 @@
 #include "convert.h"
 #include "msanim.h"
 #include "shapeset.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_panel.h"
+#endif
 
 #include "zgrad.hh"
 
@@ -39,6 +42,10 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 	if (bounds.Width <= 0 || bounds.Height <= 0) return;
 
 	convert.Set_Remap(remap);
+#if defined(YR_X64_DX11)
+	if (YR::Display::SidebarPanelScope::current && !remap && !z_shapefile && !tint_color &&
+		YR::Display::Try_Queue_Panel_Art(surface, convert, shapefile, shapenum, point, window, flags)) return;
+#endif
 	int x = point.X;
 	int y = point.Y;
 	Rect rect = shp->GetFrameBounds(shapenum);

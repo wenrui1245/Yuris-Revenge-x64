@@ -41,10 +41,10 @@ inline bool Begin_Voxel_Part(VoxelLibrary& voxel, const MotionLibrary& motion, i
 }
 
 inline bool Prepare_Unit_Voxel_Part(const VoxelLibrary& model, VoxelProjectionInput& layer,
-    VoxelExtraLayers& extra, SurfaceRegion& region)
+    VoxelExtraLayers& extra, SurfaceRegion& region, bool useDepth)
 {
     const auto count = model.Get_Layer_Count();
-    if (count == 1) {
+    if (count == 1 && !useDepth) {
         return VoxelRenderData[0].VoxLib == &model && VoxelDrawSystem::Prepare_Dx11_Projection(layer, region);
     }
     if (!count || count > VoxelExtraLayers::Max + 1
@@ -68,11 +68,15 @@ inline bool Prepare_Unit_Voxel_Part(const VoxelLibrary& model, VoxelProjectionIn
     }
     // Independent single-layer crops would round the transforms differently.
     Vector3 center = 0.5f * (MaxVoxelBounds + MinVoxelBounds);
-    if (!order[0]->VoxLib->Prepare_Dx11_Projection(*order[0], center, layer)) return false;
+    const auto prepare = [&](unsigned i, VoxelProjectionInput& out) {
+        auto& draw = *order[useDepth ? count - 1 - i : i];
+        return draw.VoxLib->Prepare_Dx11_Projection(draw, center, out, useDepth);
+    };
+    if (!prepare(0, layer)) return false;
     std::array<VoxelLayerTransform, VoxelExtraLayers::Max> transforms;
     for (unsigned i = 1; i < count; ++i) {
         VoxelProjectionInput next{};
-        if (!order[i]->VoxLib->Prepare_Dx11_Projection(*order[i], center, next)
+        if (!prepare(i, next)
             || !Is_Valid_Voxel_Projection(next)) return false;
         transforms[i - 1] = VoxelLayerTransform::From(next);
     }
@@ -89,13 +93,13 @@ inline bool Prepare_Unit_Voxel_Part(const VoxelLibrary& model, VoxelProjectionIn
 // placeholder in a legacy index: its readers require actual RLE pixels.
 class UnitVoxelPoseCache {
 public:
-    void Remember(const StaticBufferClass::Entry& entry, const VoxelLibrary& model, const SurfaceRegion& rendered)
+    void Remember(const StaticBufferClass::Entry& entry, const VoxelLibrary& model, const SurfaceRegion& rendered, bool useDepth)
     {
         if (!Available(&entry, -1, model)) return;
         VoxelProjectionInput layer{};
         VoxelExtraLayers extra{};
         SurfaceRegion region;
-        if (!Prepare_Unit_Voxel_Part(model, layer, extra, region)
+        if (!Prepare_Unit_Voxel_Part(model, layer, extra, region, useDepth)
             || region.Point != rendered.Point || region.Bounds != rendered.Bounds
             || !Is_Valid_Voxel_Projection(layer)) return;
         Store(&entry, -1, model, layer, extra, region);
@@ -138,6 +142,18 @@ public:
         hasPalette = false;
     }
 
+    void Invalidate_Index(const void* index)
+    {
+        auto& owner = owners[Index(index)];
+        if (owner.index == index) owner.index = nullptr;
+    }
+
+    void Drop_Direct(const VoxelIndexClass& index, int key)
+    {
+        auto& slot = Slot_For(&index, key);
+        if (slot.owner == &index && slot.key == key) slot.generation = 0;
+    }
+
     void Invalidate_Model(const VoxelLibrary& model)
     {
         // A borrowed VXL span becomes inaccessible without scanning pose slots
@@ -151,10 +167,16 @@ private:
     // generation until reset/unload. A colliding cold key uses real RLE instead.
     bool Available(const void* owner, int key, const VoxelLibrary& model)
     {
+        if (key != -1) {
+            const auto& indexSlot = owners[Index(owner)];
+            if (indexSlot.index && indexSlot.index != owner && indexSlot.generation == generation) return false;
+        }
         const auto& target = Model_Slot(model);
         if (target.model && target.model != &model && target.directGeneration == generation) return false;
         const auto& slot = Slot_For(owner, key);
         if (slot.generation != generation || slot.key == -1) return true;
+        const auto& previousOwner = owners[Index(slot.owner)];
+        if (previousOwner.index != slot.owner || previousOwner.serial != slot.ownerSerial) return true;
         const auto& previous = models[Index(slot.model)];
         return previous.model != slot.model || previous.generation != slot.modelGeneration;
     }
@@ -184,7 +206,16 @@ private:
             ++modelSlot.generation;
             modelSlot.directGeneration = 0;
         }
-        if (key != -1) modelSlot.directGeneration = generation;
+        if (key != -1) {
+            modelSlot.directGeneration = generation;
+            auto& indexSlot = owners[Index(owner)];
+            if (indexSlot.index != owner) {
+                indexSlot.index = owner;
+                ++indexSlot.serial;
+            }
+            indexSlot.generation = generation;
+            slot.ownerSerial = indexSlot.serial;
+        }
         slot.modelGeneration = modelSlot.generation;
         if (layer.lighting) {
             if (layer.normalShades.data() != slot.normalShades.data())
@@ -203,6 +234,10 @@ private:
         const auto& slot = Slot_For(owner, key);
         if (!model || slot.generation != generation || slot.owner != owner || slot.key != key
             || slot.model != model) return nullptr;
+        if (key != -1) {
+            const auto& indexSlot = owners[Index(owner)];
+            if (indexSlot.index != owner || indexSlot.serial != slot.ownerSerial) return nullptr;
+        }
         const auto& modelSlot = Model_Slot(*model);
         return modelSlot.model == model && modelSlot.generation == slot.modelGeneration ? &slot.part : nullptr;
     }
@@ -213,8 +248,13 @@ private:
         const VoxelLibrary* model;
         std::uint64_t generation;
         std::uint64_t modelGeneration;
+        std::uint64_t ownerSerial;
         CachedUnitVoxelPart part;
         std::array<std::uint8_t, VOXEL_PALETTE_SIZE> normalShades;
+    };
+    struct OwnerSlot {
+        const void* index;
+        std::uint64_t generation, serial;
     };
     struct ModelSlot {
         const VoxelLibrary* model;
@@ -237,6 +277,7 @@ private:
     static constexpr unsigned IndexBits = 10;
     std::array<Slot, 1u << IndexBits> slots{};
     std::array<ModelSlot, 1u << IndexBits> models{};
+    std::array<OwnerSlot, 1u << IndexBits> owners{};
     std::array<std::uint8_t, MAX_PALETTE_LOOKUP_ENTRIES * VOXEL_PALETTE_SIZE> palette;
     std::uint64_t generation = 1;
     bool hasPalette = false;
@@ -248,7 +289,7 @@ void Invalidate_Unit_Voxel_Model(const VoxelLibrary& model);
 
 class UnitVoxelProjection {
 public:
-    UnitVoxelProjection() = default;
+    explicit UnitVoxelProjection(bool depth) : useDepth(depth) {}
     UnitVoxelProjection(const UnitVoxelProjection&) = delete;
     UnitVoxelProjection& operator=(const UnitVoxelProjection&) = delete;
 
@@ -262,14 +303,12 @@ public:
         return Add_Prepared(*voxel, anchor, atlas, &matrix);
     }
 
-    // A cold shadow has just rendered its contour. Reuse the same transform
-    // and lights before the next Draw_A_VXL overwrites the legacy tables.
-    bool Add_Prepared(VoxelLibrary& voxel, const Point2D& anchor, const Rect& atlas, const Matrix3D* matrix = nullptr)
+    bool Add_Prepared(VoxelLibrary& voxel, const Point2D& anchor, const Rect& atlas, const Matrix3D* matrix)
     {
         VoxelProjectionInput layer{};
         VoxelExtraLayers extra{};
         SurfaceRegion region;
-        if (count == parts.size() || !Prepare_Unit_Voxel_Part(voxel, layer, extra, region)) return false;
+        if (count == parts.size() || !Prepare_Unit_Voxel_Part(voxel, layer, extra, region, useDepth)) return false;
         if (layer.lighting) {
             if (matrix) {
                 VoxelDrawSystem::Precalculate_Light(&voxel, 0, 0, *matrix, VoxelCameraMatrix, VoxelLightSource, 3.0f);
@@ -291,10 +330,33 @@ public:
         parts[count++] = {part.layer, static_cast<unsigned>(part.sourceX), static_cast<unsigned>(part.sourceY),
             static_cast<unsigned>(part.width), static_cast<unsigned>(part.height),
             static_cast<unsigned>(dest.X), static_cast<unsigned>(dest.Y), part.extra};
+        // A later reservation may reuse an RLE side slot. Keep the normals
+        // until the full vehicle has been snapshotted by the scene queue.
+        auto& saved = parts[count - 1].layer;
+        if (saved.lighting && saved.normalShades.data() != normalShades[count - 1].data()) {
+            std::copy_n(saved.normalShades.data(), 256, normalShades[count - 1].data());
+            saved.normalShades = normalShades[count - 1];
+        }
         bounds = Union(bounds, dest);
         return true;
     }
 
+    // Reserve a direct key only after its pose is valid. If a later
+    // component collides or submission fails, the caller releases all new
+    // keys before the original blitters see this draw.
+    bool Reserve_Last(const VoxelLibrary& model, const VoxelIndexClass& index, int key, const Point2D& anchor)
+    {
+        if (!count || !UnitVoxelPoses.Can_Remember_Direct(index, key, model)) return false;
+        const auto& p = parts[count - 1];
+        if (!Is_Valid_Voxel_Projection(p.layer)) return false;
+        const SurfaceRegion region{Point2D(int(p.destX), int(p.destY)) - anchor,
+            Rect(int(p.sourceX), int(p.sourceY), int(p.width), int(p.height))};
+        UnitVoxelPoses.Remember_Direct(index, key, model, p, region);
+        return true;
+    }
+
+    // Per-part flag, since cached RLE and first-render parts can be mixed.
+    void Remap_Last() { if (count) parts[count - 1].remapIndex = true; }
     const Rect& Bounds() const { return bounds; }
     VoxelProjectionInput View(const unsigned char* translation) const
     {
@@ -309,6 +371,7 @@ private:
     std::array<std::array<std::uint8_t, 256>, Dx11VoxelRaster::MaxParts> normalShades;
     unsigned count = 0;
     Rect bounds = RECT_NONE;
+    bool useDepth;
 };
 
 } // namespace YR::Display

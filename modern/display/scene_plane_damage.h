@@ -32,6 +32,14 @@ struct ScenePlaneRect {
 
 class ScenePlanePatches;
 
+// Only the intersection survives a pan. The exposed strips keep their
+// previous values until the normal difference copy replaces them.
+struct ScenePlaneScroll {
+    enum : unsigned { Color = 1, Depth = 2, Alpha = 4, All = 7 };
+    ScenePlaneRect source;
+    unsigned x{}, y{}, planes{};
+};
+
 // The bounding box remains sufficient for clients without a patch list.
 // Only the publication owns storage, borrowed through the immediate submission.
 struct ScenePlaneDamage : ScenePlaneRect {
@@ -81,7 +89,20 @@ public:
     bool SubmitSparse(ScenePlaneRect damage, Submit submit) const
     {
         if (bounds != damage || area >= damage.Area()) return false;
-        for (auto bits = active; bits; bits &= bits - 1) submit(boxes[std::countr_zero(bits)]);
+        for (auto bits = active; bits; bits &= bits - 1) {
+            auto index = std::countr_zero(bits);
+            auto box = boxes[index];
+            // A vertical strip exposed by scrolling often spans every band.
+            // Consume each contiguous successor here instead of issuing more uploads.
+            while (index < 56 && (bits & (std::uint64_t{1} << (index + 8)))) {
+                const auto& next = boxes[index + 8];
+                if (next.left != box.left || next.right != box.right || next.top != box.bottom) break;
+                index += 8;
+                box.bottom = next.bottom;
+                bits &= ~(std::uint64_t{1} << index);
+            }
+            submit(box);
+        }
         return true;
     }
 

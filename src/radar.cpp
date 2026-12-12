@@ -55,6 +55,10 @@
 #include "geometry.h"
 #if defined(YR_X64_DX11)
 #include "game/gpu_hud_shape.h"
+#include "game/gpu_radar.h"
+#include "game/gpu_radar_overlays.h"
+#include "game/ares_ui.h"
+#include "scenario.h"
 #endif
 
 // SYNTHETIC: GAMEMD 0x00652660 SYMBOL
@@ -265,6 +269,9 @@ void RadarClass::DisposeOfArt(void)
 // FUNCTION: GAMEMD 0x00652DE0
 void RadarClass::Init_Clear(void)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::radarCapture.Reset();
+#endif
 	BASECLASS::Init_Clear();
 	DebugString("RadarClass::Init_Clear\n");
 
@@ -298,7 +305,11 @@ void RadarClass::Init_For_House(void)
 	DebugString("RadarClass::Init_For_House()\n");
 	DisposeOfArt();
 
+#if defined(YR_X64_DX11)
+	int side = AresUI::Style(Scen->PlayerSideIndex);
+#else
 	int side = *(int *)((char *)Scen + 0x34b8);
+#endif
 	if (side == 0) {
 		RadHeight = (SidebarWidth - 144) / 2 + 4;
 		BriefingButtonRect.X = RadX + 11;
@@ -376,9 +387,16 @@ void RadarClass::Draw_It(bool forced)
 
 	if (IsToRedraw) {
 		ShapeSet const * frame_shape = (ShapeSet const *)RadarFrameShape;
+#if defined(YR_X64_DX11)
+		if (!YR::Display::Queue_Radar_Header(*SidebarSurface, *SidebarDrawer, frame_shape, Point2D(RadX, RadY),
+			RadarStatics::DAT_00B04978, RadarStatics::DAT_00B04910)) {
+#endif
 		Draw_Shape(*SidebarSurface, *SidebarDrawer, frame_shape, 0, Point2D(RadX, RadY), SidebarSurface->Get_Rect());
 		RadarStatics::DAT_00B04978.Draw_Me(true);
 		RadarStatics::DAT_00B04910.Draw_Me(true);
+#if defined(YR_X64_DX11)
+		}
+#endif
 	}
 
 	if (RadarState != RSTATE_ACTIVE) {
@@ -408,6 +426,10 @@ void RadarClass::Draw_It(bool forced)
 			if (IsToRedraw == true || timer_fired) {
 				if (RadarAnimFrame >= 0 && RadarAnimFrame < ((ShpHeader *)RadarAnim)->Count) {
 					ConvertClass * drawer = FUN_0072F510();
+#if defined(YR_X64_DX11)
+					if (!YR::Display::Queue_Radar_Animation(*SidebarSurface, *drawer,
+						(ShapeSet const *)RadarAnim, RadarAnimFrame, Point2D(RadX, RadWidth)))
+#endif
 					Draw_Shape(*SidebarSurface, *drawer, (ShapeSet const *)RadarAnim, RadarAnimFrame, Point2D(RadX, RadWidth), SidebarSurface->Get_Rect());
 					LastDrawRect = Rect(RadX, RadWidth, SidebarWidth, 110);
 				}
@@ -450,6 +472,10 @@ void RadarClass::Draw_It(bool forced)
 				if (IsToRedraw) {
 					IsToRedraw = false;
 					ConvertClass * drawer = FUN_0072F510();
+#if defined(YR_X64_DX11)
+					if (!YR::Display::Queue_Radar_Animation(*SidebarSurface, *drawer,
+						(ShapeSet const *)RadarAnim, 0, Point2D(RadX, RadWidth)))
+#endif
 					Draw_Shape(*SidebarSurface, *drawer, (ShapeSet const *)RadarAnim, 0, Point2D(RadX, RadWidth), SidebarSurface->Get_Rect());
 					LastDrawRect = Rect(RadX, RadWidth, SidebarWidth, 110);
 				}
@@ -960,6 +986,9 @@ void RadarClass::Set_Local_Dimensions(Rect const & size)
 // FUNCTION: GAMEMD 0x00654650
 void RadarClass::Compute_Radar_Image(void)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::radarCapture.Reset();
+#endif
 	if (!RadarRect.Is_Valid()) {
 		return;
 	}
@@ -972,7 +1001,11 @@ void RadarClass::Compute_Radar_Image(void)
 		BackgroundSurface = NULL;
 	}
 	if (BackgroundColors != NULL) {
+#if defined(YR_X64_DX11)
+		delete [] BackgroundColors;
+#else
 		delete BackgroundColors;
+#endif
 		BackgroundColors = NULL;
 	}
 	if (PixelFlags != NULL) {
@@ -1001,6 +1034,10 @@ void RadarClass::Compute_Radar_Image(void)
 	}
 
 	RadarSurface = new DSurface(BackgroundSurface->Get_Width(), BackgroundSurface->Get_Height(), true);
+#if defined(YR_X64_DX11)
+	YR::Display::radarCapture.Attach(RadarSurface);
+	if (!YR::Display::radarCapture.Matches(RadarSurface))
+#endif
 	RadarSurface->Fill(TBLACK);
 
 	Compute_Foundations();
@@ -1049,12 +1086,25 @@ Rect RadarClass::Compute_Background(Rect const & cell_rect, Rect & update_rect, 
 	float pixels_per_cell_x = (float)cell_rect.Width / (float)surface_width;
 	float pixels_per_cell_y = (float)cell_rect.Height / (float)surface_height;
 	float inv_area = 1.0 / (pixels_per_cell_x * pixels_per_cell_y);
+#if !defined(YR_X64_DX11)
 	unsigned short *data = (unsigned short *)BackgroundSurface->Lock();
+#endif
 	int surf_left = (int)(update_rect.X * zoom_scale);
 	int surf_right = min((int)((update_rect.X + update_rect.Width) * zoom_scale) + 1, surface_width);
 	int surf_top = (int)(update_rect.Y * zoom_scale);
 	float scaled_bottom = (update_rect.Y + update_rect.Height) * zoom_scale;
 	int surf_bottom = MIN((int)scaled_bottom + 1, surface_height);
+#if defined(YR_X64_DX11)
+	const Rect patch(surf_left, surf_top, surf_right - surf_left, surf_bottom - surf_top);
+	if (MainWindow && YR::Display::Radar_Enabled() &&
+		YR::Display::radarCapture.Sample(*BackgroundSurface, BackgroundColors, RadarCellWidth, RadarCellHeight,
+			patch, zoom_scale, fill_in)) {
+		if (!PixelFlags) PixelFlags = new unsigned char[surface_width * surface_height / 8 + 1]();
+		return patch;
+	}
+	if (YR::Display::radarCapture.Matches(RadarSurface)) YR::Display::radarCapture.Restore(true);
+	unsigned short *data = (unsigned short *)BackgroundSurface->Lock();
+#endif
 	float src_x = surf_left / zoom_scale;
 	float src_y = surf_top / zoom_scale;
 	if (surf_top < surf_bottom) {
@@ -1371,6 +1421,9 @@ void RadarClass::Reset_Radar(void)
 // FUNCTION: GAMEMD 0x00655A90
 void RadarClass::Clear_Radar(void)
 {
+#if defined(YR_X64_DX11)
+	if (YR::Display::radarCapture.Matches(RadarSurface)) YR::Display::radarCapture.Reset();
+#endif
 	if (RadarSurface != NULL) {
 		delete RadarSurface;
 		RadarSurface = NULL;
@@ -1380,7 +1433,11 @@ void RadarClass::Clear_Radar(void)
 		BackgroundSurface = NULL;
 	}
 	if (BackgroundColors != NULL) {
+#if defined(YR_X64_DX11)
+		delete [] BackgroundColors;
+#else
 		delete BackgroundColors;
+#endif
 		BackgroundColors = NULL;
 	}
 	if (RadarTrackingTable != NULL) {
@@ -1396,6 +1453,9 @@ void RadarClass::Clear_Radar(void)
 // FUNCTION: GAMEMD 0x00655B20
 void RadarClass::Post_Load_Radar_Fixup(void)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::radarCapture.Reset();
+#endif
 	RadarSurface = NULL;
 	BackgroundSurface = NULL;
 	BackgroundColors = NULL;
@@ -1452,6 +1512,26 @@ void RadarClass::Plot_Radar_Pixel(Point2D const & point)
 		if (techno->IsDisguised()) {
 			house = techno->GetDisguiseHouse(false);
 		}
+#if defined(YR_X64_DX11)
+		if (YR::Display::radarCapture.Matches(RadarSurface)) {
+			using YR::Display::RadarMap;
+			const int flash = techno->RadarFlashTimer;
+			const bool invert = flash > 0 && (flash - 1) / Rule->FlashFrameTime % 2 == 1 && techno->House == PlayerPtr;
+			unsigned state;
+			if (house) {
+				const auto& rgb = house->RemapColorRGB;
+				state = (invert ? RadarMap::Flash : RadarMap::House) |
+					(rgb.Get_Red() << 16) | (rgb.Get_Green() << 8) | rgb.Get_Blue();
+			} else {
+				const int grey = Fetch_Scheme_By_Name("LightGrey", 1)->Bright;
+				state = RadarMap::Ink | ((invert ? ~grey : grey) & 0xffff);
+			}
+			if (YR::Display::radarCapture.Set_Dot(point, state)) {
+				LastDrawRect = Union(LastDrawRect, Rect(point, 1, 1) + RadarRect.Top_Left());
+				return;
+			}
+		}
+#endif
 		int color = house ? DSurface::Build_Hicolor_Pixel(house->RemapColorRGB) : Fetch_Scheme_By_Name("LightGrey", 1)->Bright;
 		int flash = techno->RadarFlashTimer;
 		if (flash > 0 && (flash - 1) / Rule->FlashFrameTime % 2 == 1 && techno->House == PlayerPtr) {
@@ -1459,6 +1539,12 @@ void RadarClass::Plot_Radar_Pixel(Point2D const & point)
 		} else {
 			RadarSurface->Put_Pixel(point, color);
 		}
+#if defined(YR_X64_DX11)
+	} else if (YR::Display::radarCapture.Matches(RadarSurface) &&
+		YR::Display::radarCapture.Set_Dot(point, fog ? YR::Display::RadarMap::Fog :
+			shadow ? YR::Display::RadarMap::Black : YR::Display::RadarMap::Ground)) {
+		// Keep the visibility decision. The GPU samples terrain and applies fog.
+#endif
 	} else if (fog) {
 		RGBClass rgb = DSurface::Deconstruct_Hicolor_Pixel(BackgroundSurface->Get_Pixel(point));
 		RadarSurface->Put_Pixel(point, DSurface::Build_Hicolor_Pixel(rgb.Get_Red() / 2, rgb.Get_Green() / 2, rgb.Get_Blue() / 2));
@@ -1958,6 +2044,9 @@ void RadarClass::Render_Radar(void)
 		}
 
 		if (CellRedrawRect.Is_Valid()) {
+#if defined(YR_X64_DX11)
+			if (!YR::Display::radarCapture.Matches(RadarSurface))
+#endif
 			RadarSurface->Blit_From(CellRedrawRect, *BackgroundSurface, CellRedrawRect);
 			LastDrawRect = Union(LastDrawRect, CellRedrawRect + RadarRect.TopLeft);
 
@@ -1975,6 +2064,9 @@ void RadarClass::Render_Radar(void)
 		}
 		PixelStack.Clear();
 
+#if defined(YR_X64_DX11)
+		YR::Display::RadarOverlayScope effects(RadarSurface);
+#endif
 		RadarEventClass::Draw_Events();
 		BeaconManager.DrawRadar(RadarSurface, RadarSurface->Get_Rect());
 
@@ -1982,12 +2074,19 @@ void RadarClass::Render_Radar(void)
 			if (FullRedraw) {
 				ConvertClass * drawer = FUN_0072F510();
 				LastDrawRect = RadarRect;
+#if defined(YR_X64_DX11)
+				if (!YR::Display::Queue_Radar_Animation(*SidebarSurface, *drawer,
+					(ShapeSet const *)RadarAnim, 32, Point2D(RadX, RadWidth)))
+#endif
 				Draw_Shape(*SidebarSurface, *drawer, (ShapeSet const *)RadarAnim, 32, Point2D(RadX, RadWidth), SidebarSurface->Get_Rect());
 			}
 
 #if defined(YR_X64_DX11)
-			if (!RadarSurface || !YR::Display::Try_Draw_Sidebar_Radar(*SidebarSurface, *RadarSurface,
-				RadarRect, LastDrawRect, RadarViewRect, RadPHeight)) {
+			const bool queued = effects.Active() && YR::Display::Try_Queue_Radar_Map(*SidebarSurface,
+				*RadarSurface, RadarRect, LastDrawRect, RadarViewRect, RadPHeight);
+			if (!queued) effects.Restore();
+			if (!queued && (!RadarSurface || !YR::Display::Try_Draw_Sidebar_Radar(*SidebarSurface, *RadarSurface,
+				RadarRect, LastDrawRect, RadarViewRect, RadPHeight))) {
 #endif
 			if (LastDrawRect.Is_Valid()) {
 				SidebarSurface->Blit_From(LastDrawRect, *RadarSurface, LastDrawRect - Point2D(RadarRect.X, RadarRect.Y));
@@ -2135,6 +2234,9 @@ void RadarClass::Play_Movie(void)
 void RadarClass::Complete_Radar_Refresh(void)
 {
 	if (MainWindow == NULL) {
+#if defined(YR_X64_DX11)
+		if (YR::Display::radarCapture.Matches(RadarSurface)) YR::Display::radarCapture.Restore(true);
+#endif
 		RadarSurface->Blit_From(RadarSurface->Get_Rect(), *BackgroundSurface, BackgroundSurface->Get_Rect());
 		Render_Tracked_Objects();
 	} else {

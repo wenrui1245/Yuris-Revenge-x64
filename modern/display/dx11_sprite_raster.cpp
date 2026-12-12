@@ -1,7 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dx11_sprite_raster.h"
+#include "dx11_effect_line.h"
+#include "gpu_path_trace.h"
+#include "dx11_scene_effects.h"
+#include "dx11_scene_effect_shader.h"
+#include "dx11_chrono_shader.h"
+#include "dx11_radar.h"
 #include "../terrain/dx11_tile_shader.h"
 
+#include <bit>
+#include <cmath>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -61,8 +70,13 @@ static const uint SolidMode = 14u;
 static const uint Warp25Mode = 15u;
 static const uint Warp25UnlitMode = 18u;
 static const uint MaskedLineMode = 21u;
+static const uint HudImageMode = 22u;
+static const uint HudShadeMode = 23u;
+static const uint RadarAlarmMode = 0x404u;
+static const uint WhiteBlendMode = 0x405u;
 static const uint ParametricLineMode = 0x300u;
 static const uint MidpointEllipseMode = 0x301u;
+static const uint PingPongGradientMode = 0x307u;
 
 struct Row {
     uint rleOffset;
@@ -100,14 +114,20 @@ Texture2D<uint> baseDepth : register(t9);
 Texture2D<uint> baseAlpha : register(t10);
 StructuredBuffer<uint> warpSamples : register(t11);
 StructuredBuffer<uint> sceneForWarp : register(t12);
+StructuredBuffer<uint> radarGround : register(t13);
+StructuredBuffer<uint> radarDots : register(t14);
 RWStructuredBuffer<uint> colorDepth : register(u0);
 RWStructuredBuffer<uint> warpSnapshot : register(u1);
 
 uint SceneAlpha(uint offset) {
+    if (nativePlanes & 4u) return 127u;
     if (nativePlanes != 0u) return baseAlpha.Load(int3(offset % width, offset / width, 0));
     return alphas[offset];
 }
 
+)"
+#include "dx11_effect_line_shader.inc"
+R"(
 // SM5 has no int64. For t <= rx*ry < 2^20, split t² exactly into
 // 1024*high + low. The validated derivative bound keeps both sums signed.
 int2 EllipseSquare(int t) {
@@ -138,13 +158,17 @@ void DrawEllipse(Command command, uint row, uint first, uint limit, uint scanlin
 
 void DrawIntegerLine(Command command, uint row, uint firstX, uint end, uint scanline) {
     const uint x = uint(command.x);
+    const bool alarm = command.mode == RadarAlarmMode;
     const Row slope = rows[command.firstRow];
-    const bool steep = (command.paletteOffset & 1u) != 0u;
-    const bool up = (command.paletteOffset & 2u) != 0u;
+    const uint dx = uint(command.width) - 1u, dy = uint(command.height) - 1u;
+    const bool steep = alarm ? dy >= dx : (command.paletteOffset & 1u) != 0u;
+    const bool up = alarm ? command.baseZ != 0 : (command.paletteOffset & 2u) != 0u;
     const bool onZero = (command.paletteOffset & 4u) != 0u;
-    const uint v = up ? uint(command.height) - 1u - row : row;
-    const uint minor = slope.firstColumn, major = slope.pixelCount;
-    const uint remainder = uint(command.baseZ);
+    const uint v = up ? dy - row : row;
+    const uint minor = alarm ? min(dx, dy) : slope.firstColumn;
+    const uint major = alarm ? max(1u, max(dx, dy)) : slope.pixelCount;
+    // Gradient lines step on delta > 0, with both endpoints included.
+    const uint remainder = alarm ? (major - 1u) / 2u : uint(command.baseZ);
     uint left = max(x, firstX);
     uint right = end;
     // One column on a steep line. Otherwise invert the integer step
@@ -158,14 +182,49 @@ void DrawIntegerLine(Command command, uint row, uint firstX, uint end, uint scan
         if (v + 1u < uint(command.height))
             right = min(right, x + ((v + 1u) * major - remainder + minor - 1u) / minor);
     }
+    if (command.mode == PingPongGradientMode) {
+        if (left >= right) return;
+        precise float phase = asfloat(command.shadeOffset);
+        precise float rate = asfloat(slope.depthOffset);
+        if (onZero) rate = -rate;
+        const float3 a = float3((command.tint >> uint3(16, 8, 0)) & 255u);
+        const float3 b = float3((uint(slope.baseZ) >> uint3(16, 8, 0)) & 255u);
+        // At most one block prefix, shared by every covered column of the span.
+        const uint skip = steep ? v : left - x;
+        const uint count = skip + right - left;
+        for (uint i = 0u; i < count; ++i) {
+            if (i >= skip) {
+                precise float3 rgb = a * (1.0f - phase) + b * phase;
+                const uint offset = scanline + left + i - skip;
+                colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | PackLine565(int3(clamp(rgb, 0.0f, 255.0f)));
+            }
+            phase += rate;
+            if ((phase < 0.0f && rate < 0.0f) || (phase > 1.0f && rate > 0.0f)) {
+                phase = saturate(phase);
+                rate = -rate;
+            }
+        }
+        return;
+    }
     for (uint column = left; column < right; ++column) {
         const uint step = steep ? v : column - x;
-        if ((command.shadeOffset & (1u << (step & 15u))) == 0u) continue;
-        const uint offset = scanline + column;
-        if (command.mode == MaskedLineMode) {
-            if ((SceneAlpha(offset) == 0u) != onZero) continue;
+        uint ink = command.tint;
+        if (alarm) {
+            if (step * 4u >= slope.rleSize) return;
+            const float3 from = float3((command.shadeOffset >> uint3(16, 8, 0)) & 255u);
+            const float3 to = float3((command.paletteOffset >> uint3(16, 8, 0)) & 255u);
+            const float t = asfloat(spriteBytes.Load(slope.rleOffset + step * 4u));
+            precise float3 gradient = from * (1.0f - t) + to * t;
+            const uint3 rgb = uint3(clamp(gradient, 0.0f, 255.0f));
+            ink = ((rgb.r >> 3u) << 11u) | ((rgb.g >> 2u) << 5u) | (rgb.b >> 3u);
+        } else {
+            if ((command.shadeOffset & (1u << (step & 15u))) == 0u) continue;
+            if (command.mode == MaskedLineMode) {
+                if ((SceneAlpha(scanline + column) == 0u) != onZero) continue;
+            }
         }
-        colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | command.tint;
+        const uint offset = scanline + column;
+        colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | ink;
     }
 }
 
@@ -190,7 +249,7 @@ bool Composite(Command command, uint offset, uint index, int z, uint warpIndex) 
         color = ((packed & 65535u) >> 1) & command.tint;
     } else {
         uint tableIndex = index;
-        if (command.mode < Warp25UnlitMode) {
+        if (command.mode < Warp25UnlitMode && command.shadeOffset != 0xffffffffu) {
             uint alpha = SceneAlpha(offset);
             if (alpha >= 256u) return command.mode >= Warp25Mode;
             tableIndex |= tables[command.shadeOffset + alpha];
@@ -221,11 +280,20 @@ bool Composite(Command command, uint offset, uint index, int z, uint warpIndex) 
     return true;
 }
 
+static const uint WaveMode = 1024u;
+static const uint RippleMode = 1025u;
+bool IsSceneEffect(uint mode) { return mode == WaveMode || mode == RippleMode; }
+uint CaptureEffect(Command cmd, uint2 pos);
+
 [numthreads(8, 8, 1)]
 void CaptureWarp(uint3 thread : SV_DispatchThreadID) {
     const Command command = commands[commandBegin];
     const uint columns = uint(command.width);
     if (thread.x >= columns || thread.y >= uint(command.height)) return;
+    if (IsSceneEffect(command.mode)) {
+        warpSnapshot[thread.y * columns + thread.x] = CaptureEffect(command, thread.xy);
+        return;
+    }
     uint distance = rows[command.firstRow + thread.y].firstColumn;
     uint offset = (uint(command.y) + thread.y) * width + uint(command.x) + thread.x + distance;
     warpSnapshot[thread.y * columns + thread.x] = sceneForWarp[offset];
@@ -244,7 +312,8 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
     if (initializeScene != 0u) {
         for (uint column = firstX; column < lastX; ++column) {
             int3 pos = int3(column, thread.y, 0);
-            colorDepth[scanline + column] = baseColor.Load(pos) | (baseDepth.Load(pos) << 16);
+            uint depth = (nativePlanes & 2u) ? 65535u : baseDepth.Load(pos);
+            colorDepth[scanline + column] = baseColor.Load(pos) | (depth << 16);
         }
     }
     const uint2 bin = bins[(thread.y / 8u) * binsX + thread.x];
@@ -266,19 +335,46 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
         uint end = min(x + uint(command.width), lastX);
         if (row >= uint(command.height) || x >= lastX || end <= firstX) continue;
 
-        if (command.mode == MaskedLineMode || command.mode == ParametricLineMode ||
-            command.mode == MidpointEllipseMode) {
-            if (command.mode == MidpointEllipseMode) DrawEllipse(command, row, max(x, firstX), end, scanline);
+        // Keep these span loops on one continue edge. With separate early
+        // continues, FXC removes the radar and non-depth primitive UAV stores.
+        const bool depthLine = command.mode == DepthGlowLineMode || command.mode == DepthShadedLineMode ||
+            command.mode == TrailLineMode || command.mode == RgbMultiplyingLineMode;
+        if (IsSceneEffect(command.mode) || command.mode == 0x403u ||
+            command.mode == MaskedLineMode || command.mode == ParametricLineMode ||
+            command.mode == RadarAlarmMode || command.mode == MidpointEllipseMode ||
+            command.mode == PingPongGradientMode || depthLine) {
+            if (IsSceneEffect(command.mode)) {
+                for (uint col = max(firstX, x); col < end; ++col)
+                    colorDepth[scanline + col] = warpSamples[row * uint(command.width) + col - x];
+            } else if (command.mode == 0x403u) {
+                for (uint column = max(x, firstX); column < end; ++column) {
+                    uint index = row * uint(command.width) + column - x;
+                    uint state = radarDots[index];
+                    uint kind = state >> 24u;
+                    uint color = radarGround[index];
+                    if (kind == 1u) color = (color >> 1u) & 0x7befu;
+                    if (kind == 2u) color = 0u;
+                    if (kind == 3u || kind == 4u) {
+                        color = ((state >> 8u) & 0xf800u) | ((state >> 5u) & 0x7e0u) | ((state >> 3u) & 31u);
+                        if (kind == 4u) color ^= 65535u;
+                    }
+                    if (kind == 5u) color = state & 65535u;
+                    colorDepth[scanline + column] = (colorDepth[scanline + column] & 0xffff0000u) | color;
+                }
+            } else if (depthLine) DrawDepthLine(command, row, firstX, end, scanline);
+            else if (command.mode == MidpointEllipseMode) DrawEllipse(command, row, max(x, firstX), end, scanline);
             else DrawIntegerLine(command, row, firstX, end, scanline);
             continue;
         }
-        const Row data = rows[command.firstRow + (command.mode == SolidMode ? 0u : row)];
+        const bool constantRect = command.mode == SolidMode || command.mode == HudShadeMode ||
+            command.mode == WhiteBlendMode;
+        const Row data = rows[command.firstRow + (constantRect ? 0u : row)];
         if (data.rleOffset > byteCount || data.rleSize > byteCount - data.rleOffset) return;
 
         // Direct RGB565 effects and text preserve depth. A point owns one
         // column, while the light and glyph supply masks at 8 and 1 bpp.
         if (command.mode == SpotlightMode || command.mode == SparkMode || command.mode == GlyphMode
-            || command.mode == SolidMode) {
+            || constantRect || command.mode == HudImageMode) {
             for (uint column = max(x, firstX); column < end; ++column) {
                 uint offset = scanline + column;
                 uint packed = colorDepth[offset];
@@ -289,8 +385,29 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
                     uint3 rgb = (command.tint >> uint3(16, 8, 0)) & 255u;
                     if (alpha < 127u) rgb = (rgb * alpha) >> 7u;
                     color = ((rgb.x >> 3u) << 11u) | ((rgb.y >> 2u) << 5u) | (rgb.z >> 3u);
+                } else if (command.mode == WhiteBlendMode) {
+                    uint3 limits = uint3(31, 63, 31);
+                    uint3 rgb = (packed >> uint3(11, 5, 0)) & limits;
+                    rgb += ((limits - rgb) * command.tint) >> 8;
+                    color = (rgb.r << 11) | (rgb.g << 5) | rgb.b;
                 } else if (command.mode == SolidMode) {
                     color = command.tint;
+                    if (command.shadeOffset != 0u) {
+                        // The original RGB565 blend weights sum to 255, then divide by 256.
+                        uint weight = command.shadeOffset - 1u;
+                        uint3 mask = uint3(0xf800u, 0x07e0u, 0x001fu);
+                        uint3 channels = ((color & mask) * weight + (packed & mask) * (255u - weight)) >> 8u;
+                        channels &= mask;
+                        color = channels.x | channels.y | channels.z;
+                    }
+                } else if (command.mode == HudShadeMode) {
+                    uint3 masks = uint3(0xf800u, 0x07e0u, 0x001fu);
+                    uint3 result = (((packed & masks) * command.tint) >> 8u) & masks;
+                    color = result.x | result.y | result.z;
+                } else if (command.mode == HudImageMode) {
+                    uint address = data.rleOffset + (column - x) * 2u;
+                    color = ReadByte(address) | (ReadByte(address + 1u) << 8u);
+                    if (command.tint != 0u && color == 0u) continue;
                 } else if (command.mode == GlyphMode) {
                     uint bit = uint(data.leadSkip) + (column - x);
                     if ((ReadByte(data.rleOffset + (bit >> 3u)) & (128u >> (bit & 7u))) == 0u) continue;
@@ -324,17 +441,20 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
             }
             continue;
         }
-        if (command.mode == VoxelMode || command.mode == IndexedMode) {
+        const bool rawEffect = data.pixelCount != 0u && (command.mode == ShadowMode ||
+            (command.mode >= Blend25Mode && command.mode <= Blend75Mode));
+        const bool projectedVoxel = command.voxelSlot != 0xffffffffu;
+        if (projectedVoxel || command.mode == IndexedMode || rawEffect) {
             for (uint column = max(x, firstX); column < end; ++column) {
                 uint index;
-                if (command.mode == IndexedMode) {
+                if (!projectedVoxel) {
                     index = ReadByte(data.rleOffset + (column - x));
                 } else {
                     uint source = (command.voxelSlot - voxelBase) * 65536u + (command.voxelY + row) * 256u + command.voxelX;
                     index = projected[source + column - x] & 255u;
                 }
                 if (index == 0u) continue;
-                if (!Composite(command, scanline + column, index, data.baseZ, 0u)) return;
+                if (!Composite(command, scanline + column, index, data.baseZ, row * uint(command.width) + column - x)) return;
             }
             continue;
         }
@@ -403,6 +523,10 @@ struct BatchConstants {
 
 static_assert(sizeof(unsigned) == 4 && sizeof(int) == 4);
 static_assert(sizeof(SpriteRasterCommand) == 56);
+static_assert(static_cast<unsigned>(SceneRasterMode::Wave) == 1024);
+static_assert(static_cast<unsigned>(SceneRasterMode::Ripple) == 1025);
+static_assert(static_cast<unsigned>(SceneRasterMode::Chrono) == 0x402);
+static_assert(static_cast<unsigned>(SceneRasterMode::WhiteBlend) == 0x405);
 static_assert(static_cast<unsigned>(SceneRasterMode::LitSprite) == 0);
 static_assert(static_cast<unsigned>(SceneRasterMode::ShadowSprite) == 1);
 static_assert(static_cast<unsigned>(SceneRasterMode::Terrain) == 2);
@@ -425,8 +549,17 @@ static_assert(static_cast<unsigned>(SceneRasterMode::Warp25Unlit) == 18);
 static_assert(static_cast<unsigned>(SceneRasterMode::Warp50Unlit) == 19);
 static_assert(static_cast<unsigned>(SceneRasterMode::Warp75Unlit) == 20);
 static_assert(static_cast<unsigned>(SceneRasterMode::MaskedLine) == 21);
+static_assert(static_cast<unsigned>(SceneRasterMode::HudImage) == 22);
+static_assert(static_cast<unsigned>(SceneRasterMode::HudShade) == 23);
 static_assert(static_cast<unsigned>(SceneRasterMode::ParametricLine) == 0x300);
 static_assert(static_cast<unsigned>(SceneRasterMode::MidpointEllipse) == 0x301);
+static_assert(static_cast<unsigned>(SceneRasterMode::DepthGlowLine) == 0x302);
+static_assert(static_cast<unsigned>(SceneRasterMode::DepthShadedLine) == 0x303);
+static_assert(static_cast<unsigned>(SceneRasterMode::TrailLine) == 0x305);
+static_assert(static_cast<unsigned>(SceneRasterMode::RgbMultiplyingLine) == 0x306);
+static_assert(static_cast<unsigned>(SceneRasterMode::PingPongGradient) == 0x307);
+static_assert(static_cast<unsigned>(SceneRasterMode::Radar) == 0x403);
+static_assert(static_cast<unsigned>(SceneRasterMode::RadarAlarm) == 0x404);
 static_assert(MaskedLineFlags::Steep == 1 && MaskedLineFlags::Up == 2 && MaskedLineFlags::OnZero == 4);
 static_assert(sizeof(SpriteRasterRow) == 28);
 static_assert(sizeof(BatchConstants) == 48);
@@ -446,8 +579,36 @@ UINT NextCapacity(UINT available, UINT required, UINT maximum)
 #ifndef YR_MODERN_BUILD
 // The offscreen check observes actual uploads and can fail a texture allocation.
 thread_local void (*nativeSceneUploadCheck)(unsigned bytes) noexcept = nullptr;
+thread_local void (*terrainStreamUploadCheck)(unsigned bytes) noexcept = nullptr;
 thread_local bool (*nativeSceneAllocationCheck)() noexcept = nullptr;
+thread_local HRESULT (*bufferAllocationCheck)(UINT bytes) noexcept = nullptr;
 #endif
+
+// Optional growth must never be the reason a valid scene falls back.
+// Preserve the previous buffer until both the allocation and its views succeed.
+bool Create_Batch_Buffer(ID3D11Device& device, D3D11_BUFFER_DESC& desc, UINT required, UINT& capacity,
+    ComPtr<ID3D11Buffer>& buffer)
+{
+    const auto allocate = [&]() {
+#ifndef YR_MODERN_BUILD
+        if (bufferAllocationCheck) {
+            const HRESULT injected = bufferAllocationCheck(desc.ByteWidth);
+            if (FAILED(injected)) return injected;
+        }
+#endif
+        return device.CreateBuffer(&desc, nullptr, buffer.ReleaseAndGetAddressOf());
+    };
+    HRESULT result = allocate();
+    if (result == E_OUTOFMEMORY && required < capacity) {
+        desc.ByteWidth = (desc.ByteWidth / capacity) * required;
+        capacity = required;
+        result = allocate();
+        Trace_Gpu_Path("resource", "exact_size", 0, 0, result);
+    } else if (FAILED(result)) {
+        Trace_Gpu_Path("resource", "buffer_failed", 0, 0, result);
+    }
+    return SUCCEEDED(result);
+}
 
 bool IsValidSceneRect(const ScenePlaneRect& rect, UINT width, UINT height)
 {
@@ -613,7 +774,7 @@ struct InputBuffer {
     {
         if (elements <= capacity) return true;
 
-        const UINT newCapacity = NextCapacity(capacity, elements,
+        UINT newCapacity = NextCapacity(capacity, elements,
             (std::numeric_limits<UINT>::max)() / stride);
         D3D11_BUFFER_DESC bufferDesc{};
         bufferDesc.ByteWidth = newCapacity * stride;
@@ -623,7 +784,7 @@ struct InputBuffer {
                                   : D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
         bufferDesc.StructureByteStride = raw ? 0 : stride;
         ComPtr<ID3D11Buffer> next;
-        if (FAILED(device.CreateBuffer(&bufferDesc, nullptr, next.GetAddressOf()))) return false;
+        if (!Create_Batch_Buffer(device, bufferDesc, elements, newCapacity, next)) return false;
 
         D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc{};
         viewDesc.Format = raw ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_UNKNOWN;
@@ -652,6 +813,48 @@ void UploadBuffer(ID3D11DeviceContext& context, ID3D11Buffer& buffer, UINT offse
     const D3D11_BOX box{offset, 0, 0, offset + bytes, 1, 1};
     context.UpdateSubresource(&buffer, 0, &box, data, 0, 0);
 }
+
+struct TerrainInput : InputBuffer {
+    std::uint64_t id{};
+    unsigned retained{};
+
+    bool Reserve(ID3D11Device& device, ID3D11DeviceContext& context, UINT elements, UINT stride,
+        std::uint64_t stream, bool raw = false)
+    {
+        if (elements <= capacity) return true;
+        const auto keep = stream && id == stream ? retained : 0;
+        ComPtr<ID3D11Buffer> previous;
+        if (keep) previous = buffer;
+        if (!Ensure(device, elements, stride, raw)) return false;
+        if (keep) {
+            const D3D11_BOX prefix{0, 0, 0, keep * stride, 1, 1};
+            context.CopySubresourceRegion(buffer.Get(), 0, 0, 0, 0, previous.Get(), 0, &prefix);
+        } else {
+            // A later allocation or projection can still fail before Upload.
+            id = 0;
+            retained = 0;
+        }
+        return true;
+    }
+
+    template<class T>
+    void Upload(ID3D11DeviceContext& context, std::span<const T> values, std::uint64_t stream, unsigned count)
+    {
+        const auto first = stream && id == stream ? (std::min)(retained, count) : 0;
+        const auto tail = values.subspan(first);
+        if (!tail.empty()) {
+            const auto size = static_cast<UINT>(tail.size_bytes());
+            UploadBuffer(context, *buffer.Get(), static_cast<UINT>(first * sizeof(T)), tail.data(), size);
+#ifndef YR_MODERN_BUILD
+            if (terrainStreamUploadCheck) terrainStreamUploadCheck(size);
+#endif
+        }
+        id = stream;
+        retained = count;
+    }
+};
+
+#include "dx11_radar_gpu.inc"
 
 #ifndef YR_MODERN_BUILD
 // Standalone presenter checks observe the bytes actually passed to UpdateSubresource.
@@ -752,7 +955,7 @@ ProjectionRange NextProjections(std::span<const VoxelProjectionInput> inputs, UI
 struct ScenePass {
     UINT command;
     RECT precedingCoverage;
-    ProjectionRange projections{}; // Empty for a warp snapshot.
+    ProjectionRange projections{}; // Empty for snapshot, antialias and transition passes.
 };
 
 RECT CommandRect(const SpriteRasterCommand& command)
@@ -767,6 +970,8 @@ bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& b
     const auto down = RoundUpGroups(input.height, GroupHeight);
     bins.assign(static_cast<std::size_t>(across) * down, {});
     auto visit = [&](const SpriteRasterCommand& command, auto apply) {
+        // Dedicated dispatches need no rectangular bin entries.
+        if (command.mode == SceneRasterMode::DepthAntialiasLine || command.mode == SceneRasterMode::Chrono) return;
         const auto x = static_cast<unsigned>(command.x) / PixelsPerThread;
         const auto y = static_cast<unsigned>(command.y) / GroupHeight;
         const auto right = static_cast<unsigned>(command.x + command.width - 1) / PixelsPerThread;
@@ -803,7 +1008,8 @@ bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& b
             passes->push_back({i, trailingCoverage, range});
             trailingCoverage = empty;
         }
-        if (Is_Warp(command.mode)) {
+        if (Is_Warp(command.mode) || Is_Scene_Effect(command.mode) ||
+            command.mode == SceneRasterMode::DepthAntialiasLine || command.mode == SceneRasterMode::Chrono) {
             passes->push_back({i, trailingCoverage});
             trailingCoverage = empty;
             continue;
@@ -817,7 +1023,7 @@ bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& b
     return true;
 }
 
-bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
+bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool& chrono)
 {
     if (!input.width || !input.height
         || input.width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION
@@ -825,14 +1031,23 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
 
     const auto count = std::size_t(input.width) * input.height;
     const auto& planes = input.planes;
+    const auto& stream = planes.terrain;
+    if (stream.rows > input.rows.size() || stream.words > input.bytes.size() || stream.tables > input.tables.size() ||
+        (stream.id && !planes.color)) return false;
     if (planes.color) {
-        if (!input.pixels.empty() || !input.alpha.empty() || planes.depth.size() != count
+        if (!input.pixels.empty() || !input.alpha.empty()
+            || (planes.depth.empty() ? (planes.depthContent && planes.depthContent->Area()) : planes.depth.size() != count)
             || (planes.depthContent && !IsValidSceneRect(*planes.depthContent, input.width, input.height))
             || !IsValidSceneRect(planes.world, input.width, input.height)
-            || (planes.alphaSource ? !planes.alpha.empty() : planes.alpha.size() != count)
+            || (!planes.alpha.empty() && (planes.alphaSource || planes.alpha.size() != count))
             || planes.pitch < input.width * sizeof(unsigned short)
             || planes.pitch > (std::numeric_limits<UINT>::max)()) return false;
         const auto& changes = planes.changes;
+        const auto& move = changes.scroll;
+        if (move.planes && ((move.planes & ~ScenePlaneScroll::All)
+            || !IsValidSceneRect(move.source, input.width, input.height) || !move.source.Area()
+            || move.x > input.width - (move.source.right - move.source.left)
+            || move.y > input.height - (move.source.bottom - move.source.top))) return false;
         if (changes.revision && changes.previousRevision
             && (!IsValidSceneRect(changes.color, input.width, input.height)
                 || !IsValidSceneRect(changes.depth, input.width, input.height)
@@ -845,19 +1060,63 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
         || input.commands.empty() || input.rows.empty()
         || !FitsBuffer(input.voxels)) return false;
 
+    bool hasRadar = false;
     const auto byteCount = input.bytes.size_bytes();
     for (const auto& command : input.commands) {
+        const bool depthLine = Is_Depth_Line(command.mode);
         const bool ellipse = command.mode == SceneRasterMode::MidpointEllipse;
-        const bool line = command.mode == SceneRasterMode::MaskedLine || command.mode == SceneRasterMode::ParametricLine;
+        const bool gradient = command.mode == SceneRasterMode::PingPongGradient;
+        const bool line = gradient || command.mode == SceneRasterMode::MaskedLine || command.mode == SceneRasterMode::ParametricLine;
         if (command.x < 0 || command.y < 0 || command.width <= 0 || command.height <= 0
             || static_cast<unsigned>(command.x) >= input.width
             || static_cast<unsigned>(command.y) >= input.height
             || static_cast<unsigned>(command.width) > input.width - command.x
-            || static_cast<unsigned>(command.height) > input.height - command.y
-            || command.firstRow >= input.rows.size()
-            || (command.mode != SceneRasterMode::Solid && !line && !ellipse &&
+            || static_cast<unsigned>(command.height) > input.height - command.y) return false;
+        if (command.mode == SceneRasterMode::Chrono || command.mode == SceneRasterMode::WhiteBlend) {
+            if (command.firstRow >= input.rows.size() || command.tint > 255 || command.depthWrite ||
+                command.voxelSlot != SpriteRasterCommand::NoVoxel) return false;
+            if (command.mode == SceneRasterMode::Chrono) {
+                const auto& source = input.chrono;
+                const auto angle = std::bit_cast<float>(command.shadeOffset);
+                if (!source.source || source.sine.size() != 10240 || command.paletteOffset > 1 ||
+                    !std::isfinite(angle) || angle < 0 || source.width != unsigned(command.width) ||
+                    source.height < unsigned(command.height) || source.height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)
+                    return false;
+                chrono = true;
+            }
+            continue;
+        }
+        if (Is_Scene_Effect(command.mode)) {
+            if (!Valid_Scene_Effect(input, command)) return false;
+            warpPixels = (std::max)(warpPixels, static_cast<unsigned>(command.width * command.height));
+            continue;
+        }
+        if (command.firstRow >= input.rows.size()) return false;
+        if (command.mode == SceneRasterMode::Radar) {
+            if (hasRadar || !input.radar || !input.radar->Valid(command.width, command.height) ||
+                command.depthWrite || command.voxelSlot != SpriteRasterCommand::NoVoxel) return false;
+            hasRadar = true;
+            continue;
+        }
+        if (command.mode == SceneRasterMode::RadarAlarm) {
+            const auto& row = input.rows[command.firstRow];
+            if (command.depthWrite || command.voxelSlot != SpriteRasterCommand::NoVoxel ||
+                command.width > 140 || command.height > 108 || unsigned(command.baseZ) > 1u ||
+                command.shadeOffset > 0xffffff || command.paletteOffset > 0xffffff ||
+                row.rleSize != 4u * (std::max)(command.width, command.height) || (row.rleOffset & 3u) ||
+                row.rleOffset > byteCount || row.rleSize > byteCount - row.rleOffset) return false;
+            continue;
+        }
+        if ((command.mode != SceneRasterMode::Solid && command.mode != SceneRasterMode::HudShade &&
+                !line && !ellipse && !depthLine &&
                 static_cast<unsigned>(command.height) > input.rows.size() - command.firstRow)
-            || (!line && !ellipse && command.mode > SceneRasterMode::MaskedLine) || command.depthWrite > 1) return false;
+            || (!line && !ellipse && !depthLine && command.mode > SceneRasterMode::HudShade) || command.depthWrite > 1) return false;
+        if (depthLine) {
+            if (command.mode != SceneRasterMode::DepthGlowLine && !planes.color && input.alpha.empty()) return false;
+            if (!Valid_Depth_Line(command, input.rows[command.firstRow])) return false;
+            hasAA |= command.mode == SceneRasterMode::DepthAntialiasLine;
+            continue;
+        }
         if (ellipse) {
             const auto& radii = input.rows[command.firstRow];
             const int rx = radii.firstColumn, ry = radii.pixelCount;
@@ -877,15 +1136,20 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
             const unsigned last = (steps - 1) * slope.firstColumn + command.baseZ;
             if ((command.mode == SceneRasterMode::MaskedLine && !planes.color && input.alpha.empty()) ||
                 command.voxelSlot != SpriteRasterCommand::NoVoxel ||
-                command.depthWrite || command.tint > 0xffffu || command.shadeOffset > 0xffffu ||
-                command.paletteOffset > (command.mode == SceneRasterMode::MaskedLine ? 7u : 3u) || slope.rleOffset || slope.rleSize ||
+                command.depthWrite || slope.rleOffset || slope.rleSize ||
+                (gradient ? (steps > 32 || command.tint > 0xffffffu || unsigned(slope.baseZ) > 0xffffffu ||
+                    command.shadeOffset > 0x3f800000u || slope.depthOffset >= 0x7f800000u)
+                    : (command.tint > 0xffffu || command.shadeOffset > 0xffffu)) ||
+                command.paletteOffset > (command.mode == SceneRasterMode::ParametricLine ? 3u : 7u) ||
                 slope.pixelCount > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || slope.firstColumn > slope.pixelCount ||
                 static_cast<unsigned>(command.baseZ) >= slope.pixelCount ||
                 last - (levels - 1) * slope.pixelCount >= slope.pixelCount) return false;
             continue;
         }
-        if (command.mode == SceneRasterMode::Solid) {
+        if (command.mode == SceneRasterMode::Solid || command.mode == SceneRasterMode::HudShade) {
             const auto& row = input.rows[command.firstRow];
+            if (command.mode == SceneRasterMode::Solid && command.shadeOffset > 256u) return false;
+            if (command.mode == SceneRasterMode::HudShade && command.tint > 255u) return false;
             if (command.voxelSlot != SpriteRasterCommand::NoVoxel || command.depthWrite ||
                 command.tint > 0xffffu || row.rleOffset || row.rleSize) return false;
             continue;
@@ -894,24 +1158,34 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
         const bool isSpotlight = command.mode == SceneRasterMode::Spotlight;
         const bool isGlyph = command.mode == SceneRasterMode::GlyphMask;
         const bool isIndexed = command.mode == SceneRasterMode::IndexedSprite;
+        const bool isImage = command.mode == SceneRasterMode::HudImage;
+        if (isImage && (command.depthWrite || command.tint > 1)) return false;
         const bool warp = Is_Warp(command.mode);
-        const bool unlitWarp = Is_Unlit_Warp(command.mode);
         if ((isSpotlight || isGlyph || isIndexed || warp) && command.depthWrite != 0) return false;
         if (isGlyph && command.tint > 0xffffu) return false;
         if (command.mode == SceneRasterMode::LitSprite || isIndexed || Is_Blend(command.mode)
             || Is_Terrain(command.mode) || warp || command.mode == SceneRasterMode::Voxel) {
             if (command.paletteOffset >= input.tables.size()
                 || input.tables.size() - command.paletteOffset < 256) return false;
-            if (!unlitWarp && ((!planes.color && input.alpha.empty())
+            if (!command.Unlit() && !Is_Hud_Art(command) && ((!planes.color && input.alpha.empty())
                 || command.shadeOffset >= input.tables.size()
                 || input.tables.size() - command.shadeOffset < 256)) return false;
         }
         if (warp) warpPixels = (std::max)(warpPixels, static_cast<unsigned>(command.width * command.height));
-        if (command.mode == SceneRasterMode::Voxel) {
+        if (command.mode == SceneRasterMode::Voxel || (command.voxelSlot != SpriteRasterCommand::NoVoxel
+            && !command.Unlit() && (command.mode == SceneRasterMode::ShadowSprite || Is_Blend(command.mode) || warp))) {
             if (command.voxelSlot >= input.voxels.size() || command.depthWrite
                 || command.voxelX >= Dx11VoxelRaster::Width || command.voxelY >= Dx11VoxelRaster::Height
                 || static_cast<unsigned>(command.width) > Dx11VoxelRaster::Width - command.voxelX
                 || static_cast<unsigned>(command.height) > Dx11VoxelRaster::Height - command.voxelY) return false;
+            if (warp) {
+                // Validate the sampled address for each projected row before binding the snapshot.
+                auto end = std::size_t(command.y) * input.width + command.x + command.width;
+                for (const auto& row : input.rows.subspan(command.firstRow, command.height)) {
+                    if (row.firstColumn > 3 || end + row.firstColumn > count) return false;
+                    end += input.width;
+                }
+            }
             continue;
         }
         if (command.voxelSlot != SpriteRasterCommand::NoVoxel) return false;
@@ -938,8 +1212,13 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
             }
             if (row.rleOffset >= byteCount || !row.rleSize || row.rleSize > byteCount - row.rleOffset
                 || row.leadSkip < 0) return false;
-            if ((isSpotlight || isIndexed) && (row.rleSize != static_cast<unsigned>(command.width)
+            const bool rawEffect = row.pixelCount && (command.mode == SceneRasterMode::ShadowSprite ||
+                Is_Blend(command.mode));
+            if (rawEffect && (row.pixelCount != row.rleSize || command.depthWrite)) return false;
+            if ((isSpotlight || isIndexed || rawEffect) && (row.rleSize != static_cast<unsigned>(command.width)
                 || row.depthOffset != SpriteRasterRow::FlatDepth || row.leadSkip != 0)) return false;
+            if (isImage && (row.rleSize != 2u * command.width || row.depthOffset != SpriteRasterRow::FlatDepth ||
+                row.leadSkip != 0)) return false;
             if (isGlyph && (row.leadSkip > 7 || row.depthOffset != SpriteRasterRow::FlatDepth ||
                 row.rleSize != (static_cast<unsigned>(command.width) + row.leadSkip + 7u) / 8u)) return false;
             if (row.depthOffset != SpriteRasterRow::FlatDepth
@@ -949,7 +1228,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
                     || command.baseZ > (std::numeric_limits<int>::max)() - 128)) return false;
         }
     }
-    return true;
+    return hasRadar == (input.radar != nullptr);
 }
 
 bool CreateSpriteShader(ID3D11Device& device, const char* entry, ID3D11ComputeShader** shader)
@@ -958,18 +1237,30 @@ bool CreateSpriteShader(ID3D11Device& device, const char* entry, ID3D11ComputeSh
     try {
         source = TerrainPixelHlsl;
         source += SpriteShader;
+        source += SceneEffectShader;
+        if (!std::strcmp(entry, "Chrono")) source += ChronoShader;
     } catch (const std::bad_alloc&) {
         return false;
     }
-    ComPtr<ID3DBlob> bytecode;
-    return SUCCEEDED(D3DCompile(source.data(), source.size(), "DX11 scene raster", nullptr, nullptr,
-               entry, "cs_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, bytecode.GetAddressOf(), nullptr))
+    ComPtr<ID3DBlob> bytecode, errors;
+    const auto hr = D3DCompile(source.data(), source.size(), "DX11 scene raster", nullptr, nullptr,
+        entry, "cs_5_0", D3DCOMPILE_ENABLE_STRICTNESS |
+            (!std::strcmp(entry, "Chrono") ? D3DCOMPILE_IEEE_STRICTNESS : 0), 0, &bytecode, &errors);
+#ifndef YR_MODERN_BUILD
+    if (FAILED(hr) && errors) std::fputs(static_cast<const char*>(errors->GetBufferPointer()), stderr);
+#endif
+    return SUCCEEDED(hr)
         && SUCCEEDED(device.CreateComputeShader(bytecode->GetBufferPointer(), bytecode->GetBufferSize(), nullptr, shader));
 }
 
 } // namespace
 
 #ifndef YR_MODERN_BUILD
+void Set_Batch_Buffer_Check(HRESULT (*allocate)(UINT) noexcept) noexcept
+{
+    bufferAllocationCheck = allocate;
+}
+
 void Set_Scene_Upload_Check(void (*observer)(bool alpha, unsigned bytes) noexcept) noexcept
 {
     sceneUploadCheck = observer;
@@ -980,13 +1271,21 @@ void Set_Native_Scene_Plane_Checks(void (*upload)(unsigned bytes) noexcept, bool
     nativeSceneUploadCheck = upload;
     nativeSceneAllocationCheck = allocate;
 }
+
+void Set_Terrain_Stream_Check(void (*upload)(unsigned bytes) noexcept) noexcept
+{
+    terrainStreamUploadCheck = upload;
+}
 #endif
 
 struct Dx11SpriteRaster::State {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext1> clearContext;
+    ComPtr<ID3D11ComputeShader> chronoShader;
+    InputBuffer chronoSine;
     ComPtr<ID3D11ComputeShader> shader;
     ComPtr<ID3D11ComputeShader> warpShader;
+    ComPtr<ID3D11ComputeShader> antialiasShader;
     ComPtr<ID3D11UnorderedAccessView> warpOutput;
     ComPtr<ID3D11ShaderResourceView> warpInput;
     UINT warpCapacity = 0;
@@ -995,17 +1294,21 @@ struct Dx11SpriteRaster::State {
     ComPtr<ID3D11Buffer> constants;
     InputBuffer alpha;
     ScenePlane baseColor, baseDepth, baseAlpha;
+    ComPtr<ID3D11Texture2D> scrollScratch;
+    bool farDepth = false;
+    bool neutralAlpha = false;
     bool externalAlpha = false;
     std::uint64_t nativeSceneRevision = 0;
     InputBuffer commands;
-    InputBuffer rows;
-    InputBuffer bytes;
-    InputBuffer tables;
+    TerrainInput rows;
+    TerrainInput bytes;
+    TerrainInput tables;
     InputBuffer bins;
     InputBuffer binIndices;
     std::vector<CommandBin> cpuBins;
     std::vector<unsigned> cpuBinIndices;
     Dx11VoxelRaster voxels;
+    RadarResources radar;
     std::vector<unsigned> cachedPixels;
     std::vector<unsigned> cachedAlpha;
     UINT sceneWidth = 0;
@@ -1032,13 +1335,30 @@ struct Dx11SpriteRaster::State {
         return true;
     }
 
+    bool EnsureChrono(ID3D11DeviceContext& context, const ChronoView& input)
+    {
+        ComPtr<ID3D11Device> owner;
+        input.source->GetDevice(&owner);
+        D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
+        input.source->GetDesc(&desc);
+        if (owner.Get() != device.Get() || desc.ViewDimension != D3D11_SRV_DIMENSION_BUFFER ||
+            desc.Format != DXGI_FORMAT_UNKNOWN || desc.Buffer.NumElements < input.width * input.height ||
+            input.source == sceneView.Get()) return false;
+        if (!chronoShader && !CreateSpriteShader(*device.Get(), "Chrono", &chronoShader)) return false;
+        if (!chronoSine.buffer) {
+            if (!chronoSine.Ensure(*device.Get(), UINT(input.sine.size()), sizeof(float))) return false;
+            UploadBuffer(context, *chronoSine.buffer.Get(), 0, input.sine.data(), UINT(input.sine.size_bytes()));
+        }
+        return true;
+    }
+
     bool EnsureWarpSnapshot(UINT pixels)
     {
         if (pixels <= warpCapacity) return true;
         if (!warpShader && !CreateSpriteShader(*device.Get(), "CaptureWarp", warpShader.GetAddressOf())) return false;
 
         D3D11_BUFFER_DESC desc{};
-        const UINT capacity = NextCapacity(warpCapacity, pixels,
+        UINT capacity = NextCapacity(warpCapacity, pixels,
             (std::numeric_limits<UINT>::max)() / sizeof(unsigned));
         desc.ByteWidth = capacity * sizeof(unsigned);
         desc.Usage = D3D11_USAGE_DEFAULT;
@@ -1047,15 +1367,14 @@ struct Dx11SpriteRaster::State {
         desc.StructureByteStride = sizeof(unsigned);
         D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};
         uav.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-        uav.Buffer.NumElements = capacity;
         D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
         srv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-        srv.Buffer.NumElements = capacity;
         ComPtr<ID3D11Buffer> snapshot;
         ComPtr<ID3D11UnorderedAccessView> output;
         ComPtr<ID3D11ShaderResourceView> input;
-        if (FAILED(device->CreateBuffer(&desc, nullptr, &snapshot))
-            || FAILED(device->CreateUnorderedAccessView(snapshot.Get(), &uav, &output))
+        if (!Create_Batch_Buffer(*device.Get(), desc, pixels, capacity, snapshot)) return false;
+        uav.Buffer.NumElements = srv.Buffer.NumElements = capacity;
+        if (FAILED(device->CreateUnorderedAccessView(snapshot.Get(), &uav, &output))
             || FAILED(device->CreateShaderResourceView(snapshot.Get(), &srv, &input))) return false;
         warpOutput = std::move(output);
         warpInput = std::move(input);
@@ -1067,7 +1386,7 @@ struct Dx11SpriteRaster::State {
     {
         if (elements <= colorCapacity) return true;
 
-        const UINT capacity = NextCapacity(colorCapacity, elements,
+        UINT capacity = NextCapacity(colorCapacity, elements,
             (std::numeric_limits<UINT>::max)() / sizeof(unsigned));
         D3D11_BUFFER_DESC desc{};
         desc.ByteWidth = capacity * sizeof(unsigned);
@@ -1077,7 +1396,7 @@ struct Dx11SpriteRaster::State {
         desc.StructureByteStride = sizeof(unsigned);
 
         ComPtr<ID3D11Buffer> nextColor;
-        if (FAILED(device->CreateBuffer(&desc, nullptr, nextColor.GetAddressOf()))) return false;
+        if (!Create_Batch_Buffer(*device.Get(), desc, elements, capacity, nextColor)) return false;
 
         D3D11_UNORDERED_ACCESS_VIEW_DESC view{};
         view.Format = DXGI_FORMAT_UNKNOWN;
@@ -1106,7 +1425,7 @@ struct Dx11SpriteRaster::State {
         return true;
     }
 
-    bool EnsureInputs(const SpriteRasterInput& input, bool split, ProjectionRange range)
+    bool EnsureInputs(ID3D11DeviceContext& context, const SpriteRasterInput& input, bool split, ProjectionRange range)
     {
         try {
             if (!BuildCommandBins(input, cpuBins, cpuBinIndices,
@@ -1119,34 +1438,65 @@ struct Dx11SpriteRaster::State {
         const auto alphaCapacity = alpha.capacity;
         if (!alpha.Ensure(*device.Get(), static_cast<UINT>(input.alpha.size()), sizeof(unsigned))) return false;
         if (alpha.capacity != alphaCapacity) cachedAlpha.clear();
+        const auto id = input.planes.terrain.id;
         return commands.Ensure(*device.Get(), static_cast<UINT>(input.commands.size()), sizeof(SpriteRasterCommand))
-            && rows.Ensure(*device.Get(), static_cast<UINT>(input.rows.size()), sizeof(SpriteRasterRow))
-            && bytes.Ensure(*device.Get(), static_cast<UINT>(input.bytes.size()), sizeof(unsigned), true)
-            && tables.Ensure(*device.Get(), static_cast<UINT>(input.tables.size()), sizeof(unsigned))
+            && rows.Reserve(*device.Get(), context, static_cast<UINT>(input.rows.size()), sizeof(SpriteRasterRow), id)
+            && bytes.Reserve(*device.Get(), context, static_cast<UINT>(input.bytes.size()), sizeof(unsigned), id, true)
+            && tables.Reserve(*device.Get(), context, static_cast<UINT>(input.tables.size()), sizeof(unsigned), id)
             && bins.Ensure(*device.Get(), static_cast<UINT>(cpuBins.size()), sizeof(CommandBin))
             && binIndices.Ensure(*device.Get(), static_cast<UINT>(cpuBinIndices.size()), sizeof(unsigned));
+    }
+
+    bool ScrollPlanes(ID3D11DeviceContext& context, const ScenePlaneScroll& move, bool external)
+    {
+        // CopySubresourceRegion cannot portably overlap one subresource.
+        // Reuse one R16 scratch texture for all three planes, allocated on
+        // the first pan only. No shader bindings and no CPU readback.
+        if (!scrollScratch) {
+            D3D11_TEXTURE2D_DESC desc{};
+            baseColor.texture->GetDesc(&desc);
+            desc.BindFlags = 0;
+#ifndef YR_MODERN_BUILD
+            if (nativeSceneAllocationCheck && !nativeSceneAllocationCheck()) return false;
+#endif
+            if (FAILED(device->CreateTexture2D(&desc, nullptr, &scrollScratch))) return false;
+        }
+        const auto& s = move.source;
+        const D3D11_BOX box{s.left, s.top, 0, s.right, s.bottom, 1};
+        const auto copy = [&](ScenePlane& plane) {
+            context.CopySubresourceRegion(scrollScratch.Get(), 0, s.left, s.top, 0, plane.texture.Get(), 0, &box);
+            context.CopySubresourceRegion(plane.texture.Get(), 0, move.x, move.y, 0, scrollScratch.Get(), 0, &box);
+        };
+        if (move.planes & ScenePlaneScroll::Color) copy(baseColor);
+        if ((move.planes & ScenePlaneScroll::Depth) && !farDepth) copy(baseDepth);
+        if ((move.planes & ScenePlaneScroll::Alpha) && !external && !externalAlpha && !neutralAlpha) copy(baseAlpha);
+        return true;
     }
 
     bool RestoreNativeScene(ID3D11DeviceContext& context, const SpriteRasterInput& input)
     {
         const bool external = input.planes.alphaSource != nullptr;
-        if (!baseColor.Matches(input.width, input.height) || !baseDepth.Matches(input.width, input.height)) {
+        const bool constantAlpha = !external && input.planes.alpha.empty();
+        const bool clearDepth = input.planes.depth.empty();
+        if (!baseColor.Matches(input.width, input.height)) {
             // Invalidate before replacing any member. A failed resize can leave
             // a mix of texture sizes, and the retry may reuse successful allocations.
             nativeSceneRevision = 0;
-            if (!baseColor.Ensure(*device.Get(), input.width, input.height, true)
-                || !baseDepth.Ensure(*device.Get(), input.width, input.height, true)) return false;
+            scrollScratch.Reset();
+            if (!baseColor.Ensure(*device.Get(), input.width, input.height, true)) return false;
         }
+        if (!clearDepth && !baseDepth.Ensure(*device.Get(), input.width, input.height, true)) return false;
         // A shroud source replaces only alpha. Do not discard the two other
         // resident textures if CPU alpha is needed again or allocation fails.
-        if (!external && !baseAlpha.Ensure(*device.Get(), input.width, input.height)) return false;
+        if (!external && !constantAlpha && !baseAlpha.Ensure(*device.Get(), input.width, input.height, true)) return false;
         const auto& planes = input.planes;
         const auto& changes = planes.changes;
         const ScenePlaneRect full{0, 0, input.width, input.height};
         const UINT stride = input.width * sizeof(unsigned short);
         const bool same = changes.revision && changes.revision == nativeSceneRevision;
         const bool incremental = changes.revision && nativeSceneRevision
-            && changes.previousRevision == nativeSceneRevision;
+            && changes.previousRevision == nativeSceneRevision
+            && (same || !changes.scroll.planes || ScrollPlanes(context, changes.scroll, external || constantAlpha));
         if (!same) {
             const auto& color = changes.color;
             if (!incremental || !color.patches || !color.patches->SubmitSparse(color, [&](ScenePlaneRect box) {
@@ -1154,15 +1504,30 @@ struct Dx11SpriteRaster::State {
                 })) {
                 baseColor.RestoreColor(context, clearContext.Get(), planes, incremental ? ScenePlaneRect(color) : full);
             }
-            baseDepth.RestoreDepth(context, clearContext.Get(), planes,
-                incremental ? changes.depth : ScenePlaneDamage(full));
         }
-        if (!external && (!same || externalAlpha)) {
-            const auto damage = incremental && !externalAlpha ? changes.alpha : ScenePlaneDamage(full);
+        // A far plane has no SRV. Rebuild just depth when leaving this mode,
+        // including retries that reuse the same color revision.
+        if (!clearDepth && (!same || farDepth)) {
+            baseDepth.RestoreDepth(context, clearContext.Get(), planes,
+                incremental && !farDepth ? changes.depth : ScenePlaneDamage(full));
+        }
+        farDepth = clearDepth;
+        if (!external && !constantAlpha && (!same || externalAlpha || neutralAlpha)) {
+            // The first edit after implicit neutral alpha is relative to 127,
+            // never to the stale contents of a texture retained across a switch.
+            bool delta = incremental && !externalAlpha && !same;
+            if (delta && neutralAlpha) {
+                if (baseAlpha.target && changes.alpha.Area()) {
+                    constexpr float neutral[4]{127.0f};
+                    context.ClearRenderTargetView(baseAlpha.target.Get(), neutral);
+                } else delta = false;
+            }
+            const auto damage = delta ? changes.alpha : ScenePlaneDamage(full);
             const auto upload = [&](ScenePlaneRect box) { baseAlpha.Upload(context, planes.alpha.data(), stride, box); };
             if (!damage.patches || !damage.patches->SubmitSparse(damage, upload)) upload(damage);
         }
         externalAlpha = external;
+        neutralAlpha = constantAlpha;
         nativeSceneRevision = changes.revision;
         return true;
     }
@@ -1210,9 +1575,11 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
     const SpriteRasterInput& input)
 {
     UINT warpPixels = 0;
+    bool hasAA = false;
+    bool chrono = false;
     if (device.GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0
         || context.GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE
-        || !IsValid(input, warpPixels)) return nullptr;
+        || !IsValid(input, warpPixels, hasAA, chrono)) return nullptr;
 
     ComPtr<ID3D11Device> contextDevice;
     context.GetDevice(contextDevice.GetAddressOf());
@@ -1225,8 +1592,12 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
     }
     auto& batch = *state;
     const auto initial = NextProjections(input.voxels, 0);
-    const bool split = warpPixels || initial.count != input.voxels.size();
-    if (!batch.EnsureInputs(input, split, initial) || !batch.EnsureWarpSnapshot(warpPixels)) return nullptr;
+    if (hasAA && !batch.antialiasShader &&
+        !CreateSpriteShader(device, "RasterAntialias", batch.antialiasShader.GetAddressOf())) return nullptr;
+    if (chrono && !batch.EnsureChrono(context, input.chrono)) return nullptr;
+    const bool split = chrono || hasAA || warpPixels || initial.count != input.voxels.size();
+    if (!batch.EnsureInputs(context, input, split, initial) || !batch.EnsureWarpSnapshot(warpPixels)) return nullptr;
+    if (input.radar && !batch.radar.Prepare(device, context, *input.radar)) return nullptr;
 
     const auto project = [&](ProjectionRange range) -> ID3D11ShaderResourceView* {
         try {
@@ -1245,22 +1616,22 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
     }
     if (!batch.RestoreScene(context, input)) return nullptr;
     UploadBuffer(context, *batch.commands.buffer.Get(), 0, input.commands.data(), static_cast<UINT>(input.commands.size_bytes()));
-    UploadBuffer(context, *batch.rows.buffer.Get(), 0, input.rows.data(), static_cast<UINT>(input.rows.size_bytes()));
-    if (!input.bytes.empty()) {
-        UploadBuffer(context, *batch.bytes.buffer.Get(), 0, input.bytes.data(), static_cast<UINT>(input.bytes.size_bytes()));
-    }
-    if (!input.tables.empty()) {
-        UploadBuffer(context, *batch.tables.buffer.Get(), 0, input.tables.data(), static_cast<UINT>(input.tables.size_bytes()));
-    }
+    const auto& stream = input.planes.terrain;
+    batch.rows.Upload(context, input.rows, stream.id, stream.rows);
+    batch.bytes.Upload(context, input.bytes, stream.id, stream.words);
+    batch.tables.Upload(context, input.tables, stream.id, stream.tables);
 
     UploadBuffer(context, *batch.bins.buffer.Get(), 0, batch.cpuBins.data(),
         static_cast<UINT>(batch.cpuBins.size() * sizeof(CommandBin)));
-    UploadBuffer(context, *batch.binIndices.buffer.Get(), 0, batch.cpuBinIndices.data(),
-        static_cast<UINT>(batch.cpuBinIndices.size() * sizeof(unsigned)));
+    if (!batch.cpuBinIndices.empty()) {
+        UploadBuffer(context, *batch.binIndices.buffer.Get(), 0, batch.cpuBinIndices.data(),
+            static_cast<UINT>(batch.cpuBinIndices.size() * sizeof(unsigned)));
+    }
 
     BatchConstants constants{input.width, input.height,
         RoundUpGroups(input.width, PixelsPerThread), static_cast<UINT>(input.bytes.size_bytes()),
-        static_cast<UINT>(input.tables.size()), input.planes.color ? 1u : 0u, 0, 0, {},
+        static_cast<UINT>(input.tables.size()),
+        input.planes.color ? 1u | (batch.farDepth ? 2u : 0u) | (batch.neutralAlpha ? 4u : 0u) : 0u, 0, 0, {},
         input.planes.color ? 1u : 0u, 0};
 
     ID3D11ShaderResourceView* views[] = {
@@ -1269,9 +1640,11 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
         input.tables.empty() ? nullptr : batch.tables.srv.Get(),
         batch.bins.srv.Get(), batch.binIndices.srv.Get(), projected,
         input.planes.color ? batch.baseColor.view.Get() : nullptr,
-        input.planes.color ? batch.baseDepth.view.Get() : nullptr,
-        externalAlpha ? externalAlpha : (input.planes.color ? batch.baseAlpha.view.Get() : nullptr),
+        input.planes.color && !batch.farDepth ? batch.baseDepth.view.Get() : nullptr,
+        externalAlpha ? externalAlpha : (input.planes.color && !batch.neutralAlpha ? batch.baseAlpha.view.Get() : nullptr),
         nullptr, nullptr,
+        input.radar ? batch.radar.ground.Get() : nullptr, input.radar ? batch.radar.points.srv.Get() : nullptr,
+        chrono ? input.chrono.source : nullptr, chrono ? batch.chronoSine.srv.Get() : nullptr,
     };
     context.CSSetShader(batch.shader.Get(), nullptr, 0);
     context.CSSetConstantBuffers(0, 1, batch.constants.GetAddressOf());
@@ -1323,6 +1696,27 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
                 context.CSSetShaderResources(7, 1, views + 7);
                 context.CSSetUnorderedAccessViews(0, 1, batch.colorDepthView.GetAddressOf(), nullptr);
                 first = i;
+                continue;
+            }
+            if (command.mode == SceneRasterMode::DepthAntialiasLine) {
+                const auto& slope = input.rows[command.firstRow];
+                const bool doubled = slope.firstColumn > slope.pixelCount &&
+                    std::abs(slope.baseZ) > slope.leadSkip;
+                constants.commandBegin = i;
+                context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
+                context.CSSetShader(batch.antialiasShader.Get(), nullptr, 0);
+                context.Dispatch(doubled ? 1u : RoundUpGroups(slope.leadSkip, 64), 1, 1);
+                context.CSSetShader(batch.shader.Get(), nullptr, 0);
+                first = i + 1;
+                continue;
+            }
+            if (command.mode == SceneRasterMode::Chrono) {
+                constants.commandBegin = i;
+                context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
+                context.CSSetShader(batch.chronoShader.Get(), nullptr, 0);
+                context.Dispatch(RoundUpGroups(command.width, GroupWidth), RoundUpGroups(command.height, GroupHeight), 1);
+                context.CSSetShader(batch.shader.Get(), nullptr, 0);
+                first = i + 1;
                 continue;
             }
             // A Warp samples the scene after its predecessors. Because the

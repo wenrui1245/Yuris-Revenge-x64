@@ -47,6 +47,21 @@ extern Surface * AlternateSurface;
 extern wchar_t DAT_00887734[];
 
 #include "srfcache.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_page_art.h"
+#include "bsurface.h"
+#include "_map.h"
+#include "_tactica.h"
+#include "tactical.h"
+extern bool TacticalActive;
+
+static void Remove_Map_Progress(void* dialog)
+{
+	if (dialog) {
+		if (auto item = GetDlgItem(static_cast<HWND>(dialog), 0x639)) YR::Display::Remove_Game_Menu_Item(item);
+	}
+}
+#endif
 
 // SYNTHETIC: GAMEMD 0x00642790 SYMBOL
 // _$E5
@@ -109,6 +124,9 @@ ProgressScreenClass::~ProgressScreenClass(void)
 // ProgressScreenClass::Initialize
 void ProgressScreenClass::Initialize(double progress, char count, void * dialog)
 {
+#if defined(YR_X64_DX11)
+	if (Dialog) Clear_Dialog();
+#endif
 	MainProgress = progress;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	MissionColor[0] = 0;
@@ -131,6 +149,9 @@ void ProgressScreenClass::Initialize(double progress, char count, void * dialog)
 // ProgressScreenClass::End
 void ProgressScreenClass::End(void)
 {
+#if defined(YR_X64_DX11)
+	Remove_Map_Progress(Dialog);
+#endif
 	IsActive = false;
 }
 
@@ -138,6 +159,9 @@ void ProgressScreenClass::End(void)
 // ProgressScreenClass::Free_Buffer
 void ProgressScreenClass::Free_Buffer(void)
 {
+#if defined(YR_X64_DX11)
+	Remove_Map_Progress(Dialog);
+#endif
 	if (BufferOwned) {
 		delete Buffer;
 		BufferOwned = false;
@@ -245,6 +269,9 @@ ColorScheme * ProgressScreenClass::Player_Scheme(int index)
 void ProgressScreenClass::Set_Graphic_Data(char const * progbar, char const * background, ConvertClass * drawer)
 {
 	if (progbar != 0) {
+#if defined(YR_X64_DX11)
+		Remove_Map_Progress(Dialog);
+#endif
 		if (Buffer != 0) {
 			if (BufferOwned) {
 				delete Buffer;
@@ -433,6 +460,31 @@ void ProgressScreenClass::Draw_Bar(Point2D pos, double ratio, Surface * surface,
 	if (GraphicDrawer != 0) {
 		drawer = GraphicDrawer;
 	}
+#if defined(YR_X64_DX11)
+	using namespace YR::Display;
+	if (!drawer || (Field71 && !scheme)) return;
+	auto record = [&](PageCommands& page) {
+		if (Field71) {
+			RGBClass color = scheme->HSV;
+			Page_Box(page, fill, DSurface::Build_Hicolor_Pixel(color), PageCommands::Outline);
+		}
+		Rect clip = shape;
+		clip.Width = int(shape.Width * ratio);
+		return Page_Shape(page, *drawer, static_cast<SHPStruct*>(Buffer), shape.Top_Left(), clip);
+	};
+	if (Dialog && surface == AlternateSurface) {
+		const HWND dialog = static_cast<HWND>(Dialog);
+		if (const HWND item = GetDlgItem(dialog, 0x639)) {
+			const RECT area{fill.X, fill.Y, fill.X + fill.Width, fill.Y + fill.Height};
+			auto* page = Begin_Game_Panel(dialog, item, PanelSlot::MapProgress, area, dialog);
+			if (page && record(*page) && Show_Game_Panel()) return;
+			Remove_Game_Menu_Item(item);
+		}
+	} else if (auto* page = PageCapture::For(surface)) {
+		if (record(*page)) return;
+		Fall_Back_Page(*surface);
+	}
+#endif
 	if (Field71) {
 		RGBClass color = scheme->HSV;
 		surface->Draw_Rect(fill, ((color.Get_Red() >> (unsigned char)DSurface::RedLeft) << DSurface::RedRight)
@@ -454,6 +506,12 @@ void ProgressScreenClass::Draw_Flag(int x, int y, Surface * flag)
 	Rect rect(x, y, width, height);
 	int color = DSurface::Build_Hicolor_Pixel(255, 0, 255);
 	if (HiddenSurface != 0 && !((DSurface *)HiddenSurface)->Is_Lost()) {
+#if defined(YR_X64_DX11)
+		if (auto* page = YR::Display::PageCapture::For(HiddenSurface)) {
+			if (YR::Display::Page_Bitmap(*page, Rect(x, y, flag->Get_Width(), flag->Get_Height()), *flag, color)) return;
+			YR::Display::Fall_Back_Page(*HiddenSurface);
+		}
+#endif
 		SurfaceCache.DrawTrans(rect, *HiddenSurface, *flag, color);
 	}
 }
@@ -534,7 +592,14 @@ void ProgressScreenClass::Display_Progress(Point2D xpt)
 		if (Dialog != 0) {
 			RECT rect;
 			HWND item = GetDlgItem((HWND)Dialog, 0x639);
+#if defined(YR_X64_DX11)
+			if (!item || !Get_Display_Rect(item, &rect)) {
+				if (item) YR::Display::Remove_Game_Menu_Item(item);
+				return;
+			}
+#else
 			Get_Display_Rect(item, &rect);
+#endif
 			pt = Point2D(rect.left, rect.top);
 			Draw_Bar(pt, Get_Current_Progress(0), AlternateSurface, 0);
 			return;
@@ -543,6 +608,18 @@ void ProgressScreenClass::Display_Progress(Point2D xpt)
 		if (pt.X == -1 && pt.Y == -1) {
 			pt = Pos;
 		}
+#if defined(YR_X64_DX11)
+		using namespace YR::Display;
+		if (Callback && Loading_Page() && (Map.ScreenX || Map.ScreenY || TacticalActive
+				|| (TacticalMap && TacticalMap->ZoomFactor != 1.0)
+				|| !VisibleSurface || VisibleSurface->Get_Width() != gamePage.size.cx || VisibleSurface->Get_Height() != gamePage.size.cy)) {
+			Replay_Page(*Callback->ProgressSurface, gamePage.background);
+			Close_Game_Page();
+			Callback->On_Progress_Changed();
+		}
+		PageCapture capture(HiddenSurface, Callback && Loading_Page() ? &gamePage.overlay : nullptr);
+		if (capture.list) capture.list->Clear();
+#endif
 		wchar_t const * name = String;
 		if (PlayerCount == 1) {
 			ColorScheme * scheme;
@@ -565,6 +642,16 @@ void ProgressScreenClass::Display_Progress(Point2D xpt)
 			}
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+		if (capture.list) {
+			if (Show_Game_Page()) {
+				capture.list = nullptr;
+				static_cast<DSurface*>(VisibleSurface)->Present_Window_Frame();
+				return;
+			}
+			Fall_Back_Page(*HiddenSurface);
+		}
+#endif
 		Update_Visible_Surface(true, HiddenSurface, nullptr);
 		// The window-backed surface queues a paint, but scenario loading can
 		// finish without pumping the window's messages.
@@ -660,6 +747,9 @@ bool ProgressScreenClass::Has_Dialog(void) const
 // ProgressScreenClass::Clear_Dialog
 void ProgressScreenClass::Clear_Dialog(void)
 {
+#if defined(YR_X64_DX11)
+	Remove_Map_Progress(Dialog);
+#endif
 	Dialog = 0;
 }
 

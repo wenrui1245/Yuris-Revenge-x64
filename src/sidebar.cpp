@@ -28,7 +28,8 @@
 #include "dialog.h"
 #include "draw.h"
 #if defined(YR_X64_DX11)
-#include "game/gpu_hud_shape.h"
+#include "game/gpu_panel.h"
+#include "display/game_movie.h"
 #endif
 #include "dsurface.h"
 #include "event.h"
@@ -906,6 +907,10 @@ void YR::Display::Draw_Sidebar_Commands(ShapeButtonClass& repair, ShapeButtonCla
 void SidebarClass::Draw_It(bool complete)
 {
 	Map.LastDrawRect = RECT_NONE;
+#if defined(YR_X64_DX11)
+	// The player may finish and change state inside BASECLASS::Draw_It.
+	YR::Display::Begin_Radar_Movie(!Debug_Map && Map.Is_Playing_Movie());
+#endif
 
 	Surface * old = LogicalSurface;
 	LogicalSurface = SidebarSurface;
@@ -919,8 +924,14 @@ void SidebarClass::Draw_It(bool complete)
 		if (IsForceCompleteRedraw) {
 			redrawn = true;
 
+#if defined(YR_X64_DX11)
+			YR::Display::SidebarPanelScope head(YR::Display::SidebarPanelScope::Head);
+#endif
 			Draw_Shape(*SidebarSurface, *SidebarDrawer, SidebarShape, 0, Point2D(0, SidebarRect.Y), window, SHAPE_WIN_REL);
 
+#if defined(YR_X64_DX11)
+			YR::Display::SidebarPanelScope body(YR::Display::SidebarPanelScope::Body);
+#endif
 			int y = DAT_00B0B4F8;
 			for (int i = 0; i < Max_Visible_Cameos(); i++) {
 				Draw_Shape(*SidebarSurface, *SidebarDrawer, SidebarMiddleShape, 0, Point2D(0, y), window, SHAPE_WIN_REL);
@@ -934,6 +945,7 @@ void SidebarClass::Draw_It(bool complete)
 #if defined(YR_X64_DX11)
 		Prepare_Sidebar_Command(Power, redrawn);
 		Prepare_Sidebar_Command(Repair, redrawn);
+		YR::Display::SidebarPanelScope tabs(YR::Display::SidebarPanelScope::Tabs);
 #else
 		Power.Draw_Me(redrawn);
 		Repair.Draw_Me(redrawn);
@@ -991,7 +1003,10 @@ void SidebarClass::Draw_It(bool complete)
 #if defined(YR_X64_DX11)
 static inline void Blit_Sidebar_Pixels(const Rect& dest, const Rect& source)
 {
-	YR::Display::Blit_Sidebar_Hud(*VisibleSurface, dest, *SidebarSurface, source);
+	if (YR::Display::Blit_Sidebar_Hud(*VisibleSurface, dest, *SidebarSurface, source)) {
+		YR::Display::Copy_Radar_Movie(source.X, source.Y, source.Width, source.Height,
+			dest.X - source.X, dest.Y - source.Y);
+	}
 }
 
 #endif
@@ -1074,6 +1089,7 @@ void SidebarClass::Blit_Sidebar(bool complete)
 	}
 #if defined(YR_X64_DX11)
 	else {
+		YR::Display::Clear_Radar_Movie();
 		YR::Display::Hide_Sidebar_Hud();
 	}
 #endif
@@ -1883,6 +1899,19 @@ ConvertClass * FUN_0072F4D0(void);
 void __fastcall Print_Cameo_Text(wchar_t const * text, Point2D const & point, Rect const & window, int width);
 void __fastcall ODFillRectTrans(Rect * rect, Surface * surface, unsigned short color, int alpha);
 
+#if defined(YR_X64_DX11)
+extern unsigned short ODRComponentMask, ODGComponentMask, ODBComponentMask;
+
+static void Draw_Cameo_Backdrop(Rect box)
+{
+	if (ODRComponentMask == 0xf800 && ODGComponentMask == 0x07e0 && ODBComponentMask == 0x001f &&
+		YR::Display::Try_Queue_Cameo_Backdrop(*SidebarSurface, box)) return;
+	// Long translated labels and partially scrolled rows can straddle the edge.
+	box = Intersect(box, SidebarSurface->Get_Rect());
+	if (box.Is_Valid()) ODFillRectTrans(&box, SidebarSurface, 0, 0xaf);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006A9540
 void SidebarClass::StripClass::Draw_It(bool complete)
 {
@@ -2051,12 +2080,18 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 						continue;
 					}
 
+#if defined(YR_X64_DX11)
+					YR::Display::SidebarPanelScope cameo(YR::Display::SidebarPanelScope::Cameo(row * columns + col));
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					Surface* image = icon && alternate ? AresUI::Picture(icon->veteran) : nullptr;
 					if (icon && (!image || image->Get_Width() != 60 || image->Get_Height() != 48))
 						image = AresUI::Picture(icon->pcx);
 					if (image && image->Get_Width() == 60 && image->Get_Height() == 48) {
-						SidebarSurface->Blit_From(Rect(x, y, 60, 48), *image, image->Get_Rect(), false, true);
+#if defined(YR_X64_DX11)
+						if (!YR::Display::Try_Queue_Panel_Image(*SidebarSurface, *image, Rect(x, y, 60, 48), false))
+#endif
+							SidebarSurface->Blit_From(Rect(x, y, 60, 48), *image, image->Get_Rect(), false, true);
 					} else if (shapefile) {
 						auto drawer = icon ? AresUI::Palette(icon->palette, CameoDrawer) : CameoDrawer;
 						Draw_Shape(*SidebarSurface, *drawer, shapefile, 0, Point2D(x, y), rect, SHAPE_WIN_REL);
@@ -2102,7 +2137,11 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 								TextPrintType style = TextPrintType(0x242);
 								Point2D pt(x + 60, y + 1);
 								Rect box = Drawing_GetTextDimensions(buffer, pt, style, 2, 1);
+#if defined(YR_X64_DX11)
+								Draw_Cameo_Backdrop(box);
+#else
 								ODFillRectTrans(&box, SidebarSurface, 0, 0xaf);
+#endif
 								Fancy_Text_Print_Wide(L"%d", SidebarSurface, &cliprect, &pt, color, 0, style, total);
 								hasqueuecount = true;
 							}
@@ -2114,7 +2153,11 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 							TextPrintType style = TextPrintType(0x142);
 							Point2D pt(x + 30, y + 1);
 							Rect box = Drawing_GetTextDimensions(state, pt, style, 2, 1);
+#if defined(YR_X64_DX11)
+							Draw_Cameo_Backdrop(box);
+#else
 							ODFillRectTrans(&box, SidebarSurface, 0, 0xaf);
+#endif
 							Fancy_Text_Print_Wide(state, SidebarSurface, &cliprect, &pt, color, 0, style);
 						}
 
@@ -2131,13 +2174,21 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 									TextPrintType style = TextPrintType(0x42);
 									Point2D pt(x + 2, y + 1);
 									Rect box = Drawing_GetTextDimensions(hold, pt, style, 2, 1);
+#if defined(YR_X64_DX11)
+									Draw_Cameo_Backdrop(box);
+#else
 									ODFillRectTrans(&box, SidebarSurface, 0, 0xaf);
+#endif
 									Fancy_Text_Print_Wide(hold, SidebarSurface, &cliprect, &pt, color, 0, style);
 								} else {
 									TextPrintType style = TextPrintType(0x142);
 									Point2D pt(x + 30, y + 1);
 									Rect box = Drawing_GetTextDimensions(hold, pt, style, 2, 1);
+#if defined(YR_X64_DX11)
+									Draw_Cameo_Backdrop(box);
+#else
 									ODFillRectTrans(&box, SidebarSurface, 0, 0xaf);
+#endif
 									Fancy_Text_Print_Wide(hold, SidebarSurface, &cliprect, &pt, color, 0, style);
 								}
 							}
@@ -2147,6 +2198,9 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 			}
 
 			if (PlayerPtr == DAT_00AC1198) {
+#if defined(YR_X64_DX11)
+				YR::Display::SidebarPanelScope observer(YR::Display::SidebarPanelScope::Observer);
+#endif
 				int count = rows / 2;
 				for (row = 0; row < count; row++) {
 					int index = row + TopIndex;
@@ -2185,7 +2239,11 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 							if (auto picture = AresUI::Picture(file)) {
 								auto area = picture->Get_Rect();
 								if (area.Width <= 121 && area.Height <= 96) {
-									SidebarSurface->Blit_From(Rect(x + 0, y + 0, area.Width, area.Height), *picture, area, true, true);
+									const Rect dest(x, y, area.Width, area.Height);
+#if defined(YR_X64_DX11)
+									if (!YR::Display::Try_Queue_Panel_Image(*SidebarSurface, *picture, dest, true))
+#endif
+										SidebarSurface->Blit_From(dest, *picture, area, true, true);
 									logo = nullptr;
 								}
 							}
@@ -2227,7 +2285,11 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 							if (auto picture = AresUI::Picture(file)) {
 								auto area = picture->Get_Rect();
 								if (area.Width <= 51 && area.Height <= 26) {
-									SidebarSurface->Blit_From(Rect(x + 70, y + 70, area.Width, area.Height), *picture, area, true, true);
+									const Rect dest(x + 70, y + 70, area.Width, area.Height);
+#if defined(YR_X64_DX11)
+									if (!YR::Display::Try_Queue_Panel_Image(*SidebarSurface, *picture, dest, true))
+#endif
+										SidebarSurface->Blit_From(dest, *picture, area, true, true);
 									flag = nullptr;
 								}
 							}

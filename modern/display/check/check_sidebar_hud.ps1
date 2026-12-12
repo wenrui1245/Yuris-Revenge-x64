@@ -21,8 +21,8 @@ $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/D
 if ($LASTEXITCODE) { throw 'Sidebar HUD fixture compilation failed.' }
 
 # The donor can predate the voxel projection layout used by the current rasterizer.
-$sources = @('src/power.cpp', 'src/radar.cpp', 'src/sidebar.cpp', 'src/xsurface.cpp',
-    'src/techno.cpp', 'src/unit.cpp', 'src/voxlib.cpp',
+$sources = @('src/draw.cpp', 'src/tab.cpp', 'src/power.cpp', 'src/radar.cpp', 'src/revent.cpp', 'src/beacon.cpp', 'src/sidebar.cpp', 'src/xsurface.cpp', 'src/dsurface.cpp',
+    'src/techno.cpp', 'src/unit.cpp', 'src/voxlib.cpp', 'src/tactical.cpp', 'src/cctooltip.cpp', 'src/dsurface.cpp',
     'modern/display/dx11_sprite_raster.cpp', 'modern/display/dx11_voxel_raster.cpp')
 if (Test-Path -LiteralPath "$repo/modern/game/gpu_shroud.cpp") {
     $sources += 'modern/game/gpu_shroud.cpp', 'modern/display/dx11_shroud_mask.cpp', 'modern/shroud_blit.cpp'

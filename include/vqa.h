@@ -7,6 +7,9 @@
 #include "ccfile.h"
 
 #include <vqaplay.h>
+#if defined(YR_X64_DX11)
+namespace YR::Display { struct VqaPlane; }
+#endif
 
 typedef void * (*VQA_SURF_LOCK_CALLBACK) (void);
 typedef bool (*VQA_SURF_UNLOCK_CALLBACK) (void);
@@ -98,6 +101,13 @@ class VQAClass
 		bool Set_Draw_Buffer(void * buffer, int buffer_width, int buffer_height, int x_offset = 0, int y_offset = 0);
 		long Cache_VQA(unsigned long bytes_to_cache);
 
+#if defined(YR_X64_DX11)
+		// Buffered movie playback leaves delta history in VQALib.
+		bool Has_Movie_Buffer() const { return !SurfaceLockCallback && (Config.DrawFlags & VQACFGF_BUFFER); }
+		bool Movie_Plane(YR::Display::VqaPlane& plane) const;
+		void Set_Movie_Palette(const void* bytes, long count);
+		void Movie_Palette_Uploaded() { HasPaletteChanged = false; }
+#endif
 		int Get_Desired_Color_Mode(void);
 		void Set_Primary_Color_Mode(int mode);
 

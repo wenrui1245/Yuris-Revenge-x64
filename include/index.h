@@ -6,6 +6,11 @@
 
 #include "assert.h"
 #include "bsearch.h"
+#if defined(YR_X64_DX11)
+#include "stbuffer.h"
+#include <type_traits>
+namespace YR::Display { void Invalidate_Voxel_Shadow_Index(const void* index); }
+#endif
 
 #ifndef _USERENTRY
 #define _USERENTRY __cdecl
@@ -89,6 +94,12 @@ IndexClass<INDEX, T>::~IndexClass(void)
 template<class INDEX, class T>
 void IndexClass<INDEX, T>::Clear(void)
 {
+#if defined(YR_X64_DX11)
+	// GPU-only shadows do not put dummy RLE entries in the index.
+	if constexpr (std::is_same_v<T, StaticBufferClass::Entry*>) {
+		YR::Display::Invalidate_Voxel_Shadow_Index(this);
+	}
+#endif
 	delete [] IndexTable;
 	IndexTable = 0;
 	IndexCount = 0;

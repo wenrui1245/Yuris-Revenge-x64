@@ -1,0 +1,585 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#define INCLUDE_COM
+#include "always.h"
+#include "display/dx11_page_panels.h"
+#include "display/dx11_frame_renderer.h"
+#include "bitfont.h"
+#include "ccfile.h"
+#include "cd.h"
+#include "draw.h"
+#include "dsurface.h"
+#include "ini.h"
+#include "mixfile.h"
+#include "ownrdraw.h"
+#include "palette.h"
+#include "pk.h"
+#include "progress.h"
+#include "scheme.h"
+#include "ramfile.h"
+#include "srfcache.h"
+#include "game/gpu_page_art.h"
+#include "game/gpu_pause_art.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+
+extern const char Keys[];
+void ODInitMasks();
+void __fastcall ODFillRectTrans(Rect*, Surface*, unsigned short, int);
+namespace OwnerDraw {
+int __fastcall DrawWideText(Surface*, const wchar_t*, LTRBStruct*, BitFont*, unsigned, int, int, int, int, int);
+}
+
+namespace {
+using namespace YR::Display;
+using Microsoft::WRL::ComPtr;
+
+void Check(bool value, const char* stage)
+{
+    if (value) return;
+    std::fprintf(stderr, "FAIL %s\n", stage);
+    std::exit(1);
+}
+
+struct Colors : DSurface {
+    static void Init()
+    {
+        RedRight = 11;
+        RedLeft = 3;
+        GreenRight = 5;
+        GreenLeft = 2;
+        BlueRight = 0;
+        BlueLeft = 3;
+        PrimaryColorMode = COLORMODE_565;
+        ODInitMasks();
+        OwnerDraw::Initialize();
+    }
+};
+
+std::vector<unsigned char> Load(const char* name)
+{
+    CCFileClass file(name);
+    Check(file.Is_Available() && file.Size() > 0, name);
+    std::vector<unsigned char> bytes(file.Size());
+    Check(file.Read(bytes.data(), int(bytes.size())) == int(bytes.size()), name);
+    return bytes;
+}
+
+void Compare(ID3D11Device& device, ID3D11DeviceContext& gpu, Dx11Page& layer,
+    const GamePage& page, Surface& reference)
+{
+    Check(layer.Render(device, gpu, page), "record");
+    ComPtr<ID3D11Resource> resource;
+    layer.View()->GetResource(resource.GetAddressOf());
+    D3D11_BUFFER_DESC desc{};
+    desc.ByteWidth = page.size.cx * page.size.cy * 4;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Buffer> staging;
+    Check(SUCCEEDED(device.CreateBuffer(&desc, nullptr, staging.GetAddressOf())), "staging buffer");
+    gpu.CopyResource(staging.Get(), resource.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    Check(SUCCEEDED(gpu.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "test readback");
+    const auto* result = static_cast<const unsigned*>(mapped.pData);
+    const auto* expected = static_cast<const unsigned short*>(reference.Lock());
+    Check(expected != nullptr, "reference lock");
+    std::vector<unsigned short> replay(page.size.cx * page.size.cy);
+    page.background.Replay(replay.data(), page.size.cx * 2, page.size.cx, page.size.cy);
+    page.overlay.Replay(replay.data(), page.size.cx * 2, page.size.cx, page.size.cy);
+    for (int y = 0; y < page.size.cy; ++y) {
+        for (int x = 0; x < page.size.cx; ++x) {
+            const auto p = y * page.size.cx + x;
+            const auto color = expected[y * (reference.Stride() / 2) + x];
+            if (result[p] != color || (!page.scroll && replay[p] != color)) {
+                std::fprintf(stderr, "at %d,%d original=%04x gpu=%04x fallback=%04x\n",
+                    x, y, color, result[p], replay[p]);
+                std::exit(2);
+            }
+        }
+    }
+    reference.Unlock();
+    gpu.Unmap(staging.Get(), 0);
+}
+
+template<class Draw>
+void Compare_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, Surface& expected,
+    const unsigned short* base, const RECT (&cover)[2], Draw draw)
+{
+    Dx11FrameRenderer frame;
+    constexpr SIZE logical{800, 600}, client{1251, 793};
+    Check(SUCCEEDED(frame.Initialize(device)) && SUCCEEDED(frame.Upload(device, gpu, {base, 800, 600, 1600})),
+        "panel frame");
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = client.cx;
+    desc.Height = client.cy;
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> target, staging;
+    ComPtr<ID3D11RenderTargetView> view;
+    Check(SUCCEEDED(device.CreateTexture2D(&desc, nullptr, target.GetAddressOf()))
+        && SUCCEEDED(device.CreateRenderTargetView(target.Get(), nullptr, view.GetAddressOf())), "target");
+    Check(frame.Draw(gpu, *view.Get(), client.cx, client.cy) && draw(client, logical), "panel owner");
+    desc.BindFlags = 0;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    Check(SUCCEEDED(device.CreateTexture2D(&desc, nullptr, staging.GetAddressOf())), "panel staging");
+    gpu.OMSetRenderTargets(0, nullptr, nullptr);
+    gpu.CopyResource(staging.Get(), target.Get());
+    D3D11_MAPPED_SUBRESOURCE out{};
+    Check(SUCCEEDED(gpu.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &out)), "panel readback");
+    const auto* src = static_cast<const unsigned short*>(expected.Lock());
+    const auto vp = WindowPresentation::Fit_Viewport(client, logical);
+    for (int y = 0; y < client.cy; ++y) {
+        const auto* row = reinterpret_cast<const unsigned*>(static_cast<const unsigned char*>(out.pData) + out.RowPitch * y);
+        for (int x = 0; x < client.cx; ++x) {
+            auto p = WindowPresentation::Map_Viewport_Point(vp, logical, {x, y});
+            unsigned c = !p.inside ? 0 : PtInRect(cover, p.logical) || PtInRect(cover + 1, p.logical)
+                ? 0x3926 : src[p.logical.y * 800 + p.logical.x];
+            unsigned r = c >> 11, g = (c >> 5) & 63, b = c & 31;
+            unsigned rgba = 0xff000000 | ((b << 3 | b >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (r << 3 | r >> 2);
+            if (row[x] != rgba) {
+                std::fprintf(stderr, "panel %d,%d GPU %08x expected %08x\n", x, y, row[x], rgba);
+                std::exit(3);
+            }
+        }
+    }
+    expected.Unlock();
+    gpu.Unmap(staging.Get(), 0);
+}
+
+void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& drawer,
+    SHPStruct* bg, SHPStruct* msg)
+{
+    Check(Pause_Dialog(IDD_OPT_CTRL_SP) && Pause_Dialog(IDD_OPT_CTRL_MP) && Pause_Dialog(IDD_MISSION_ABORT)
+        && Pause_Dialog(IDD_MISSION_LOAD) && Pause_Dialog(IDD_MISSION_DELETE) && Pause_Dialog(IDD_MISSION_SAVE)
+        && !Pause_Dialog(IDD_MAIN_MENU) && Confirmation_Dialog(288) && Confirmation_Dialog(289)
+        && Confirmation_Dialog(IDD_MSGBOX_1) && Confirmation_Dialog(252) && Confirmation_Dialog(269)
+        && Confirmation_Dialog(294) && !Confirmation_Dialog(IDD_OPT_CTRL_SP), "pause dialog selection");
+    PagePanelSet<1> pause, modal;
+    const HWND parent = reinterpret_cast<HWND>(11), popup = reinterpret_cast<HWND>(12);
+    const PauseRegion region{{0, 0, 632, 568}, {117, 73, 519, 439}};
+    const PauseRegion confirmation{{174, 137, 625, 463}, {225, 193, 614, 455}};
+    const RECT none[2]{}, cover[2]{confirmation.bounds, {}};
+    DSurface cache(800, 600, true), expected(800, 600, true);
+    cache.Fill(0);
+    expected.Fill(0);
+    auto record = [&](PagePanelSet<1>& panel, HWND owner, const PauseRegion& mask, SHPStruct* image) {
+        auto* list = panel.Begin(owner, owner, PanelSlot::Preview, mask.bounds, nullptr);
+        Check(list && Record_Pause_Art(*list, mask, drawer, image, owner == popup)
+            && panel.Commit(device, gpu), "pause panel");
+    };
+    record(pause, parent, region, bg);
+    Draw_Shape(expected, drawer, reinterpret_cast<ShapeSet*>(bg), 0, {0, 0}, expected.Get_Rect(), SHAPE_WIN_REL);
+    Pause_Patch(cache, drawer, bg, {}, {}, region.controls);
+    // This selection must survive opening, covering and closing the confirmation.
+    const Rect selection(169, 167, 196, 12);
+    cache.Fill_Rect(selection, 0x7125);
+    expected.Fill_Rect(selection, 0x7125);
+    auto compare = [&](Surface& reference, Surface& base, bool open) {
+        Compare_Panels(device, gpu, reference, static_cast<const unsigned short*>(base.Lock()), none,
+            [&](SIZE client, SIZE logical) {
+                return pause.Draw(gpu, parent, client, logical, open ? cover : none)
+                    && (!open || modal.Draw(gpu, popup, client, logical, none));
+            });
+        base.Unlock();
+    };
+    compare(expected, cache, false);
+    const Rect bounds = Pause_Rect(confirmation.bounds);
+    DSurface under(451, 326, true), composed(800, 600, true), reference(800, 600, true);
+    under.Blit_From(under.Get_Rect(), cache, bounds, false, true);
+    Pause_Modal_Base(under, drawer, bg, region, confirmation.bounds);
+    const POINT origin{bounds.X, bounds.Y};
+    Pause_Patch(under, drawer, msg, origin, origin, confirmation.controls);
+    composed.Blit_From(composed.Get_Rect(), cache, cache.Get_Rect(), false, true);
+    composed.Blit_From(bounds, under, under.Get_Rect(), false, true);
+    reference.Blit_From(reference.Get_Rect(), expected, expected.Get_Rect(), false, true);
+    Draw_Shape(reference, drawer, reinterpret_cast<ShapeSet*>(msg), 0, {0, 0}, bounds, SHAPE_WIN_REL);
+    const Rect button(516, 426, 75, 16);
+    composed.Fill_Rect(button, 0x8b75);
+    reference.Fill_Rect(button, 0x8b75);
+    record(modal, popup, confirmation, msg);
+    compare(reference, composed, true);
+    pause.Release_Device();
+    modal.Release_Device();
+    pause.Release_Device();
+    Check(pause.Owner() == parent && modal.Owner() == popup, "pause retry retains commands");
+    Check(pause.Recreate(device, gpu) && modal.Recreate(device, gpu), "rebuild pause layers");
+    compare(reference, composed, true);
+    // The generic confirmation uses a replaced shell outside its window,
+    // while the transparent pixels inside still expose the selected list.
+    DSurface shell(800, 600, true), shellFrame(800, 600, true);
+    shell.Fill(0x452a);
+    shellFrame.Fill(0x452a);
+    shell.Blit_From(bounds, reference, bounds, false, true);
+    shellFrame.Blit_From(bounds, composed, bounds, false, true);
+    Compare_Panels(device, gpu, shell, static_cast<const unsigned short*>(shellFrame.Lock()), none,
+        [&](SIZE client, SIZE logical) { return modal.Draw(gpu, popup, client, logical, none) != 0; });
+    shellFrame.Unlock();
+    Check(modal.Remove(popup) && modal.Recreate(device, gpu) && !modal.Owner()
+        && !pause.Remove(popup) && pause.Owner() == parent, "close confirmation");
+    compare(expected, cache, false);
+    Check(pause.Remove(parent) && !pause.Owner(), "close pause");
+    std::puts("PASS pause, list selection, modal background and button, return to pause");
+}
+
+void Score_Status(ID3D11Device& device, ID3D11DeviceContext& gpu)
+{
+    constexpr auto host = Score_Pcx_Slot(0xbc6, 0x6d2), ready = Score_Pcx_Slot(0xbc6, 0x6d3);
+    static_assert(host == PanelSlot::ScoreBar && unsigned(ready) == unsigned(host) + 1);
+    static_assert(Score_Text_Slot(0xbc6, 0x6d2) == PanelSlot::Count
+        && Score_Text_Slot(0xbc6, 0x6d3) == PanelSlot::Count
+        && Score_Pcx_Slot(0x108, 0x6d2) == PanelSlot::Count
+        && Score_Pcx_Slot(0xbc6, 0x78f) == PanelSlot::Count
+        && Score_Pcx_Slot(0xbc6, 0x6d4) == PanelSlot::Count);
+    static_assert(Score_Pcx_Slot(0x108, 0x790) == host && Score_Pcx_Slot(0x108, 0x791) == ready
+        && unsigned(Score_Pcx_Slot(0x108, 0x78f)) == unsigned(host) + 2
+        && unsigned(Score_Pcx_Slot(0x108, 0x798)) + 1 == unsigned(PanelSlot::ScoreText));
+    SurfaceCacheClass cache;
+    Check(cache.CachePCX("wolhost.pcx") && cache.CachePCX("wolacpt.pcx"), "co-op PCX input");
+    const HWND owner = reinterpret_cast<HWND>(3014), one = reinterpret_cast<HWND>(1746);
+    const HWND two = reinterpret_cast<HWND>(1747);
+    const std::vector<unsigned short> base(800 * 600, 0x3926);
+    DSurface expected(800, 600, true);
+    expected.Fill(0x3926);
+    Dx11PagePanels panels;
+    auto record = [&](HWND control, PanelSlot slot, const char* filename, int y) {
+        auto* source = cache.GetSurface(filename);
+        Check(source != nullptr, filename);
+        const Rect rect(80, y, source->Get_Width(), source->Get_Height());
+        auto* list = panels.Begin(owner, control, slot, {80, y, 80 + rect.Width, y + rect.Height}, nullptr);
+        Check(list && Page_Bitmap(*list, rect, *source, 0xf81f) && panels.Commit(device, gpu), filename);
+        Check(cache.DrawTrans(rect, expected, *source, static_cast<short>(0xf81f)), "PCX reference");
+        cache.Remove(filename);
+        return rect;
+    };
+    record(one, host, "wolhost.pcx", 160);
+    const auto second = record(two, ready, "wolacpt.pcx", 196);
+    constexpr RECT clear[2]{}, cover[2]{{86, 161, 90, 167}, {85, 200, 90, 204}};
+    auto compare = [&](const RECT (&occlusion)[2], unsigned long long mask) {
+        Compare_Panels(device, gpu, expected, base.data(), occlusion, [&](SIZE client, SIZE logical) {
+            return panels.Draw(gpu, owner, client, logical, occlusion) == mask;
+        });
+    };
+    constexpr auto firstBit = 1ull << unsigned(host), secondBit = 1ull << unsigned(ready);
+    compare(clear, firstBit | secondBit);
+    compare(cover, firstBit | secondBit);
+    Check(panels.Remove(two) && !panels.Remove(two), "co-op ready cleared");
+    expected.Fill_Rect(second, 0x3926);
+    compare(clear, firstBit);
+    Check(panels.Remove(one) && !panels.Owner(), "co-op host cleared");
+    std::puts("PASS co-op host and ready PCX, occlusion, source release and hide");
+}
+
+void Progress_Panel(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& drawer, const char* asset)
+{
+    auto art = Load(asset);
+    ProgressScreenClass progress;
+    progress.Buffer = art.data();
+    progress.GraphicDrawer = &drawer;
+    progress.Field71 = true;
+    ColorScheme colors;
+    colors.HSV = HSVClass(11, 229, 213);
+    const HWND dialog = reinterpret_cast<HWND>(261), locator = reinterpret_cast<HWND>(1593);
+    const HWND preview = reinterpret_cast<HWND>(1128);
+    const RECT cover[2]{};
+    const std::vector<unsigned short> base(800 * 600, 0x3926);
+    DSurface expected(800, 600, true), scratch(800, 600, true);
+    Dx11PagePanels panels;
+    int width, height;
+    progress.Bar_Size(&width, &height);
+    const RECT rect{281, 346, 281 + width, 346 + height};
+    auto* other = panels.Begin(dialog, preview, PanelSlot::Preview, {614, 49, 699, 115}, &scratch);
+    Check(other && panels.Commit(device, gpu), "retain map preview");
+    for (int pct : {0, 1, 51, 100, 0}) {
+        expected.Fill(0x3926);
+        progress.Draw_Bar({281, 346}, pct / 100., &expected, &colors);
+        auto* commands = panels.Begin(dialog, locator, PanelSlot::MapProgress, rect, dialog);
+        Check(commands && !panels.Has_Map_Progress(), "pending map progress");
+        {
+            PageCapture record(&scratch, commands);
+            progress.Draw_Bar({281, 346}, pct / 100., &scratch, &colors);
+        }
+        Check(panels.Commit(device, gpu) && panels.Has_Map_Progress(), "map progress commit");
+        Compare_Panels(device, gpu, expected, base.data(), cover, [&](SIZE client, SIZE logical) {
+            return panels.Draw(gpu, dialog, client, logical, cover) == (1ull | (1ull << unsigned(PanelSlot::MapProgress)));
+        });
+    }
+    Check(panels.Remove(locator) && !panels.Has_Map_Progress() && panels.Has_Preview(dialog, preview, &scratch)
+        && panels.Remove(dialog) && !panels.Owner(), "clear progress without clearing preview");
+    std::printf("PASS %s Draw_Bar 0/1/51/100/0 with preview and cleanup\n", asset);
+}
+
+void Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& drawer)
+{
+    const HWND dialog = reinterpret_cast<HWND>(1), preview = reinterpret_cast<HWND>(2);
+    const HWND campaign = reinterpret_cast<HWND>(3);
+    Dx11PagePanels panels;
+    constexpr RECT cover[2]{{90, 110, 131, 172}, {507, 326, 529, 400}};
+    DSurface expected(800, 600, true), map(19, 23, true);
+    expected.Fill(0x3926);
+    map.Fill(0x2356);
+    map.Put_Pixel({0, 0}, 0xdead);
+    const Rect dest(424, 300, 181, 132);
+    auto* list = panels.Begin(dialog, preview, PanelSlot::Preview, {420, 298, 637, 441}, &map);
+    Check(list && Page_Bitmap(*list, dest, map) && panels.Commit(device, gpu), "preview image");
+    expected.Blit_From(dest, map, map.Get_Rect(), false, false);
+    auto icon = Load("FSALG.SHP");
+    auto* shape = reinterpret_cast<SHPStruct*>(icon.data());
+    const Point2D origin(65, 70);
+    const Rect clip(65, 70, 348, 136);
+    list = panels.Begin(dialog, campaign, PanelSlot::Campaign0, {65, 70, 413, 206}, nullptr);
+    Check(shape->Get_Count() > 1, "campaign animation frames");
+    Check(list && Page_Shape(*list, drawer, shape, origin, clip), "campaign recording");
+    Check(panels.Commit(device, gpu), "campaign commit");
+    Draw_Shape(expected, drawer, (ShapeSet*)shape, 0, {0, 0}, clip, SHAPE_WIN_REL);
+    std::printf("FSALG.SHP %dx%d, frame %dx%d\n", shape->Get_Width(), shape->Get_Height(),
+        shape->GetFrameBounds(0).Width, shape->GetFrameBounds(0).Height);
+    // Retain score textures below the typewriter text, even at the last bit of the mask.
+    auto score = Load("ASCRAMD.SHP");
+    auto* animation = reinterpret_cast<SHPStruct*>(score.data());
+    const Rect animationBox(18, 281, 424, 220);
+    auto* anim = panels.Begin(dialog, reinterpret_cast<HWND>(4), PanelSlot::ScoreAnimation,
+        {18, 281, 442, 501}, nullptr);
+    Check(anim && Page_Shape(*anim, drawer, animation, {18, 281}, animationBox, 1)
+        && panels.Commit(device, gpu), "score animation");
+    Draw_Shape(expected, drawer, (ShapeSet*)animation, 1, {0, 0}, animationBox, SHAPE_WIN_REL);
+    std::printf("ASCRAMD.SHP frame %dx%d at %d,%d\n", animation->GetFrameBounds(1).Width,
+        animation->GetFrameBounds(1).Height, animation->GetFrameBounds(1).X, animation->GetFrameBounds(1).Y);
+    const HWND row = reinterpret_cast<HWND>(5), label = reinterpret_cast<HWND>(6);
+    auto* bar = panels.Begin(dialog, row, PanelSlot::ScoreBar, {32, 310, 51, 333}, nullptr);
+    map.Put_Pixel({2, 3}, 0xf81f);
+    Check(bar && Page_Bitmap(*bar, Rect(32, 310, 19, 23), map, 0xf81f) && panels.Commit(device, gpu), "score bar");
+    expected.Fill_Rect(Rect(32, 310, 19, 23), 0x2356);
+    expected.Put_Pixel({32, 310}, 0xdead);
+    DSurface under(800, 600, true);
+    under.Fill(0x3926);
+    Draw_Shape(under, drawer, (ShapeSet*)animation, 1, {0, 0}, animationBox, SHAPE_WIN_REL);
+    expected.Put_Pixel({34, 313}, under.Get_Pixel({34, 313}));
+    constexpr auto cell = Score_Text_Slot(0x108, 0x3ea);
+    static_assert(unsigned(cell) == 63 && Score_Text_Slot(0x108, 0x6ba) != cell);
+    auto* ink = panels.Begin(dialog, label, cell, {32, 310, 91, 335}, nullptr);
+    auto number = [](Surface& target) {
+        LTRBStruct box{32, 310, 90, 334};
+        OwnerDraw::DrawWideText(&target, L"12425", &box, BitFont::Instance, 0x8339ff, 16, 12, 0, 4, 1);
+    };
+    {
+        PageCapture capture(&under, ink);
+        number(under);
+    }
+    Check(ink && panels.Commit(device, gpu), "score typewriter");
+    number(expected);
+    const std::vector<unsigned short> base(800 * 600, 0x3926);
+    Compare_Panels(device, gpu, expected, base.data(), cover, [&](SIZE client, SIZE logical) {
+        return !panels.Draw(gpu, preview, client, logical, cover)
+            && panels.Draw(gpu, dialog, client, logical, cover) == (3ull | (1ull << unsigned(PanelSlot::ScoreAnimation))
+                | (1ull << unsigned(PanelSlot::ScoreBar)) | (1ull << unsigned(cell)));
+    });
+    Check(!panels.Remove_Preview(&expected) && panels.Remove_Preview(&map)
+        && panels.Remove(campaign) && panels.Remove(label) && panels.Remove(dialog) && !panels.Owner(), "preview teardown");
+    // Dialog 3014 has 10 player cells, 3 status controls, 5 headings and elapsed time.
+    constexpr int coopIds[]{1921, 1922, 1923, 1924, 1925, 1926, 1927, 1928, 1929, 1930,
+        1480, 1802, 1803, 1693, 1694, 1695, 1696, 1931, 1002};
+    std::uint64_t used = 0;
+    for (int id : coopIds) {
+        const auto slot = Score_Text_Slot(3014, id);
+        Check(slot >= PanelSlot::ScoreText && slot < PanelSlot::Count && !(used & (1ull << unsigned(slot))),
+            "unique intermission score slot");
+        used |= 1ull << unsigned(slot);
+    }
+    Check(Score_Text_Slot(3014, 1041) == PanelSlot::Count && Score_Text_Slot(3014, 1042) == PanelSlot::Count
+        && Score_Text_Slot(3014, 1128) == PanelSlot::Count && Score_Text_Slot(264, 1041) != PanelSlot::Count,
+        "co-op controls never claim player score slots");
+    std::puts("PASS score animation, PCX key, typewriter and score cells including co-op");
+    std::puts("PASS campaign, preview, panel scaling, dropdown and tooltip, removal");
+
+    const auto selectMap = reinterpret_cast<HWND>(107), skirmish = reinterpret_cast<HWND>(258);
+    const auto frame1128 = reinterpret_cast<HWND>(1128);
+    auto paint = [&](HWND parent, const void* source) {
+        auto* commands = panels.Begin(parent, frame1128, PanelSlot::Preview, {0, 0, 16, 16}, source);
+        Check(commands && !panels.Has_Preview(parent, frame1128, source), "pending preview");
+        commands->Box(0, 0, 16, 16, 0x1234);
+        Check(panels.Commit(device, gpu), "submit preview");
+    };
+    paint(skirmish, &map);
+    Check(panels.Has_Preview(skirmish, frame1128, &map) && !panels.Has_Preview(selectMap, frame1128, &map)
+        && !panels.Has_Preview(skirmish, campaign, &map) && !panels.Has_Preview(skirmish, frame1128, nullptr)
+        && !panels.Has_Preview(skirmish, frame1128, &expected), "258 parent, then transparent child");
+    Check(panels.Remove(frame1128) && !panels.Has_Preview(skirmish, frame1128, &map), "skip, hide or move");
+    paint(selectMap, &map);
+    paint(selectMap, &expected);
+    Check(!panels.Remove_Preview(&map) && panels.Has_Preview(selectMap, frame1128, &expected)
+        && panels.Remove_Preview(&expected) && !panels.Owner(), "107 child repaint and selection replacement");
+    paint(skirmish, &map);
+    panels = {};
+    Check(!panels.Has_Preview(skirmish, frame1128, &map), "device replacement");
+    std::puts("PASS 258/1128 parent preview, 107/1128 child preview and invalidation");
+}
+
+void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir)
+{
+    CD::Override_Swap(true);
+    RAMFileClass keys(const_cast<char*>(Keys), static_cast<int>(std::strlen(Keys)));
+    INIClass ini;
+    ini.Load(keys);
+    const auto key = ini.Get_PKey(true);
+    MixFileClass langmd((dir + "/LANGMD.MIX").c_str(), &key), language((dir + "/LANGUAGE.MIX").c_str(), &key);
+    MixFileClass expansion((dir + "/EXPANDMD01.MIX").c_str(), &key);
+    MixFileClass md((dir + "/RA2MD.MIX").c_str(), &key), base((dir + "/RA2.MIX").c_str(), &key);
+    MixFileClass ntrl("NTRLMD.MIX", &key), neutral("NEUTRAL.MIX", &key);
+    MixFileClass iso("ISOGENMD.MIX", &key), isobase("ISOGEN.MIX", &key);
+    MixFileClass cachemd("CACHEMD.MIX", &key), cache("CACHE.MIX", &key);
+    MixFileClass localmd("LOCALMD.MIX", &key), local("LOCAL.MIX", &key);
+    MixFileClass conqmd("CONQMD.MIX", &key), conq("CONQUER.MIX", &key);
+    MixFileClass genermd("GENERMD.MIX", &key), generic("GENERIC.MIX", &key);
+    MixFileClass loadmd("LOADMD.MIX", &key), load("LOAD.MIX", &key);
+    MixFileClass sidemd("SIDEC01MD.MIX", &key), side("SIDEC01.MIX", &key);
+    Colors::Init();
+    BitText text;
+    BitText::Instance = &text;
+    Check(BitFont::Instance && BitFont::Instance->InternalPTR, "GAME.FNT");
+    Dx11Page layer;
+    Check(!layer.Begin(device, {0, 600}), "empty page");
+    GamePage page;
+    page.size = {800, 600};
+    Check(layer.Begin(device, page.size), "page shader");
+    DSurface original(800, 600, true), scratch(800, 600, true);
+    const Rect screen = original.Get_Rect();
+    auto palette = Load("MPLSU.PAL");
+    for (auto& c : palette) c <<= 2;
+    PaletteClass pal(palette.data());
+    ConvertClass drawer(pal, pal, original);
+    auto pauseArt = Load("BKGDMD.SHP"), dialogArt = Load("PUDLGBGA.SHP");
+    auto* bg = reinterpret_cast<SHPStruct*>(pauseArt.data());
+    auto* msg = reinterpret_cast<SHPStruct*>(dialogArt.data());
+    std::printf("BKGDMD.SHP %dx%d PUDLGBGA.SHP %dx%d\n", bg->Get_Width(), bg->Get_Height(),
+        msg->Get_Width(), msg->Get_Height());
+    Pause_Panels(device, gpu, drawer, bg, msg);
+    Panels(device, gpu, drawer);
+    Score_Status(device, gpu);
+    Progress_Panel(device, gpu, drawer, "PROGBAR2.SHP");
+    Progress_Panel(device, gpu, drawer, "SPLDBR.SHP");
+    auto back = Load("LS800USTATES.SHP");
+    auto bar = Load("PROGBARM.SHP");
+    auto* art = reinterpret_cast<SHPStruct*>(back.data());
+    auto* progress = reinterpret_cast<SHPStruct*>(bar.data());
+    original.Fill(0x1bef);
+    page.background.Box(0, 0, 800, 600, 0x1bef);
+    Draw_Shape(original, drawer, (ShapeSet*)art, 0, {0, 0}, screen, SHAPE_WIN_REL);
+    Check(Page_Shape(page.background, drawer, art, {0, 0}, screen), "loading image");
+    Rect shade(9, 153, 407, 128);
+    ODFillRectTrans(&shade, &original, 0, 159);
+    Page_Box(page.background, shade, 159, PageCommands::Shade);
+    auto print = [](Surface& surface) {
+        LTRBStruct box{16, 161, 215, 210};
+        OwnerDraw::DrawWideText(&surface, L"Loading 30%  \r\nWrap clipped briefing   1234567890",
+            &box, BitFont::Instance, 0x95e9a7, 2, 12, 0, 0, 0);
+    };
+    print(original);
+    {
+        PageCapture capture(&scratch, &page.background);
+        print(scratch);
+    }
+    Check(!PageCapture::current && page.background.runs.size() < page.background.ops.size(), "batch letters");
+    DSurface map(7, 3, true);
+    map.Fill(0x55a7);
+    map.Put_Pixel({3, 1}, 0xffff);
+    const Rect image(506, 401, 211, 137);
+    original.Blit_From(image, map, map.Get_Rect(), false, false);
+    Check(Page_Bitmap(page.background, image, map), "preview");
+    Compare(device, gpu, layer, page, original);
+    for (int pct : {0, 1, 33, 99, 100, 12}) {
+        page.overlay.Clear();
+        scratch.Blit_From(original);
+        Rect bounds = progress->GetFrameBounds(0);
+        const Rect border(40, 320, bounds.Width + 6, bounds.Height + 6);
+        scratch.Draw_Rect(border, 0xbdef);
+        Page_Box(page.overlay, border, 0xbdef, PageCommands::Outline);
+        Rect clip(43, 323, bounds.Width * pct / 100, bounds.Height);
+        Draw_Shape(scratch, drawer, (ShapeSet*)progress, 0, {0, 0}, clip, SHAPE_WIN_REL);
+        Check(Page_Shape(page.overlay, drawer, progress, clip.Top_Left(), clip), "clipped bar");
+        Compare(device, gpu, layer, page, scratch);
+    }
+    layer = {};
+    Check(!layer.View() && layer.Begin(device, page.size), "restore device objects");
+    Compare(device, gpu, layer, page, scratch);
+    layer.Reset_Page();
+    Check(!layer.View() && !layer.Render(device, gpu, page), "close");
+    std::puts("PASS loading artwork, GAME.FNT, dim, preview, progress, fallback and device resources");
+
+    auto logo = Load("GLSLMD.SHP");
+    auto* gls = reinterpret_cast<SHPStruct*>(logo.data());
+    const Point2D position((800 - gls->Get_Width()) / 2, (600 - gls->Get_Height()) / 2);
+    GamePage splash;
+    splash.type = PageType::Startup;
+    splash.size = page.size;
+    Check(layer.Begin(device, splash.size), "startup page");
+    original.Fill(0);
+    Draw_Shape(original, drawer, (ShapeSet*)gls, 0, position, screen);
+    print(original);
+    Page_Box(splash.background, screen, 0);
+    Check(Page_Shape(splash.background, drawer, gls, position, screen), "startup art");
+    {
+        PageCapture capture(&scratch, &splash.background);
+        print(scratch);
+    }
+    Compare(device, gpu, layer, splash, original);
+    layer.Reset_Page();
+    std::puts("PASS GLSLMD.SHP centered startup page and text");
+
+    GamePage credits;
+    credits.type = PageType::Credits;
+    credits.size = {257, 117};
+    DSurface lines(257, 117, true), visible(257, 117, true);
+    Check(layer.Begin(device, credits.size), "credits resource");
+    for (int tick = 0; tick < 38; ++tick) {
+        const bool fresh = tick == 0 || tick == 24;
+        if (tick == 24) {
+            layer = {};
+            Check(layer.Begin(device, credits.size), "restore credits");
+        }
+        credits.Begin_Credits(fresh);
+        lines.Fill(0);
+        auto draw = [&](Surface& output) {
+            LTRBStruct bounds{7, 98 - tick * 2, 220, 116};
+            OwnerDraw::DrawWideText(&output, L"Studio Team", &bounds, BitFont::Instance, 0x80ffff, 1, 0, 0, 0, 0);
+            LTRBStruct top{7, 32 - tick * 2, 220, 116};
+            OwnerDraw::DrawWideText(&output, L"Lead", &top, BitFont::Instance, 0x80ffff, 2, 0, 0, 0, 0);
+        };
+        draw(lines);
+        {
+            PageCapture capture(&visible, &credits.background);
+            draw(visible);
+        }
+        credits.Fade_Credits();
+        for (int y = 0; y < 32; ++y) {
+            Rect top(0, y, 257, 1), bottom(0, 116 - y, 257, 1);
+            ODFillRectTrans(&top, &lines, 0, (std::min)(255, 256 - y * 8));
+            ODFillRectTrans(&bottom, &lines, 0, (std::min)(255, 256 - y * 8));
+        }
+        if (fresh) visible.Blit_From(lines);
+        else {
+            Rect top(0, 0, 257, 34), bottom(0, 83, 257, 34);
+            visible.Blit_From(top, lines, top);
+            visible.Blit_From(Rect(0, 32, 257, 51), visible, Rect(0, 34, 257, 51));
+            visible.Blit_From(bottom, lines, bottom);
+        }
+        Compare(device, gpu, layer, credits, visible);
+    }
+    std::puts("PASS credits scroll, two 32-row fades, band seams and restart");
+}
+} // namespace
+
+int main(int argc, char** argv)
+{
+    Check(argc == 3, "driver and MIX directory");
+    const bool hardware = std::strcmp(argv[1], "hardware") == 0;
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    const auto hr = D3D11CreateDevice(nullptr, hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP,
+        nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf());
+    if (hardware && FAILED(hr)) return 77;
+    Check(SUCCEEDED(hr), "device");
+    Test(*device.Get(), *context.Get(), argv[2]);
+}

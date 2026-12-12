@@ -29,7 +29,7 @@ class Dx11MenuPaint {
     static_assert(sizeof(Geometry) == 64);
 
     std::unordered_map<HWND, Batch> batches;
-    Chain controls[3]{};
+    Chain controls[4]{};
     Ptr<ID3D11VertexShader> vertex;
     Ptr<ID3D11PixelShader> pixel;
     Ptr<ID3D11Buffer> geometry;
@@ -62,11 +62,32 @@ class Dx11MenuPaint {
     }
 
 public:
+    // Intrusive links refer to the map's nodes. Only a move may transfer
+    // the device resources, since copying the links would alias the old UI.
+    Dx11MenuPaint() = default;
+    Dx11MenuPaint(const Dx11MenuPaint&) = delete;
+    Dx11MenuPaint& operator=(const Dx11MenuPaint&) = delete;
+    Dx11MenuPaint(Dx11MenuPaint&&) = default;
+    Dx11MenuPaint& operator=(Dx11MenuPaint&&) = default;
+
     bool Empty() const noexcept { return batches.empty(); }
+    bool Has_Backdrop() const noexcept { return controls[3].head != nullptr; }
+    bool Replace(ID3D11DeviceContext& context, HWND window, const MenuPaint& paint, MenuPlane plane)
+    {
+        // A dialog change keeps the same device. Share its compiled shaders
+        // and constants until the replacement upload has committed.
+        Dx11MenuPaint next;
+        next.vertex = vertex;
+        next.pixel = pixel;
+        next.geometry = geometry;
+        if (!next.Set(context, window, paint, plane)) return false;
+        *this = std::move(next);
+        return true;
+    }
     void Clear() noexcept
     {
         batches.clear();
-        controls[0] = controls[1] = controls[2] = {};
+        controls[0] = controls[1] = controls[2] = controls[3] = {};
     }
 
     bool Remove(HWND window) noexcept
@@ -80,7 +101,8 @@ public:
 
     bool Set(ID3D11DeviceContext& context, HWND window, const MenuPaint& paint, MenuPlane plane)
     {
-        if (!window || paint.failed || unsigned(plane) > 2 || paint.quads.size() > MenuPaint::MaxQuads
+        if (!window || paint.failed || unsigned(plane) > 3 || paint.alpha < -1 || paint.alpha > 255
+            || paint.quads.size() > MenuPaint::MaxQuads
             || paint.bytes.size() > MenuPaint::MaxBytes) return false;
         if (paint.quads.empty()) {
             Remove(window);
@@ -88,7 +110,7 @@ public:
         }
         auto it = batches.find(window);
         if (it == batches.end() && batches.size() >= 128) return false;
-        const UINT header = 4 + UINT(paint.quads.size() * sizeof(MenuPaint::Quad));
+        const UINT header = 24 + UINT(paint.quads.size() * sizeof(MenuPaint::Quad));
         const UINT required = header + UINT(paint.bytes.size());
         Batch fresh;
         auto& destination = it == batches.end() ? fresh : it->second;
@@ -113,7 +135,9 @@ public:
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (FAILED(context.Map(upload.data.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
         *static_cast<UINT*>(mapped.pData) = header;
-        std::memcpy(static_cast<char*>(mapped.pData) + 4, paint.quads.data(), header - 4);
+        static_cast<UINT*>(mapped.pData)[1] = UINT(paint.alpha + 1);
+        std::memcpy(static_cast<char*>(mapped.pData) + 8, &paint.dim, 16);
+        std::memcpy(static_cast<char*>(mapped.pData) + 24, paint.quads.data(), header - 24);
         if (!paint.bytes.empty()) std::memcpy(static_cast<char*>(mapped.pData) + header, paint.bytes.data(), paint.bytes.size());
         context.Unmap(upload.data.Get(), 0);
         if (it == batches.end()) it = batches.try_emplace(window).first;
@@ -131,9 +155,10 @@ public:
         return true;
     }
 
-    unsigned Draw(ID3D11DeviceContext& context, SIZE logical, RECT viewport, const RECT (&cover)[2]) const
+    unsigned Draw(ID3D11DeviceContext& context, SIZE logical, RECT viewport, const RECT (&cover)[2],
+        bool backdrop = false) const
     {
-        if (Empty()) return 0;
+        if (backdrop ? !Has_Backdrop() : (!controls[0].head && !controls[1].head && !controls[2].head)) return 0;
         Ptr<ID3D11VertexShader> restore;
         context.VSGetShader(restore.GetAddressOf(), nullptr, nullptr);
         context.VSSetShader(vertex.Get(), nullptr, 0);
@@ -147,7 +172,7 @@ public:
         // each paint to combine the draws would also require a full UI walk.
         auto draw = [&](unsigned plane) {
             if (!controls[plane].head) return;
-            g.plane = plane;
+            g.plane = backdrop ? 0 : plane;
             context.UpdateSubresource(geometry.Get(), 0, nullptr, &g, 0, 0);
             for (auto* b = controls[plane].head; b; b = b->next) {
                 context.VSSetShaderResources(0, 1, b->view.GetAddressOf());
@@ -155,9 +180,12 @@ public:
                 context.DrawInstanced(6, b->count, 0, 0);
             }
         };
-        draw(0);
-        draw(1);
-        draw(2);
+        if (backdrop) draw(3);
+        else {
+            draw(0);
+            draw(1);
+            draw(2);
+        }
         ID3D11ShaderResourceView* noView{};
         ID3D11Buffer* noBuffer{};
         context.VSSetShaderResources(0, 1, &noView);
@@ -165,7 +193,7 @@ public:
         context.VSSetConstantBuffers(0, 1, &noBuffer);
         context.PSSetConstantBuffers(0, 1, &noBuffer);
         context.VSSetShader(restore.Get(), nullptr, 0);
-        return MenuPaintDrawn;
+        return backdrop ? MenuBackdropDrawn : MenuPaintDrawn;
     }
 
 private:
@@ -185,7 +213,7 @@ struct Vertex {
 };
 Vertex VS(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     Vertex o;
-    uint i = 1 + 12 * instance;
+    uint i = 6 + 12 * instance;
     o.bounds = int4(src[i], src[i+1], src[i+2], src[i+3]);
     o.image = uint4(src[i+4], src[0] + src[i+5], src[i+6], src[i+7]);
     o.style = uint4(src[i+8], src[i+9], src[i+10], src[i+11]);
@@ -199,18 +227,73 @@ Vertex VS(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
 }
 bool Inside(int2 p, int4 r) { return all(p >= r.xy) && all(p < r.zw); }
 uint ByteAt(uint address) { return (src[address >> 2] >> ((address & 3u) * 8u)) & 255u; }
+uint Tint(uint pixel, uint color, uint alpha) {
+    uint3 mask = uint3(0xf800,0x07e0,0x001f);
+    uint3 result = ((((pixel & mask) * (255u - alpha))
+        + ((color & mask) * alpha)) >> 8) & mask;
+    return result.r | result.g | result.b;
+}
 float4 PS(Vertex v) : SV_TARGET {
     uint2 client = uint2(v.position.xy) - origin;
     int2 p = int2(((client * 2u + 1u) * logical) / (2u * extent));
     if ((plane == 0 && Inside(p,drop)) || (plane < 2 && Inside(p,tip))) discard;
     uint2 q = uint2(p - v.bounds.xy);
+    uint2 size = uint2(v.bounds.zw - v.bounds.xy);
     uint color = v.style.x;
     if (v.image.x == 1) {
         uint x = q.x + v.image.w;
         uint bits = ByteAt(v.image.y + v.image.z * q.y + (x >> 3));
         if (!(bits & (128u >> (x & 7u)))) discard;
+    } else if (v.image.x == 2 || v.image.x == 3 || (v.image.x >= 5 && v.image.x <= 7)) {
+        uint2 wh = v.style.yz;
+        uint2 xy = v.image.x != 3 ? q * wh / size : (q + (max(size, wh) - size) / 2u) % wh;
+        if (v.image.x == 5) {
+            xy = q * uint2(v.image.w & 65535u, v.image.w >> 16) / size;
+            if (any(xy >= wh)) discard;
+        }
+        uint address = v.image.y + xy.y * v.image.z + 2u * xy.x;
+        color = ByteAt(address) | (ByteAt(address + 1u) << 8);
+        if (v.image.x <= 3 && color == v.style.w) discard;
+        if (v.image.x != 5 && v.image.w != 0) color = Tint(color,v.style.x,v.image.w - 1u);
+        if (v.image.x == 6) {
+            uint2 d = size - q - 1u;
+            uint i = min(min(q.x,q.y),min(d.x,d.y));
+            uint light = v.style.w & 256u ? 0u : 65535u;
+            uint alpha = v.style.w & 255u;
+            if (i < 2) {
+                if (q.y == i && d.x > i) color = Tint(color,light,alpha);
+                if (d.y == i) color = Tint(color,65535u - light,alpha);
+                if (q.x == i && q.y > i) color = Tint(color,light,alpha);
+                if (d.x == i && d.y > i) color = Tint(color,65535u - light,alpha);
+            }
+        } else if (v.image.x == 7) {
+            if (v.style.w > 1) color = Tint(color,0,v.image.w - 1u);
+            if (v.style.w > 2) color = Tint(color,0,v.image.w - 1u);
+        }
+    } else if (v.image.x == 9) {
+        if (q.y < 3u || q.y >= 9u) {
+            uint under = v.style.w;
+            if (under == 0xffffffffu) {
+                uint address = v.image.y + q.y * v.image.z + 2u * q.x;
+                under = ByteAt(address) | (ByteAt(address + 1u) << 8);
+                if (v.image.w != 0) under = Tint(under,0,v.image.w - 1u);
+            }
+            color = Tint(under,color,((255u * (q.x + 1u)) / 32u) & 255u);
+        }
+    } else if (v.image.x == 8) {
+        uint index = ByteAt(v.image.y + q.y * v.image.z + q.x);
+        if (!index) discard;
+        uint address = v.image.y - v.image.w + index * 2u;
+        color = ByteAt(address) | (ByteAt(address + 1u) << 8);
+    } else if (v.image.x == 4) {
+        uint2 d = size - q - 1u;
+        uint i = min(min(q.x,q.y),min(d.x,d.y));
+        if (i >= 2 || (q.y == i && q.x >= v.image.z && q.x < v.image.w && d.x > i)) discard;
+        if ((q.x == i && d.y == i) || (q.y == i && d.x == i)) color = v.style.z;
+        else color = ((q.x == i || q.y == i) == (i == 0)) ? v.style.x : v.style.y;
     }
     uint3 rgb = uint3(color >> 11, (color >> 5) & 63u, color & 31u);
+    if (src[1] && Inside(p,int4(src[2],src[3],src[4],src[5]))) rgb = (rgb * (256u - src[1])) >> 8;
     rgb = (rgb << uint3(3,2,3)) | (rgb >> uint3(2,4,2));
     return float4(float3(rgb) / 255.0f, 1.0f);
 }

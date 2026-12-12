@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_pause_art.h"
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
 #endif
@@ -3214,8 +3217,47 @@ Rect __fastcall Get_Title_Screen_Area(void);
 int DAT_00B0FADC;
 int DAT_00B0F9E4;
 
+#if defined(YR_X64_DX11)
+static SHPStruct* Pause_Image()
+{
+	return VideoModeWidth == 640 ? DAT_00B0FAD4 : VideoModeWidth == 800 ? DAT_00B0FAC8 : DAT_00B0FA50;
+}
+
+void YR::Display::Restore_Pause_Modal_Base(Surface& surface, RECT area)
+{
+	PauseRegion region{};
+	if (Pause_Underlay(region) && DAT_00B0FC0C && Pause_Image() && FUN_0072F530())
+		Pause_Modal_Base(surface, *FUN_0072F530(), Pause_Image(), region, area);
+}
+
+static bool Pause_Background(HWND dialog, int type, Surface& surface, const Rect& area)
+{
+	using namespace YR::Display;
+	if (!Pause_Dialog(type) || area.X || area.Y || area.Width != VideoModeWidth || area.Height != VideoModeHeight
+		|| DAT_00B0FC30->X || DAT_00B0FC30->Y || !Pause_Image() || !FUN_0072F530()) return false;
+
+	// The footer and right button strip have separate SHPs and child controls.
+	PauseRegion region{{0, 0, (std::min)(DAT_00B0FC34->X, DAT_00B0FC30->Width),
+		(std::min)(DAT_00B0FC58->Y, DAT_00B0FC30->Height)}};
+	if (!Pause_Control_Area(dialog, type, region.controls)) return false;
+	IntersectRect(&region.controls, &region.controls, &region.bounds);
+	auto* list = Begin_Pause_Art(dialog, region, false);
+	auto& colors = *FUN_0072F530();
+	auto* art = Pause_Image();
+	if (!list || !Record_Pause_Art(*list, region, colors, art, false) || !Show_Pause_Art(false)) return false;
+	Pause_Patch(surface, colors, art, {}, {}, region.controls);
+	Pause_Patch(surface, colors, art, {}, {}, {region.bounds.right, 0, area.Width, region.bounds.bottom});
+	Pause_Patch(surface, colors, art, {}, {}, {0, region.bounds.bottom, area.Width, area.Height});
+	return true;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0072F540
+#if defined(YR_X64_DX11)
+void __fastcall FUN_0072F540(Surface * surface, Rect const * area, bool flag, HWND dialog, int type)
+#else
 void __fastcall FUN_0072F540(Surface * surface, Rect const * area, bool flag)
+#endif
 {
 	if (!DAT_00B0FC0C) {
 		FUN_0072F270();
@@ -3224,6 +3266,12 @@ void __fastcall FUN_0072F540(Surface * surface, Rect const * area, bool flag)
 	Point2D pt(0, 0);
 	pt.X = DAT_00B0FC30->X;
 	pt.Y = DAT_00B0FC30->Y;
+#if defined(YR_X64_DX11)
+	if (!Pause_Background(dialog, type, *surface, *area)) {
+		YR::Display::Clear_Pause_Art(dialog, false);
+		Draw_Shape(*surface, *FUN_0072F530(), (ShapeSet const *)Pause_Image(), 0, pt, *area, SHAPE_WIN_REL);
+	}
+#else
 	if (VideoModeWidth == 0x280) {
 		Draw_Shape(*surface, *FUN_0072F530(), (ShapeSet const *)DAT_00B0FAD4, 0, pt, *area, SHAPE_WIN_REL);
 	} else if (VideoModeWidth == 0x320) {
@@ -3231,6 +3279,7 @@ void __fastcall FUN_0072F540(Surface * surface, Rect const * area, bool flag)
 	} else {
 		Draw_Shape(*surface, *FUN_0072F530(), (ShapeSet const *)DAT_00B0FA50, 0, pt, *area, SHAPE_WIN_REL);
 	}
+#endif
 	pt.X = DAT_00B0FC34->X;
 	pt.Y = DAT_00B0FC34->Y;
 	Draw_Shape(*surface, *OwnerDraw::GetSideButtonConvert(), (ShapeSet const *)DAT_00B0FB08, 0, pt, *area, SHAPE_WIN_REL);

@@ -5,15 +5,34 @@
 #define INCLUDE_COM
 #include "always.h"
 #include "geometry.h"
+#include "_rect.h"
+#include "globals.h"
+#include "goptions.h"
+#include "ionblast.h"
+#include "_rules.h"
+#include "rules.h"
+#include "scenario.h"
+#include "infantry.h"
+#include "wave.h"
+#include "weapon.h"
+#include "tactical.h"
+extern Rect TacticalDimensions;
+static bool failReplayAllocation = false;
+#define YR_DX11_REPLAY_CHECK
 #include "game/gpu_sprite_batch.cpp"
+#undef YR_DX11_REPLAY_CHECK
 #endif
 #include "../dx11_sprite_raster.h"
+#include "../dx11_scene_effects.h"
 
 #include <d3d11.h>
 #include <d3d11_1.h>
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <bit>
+#include <cmath>
+#include <xmmintrin.h>
 #include <array>
 #include <cstdio>
 #include <cstring>
@@ -22,6 +41,7 @@
 
 namespace YR::Display {
 void Set_Native_Scene_Plane_Checks(void (*upload)(unsigned bytes) noexcept, bool (*allocate)() noexcept) noexcept;
+void Set_Terrain_Stream_Check(void (*upload)(unsigned bytes) noexcept) noexcept;
 }
 
 namespace {
@@ -42,7 +62,7 @@ constexpr auto tables = [] {
     return table;
 }();
 
-std::array<unsigned, 6> uploads{};
+std::array<unsigned, 3 * 64> uploads{};
 unsigned uploadCount = 0;
 unsigned allocationCount = 0;
 unsigned allocationLimit = 3;
@@ -274,6 +294,93 @@ int CheckAlphaSwitch(Device& owner)
     return CheckRender(raster, owner, scene, scene.Native({4, 3}), {}, "resident CPU alpha");
 }
 
+int CheckTerrainStream(Device& owner)
+{
+    Dx11SpriteRaster raster;
+    Scene scene(19, 11, 0x4532);
+    auto input = scene.Native({1});
+    input.planes.terrain = {1, 1, 1, unsigned(tables.size())};
+    constexpr unsigned original = sizeof(rows) + sizeof(bytes) + sizeof(tables);
+    constexpr unsigned suffix = sizeof(SpriteRasterRow) + 2 * sizeof(unsigned);
+    static unsigned uploaded;
+    Set_Terrain_Stream_Check([](unsigned n) noexcept { uploaded += n; });
+    const auto render = [&](unsigned expected, const char* stage) {
+        uploaded = 0;
+        auto* view = raster.Render(*owner.device.Get(), *owner.context.Get(), input);
+        if (!view || uploaded != expected) return Fail(stage, "terrain stream byte count");
+        return CheckPixels(owner, *view, scene, stage);
+    };
+    if (render(original, "upload first terrain stream")) return 1;
+    --scene.command.x;
+    if (render(0, "move without transferring terrain data")) return 1;
+    std::array moreRows{rows.front(), rows.front()};
+    std::array moreBytes{1u, 0u};
+    auto moreTables = std::vector<unsigned>(tables.begin(), tables.end());
+    moreTables.push_back(0);
+    input.rows = moreRows;
+    input.bytes = moreBytes;
+    input.tables = moreTables;
+    if (render(suffix, "grow buffers preserving old prefix") ||
+        render(suffix, "transient suffix remains mutable")) return 1;
+    input.planes.terrain = {1, 2, 2, unsigned(moreTables.size())};
+    if (render(suffix, "extend immutable prefix") || render(0, "reuse extended prefix")) return 1;
+    input.planes.terrain.id = 2;
+    if (render(original + suffix, "replace stream in same storage")) return 1;
+    ++input.planes.terrain.rows;
+    if (raster.Render(*owner.device.Get(), *owner.context.Get(), input))
+        return Fail("invalid stream", "accepted out of bounds prefix");
+    input.planes.terrain = {};
+    if (render(original + suffix, "untracked foreground")) return 1;
+    Set_Terrain_Stream_Check(nullptr);
+    return 0;
+}
+
+int CheckScroll(Device& owner)
+{
+    Dx11SpriteRaster raster;
+    Scene scene(19, 11, 0x3520);
+    const auto full = scene.PlaneBytes();
+    scene.alpha[7 * 19 + 14] = 17;
+    if (CheckRender(raster, owner, scene, scene.Native({1}), {full, full, full}, "initial pan baseline")) return 1;
+    const auto pan = [&](NativeSceneChanges change) {
+        const auto old = scene;
+        const auto& m = change.scroll;
+        for (unsigned y = m.source.top; y < m.source.bottom; ++y) {
+            for (unsigned x = m.source.left; x < m.source.right; ++x) {
+                const auto dx = m.x + x - m.source.left, dy = m.y + y - m.source.top;
+                scene.color[dy * scene.stride + dx] = old.color[y * scene.stride + x];
+                scene.depth[dy * scene.width + dx] = old.depth[y * scene.width + x];
+                scene.alpha[dy * scene.width + dx] = old.alpha[y * scene.width + x];
+            }
+        }
+        return scene.Native(change);
+    };
+    NativeSceneChanges move{2, 1};
+    move.scroll = {{1, 1, 16, 9}, 4, 3, ScenePlaneScroll::All};
+    allocationLimit = 0;
+    if (CheckRender(raster, owner, scene, pan(move), {full, full, full}, "scratch allocation fallback")) return 1;
+    allocationLimit = 3;
+    move = {3, 2};
+    move.scroll = {{4, 3, 19, 11}, 1, 1, ScenePlaneScroll::All};
+    if (CheckRender(raster, owner, scene, pan(move), {}, "reverse scroll") ||
+        CheckAllocations(1, "first scratch") ||
+        CheckRender(raster, owner, scene, scene.Native(move), {}, "do not scroll twice")) return 1;
+    move = {4, 3, {5, 3, 6, 4}};
+    move.scroll = {{1, 1, 16, 9}, 4, 3, ScenePlaneScroll::All};
+    auto input = pan(move);
+    scene.color[3 * scene.stride + 5] = 0xdead;
+    if (CheckRender(raster, owner, scene, input, {2}, "apply CPU edit after scroll") ||
+        CheckAllocations(0, "reused scroll scratch")) return 1;
+    move = {6, 5};
+    move.scroll = {{4, 3, 19, 11}, 1, 1, ScenePlaneScroll::All};
+    if (CheckRender(raster, owner, scene, pan(move), {full, full, full}, "missed pan rebuild")) return 1;
+    move.scroll.x = 9;
+    uploadCount = 0;
+    if (raster.Render(*owner.device.Get(), *owner.context.Get(), scene.Native(move)) || uploadCount)
+        return Fail("scroll bounds", "invalid destination accepted");
+    return 0;
+}
+
 int CheckTerrainExtra(Device& owner)
 {
     Dx11SpriteRaster raster;
@@ -399,9 +506,11 @@ int CheckPublication(Device& owner)
         std::copy_n(scene.color.data() + y * scene.stride, w, pixels + y * (source->Stride() / 2));
     source->Unlock();
     unsigned revision = 0;
-    const auto check = [&](const char* stage, std::initializer_list<unsigned> expected, bool submit = true) {
+    const auto check = [&](const char* stage, std::initializer_list<unsigned> expected, bool submit = true,
+                           Point2D motion = {0, 0}) {
         Clear_Batch();
         batch.frameActive = true;
+        Set_Scene_Pan(motion.X, motion.Y);
         if (!Try_Queue_Spark(*source, scene.command.x, scene.command.y, SpriteZ, 255, 0, 0))
             return Fail(stage, "queue spark");
         {
@@ -410,6 +519,8 @@ int CheckPublication(Device& owner)
             copy.Commit();
         }
         if (published.commands.size() != 1) return Fail(stage, "publish command");
+        if ((motion.X || motion.Y) && published.changes.scroll.planes != ScenePlaneScroll::All)
+            return Fail(stage, "missing scene plane movement");
         Clear_Batch();
         batch.frameActive = false;
         for (int y = 0; y < h; ++y) {
@@ -418,7 +529,12 @@ int CheckPublication(Device& owner)
                 scene.alpha[y * w + x] = y ? *reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({x, y - 1})) : 127;
             }
         }
-        if (published.depth != scene.depth || published.alpha != scene.alpha) return Fail(stage, "ring snapshot differs");
+        const bool allFar = std::ranges::all_of(scene.depth, [](unsigned z) { return z == 0xffffu; });
+        if (allFar ? !published.depth.empty() : published.depth != scene.depth)
+            return Fail(stage, "expected implicit far depth or exact live occluders");
+        const bool neutral = std::ranges::all_of(scene.alpha, [](unsigned a) { return a == 127; });
+        if (neutral ? !published.alpha.empty() : published.alpha != scene.alpha)
+            return Fail(stage, "expected implicit neutral alpha or exact live samples");
         if (!submit) return 0;
         SpriteLockScope lock(dest.get());
         const auto* color = dest->Lock();
@@ -433,7 +549,8 @@ int CheckPublication(Device& owner)
         return result;
     };
     const auto full = scene.PlaneBytes();
-    if (check("publish clear ring", {full, full}) || check("reuse clear ring", {})) return 1;
+    if (check("publish clear ring", {full}) || published.depth.capacity() || published.alpha.capacity() ||
+        CheckAllocations(1, "only color for clear Z and alpha") || check("reuse clear ring", {})) return 1;
     const auto paint = [&](int x, int y, unsigned short value) {
         scene.color[y * scene.stride + x] = value;
         return source->Put_Pixel({x, y}, value);
@@ -456,7 +573,7 @@ int CheckPublication(Device& owner)
     if (check("zero alpha suppresses spark", {2})) return 1;
     *reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({scene.command.x, scene.command.y - 1})) = 56;
     if (check("dim spark at wrapped alpha", {2})) return 1;
-    if (!alpha.Fill(127) || check("restore sparse alpha", {2, 2, 2})) return 1;
+    if (!alpha.Fill(127) || check("restore sparse alpha", {})) return 1;
     if (Clear_Depth_Rows(z.Get_Buffer_Offset({0, 0}), ring) != ring.Height)
         return Fail("pan", "clear prefix missed the wrap");
     z.Set(z.Get_Buffer_Offset({scene.command.x, scene.command.y - 1}), 1, 99);
@@ -479,6 +596,26 @@ int CheckPublication(Device& owner)
     if (check("remove both occluders", {})) return 1;
     z.Set(z.Get_Buffer_Offset({w - 1, h - 2}), 1, 0);
     if (check("last depth sample", {2})) return 1;
+    for (int y = 1; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            *reinterpret_cast<unsigned short*>(z.Get_Buffer_Offset({x, y - 1})) = 200 + y * w + x;
+            *reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({x, y - 1})) = 20 + x + y;
+        }
+    }
+    if (check("seed two independent physical rings", {w * (h - 1) * 2, w * (h - 1) * 2})) return 1;
+    const auto previous = scene;
+    z.Pan(-3, -1, 0xffff);
+    alpha.Pan(-3, -1, 127);
+    for (int y = 2; y < h; ++y)
+        for (int x = 3; x < w; ++x)
+            if (!paint(x, y, previous.color[(y - 1) * previous.stride + x - 3])) return 1;
+    if (!paint(6, 2, 0x9421)) return 1;
+    if (CanClearRect(owner)) {
+        if (check("diagonal pan preserves edits, ring origins and top border",
+            {2, 134, 66}, true, {3, 1})) return 1;
+    } else if (check("diagonal pan without ClearView",
+        {2, 134, 66, 134, 66}, true, {3, 1})) return 1;
+    if (!alpha.Fill(127) || !z.Fill(0xffff) || check("clear shifted rings", {})) return 1;
     Clear_Batch();
     z.Fill(1);
     const auto* replay = static_cast<const unsigned short*>(dest->Lock());
@@ -486,7 +623,7 @@ int CheckPublication(Device& owner)
     const auto pixel = replay[scene.command.y * (dest->Stride() / 2) + scene.command.x];
     dest->Unlock();
     if (pixel != Unlit || !published.commands.empty()) return Fail("replay", "used live depth");
-    if (check("republish after replay", {full, full, full})) return 1;
+    if (check("republish after replay", {full, full})) return 1;
     Clear_Batch();
     batch.frameActive = false;
     if (!source->Fill_Rect(visible, 0)) return Fail("publication", "blank source");
@@ -494,17 +631,54 @@ int CheckPublication(Device& owner)
     if (check("clear RGB565 beneath spark", {w * 2})) return 1;
     if (!source->Put_Pixel({w - 1, h - 1}, 0x1234)) return Fail("publication", "last color write");
     scene.color[(h - 1) * scene.stride + w - 1] = 0x1234;
-    return check("packed RGB565 mismatch on last pixel", {2});
+    if (check("packed RGB565 mismatch on last pixel", {2}) || published.fallback.capacity())
+        return Fail("publication", "allocated detached recovery frame during a normal submit");
+    if (!z.Fill(0xffff) || check("borrowed recovery", {})) return 1;
+    SpriteLockScope lock(dest.get());
+    const auto* base = static_cast<const unsigned short*>(dest->Lock());
+    if (!base) return Fail("borrowed recovery", "visible lock");
+    Dx11Presenter unavailable;
+    const auto pitch = std::size_t(dest->Stride());
+    Rgb565FrameView frame{base, w, h, pitch};
+    long error = S_OK;
+    const auto commandCount = published.commands.size();
+    const auto spark = scene.command.y * (pitch / 2) + scene.command.x;
+    const auto before = base[spark];
+    failReplayAllocation = true;
+    const bool stopped = Try_Present_Sprites(unavailable, frame, true, error);
+    failReplayAllocation = false;
+    if (!stopped || error != E_OUTOFMEMORY || !commandCount || published.commands.size() != commandCount ||
+        !published.depth.empty() || frame.pixels != base || frame.pitch != pitch || base[spark] != before) {
+        dest->Unlock();
+        return Fail("borrowed recovery", "failed allocation consumed the pending scene");
+    }
+    const bool handled = Try_Present_Sprites(unavailable, frame, true, error);
+    const bool recovered = !handled && FAILED(error) && published.commands.empty() &&
+        frame.pixels == base && frame.pitch == pitch && !published.fallback.capacity() &&
+        base[scene.command.y * (pitch / 2) + scene.command.x] == Unlit &&
+        base[(h - 1) * (pitch / 2) + w - 1] == 0x1234;
+    dest->Unlock();
+    return recovered && !dest->Is_Locked() ? 0 : Fail("borrowed recovery", "retry did not replay or release the lock");
 }
+#include "dx11_chrono_game_check.inc"
+#include "dx11_ripple_game_check.inc"
+#include "dx11_wave_game_check.inc"
 #endif
+
+#include "dx11_wave_check.inc"
+#include "dx11_ripple_check.inc"
+#include "dx11_chrono_check.inc"
 
 int CheckPlanes(Device& owner, D3D_DRIVER_TYPE driver)
 {
     Set_Native_Scene_Plane_Checks(CountUpload, AllowAllocation);
+    if (CheckWave(owner) || CheckRipple(owner) || CheckChrono(owner)) return 1;
 #ifdef YR_MODERN_BUILD
-    if (CheckPublication(owner)) return 1;
+    if (CheckPublication(owner) || CheckChronoGame(owner, driver) ||
+        CheckRippleGame(owner) || CheckWaveGame(owner)) return 1;
 #endif
     if (CheckDepthClear(owner) || CheckColorClear(owner) || CheckTerrainExtra(owner) || CheckAlphaSwitch(owner)) return 1;
+    if (CheckScroll(owner) || CheckTerrainStream(owner)) return 1;
     Dx11SpriteRaster raster;
     Scene scene(19, 11, 0x4120);
     const auto full = scene.PlaneBytes();

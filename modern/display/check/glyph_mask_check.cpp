@@ -123,7 +123,7 @@ bool Render(ID3D11Device& device, ID3D11DeviceContext& context, Surface& visible
     bool ok = true;
     for (std::size_t i = 0; i < expected.size(); ++i) {
         const auto value = static_cast<const unsigned*>(mapped.pData)[i];
-        if (value == (Z << 16 | expected[i]) && published.alpha[i] == 0) continue;
+        if (value == (Z << 16 | expected[i]) && !published.alpha.empty() && published.alpha[i] == 0) continue;
         std::fprintf(stderr, "pixel %zu,%zu expected %04x/%04x, got %08x\n",
             i % Width, i / Width, Z, expected[i], value);
         ok = false;

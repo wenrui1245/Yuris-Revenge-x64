@@ -85,6 +85,7 @@
 #endif
 #if defined(YR_X64_DX11)
 #include "game/gpu_sprite_batch.h"
+#include "game/gpu_panel.h"
 #include "game/gpu_shroud.h"
 #endif
 #include <wchar.h>
@@ -457,6 +458,10 @@ void Tactical::Wipe_Depth(bool fullredraw, int xoff, int yoff, Rect const & clip
 			if (!redraw.Is_Valid()) {
 				DirtyAreas.Delete_Index(i);
 			} else {
+#if defined(YR_X64_DX11)
+				// Read old color and depth dependencies before clearing their Z samples.
+				YR::Display::SpriteAccessScope access(TileSurface, redraw + TacticalRect.Top_Left());
+#endif
 				DepthBuffer->Update(redraw);
 			}
 		}
@@ -927,6 +932,14 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 			fullredraw = true;
 			scrolled_off_screen = true;
 		}
+#if defined(YR_X64_DX11)
+		// Propagate a lost background to the following pass just like a large pan.
+		if (YR::Display::Begin_Terrain_Frame(TacticalRect, fullredraw)) {
+			fullredraw = true;
+			scrolled_off_screen = true;
+		}
+		YR::Display::Set_Scene_Pan(xoffset, yoffset);
+#endif
 	} else {
 		if (scrolled_off_screen) {
 			fullredraw = true;
@@ -969,7 +982,13 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 
 			if (xoffset != 0 || yoffset != 0) {
 				if (drawpass == DRAW_PASS_PAN || drawpass == DRAW_PASS_FULL) {
+#if defined(YR_X64_DX11)
+					if (!YR::Display::Pan_Terrain_Frame(destrect, sourcerect)) {
+						CompositeSurface->Blit_From(destrect, *TileSurface, sourcerect);
+					}
+#else
 					CompositeSurface->Blit_From(destrect, *TileSurface, sourcerect);
+#endif
 				}
 				if (drawpass == DRAW_PASS_PAN || drawpass == DRAW_PASS_FULL) {
 					DepthBuffer->Pan(-xoffset, -yoffset, 0xFFFF);
@@ -1091,7 +1110,7 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 	if (drawpass == DRAW_PASS_BACKGROUND || drawpass == DRAW_PASS_FULL) {
 #if defined(YR_X64_DX11)
 		YR::Display::SpriteCopyScope copy(LogicalSurface, TacticalRect, TileSurface, TacticalRect);
-		if (LogicalSurface->Blit_From(TacticalRect, *TileSurface, TacticalRect)) copy.Commit();
+		if (copy.Copy_Terrain_Base() || LogicalSurface->Blit_From(TacticalRect, *TileSurface, TacticalRect)) copy.Commit();
 #else
 		LogicalSurface->Blit_From(TacticalRect, *TileSurface, TacticalRect);
 #endif
@@ -1132,7 +1151,14 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		AresBounty::Draw(*this);
 #endif
+#if defined(YR_X64_DX11)
+		{
+			YR::Display::SidebarPanelScope markers(YR::Display::SidebarPanelScope::TacticalMarker);
+			BeaconManager.Draw(LogicalSurface, TacticalRect);
+		}
+#else
 		BeaconManager.Draw(LogicalSurface, TacticalRect);
+#endif
 		Draw_Rubber_Band();
 		Draw_Waypoints(true);
 		Draw_Rally_Points(true);
@@ -1140,6 +1166,9 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 
 		bool planning = Planning_Active();
 		if (planning) {
+#if defined(YR_X64_DX11)
+			YR::Display::SidebarPanelScope markers(YR::Display::SidebarPanelScope::TacticalMarker);
+#endif
 			Planning_Redraw();
 			Planning_Draw_All();
 		}
@@ -1182,6 +1211,9 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 		}
 
 		if (planning) {
+#if defined(YR_X64_DX11)
+			YR::Display::SidebarPanelScope markers(YR::Display::SidebarPanelScope::TacticalMarker);
+#endif
 			Planning_Draw_Remembered();
 		}
 
@@ -1327,6 +1359,9 @@ void Tactical::Draw_Screen_Text(wchar_t const * text)
 	if (frame >= 0 && AresUI::BannerColors()) {
 		auto *shape = AresUI::Banner();
 		if (shape && frame < shape->Get_Count() && shape->GetFrameBounds(frame).Is_Valid() && shape->GetPixels(frame)) {
+#if defined(YR_X64_DX11)
+			YR::Display::SidebarPanelScope banner(YR::Display::SidebarPanelScope::TacticalMarker);
+#endif
 			Point2D point(TacticalRect.X + (TacticalRect.Width - shape->Get_Width()) / 2,
 				TacticalRect.Y + (TacticalRect.Height - shape->Get_Height()) / 2);
 			Draw_Shape(*CompositeSurface, *AresUI::BannerColors(), (ShapeSet const *)shape, frame, point, TacticalRect);
@@ -1361,6 +1396,9 @@ void Tactical::Draw_Screen_Text(wchar_t const * text)
 // FUNCTION: GAMEMD 0x006D5030
 void Tactical::Draw_Placement(bool drawtrans)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::SidebarPanelScope markers(YR::Display::SidebarPanelScope::TacticalMarker);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	auto draw_custom = [&](Cell const *list, Cell origin) {
 		bool valid = list != nullptr;
@@ -3214,6 +3252,9 @@ static bool WaypointLinePattern[16] = {
 // FUNCTION: GAMEMD 0x006DAD60
 void Tactical::Draw_Waypoints(bool inshroud)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::SidebarPanelScope markers(YR::Display::SidebarPanelScope::TacticalMarker);
+#endif
 	int phase = (0x7FFFFFFF - Frame) % TICKS_PER_SECOND;
 	MouseType cursor = MouseType(60);
 	int start = Map.Get_Mouse_Start_Frame(cursor);

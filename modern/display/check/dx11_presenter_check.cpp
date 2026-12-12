@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../dx11_frame_renderer.h"
+#include "../device_recovery.h"
 #include "../dx11_sprite_raster.h"
 #include "../../spotlight_brighten.h"
 #include <dxgi1_6.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstring>
@@ -16,6 +18,7 @@
 #endif
 
 namespace YR::Display {
+void Set_Batch_Buffer_Check(HRESULT (*allocate)(UINT) noexcept) noexcept;
 void Set_Scene_Upload_Check(void (*observer)(bool alpha, unsigned bytes) noexcept) noexcept;
 }
 
@@ -463,6 +466,27 @@ int Check_Scene_Increment(ID3D11Device& device, ID3D11DeviceContext& context, bo
     expected[secondary] = packed(150, 0xf800);
     if (check("initial", planeBytes, planeBytes) || check("unchanged", 0, 0)) return 1;
 
+    // Reject only the spare capacity for the first growth, then both attempts
+    // for the next one. The smaller valid scene must survive the failed resize.
+    std::array<unsigned, 770> grown{};
+    std::copy(tables.begin(), tables.end(), grown.begin());
+    static unsigned attempts;
+    attempts = 0;
+    Set_Batch_Buffer_Check([](UINT bytes) noexcept -> HRESULT {
+        ++attempts;
+        return bytes > 769 * sizeof(unsigned) ? E_OUTOFMEMORY : S_OK;
+    });
+    input.tables = std::span(grown).first(769);
+    if (check("exact-size retry", 0, 0) || attempts != 2) return Fail("Retry without spare capacity");
+    input.tables = grown;
+    if (raster.Render(device, context, input) || attempts != 4) return Fail("Reject exhausted table allocation");
+    Set_Batch_Buffer_Check(nullptr);
+    input.tables = tables;
+    if (check("after resource exhaustion", 0, 0)) return 1;
+    input.tables = grown;
+    if (check("memory available again", 0, 0)) return 1;
+    input.tables = tables;
+
     // Remove the second sprite and let a farther sprite replace the nearer first one.
     input.commands = std::span(commands).first(1);
     commands[0].firstRow = 1;
@@ -528,6 +552,15 @@ int Check_Scene_Increment(ID3D11Device& device, ID3D11DeviceContext& context, bo
     if (FAILED(result)) return Fail("Create replacement scene device", result);
     if (render("device replacement", *otherDevice.Get(), *otherContext.Get())) return 1;
     if (sceneUploadBytes != std::array{planeBytes, planeBytes}) return Fail("Rebuild both scene planes on device change");
+    if (!warp) {
+        ComPtr<ID3D11Device> software;
+        ComPtr<ID3D11DeviceContext> softwareContext;
+        const auto created = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
+            D3D11_CREATE_DEVICE_SINGLETHREADED, nullptr, 0, D3D11_SDK_VERSION, &software, nullptr, &softwareContext);
+        if (FAILED(created) || render("temporary WARP", *software.Get(), *softwareContext.Get()) ||
+            FAILED(Dx11Presenter::Probe_Hardware()) || render("restored hardware", device, context) ||
+            sceneUploadBytes != std::array{planeBytes, planeBytes}) return Fail("Restore hardware after WARP");
+    }
 
     std::puts("Incremental scene RGB565 and depth comparisons passed.");
     return 0;
@@ -735,6 +768,38 @@ int CheckFramePixels(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11De
     if (CompareDraw(renderer, device, context, 8, 4, letterboxed.data())
         || CompareDraw(renderer, device, context, 7, 6, resized.data())) return 1;
 
+    PendingFrameDamage dirty;
+    if (dirty.Take().edges != UINT64_MAX || dirty.Take().edges) return Fail("Initial damage");
+    dirty.Add({2, 0, 3, 1});
+    dirty.Add({0, 1, 1, 2});
+    if (dirty.Take().edges != FrameDamage::Region({0, 0, 3, 2}).edges) return Fail("Merge dirty pixels");
+    dirty.Add({1, 1, 2, 2});
+    dirty.Invalidate();
+    dirty.Add({0, 0, 1, 1});
+    if (dirty.Take().edges != UINT64_MAX) return Fail("Unknown damage must dominate known spans");
+    if (FAILED(renderer.Upload(device, context, view, dirty.Take())) ||
+        CompareDraw(renderer, device, context, 3, 2, expected.data())) return Fail("Clean repaint uploaded RGB565");
+    // The borrowed source was cleared. A partial upload must preserve all other GPU pixels.
+    dirty.Add({1, 1, 2, 2});
+    auto changed = expected;
+    changed[4] = black;
+    if (FAILED(renderer.Upload(device, context, view, dirty.Take())) ||
+        CompareDraw(renderer, device, context, 3, 2, changed.data())) return Fail("Padded partial update");
+    auto other = source;
+    const Rgb565FrameView next{other.data() + 1, 3, 2, 9};
+    std::array<std::uint32_t, 6> clear;
+    clear.fill(black);
+    if (FAILED(renderer.Upload(device, context, next, dirty.Take())) ||
+        CompareDraw(renderer, device, context, 3, 2, clear.data())) return Fail("Same-size replacement");
+    other = PaddedRgb565Input;
+    dirty.Add({0, 0, 4, 2});
+    if (FAILED(renderer.Upload(device, context, next, dirty.Take())) ||
+        CompareDraw(renderer, device, context, 3, 2, expected.data())) return Fail("Invalid damage must upload all");
+    renderer.Invalidate_Base();
+    other.fill(0);
+    if (FAILED(renderer.Upload(device, context, next, dirty.Take())) ||
+        CompareDraw(renderer, device, context, 3, 2, clear.data())) return Fail("Scene-to-software refresh");
+
     source = PaddedRgb565Input;
     constexpr std::uint16_t replacement = 0xffff;
     std::memcpy(source.data() + 1, &replacement, sizeof(replacement));
@@ -765,12 +830,40 @@ int CheckMinimumFeatureLevel(D3D_DRIVER_TYPE driver)
     return CheckFramePixels(renderer, *device.Get(), *context.Get());
 }
 
+int CheckRecovery()
+{
+    HardwareRetry probe;
+    probe.Schedule(100, true);
+    if (probe.Due(15099) || !probe.Due(15100)) return Fail("Early hardware probe");
+    probe.Schedule(15100, true);
+    if (probe.Due(45099) || !probe.Due(45100)) return Fail("Hardware retry backoff");
+    probe.Schedule(45100, false);
+    if (probe.Due(200000)) return Fail("Unexpected probe after hardware recovery");
+    if (Device_Lost(E_OUTOFMEMORY) || Device_Lost(E_INVALIDARG) || Device_Lost(S_FALSE) ||
+        !Device_Lost(DXGI_ERROR_DEVICE_REMOVED) || !Device_Lost(DXGI_ERROR_DEVICE_RESET) ||
+        !Device_Lost(DXGI_ERROR_DEVICE_HUNG) || !Device_Lost(DXGI_ERROR_DRIVER_INTERNAL_ERROR))
+        return Fail("Unexpected recovery classification");
+    DisplayRecovery retry;
+    if (retry.Due(10)) return Fail("Healthy presenter requested a rebuild");
+    retry.Defer(10, true);
+    if (retry.Due(259) || !retry.Due(260) || !retry.rebuild) return Fail("Missing device retry");
+    retry.Defer(260, true);
+    if (retry.Due(759) || !retry.Due(760) || !retry.rebuild) return Fail("Device retry backoff");
+    retry.Restored();
+    retry.Defer(1000, false);
+    if (retry.rebuild || !retry.Due(1250)) return Fail("Frame-only recovery");
+    retry.Restored();
+    return retry.Due(5000) || retry.rebuild ? Fail("Stale recovery state") : 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
-    if (argc != 2 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
+    const bool offscreen = argc == 3 && !std::strcmp(argv[2], "--offscreen");
+    if ((!offscreen && argc != 2) || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
     const bool warp = !std::strcmp(argv[1], "warp");
+    if (CheckRecovery()) return 1;
     const D3D_DRIVER_TYPE driver = warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
@@ -793,6 +886,7 @@ int main(int argc, char** argv)
     if (CheckFramePixels(renderer, *device.Get(), *context.Get())
         || (device->GetFeatureLevel() > D3D_FEATURE_LEVEL_10_0 && CheckMinimumFeatureLevel(driver))) return 1;
 
+    if (offscreen) return 0;
     const Rgb565FrameView windowInput{PaddedRgb565Input.data() + 1, 3, 2, 9};
     return CheckWindowPresenter(warp ? Dx11Driver::WarpOnly : Dx11Driver::HardwareOnly, windowInput);
 }

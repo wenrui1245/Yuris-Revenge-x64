@@ -2,8 +2,12 @@
 #include "game_display.h"
 
 #include "dx11_presenter.h"
+#include "device_recovery.h"
+#include "gpu_path_trace.h"
 #include "dx11_menu_layer.h"
 #include "dx11_movie_layer.h"
+#include "dx11_radar_movie.h"
+#include "dx11_page_panels.h"
 #include "game_movie.h"
 #include "window_presentation.h"
 #include "game/gpu_sprite_batch.h"
@@ -25,11 +29,13 @@ struct MenuMovie {
     HWND control = nullptr;
     Dx11MovieLayer layer;
     bool traced = false;
+    bool closing = false;
 };
 
 struct FullscreenMovie {
     BinkInfo* owner = nullptr;
     BinkHandle* player = nullptr;
+    VQHandle* vqa = nullptr;
     MovieCaption caption;
     Dx11MovieLayer layer;
     POINT position{};
@@ -54,17 +60,34 @@ struct GameDisplay {
     Dx11MenuLayer menu;
     MenuMovie movie;
     FullscreenMovie fullscreen;
+    Dx11RadarMovie radar;
+    Dx11Page page;
+    Dx11PagePanels panels;
+    PagePanelSet<1> pause, confirmation;
+    PauseRegion pauseRegion;
+    RECT modalBounds{};
+    HWND modal{};
+    bool pauseTraced{}, confirmationTraced{};
+    std::uint64_t tracedPanels{};
+    bool pageTraced = false;
+    bool mapProgressTraced = false;
     HWND window = nullptr;
+    HWND restoreMenu = nullptr;
+    DisplayRecovery recovery;
+    HardwareRetry hardware;
     HRESULT lastFailure = S_OK;
     HRESULT lastCursorFailure = S_OK;
     unsigned tracedMenuItems = 0;
+    SIZE menuBase{};
+    HWND fallbackDialog{};
     bool presented = false;
     bool gpuMenu = false;
 
     bool Show_Menu() const noexcept
     {
         // Ownership spans seeks and software frames as well as GPU draws.
-        return !fullscreen.owner && (movie.dialog || menu.Has_Items());
+        return !fullscreen.owner && !fullscreen.vqa && (movie.dialog || menu.Has_Items() || panels.Owner()
+            || pause.Owner() || confirmation.Owner());
     }
 };
 
@@ -73,7 +96,7 @@ GameDisplay display;
 std::atomic<bool> framePending = false;
 // A paint request can be consumed before a frame can be borrowed (e.g.
 // while minimized). Retain invalidation until the source is actually read.
-std::atomic<bool> baseDirty = true;
+PendingFrameDamage baseDirty;
 
 bool Gpu_Movie_Enabled() noexcept
 {
@@ -109,6 +132,7 @@ HRESULT Initialize_Presenter(Dx11Presenter& presenter, HWND window)
 SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPresentation::FrameSource& source)
 {
     auto& game = *static_cast<GameDisplay*>(context);
+    if (game.recovery.retryAt && !game.recovery.Due(GetTickCount64())) return {};
     SIZE logical{};
     unsigned menuDrawn = 0;
     const auto draw = [&]() -> HRESULT {
@@ -119,55 +143,142 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
             // Before borrowing the base, re-submit the paused decoder image.
             // If the new device rejects the planes the player writes this
             // same frame to VisibleSurface. Never present just its backdrop.
-            if (!Repaint_Fullscreen_Frame(screen.owner, screen.player, screen.position.x, screen.position.y)) {
+            const bool restored = screen.vqa ? Repaint_Vqa_Frame(screen.vqa)
+                : Repaint_Fullscreen_Frame(screen.owner, screen.player, screen.position.x, screen.position.y);
+            if (!restored) {
                 Request_Cursor_Present();
                 return S_FALSE;
             }
             screen.restore = false;
+        }
+        if (gamePage.visible && !game.page.View() && gamePage.restore) gamePage.restore();
+        const bool showRadar = game.radar.visible && !screen.owner && !screen.vqa && !game.movie.dialog;
+        if (showRadar && game.radar.restore) {
+            // Plane conversion and resource creation must not hold the
+            // primary read lock or invoke the playback clock.
+            ID3D11Device* device;
+            ID3D11DeviceContext* renderContext;
+            if (!game.presenter.Get_Device(device, renderContext) || !game.radar.Restore(*device, *renderContext))
+                Request_Cursor_Present();
         }
         HRESULT result = S_FALSE;
         const bool read = source([&](const WindowPresentation::FrameView& frame) {
             Rgb565FrameView rgb565{frame.pixels, static_cast<std::uint32_t>(frame.width),
                 static_cast<std::uint32_t>(frame.height), frame.pitch};
             logical = {frame.width, frame.height};
-            const bool changed = baseDirty.exchange(false, std::memory_order_relaxed);
+            const auto damage = baseDirty.Take();
+            const bool changed = damage.edges != 0;
             // The blocking player only invalidates the window. Keep its unchanged
             // RGB565 backdrop on the device between YUV uploads and resizes.
-            if (screen.active && !changed && screen.backdrop.cx == logical.cx && screen.backdrop.cy == logical.cy) {
+            if (changed) gamePage.visible = false;
+            const bool page = gamePage.visible && !screen.owner && !screen.vqa
+                && gamePage.size.cx == logical.cx && gamePage.size.cy == logical.cy;
+            if (page) {
+                if (!game.page.View()) {
+                    ID3D11Device* device;
+                    ID3D11DeviceContext* gpu;
+                    if (!game.presenter.Get_Device(device, gpu) || !game.page.Begin(*device, logical)
+                        || !game.page.Render(*device, *gpu, gamePage)) {
+                        result = E_FAIL;
+                        return;
+                    }
+                }
+                result = game.presenter.Submit_Page(*game.page.View(), logical);
+                if (result == S_OK && !game.pageTraced) {
+                    Trace_Startup(gamePage.type == PageType::Startup ? "DX11 startup page" :
+                        gamePage.type == PageType::Credits ? "DX11 credits" : "DX11 loading page", S_OK);
+                    game.pageTraced = true;
+                }
+            } else if (screen.active && !changed && screen.backdrop.cx == logical.cx && screen.backdrop.cy == logical.cy) {
                 result = game.presenter.Redraw();
             } else if (!Try_Present_Sprites(game.presenter, rgb565, changed, result)) {
-                result = game.presenter.Submit(rgb565);
+                // A new menu layer does not invalidate the software base.
+                // Never reuse a tactical scene as a dialog background.
+                const bool reuse = !changed && SUCCEEDED(result) && game.Show_Menu() && !game.presenter.Retains_Sprite_Scene()
+                    && game.menuBase.cx == logical.cx && game.menuBase.cy == logical.cy;
+                // A failed scene submission may have materialized the entire frame.
+                result = reuse ? game.presenter.Redraw()
+                    : game.presenter.Submit(rgb565, FAILED(result) ? FrameDamage::Full() : damage);
             }
+            if (!page && result != S_OK) baseDirty.Invalidate();
+            game.menuBase = !page && result == S_OK && game.Show_Menu() && !game.presenter.Retains_Sprite_Scene()
+                ? logical : SIZE{};
             if (screen.active) screen.backdrop = result == S_OK ? logical : SIZE{};
             if (result == S_OK) {
+                // A paused settings panel may use GPU controls. Keep the
+                // uncovered portion of the movie below those controls.
+                if (!page && showRadar) {
+                    ID3D11Device* device;
+                    ID3D11DeviceContext* renderContext;
+                    if (game.presenter.Get_Device(device, renderContext)
+                        && game.radar.Draw(*renderContext, client, logical) && !game.radar.traced) {
+                        Trace_Startup("DX11 radar movie", S_OK);
+                        game.radar.traced = true;
+                    }
+                }
                 if (screen.active) {
                     ID3D11Device* device;
                     ID3D11DeviceContext* renderContext;
                     constexpr RECT noCover[2]{};
                     if (game.presenter.Get_Device(device, renderContext)
                         && screen.layer.Draw(*renderContext, client, logical, noCover) && !screen.traced) {
-                        Trace_Startup("DX11 fullscreen movie", S_OK);
+                        Trace_Startup(screen.vqa ? "DX11 VQA movie" : "DX11 fullscreen movie", S_OK);
                         screen.traced = true;
                     }
-                } else if (game.Show_Menu()) {
+                } else if (!page && game.Show_Menu()) {
                     RECT occlusion[2]{};
                     ID3D11Device* device;
                     ID3D11DeviceContext* renderContext;
                     const HWND menu = Active_Game_Menu(occlusion);
                     if (menu && game.presenter.Get_Device(device, renderContext)) {
                         auto& movie = game.movie;
+                        menuDrawn = game.menu.Draw_Backdrop(*renderContext, menu, client, logical, occlusion);
                         if (menu == movie.dialog && IsWindowVisible(movie.control)
                             && movie.layer.Draw(*renderContext, client, logical, occlusion) && !movie.traced) {
                             Trace_Startup("DX11 menu movie", S_OK);
                             movie.traced = true;
                         }
+                        const HWND pause = game.pause.Owner();
+                        if (pause && !game.pauseRegion.shellBackdrop && (menu == pause || menu == game.modal)) {
+                            // Modal dialogs have buttons and a label but no dropdown.
+                            const RECT cover[2]{menu == pause ? occlusion[0] : game.modalBounds, occlusion[1]};
+                            if (game.pause.Draw(*renderContext, pause, client, logical, cover) && !game.pauseTraced) {
+                                Trace_Startup("DX11 pause background", S_OK);
+                                game.pauseTraced = true;
+                            }
+                        }
+                        if (menu == game.confirmation.Owner()
+                            && game.confirmation.Draw(*renderContext, menu, client, logical, occlusion)
+                            && !game.confirmationTraced) {
+                            Trace_Startup("DX11 confirmation art", S_OK);
+                            game.confirmationTraced = true;
+                        }
+                        if (menu == game.panels.Owner()) {
+                            const auto drawn = game.panels.Draw(*renderContext, menu, client, logical, occlusion);
+                            constexpr auto mapBar = 1ull << unsigned(PanelSlot::MapProgress);
+                            const auto progress = (drawn & mapBar) && game.panels.Has_Map_Progress();
+                            if (progress && !game.mapProgressTraced) {
+                                Trace_Startup("DX11 map generation progress", S_OK);
+                                game.mapProgressTraced = true;
+                            }
+                            const auto items = progress ? drawn & ~mapBar : drawn;
+                            const auto first = items & ~game.tracedPanels;
+                            if (first & 1) Trace_Startup("DX11 map preview", S_OK);
+                            if (first & 30) Trace_Startup("DX11 campaign icon", S_OK);
+                            constexpr auto scoreArt = ((1ull << unsigned(PanelSlot::ScoreText)) - 1)
+                                & ~((1ull << unsigned(PanelSlot::ScoreAnimation)) - 1);
+                            if ((first & scoreArt) && !(game.tracedPanels & scoreArt)) Trace_Startup("DX11 score art", S_OK);
+                            if ((first >> unsigned(PanelSlot::ScoreText)) && !(game.tracedPanels >> unsigned(PanelSlot::ScoreText)))
+                                Trace_Startup("DX11 score text", S_OK);
+                            game.tracedPanels |= items;
+                        }
                         if (menu == game.menu.Owner()) {
-                            menuDrawn = game.menu.Draw(*renderContext, menu, client, logical, occlusion);
+                            menuDrawn |= game.menu.Draw(*renderContext, menu, client, logical, occlusion);
                         }
                     }
                 }
                 const HRESULT overlay = game.presenter.Draw_Cursor(Get_Game_Cursor(), logical);
-                if (overlay == DXGI_ERROR_DEVICE_REMOVED || overlay == DXGI_ERROR_DEVICE_RESET) result = overlay;
+                if (Device_Lost(overlay)) result = overlay;
                 else if (FAILED(overlay) && overlay != game.lastCursorFailure) Trace_Startup("DX11 cursor failed", overlay);
                 game.lastCursorFailure = overlay;
             }
@@ -177,32 +288,91 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
 
     // Resizing, swap-chain Present and device recovery run without either
     // source lock. Recovery takes a fresh view for its second upload.
-    HRESULT result = game.presenter.Resize(client.cx, client.cy);
-    if (result == S_OK) result = game.presenter.Draw_Then_Present(draw);
+    const auto present = [&]() {
+        const HRESULT size = game.presenter.Resize(client.cx, client.cy);
+        return size == S_OK ? game.presenter.Draw_Then_Present(draw) : size;
+    };
+    const auto lost = [&](HRESULT status) {
+        if (Device_Lost(status)) return true;
+        ID3D11Device* device;
+        ID3D11DeviceContext* immediate;
+        return FAILED(status) && game.presenter.Get_Device(device, immediate) &&
+            FAILED(device->GetDeviceRemovedReason());
+    };
+    HRESULT result = game.recovery.rebuild ? S_FALSE : present();
     if (game.window != window) return {};
-    if (result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET) {
-        Trace_Startup("DX11 device reset requested", result);
-        const HWND menu = game.movie.dialog ? game.movie.dialog : game.menu.Owner();
+    if (game.recovery.rebuild || lost(result)) {
+        if (!game.recovery.rebuild) {
+            Trace_Startup("DX11 device reset requested", result);
+            game.restoreMenu = game.movie.dialog ? game.movie.dialog :
+                (game.panels.Owner() ? game.panels.Owner() : game.menu.Owner());
+        }
+        // A failed initialization can be retried. Release old device
+        // resources now and retain the pause commands across retries.
+        game.pause.Release_Device();
+        game.confirmation.Release_Device();
         game.movie.layer = {};
         game.movie.dialog = nullptr;
         game.fullscreen.Release_Device();
+        game.radar.Release_Device();
+        game.page = {};
+        game.panels = {};
+        game.menuBase = {};
+        game.fallbackDialog = nullptr;
         game.menu = {};
+        Release_Sprite_Device();
+        // Device restoration replays an active page from its commands. Only an
+        // actual software update should replace it with the RGB565 backdrop.
+        if (!gamePage.visible) baseDirty.Invalidate();
         result = Initialize_Presenter(game.presenter, window);
-        if (result == S_OK && menu && IsWindowVisible(menu)) {
+        Trace_Gpu_Path("recovery", "initialize", 0, 0, result);
+        if (game.window != window) return {};
+        game.recovery.rebuild = FAILED(result);
+        game.hardware.Schedule(GetTickCount64(), result == S_OK && game.presenter.Uses_Warp());
+        const HWND menu = game.restoreMenu;
+        if (result == S_OK) game.restoreMenu = nullptr;
+        const HWND pause = game.pause.Owner(), modal = game.confirmation.Owner();
+        if (result == S_OK && (pause || modal)) {
+            ID3D11Device* device{};
+            ID3D11DeviceContext* gpu{};
+            if (!game.presenter.Get_Device(device, gpu)
+                || !game.pause.Recreate(*device, *gpu) || !game.confirmation.Recreate(*device, *gpu)) {
+                game.pause = {};
+                game.confirmation = {};
+                if (!gamePage.visible) {
+                    if (pause && IsWindowVisible(pause)) RedrawWindow(pause, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+                    if (modal && IsWindowVisible(modal)) RedrawWindow(modal, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+                    game.recovery.Restored();
+                    Request_Game_Present();
+                    return {};
+                }
+            }
+        }
+        if (result == S_OK && !gamePage.visible && menu && IsWindowVisible(menu)) {
             // Repaint the controls against the new device before presenting the
             // menu again. This runs after the previous frame released its locks.
             RedrawWindow(menu, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+            game.recovery.Restored();
             Request_Game_Present();
             return {};
         }
-        if (result == S_OK) result = game.presenter.Draw_Then_Present(draw);
+        if (result == S_OK) result = present();
         if (game.window != window) return {};
     }
     if (FAILED(result)) {
+        if (!gamePage.visible) baseDirty.Invalidate();
+        const bool replace = game.recovery.rebuild || lost(result);
+        if (replace || result == E_OUTOFMEMORY) {
+            game.recovery.Defer(GetTickCount64(), replace);
+            Trace_Gpu_Path("recovery", game.recovery.rebuild ? "retry_device" : "retry_frame", 0, 0, result);
+        } else {
+            game.recovery.Restored();
+        }
         if (result != game.lastFailure) Trace_Startup("DX11 present failed", result);
         game.lastFailure = result;
         return {};
     }
+    game.recovery.Restored();
     if (result == S_FALSE) return {};
     game.lastFailure = S_OK;
     constexpr unsigned decoration = 1u << static_cast<unsigned>(MenuItem::Decoration);
@@ -218,6 +388,9 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
     }
     if ((menuDrawn & MenuPaintDrawn) && !(game.tracedMenuItems & MenuPaintDrawn)) {
         Trace_Startup("DX11 menu controls", result);
+    }
+    if ((menuDrawn & MenuBackdropDrawn) && !(game.tracedMenuItems & MenuBackdropDrawn)) {
+        Trace_Startup("DX11 main menu backdrop", result);
     }
     game.tracedMenuItems |= menuDrawn;
     if (!game.presented && result == S_OK) {
@@ -244,6 +417,7 @@ HRESULT Start_Game_Display(HWND window, int width, int height)
         return E_FAIL;
     }
     display.window = window;
+    display.hardware.Schedule(GetTickCount64(), display.presenter.Uses_Warp());
     wchar_t menu[2]{};
     const DWORD configured = GetEnvironmentVariableW(L"YR_X64_GPU_MENU", menu, 2);
     display.gpuMenu = configured == 0 || (configured == 1 && menu[0] == L'1');
@@ -271,8 +445,105 @@ bool Fullscreen_Frame_Active(BinkInfo* movie) noexcept
     return display.fullscreen.active && display.fullscreen.owner == movie;
 }
 
+void Register_Vqa_Movie(VQHandle* movie) noexcept
+{
+    if (!display.window) return;
+    display.fullscreen = {};
+    display.fullscreen.vqa = movie;
+    display.fullscreen.enabled = Gpu_Movie_Enabled();
+}
+
+void Unregister_Vqa_Movie(VQHandle* movie) noexcept
+{
+    Forget_Vqa_Backdrop(movie);
+    if (movie && movie == display.radar.vqa) display.radar.Close_Vqa();
+    if (!movie || movie != display.fullscreen.vqa) return;
+    display.fullscreen = {};
+    Request_Cursor_Present();
+}
+
+bool Vqa_Frame_Active(VQHandle* movie) noexcept
+{
+    return display.fullscreen.vqa == movie && (display.fullscreen.active || display.fullscreen.restore);
+}
+
+bool Try_Upload_Vqa_Movie(VQHandle* movie, const VqaPlane& frame,
+    int x, int y, int width, int height, int canvasWidth, int canvasHeight,
+    int sourceX, int sourceY, MovieSubtitles* subtitles)
+{
+    auto& screen = display.fullscreen;
+    if (screen.vqa != movie) return false;
+    ID3D11Device* device;
+    ID3D11DeviceContext* context;
+    if (!screen.enabled || !display.presenter.Get_Device(device, context)
+        || !screen.layer.Upload_Vqa(*device, *context, frame, {x, y}, {width, height})
+        || !screen.caption.Update(screen.layer, *device, *context, subtitles,
+            canvasWidth, canvasHeight, sourceX, sourceY)) {
+        screen.active = false;
+        screen.backdrop = {};
+        screen.layer = {};
+        screen.caption = {};
+        return false;
+    }
+    screen.active = true;
+    screen.restore = false;
+    return true;
+}
+
+void Clear_Radar_Movie() noexcept
+{
+    auto& radar = display.radar;
+    if (IsRectEmpty(&radar.bounds)) return;
+    if (radar.visible) Request_Cursor_Present();
+    radar = {};
+}
+
+void Begin_Radar_Movie(bool playing) noexcept
+{
+    if (!playing) Clear_Radar_Movie();
+    display.radar.tooltip = {};
+}
+
+void Cover_Radar_Movie(int x, int y, int width, int height) noexcept
+{
+    display.radar.tooltip = {x, y, x + width, y + height};
+}
+
+void Copy_Radar_Movie(int x, int y, int width, int height, int dx, int dy) noexcept
+{
+    if (!IsRectEmpty(&display.radar.bounds)) display.radar.Publish({x, y, x + width, y + height}, {dx, dy});
+}
+
+bool Try_Upload_Radar_Movie(BinkInfo* movie, int x, int y)
+{
+    ID3D11Device* device;
+    ID3D11DeviceContext* context;
+    if (display.window && (display.radar.owner == movie || Gpu_Movie_Enabled())
+        && display.presenter.Get_Device(device, context)
+        && display.radar.Upload(*device, *context, movie, {x, y})) return true;
+    Clear_Radar_Movie();
+    return false;
+}
+
+bool Try_Upload_Radar_Vqa(VQHandle* movie, const VqaPlane& plane, int x, int y)
+{
+    ID3D11Device* device;
+    ID3D11DeviceContext* context;
+    if (display.window && (display.radar.vqa == movie || Gpu_Movie_Enabled())
+        && display.presenter.Get_Device(device, context)
+        && display.radar.Upload_Vqa(*device, *context, movie, plane, {x, y})) return true;
+    Clear_Radar_Movie();
+    return false;
+}
+
+void Discard_Radar_Vqa(VQHandle* movie) noexcept
+{
+    if (movie && movie == display.radar.vqa) Clear_Radar_Movie();
+}
+
 void Discard_Fullscreen_Frame(BinkInfo* movie) noexcept
 {
+    if (movie && display.radar.owner == movie) Clear_Radar_Movie();
     auto& screen = display.fullscreen;
     if (screen.owner != movie || (!screen.active && !screen.restore)) return;
     screen.active = false;
@@ -285,11 +556,18 @@ void Discard_Fullscreen_Frame(BinkInfo* movie) noexcept
 
 void Unregister_Movie(BinkInfo* movie) noexcept
 {
+    if (movie && display.radar.owner == movie) display.radar.Close();
     if (display.fullscreen.owner == movie) {
         display.fullscreen = {};
         Request_Cursor_Present();
     }
     if (display.movie.owner != movie) return;
+    if (display.movie.closing && display.movie.dialog) {
+        // Stop audio and decoding at the original message. The uploaded
+        // planes are independent of Bink and outlive it during the slide.
+        display.movie.owner = nullptr;
+        return;
+    }
     const bool redraw = display.movie.dialog != nullptr;
     display.movie = {};
     if (redraw) Request_Cursor_Present();
@@ -329,11 +607,14 @@ bool Try_Upload_Menu_Movie(BinkInfo* movie, int x, int y)
     if (control && IsWindowVisible(control) && LegacyBink::Frame_Planes(movie, frame)
         && display.presenter.Get_Device(device, context)
         && layer.layer.Upload(*device, *context, frame, {x, y})) {
+        if (layer.dialog != dialog && !display.menu.Has_Backdrop(dialog)) InvalidateRect(dialog, nullptr, FALSE);
         layer.dialog = dialog;
         layer.control = control;
         Request_Cursor_Present();
         return true;
     }
+    Fail_Menu_Backdrop(layer.dialog);
+    if (dialog != layer.dialog) Fail_Menu_Backdrop(dialog);
     layer.dialog = nullptr;
     return false;
 }
@@ -388,15 +669,52 @@ bool Set_Menu_Decoration(HWND dialog, HWND control, RECT area, const std::uint8_
 {
     ID3D11Device* device;
     ID3D11DeviceContext* context;
-    return display.gpuMenu && display.presenter.Get_Device(device, context)
-        && display.menu.Set_Decoration(*context, dialog, control, area, indices, palette);
+    if (!display.gpuMenu || !display.presenter.Get_Device(device, context)
+        || !display.menu.Set_Decoration(*context, dialog, control, area, indices, palette)) return false;
+    Request_Cursor_Present();
+    return true;
+}
+
+bool Menu_Backdrop_Ready(HWND dialog) noexcept
+{
+    return display.menu.Has_Backdrop(dialog);
+}
+
+bool Menu_Backdrop_Available(HWND dialog) noexcept
+{
+    return display.gpuMenu && dialog && dialog != display.fallbackDialog;
+}
+
+bool Menu_Movie_Ready(HWND dialog) noexcept
+{
+    return dialog && display.movie.dialog == dialog;
+}
+
+void Hold_Menu_Movie_Frame(HWND dialog, bool hold) noexcept
+{
+    auto& movie = display.movie;
+    if (!dialog || movie.dialog != dialog) return;
+    movie.closing = hold;
+    if (!hold && !movie.owner) {
+        movie = {};
+        Request_Cursor_Present();
+    }
+}
+
+void Fail_Menu_Backdrop(HWND dialog) noexcept
+{
+    if (!dialog || !display.menu.Has_Backdrop(dialog)) return;
+    display.fallbackDialog = dialog;
+    display.menu.Remove(dialog);
+    RedrawWindow(dialog, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
 
 bool Set_Menu_Paint(HWND dialog, HWND window, const MenuPaint& paint, MenuPlane plane)
 {
     ID3D11Device* device;
     ID3D11DeviceContext* context;
-    if (!display.gpuMenu || !display.presenter.Get_Device(device, context)
+    if (!display.gpuMenu || (plane == MenuPlane::Backdrop && dialog == display.fallbackDialog)
+        || !display.presenter.Get_Device(device, context)
         || !display.menu.Set_Paint(*context, dialog, window, paint, plane)) return false;
     Request_Cursor_Present();
     return true;
@@ -404,12 +722,134 @@ bool Set_Menu_Paint(HWND dialog, HWND window, const MenuPaint& paint, MenuPlane 
 
 void Remove_Game_Menu_Item(HWND window) noexcept
 {
-    if (display.gpuMenu && display.menu.Remove(window)) Request_Cursor_Present();
+    if (!display.gpuMenu) return;
+    const bool panel = display.panels.Remove(window);
+    const bool pause = display.pause.Remove(window);
+    const bool popup = display.confirmation.Remove(window);
+    if (window == display.modal) display.modal = nullptr;
+    if (display.menu.Remove(window) || panel || pause || popup) Request_Cursor_Present();
+}
+
+void Destroy_Game_Menu_Item(HWND window) noexcept
+{
+    // Removing a failed paint or hiding the dialog must not rearm a
+    // failing backdrop on the very next invalidation.
+    if (window == display.fallbackDialog) display.fallbackDialog = nullptr;
+    if (window == display.movie.dialog || window == display.movie.control) {
+        Hold_Menu_Movie_Frame(display.movie.dialog, false);
+    }
+    Remove_Game_Menu_Item(window);
+}
+
+PageCommands* Begin_Pause_Art(HWND window, const PauseRegion& region, bool popup)
+{
+    if (!display.gpuMenu || !window) return nullptr;
+    if (popup) {
+        display.modal = window;
+        display.modalBounds = region.bounds;
+    } else {
+        display.pauseRegion = region;
+    }
+    auto& image = popup ? display.confirmation : display.pause;
+    return image.Begin(window, window, PanelSlot::Preview, region.bounds, nullptr);
+}
+
+bool Show_Pause_Art(bool popup)
+{
+    ID3D11Device* device;
+    ID3D11DeviceContext* gpu;
+    auto& image = popup ? display.confirmation : display.pause;
+    if (!display.presenter.Get_Device(device, gpu) || !image.Commit(*device, *gpu)) return false;
+    Request_Cursor_Present();
+    return true;
+}
+
+void Pause_Shell_Backdrop() noexcept
+{
+    display.pauseRegion.shellBackdrop = true;
+}
+
+bool Pause_Underlay(PauseRegion& region)
+{
+    // Save/load hides its parent HWND before drawing the wait message.
+    // AlternateSurface still contains the parent's partial background.
+    if (!display.pause.Owner()) return false;
+    region = display.pauseRegion;
+    return true;
+}
+
+void Clear_Pause_Art(HWND window, bool popup)
+{
+    auto& image = popup ? display.confirmation : display.pause;
+    if (image.Remove(window)) Request_Cursor_Present();
+}
+
+PageCommands* Begin_Game_Panel(HWND dialog, HWND control, PanelSlot slot, RECT area, const void* source)
+{
+    if (!display.gpuMenu || !IsWindowEnabled(dialog)) return nullptr;
+    // The hidden group box 1593 supplies the location, not the visibility,
+    // of the bar painted by the parent random-map dialog.
+    const bool progress = slot == PanelSlot::MapProgress && source == dialog && control
+        && GetParent(control) == dialog && GetDlgCtrlID(control) == 1593;
+    if (!progress && !IsWindowVisible(control)) return nullptr;
+    RECT cover[2]{};
+    if (Active_Game_Menu(cover) != dialog) return nullptr;
+    return display.panels.Begin(dialog, control, slot, area, source);
+}
+
+bool Show_Game_Panel()
+{
+    ID3D11Device* device;
+    ID3D11DeviceContext* gpu;
+    if (!display.presenter.Get_Device(device, gpu) || !display.panels.Commit(*device, *gpu)) return false;
+    Request_Cursor_Present();
+    return true;
+}
+
+bool Has_Parent_Preview(HWND dialog, HWND control, const void* source) noexcept
+{
+    return display.panels.Has_Preview(dialog, control, source);
+}
+
+void Remove_Game_Preview(const void* source) noexcept
+{
+    if (display.panels.Remove_Preview(source)) Request_Cursor_Present();
 }
 
 bool Get_Game_D3D11_Device(ID3D11Device*& device, ID3D11DeviceContext*& context) noexcept
 {
     return display.presenter.Get_Device(device, context);
+}
+
+void Close_Game_Page() noexcept
+{
+    gamePage = {};
+    display.page.Reset_Page();
+    display.pageTraced = false;
+}
+
+bool Begin_Game_Page(PageType type, int width, int height)
+{
+    Close_Game_Page();
+    ID3D11Device* device;
+    ID3D11DeviceContext* gpu;
+    if (!display.gpuMenu || !display.presenter.Get_Device(device, gpu)
+        || !display.page.Begin(*device, {width, height})) return false;
+    gamePage.type = type;
+    gamePage.size = {width, height};
+    return true;
+}
+
+bool Show_Game_Page()
+{
+    ID3D11Device* device;
+    ID3D11DeviceContext* gpu;
+    if (!display.presenter.Get_Device(device, gpu) || !display.page.Render(*device, *gpu, gamePage)) return false;
+    // The page replaces pending software draws until a new base update arrives.
+    baseDirty.Take();
+    gamePage.visible = true;
+    Request_Cursor_Present();
+    return true;
 }
 
 void Stop_Game_Display() noexcept
@@ -421,20 +861,43 @@ void Stop_Game_Display() noexcept
     display.menu = {};
     display.movie = {};
     display.fullscreen = {};
+    display.radar = {};
+    Forget_Vqa_Backdrop(nullptr);
+    Close_Game_Page();
+    display.page = {};
+    display.panels = {};
+    display.pause = {};
+    display.confirmation = {};
+    display.modal = nullptr;
+    display.pauseTraced = display.confirmationTraced = false;
+    display.tracedPanels = 0;
+    display.mapProgressTraced = false;
+    display.restoreMenu = nullptr;
+    display.recovery.Restored();
+    display.hardware = {};
+    Release_Sprite_Device();
     display.presenter.Reset();
     display.window = nullptr;
     display.lastFailure = S_OK;
     display.lastCursorFailure = S_OK;
     display.tracedMenuItems = 0;
+    display.menuBase = {};
+    display.fallbackDialog = nullptr;
     display.presented = false;
     display.gpuMenu = false;
     framePending.store(false, std::memory_order_relaxed);
-    baseDirty.store(true, std::memory_order_relaxed);
+    baseDirty.Invalidate();
 }
 
 void Request_Game_Present() noexcept
 {
-    baseDirty.store(true, std::memory_order_relaxed);
+    baseDirty.Invalidate();
+    Request_Cursor_Present();
+}
+
+void Request_Game_Present(RECT area) noexcept
+{
+    baseDirty.Add(area);
     Request_Cursor_Present();
 }
 
@@ -455,6 +918,21 @@ void Present_Game_Window(HWND window)
 bool Handle_Game_Present_Timer(HWND window, WPARAM timer)
 {
     if (window != display.window || timer != presentTimer) return false;
+    if (display.recovery.retryAt) {
+        if (display.recovery.Due(GetTickCount64())) Request_Cursor_Present();
+    } else if (display.hardware.next && display.hardware.Due(GetTickCount64()) && !IsIconic(window)) {
+        const HRESULT ready = Dx11Presenter::Probe_Hardware();
+        Trace_Gpu_Path("recovery", "hardware_probe", 0, 0, ready);
+        if (ready == S_OK) {
+            display.hardware.next = 0;
+            display.restoreMenu = display.movie.dialog ? display.movie.dialog :
+                (display.panels.Owner() ? display.panels.Owner() : display.menu.Owner());
+            display.recovery.rebuild = true;
+            Request_Cursor_Present();
+        } else {
+            display.hardware.Schedule(GetTickCount64(), true);
+        }
+    }
     Present_Game_Window(window);
     return true;
 }

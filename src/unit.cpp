@@ -97,10 +97,13 @@ namespace Unsorted { }
 #if defined(YR_X64_DX11)
 #include "game/gpu_sprite_batch.h"
 #include "game/unit_voxel_projection.h"
+#include "game/voxel_blit.h"
+#include "game/voxel_shadow.h"
 #include "xsurface.h"
 
 namespace YR::Display {
 UnitVoxelPoseCache UnitVoxelPoses{};
+ShadowPoseCache ShadowPoses{};
 
 // Overflow transforms have shared ownership. Asset destructors in other
 // translation units can outlive the cache during process teardown.
@@ -112,12 +115,26 @@ static struct UnitVoxelLifetime {
 
 void Invalidate_Unit_Voxel_Poses()
 {
-	if (posesLive) UnitVoxelPoses.Invalidate();
+	if (posesLive) {
+		UnitVoxelPoses.Invalidate();
+		ShadowPoses.Reset();
+	}
 }
 
 void Invalidate_Unit_Voxel_Model(const VoxelLibrary& model)
 {
-	if (posesLive) UnitVoxelPoses.Invalidate_Model(model);
+	if (posesLive) {
+		UnitVoxelPoses.Invalidate_Model(model);
+		ShadowPoses.Forget(model);
+	}
+}
+
+void Invalidate_Voxel_Shadow_Index(const void* index)
+{
+	if (posesLive) {
+		ShadowPoses.Forget(index);
+		UnitVoxelPoses.Invalidate_Index(index);
+	}
 }
 }
 #endif
@@ -2115,6 +2132,22 @@ static bool Unit_Voxel_Bridge_Fudge(const UnitClass& unit)
 }
 #endif
 
+#if defined(YR_X64_DX11)
+static ShapeFlags_Type Unit_Voxel_Flags(const UnitClass& unit, unsigned partFlags)
+{
+	unsigned flags = SHAPE_ALPHA | SHAPE_ZGRAD | partFlags;
+	switch (unit.Visual_Character()) {
+	case VISUAL_INDISTINCT: flags |= SHAPE_TRANSLUCENT25; break;
+	case VISUAL_DARKEN:
+	case VISUAL_SHADOWY: flags |= SHAPE_TRANSLUCENT50; break;
+	case VISUAL_RIPPLE:
+		flags |= SHAPE_PREDATOR | (unit.CloakingDevice.Fetch_Stage() == 0 ? SHAPE_TRANSLUCENT25 : SHAPE_TRANSLUCENT50);
+		break;
+	}
+	return ShapeFlags_Type(flags);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0073B140
 void UnitClass::Unit_Blit_Voxel(Surface * surface, Point2D drawpoint, Rect cliprect, int brightness, WORD tint)
 {
@@ -2248,10 +2281,12 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	const bool useCachedParts = key != -1 && !Class->DisableVoxelCache;
 	const bool canCapture = old_surface && old_surface == CompositeSurface
 		&& YR::Display::Is_Sprite_Capture_Active(old_surface)
-		&& !Class->UseBuffer && !VoxelDrawSystem::EnableZBuffer
-		&& !IsSinking && SinkingYOffset <= 0
-		&& !IsBeingWarpedOut() && !IsWarpingIn() && Visual_Character() == VISUAL_NORMAL
-		&& !(House->Is_Player_Control() && IsDisguised());
+		&& !VoxelDrawSystem::EnableZBuffer && Visual_Character() != VISUAL_HIDDEN;
+	unsigned partFlags = 0;
+	if (canCapture) {
+		if (IsBeingWarpedOut() || IsWarpingIn()) partFlags |= SHAPE_TRANSLUCENT50;
+		if (House->Is_Player_Control() && IsDisguised()) partFlags = GetDisguiseFlags(partFlags);
+	}
 
 	const bool plainShadow = Class->BalloonHover || Class->Speed == SPEED_TRACK || Class->Speed == SPEED_WHEEL;
 	const auto shadow_transform = [&](int& shadowKey) {
@@ -2264,21 +2299,6 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	};
 	bool canProject = canCapture;
 	bool composited = false;
-	bool preparedShadow = false;
-	Matrix3D shadowMatrix;
-	int preparedShadowKey = -1;
-	if (canCapture && !In_Air() && Cloak == UNCLOAKED && !Class->NoShadow && Locomotion->Is_To_Have_Shadow()) {
-		canProject = !Class->DisableShadowCache;
-		if (canProject) {
-			shadowMatrix = shadow_transform(preparedShadowKey);
-			preparedShadow = true;
-			const int shadowKey = ground_shadow_key(preparedShadowKey, Get_Height_AGL());
-			canProject = shadowKey != -1;
-			// The first shadow samples the actual indexed silhouette. Preserve
-			// it until Draw_Voxel_Shadow has built the original RLE entry.
-			composited = !Is_Cached(&drawclass->ShadowVoxelIndex, shadowKey);
-		}
-	}
 
 	struct PartDraw {
 		const VoxelDataStruct* voxel;
@@ -2287,15 +2307,20 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		Rect clip;
 		Matrix3D matrix;
 		ShapeFlags_Type flags;
-		const StaticBufferClass::Entry* entry;
+		bool reserved = false;
 	};
 	std::array<PartDraw, YR::Display::Dx11VoxelRaster::MaxParts> parts;
-	YR::Display::UnitVoxelProjection projection;
+	YR::Display::UnitVoxelProjection projection(Class->UseBuffer);
 	const Point2D anchor = canProject ? Point2D(Locomotion->Draw_Point()) + drawpoint : drawpoint;
 	unsigned partCount = 0;
 	bool cachedMatrices = false;
 	const int partBrightness = brightness;
 	const auto draw_pending_parts = [&] {
+		// Roll back the entire draw before RLE insertion can clear another
+		// key. Only the failed vehicle's (at most three) parts are involved.
+		for (const auto& part : std::span(parts).first(partCount)) {
+			if (part.reserved) YR::Display::UnitVoxelPoses.Drop_Direct(*part.cache, part.key);
+		}
 		for (const auto& part : std::span(parts).first(partCount)) {
 			Draw_A_VXL(*part.voxel, part.frame, part.key, part.cache, part.clip, drawpoint, part.matrix,
 				partBrightness, part.flags, 0);
@@ -2304,21 +2329,10 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	const auto draw_part = [&](const VoxelDataStruct& voxel, int partFrame, int partKey, VoxelIndexClass* cache,
 		const Rect& partClip, const Point2D& point, const Matrix3D& matrix, int light, ShapeFlags_Type flags, int partTint) {
 		if (canProject) {
-			const auto* entry = !composited && useCachedParts && cache && partKey != -1 ? (*cache)[partKey] : nullptr;
-			if (!composited && useCachedParts && !entry) {
-				// A first-use RLE insertion can reset every index, including
-				// the shadow. Preserve the original order and complete the contour.
-				draw_pending_parts();
-				composited = true;
-			}
-			if (!composited || useCachedParts)
-				parts[partCount++] = {&voxel, partFrame, partKey, cache, partClip, matrix, flags, entry};
-			if (!composited) return;
+			parts[partCount++] = {&voxel, partFrame, partKey, cache, partClip, matrix, flags};
+			return;
 		}
 		Draw_A_VXL(voxel, partFrame, partKey, cache, partClip, point, matrix, light, flags, partTint);
-		if (canProject && !useCachedParts && voxel.VoxLib && voxel.MotLib) {
-			canProject = projection.Add_Prepared(*voxel.VoxLib, anchor, cliprect);
-		}
 	};
 #define Draw_A_VXL draw_part
 #endif
@@ -2438,8 +2452,10 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	rect = xcliprect;
 	if (SinkingYOffset > 0) {
 		rect = Intersect(rect, Rect(0, 0, TacticalRect.Width, SinkingYOffset - TacticalMap->TacPixelY));
+#if !defined(YR_X64_DX11)
 	} else if (IsSinking) {
 		SinkingYOffset = TacticalMap->TacPixelY + xdrawpoint.Y + UnitCompositeDirtyRect.Y + UnitCompositeDirtyRect.Height - 128;
+#endif
 	}
 
 	brightness = Apparent_Brightness(brightness);
@@ -2483,21 +2499,47 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	if (canProject) {
 		if (useCachedParts || !cachedMatrices) {
 			bool ready = true;
-			for (const auto& part : std::span(parts).first(partCount)) {
-				if (useCachedParts) {
-					// Reacquire after any insertion. A reset or a pose-slot
-					// collision must leave the complete CPU composite intact.
-					const auto* entry = composited && part.cache && part.key != -1 ? (*part.cache)[part.key] : part.entry;
-					const auto* cached = entry ? YR::Display::UnitVoxelPoses.Find(*entry, part.voxel->VoxLib) : nullptr;
+			bool remap = false;
+			for (auto& part : std::span(parts).first(partCount)) {
+				const bool keyed = useCachedParts && part.cache && part.key != -1;
+				const auto* entry = keyed ? (*part.cache)[part.key] : nullptr;
+				const auto* model = part.voxel->VoxLib;
+				auto& poses = YR::Display::UnitVoxelPoses;
+				const auto* cached = !keyed ? nullptr : entry ? poses.Find(*entry, model)
+					: poses.Find_Direct(*part.cache, part.key, model);
+				if (entry || cached) {
 					ready = cached && projection.Add(*cached, anchor, cliprect);
-				} else {
+				} else if (model && part.voxel->MotLib) {
 					ready = projection.Add(*part.voxel, part.frame, part.matrix, anchor, cliprect);
+					if (ready && keyed) {
+						part.reserved = projection.Reserve_Last(*model, *part.cache, part.key, anchor);
+						ready = part.reserved;
+					}
+					if (ready && partFlags) {
+						projection.Remap_Last();
+						remap = true;
+					}
 				}
 				if (!ready) break;
 			}
 			auto input = projection.View(static_cast<const unsigned char*>(EightBitDrawer->Get_Translate_Table()));
-			if (ready && !input.parts.empty() && projection.Bounds().Is_Valid()
-				&& (!composited || projection.Bounds() == UnitCompositeDirtyRect)) {
+			std::array<unsigned char, 512> tables;
+			if (ready && remap) {
+				// Techno_Render_Voxel_Object applies the eight-bit remap on a
+				// cold part only. Resolve the mutable palette once (256 entries)
+				// rather than transforming any model pixels on the CPU.
+				static constexpr auto indices = [] {
+					std::array<unsigned char, 256> values{};
+					for (unsigned i = 0; i < values.size(); ++i) values[i] = static_cast<unsigned char>(i);
+					return values;
+				}();
+				std::memcpy(tables.data(), input.indexTranslation.data(), 256);
+				tables[256] = 0;
+				EightBitDrawer->Blitter_From_Flags(ShapeFlags_Type(partFlags))->BlitForward(
+					tables.data() + 256, indices.data(), 256);
+				input.indexTranslation = tables;
+			}
+			if (ready && !input.parts.empty() && projection.Bounds().Is_Valid()) {
 				const Rect dirty = projection.Bounds();
 				Rect source = dirty;
 				Rect dest(dirty.X + xdrawpoint.X - 128, dirty.Y + xdrawpoint.Y - 128, dirty.Width, dirty.Height);
@@ -2512,15 +2554,21 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 						input.groundRows = std::clamp(dirty.Y + dirty.Height - 16 - source.Y, 0, source.Height);
 						input.groundZAdjust = z - 5;
 					}
-					projected = Try_Queue_Voxel_Blit(*old_surface, rect, dest.Top_Left(), source + cliprect.Top_Left(),
-						input,
-						converter->Blitter_From_Flags(ShapeFlags_Type(SHAPE_ALPHA | SHAPE_ZGRAD)),
+					const auto flags = Unit_Voxel_Flags(*this, partFlags);
+					const auto area = dest + rect.Top_Left();
+					projected = YR::Display::Queue_Voxel_Area(*old_surface, area, area.Y + area.Height,
+						source + cliprect.Top_Left(), input, converter->RLEBlitter_From_Flags(flags),
 						z, split ? ZGRAD_90DEG : Get_Z_Gradient(), brightness, tint);
 					if (projected) UnitCompositeDirtyRect = dirty;
 				}
 			}
 		}
 		if (!projected && !composited) draw_pending_parts();
+	}
+	// A deferred part has no CPU dirty rectangle until projection or
+	// fallback has resolved every component. Use its full, unclipped bottom.
+	if (IsSinking && SinkingYOffset <= 0) {
+		SinkingYOffset = TacticalMap->TacPixelY + xdrawpoint.Y + UnitCompositeDirtyRect.Y + UnitCompositeDirtyRect.Height - 128;
 	}
 	if (!projected) Unit_Blit_Voxel(old_surface, xdrawpoint, rect, brightness, tint);
 #else
@@ -2535,12 +2583,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	if (!IsSinking) {
 		Point2D shadow_drawpoint = xdrawpoint;
 #if defined(YR_X64_DX11)
-		if (preparedShadow) {
-			key = preparedShadowKey;
-			main_matrix = shadowMatrix;
-		} else {
-			main_matrix = shadow_transform(key);
-		}
+		main_matrix = shadow_transform(key);
 #else
 		if (Class->BalloonHover) goto plain;
 		if (Class->Speed == SPEED_TRACK) goto plain;
@@ -2595,6 +2638,9 @@ plain:
 #endif
 		}
 
+#if defined(YR_X64_DX11)
+		YR::Display::UnitShadowScope contour(projected && shadow_surface, composited);
+#endif
 		if (Get_Height_AGL() > 0) {
 			Draw_Voxel_Shadow(drawclass->Voxel, drawclass->ShadowIndex, key, &drawclass->ShadowVoxelIndex, xcliprect, shadow_drawpoint, Get_Isometric_View_Matrix() * main_matrix, true, shadow_surface, Locomotion->Shadow_Point().X, Locomotion->Shadow_Point().Y + 1);
 		} else {

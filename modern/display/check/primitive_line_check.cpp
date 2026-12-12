@@ -32,7 +32,7 @@ bool Read(Surface& source, Pixels& out)
 }
 
 bool Render(ID3D11Device& device, ID3D11DeviceContext& context, Surface& visible, const Pixels& expected,
-    const Pixels* expectedAlpha = nullptr, int top = 0)
+    const Pixels* expectedAlpha = nullptr, int top = 0, const Pixels* expectedDepth = nullptr)
 {
     SpriteLockScope inspect(&visible);
     const auto* pixels = visible.Lock();
@@ -80,8 +80,9 @@ bool Render(ID3D11Device& device, ID3D11DeviceContext& context, Surface& visible
     bool ok = true;
     for (std::size_t i = 0; i < expected.size(); ++i) {
         const auto pixel = static_cast<const unsigned*>(mapped.pData)[i];
-        const unsigned depth = i / Width < top ? 0xffff : Z;
-        if (pixel == (depth << 16 | expected[i]) && (mask || published.alpha[i] ==
+        const unsigned depth = expectedDepth ? (*expectedDepth)[i] : i / Width < top ? 0xffff : Z;
+        const unsigned alpha = published.alpha.empty() ? 127u : published.alpha[i];
+        if (pixel == (depth << 16 | expected[i]) && (mask || alpha ==
             (expectedAlpha ? (*expectedAlpha)[i] : 0))) continue;
         std::fprintf(stderr, "bad RGB565/Z/alpha at %zu,%zu: %08x vs %04x/%04x\n",
             i % Width, i / Width, pixel, expected[i], depth);
@@ -148,9 +149,20 @@ bool Draw(Surface& target)
 
 bool Compare_Frame(ID3D11Device& device, ID3D11DeviceContext& context, Surface& target, Surface& visible)
 {
+    DSurface::RedRight = 11;
+    DSurface::GreenRight = 5;
+    DSurface::BlueRight = 0;
+    DSurface::RedLeft = DSurface::BlueLeft = 3;
+    DSurface::GreenLeft = 2;
+    const auto blend = [&]() {
+        return target.Fill_Rect_Trans({-2, 101, 40, 7}, RGBClass(233, 145, 53), 25) &&
+            target.Fill_Rect_Trans({10, 105, 120, 8}, RGBClass(0, 0, 0), 60) &&
+            target.Fill_Rect_Trans({13, 104, 14, 3}, RGBClass(0, 255, 255), 0) &&
+            target.Fill_Rect_Trans({270, 122, 25, 20}, RGBClass(255, 255, 255), 101);
+    };
     Pixels expected, actual, blank;
     blank.fill(Background);
-    if (!target.Fill_Rect(Area, Background) || !Draw(target) || !Read(target, expected)) return false;
+    if (!target.Fill_Rect(Area, Background) || !Draw(target) || !blend() || !Read(target, expected)) return false;
     if (!Check(expected[0] == 0xffff && expected[Width - 1] == 0x2345 && expected.back() == 0x2345 &&
         expected[Width + 2] == 0x07e0 && expected[2 * Width + 3] == 0x07e0 &&
         expected[3 * Width + 5] == Background && expected[5 * Width + 7] == Ink &&
@@ -165,6 +177,9 @@ bool Compare_Frame(ID3D11Device& device, ID3D11DeviceContext& context, Surface& 
     {
         PrimitiveBatchScope primitives(&target);
         if (!Draw(target)) return false;
+        const auto before = batch.pending.size();
+        if (!blend() || batch.pending.size() != before + 4 || batch.pending.back().command.shadeOffset != 256)
+            return false;
     }
     target.Unlock();
     const auto count = batch.pending.size();
@@ -182,9 +197,23 @@ bool Compare_Frame(ID3D11Device& device, ID3D11DeviceContext& context, Surface& 
         if (!copy.Copy_Visible_Base()) return false;
         copy.Commit();
     }
-    if (!Check(published.commands.size() == count, "publication lost commands")
-        || !Render(device, context, visible, expected)
-        || !Read(visible, actual) || !Check(actual == expected, "published replay mismatch")) return false;
+    if (!Check(published.commands.size() == count && published.fallback.empty(),
+            "publication lost commands or preallocated a recovery frame")
+        || !Render(device, context, visible, expected)) return false;
+    {
+        SpriteLockScope inspect(&visible);
+        const auto* pixels = visible.Lock();
+        if (!pixels) return false;
+        Rgb565FrameView frame{pixels, Width, Height, static_cast<std::size_t>(visible.Stride())};
+        Dx11Presenter unavailable;
+        long result = S_OK;
+        const bool fallback = !Try_Present_Sprites(unavailable, frame, true, result) && FAILED(result) &&
+            frame.pixels == pixels && published.fallback.empty() && published.commands.empty() &&
+            visible.Is_Locked() && !std::memcmp(pixels, expected.data(), sizeof(expected));
+        visible.Unlock();
+        if (!Check(fallback, "failed presentation did not reuse the borrowed view")) return false;
+    }
+    if (!Read(visible, actual) || !Check(actual == expected, "published replay mismatch")) return false;
     Flush_Sprite_Batch();
     if (!Read(target, actual) || !Check(actual == expected, "pending replay mismatch")) return false;
     Clear_Batch();
@@ -255,6 +284,9 @@ bool Check_Local_Blit(DSurface& target)
     batch.frameActive = false;
     if (!target.Fill_Rect(Area, Background)) return false;
     batch.frameActive = true;
+    SurfaceWork measured;
+    struct EndMeasurement { ~EndMeasurement() { surfaceWork = nullptr; } } cleanup;
+    surfaceWork = &measured;
     if (!target.Fill_Rect({256, 100, 4, 4}, Ink) || !target.Fill_Rect({8, 6, 4, 2}, Ink)
         || !target.Fill_Rect({10, 6, 1, 1}, 0) || !target.Fill_Rect({6, 6, 1, 1}, Z)
         || batch.pending.size() != 4) return false;
@@ -277,7 +309,11 @@ bool Check_Local_Blit(DSurface& target)
     const bool ok = batch.pending.empty() && held[100 * Width + 256] == Ink &&
         target.Fill_Rect({15, 7, 2, 1}, Ink) && held[7 * Width + 16] == Ink && batch.pending.empty();
     target.Unlock();
-    return Check(ok, "ordinary lock or nested fill failed to materialize");
+    measured.Report();
+    return Check(ok, "ordinary lock or nested fill failed to materialize") &&
+        Check(measured.scale.calls == 1 && measured.scale.pixels == 32 &&
+            measured.blit.calls == 1 && measured.blit.pixels == 1 && measured.lock.calls == 1 &&
+            measured.fill.calls == 1 && measured.fill.pixels == 2, "unexpected software path count");
 }
 
 bool Draw_Masked(Surface& target)
@@ -449,6 +485,7 @@ bool Check_Effects(DSurface& target)
         }
         if (!Check(draw(), "line effect failed")) return false;
         if (defer) {
+            SpriteAccessScope nearRead(&target, Rect(0, 0, 70, 50));
             const auto* farAlpha = reinterpret_cast<const unsigned short*>(
                 Shroud_Offset(*AlphaBuffer, {256, 110}, 1, 1, true));
             if (!Check(batch.pending.size() == 1 && batch.pending[0].command.x == 256 &&
@@ -462,7 +499,291 @@ bool Check_Effects(DSurface& target)
         "masked or depth effect differs from immediate rendering");
 }
 
-bool Check_Ellipses(Surface& target, Surface& reference)
+template<class DrawEffects>
+bool Compare_Depth_Lines(ID3D11Device& device, ID3D11DeviceContext& context,
+    DSurface& target, Surface& visible, SceneRasterMode mode, DrawEffects draw, bool mixed = false)
+{
+    Pixels expected, actual, depth, alpha, blank;
+    blank.fill(Background);
+    const auto reset = [&] {
+        Clear_Batch();
+        batch.frameActive = false;
+        if (!target.Fill_Rect(Area, Background) || !DepthBuffer->Fill(0xffff) || !AlphaBuffer->Fill(127)) return false;
+        for (int y = 0; y < Height; ++y) {
+            auto* a = reinterpret_cast<unsigned short*>(AlphaBuffer->Get_Buffer_Offset({0, y}));
+            auto* z = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset({0, y}));
+            for (int x = 0; x < Width; ++x) {
+                constexpr unsigned short samples[] = {0, 1, 63, 127, 128, 190, 255, 0};
+                alpha[y * Width + x] = *Blit_Wrap_A_Buffer(a + x) = samples[(x + x / 11 + 5 * y) & 7];
+                *Blit_Wrap_Z_Buffer(z + x) = x % 7 ? 65535 : (x % 3 ? 0 : DepthBuffer->Get_Scroll() - y);
+            }
+        }
+        return true;
+    };
+    const auto readDepth = [&](Pixels& out) {
+        for (int y = 0; y < Height; ++y) {
+            auto* z = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset({0, y}));
+            for (int x = 0; x < Width; ++x) out[y * Width + x] = *Blit_Wrap_Z_Buffer(z + x);
+        }
+    };
+    if (!reset() || !draw() || !Read(target, expected) || !Check(expected != blank, "empty line reference")) return false;
+    readDepth(depth);
+    if (!reset()) return false;
+    batch.frameActive = true;
+    {
+        SpriteLockScope borrow(&target);
+        if (!target.Lock()) return false;
+    }
+    {
+        PrimitiveBatchScope primitives(&target);
+        if (!Check(draw(), "depth line submission failed")) return false;
+    }
+    target.Unlock();
+    if (!Check(!batch.pending.empty() && batch.bytes.empty() && batch.tables.empty(), "missing line parameters"))
+        return false;
+    bool found = false;
+    for (const auto& p : batch.pending) {
+        if (p.command.mode == mode && p.depth) found = true;
+        else if (!Check(mixed && (p.command.mode == SceneRasterMode::Solid || Is_Depth_Line(p.command.mode)),
+            "unexpected depth line command")) return false;
+    }
+    if (!Check(found, "missing expected depth mode")) return false;
+    {
+        SpriteLockScope inspect(&target);
+        if (!Read(target, actual) || !Check(actual == blank, "line changed the CPU base")) return false;
+        SpriteCopyScope copy(&visible, Area, &target, Area);
+        if (!copy.Copy_Visible_Base()) return false;
+        copy.Commit();
+    }
+    if (!Check(!published.commands.empty(), "depth line not published") ||
+        !Render(device, context, visible, expected, &alpha, 0, &depth) ||
+        !Read(visible, actual) || !Check(actual == expected, "published depth line mismatch")) return false;
+    Flush_Sprite_Batch();
+    if (!Read(target, actual) || !Check(actual == expected, "pending depth line mismatch")) return false;
+    readDepth(actual);
+    return Check(actual == depth, "pending line Z mismatch");
+}
+
+bool Check_Glow(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& target, Surface& visible)
+{
+    return Compare_Depth_Lines(device, context, target, visible, SceneRasterMode::DepthGlowLine, [&] {
+        return target.Draw_Depth_Glow_Line(Area, {8, 8}, {281, 98}, 63, 0, 17, true)
+            && target.Draw_Depth_Glow_Line(Area, {281, 98}, {8, 8}, 94, 17, 0, false)
+            && target.Draw_Depth_Glow_Line({5, 3, 220, 118}, {-8, 128}, {77, -15}, 127, 5, -40, false)
+            && target.Draw_Depth_Glow_Line(Area, {77, 100}, {192, 14}, 51, 37, -211, true)
+            && target.Draw_Depth_Glow_Line(Area, {110, 35}, {111, 35}, 80, 0, 24, false)
+            && target.Draw_Depth_Glow_Line(Area, {76, 35}, {76, 35}, 111, 2, 12, true)
+            && target.Draw_Depth_Glow_Line(Area, {76, 78}, {76, 9}, 111, 13, 82, true);
+    });
+}
+
+bool Check_Shaded(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& target, Surface& visible)
+{
+    return Compare_Depth_Lines(device, context, target, visible, SceneRasterMode::DepthShadedLine, [&] {
+        return target.Draw_Depth_Shaded_Line(Area, {3, 15}, {255, 15}, 0x1ffff, 0, 0, true)
+            && target.Draw_Depth_Shaded_Line(Area, {255, 15}, {3, 15}, 0, 0, 0, true)
+            && target.Draw_Depth_Shaded_Line({7, 6, 249, 120}, {-4, 85}, {240, -7}, 0x83f1, 40, -15, true)
+            && target.Draw_Depth_Shaded_Line(Area, {160, 11}, {126, 139}, 0x5678, -140, 55, true)
+            && target.Draw_Depth_Shaded_Line(Area, {170, 110}, {193, 2}, 0x1234, 60, 0, false)
+            && target.Draw_Depth_Shaded_Line(Area, {181, 10}, {181, 138}, Ink, -32766, -32642, true)
+            && target.Draw_Depth_Shaded_Line(Area, {81, 97}, {158, 20}, 0x4efb, -13, -160, true);
+    });
+}
+
+bool Check_Antialias(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& target, Surface& visible)
+{
+    RGBClass ink(253, 190, 67), blue(15, 90, 255);
+    return Compare_Depth_Lines(device, context, target, visible, SceneRasterMode::DepthAntialiasLine, [&] {
+        const Rect clip(7, 6, 240, 125);
+        return !target.Draw_Depth_Antialiased_Line(Area, {3, 3}, {3, 3}, ink, 0, 0, true, true, true, true, 0.5f)
+            && target.Draw_Depth_Antialiased_Line(Area, {7, 2}, {260, 129}, ink, 0, 57, true, true, true, true, 0.7f)
+            && target.Draw_Depth_Antialiased_Line(clip, {258, 10}, {-8, 119}, blue, -17, 23, false, true, false, true, 0.625f)
+            && target.Draw_Depth_Antialiased_Line(Area, {3, 115}, {254, 15}, blue, 45, -410, true, false, true, true, 0.1f)
+            && target.Draw_Depth_Antialiased_Line(Area, {39, 3}, {41, 140}, ink, -202, 23, false, true, false, false, 0.85f)
+            && target.Draw_Depth_Antialiased_Line(Area, {14, 130}, {89, 10}, ink, -10, 35, true, true, false, true, 1.0f)
+            && target.Draw_Depth_Antialiased_Line(Area, {15, 9}, {136, 130}, blue, 30, 42, true, true, true, true, 0.45f)
+            && target.Draw_Depth_Antialiased_Line(Area, {72, 9}, {72, 128}, ink, -38, -38, false, true, true, true, 0.5f)
+            && target.Draw_Depth_Antialiased_Line(Area, {2, 69}, {230, 69}, ink, -56, -88, false, false, false, false, 0.0f);
+    });
+}
+
+bool Check_Left_Antialias(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& target, Surface& visible)
+{
+    ABuffer left(Rect(168, 0, Width, Height));
+    auto* saved = std::exchange(AlphaBuffer, &left);
+    left.Pan(-19, -3, 127);
+    RGBClass ink(253, 73, 155);
+    const Rect view(168, 3, 111, 134);
+    const bool ok = Compare_Depth_Lines(device, context, target, visible, SceneRasterMode::DepthAntialiasLine, [&] {
+        return target.Draw_Line({178, 36}, {268, 36}, 0x7fe0)
+            && target.Draw_Depth_Antialiased_Line(view, {-4, 32}, {103, 32}, ink, 40, -1, true, true, false, true, 0.7f)
+            && target.Draw_Depth_Shaded_Line(view, {70, 100}, {87, 5}, 0x1bdf, 2, 20, true)
+            && target.Draw_Depth_Antialiased_Line(view, {27, 123}, {55, 7}, ink, -17, 24, true, true, true, false, 0.1f)
+            && target.Draw_Depth_Glow_Line(view, {12, 97}, {72, 3}, 79, -45, -3, false);
+    }, true);
+    Flush_Sprite_Batch();
+    Shroud_Reset(left, false);
+    AlphaBuffer = saved;
+    return ok;
+}
+
+bool Check_Trail(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& target, Surface& visible)
+{
+    RGBClass ink(255, 169, 79);
+    const auto trail = [&](Point2D a, Point2D b, int fade, int za, int zb) {
+        return target.Draw_Trail_Line({3, 4, 271, 133}, a, b, ink, fade, za, zb);
+    };
+    return Compare_Depth_Lines(device, context, target, visible, SceneRasterMode::TrailLine, [&] {
+        return !trail({8, 8}, {10, 10}, 7, 0, 0)
+            && trail({-8, 5}, {279, 120}, 255, -2, 7)
+            && trail({279, 120}, {-8, 5}, 8, 7, -2)
+            && trail({15, 108}, {143, 20}, 149, -300, 37)
+            && trail({103, 116}, {103, 2}, 71, -8, -53)
+            && trail({11, 70}, {17, 103}, 256, -74, -201)
+            && trail({68, 4}, {15, 127}, 153, -54, -32);
+    });
+}
+
+bool Check_Multiply(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& target, Surface& visible)
+{
+    RGBClass one(253, 40, 19), two(253, 251, 22), three(255, 220, 247);
+    return Compare_Depth_Lines(device, context, target, visible, SceneRasterMode::RgbMultiplyingLine, [&] {
+        return !target.DrawRGBMultiplyingLine(Area, {3, 16}, {123, 16}, one, 0.01f, 0, 0)
+            && target.DrawRGBMultiplyingLine(Area, {3, 16}, {275, 16}, one, 1.0f, 0, 0)
+            && target.DrawRGBMultiplyingLine(Area, {273, 67}, {6, 40}, two, 0.9f, 3, 5)
+            && target.DrawRGBMultiplyingLine(Area, {47, 89}, {132, 29}, three, 0.65f, -38, 273)
+            && target.DrawRGBMultiplyingLine(Area, {91, 132}, {91, 9}, one, 1.15f, 40, -15)
+            && target.DrawRGBMultiplyingLine({7, 6, 240, 120}, {167, 140}, {108, -5}, two, 0.71f, -30, 17);
+    });
+}
+
+bool Check_Gradient(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& target, Surface& visible)
+{
+    RGBClass from(236, 12, 251), to(4, 254, 7);
+    float expectedStep = 0, expectedPosition = 0;
+    const auto draw = [&] {
+        float rate = 0.075f, p = 0.3125f;
+        const Rect clip(4, 4, 259, 128);
+        const auto edge = [&](Point2D a, Point2D b) {
+            return target.Draw_Ping_Pong_Gradient_Line(clip, a, b, from, to, rate, p);
+        };
+        if (!edge({-9, 12}, {239, 91}) || !edge({239, 91}, {254, 8}) ||
+            !edge({254, 8}, {0, 124}) || !edge({0, 124}, {-9, 12}) || !edge({4, 4}, {4, 4})) return false;
+        if (batch.frameActive) {
+            if (!Check(rate == expectedStep && p == expectedPosition, "gradient phase changed")) return false;
+        } else {
+            expectedStep = rate;
+            expectedPosition = p;
+        }
+        rate = -0.125f;
+        p = 1.0f;
+        return edge({258, 92}, {0, 92}) && edge({5, 1}, {5, 127}) && edge({91, 99}, {91, 11});
+    };
+    Pixels expected, actual, blank;
+    blank.fill(Background);
+    Clear_Batch();
+    batch.frameActive = false;
+    if (!target.Fill_Rect(Area, Background) || !DepthBuffer->Fill(Z) || !AlphaBuffer->Fill(0) ||
+        !draw() || !Read(target, expected) || !target.Fill_Rect(Area, Background)) return false;
+    batch.frameActive = true;
+    if (!draw() || !Check(batch.rows.size() == 8 && batch.bytes.empty(), "gradient submitted pixel data")) return false;
+    {
+        SpriteLockScope inspect(&target);
+        if (!Read(target, actual) || !Check(actual == blank, "gradient changed CPU base")) return false;
+        SpriteCopyScope copy(&visible, Area, &target, Area);
+        if (!copy.Copy_Visible_Base()) return false;
+        copy.Commit();
+    }
+    if (!Render(device, context, visible, expected) || !Read(visible, actual) ||
+        !Check(actual == expected, "published gradient mismatch")) return false;
+    Flush_Sprite_Batch();
+    return Read(target, actual) && Check(actual == expected, "pending gradient mismatch");
+}
+
+// Pack disjoint, padded regions into one off-screen dispatch. Each primitive
+// gets its own software reference and initial pixels, including dashed gaps.
+// The exhaustive sweep exercises actual SM5 output as well as CPU replay.
+struct GpuSweep {
+    static constexpr int Size = 1024;
+    ID3D11Device& device;
+    ID3D11DeviceContext& context;
+    Dx11SpriteRaster raster;
+    ComPtr<ID3D11Buffer> staging;
+    std::vector<unsigned> base = std::vector<unsigned>(Size * Size);
+    std::vector<unsigned> expected = base, alpha = base;
+    std::vector<SpriteRasterCommand> commands;
+    std::vector<SpriteRasterRow> rows;
+    int x = 0, y = 0, band = 0;
+
+    bool Flush()
+    {
+        if (commands.empty()) return true;
+        const SpriteRasterInput input{Size, Size, base, alpha, commands, rows, {}, {}};
+        auto* result = raster.Render(device, context, input);
+        if (!Check(result != nullptr, "sweep render rejected")) return false;
+        ComPtr<ID3D11Resource> resource;
+        result->GetResource(&resource);
+        if (!staging) {
+            D3D11_BUFFER_DESC desc{};
+            ComPtr<ID3D11Buffer> buffer;
+            if (FAILED(resource.As(&buffer))) return false;
+            buffer->GetDesc(&desc);
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            desc.BindFlags = desc.MiscFlags = desc.StructureByteStride = 0;
+            if (FAILED(device.CreateBuffer(&desc, nullptr, &staging))) return false;
+        }
+        context.CopyResource(staging.Get(), resource.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+        const auto* actual = static_cast<const unsigned*>(mapped.pData);
+        const auto mismatch = std::mismatch(expected.begin(), expected.end(), actual);
+        const bool ok = mismatch.first == expected.end();
+        if (!ok) {
+            const auto i = mismatch.first - expected.begin();
+            std::fprintf(stderr, "GPU sweep mismatch at %d,%d: %08x vs %08x\n",
+                int(i % Size), int(i / Size), actual[i], expected[i]);
+        }
+        context.Unmap(staging.Get(), 0);
+        commands.clear();
+        rows.clear();
+        x = y = band = 0;
+        expected = base;
+        return ok;
+    }
+
+    bool Add(const Rect& area, const Pixels& after, const Pixels* before = nullptr)
+    {
+        if (x + area.Width > Size) {
+            x = 0;
+            y += band;
+            band = 0;
+        }
+        if (y + area.Height > Size && !Flush()) return false;
+        for (const auto& draw : batch.pending) {
+            auto c = draw.command;
+            if (!Check(Contains(area, Bounds(c)), "sweep bounds escaped")) return false;
+            c.x += x - area.X;
+            c.y += y - area.Y;
+            rows.push_back(batch.rows[c.firstRow]);
+            c.firstRow = unsigned(rows.size() - 1);
+            commands.push_back(c);
+        }
+        for (int j = 0; j < area.Height; ++j) {
+            for (int i = 0; i < area.Width; ++i) {
+                const int source = (j + area.Y) * Width + i + area.X;
+                const int dest = (j + y) * Size + i + x;
+                base[dest] = (unsigned(Z) << 16) | (before ? (*before)[source] : Background);
+                expected[dest] = (unsigned(Z) << 16) | after[source];
+            }
+        }
+        band = (std::max)(band, area.Height);
+        x += area.Width;
+        return true;
+    }
+};
+
+bool Check_Ellipses(Surface& target, Surface& reference, GpuSweep& gpu)
 {
     Pixels expected, actual;
     for (int rx = 1; rx <= 69; ++rx) {
@@ -475,8 +796,10 @@ bool Check_Ellipses(Surface& target, Surface& reference)
             const Point2D center(rx % 3 ? 98 : 15, ry % 3 ? 72 : 133);
             if (!reference.Draw_Ellipse(center, rx, ry, clip, Ink) || !Read(reference, expected)) return false;
             batch.frameActive = true;
+            const Rect tile = Intersect(Area, Rect(center.X - rx - 1, center.Y - ry - 1, 2 * rx + 3, 2 * ry + 3));
             if (!target.Draw_Ellipse(center, rx, ry, clip, Ink) || batch.pending.empty() ||
-                batch.pending.size() > 24 || !batch.bytes.empty() || batch.rows.size() != 1 || !Read(target, actual) || actual != expected) {
+                batch.pending.size() > 24 || !batch.bytes.empty() || batch.rows.size() != 1 ||
+                !gpu.Add(tile, expected) || !Read(target, actual) || actual != expected) {
                 std::fprintf(stderr, "ellipse mismatch at rx=%d ry=%d\n", rx, ry);
                 return false;
             }
@@ -551,7 +874,7 @@ bool Check_Masked_Copies(Surface& target, Surface& other)
     return true;
 }
 
-bool Sweep(Surface& target, Surface& reference)
+bool Sweep(Surface& target, Surface& reference, GpuSweep& gpu)
 {
     // Cover all slopes through two block boundaries, including ties, both signs
     // and reversed endpoints. The non-composite surface runs the original loops.
@@ -561,6 +884,7 @@ bool Sweep(Surface& target, Surface& reference)
     for (int dx = 0; dx <= 66; ++dx) {
         for (int dy = -66; dy <= 66; ++dy) {
             const Point2D a(1, 67), b(1 + dx, 67 + dy);
+            const Rect tile(0, (std::min)(a.Y, b.Y) - 1, dx + 3, std::abs(dy) + 3);
             const auto& start = dy & 1 ? b : a;
             const auto& end = dy & 1 ? a : b;
             Clear_Batch();
@@ -572,14 +896,15 @@ bool Sweep(Surface& target, Surface& reference)
             if (!target.Draw_Line(start, end, Ink) || batch.pending.empty() || batch.pending.size() > 3 ||
                 batch.rows.size() != 1 || !batch.bytes.empty() ||
                 ((!dx || !dy) && (batch.pending.size() != 1 || !batch.bytes.empty())) ||
-                !Read(target, actual) || actual != expected || !batch.pending.empty()) {
+                !gpu.Add(tile, expected) || !Read(target, actual) || actual != expected || !batch.pending.empty()) {
                 std::fprintf(stderr, "replay mismatch at dx=%d dy=%d\n", dx, dy);
                 return false;
             }
             const int phase = (dx + dy) & 15;
             const int next = reference.Draw_Dashed_Line(end, start, 0, pattern, phase);
             if (target.Draw_Dashed_Line(end, start, 0, pattern, phase) != next || !batch.bytes.empty() ||
-                !Read(reference, expected) || !Read(target, actual) || expected != actual) {
+                !Read(reference, expected) || !gpu.Add(tile, expected, &actual) ||
+                !Read(target, actual) || expected != actual) {
                 std::fprintf(stderr, "dash mask or phase mismatch at dx=%d dy=%d\n", dx, dy);
                 return false;
             }
@@ -587,13 +912,15 @@ bool Sweep(Surface& target, Surface& reference)
             if (!reference.Draw_Masked_Line(start, end, 0x07e0, true) ||
                 !target.Draw_Masked_Line(start, end, 0x07e0, true) || batch.pending.empty() ||
                 batch.pending.size() > 3 || batch.rows.size() != 1 || !batch.bytes.empty() ||
-                !Read(reference, expected) || !Read(target, actual) || expected != actual) {
+                !Read(reference, expected) || !gpu.Add(tile, expected, &actual) ||
+                !Read(target, actual) || expected != actual) {
                 std::fprintf(stderr, "masked solid mismatch at dx=%d dy=%d\n", dx, dy);
                 return false;
             }
             const int masked = reference.Draw_Masked_Dashed_Line(end, start, Ink, pattern, next, true);
             if (target.Draw_Masked_Dashed_Line(end, start, Ink, pattern, next, true) != masked ||
-                !Read(reference, expected) || !Read(target, actual) || expected != actual) {
+                !Read(reference, expected) || !gpu.Add(tile, expected, &actual) ||
+                !Read(target, actual) || expected != actual) {
                 std::fprintf(stderr, "masked dash or phase mismatch at dx=%d dy=%d\n", dx, dy);
                 return false;
             }
@@ -616,11 +943,17 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     AlphaBuffer = &alpha;
     LogicalSurface = CompositeSurface = target.get();
     VisibleSurface = visible.get();
+    GpuSweep gpu{device, context};
     const bool ok = Compare_Frame(device, context, *target, *visible) && Check_Access(*target) &&
         Check_Local_Blit(*target) && Check_Replay_Selection(*target, *visible) &&
         Compare_Masked(device, context, *target, *visible) &&
-        Check_Effects(*target) && Check_Panned_Alpha(*target) && Check_Masked_Copies(*target, *reference) &&
-        Sweep(*target, *reference) && Check_Ellipses(*target, *reference);
+        Check_Effects(*target) && Check_Glow(device, context, *target, *visible) &&
+        Check_Shaded(device, context, *target, *visible) && Check_Antialias(device, context, *target, *visible) &&
+        Check_Left_Antialias(device, context, *target, *visible) &&
+        Check_Trail(device, context, *target, *visible) && Check_Multiply(device, context, *target, *visible) &&
+        Check_Gradient(device, context, *target, *visible) &&
+        Check_Panned_Alpha(*target) && Check_Masked_Copies(*target, *reference) &&
+        Sweep(*target, *reference, gpu) && Check_Ellipses(*target, *reference, gpu) && gpu.Flush();
     batch.frameActive = false;
     Clear_Batch();
     Forget_Sprite_Surface(visible.get());
@@ -647,6 +980,6 @@ int main(int argc, char** argv)
         || device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) return warp ? 1 : 77;
     if (!Run(*device.Get(), *context.Get())) return 1;
     std::printf("PASS %s: lines, rectangles, RGB565/Z, shroud, replay, locks, copies, effects, "
-        "8911 masked and unmasked solid/dashed slopes and 4761 ellipses.\n", argv[1]);
+        "GPU and replay for 8911 masked and unmasked solid/dashed slopes and 4761 ellipses.\n", argv[1]);
     return 0;
 }

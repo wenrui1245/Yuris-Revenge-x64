@@ -54,6 +54,9 @@
 #include "shapeset.h"
 #include "surface.h"
 #include "tactical.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_radar_overlays.h"
+#endif
 
 extern template Rect const Intersect<int>(Rect const &, Rect const &, int *, int *);
 extern Tactical * TacticalMap;
@@ -184,6 +187,10 @@ void BeaconClass::DrawRadar(Surface * surface, Rect bounds, bool toclear)
 
 	Point2D pt = Map.Coord_To_Radar_Pixel(BeaconCoord, true);
 	if (frame < BeaconManager.RadarBeaconFrameCount && !toclear) {
+#if defined(YR_X64_DX11)
+		auto& drawer = *(ConvertClass *)ColorSchemes[Houses[HouseID]->Scheme]->Converter;
+		if (!YR::Display::RadarOverlayScope::Beacon(*surface, drawer, RadarBeaconArt, frame, pt, bounds))
+#endif
 		Draw_Shape(*surface, *(ConvertClass *)ColorSchemes[Houses[HouseID]->Scheme]->Converter, RadarBeaconArt, frame, pt, bounds, (ShapeFlags_Type)0x600, 0, 0, ZGRAD_GROUND, 1000, 0, 0, 0, Point2D(0, 0));
 	}
 

@@ -8,21 +8,30 @@
 #include "_keyboar.h"
 #include "_surface.h"
 #include "cd.h"
+#include "bitfont.h"
+#include "bsurface.h"
 #include "dsurface.h"
 #include "ini.h"
 #include "keyboard.h"
 #include "mixfile.h"
 #include "movies.h"
+#include "ownrdraw.h"
+extern OwnerDraw::Tooltip ODTooltip;
 #include "pk.h"
 #include "ramfile.h"
 #include "subtitle.h"
 #include "vector.h"
+#include "vqa.h"
+#include "vqafile.h"
+#include "vqoption.h"
 #include "wwmous.h"
 #include "game/gpu_hud_shape.h"
 
 extern "C" {
 #include <libavutil/cpu.h>
 }
+#include <vector>
+#include <string>
 
 extern const char Keys[];
 
@@ -48,7 +57,8 @@ unsigned Bgra(unsigned color)
 
 // Capture the real swap-chain target inside the frame callback, before flip-discard.
 // swscale is called only here, after checking the player left the RGB565 base alone.
-void Compare(BinkHandle& player, SIZE client, unsigned short backdrop, bool software = false)
+template<class Expected>
+void Compare_Pixels(SIZE client, unsigned short backdrop, bool checkBase, Expected expectedPixel)
 {
     ID3D11Device* device;
     ID3D11DeviceContext* context;
@@ -56,7 +66,7 @@ void Compare(BinkHandle& player, SIZE client, unsigned short backdrop, bool soft
     ComPtr<ID3D11Texture2D> staging;
     const auto logical = Present_Game_Frame(&display, MainWindow, client, [&](const auto& consume) {
         return Read_Window_Frame([&](const WindowPresentation::FrameView& frame) {
-            for (int y = 0; !software && y < frame.height; ++y) {
+            for (int y = 0; checkBase && y < frame.height; ++y) {
                 const auto* row = frame.pixels + y * (frame.pitch / 2);
                 for (int x = 0; x < frame.width; ++x) Check(row[x] == backdrop, "CPU backdrop changed");
             }
@@ -79,11 +89,7 @@ void Compare(BinkHandle& player, SIZE client, unsigned short backdrop, bool soft
             context->CopyResource(staging.Get(), target.Get());
         });
     });
-    Check(logical.cx == VisibleSurface->Get_Width() && logical.cy == VisibleSurface->Get_Height()
-        && display.fullscreen.active == !software && (software || display.fullscreen.traced), "present movie");
-    int pitch = 0;
-    const auto* rgb = LegacyBink::Frame_Pixels(player.Bink, LegacyBink::rgb565, pitch);
-    Check(rgb != nullptr, "software reference");
+    Check(logical.cx == VisibleSurface->Get_Width() && logical.cy == VisibleSurface->Get_Height(), "present movie");
     const auto viewport = WindowPresentation::Fit_Viewport(client, logical);
     D3D11_MAPPED_SUBRESOURCE mapped{};
     Check(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "readback");
@@ -92,9 +98,29 @@ void Compare(BinkHandle& player, SIZE client, unsigned short backdrop, bool soft
             + y * mapped.RowPitch);
         for (LONG x = 0; x < client.cx; ++x) {
             const auto point = WindowPresentation::Map_Viewport_Point(viewport, logical, {x, y});
-            const auto sx = point.logical.x - player.DestRect.X, sy = point.logical.y - player.DestRect.Y;
-            unsigned expected = point.inside ? backdrop : 0;
-            if (point.inside && sx >= 0 && sy >= 0 && sx < player.Bink->Width && sy < player.Bink->Height) {
+            const unsigned expected = point.inside ? expectedPixel(point.logical) : 0;
+            if (row[x] != Bgra(expected)) {
+                std::fprintf(stderr, "%ldx%ld at (%ld,%ld) got %08X expected %08X\n",
+                    client.cx, client.cy, x, y, row[x], Bgra(expected));
+                std::exit(1);
+            }
+        }
+    }
+    context->Unmap(staging.Get(), 0);
+}
+
+void Compare(BinkHandle& player, SIZE client, unsigned short backdrop, bool software = false)
+{
+    int pitch = 0;
+    const unsigned char* rgb = nullptr;
+    Compare_Pixels(client, backdrop, !software, [&](POINT p) {
+            if (!rgb) {
+                rgb = LegacyBink::Frame_Pixels(player.Bink, LegacyBink::rgb565, pitch);
+                Check(rgb != nullptr, "software reference");
+            }
+            const auto sx = p.x - player.DestRect.X, sy = p.y - player.DestRect.Y;
+            unsigned expected = backdrop;
+            if (sx >= 0 && sy >= 0 && sx < player.Bink->Width && sy < player.Bink->Height) {
                 expected = reinterpret_cast<const unsigned short*>(rgb + sy * pitch)[sx];
                 if (const auto* subs = player.Subtitles; subs && subs->SubSurface && !subs->Callback) {
                     const auto& area = subs->CaptionRect;
@@ -105,15 +131,12 @@ void Compare(BinkHandle& player, SIZE client, unsigned short backdrop, bool soft
                     }
                 }
             }
-            if (row[x] != Bgra(expected)) {
-                std::fprintf(stderr, "%ldx%ld at (%ld,%ld) got %08X expected %08X\n",
-                    client.cx, client.cy, x, y, row[x], Bgra(expected));
-                std::exit(1);
-            }
-        }
-    }
-    context->Unmap(staging.Get(), 0);
+            return expected;
+    });
+    Check(display.fullscreen.active == !software && (software || display.fullscreen.traced), "fullscreen state");
 }
+
+#include "vqa_movie_check.inl"
 
 BinkHandle* playing;
 bool seen;
@@ -256,12 +279,90 @@ void Check_Menu_Ownership()
     Unregister_Movie(&menu);
 }
 
-void Check_Radar()
+void Check_Radar(Dx11Driver driver)
 {
     constexpr int width = 168;
     auto sidebar = std::unique_ptr<DSurface>(DSurface::Create_Memory_Surface(width, Logical.cy));
     Check(sidebar && sidebar->Fill(Base), "sidebar");
     SidebarSurface = sidebar.get();
+    const Rect dirty(0, 48, width, 110);
+    std::vector<unsigned short> reference(140 * 110);
+    const auto publish = [&](int x, bool tooltip, SIZE client) {
+        Check(VisibleSurface->Fill(0x634d) && sidebar->Fill(Base), "radar backdrop");
+        if (tooltip) {
+            Check(sidebar->Fill_Rect(Rect(30, 50, 8, 4), Caption), "tooltip");
+            Cover_Radar_Movie(30, 50, 8, 4);
+        }
+        Check(Blit_Sidebar_Hud(*VisibleSurface, Rect(x, 48, width, 110), *sidebar, dirty), "sidebar blit");
+        Copy_Radar_Movie(0, 48, width, 110, x, 0);
+        Copy_Radar_Movie(0, 0, width, 16, 0, 0); // unrelated credits patch
+        Copy_Radar_Movie(16, 49, 2, 3, x, 0); // small refresh inside a retained frame
+        ODTooltip.isActive = true;
+        ODTooltip.isHidden = false;
+        ODTooltip.bounds = Rect(x + 110, 91, 9, 6);
+        Check(VisibleSurface->Fill_Rect(ODTooltip.bounds, 0xffe0), "owner-drawn tooltip");
+        Compare_Pixels(client, 0, false, [&](POINT p) -> unsigned {
+            const int u = p.x - x, v = p.y - 48;
+            if (u < 0 || u >= width || v < 0 || v >= 110) return 0x634d;
+            if (tooltip && u >= 30 && u < 38 && v >= 2 && v < 6) return Caption;
+            if (u >= 110 && u < 119 && v >= 43 && v < 49) return 0xffe0;
+            if (u < 13 || u >= 153) return Base;
+            return reference[v * 140 + u - 13];
+        });
+        ODTooltip.isActive = false;
+        Check(display.radar.traced && !display.radar.restore, "GPU radar presented");
+    };
+    {
+        BinkHandle player("A01_P01E.BIK", SidebarSurface);
+        Check(player.Bink && player.Bink->Width == 140 && player.Bink->Height == 110, "real radar movie");
+        player.Set_Position(13, 48);
+        for (const unsigned frame : {1u, unsigned(player.Bink->Frames)}) {
+            Begin_Radar_Movie(true);
+            player.FUN_00432BD0(frame);
+            Check(!display.radar.visible, "seek removes prior radar frame");
+            player.Pause(false);
+            Check(LegacyBink::BinkDoFrame(player.Bink) && player.Bink->LastFrameNum == frame, "decode radar endpoint");
+            player.Pause(true);
+            Check(sidebar->Fill(Base), "sidebar base");
+            player.Redraw();
+            Check(display.radar.owner == player.Bink && !display.radar.visible
+                && sidebar->Get_Pixel({13, 48}) == Base && sidebar->Get_Pixel({152, 157}) == Base,
+                "no software movie or premature publication");
+            int pitch = 0;
+            const auto* rgb = LegacyBink::Frame_Pixels(player.Bink, LegacyBink::rgb565, pitch);
+            Check(rgb != nullptr, "radar reference");
+            for (int y = 0; y < 110; ++y) std::memcpy(&reference[y * 140], rgb + y * pitch, 280);
+            publish(0, true, Logical);
+            player.Redraw();
+            Check(display.radar.visible, "paused redraw keeps published image");
+            Begin_Radar_Movie(true);
+            display.radar.Release_Device();
+            Check(SUCCEEDED(display.presenter.Initialize(MainWindow, driver)), "replace radar device");
+            const int flags = av_get_cpu_flags();
+            if (frame == 1) av_force_cpu_flags(flags & ~AV_CPU_FLAG_SSSE3);
+            publish(Logical.cx - width, false, {1147, 803});
+            av_force_cpu_flags(flags);
+            Check(player.Bink->LastFrameNum == frame, "radar fallback preserves decoder position");
+        }
+    }
+    Check(!display.radar.owner, "closed radar releases decoder");
+    display.radar.Release_Device();
+    Check(SUCCEEDED(display.presenter.Initialize(MainWindow, driver)), "replace device after radar close");
+    publish(Logical.cx - width, true, {583, 411});
+    Begin_Radar_Movie(false);
+    Check(!display.radar.visible, "radar transition clears last frame");
+
+    {
+        BinkHandle large("A01_F00E.BIK", SidebarSurface);
+        large.Set_Position(13, 48);
+        Check(large.Bink && large.Render_Frame() && display.radar.owner == large.Bink, "oversize radar");
+        Copy_Radar_Movie(0, 0, width, Logical.cy, 0, 0);
+        Check(display.radar.clip.top == 48 && display.radar.clip.bottom == 158
+            && display.radar.clip.left == 13 && display.radar.clip.right == width, "full sidebar clips oversized movie");
+        Clear_Radar_Movie();
+    }
+    SetEnvironmentVariableW(L"YR_X64_GPU_MOVIE", L"0");
+    Check(sidebar->Fill(Base), "software sidebar");
     {
         BinkHandle player("A01_P01E.BIK", SidebarSurface);
         Check(player.Bink && player.Bink->Width == 140 && player.Bink->Height == 110, "radar movie");
@@ -275,7 +376,7 @@ void Check_Radar()
             "radar source boundaries");
     }
     // Radar can close its last player before tooltip drawing and the partial sidebar copy.
-    const Rect dirty(0, 48, width, 110);
+    SetEnvironmentVariableW(L"YR_X64_GPU_MOVIE", L"1");
     Check(sidebar->Fill_Rect(Rect(30, 50, 8, 4), Caption), "later tooltip");
     for (int x : {0, int(Logical.cx) - width}) {
         Check(VisibleSurface->Fill(0x634d) &&
@@ -341,6 +442,58 @@ void Check_Captions(Dx11Driver driver)
     HiddenSurface = nullptr;
 }
 
+void Check_Timed_Captions(BinkHandle& player, Dx11Driver driver)
+{
+    BitText text;
+    BitText::Instance = &text;
+    Check(BitFont::Instance && BitFont::Instance->InternalPTR, "original GAME.FNT");
+    Check(player.Bink && player.FrameDelay > 0 && VisibleSurface->Fill(Base), "timed BIK");
+    auto& subs = *player.Subtitles;
+    Check(!subs.mSubTitles, "unmodified MIX player");
+    subs.mSubTitles = new DynamicVectorClass<SubTitle*>;
+    subs.SubSurface = new BSurface(640, 255, 2);
+    Check(subs.SubSurface->Fill(0), "real caption canvas");
+    wchar_t label[] = L"Signal 37";
+    const auto cue = [&](unsigned frame, unsigned char green) {
+        auto* title = new SubTitle;
+        title->Set_Caption(label);
+        title->Set_Line_Position(3);
+        title->Set_Display_Time(frame * player.FrameDelay);
+        title->Set_Display_Duration(10 * player.FrameDelay);
+        title->Set_RGB_Color(255, green, 64);
+        subs.mSubTitles->Add(title);
+        return title;
+    };
+    auto* first = cue(10, 255);
+    auto* second = cue(20, 0);
+    Register_Fullscreen_Movie(player.Bink, &player);
+    for (int frame : {1, 10, 20, 30, 10, 1}) {
+        player.FUN_00432BD0(frame);
+        player.Pause(false);
+        Check(player.Render_Frame(), "decode timed frame");
+        player.Pause(true);
+        auto* expected = frame == 10 ? first : frame == 20 ? second : nullptr;
+        Check(subs.mActiveSubTitle == expected && subs.CaptionRect.Is_Valid() == !!expected, "cue time");
+        if (expected) {
+            bool ink = false;
+            const auto& area = subs.CaptionRect;
+            for (int y = 0; y < area.Height && !ink; ++y)
+                for (int x = 0; x < area.Width && !ink; ++x)
+                    ink = subs.SubSurface->Get_Pixel({area.X + x, area.Y + y}) != 0;
+            Check(ink, "original font rasterized a visible cue");
+        }
+        Compare(player, {1037, 723}, Base);
+        if (frame == 20) {
+            display.fullscreen.Release_Device();
+            Check(SUCCEEDED(display.presenter.Initialize(MainWindow, driver)), "replace font cue device");
+            Compare(player, Logical, Base);
+        }
+    }
+    player.Close();
+    BitText::Instance = nullptr;
+    std::printf("PASS GAME.FNT: BIK caption onset, replacement, expiry, recovery and backward seek.\n");
+}
+
 void Check_Fallback(bool captions, bool hidden = false)
 {
     SetEnvironmentVariableW(L"YR_X64_GPU_MOVIE", L"0");
@@ -399,11 +552,12 @@ int main(int argc, char** argv)
     VisibleSurface = primary.get();
     primary->Set_As_Window_Surface();
     SetEnvironmentVariableW(L"YR_X64_GPU_MOVIE", L"1");
+    Check_Vqa_Playback(driver);
     Run("A00_F00E.BIK");
     Run("A01_F00E.BIK");
     Check_Recovery(driver);
     Check_Menu_Ownership();
-    Check_Radar();
+    Check_Radar(driver);
     Check_Captions(driver);
     Check_Fallback(false);
     Check_Fallback(true);
@@ -412,6 +566,16 @@ int main(int argc, char** argv)
     if (argc == 4) {
         MixFileClass language(argv[3], &key);
         if (MixFileClass::Offset("EA_WWLOGO.BIK")) Run("EA_WWLOGO.BIK");
+        const std::string path = argv[3];
+        const auto dir = path.substr(0, path.find_last_of("/\\") + 1);
+        if (GetFileAttributesA((dir + "RA2.MIX").c_str()) != INVALID_FILE_ATTRIBUTES) {
+            BinkHandle timed("A01_F00E.BIK");
+            MixFileClass baseLanguage((dir + "LANGUAGE.MIX").c_str(), &key);
+            MixFileClass md((dir + "RA2MD.MIX").c_str(), &key), ra2((dir + "RA2.MIX").c_str(), &key);
+            MixFileClass cachemd("CACHEMD.MIX", &key), cache("CACHE.MIX", &key);
+            MixFileClass localmd("LOCALMD.MIX", &key), local("LOCAL.MIX", &key);
+            Check_Timed_Captions(timed, driver);
+        }
     }
     Stop_Game_Display();
     VisibleSurface = nullptr;

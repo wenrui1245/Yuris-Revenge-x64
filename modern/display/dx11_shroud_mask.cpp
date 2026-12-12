@@ -11,6 +11,9 @@
 #include <vector>
 
 namespace YR::Display {
+#ifdef YR_DX11_SHROUD_CHECK
+thread_local std::size_t shroudUploadBytes = 0;
+#endif
 namespace {
 
 using Microsoft::WRL::ComPtr;
@@ -318,6 +321,9 @@ struct Dx11ShroudMask::State {
             if (SUCCEEDED(status)) status = gpuCommands.Upload(*device.Get(), *context.Get(), commands);
             if (SUCCEEDED(status)) status = gpuPixels.Upload(*device.Get(), *context.Get(), pixels);
             if (FAILED(status)) return status;
+#ifdef YR_DX11_SHROUD_CHECK
+            shroudUploadBytes += pixels.size();
+#endif
         }
         if (pendingFill) Clear();
         if (count) {

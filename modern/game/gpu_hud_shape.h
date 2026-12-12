@@ -7,11 +7,23 @@
 #include "msanim.h"
 #include "xsurface.h"
 
+#include <algorithm>
 #include <optional>
 
 class ShapeButtonClass;
 
 namespace YR::Display {
+
+// The legacy Union includes a spare pixel on growing edges. HUD copies use
+// half-open extents, including the very last row/column of the surface.
+inline Rect Hud_Union(Rect a, Rect b)
+{
+    if (!a.Is_Valid()) return b;
+    if (!b.Is_Valid()) return a;
+    const int x = (std::min)(a.X, b.X), y = (std::min)(a.Y, b.Y);
+    return {x, y, (std::max)(a.X + a.Width, b.X + b.Width) - x,
+        (std::max)(a.Y + a.Height, b.Y + b.Height) - y};
+}
 
 struct HudShapeDraw {
     Rect dest;
@@ -30,7 +42,7 @@ struct HudShapeDraw {
 inline std::optional<HudShapeDraw> Describe_Hud_Shape(const Surface& surface, const ConvertClass& convert,
     const ShapeSet* shapefile, int frame, Point2D point, const Rect& window, ShapeFlags_Type flags)
 {
-    constexpr unsigned supported = SHAPE_WIN_REL | SHAPE_CENTER | SHAPE_DARKEN | SHAPE_TRANSLUCENT50;
+    constexpr unsigned supported = SHAPE_WIN_REL | SHAPE_CENTER | SHAPE_DARKEN | SHAPE_TRANSLUCENT75;
     if (!shapefile || (static_cast<unsigned>(flags) & ~supported) ||
         surface.Bytes_Per_Pixel() != 2 || convert.Bytes_Per_Pixel() != 2 ||
         DSurface::Get_Primary_Color_Mode() != COLORMODE_565) return {};
@@ -48,12 +60,11 @@ inline std::optional<HudShapeDraw> Describe_Hud_Shape(const Surface& surface, co
     if (!shape || frame < 0 || frame >= shape->Get_Count()) return {};
 
     const bool compressed = shape->HasCompression(frame);
-    const bool blend = flags & SHAPE_TRANSLUCENT50;
+    const auto blend = flags & SHAPE_TRANSLUCENT75;
+    if (blend == SHAPE_TRANSLUCENT25) return {};
     const bool darken = (flags & SHAPE_DARKEN) && !blend;
-    // The current rasterizer has no raw-index variant of the darken or blend modes.
-    if (!compressed && (blend || darken)) return {};
     auto mode = compressed ? SceneRasterMode::LitSprite : SceneRasterMode::IndexedSprite;
-    if (blend) mode = SceneRasterMode::Blend50;
+    if (blend) mode = blend == SHAPE_TRANSLUCENT75 ? SceneRasterMode::Blend75 : SceneRasterMode::Blend50;
     if (darken) mode = SceneRasterMode::ShadowSprite;
     const auto* pixels = shape->GetPixels(frame);
     const auto* palette = static_cast<const unsigned short*>(convert.Get_Translate_Table());
@@ -67,25 +78,34 @@ inline std::optional<HudShapeDraw> Describe_Hud_Shape(const Surface& surface, co
     Rect src = image;
     if (!XSurface::Clip_Software_Copy(dest, bounds, surfaceBounds, src, image, image)) return {};
     dest = dest + bounds.Top_Left();
-    const auto tint = blend || darken ? static_cast<unsigned>(DSurface::Get_Halfbright_Mask()) : 0u;
+    const auto tint = blend == SHAPE_TRANSLUCENT75 ? static_cast<unsigned>(DSurface::Get_Quarterbright_Mask()) :
+        blend || darken ? static_cast<unsigned>(DSurface::Get_Halfbright_Mask()) : 0u;
     if (!compressed) {
         pixels += static_cast<std::size_t>(src.Y) * image.Width + src.X;
-        return HudShapeDraw{dest, pixels, palette, image.Width, 0, 0, mode, tint};
+        return HudShapeDraw{dest, pixels, darken ? nullptr : palette, image.Width, 0, 0, mode, tint};
     }
     return HudShapeDraw{dest, pixels, darken ? nullptr : palette, 0, src.Y, src.X, mode, tint};
 }
 
 // The caller owns packet storage, palette deduplication and rollback on a
-// rejected append. ShadeOffset must select an all-zero 256-entry table.
+// rejected append. Unlit SHPs use NoShade or an all-zero 256-entry table.
 // Signed depth -1 passes any RGB565 scene depth without changing it.
 template<class StoreBytes, class AppendRow>
 bool Append_Hud_Shape_Rows(const HudShapeDraw& draw, StoreBytes storeBytes, AppendRow appendRow)
 {
     const auto* source = draw.pixels;
+    if (draw.mode == SceneRasterMode::HudShade || draw.mode == SceneRasterMode::Solid) {
+        appendRow(SpriteRasterRow{0, 0, SpriteRasterRow::FlatDepth});
+        return true;
+    }
     for (int y = -draw.topSkip; y < draw.dest.Height; ++y) {
         if (draw.sourceStride) {
-            const auto width = static_cast<unsigned>(draw.dest.Width);
-            appendRow(SpriteRasterRow{storeBytes(source, width), width, SpriteRasterRow::FlatDepth, -1});
+            auto width = static_cast<unsigned>(draw.dest.Width);
+            if (draw.mode == SceneRasterMode::HudImage) width *= 2;
+            if (draw.mode == SceneRasterMode::GlyphMask) width = (width + draw.leadSkip + 7) / 8;
+            const bool raw = draw.mode == SceneRasterMode::ShadowSprite || Is_Blend(draw.mode);
+            appendRow(SpriteRasterRow{storeBytes(source, width), width, SpriteRasterRow::FlatDepth,
+                -1, draw.leadSkip, 0, raw ? width : 0u});
             if (y + 1 < draw.dest.Height) source += draw.sourceStride;
             continue;
         }

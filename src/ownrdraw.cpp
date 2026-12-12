@@ -8,6 +8,8 @@
 #include "display/game_display.h"
 #include "display/game_menu.h"
 #include "display/menu_paint.h"
+#include "game/gpu_page_art.h"
+#include "game/gpu_pause_art.h"
 #include "convert.h"
 #include "resource_ids.h"
 #endif
@@ -16,6 +18,9 @@
 #include "draw.h"
 #include "movies.h"
 #include "shapeset.h"
+#if defined(YR_X64_DX11)
+#include "game/menu_shapes.h"
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "dialog_data.h"
@@ -3186,6 +3191,9 @@ int FUN_0060A230(HWND window);
 int FUN_0060A300(HWND window);
 extern Rect *DAT_00B0FC28;
 extern int DAT_007F5BE4;
+#if defined(YR_X64_DX11)
+bool __fastcall Is_Web_Browser_Visible(void);
+#endif
 // A piece's slide phase at a step: -1 before it starts, -2 once its six frames are done.
 static inline int Slide_Phase(int delta)
 {
@@ -3305,9 +3313,58 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 		steps = last_start + 6;
 	}
 
+#if defined(YR_X64_DX11)
+	YR::Display::MenuSlide slide;
+	const auto slideItem = reinterpret_cast<HWND>(&slide);
+	bool gpuSlide = !animate_buttons && !animate_top_panel && !animate_main_screen
+		&& record && record->DialogID == IDD_MAIN_MENU && YR::Display::Game_Menu_Enabled()
+		&& GameInFocus && !ScenarioActive && VisibleSurface
+		&& static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()
+		&& WS_Top_Window() == dialog && IsWindowVisible(dialog) && !Is_Web_Browser_Visible();
+	int replayUntil = -1;
+	if (gpuSlide && !YR::Display::Menu_Backdrop_Ready(dialog)) {
+		// Previously presented pixels can belong to the outgoing menu. Only
+		// the original strip under the moving rows is needed for index zero.
+		if (from.X < 0 || from.Y < 0 || from.Width <= 0 || from.Height <= 0
+			|| from.X + from.Width > window.Width || from.Y + from.Height > window.Height) {
+			gpuSlide = false;
+		} else if (auto *base = AlternateSurface->Lock(Point2D(from.X, from.Y))) {
+			try {
+				slide.paint.Image({from.X, from.Y, from.X + from.Width, from.Y + from.Height},
+					{from.Width, from.Height}, base, AlternateSurface->Stride());
+			} catch (const std::bad_alloc &) {
+				gpuSlide = false;
+			}
+			AlternateSurface->Unlock();
+		} else gpuSlide = false;
+	}
+#endif
 	for (int step = 0; step < steps; step++) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (!reverse && last_visible_step >= 0 && step > last_visible_step) break;
+#endif
+#if defined(YR_X64_DX11)
+		if (gpuSlide) {
+			try {
+				slide.Step(OwnerDraw::SmallButtonAnimShape, button_convert, button_row, count, buttons,
+					any, DAT_00B0FC28->Y - button_row.Height, reverse, step, order);
+				if (!slide.paint.failed && reverse && step < first_visible_step) continue;
+				if (YR::Display::Set_Menu_Paint(dialog, slideItem, slide.paint, YR::Display::MenuPlane::Control)) {
+					static_cast<DSurface *>(VisibleSurface)->Present_Window_Frame();
+					Audio_Update();
+					Sleep(30);
+					continue;
+				}
+			} catch (const std::bad_alloc &) {
+			}
+			// Recover accumulated transparent rows in the software surface.
+			// Do not replay presentation, audio, timing or notifications.
+			YR::Display::Remove_Game_Menu_Item(slideItem);
+			YR::Display::Fail_Menu_Backdrop(dialog);
+			gpuSlide = false;
+			replayUntil = step;
+			step = 0;
+		}
 #endif
 		if (animate_buttons) {
 			Point2D point = FUN_0072A9C0(&button_panel);
@@ -3399,6 +3456,9 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (reverse && step < first_visible_step) continue;
+#if defined(YR_X64_DX11)
+		if (step < replayUntil) continue;
+#endif
 #endif
 		VisibleSurface->Lock();
 		AlternateSurface->Lock();
@@ -3414,6 +3474,9 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 		Audio_Update();
 		Sleep(30);
 	}
+#if defined(YR_X64_DX11)
+	if (gpuSlide) YR::Display::Remove_Game_Menu_Item(slideItem);
+#endif
 	delete [] order;
 	if (reverse) {
 		VocClass::PlayGlobal(Rule->ShellButtonSlideSound, 1.0f, 0x2000);
@@ -3432,10 +3495,17 @@ void FUN_00607FD0(HWND dialog)
 	OwnerDraw::WinData *data = Find_Data(dialog);
 	if (data != NULL && data->HasFadeAnimation) {
 		HWND item = GetDlgItem(dialog, 0x71a);
+#if defined(YR_X64_DX11)
+		const bool hold = item && data->DialogID == IDD_MAIN_MENU && YR::Display::Menu_Movie_Ready(dialog);
+		if (hold) YR::Display::Hold_Menu_Movie_Frame(dialog, true);
+#endif
 		if (item != NULL) {
 			SendMessage(item, 0x4e2, 0, 0);
 		}
 		OwnerDraw::DrawCampaignMenuTransition(dialog, false);
+#if defined(YR_X64_DX11)
+		if (hold) YR::Display::Hold_Menu_Movie_Frame(dialog, false);
+#endif
 		data->HasFadeAnimation = 0;
 	}
 }
@@ -5694,6 +5764,12 @@ union ODColorBits {
 // _$E119
 OwnerDraw::Tooltip ODTooltip;
 
+#if defined(YR_X64_DX11)
+static bool MenuTooltipActive;
+static HWND Menu_Tooltip_Item() { return reinterpret_cast<HWND>(&ODTooltip); }
+static bool Try_Menu_Tooltip();
+#endif
+
 // FUNCTION: GAMEMD 0x006107E0
 OwnerDraw::Tooltip::Tooltip(void)
 {
@@ -5733,6 +5809,17 @@ bool OwnerDraw::DrawTooltip(bool save_background)
 		return false;
 	}
 
+#if defined(YR_X64_DX11)
+	if (!ODTooltip.background) {
+		if (Try_Menu_Tooltip()) {
+			MenuTooltipActive = true;
+			ODTooltip.isHidden = false;
+			return true;
+		}
+		MenuTooltipActive = false;
+		save_background = true;
+	}
+#endif
 	if (save_background) {
 		if (ODTooltip.background != NULL) {
 			delete ODTooltip.background;
@@ -5786,6 +5873,14 @@ bool OwnerDraw::RestoreTooltipBackground(void)
 		return false;
 	}
 
+#if defined(YR_X64_DX11)
+	if (MenuTooltipActive) {
+		YR::Display::Remove_Game_Menu_Item(Menu_Tooltip_Item());
+		MenuTooltipActive = false;
+		ODTooltip.isHidden = true;
+		return true;
+	}
+#endif
 	if (ODTooltip.background == NULL) {
 		return false;
 	}
@@ -5842,7 +5937,10 @@ HWND YR::Display::Active_Game_Menu(RECT (&occlusion)[2]) noexcept
 	HWND dialog = WS_Top_Window();
 	if (!dialog || !IsWindowVisible(dialog) || Is_Web_Browser_Visible()) return nullptr;
 	const int id = WS_Top_Window_ID();
-	if (ScenarioActive && !Is_Pause_Slider_Dialog(id)) return nullptr;
+	if (ScenarioActive && !Is_Pause_Slider_Dialog(id) && !Pause_Dialog(id) && !Confirmation_Dialog(id)) {
+		const auto* data = Find_Data(dialog);
+		if (!data || data->LayoutBand != 2 || !Session.FUN_0069BBE0()) return nullptr;
+	}
 	// The first child paints precede the opening slide. Only the right
 	// panel is presented until DefaultHandler copies the settings page.
 	// During the closing slide the settings background is already visible.
@@ -5853,8 +5951,12 @@ HWND YR::Display::Active_Game_Menu(RECT (&occlusion)[2]) noexcept
 	}
 	if (OwnerDraw::ComboDropActiveDropHwnd) {
 		Get_Display_Rect(OwnerDraw::ComboDropActiveDropHwnd, &occlusion[0]);
+		const auto *drop = Find_Data(OwnerDraw::ComboDropActiveDropHwnd);
+		if (drop && reinterpret_cast<UINT_PTR>(drop->attachedWindow) > 1) {
+			occlusion[0].right += drop->scrollBarWidth;
+		}
 	}
-	if (ODTooltip.isActive && !ODTooltip.isHidden) {
+	if (ODTooltip.isActive && !ODTooltip.isHidden && !MenuTooltipActive) {
 		const Rect &bounds = ODTooltip.bounds;
 		occlusion[1] = {bounds.X, bounds.Y, bounds.X + bounds.Width, bounds.Y + bounds.Height};
 	}
@@ -5866,7 +5968,7 @@ static HWND Menu_Paint_Dialog(HWND control, bool pauseSlider = false)
 	if (!YR::Display::Game_Menu_Enabled() || !GameInFocus || (ScenarioActive && !pauseSlider) || !VisibleSurface
 		|| !static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()) return nullptr;
 	HWND dialog = GetParent(control);
-	if (!dialog || dialog != WS_Top_Window() || !IsWindowEnabled(dialog)
+	if (!dialog || dialog != WS_Top_Window() || (!IsWindowEnabled(dialog) && !YR::Display::Menu_Backdrop_Ready(dialog))
 		|| !IsWindowVisible(control) || Is_Web_Browser_Visible()) return nullptr;
 	return dialog;
 }
@@ -5891,6 +5993,7 @@ static bool Try_Menu_Paint(HWND window, HWND dialog, Surface *surface, Paint dra
 		}
 	}
 	Remove_Game_Menu_Item(window);
+	if (window != dialog && plane == MenuPlane::Control) Fail_Menu_Backdrop(dialog);
 	return false;
 }
 
@@ -6449,7 +6552,7 @@ LRESULT CALLBACK OwnerDraw::DefaultHandler(HWND window, UINT message, WPARAM wpa
 
 	if (message == WM_NCDESTROY) {
 #if defined(YR_X64_DX11)
-		YR::Display::Remove_Game_Menu_Item(window);
+		YR::Display::Destroy_Game_Menu_Item(window);
 #endif
 		On_WM_NCDESTROY(window);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -6493,11 +6596,17 @@ LRESULT CALLBACK OwnerDraw::DefaultHandler(HWND window, UINT message, WPARAM wpa
 					screen_rect = whole_rect;
 					screen_rect.X += offset_x;
 					screen_rect.Y += offset_y;
-					VisibleSurface->Lock();
-					AlternateSurface->Lock();
-					VisibleSurface->Blit_From(screen_rect, *AlternateSurface, whole_rect, false, true);
-					AlternateSurface->Unlock();
-					VisibleSurface->Unlock();
+#if defined(YR_X64_DX11)
+					if (!YR::Display::Menu_Backdrop_Ready(WS_Top_Window())) {
+#endif
+						VisibleSurface->Lock();
+						AlternateSurface->Lock();
+						VisibleSurface->Blit_From(screen_rect, *AlternateSurface, whole_rect, false, true);
+						AlternateSurface->Unlock();
+						VisibleSurface->Unlock();
+#if defined(YR_X64_DX11)
+					}
+#endif
 
 					ArrayList<HWND> children;
 					EnumChildWindows(window, (WNDENUMPROC)ODAddWindowToList, (LPARAM)&children);
@@ -6518,11 +6627,17 @@ LRESULT CALLBACK OwnerDraw::DefaultHandler(HWND window, UINT message, WPARAM wpa
 						FUN_0072AA10(&rect2, -1, -1);
 						FUN_0072AA10(&screen_rect, -1, -1);
 					}
-					VisibleSurface->Lock();
-					AlternateSurface->Lock();
-					VisibleSurface->Blit_From(screen_rect, *AlternateSurface, rect2, false, true);
-					AlternateSurface->Unlock();
-					VisibleSurface->Unlock();
+#if defined(YR_X64_DX11)
+					if (!YR::Display::Menu_Backdrop_Ready(WS_Top_Window())) {
+#endif
+						VisibleSurface->Lock();
+						AlternateSurface->Lock();
+						VisibleSurface->Blit_From(screen_rect, *AlternateSurface, rect2, false, true);
+						AlternateSurface->Unlock();
+						VisibleSurface->Unlock();
+#if defined(YR_X64_DX11)
+					}
+#endif
 				}
 			}
 
@@ -6597,6 +6712,36 @@ ConvertClass *GetSideButtonConvert(void);
 ConvertClass *FUN_0072B050(void);
 extern RGBClass DAT_00B0FA94;
 
+#if defined(YR_X64_DX11)
+#include "game/menu_controls.h"
+
+static void Paint_Menu_Edit(HWND window, OwnerDraw::WinData &data, bool combo, Rect area,
+	wchar_t *text, int cursor, bool password);
+
+static bool Try_Menu_Tooltip()
+{
+	HWND dialog = WS_Top_Window();
+	if (!YR::Display::Game_Menu_Enabled() || !dialog || !GameInFocus || ScenarioActive || !VisibleSurface
+		|| !IsWindowEnabled(dialog) || !IsWindowVisible(dialog) || Is_Web_Browser_Visible()
+		|| !static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()) return false;
+	const int color = OwnerDraw::TooltipBackgroundColor;
+	const int pixel = color == -1 ? 0xffff : DSurface::Build_Hicolor_Pixel(GetRValue(color),
+		GetGValue(color), GetBValue(color));
+	return Try_Menu_Paint(Menu_Tooltip_Item(), dialog, VisibleSurface, [&](YR::Display::MenuPaint &paint) {
+		YR::Display::Menu_Tooltip(paint, ODTooltip.bounds, pixel, ODTooltip.text, VisibleSurface);
+	}, YR::Display::MenuPlane::Tooltip);
+}
+
+static bool Try_Menu_Button(HWND window, OwnerDraw::WinData &data, RECT rect, int state, LONG style, bool radio)
+{
+	return Try_Menu_Paint(window, Menu_Paint_Dialog(window), AlternateSurface, [&](YR::Display::MenuPaint &paint) {
+		Surface *image = data.image && (state & 1) && data.altImage ? data.altImage : data.image;
+		YR::Display::Menu_Button(paint, rect, data.cachedSurface, image, data.text, data.Font,
+			AlternateSurface, (state & 1) != 0, (style & WS_DISABLED) != 0, radio);
+	});
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00612B70
 LRESULT CALLBACK OwnerDraw::OwnerDrawButtonHandler(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
@@ -6664,6 +6809,9 @@ LRESULT CALLBACK OwnerDraw::OwnerDrawButtonHandler(HWND window, UINT message, WP
 
 	case WM_PAINT: {
 		if (data->skipDraw) {
+#if defined(YR_X64_DX11)
+			YR::Display::Remove_Game_Menu_Item(window);
+#endif
 			ValidateRect(window, NULL);
 			return 0;
 		}
@@ -6744,11 +6892,31 @@ LRESULT CALLBACK OwnerDraw::OwnerDrawButtonHandler(HWND window, UINT message, WP
 
 			Point2D point = FUN_0072A9C0(&rect);
 			Rect window_rect = AlternateSurface->Get_Rect();
+#if defined(YR_X64_DX11)
+			if (Try_Menu_Paint(window, Menu_Paint_Dialog(window), AlternateSurface, [&](YR::Display::MenuPaint &paint) {
+				YR::Display::Menu_Shape(paint, reinterpret_cast<const SHPStruct *>(shape), convert, frame,
+					point, YR::Display::Menu_Rect(window_rect));
+				if (!data->image && data->text) {
+					RECT clip{origin.X + ((state & 1) ? 2 : 0), origin.Y + ((state & 1) ? 5 : 1),
+						origin.X + origin.Width - 2, origin.Y + origin.Height};
+					DrawWideText(AlternateSurface, data->text, (LTRBStruct *)&clip, data->Font, color, 5, 12, 0, 0, 0);
+				}
+			})) {
+				ValidateRect(window, NULL);
+				return 0;
+			}
+#endif
 			if (convert && shape) {
 				Draw_Shape(*AlternateSurface, *convert, shape, frame, point, window_rect, SHAPE_WIN_REL);
 			}
 
 		} else if (data->image != NULL) {
+#if defined(YR_X64_DX11)
+			if (Try_Menu_Button(window, *data, drect, state, style, false)) {
+				ValidateRect(window, NULL);
+				return 0;
+			}
+#endif
 			image = data->image;
 			if ((state & 1) && data->altImage != NULL) {
 				image = data->altImage;
@@ -6772,6 +6940,12 @@ LRESULT CALLBACK OwnerDraw::OwnerDrawButtonHandler(HWND window, UINT message, WP
 				VocClass::PlayGlobal(Rule->GenericClick, 1.0f, 0x2000);
 			}
 			_prev_state = updown;
+#if defined(YR_X64_DX11)
+			if (Try_Menu_Button(window, *data, drect, state, style, false)) {
+				ValidateRect(window, NULL);
+				return 0;
+			}
+#endif
 
 			int widths[2] = {7, 7};
 			int margins[2] = {10, 10};
@@ -7248,14 +7422,10 @@ LRESULT CALLBACK OwnerDraw::EditHandler(HWND window, UINT message, WPARAM wparam
 
 			LONG text_style = GetWindowLong(window, GWL_STYLE);
 #if defined(YR_X64_DX11)
-			if (!Try_Menu_Paint(window, Menu_Paint_Dialog(is_combo ? GetParent(window) : window), AlternateSurface,
-				[&](YR::Display::MenuPaint &) {
-					Rect copy = text_rect;
-					FUN_00623880(AlternateSurface, &copy, _buffer, cursor, data->Font, OD_CONTROL_COLOR(Edit, OwnerDraw::PrimaryTextColor),
-						&data->scrollStart, data->hasFocus, (text_style & ES_PASSWORD) != 0, 0, 0);
-				}))
-#endif
+			Paint_Menu_Edit(window, *data, is_combo, text_rect, _buffer, cursor, (text_style & ES_PASSWORD) != 0);
+#else
 			FUN_00623880(AlternateSurface, &text_rect, _buffer, cursor, data->Font, OD_CONTROL_COLOR(Edit, OwnerDraw::PrimaryTextColor), &data->scrollStart, data->hasFocus, (text_style & ES_PASSWORD) != 0, 0, 0);
+#endif
 
 			ValidateRect(window, NULL);
 		}
@@ -7445,20 +7615,13 @@ LRESULT CALLBACK OwnerDraw::NewEditHandler(HWND window, UINT message, WPARAM wpa
 				text_rect.Height = display_rect.bottom - display_rect.top + 1;
 				DAT_00AC48C8 = data->caretBlink;
 #if defined(YR_X64_DX11)
-				if (!Try_Menu_Paint(window, Menu_Paint_Dialog(is_combo ? parent : window), AlternateSurface,
-					[&](YR::Display::MenuPaint &) {
-						Rect copy = text_rect;
-						FUN_00623880(AlternateSurface, &copy, data->editText->get(), data->caretIndex, data->Font,
-							PrimaryTextColor, &data->scrollStart, data->hasFocus, (data->styleFlags & ES_PASSWORD) != 0, 0, 0);
-					})) {
-					DAT_00AC48C8 = data->caretBlink;
-#endif
+				Paint_Menu_Edit(window, *data, is_combo, text_rect, data->editText->get(), data->caretIndex,
+					(data->styleFlags & ES_PASSWORD) != 0);
+#else
 				FUN_00623880(AlternateSurface, &text_rect, data->editText->get(),
 				data->caretIndex, data->Font, OD_CONTROL_COLOR(Edit, PrimaryTextColor),
 				&data->scrollStart, data->hasFocus,
 				(data->styleFlags & ES_PASSWORD) != 0, 0, 0);
-#if defined(YR_X64_DX11)
-				}
 #endif
 				ValidateRect(window, NULL);
 			}
@@ -7607,6 +7770,22 @@ LRESULT CALLBACK OwnerDraw::CheckBoxButtonHandler(HWND window, UINT message, WPA
 				sprintf(name, "c%ce_i.pcx", letter);
 			}
 			Surface *image = SurfaceCache.GetSurface(name, NULL);
+#if defined(YR_X64_DX11)
+			if (Try_Menu_Paint(window, Menu_Paint_Dialog(window), AlternateSurface, [&](YR::Display::MenuPaint &paint) {
+				const bool disabled = (style & WS_DISABLED) != 0;
+				YR::Display::Menu_Image(paint, YR::Display::Menu_Rect(drect), image, false, {}, {},
+					disabled ? OwnerDraw::DisabledOverlayAlpha : -1);
+				if (data->text) {
+					RECT clip = trect;
+					clip.left += 26;
+					DrawWideText(AlternateSurface, data->text, (LTRBStruct *)&clip, data->Font,
+						YR::Display::Menu_Checkbox_Color(disabled), 4, 12, 0, 0, 0);
+				}
+			})) {
+				ValidateRect(window, NULL);
+				return 0;
+			}
+#endif
 			int image_height = image->Get_Height();
 			Rect srect(0, 0, image->Get_Width(), image_height);
 			AlternateSurface->Blit_From(drect, *image, srect, false, true);
@@ -7737,6 +7916,12 @@ LRESULT CALLBACK OwnerDraw::AutoRadioButtonHandler(HWND window, UINT message, WP
 			surface->Blit_From(dest, *AlternateSurface, src);
 		}
 
+#if defined(YR_X64_DX11)
+		if (Try_Menu_Button(window, *data, drect, state, style, true)) {
+			ValidateRect(window, NULL);
+			return 0;
+		}
+#endif
 		if (data->image != NULL) {
 			image = data->image;
 			if ((state & 1) && data->altImage != NULL) {
@@ -8380,6 +8565,28 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 			src_rect.Y += display_rect.top - parent_rect.top;
 		}
 
+#if defined(YR_X64_DX11)
+		auto drawCombo = [&](YR::Display::MenuPaint *paint) {
+		const LONG style = GetWindowLong(window, GWL_STYLE);
+		if (paint) {
+			if (height < rect.Height || width < 20) { paint->failed = true; return; }
+			RECT area = YR::Display::Menu_Rect(rect);
+			YR::Display::Menu_Image(*paint, area,
+				data->cachedSurface ? data->cachedSurface : parent_data ? parent_data->cachedSurface : nullptr,
+				false, {rect.Width, rect.Height}, data->cachedSurface ? POINT{} : POINT{src_rect.X, src_rect.Y},
+				data->alpha);
+			if (paint->failed) return;
+			// Cached backgrounds have already been dimmed once. The second
+			// and disabled passes each round to RGB565 before the next one.
+			auto &quad = paint->quads.back();
+			quad.mode = 7;
+			quad.key = (data->cachedSurface ? 1u : 2u) + ((style & WS_DISABLED) != 0);
+			InflateRect(&area, 2, 2);
+			YR::Display::Menu_Bevel(*paint, area);
+			YR::Display::Menu_Arrow(*paint, {display_rect.right - 19, rect.Y + 1}, dropped, dropped,
+				data->disabled == 1, (style & WS_DISABLED) ? data->alpha : -1);
+		} else {
+#endif
 		if (data->cachedSurface == NULL) {
 			Surface *surface = new BSurface(width, height, 2);
 			data->cachedSurface = surface;
@@ -8419,8 +8626,10 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 		}
 		OwnerDraw::DrawBeveledBorder(*AlternateSurface, rect, 2, color);
 
+#if !defined(YR_X64_DX11)
 		Rect text_area = rect;
 		text_area.Width = rect.Width - 20;
+#endif
 
 		Rect arrow_rect = rect;
 		arrow_rect.X = display_rect.right - 19;
@@ -8431,6 +8640,11 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 			ODFillRectTrans(&rect, AlternateSurface, 0, data->alpha);
 		}
 
+#if defined(YR_X64_DX11)
+		}
+		Rect text_area = rect;
+		text_area.Width = rect.Width - 20;
+#endif
 		if ((style & 3) == 3) {
 			int sel = CallWindowProc(proc, window, CB_GETCURSEL, 0, 0);
 			HWND owner = window;
@@ -8463,6 +8677,10 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 				Rect fill = text_area;
 				FUN_0072A9E0(&fill, 2);
 				text_color = data->ComboBox.itemColors[sel];
+#if defined(YR_X64_DX11)
+				if (paint) paint->Fill(YR::Display::Menu_Rect(fill), ODColorToHiColor(text_color));
+				else
+#endif
 				AlternateSurface->Fill_Rect(fill, ODColorToHiColor(text_color));
 			}
 
@@ -8478,11 +8696,19 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 			RECT text_rect = display_rect;
 			text_rect.left += 2;
 			OwnerDraw::DrawWideText(AlternateSurface, _buffer, (LTRBStruct *)&text_rect, font, text_color, 4, 0xc, 0, 0, 0);
+#if defined(YR_X64_DX11)
+			result = 0;
+		}
+		};
+		if (!Try_Menu_Paint(window, Menu_Paint_Dialog(window), AlternateSurface,
+			[&](YR::Display::MenuPaint &paint) { drawCombo(&paint); })) drawCombo(nullptr);
+#else
 			ValidateRect(window, NULL);
 			result = 0;
 			pass_on = false;
 			break;
 		}
+#endif
 
 		ValidateRect(window, NULL);
 		pass_on = false;
@@ -8620,6 +8846,9 @@ LRESULT CALLBACK OwnerDraw::ScrollBarHandler(HWND window, UINT message, WPARAM w
 
 		case WM_PAINT: {
 			if (data->skipDraw) {
+#if defined(YR_X64_DX11)
+				YR::Display::Remove_Game_Menu_Item(window);
+#endif
 				ValidateRect(window, NULL);
 				break;
 			}
@@ -8652,6 +8881,17 @@ LRESULT CALLBACK OwnerDraw::ScrollBarHandler(HWND window, UINT message, WPARAM w
 				}
 			}
 
+#if defined(YR_X64_DX11)
+			const bool popup = data->ownerWindow && data->ownerWindow == ComboDropActiveDropHwnd;
+			if (Try_Menu_Paint(window, Menu_Paint_Dialog(window), AlternateSurface, [&](YR::Display::MenuPaint &paint) {
+				YR::Display::Menu_Scroll(paint, YR::Display::Menu_Rect(full_rect),
+					parent_data ? parent_data->cachedSurface : nullptr, {source_rect.X, source_rect.Y},
+					data->cachedSurface, data->alpha, grip_top, grip_bottom, data->disabled, up_pressed, down_pressed);
+			}, popup ? YR::Display::MenuPlane::Drop : YR::Display::MenuPlane::Control)) {
+				ValidateRect(window, NULL);
+				break;
+			}
+#endif
 			if (data->cachedSurface == NULL) {
 				Surface * background = new BSurface(client_rect.right, client_rect.bottom, 2);
 				data->cachedSurface = background;
@@ -9049,7 +9289,7 @@ static bool Try_Draw_Menu_Track(HWND control, const OwnerDraw::WinData &data, co
 	if (showNumbers) {
 		if (number < 0 || number > 10 || !data.Font || !Prepare_Menu_Number_Art(dialog, *data.Font)) return false;
 		track.number = number;
-		track.textColor = ODColorToHiColor(disabledAlpha >= 0 ? OwnerDraw::DisabledTextColor : OwnerDraw::PrimaryTextColor) & 0xffff;
+		track.textColor = ODColorToHiColor(YR::Display::Menu_Slider_Color(disabledAlpha >= 0)) & 0xffff;
 		track.lineHeight = data.Font->field_1C;
 		track.spacing = data.Font->State_2C;
 	}
@@ -9546,6 +9786,17 @@ LRESULT CALLBACK OwnerDraw::GroupBoxButtonHandler(HWND window, UINT message, WPA
 
 			Rect caption(area.left + 10, area.top, width, area.bottom - area.top);
 
+#if defined(YR_X64_DX11)
+			if (Try_Menu_Paint(window, Menu_Paint_Dialog(window), AlternateSurface, [&](YR::Display::MenuPaint &paint) {
+				PrintTextFixedLength(OD_CONTROL_COLOR(Groupbox, PrimaryTextColor), NULL, caption, text, wcslen(text), 0, 0, AlternateSurface, 0);
+				if (*text && (text_width <= 0 || text_width + 12 > width - 2)) paint.failed = true;
+				YR::Display::Menu_Bevel(paint, {area.left, middle_y, area.right, area.bottom},
+					*text ? 9 : 0, *text ? text_width + 12 : 0);
+			})) {
+				ValidateRect(window, NULL);
+				return 0;
+			}
+#endif
 			PrintTextFixedLength(OD_CONTROL_COLOR(Groupbox, PrimaryTextColor), NULL, caption, text, wcslen(text), 0, 0, AlternateSurface, 0);
 
 			int shades[2] = {BevelLightColor, BevelShadowColor};
@@ -10567,7 +10818,44 @@ extern SHPStruct * DAT_00B0FC80;
 extern SHPStruct * DAT_00B0FC84;
 extern SHPStruct * DAT_00B0FC88;
 extern SHPStruct * DAT_00B0FC8C;
+#if defined(YR_X64_DX11)
+void __fastcall FUN_0072F540(Surface * surface, Rect const * rect, bool flag, HWND dialog, int type);
+
+static bool Paint_Pause_Confirmation(HWND dialog, int type, Surface& surface, const Rect& area,
+	ConvertClass* palette, const void* image)
+{
+	using namespace YR::Display;
+	PauseRegion region{{area.X, area.Y, area.X + area.Width, area.Y + area.Height}};
+	// The original panel is transparent. Retain the actual list selection
+	// underneath it even when the dialog art is missing or has a custom palette.
+	Restore_Pause_Modal_Base(surface, region.bounds);
+	auto* list = Begin_Pause_Art(dialog, region, true);
+	if (!list || !palette || !image || !Confirmation_Dialog(type)
+		|| !Include_Pause_Control(dialog, IDC_MSGBOX_TEXT, region.controls)) return false;
+	int primary = IDC_MSGBOX_OK;
+	int secondary = 0;
+	switch (type) {
+	case IDD_MSGBOX_1: primary = 1472; break;
+	case IDD_MSGBOX_3_SMALL: primary = IDOK; break;
+	case 252: primary = IDOK; secondary = IDCANCEL; break;
+	case 269: primary = 1473; secondary = 1472; break;
+	case 288:
+	case 289: secondary = IDCANCEL; break;
+	case 294: primary = IDYES; secondary = IDNO; break;
+	}
+	if (!Include_Pause_Control(dialog, primary, region.controls)
+		|| (secondary && !Include_Pause_Control(dialog, secondary, region.controls))
+		|| (type == 289 && !Include_Pause_Control(dialog, 1455, region.controls))) return false;
+	IntersectRect(&region.controls, &region.controls, &region.bounds);
+	auto* shape = static_cast<SHPStruct*>(const_cast<void*>(image));
+	if (!Record_Pause_Art(*list, region, *palette, shape, true) || !Show_Pause_Art(true)) return false;
+	const POINT origin{area.X, area.Y};
+	Pause_Patch(surface, *palette, shape, origin, origin, region.controls);
+	return true;
+}
+#else
 void __fastcall FUN_0072F540(Surface * surface, Rect const * rect, bool flag);
+#endif
 bool FUN_0072E260(void);
 void __fastcall FUN_0072E450(Surface * surface, Rect const * rect, bool flag);
 void __fastcall FUN_0072E730(Surface * surface, Rect const * area, ConvertClass * convert, SHPStruct * shape800, SHPStruct * shape);
@@ -10577,6 +10865,44 @@ void __fastcall FUN_0072E920(Surface * surface, Rect const * rect);
 ConvertClass * FUN_0072AFF0(void);
 ConvertClass * FUN_0072B010(void);
 ConvertClass * FUN_0072B030(void);
+
+#if defined(YR_X64_DX11)
+extern SHPStruct *DAT_00B0FA74, *DAT_00B0FA38, *DAT_00B0FAE8, *DAT_00B0FA54;
+extern Rect *DAT_00B0FC24, *DAT_00B0FC2C;
+ConvertClass *FUN_0072E2A0(void);
+
+static bool Try_Main_Menu_Backdrop(HWND window, const OwnerDraw::WinData &data, const Rect &area)
+{
+	using namespace YR::Display;
+	if (data.DialogID != IDD_MAIN_MENU || data.LayoutBand != 1 || data.HasTopPanelAnimation
+		|| data.HasButtonAnimation || data.HasMainScreenAnimation || !Menu_Backdrop_Available(window)
+		|| !GameInFocus || ScenarioActive || !VisibleSurface || !AlternateSurface || Session.FUN_0069BBE0()
+		|| !static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()
+		|| !FUN_0072E260() || window != WS_Top_Window() || !IsWindowVisible(window) || Is_Web_Browser_Visible()
+		|| area.X || area.Y || area.Width != VideoModeWidth || area.Height != VideoModeHeight) return false;
+	// Never cover a software movie with an opaque retained menu. Its first
+	// successful YUV upload invalidates the parent to enable this path.
+	const auto *movie = Find_Data(GetDlgItem(window, 0x71a));
+	if (movie && movie->StaticMovieHandle && !Menu_Movie_Ready(window)) return false;
+	// Draw mode changes toggle the empty slot artwork independently of
+	// WM_WINDOWPOSCHANGED. Retain the bit only while this layer exists.
+	static bool emptyRows;
+	if (Menu_Backdrop_Ready(window) && emptyRows == (data.Unknown_0D4 != 0)) {
+		Request_Cursor_Present();
+		return true;
+	}
+	emptyRows = data.Unknown_0D4 != 0;
+	const bool compact = VideoModeWidth == 640;
+	const MenuBackdrop art{FUN_0072E280(), FUN_0072E2A0(), OwnerDraw::GetSmallButtonAnimConvert(),
+		data.StaticShapeDrawer, DAT_00B0FAF8, DAT_00B0FA74, OwnerDraw::SmallButtonAnimShape,
+		DAT_00B0FA38, compact ? DAT_00B0FAE8 : DAT_00B0FA54,
+		compact ? data.DialogBackground : data.DialogBackgroundEx, *DAT_00B0FC20, *DAT_00B0FC24,
+		*DAT_00B0FC10, *DAT_00B0FC28, *DAT_00B0FC2C, *DAT_00B0FC1C, DAT_00B0FA20, data.Unknown_0D4 != 0};
+	return Try_Menu_Paint(window, window, AlternateSurface, [&](MenuPaint &paint) {
+		art.Build(paint, {area.Width, area.Height});
+	}, MenuPlane::Backdrop);
+}
+#endif
 
 // FUNCTION: GAMEMD 0x00621E90
 void __fastcall OwnerDraw::Paint(HWND window)
@@ -10601,6 +10927,10 @@ void __fastcall OwnerDraw::Paint(HWND window)
 	}
 
 	if (entry->paintDisabled == 0) {
+#if defined(YR_X64_DX11)
+		if (Try_Main_Menu_Backdrop(window, *entry, rFull)) return;
+		if (YR::Display::Menu_Backdrop_Ready(window)) YR::Display::Remove_Game_Menu_Item(window);
+#endif
 		Surface * surf = entry->cachedSurface;
 		if (!surf) {
 			surf = new BSurface(rcClient.right, rcClient.bottom, 2);
@@ -10611,7 +10941,11 @@ void __fastcall OwnerDraw::Paint(HWND window)
 		int mode = entry->LayoutBand;
 		if (mode == 1) {
 			if (Session.FUN_0069BBE0()) {
+#if defined(YR_X64_DX11)
+				FUN_0072F540(surf, &rFull, false, window, entry->DialogID);
+#else
 				FUN_0072F540(surf, &rFull, false);
+#endif
 			} else if (FUN_0072E260()) {
 				FUN_0072E450(surf, &rFull, !entry->Unknown_0D4);
 
@@ -10669,10 +11003,17 @@ void __fastcall OwnerDraw::Paint(HWND window)
 				shape = DAT_00B0FC80;
 				palette = FUN_0072B030();
 			}
+#if defined(YR_X64_DX11)
+			if (!Session.FUN_0069BBE0() || !Paint_Pause_Confirmation(window, entry->DialogID, *surf, rFull, palette, shape)) {
+				YR::Display::Clear_Pause_Art(window, true);
+#endif
 			Point2D position(0, 0);
 			if (palette && shape) {
 				Draw_Shape(*surf, *palette, (ShapeSet const *)shape, 0, position, dst, SHAPE_WIN_REL);
 			}
+#if defined(YR_X64_DX11)
+			}
+#endif
 		} else {
 			Surface * back = SurfaceCache.GetSurface(DAT_00833654, NULL);
 
@@ -11295,11 +11636,49 @@ inline T Edit_Text_Maximum(T a, T b)
 	return a < b ? b : a;
 }
 
+#if defined(YR_X64_DX11)
+static YR::Display::MenuComposition Read_Menu_Composition(bool focused)
+{
+	if (!focused) return {};
+	OwnerDraw::UpdateIMECompositionString();
+	return {OwnerDraw::IMECompositionString, OwnerDraw::IMECompositionStringLength,
+		OwnerDraw::IMECompositionCursorPos, OwnerDraw::IMEComposing};
+}
+
+static void Paint_Menu_Edit(HWND window, OwnerDraw::WinData &data, bool combo, Rect area,
+	wchar_t *text, int cursor, bool password)
+{
+	const auto composition = Read_Menu_Composition(data.hasFocus != 0);
+	const int blink = DAT_00AC48C8;
+	const int scroll = data.scrollStart;
+	auto draw = [&]() {
+		Rect copy = area;
+		DAT_00AC48C8 = blink;
+		data.scrollStart = scroll;
+		YR::Display::Draw_Menu_Edit_Run(AlternateSurface, &copy, text, cursor, data.Font,
+			OD_CONTROL_COLOR(Edit, OwnerDraw::PrimaryTextColor), &data.scrollStart, data.hasFocus, password, 0, 0, composition);
+	};
+	if (!Try_Menu_Paint(window, Menu_Paint_Dialog(combo ? GetParent(window) : window), AlternateSurface,
+		[&](YR::Display::MenuPaint &) { draw(); })) draw();
+}
+
+void __fastcall FUN_00623880(Surface *surface, Rect *rect, wchar_t *text, int caret, BitFont *font,
+	unsigned color, int *scroll, int ime, int password, int frame, int unknown9)
+{
+	YR::Display::Draw_Menu_Edit_Run(surface, rect, text, caret, font, color, scroll, ime, password,
+		frame, unknown9, Read_Menu_Composition(ime != 0));
+}
+
+void YR::Display::Draw_Menu_Edit_Run(Surface *surface, Rect *rect, wchar_t *text, int caret,
+	BitFont *font, unsigned color, int *scroll, int ime, int password, int frame, int unknown9,
+	MenuComposition composition)
+#else
 // FUNCTION: GAMEMD 0x00623880
 void __fastcall FUN_00623880(
 	Surface *surface, Rect *rect, wchar_t *text, int caret,
 	BitFont *font, unsigned int color, int *scroll, int ime,
 	int password, int frame, int unknown9)
+#endif
 {
 	wchar_t buffer[0x800];
 	int caret_x = -1;
@@ -11312,15 +11691,25 @@ void __fastcall FUN_00623880(
 	if (caret < 0 || caret > text_length) {
 		caret = 0;
 	}
+#if defined(YR_X64_DX11)
+	caret = (std::min)(caret, 0x7ff);
+	composition_length = (std::min)(composition.length, 0x7ff - caret);
+	composing = composition.composing;
+#else
 	if (ime) {
 		OwnerDraw::UpdateIMECompositionString();
 		composition_length = OwnerDraw::IMECompositionStringLength;
 		composing = OwnerDraw::IMEComposing;
 	}
+#endif
 	buffer[0] = 0;
 	wcsncpy(buffer, text, 0x800);
 	if (composition_length) {
+#if defined(YR_X64_DX11)
+		wcsncpy(&buffer[caret], composition.text,
+#else
 		wcsncpy(&buffer[caret], OwnerDraw::IMECompositionString,
+#endif
 				0x800 - caret);
 		wcsncpy(&buffer[composition_length + caret], &text[caret],
 				0x800 - composition_length - caret);
@@ -11335,7 +11724,11 @@ void __fastcall FUN_00623880(
 	}
 	int cursor;
 	if (composing || composition_length) {
+#if defined(YR_X64_DX11)
+		cursor = (std::min)(composition.cursor, composition_length) + caret;
+#else
 		cursor = OwnerDraw::IMECompositionCursorPos + caret;
+#endif
 	} else {
 		cursor = caret;
 	}
@@ -11875,6 +12268,10 @@ static inline void Play_Static_Movie(OwnerDraw::WinData *data, HWND window, char
 // FUNCTION: GAMEMD 0x0060D540
 LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
+#if defined(YR_X64_DX11)
+	Remove_Menu_Item_On_Window_Change(window, message, wparam, lparam);
+	if (message == WM_NCDESTROY) YR::Display::Remove_Game_Menu_Item(window);
+#endif
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	static HBRUSH solid_brush = CreateSolidBrush(0x306030);
 #endif
@@ -12096,6 +12493,17 @@ LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WP
 		src.Y = rect.top - parent_rect.top;
 		src.Width = client.right;
 		src.Height = client.bottom;
+#if defined(YR_X64_DX11)
+		auto drawDrop = [&](YR::Display::MenuPaint *paint) {
+		if (paint) {
+			// This window copies only dest_rect to VisibleSurface. Its
+			// outside bevel is never part of the copied rectangle.
+			YR::Display::Menu_Image(*paint, YR::Display::Menu_Rect(dest_rect),
+				data->cachedSurface ? data->cachedSurface : parent_data->cachedSurface, false,
+				{dest_rect.Width, dest_rect.Height}, data->cachedSurface ? POINT{} : POINT{src.X, src.Y},
+				data->cachedSurface ? -1 : data->alpha);
+		} else {
+#endif
 		if (data->cachedSurface == 0) {
 			Rect dst(0, 0, client.right, client.bottom);
 			BSurface *surface = new BSurface(client.right, client.bottom, 2);
@@ -12131,6 +12539,9 @@ LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WP
 			outer.Width += scrollbar_width;
 			OwnerDraw::DrawBeveledBorder(*AlternateSurface, outer, 2, color);
 		}
+#if defined(YR_X64_DX11)
+		}
+#endif
 		int first = data->ComboDrop.scrollTop;
 		Rect row;
 		for (int index = first; index < item_count; index++) {
@@ -12153,6 +12564,10 @@ LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WP
 				} else {
 					fill_color = ODColorToHiColor(OD_CONTROL_COLOR(ComboSelection, OwnerDraw::ListSelectionFillColor));
 				}
+#if defined(YR_X64_DX11)
+				if (paint) paint->Fill(YR::Display::Menu_Rect(fill), fill_color);
+				else
+#endif
 				AlternateSurface->Fill_Rect(fill, fill_color);
 			}
 			RECT text_rect;
@@ -12173,6 +12588,10 @@ LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WP
 					fill2.Width = width;
 					fill2.Height = item_height;
 					FUN_0072A9E0(&fill2, 2);
+#if defined(YR_X64_DX11)
+					if (paint) paint->Fill(YR::Display::Menu_Rect(fill2), ODColorToHiColor(text_color));
+					else
+#endif
 					AlternateSurface->Fill_Rect(fill2, ODColorToHiColor(text_color));
 				}
 			}
@@ -12187,6 +12606,15 @@ LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WP
 			}
 			OwnerDraw::DrawWideText(AlternateSurface, text, (LTRBStruct *)&text_rect, font, text_color, 4, 12, 0, 0, 0);
 		}
+#if defined(YR_X64_DX11)
+		};
+		if (Try_Menu_Paint(window, Menu_Paint_Dialog(window), AlternateSurface,
+			[&](YR::Display::MenuPaint &paint) { drawDrop(&paint); }, YR::Display::MenuPlane::Drop)) {
+			ValidateRect(window, nullptr);
+			return 0;
+		}
+		drawDrop(nullptr);
+#endif
 		AlternateSurface->Lock();
 		VisibleSurface->Lock();
 		Rect screen(dest_rect);
@@ -12351,6 +12779,34 @@ done:
 static bool Try_Draw_Menu_Decoration(HWND control, const SHPStruct &shape, ConvertClass &drawer,
 	int frame, Point2D origin, const Rect &controlBounds)
 {
+	const int type = WS_Top_Window_ID();
+	if (YR::Display::Game_Menu_Enabled() && (type == 0x94 || Has_Main_Screen_Animation(type) || Has_Flag_D8(type))) {
+		using namespace YR::Display;
+		const int id = GetDlgCtrlID(control);
+		const HWND owner = Menu_Paint_Dialog(control);
+		if (!owner) return false;
+		PanelSlot slot;
+		if (type == 0x94) {
+			const int index = AresUI::CampaignIcon::Slot(id);
+			if (index < 0) return false;
+			slot = PanelSlot(unsigned(PanelSlot::Campaign0) + index);
+		} else if (id == 0x72b && Has_Main_Screen_Animation(type)) {
+			slot = PanelSlot::ScoreAnimation;
+		} else if (id == 0x71c) {
+			slot = PanelSlot::ScoreDecoration;
+		} else return false;
+		const RECT bounds{controlBounds.X, controlBounds.Y, controlBounds.X + controlBounds.Width,
+			controlBounds.Y + controlBounds.Height};
+		// Custom art can extend outside its control. Leave that case
+		// to the original renderer so adjacent controls keep their paint order.
+		const auto source = shape.GetFrameBounds(frame);
+		if (origin.X + source.X < bounds.left || origin.Y + source.Y < bounds.top
+			|| origin.X + source.X + source.Width > bounds.right
+			|| origin.Y + source.Y + source.Height > bounds.bottom) return false;
+		auto* page = Begin_Game_Panel(owner, control, slot, bounds);
+		return page && Page_Shape(*page, drawer, const_cast<SHPStruct*>(&shape), origin, controlBounds, frame)
+			&& Show_Game_Panel();
+	}
 	constexpr int sidebarDecoration = 0x71c;
 	if (!YR::Display::Game_Menu_Enabled() || GetDlgCtrlID(control) != sidebarDecoration) return false;
 	const HWND dialog = Menu_Paint_Dialog(control);
@@ -12451,6 +12907,10 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 			if (auto *movie = dynamic_cast<BinkMovieHandle *>(data->StaticMovieHandle)) {
 				movie->Blit();
 			}
+#if defined(YR_X64_DX11)
+			const HWND menu = GetParent(window);
+			if (!YR::Display::Menu_Movie_Ready(menu)) YR::Display::Fail_Menu_Backdrop(menu);
+#endif
 #endif
 			ValidateRect(window, NULL);
 			break;
@@ -12476,6 +12936,11 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 			surf->Blit_From(dst_rect, *AlternateSurface, src_rect);
 		}
 		Get_Display_Rect(window, &text_rect);
+#if defined(YR_X64_DX11)
+		if (data->StaticFillBackground && YR::Display::Menu_Backdrop_Ready(GetParent(window))) {
+			YR::Display::Fail_Menu_Backdrop(GetParent(window));
+		}
+#endif
 		if (data->StaticFillBackground) {
 			Rect rect(text_rect.left, text_rect.top, text_rect.right - text_rect.left, text_rect.bottom - text_rect.top);
 			AlternateSurface->Fill_Rect(rect, DSurface::Build_Hicolor_Pixel(GetRValue(data->StaticFillColor), (unsigned char)(data->StaticFillColor >> 8), GetBValue(data->StaticFillColor)));
@@ -12496,10 +12961,35 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 					color = OD_CONTROL_COLOR(LabelDisabled, DisabledTextColor);
 				}
 #if defined(YR_X64_DX11)
-				if (!Try_Menu_Paint(window, Menu_Paint_Dialog(window), AlternateSurface, [&](YR::Display::MenuPaint &) {
+				using namespace YR::Display;
+				const int type = WS_Top_Window_ID();
+				const auto slot = Has_Main_Screen_Animation(type) || Has_Flag_D8(type)
+					? Score_Text_Slot(type, GetDlgCtrlID(window)) : PanelSlot::Count;
+				auto drawText = [&] {
 					DrawWideText(AlternateSurface, data->text, (LTRBStruct *)&text_rect, data->Font, color,
 						draw_flags, data->StaticTextFlags, 0, data->StaticTextRevealCount, data->StaticColorAdjust);
-				}))
+				};
+				bool submitted = false;
+				if (slot != PanelSlot::Count) {
+					// The score panel draws text after bars. Record it only once,
+					// leaving the normal menu painter for non-score controls.
+					RECT area = text_rect;
+					++area.right;
+					++area.bottom; // BitFont uses inclusive bounds.
+					if (HWND owner = Menu_Paint_Dialog(window)) {
+						if (auto* score = Begin_Game_Panel(owner, window, slot, area)) {
+							PageCapture capture(AlternateSurface, score);
+							drawText();
+							if (!Show_Game_Panel()) Replay_Page(*AlternateSurface, *score);
+							submitted = true;
+						}
+					}
+					if (!submitted) Remove_Game_Menu_Item(window);
+				} else {
+					submitted = Try_Menu_Paint(window, Menu_Paint_Dialog(window), AlternateSurface,
+						[&](MenuPaint &) { drawText(); });
+				}
+				if (!submitted)
 #endif
 				DrawWideText(AlternateSurface, data->text, (LTRBStruct *)&text_rect, data->Font, color, draw_flags, data->StaticTextFlags, 0, data->StaticTextRevealCount, data->StaticColorAdjust);
 				if (data->StaticSoundIndex != -1) {
@@ -12533,6 +13023,11 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 					RECT crect;
 					GetClientRect(window, &crect);
 					Rect src_rect(crect.left, crect.top, crect.right - crect.left, crect.bottom - crect.top);
+#if defined(YR_X64_DX11)
+					const HWND menu = GetParent(window);
+					if (pcx && YR::Display::Menu_Backdrop_Ready(menu)) YR::Display::Fail_Menu_Backdrop(menu);
+					if (!YR::Display::Menu_Backdrop_Ready(menu))
+#endif
 					AlternateSurface->Blit_From(dst_rect, *data->cachedSurface, src_rect);
 					if (pcx) {
 						Surface *image = data->image;
@@ -12548,6 +13043,21 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 								rect.Y += (rect.Height - height) / 2;
 								rect.Height = height;
 							}
+#if defined(YR_X64_DX11)
+							using namespace YR::Display;
+							const auto slot = Score_Pcx_Slot(WS_Top_Window_ID(), GetDlgCtrlID(window));
+							bool submitted = false;
+							if (slot != PanelSlot::Count) {
+								const RECT area{rect.X, rect.Y, rect.X + width, rect.Y + height};
+								if (HWND owner = Menu_Paint_Dialog(window)) {
+									if (auto* list = Begin_Game_Panel(owner, window, slot, area))
+										submitted = Page_Bitmap(*list, Rect(rect.X, rect.Y, width, height), *image, 0xf81f)
+											&& Show_Game_Panel();
+								}
+								if (!submitted) Remove_Game_Menu_Item(window);
+							}
+							if (!submitted)
+#endif
 							SurfaceCache.DrawTrans(rect, *AlternateSurface, *image, DSurface::Build_Hicolor_Pixel(255, 0, 255));
 						}
 					} else if (shape || animated) {
@@ -12570,8 +13080,9 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 							int frame = data->StaticCurrentFrame;
 #if defined(YR_X64_DX11)
 							if (!drawer || !Try_Draw_Menu_Decoration(window, *shapes, *drawer, frame, point, dst_rect)) {
+								YR::Display::Fail_Menu_Backdrop(menu);
 								YR::Display::Remove_Game_Menu_Item(window);
-								Draw_Shape(*AlternateSurface, *drawer, (ShapeSet const *)shapes, frame, point, bounds, SHAPE_WIN_REL);
+								if (drawer) Draw_Shape(*AlternateSurface, *drawer, (ShapeSet const *)shapes, frame, point, bounds, SHAPE_WIN_REL);
 							}
 #else
 							Draw_Shape(*AlternateSurface, *drawer, (ShapeSet const *)shapes, frame, point, bounds, SHAPE_WIN_REL);
@@ -13450,11 +13961,36 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 		case WM_PAINT: {
 			call_default = false;
 			BitFont * font = data->Font;
+#if defined(YR_X64_DX11)
+			RECT pending{};
+			const bool update = GetUpdateRect(window, &pending, FALSE) != FALSE;
+			auto drawList = [&](YR::Display::MenuPaint *paint) {
+			if (paint) {
+				auto *owner = Find_Data(parent);
+				RECT parentRect{};
+				Get_Display_Rect(parent, &parentRect);
+				auto *background = data->cachedSurface ? data->cachedSurface : owner ? owner->cachedSurface : nullptr;
+				const POINT position = data->cachedSurface ? POINT{ControlInsetPx, ControlInsetPx}
+					: POINT{content_rect.X - parentRect.left, content_rect.Y - parentRect.top};
+				RECT outer = YR::Display::Menu_Rect(content_rect);
+				YR::Display::Menu_Image(*paint, outer, background, false, {content_rect.Width, content_rect.Height},
+					position, data->cachedSurface ? -1 : data->alpha);
+				InflateRect(&outer, 2, 2);
+				YR::Display::Menu_Bevel(*paint, outer);
+			} else {
+#endif
 			CopyDimmedBackground(content_rect, window, data->alpha);
 			DrawBeveledBorder(*AlternateSurface, content_rect, 2, -1);
+#if defined(YR_X64_DX11)
+			}
+#endif
 			int fill_color = ODColorToHiColor(OD_CONTROL_COLOR(ListSelection, ListSelectionFillColor));
+#if defined(YR_X64_DX11)
+			if (update) {
+#else
 			RECT update_rect;
 			if (GetUpdateRect(window, &update_rect, FALSE)) {
+#endif
 				int count = SendMessage(window, LB_GETCOUNT, 0, 0);
 				LONG style = GetWindowLong(window, GWL_STYLE);
 				int index = SendMessage(window, LB_GETTOPINDEX, 0, 0);
@@ -13468,12 +14004,23 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 						Get_Item_Text(window, index, string, 512);
 						ArrayList<ColumnData> * columns = data->ListBox.columns;
 						if (columns != NULL) {
+#if defined(YR_X64_DX11)
+							int occupied = item_rect.left + display_rect.left;
+							int selected = -1;
+#endif
 							if (SendMessage(window, LB_GETSEL, index, 0) > 0) {
 								Rect fill;
 								fill.X = item_rect.left + display_rect.left;
 								fill.Y = item_rect.top + display_rect.top;
 								fill.Width = item_rect.right - item_rect.left;
 								fill.Height = item_rect.bottom - item_rect.top;
+#if defined(YR_X64_DX11)
+								if (paint) {
+									selected = fill_color & 0xffff;
+									paint->Fill(YR::Display::Menu_Rect(fill), fill_color);
+								}
+								else
+#endif
 								AlternateSurface->Fill_Rect(fill, fill_color);
 							}
 							ColumnData * column = NULL;
@@ -13521,12 +14068,25 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 										wcscat(string, L"...");
 										font->GetTextDimension(string, &dim.X, &dim.Y, 0);
 									}
+#if defined(YR_X64_DX11)
+									const int advance =
+#endif
 									PrintTextFixedLength(color, font, area, string, wcslen(string), 0, 0, 0, 0);
+#if defined(YR_X64_DX11)
+									if (paint && advance > 0) occupied = (std::max)(occupied, area.X + advance);
+#endif
 								} else if (cell->type == CellData::SURFACE) {
 									if (cell->surf) {
 										height = cell->surf->Get_Height();
 										int width = cell->surf->Get_Width();
 										Rect image(column->xPos + item_rect.left + display_rect.left, (item_rect.bottom - item_rect.top - height) / 2 + item_rect.top + display_rect.top, width, height);
+#if defined(YR_X64_DX11)
+										if (paint) {
+											occupied = (std::max)(occupied, image.X + width);
+											YR::Display::Menu_Image(*paint, YR::Display::Menu_Rect(image), cell->surf,
+												false, {}, {}, -1, 0, 0xf81f);
+										} else
+#endif
 										SurfaceCache.DrawTrans(image, *AlternateSurface, *cell->surf, DSurface::Build_Hicolor_Pixel(0xff, 0, 0xff));
 									}
 								} else if (cell->type == CellData::PING) {
@@ -13547,6 +14107,19 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 									} else {
 										color = DSurface::Build_Hicolor_Pixel(0xc0, 0, 0);
 									}
+#if defined(YR_X64_DX11)
+									if (paint) {
+										// The ends blend with the row. Overlapping custom
+										// columns need the exact already-painted destination.
+										if (bar.X < occupied || bar.Height > item_rect.bottom - item_rect.top
+											|| ping > 1000 || bar.X + bar.Width > display_rect.left + item_rect.right) {
+											paint->failed = true;
+											return;
+										}
+										paint->Ping({bar.X, bar.Y}, (ping << 16) / 1000, color, selected);
+										occupied = bar.X + bar.Width;
+									} else
+#endif
 									BlendGradientRect(bar, *AlternateSurface, color, (ping << 16) / 1000);
 								}
 							}
@@ -13569,6 +14142,10 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 								fill.Y = item_rect.top + display_rect.top;
 								fill.Width = item_rect.right - item_rect.left;
 								fill.Height = item_rect.bottom - item_rect.top;
+#if defined(YR_X64_DX11)
+								if (paint) paint->Fill(YR::Display::Menu_Rect(fill), fill_color);
+								else
+#endif
 								AlternateSurface->Fill_Rect(fill, fill_color);
 							}
 							Rect text_rect;
@@ -13581,9 +14158,20 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 					}
 					++index;
 				}
+#if !defined(YR_X64_DX11)
 				ValidateRect(window, &update_rect);
 				if (data->attachedWindow != NULL) InvalidateRect(data->attachedWindow, NULL, FALSE);
+#endif
 			}
+#if defined(YR_X64_DX11)
+			};
+			if (!Try_Menu_Paint(window, Menu_Paint_Dialog(window), AlternateSurface,
+				[&](YR::Display::MenuPaint &paint) { drawList(&paint); })) drawList(nullptr);
+			if (update) {
+				ValidateRect(window, &pending);
+				if (data->attachedWindow) InvalidateRect(data->attachedWindow, NULL, FALSE);
+			}
+#endif
 			break;
 		}
 

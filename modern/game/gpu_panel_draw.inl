@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Included by gpu_sprite_batch.cpp inside YR::Display, alongside the retained HUD.
+
+static bool Queue_Panel_Draw(Surface& target, const HudShapeDraw& draw)
+{
+    auto* scope = SidebarPanelScope::current;
+    if (!scope || &target != SidebarSurface || target.Is_Direct_Draw() ||
+        DSurface::Get_Primary_Color_Mode() != COLORMODE_565) return false;
+    if (sidebarPips && sidebarPips->target != &target) return false;
+    // Independent overlays publish last. Resolve an older overlapping one
+    // before inserting art at its location.
+    if (sidebarPips && ((sidebarPips->shapes && sidebarPips->shapes->Hits_Controls(draw.dest)) ||
+        sidebarPips->Hits_Radar_Art(draw.dest) ||
+        (sidebarPips->Radar_Bounds().Is_Valid() && draw.dest.Is_Overlapping(sidebarPips->Radar_Bounds()))))
+        Resolve_Sidebar_Area(draw.dest);
+    if (!sidebarPips) sidebarPips.emplace().target = &target;
+    auto& pass = *sidebarPips;
+    auto& panels = pass.panels;
+    try {
+        if (!panels) panels = std::make_shared<SidebarPanels>();
+        else if (panels.use_count() != 1) {
+            panels = std::make_shared<SidebarPanels>(*panels);
+            panels->Compact();
+        }
+        if (scope->started && !panels->runs.empty() && panels->runs.back() &&
+            panels->runs.back()->part == scope->part && panels->runs.back().use_count() == 1) {
+            if (!panels->runs.back()->Append(draw)) return false;
+        } else {
+            if (panels->runs.size() >= SidebarPanels::Limit) panels->Compact();
+            // A custom transparent skin may keep depending on the old pixels.
+            // Bound that history by resolving the oldest dependency.
+            if (panels->runs.size() >= SidebarPanels::Limit) {
+                Resolve_Panels(panels->runs.front()->bounds);
+                if (!sidebarPips || !panels || panels->runs.size() >= SidebarPanels::Limit) return false;
+            }
+            auto run = std::make_shared<SidebarHudShapes>();
+            run->part = scope->part;
+            if (!run->Append(draw)) return false;
+            auto& last = panels->latest[scope->part];
+            panels->runs.push_back(std::move(run));
+            if (last && panels->runs.back()->Covers(panels->runs[last - 1]->bounds))
+                panels->runs[last - 1].reset();
+            last = static_cast<unsigned>(panels->runs.size());
+            scope->started = true;
+        }
+        panels->bounds = Hud_Union(panels->bounds, draw.dest);
+        pass.Update_Bounds();
+        sidebarHudUsed = true;
+        return true;
+    } catch (const std::bad_alloc&) {
+        if (!pass.bounds.Is_Valid()) sidebarPips.reset();
+        return false;
+    }
+}
+
+// Color-only overlays can cross the command bar above the tactical Z/A
+// rings. They sample neither ring, including during clipped software replay.
+static bool Queue_Scene_Art(Surface& target, const HudShapeDraw& art)
+{
+    if (&target != CompositeSurface || target.Is_Direct_Draw() || !DepthBuffer || !AlphaBuffer ||
+        !art.palette || batch.capturing || (target.Is_Locked() && !PrimitiveBatchScope::Covers(&target))) return false;
+    BatchAppend append;
+    try {
+        if (!Append_Hud_Shape_Rows(art, Store_Bytes, [](auto row) { batch.rows.push_back(row); })) return false;
+        const auto command = Hud_Shape_Command(art, append.firstRow, SpriteRasterCommand::NoShade,
+            Store_Table(art.palette, 256));
+        batch.pending.push_back({command, &target, nullptr, 0, nullptr, 0, nullptr, 0});
+        append.committed = true;
+        return true;
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+}
+
+bool Try_Queue_Panel_Art(Surface& target, ConvertClass& convert, const ShapeSet* shape, int frame,
+    const Point2D& point, const Rect& window, ShapeFlags_Type flags)
+{
+    if (!SidebarPanelScope::current || !batch.frameActive || !Sprites_Enabled()) return false;
+    const auto part = SidebarPanelScope::current->part;
+    const bool scene = part == SidebarPanelScope::CommandBar || part == SidebarPanelScope::TacticalMarker;
+    if (!scene && !Can_Queue_Sidebar(target)) return false;
+    if (part == SidebarPanelScope::TacticalMarker) {
+        // ConvertClass only uses ZERO/NONZERO on the raw 50% blitter.
+        // Both placement passes select ordinary transparent or 75% artwork.
+        const unsigned effect = flags & SHAPE_TRANSLUCENT75;
+        if (effect && effect != SHAPE_TRANSLUCENT75) return false;
+        flags = ShapeFlags_Type(flags & ~(SHAPE_ZERO_ALPHA | SHAPE_NONZERO_ALPHA));
+    }
+    const auto draw = Describe_Hud_Shape(target, convert, shape, frame, point, window, flags);
+    return draw && (scene ? Queue_Scene_Art(target, *draw) : Queue_Panel_Draw(target, *draw));
+}
+
+bool Try_Queue_Cameo_Backdrop(Surface& target, Rect box)
+{
+    if (!Can_Queue_Sidebar(target) || target.Bytes_Per_Pixel() != 2) return false;
+    box = Intersect(target.Get_Rect(), box);
+    return !box.Is_Valid() || Queue_Panel_Draw(target,
+        {box, nullptr, nullptr, 0, 0, 0, SceneRasterMode::HudShade, 255u - 0xafu});
+}
+
+bool Try_Queue_Panel_Image(Surface& target, const Surface& image, Rect dest, bool transparent)
+{
+    if (!SidebarPanelScope::current || !Can_Queue_Sidebar(target) || &target == &image ||
+        image.Bytes_Per_Pixel() != 2 || image.Is_Direct_Draw() || target.Bytes_Per_Pixel() != 2 ||
+        dest.Width != image.Get_Width() || dest.Height != image.Get_Height()) return false;
+    auto src = image.Get_Rect();
+    if (!XSurface::Clip_Software_Copy(dest, target.Get_Rect(), target.Get_Rect(), src, image.Get_Rect(),
+        image.Get_Rect())) return false;
+    const auto* pixels = static_cast<const unsigned char*>(image.Lock(src.Top_Left()));
+    if (!pixels) return false;
+    const bool queued = Queue_Panel_Draw(target, {dest, pixels, nullptr, image.Stride(), 0, 0,
+        SceneRasterMode::HudImage, transparent ? 1u : 0u});
+    image.Unlock();
+    return queued;
+}

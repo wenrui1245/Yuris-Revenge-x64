@@ -27,6 +27,8 @@
 #include "scenario.h"
 #include "scheme.h"
 #include "tactical.h"
+#include "_tactica.h"
+#include "_rect.h"
 #include "unit.h"
 #include "unittype.h"
 #include "voxdrsys.h"
@@ -34,6 +36,7 @@
 
 #include "game/gpu_sprite_batch.cpp"
 #include "game/unit_voxel_projection.h"
+#include "game/voxel_shadow.h"
 
 extern const char Keys[];
 extern "C" unsigned char VoxelPaletteTranslateTable[MAX_PALETTE_LOOKUP_ENTRIES][VOXEL_PALETTE_SIZE];
@@ -211,12 +214,16 @@ bool Check_Submission(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
 bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
     Vehicle& unit, DirType facing, const Point2D& point, const Rect& clip, Pixels& expected, bool withShadow = false,
     const DirType* hotBarrelPitch = nullptr, BarrelPixels* barrelPixels = nullptr, Bands bands = Bands::Normal,
-    CacheStart start = CacheStart::Current)
+    CacheStart start = CacheStart::Current, SceneRasterMode mode = SceneRasterMode::Voxel)
 {
+    const auto initialOffset = unit.SinkingYOffset;
     unit.SecondaryFacing.Set(facing);
     const auto draw = [&] { unit.Unit_Draw_Voxel(point, clip, 1200, 0, unit.Class); };
     const auto fill = [&] {
         LogicalSurface->Fill_Rect(Area, Background);
+        if (Is_Warp(mode)) {
+            for (int x = 1; x < Width; x += 2) LogicalSurface->Fill_Rect({x, 0, 1, Height}, 0x7e0);
+        }
         for (int y = 0; y < Height; ++y) {
             for (int x = 0; x < Width; ++x) {
                 // Probe both sides of the ground depth test as well as fully occluded/visible pixels.
@@ -261,8 +268,13 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
     draw();
     if (!Read(*LogicalSurface, expected) || blank == expected) return false;
 
+    const auto expectedOffset = unit.SinkingYOffset;
+    unit.SinkingYOffset = initialOffset;
     // The CPU reference must not supply the GPU run's first-use entries.
     prepare();
+    const int entries = unit.Class->VoxelIndex.Count();
+    const int turrets = unit.Class->AuxVoxelIndex.Count();
+    const int barrels = unit.Class->AuxVoxel2Index.Count();
     fill();
     batch.frameActive = true;
     {
@@ -272,7 +284,9 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
     const auto partsExpected = unit.Class->IsTurretEquipped ? 3u : 1u;
     const auto bodyLayers = unit.Class->Voxel.VoxLib->Get_Layer_Count();
     if (batch.pending.size() != (withShadow ? 2 : 1) || !batch.pending.front().voxel
+        || batch.pending.front().command.mode != mode
         || batch.pending.front().voxel->projection.parts.size() != partsExpected
+        || batch.pending.front().voxel->projection.parts.front().layer.depth.enabled != bool(unit.Class->UseBuffer)
         || batch.pending.front().voxel->projection.parts.front().extra.count + 1 != bodyLayers
         || batch.pending.front().voxel->layerCount != bodyLayers + partsExpected - 1
         || (withShadow && batch.pending.back().command.mode != SceneRasterMode::ShadowSprite)) {
@@ -280,12 +294,17 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
             partsExpected, bodyLayers, withShadow, batch.pending.size());
         return false;
     }
-    if (!Check_Bands(unit, bands)) return false;
+    const bool gpuShadow = withShadow && bool(batch.pending.back().voxel);
+    if (gpuShadow && (!batch.pending.back().voxel->projection.shadow
+        || !batch.pending.back().voxel->projection.shadow->contour)) return false;
+    if (withShadow && (start == CacheStart::Cold || start == CacheStart::ShadowMiss) && !gpuShadow) {
+        std::fputs("First ground shadow did not project the contour on the GPU\n", stderr);
+        return false;
+    }
+    if (unit.SinkingYOffset != expectedOffset || !Check_Bands(unit, bands)) return false;
     if (start != CacheStart::Current) {
-        const int entries = unit.Class->DisableVoxelCache ? 0 : 1;
-        const int auxiliary = unit.Class->IsTurretEquipped ? entries : 0;
-        if (unit.Class->VoxelIndex.Count() != entries || unit.Class->AuxVoxelIndex.Count() != auxiliary
-            || unit.Class->AuxVoxel2Index.Count() != auxiliary || unit.Class->ShadowVoxelIndex.Count() != int(withShadow)) {
+        if (unit.Class->VoxelIndex.Count() != entries || unit.Class->AuxVoxelIndex.Count() != turrets
+            || unit.Class->AuxVoxel2Index.Count() != barrels || unit.Class->ShadowVoxelIndex.Count() != int(withShadow && !gpuShadow)) {
             std::fputs("First-use projection changed the original RLE cache population\n", stderr);
             return false;
         }
@@ -308,7 +327,7 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
         }
         if (barrelPixels) Replay_Voxel_Projection(barrel, *barrelPixels);
     }
-    return Check_Submission(device, context, raster, blank, expected, 1);
+    return Check_Submission(device, context, raster, blank, expected, 1 + unsigned(gpuShadow));
 }
 
 bool Check_Shadow_Z_State(HouseClass& owner)
@@ -355,6 +374,51 @@ bool Check_Shadow_Z_State(HouseClass& owner)
     return queued;
 }
 
+bool Check_Shadow_Reuse(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, Vehicle& unit)
+{
+    auto& type = *unit.Class;
+    const auto draw = [&](int step) {
+        if (step == 2) type.ShadowVoxelIndex.Clear();
+        type.DisableShadowCache = step == 3;
+        unit.SecondaryFacing.Set(DirType((step ? DIR_S : DIR_N) << 8));
+        SpriteBatchScope sprites(LogicalSurface);
+        unit.Unit_Draw_Voxel({43, 38}, step == 1 ? Rect(3, 4, 80, 44) : Area, 1200, 0, &type);
+    };
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    auto storage = std::make_unique<std::array<Pixels, 4>>();
+    auto& expected = *storage;
+    Pixels blank;
+    for (int step = 0; step < 4; ++step) {
+        LogicalSurface->Fill_Rect(Area, Background);
+        draw(step);
+        if (!Read(*LogicalSurface, expected[step])) return false;
+    }
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    std::shared_ptr<const VoxelShadowProjection> first;
+    for (int step = 0; step < 4; ++step) {
+        LogicalSurface->Fill_Rect(Area, Background);
+        if (!Read(*LogicalSurface, blank)) return false;
+        auto& center = VoxelDrawSystem::Get_Surface_Buffer()[128 * 256 + 128];
+        const auto previous = center;
+        center = 0x9b;
+        batch.frameActive = true;
+        draw(step);
+        const bool untouched = center == 0x9b;
+        center = previous;
+        if (!untouched || batch.pending.size() != 2 || !batch.pending.back().voxel
+            || type.ShadowVoxelIndex.Count() || type.VoxelIndex.Count()
+            || type.AuxVoxelIndex.Count() || type.AuxVoxel2Index.Count()) return false;
+        const auto& pose = batch.pending.back().voxel->projection.shadow;
+        if (!pose || !pose->contour || pose->reusable != (step != 3)) return false;
+        if (step == 0) first = pose;
+        if ((step < 2) != (first == pose)) return false;
+        if (!Check_Submission(device, context, raster, blank, expected[step], 2)) return false;
+    }
+    type.DisableShadowCache = false;
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    return true;
+}
+
 bool Check_Full_Batch(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, Vehicle& unit)
 {
     // Cross the 64-layer and 64-slot boundaries. The last cold pose must
@@ -380,6 +444,82 @@ bool Check_Full_Batch(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
     cell.IsUnderBridge = false;
     return batch.pending.size() == draws + 1 && batch.pending[draws].voxel
         && Check_Submission(device, context, raster, blank, expected, draws + 1);
+}
+
+// Deliberately synthetic in-memory files exercise the actual VXL/HVA
+// loaders, transform sort, cache and scene queue at the engine's layer limit.
+bool Check_Layer_Limit(ID3D11Device& device, ID3D11DeviceContext& context,
+    Dx11SpriteRaster& raster, HouseClass& owner)
+{
+    constexpr unsigned count = VoxelExtraLayers::Max + 1;
+    struct Column {
+        int first, last;
+        unsigned char run[8];
+    };
+    struct ModelFile {
+        VoxelHeaderStruct header;
+        VoxelLayerHeaderStruct layers[count];
+        Column data[count];
+        VoxelLayerInfoStruct info[count];
+    };
+    struct MotionFile {
+        VoxelAnimFileHeaderStruct header;
+        char names[count][MAX_VOXEL_NAME_LENGTH];
+        float matrix[2][count][12];
+    };
+    auto model = std::make_unique<ModelFile>();
+    auto motion = std::make_unique<MotionFile>();
+    model->header = {VOXEL_ANIM_ID, 0, count, count, sizeof(model->data)};
+    motion->header = {"test", 2, count};
+    for (unsigned i = 0; i < count; ++i) {
+        model->layers[i].InfoIndex = i;
+        auto& info = model->info[i];
+        info.StartOffset = i * sizeof(Column);
+        info.EndOffset = info.StartOffset + 4;
+        info.DataOffset = info.StartOffset + 8;
+        info.XSize = info.YSize = info.ZSize = 1;
+        info.NormalType = (i & 1) ? 0 : 4;
+        info.Scale = 1;
+        info.MinBounds = Vector3(-0.5f, -0.5f, -0.5f);
+        info.MaxBounds = Vector3(0.5f, 0.5f, 0.5f);
+        info.Transform[0] = info.Transform[5] = info.Transform[10] = 1;
+        const auto color = static_cast<unsigned char>(32 + i);
+        model->data[i] = info.NormalType ? Column{0, 4, {0, 1, color, 0, 1}} : Column{0, 3, {0, 1, color, 1}};
+        for (unsigned frame = 0; frame < 2; ++frame) {
+            auto& m = motion->matrix[frame][i];
+            m[0] = m[5] = m[10] = 1;
+            m[3] = float(int(i % 8) * 3 - 10);
+            m[7] = float(int(i / 8) * 3 - 10);
+            m[11] = float((i + frame) % 3) + (frame && i == count - 1 ? 9.0f : 0.0f);
+        }
+    }
+    RAMFileClass vxl(model.get(), sizeof(*model)), hva(motion.get(), sizeof(*motion));
+    UnitTypeClass type("DX11MAX");
+    type.Voxel.VoxLib = new VoxelLibrary(vxl);
+    type.Voxel.MotLib = new MotionLibrary(hva);
+    if (type.Voxel.VoxLib->Load_Failed() || type.Voxel.MotLib->Load_Failed()
+        || type.Voxel.VoxLib->Get_Layer_Count() != count || type.Voxel.MotLib->Get_Layer_Count() != count) return false;
+    type.NoShadow = true;
+    type.IsTurretEquipped = false;
+    Vehicle unit(type, owner);
+    const DirType north(DIR_N << 8);
+    unit.PrimaryFacing.Set(north);
+    UseVoxelCache = true;
+    auto frames = std::make_unique<std::array<Pixels, 3>>();
+    auto& [cold, hot, animated] = *frames;
+    const auto draw = [&](Pixels& target, CacheStart start) {
+        return Run_Pose(device, context, raster, unit, north, {43, 38}, Area,
+            target, false, nullptr, nullptr, Bands::Normal, start);
+    };
+    if (!draw(cold, CacheStart::Cold) || !draw(hot, CacheStart::Current) || hot != cold) return false;
+    unit.TotalFramesWalked = 1;
+    if (!draw(animated, CacheStart::Cold) || animated == cold) return false;
+    type.UseBuffer = true;
+    VoxelDrawSystem::Clear_Z_Buffer();
+    const bool buffered = draw(cold, CacheStart::Cold) && draw(hot, CacheStart::Current) && hot == cold;
+    VoxelDrawSystem::Clear_Z_Buffer();
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    return buffered;
 }
 
 struct AircraftProbe : AircraftClass {
@@ -426,7 +566,10 @@ bool Check_World_Model(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
         Pixels blank, expected, special;
         LogicalSurface->Fill_Rect(Area, Background);
         if (!Read(*LogicalSurface, blank)) return false;
+        const auto initialOffset = object.SinkingYOffset;
         draw(key, 1, tilted, point, clip, light, tint);
+        const auto expectedOffset = object.SinkingYOffset;
+        object.SinkingYOffset = initialOffset;
         if (!Read(*LogicalSurface, expected) || expected == blank) return false;
         if (start == Start::Special) {
             LogicalSurface->Fill_Rect(Area, Background);
@@ -491,7 +634,7 @@ bool Check_World_Model(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
         const bool untouched = center == (before ^ 0xff);
         center = before;
         const bool rle = start == Start::Rle || recover;
-        if (!untouched || cache.Count() != int(rle || start == Start::Collision) || (rle && cache[key] != entry)
+        if (!untouched || object.SinkingYOffset != expectedOffset || cache.Count() != int(rle || start == Start::Collision) || (rle && cache[key] != entry)
             || batch.pending.size() != 1 || !batch.pending.front().voxel) return false;
         const auto& queued = *batch.pending.front().voxel;
         const auto& projection = queued.projection;
@@ -499,6 +642,8 @@ bool Check_World_Model(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
             || queued.rawSize != model.VoxLib->Get_Data_Size()
             || projection.parts.size() != unsigned(layers > 1)
             || (layers > 1 && projection.parts.front().extra.count + 1 != layers)) return false;
+        const auto& firstLayer = layers > 1 ? projection.parts.front().layer : projection;
+        if (firstLayer.depth.enabled != bool(object.Techno_Type_Class()->UseBuffer)) return false;
         const auto& cmd = batch.pending.front().command;
         if (hot) {
             for (int y = 0; y < cmd.height; ++y) {
@@ -520,6 +665,40 @@ bool Check_World_Model(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
             aircraft ? "aircraft" : "building", layers, batch.pending.size());
         return false;
     }
+    const_cast<TechnoTypeClass*>(object.Techno_Type_Class())->UseBuffer = true;
+    VoxelDrawSystem::Clear_Z_Buffer();
+    if (!check(-1, Start::Cold, {44, 38}, Area, 1200, 0x0401)
+        || !check(0, Start::Direct, {45, 37}, Area, 950, 0)
+        || !check(0, Start::Recovery, {71, 57}, {3, 6, 75, 62}, 1200, 0x0821)
+        || !check(0, Start::Rle, {45, 37}, Area, 950, 0)) {
+        std::fputs("UseBuffer world model mismatch\n", stderr);
+        return false;
+    }
+    const_cast<TechnoTypeClass*>(object.Techno_Type_Class())->UseBuffer = false;
+    VoxelDrawSystem::Clear_Z_Buffer();
+    object.BeingWarpedOut = true;
+    if (!aircraft) static_cast<BuildingClass&>(object).Class->DoubleThick = true;
+    if (!check(0, Start::Cold, {44, 38}, Area, 1200, 0x0210)
+        || !check(0, Start::Direct, {45, 37}, Area, 950, 0)) return false;
+    object.BeingWarpedOut = false;
+    object.WarpingOut = true;
+    if (!check(0, Start::Rle, {45, 37}, Area, 950, 0)) return false;
+    object.WarpingOut = false;
+    object.House->IsPlayerControl = true;
+    object.Disguised = true;
+    object.DisguiseCreationFrame = Frame;
+    if (!check(0, Start::Cold, {44, 38}, Area, 1200, 0)
+        || !check(0, Start::Direct, {45, 37}, Area, 950, 0)) return false;
+    object.Disguised = false;
+    object.House->IsPlayerControl = false;
+    object.IsSinking = true;
+    object.SinkingYOffset = 0;
+    if (!check(-1, Start::Cold, {44, 38}, Area, 1200, 0) || object.SinkingYOffset <= 0) return false;
+    object.SinkingYOffset = TacticalMap->TacPixelY + 38;
+    if (!check(0, Start::Cold, {44, 38}, Area, 1200, 0)
+        || !check(0, Start::Rle, {44, 38}, Area, 1200, 0)) return false;
+    object.SinkingYOffset = 0;
+    object.IsSinking = false;
     // A missing side record must defer to the surviving RLE entry.
     UnitVoxelPoses.Invalidate_Model(*model.VoxLib);
     batch.frameActive = true;
@@ -554,6 +733,30 @@ bool Check_World_Voxels(ID3D11Device& device, ID3D11DeviceContext& context,
     building.Cloak = UNCLOAKED;
     building.PositionCoord = plane.PositionCoord;
     buildingType.IsTurretAnimAVoxel = true;
+    airType.NoShadow = false;
+    airType.ConsideredAircraft = true;
+    const auto airShadow = [&](int key) {
+        plane.Techno_Draw_Voxel_Shadow(airType.Voxel, 0, key, &airType.ShadowVoxelIndex,
+            {3, 4, 80, 45}, {44, 38}, Get_Isometric_View_Matrix(), true, nullptr, 0, 0);
+    };
+    for (int key : {-1, 0}) {
+        auto buffers = std::make_unique<std::array<Pixels, 2>>();
+        auto& [blank, expected] = *buffers;
+        ObjectTypeClass::Clear_Voxel_Indexes();
+        LogicalSurface->Fill_Rect(Area, Background);
+        if (!Read(*LogicalSurface, blank)) return false;
+        airShadow(key);
+        if (!Read(*LogicalSurface, expected) || blank == expected) return false;
+        ObjectTypeClass::Clear_Voxel_Indexes();
+        LogicalSurface->Fill_Rect(Area, Background);
+        batch.frameActive = true;
+        airShadow(key);
+        if (batch.pending.size() != 1 || !batch.pending.front().voxel
+            || !batch.pending.front().voxel->projection.shadow
+            || batch.pending.front().voxel->projection.shadow->contour || airType.ShadowVoxelIndex.Count()
+            || !Check_Submission(device, context, raster, blank, expected, 1)) return false;
+    }
+    std::puts("PASS aircraft shadows with and without a cache key, half scale, clipping and replay.");
     UseVoxelCache = true;
     return Check_World_Model(device, context, raster, plane, airType.Voxel, airType.VoxelIndex)
         && Check_World_Model(device, context, raster, building, buildingType.AuxVoxel, buildingType.AuxVoxelIndex)
@@ -603,6 +806,8 @@ int main(int argc, char** argv)
 
     Map.MapClass::One_Time();
     Tactical tactical;
+    TacticalRect = Area;
+    tactical.TacPixelY = 17;
     ColorSetup::Set_RGB565();
     std::unique_ptr<DSurface> target(DSurface::Create_Memory_Surface(Width, Height));
     std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(Width, Height));
@@ -642,7 +847,65 @@ int main(int argc, char** argv)
     Pixels unshadowed, clipped, shadowed;
     if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, unshadowed)
         || !Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_S << 8), {13, 37}, Rect(3, 4, 80, 64), clipped)) return 1;
+    unit.IsSinking = true;
+    Pixels firstSinking, halfSubmerged;
+    if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, firstSinking)
+        || unit.SinkingYOffset <= tactical.TacPixelY + 38 || firstSinking != unshadowed) return 1;
+    unit.SinkingYOffset = tactical.TacPixelY + 38;
+    if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, halfSubmerged)
+        || halfSubmerged == firstSinking) return 1;
+    unit.IsSinking = false;
+    unit.SinkingYOffset = 0;
+    std::printf("PASS %s: first sinking offset, clipped waterline, RGB565/Z and replays.\n", argv[1]);
     UseVoxelCache = true;
+    type.UseBuffer = true;
+    VoxelDrawSystem::Clear_Z_Buffer();
+    Pixels buffered;
+    UseVoxelCache = false;
+    if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, buffered)
+        || buffered == unshadowed || VoxelDrawSystem::EnableZBuffer) return 1;
+    UseVoxelCache = true;
+    if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_S << 8), {13, 37},
+            Rect(3, 4, 80, 64), buffered, false, nullptr, nullptr, Bands::Normal, CacheStart::Cold)
+        || !Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_S << 8), {43, 38}, Area, buffered)
+        || VoxelDrawSystem::EnableZBuffer) return 1;
+    type.UseBuffer = false;
+    VoxelDrawSystem::Clear_Z_Buffer();
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    std::puts("PASS UseBuffer three-part vehicle, direct, clipped, cold, hot and both replays.");
+    const auto effect = [&](SceneRasterMode mode, CacheStart start) {
+        Pixels result;
+        if (Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area,
+                result, false, nullptr, nullptr, Bands::Normal, start, mode)) return true;
+        std::fprintf(stderr, "Failed vehicle effect %u at cache start %u\n", unsigned(mode), unsigned(start));
+        return false;
+    };
+    unit.BeingWarpedOut = true;
+    if (!effect(SceneRasterMode::Blend50, CacheStart::Cold)
+        || !effect(SceneRasterMode::Blend50, CacheStart::Current)
+        || !effect(SceneRasterMode::Blend50, CacheStart::AuxiliaryMiss)) return 1;
+    unit.BeingWarpedOut = false;
+    owner.IsPlayerControl = true;
+    unit.Disguised = true;
+    unit.DisguiseCreationFrame = Frame;
+    if (!effect(SceneRasterMode::Blend25, CacheStart::Cold)) return 1;
+    unit.WarpingOut = true;
+    if (!effect(SceneRasterMode::Blend75, CacheStart::Current)) return 1;
+    unit.WarpingOut = false;
+    unit.DisguiseCreationFrame = Frame - 4;
+    if (!effect(SceneRasterMode::Blend50, CacheStart::Current)) return 1;
+    unit.Disguised = false;
+    owner.IsPlayerControl = false;
+    unit.Cloak = CLOAKING;
+    unit.IsOwnedByPlayer = false;
+    type.CloakStages = 16;
+    unit.CloakingDevice.Set_Stage(1);
+    if (!effect(SceneRasterMode::Blend25, CacheStart::Current)) return 1;
+    unit.CloakingDevice.Set_Stage(13);
+    if (!effect(SceneRasterMode::Warp50, CacheStart::Current)) return 1;
+    unit.Cloak = UNCLOAKED;
+    unit.CloakingDevice.Set_Stage(0);
+    std::printf("PASS %s: warp in/out, disguise phases, mixed part remaps and cloaking ripple.\n", argv[1]);
     type.DisableVoxelCache = true;
     type.NoShadow = false;
     type.Speed = SPEED_TRACK;
@@ -652,7 +915,17 @@ int main(int argc, char** argv)
         || unshadowed == shadowed
         || !Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, warmPose, true)
         || warmPose != shadowed) return 1;
+    if (!Check_Shadow_Reuse(*device.Get(), *context.Get(), raster, unit)) {
+        std::fputs("Shadow contour reuse, clear or cache bypass failed\n", stderr);
+        return 1;
+    }
+    std::puts("PASS first ground contour, hot key across turret changes, single-index clear and cache bypass.");
     type.DisableVoxelCache = false;
+    if (!Check_Shadow_Reuse(*device.Get(), *context.Get(), raster, unit)) {
+        std::fputs("Keyed body or shadow unexpectedly rasterized on the CPU\n", stderr);
+        return 1;
+    }
+    std::puts("PASS keyed vehicle body, turret, barrel and shadow without CPU projection.");
     if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, coldPose,
             true, nullptr, nullptr, Bands::Normal, CacheStart::Cold) || coldPose != shadowed
         || !Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, warmPose, true)
@@ -791,6 +1064,11 @@ int main(int argc, char** argv)
     std::printf("PASS %s: SCHP and SHAD three-layer VXL, direct, cold, warm, clipped animation and layer budget.\n", argv[1]);
     std::printf("PASS %s: MTNK key 0 hits and cached ground shadow match CPU RGB565/Z, with in-place reload and arena reuse.\n", argv[1]);
     std::printf("PASS %s: Rhino draw orders, clipping, ground shadow, keyed animation and both replay paths match CPU RGB565/Z.\n", argv[1]);
+    if (!Check_Layer_Limit(*device.Get(), *context.Get(), raster, owner)) {
+        std::fputs("Synthetic 64-layer VXL/HVA vehicle failed\n", stderr);
+        return 1;
+    }
+    std::puts("PASS synthetic 64-layer VXL/HVA vehicle, mixed normal types, cold, hot, animated and UseBuffer.");
     if (!Check_World_Voxels(*device.Get(), *context.Get(), raster, owner)) return 1;
     std::printf("PASS %s: aircraft and building VXL, cold/direct/RLE, offscreen first pose, collision, fallback, clipping, tint and RGB565/Z.\n", argv[1]);
     return 0;

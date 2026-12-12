@@ -133,6 +133,54 @@ void Compare(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRender
     context.Unmap(staging.Get(), 0);
 }
 
+void Check_Vqa(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRenderer& base, AVFrame& reference)
+{
+    constexpr int width = 119, height = 93, stride = 128;
+    std::vector<unsigned short> words(stride * height);
+    std::vector<unsigned char> indices(stride * height);
+    unsigned char palette[768]{};
+    for (unsigned i = 0; i < words.size(); ++i) {
+        words[i] = static_cast<unsigned short>(i * 2119u);
+        indices[i] = static_cast<unsigned char>(i * 67u);
+    }
+    for (unsigned i = 0; i < sizeof palette; ++i) palette[i] = (i * 17u + i / 19u) % 64u;
+
+    using Format = VqaPlane::Format;
+    Dx11MovieLayer layer;
+    constexpr POINT origin{-61, 93};
+    bool transparent = false;
+    indices[49 * stride + 40] = indices[49 * stride + 41] = 0;
+    palette[3] = palette[4] = palette[5] = 0; // ordinary opaque black
+    for (auto format : {Format::Indexed, Format::Indexed, Format::RGB555, Format::RGB565}) {
+        const bool indexed = format == Format::Indexed;
+        palette[765] ^= 62;
+        VqaPlane plane{format, indexed ? indices.data() : reinterpret_cast<unsigned char*>(words.data()),
+            width, height, stride * (indexed ? 1 : 2), palette, true, transparent};
+        Check(layer.Upload_Vqa(device, context, plane, origin, {Width, Height}), "VQA upload");
+        plane.pitch = width - 1;
+        Check(!layer.Upload_Vqa(device, context, plane, {}, {Width, Height}), "reject VQA pitch");
+        unsigned short cue[3]{0, 0xffff, 0x1234};
+        Check(layer.Set_Caption(device, context, {40, 49, 43, 50}, {3, 1}, cue, 6), "VQA caption");
+        for (int y = 0; y < Height; ++y) {
+            auto* dest = reinterpret_cast<unsigned short*>(reference.data[0] + reference.linesize[0] * y);
+            for (int x = 0; x < Width; ++x) {
+                const int u = x * width / Width, v = y * height / Height, i = v * stride + u;
+                const auto word = words[i];
+                const auto* rgb = palette + indices[i] * 3;
+                if (indexed) dest[x] = ((rgb[0] / 2) << 11) | (rgb[1] << 5) | (rgb[2] / 2);
+                else if (format == Format::RGB555) {
+                    dest[x] = ((word >> 10 & 31) << 11) | ((word >> 5 & 31) << 6) | (word & 31);
+                } else dest[x] = word;
+                if (indexed && transparent && !indices[i]) dest[x] = Base;
+                if (v == 49 && u > 40 && u < 43) dest[x] = cue[u - 40];
+            }
+        }
+        Compare(device, context, base, layer, &reference, {1365, 769}, origin, Clear);
+        Compare(device, context, base, layer, &reference, {517, 481}, origin, Cover);
+        transparent = true;
+    }
+}
+
 void Run(ID3D11Device& device, ID3D11DeviceContext& context)
 {
     Source source;
@@ -141,6 +189,7 @@ void Run(ID3D11Device& device, ID3D11DeviceContext& context)
     std::vector<unsigned short> backdrop(Logical.cx * Logical.cy, Base);
     Check(SUCCEEDED(base.Initialize(device)) && SUCCEEDED(base.Upload(device, context, {
         backdrop.data(), Logical.cx, Logical.cy, Logical.cx * sizeof(unsigned short)})), "upload menu");
+    Check_Vqa(device, context, base, *source.rgb);
     for (unsigned session = 1; session <= 2; ++session) {
         auto movie = source.Prepare(session, 1, false);
         Check(layer.Upload(device, context, movie, {0, 0}), "first frame");
@@ -193,6 +242,6 @@ int main(int argc, char** argv)
     if (hardware && FAILED(result)) return 77;
     Check(SUCCEEDED(result), "create device");
     Run(*device.Get(), *context.Get());
-    std::printf("PASS %s: 632x570 YUV420P, scaling, clipping, occlusion, frame reuse and reset.\n", argv[1]);
+    std::printf("PASS %s: BIK YUV420P, VQA indexed/RGB555/RGB565, captions, scaling, clipping and reset.\n", argv[1]);
     return 0;
 }

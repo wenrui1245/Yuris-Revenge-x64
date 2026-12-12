@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <vector>
 
 struct ID3D11Device;
 struct ID3D11DeviceContext;
@@ -14,6 +15,12 @@ struct ID3D11ShaderResourceView;
 namespace YR::Display {
 
 struct VoxelProjectionPart;
+struct VoxelShadowProjection;
+
+struct VoxelDepthTransform {
+    std::uint16_t origin{}, stepX{}, stepY{}, stepZ{};
+    bool enabled{};
+};
 
 struct VoxelProjectionInput {
     std::span<const std::uint8_t> bytes;
@@ -33,6 +40,20 @@ struct VoxelProjectionInput {
     // rows keep their bottom-anchored 90-degree gradient in the same draw.
     int groundRows{};
     int groundZAdjust{};
+    std::shared_ptr<const VoxelShadowProjection> shadow{};
+    VoxelDepthTransform depth{};
+    bool colorOnly{}; // NormalType 0 stores one byte per voxel, even in a lit multi-layer draw.
+};
+
+// A first shadow owns its original mask inputs, including the pose that
+// excluded body pixels. The current turret direction need not match that pose.
+struct VoxelShadowProjection {
+    std::vector<std::uint8_t> endOffsets;
+    std::uint32_t origin{}, stepX{}, stepY{};
+    unsigned columns{}, rows{};
+    int left{}, top{};
+    bool reusable{};
+    std::shared_ptr<const VoxelProjectionInput> contour;
 };
 
 // All layers of a part share its VXL blob, light tables and crop. Store only
@@ -43,18 +64,23 @@ struct VoxelLayerTransform {
     std::uint32_t xCount, yCount, zCount;
     std::int32_t startIndex, strideX, strideY;
     bool reverse;
+    VoxelDepthTransform depth{};
+    bool colorOnly{}; // NormalType 0 stores one byte per voxel, even in a lit multi-layer draw.
 
     static VoxelLayerTransform From(const VoxelProjectionInput& layer)
     {
         return {layer.startTable, layer.endTable, layer.columnData, layer.origin, layer.stepX, layer.stepY,
             layer.stepZ, layer.xCount, layer.yCount, layer.zCount, layer.startIndex, layer.strideX,
-            layer.strideY, layer.reverse};
+            layer.strideY, layer.reverse, layer.depth, layer.colorOnly};
     }
 
     VoxelProjectionInput View(const VoxelProjectionInput& first) const
     {
-        return {first.bytes, first.normalShades, first.palette, startTable, endTable, columnData,
+        VoxelProjectionInput layer{first.bytes, first.normalShades, first.palette, startTable, endTable, columnData,
             origin, stepX, stepY, stepZ, xCount, yCount, zCount, startIndex, strideX, strideY, reverse, first.lighting};
+        layer.depth = depth;
+        layer.colorOnly = colorOnly;
+        return layer;
     }
 };
 
@@ -101,6 +127,7 @@ struct VoxelProjectionPart {
     unsigned sourceX, sourceY, width, height;
     unsigned destX, destY;
     VoxelExtraLayers extra{};
+    bool remapIndex{}; // Cold translucent parts use the second 256-entry table.
 };
 
 class Dx11VoxelRaster {
@@ -127,6 +154,7 @@ public:
         unsigned bytes{};
         std::uint64_t uploads{};
         std::uint64_t uploadedBytes{};
+        std::uint64_t shadowProjections{}, shadowHits{}, contourReuses{};
     };
     ResidencyStats Get_Residency_Stats() const;
 #endif

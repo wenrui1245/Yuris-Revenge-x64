@@ -95,7 +95,8 @@ struct Fixture {
             static_cast<unsigned char>(input.xCount), static_cast<unsigned char>(input.yCount),
             static_cast<unsigned char>(input.zCount)};
         std::ranges::fill(VoxelDrawBuffer, 0);
-        const auto project = input.lighting
+        const auto project = input.colorOnly ? (input.reverse ? Draw_Voxel_Reverse_ASM : Draw_Voxel_Regular_ASM)
+            : input.lighting
             ? (input.reverse ? Draw_Voxel_Reverse_Lighting_Normals_ASM : Draw_Voxel_Regular_Lighting_Normals_ASM)
             : (input.reverse ? Draw_Voxel_Reverse_Normals_ASM : Draw_Voxel_Regular_Normals_ASM);
         project(&args);
@@ -151,6 +152,29 @@ bool Compare(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11ShaderRes
         }
         return true;
     });
+}
+
+bool CheckColorOnly(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    Fixture forward{2, 1, 7, false, false};
+    forward.input.colorOnly = true;
+    forward.AddColumn(0, {1, 3, 10, 0, 42, 3, 1, 2, 36, 77, 2});
+    forward.AddColumn(1, {0, 2, 14, 15, 2, 5, 0, 0});
+    auto reverse = forward;
+    reverse.input.reverse = true;
+    // Mixed VXL files share the part's light tables. Never interpret the
+    // following color or the run terminator as a normal.
+    reverse.input.lighting = true;
+    const std::array software{forward.Software(), reverse.Software()};
+    const std::array inputs{forward.View(), reverse.View()};
+    Output replay;
+    for (unsigned i = 0; i < inputs.size(); ++i) {
+        YR::Display::Replay_Voxel_Projection(inputs[i], replay);
+        if (replay != software[i]) return false;
+    }
+    Dx11VoxelRaster raster;
+    auto* view = raster.Project(device, context, inputs);
+    return view && Compare(device, context, *view, software);
 }
 
 bool CheckProjection(ID3D11Device& device, ID3D11DeviceContext& context)
@@ -565,6 +589,107 @@ bool CheckLayeredPart(ID3D11Device& device, ID3D11DeviceContext& context)
     return replay == expected && view && Compare(device, context, *view, {&expected, 1});
 }
 
+bool CheckBufferedDepth(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    using namespace YR::Display;
+    // Lane 511 writes x=21 at depth 180. Lane 512 (next dispatch) writes
+    // x=20 and unconditionally lowers x=21 to 90. The final layer can now
+    // replace x=21 at depth 120. An independent max at each pixel would fail.
+    Fixture model{3, 255, 3, false, false};
+    model.input.origin = FixedXY(22 << 8, (70 << 8) + 255);
+    model.input.stepX = FixedXY(0xff00, 0);
+    model.input.stepY = model.input.stepZ = 0;
+    model.AddColumn(511, {0, 1, 11, 0, 1});
+    model.AddColumn(512, {0, 1, 22, 0, 1});
+    auto first = model.View();
+    first.depth = {14u << 8, 166u << 8, 0, 0, true};
+    VoxelProjectionPart part{first, 0, 0, 256, 256, 0, 0};
+    auto second = VoxelLayerTransform::From(first);
+    second.depth.origin = 120u << 8;
+    second.depth.stepX = 0;
+    second.stepX = 0;
+    second.reverse = true;
+    second.origin = FixedXY(21 << 8, (70 << 8) + 255);
+    second.startIndex = 2;
+    second.strideX = -1;
+    part.extra.count = 1;
+    part.extra.data[0] = second;
+    VoxelProjectionInput input{};
+    input.parts = {&part, 1};
+    Output expected{}, replay;
+    expected[70 * 256 + 20] = expected[70 * 256 + 21] = expected[70 * 256 + 22] = 22;
+    Replay_Voxel_Projection(input, replay);
+    Dx11VoxelRaster raster;
+    auto* view = raster.Project(device, context, {&input, 1});
+    if (expected != replay || !view || !Compare(device, context, *view, {&expected, 1})) return false;
+    part.extra.data[0].depth.enabled = false;
+    return !Is_Valid_Voxel_Projection(input);
+}
+
+bool CheckShadows(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    using namespace YR::Display;
+    Fixture hull{1, 1, 3, false, false};
+    hull.input.origin = FixedXY(20 << 8, 70 << 8);
+    hull.input.stepZ = FixedXY(0x100, 0);
+    hull.AddColumn(0, {0, 3, 11, 0, 0, 0, 13, 0, 3});
+    VoxelProjectionPart part{hull.View(), 20, 70, 3, 1, 129, 125};
+    std::array<std::uint8_t, 256> colors{};
+    colors[11] = 45;
+    colors[13] = 46;
+    auto body = std::make_shared<VoxelProjectionInput>();
+    body->parts = {&part, 1};
+    body->indexTranslation = colors;
+    auto mask = std::make_shared<VoxelShadowProjection>();
+    mask->origin = FixedXY(0xff80, 0x7fff);
+    mask->stepX = FixedXY(0x0100, 0);
+    mask->stepY = FixedXY(0, 0x0100);
+    mask->columns = 3;
+    mask->rows = 2;
+    mask->endOffsets.resize(24);
+    std::fill_n(mask->endOffsets.begin() + 12, 8, 0xff);
+    mask->left = 129;
+    mask->top = -2;
+    mask->contour = body;
+    mask->reusable = true;
+    VoxelProjectionInput shadow{};
+    shadow.shadow = mask;
+    Output expected{}, replay;
+    expected[127 * 256 + 255] = 1;
+    expected[128 * 256] = 1; // Linear second pixel wraps onto the next row.
+    expected[127 * 256 + 1] = 1; // The hole in the body remains shadowed.
+    expected[128 * 256 + 1] = expected[128 * 256 + 2] = 1;
+    Replay_Voxel_Projection(shadow, replay);
+    if (expected != replay) return false;
+    Dx11VoxelRaster raster;
+    const std::array pair{*body, shadow};
+    std::array<Output, 2> pairExpected{};
+    pairExpected[0][125 * 256 + 129] = 45;
+    pairExpected[0][125 * 256 + 131] = 46;
+    pairExpected[1] = expected;
+    auto* view = raster.Project(device, context, pair);
+    if (!view || !Compare(device, context, *view, pairExpected)) return false;
+    view = raster.Project(device, context, {&shadow, 1});
+    const auto stats = raster.Get_Residency_Stats();
+    if (!view || !Compare(device, context, *view, {&expected, 1})
+        || stats.shadowProjections != 1 || stats.shadowHits != 1 || stats.contourReuses != 1) return false;
+
+    auto plain = std::make_shared<VoxelShadowProjection>(*mask);
+    plain->contour.reset();
+    plain->reusable = false;
+    VoxelProjectionInput plainInput{};
+    plainInput.shadow = plain;
+    auto filled = expected;
+    filled[127 * 256] = filled[127 * 256 + 2] = 1;
+    Dx11VoxelRaster rebuilt;
+    const std::array separate{plainInput, shadow};
+    const std::array detachedExpected{filled, expected};
+    view = rebuilt.Project(device, context, separate);
+    if (!view || !Compare(device, context, *view, detachedExpected)) return false;
+    plain->endOffsets.pop_back();
+    return !Is_Valid_Voxel_Projection(plainInput);
+}
+
 bool CheckVehicleParts(ID3D11Device& device, ID3D11DeviceContext& context)
 {
     Fixture hull{1, 1, 6, false, false};
@@ -640,7 +765,19 @@ int main(int argc, char** argv)
         return hardware ? 77 : 1;
     }
     if (!CheckProjection(*device.Get(), *context.Get())) return 1;
+    if (!CheckColorOnly(*device.Get(), *context.Get())) {
+        std::fputs("One-byte VXL projection mismatch\n", stderr);
+        return 1;
+    }
     if (!CheckModelReuse(*device.Get(), *context.Get(), type)) return 1;
+    if (!CheckBufferedDepth(*device.Get(), *context.Get())) {
+        std::fputs("Buffered neighbor write, dispatch or layer order mismatch\n", stderr);
+        return 1;
+    }
+    if (!CheckShadows(*device.Get(), *context.Get())) {
+        std::fputs("Voxel contour, cached shadow or detached shadow mismatch\n", stderr);
+        return 1;
+    }
     if (!CheckModelCountLimit(*device.Get(), *context.Get())) return 1;
     if (!CheckModelByteLimit(*device.Get(), *context.Get())) return 1;
     if (!CheckScene(*device.Get(), *context.Get())) return 1;

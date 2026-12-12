@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Optional off-screen comparison with the game's resource and drawing code.
 #include "bitfont.h"
+#include "ccfile.h"
+#include "draw.h"
+#include "game/menu_shapes.h"
+#include "_surface.h"
 #include "cd.h"
 #include "dsurface.h"
 #include "ini.h"
@@ -13,16 +17,43 @@
 #include <string>
 
 extern const char Keys[];
+extern int VideoModeWidth, VideoModeHeight, DAT_00B0FA20;
+extern bool DAT_00B0FBE0;
+extern SHPStruct *DAT_00B0FAF8, *DAT_00B0FA74, *DAT_00B0FA38, *DAT_00B0FAE8, *DAT_00B0FA54;
+extern SHPStruct *DAT_00B0FB50, *DAT_00B0FA04;
+extern Rect *DAT_00B0FC20, *DAT_00B0FC24, *DAT_00B0FC10, *DAT_00B0FC28, *DAT_00B0FC2C, *DAT_00B0FC1C;
+void Load_Interface_Shapes();
+void Load_Interface_Palettes();
+void __fastcall Layout_Interface_Art(int, int);
+void Free_Interface_Rects();
+void FUN_0072EF60();
+void FUN_0072F140();
+ConvertClass* FUN_0072E280();
+ConvertClass* FUN_0072E2A0();
+void __fastcall FUN_0072E450(Surface*, const Rect*, bool);
+void __fastcall FUN_0072E730(Surface*, const Rect*, ConvertClass*, SHPStruct*, SHPStruct*);
 extern bool GameInFocus;
+extern int DAT_00AC48C8;
 void __fastcall FUN_00623880(Surface*, Rect*, wchar_t*, int, BitFont*, unsigned, int*, int, int, int, int);
 void ODInitMasks();
 int ODColorToHiColor(COLORREF color);
 void __fastcall ODFillRectTrans(Rect*, Surface*, unsigned short, int);
+void __fastcall ODDrawBevelDarken(const Rect&, Surface&, int, int);
+void ODDrawEdgeGlows(Surface&, const Rect&, BOOL, int, int, int, int, int);
+void ODDrawArrowBitmap(Surface*, const Rect&, BOOL, BOOL, bool);
 namespace OwnerDraw {
+extern SHPStruct* SmallButtonAnimShape;
+ConvertClass* GetSmallButtonAnimConvert();
+extern int DefaultBorderColor;
+extern int ScrollButtonBevelAlpha;
+void __fastcall BlendGradientRect(const Rect&, Surface&, int, int);
+int __fastcall PrintTextFixedLength(unsigned, BitFont*, const Rect&, const wchar_t*, int, int, int, Surface*, int);
 extern int BevelLightColor, BevelShadowColor, PrimaryTextColor, DisabledTextColor, DisabledOverlayAlpha;
 void DrawBeveledBorder(Surface&, const Rect&, int, int);
 int __fastcall DrawWideText(Surface*, const wchar_t*, LTRBStruct*, BitFont*, unsigned, int, int, int, int, int);
 }
+
+#include "game/menu_controls.h"
 
 namespace {
 struct TrackColors : DSurface {
@@ -52,6 +83,7 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
     MixFileClass md((dir + "/RA2MD.MIX").c_str(), &key), ra2((dir + "/RA2.MIX").c_str(), &key);
     MixFileClass cachemd("CACHEMD.MIX", &key), cache("CACHE.MIX", &key);
     MixFileClass localmd("LOCALMD.MIX", &key), local("LOCAL.MIX", &key);
+    MixFileClass ntrlmd("NTRLMD.MIX", &key), neutral("NEUTRAL.MIX", &key);
     TrackColors::Init();
     BitText text;
     BitText::Instance = &text;
@@ -84,7 +116,7 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
     center->Unlock();
     left->Unlock();
 
-    constexpr SIZE logical{320, 64};
+    constexpr SIZE logical{320, 96};
     constexpr RECT clear[2]{};
     constexpr int x = 21, y = 15;
     constexpr unsigned mask = MenuTrackDrawn | (1u << unsigned(MenuItem::Music));
@@ -94,7 +126,33 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
         logical.cx * sizeof(std::uint16_t)})), "original frame");
     const unsigned light = OwnerDraw::BevelLightColor, shadow = OwnerDraw::BevelShadowColor;
     const unsigned mid = (light & shadow) + (((light ^ shadow) & 0xfefefe) >> 1);
+    const auto savedColors = AresUI::DialogColors;
+    const AresUI::ControlColors defaults;
+    INIClass custom;
+    custom.Put_String("UISettings", "Color.Text", "12,34,56");
+    custom.Put_String("UISettings", "Color.Disabled", "102,103,104");
+    auto& colors = AresUI::DialogColors;
+    colors.Read(custom);
+    Check(Menu_Checkbox_Color(false) == RGB(12,34,56) && Menu_Checkbox_Color(true) == RGB(102,103,104)
+        && Menu_Slider_Color(false) == RGB(12,34,56) && Menu_Slider_Color(true) == RGB(102,103,104)
+        && Menu_Button_Color(false, true) == RGB(12,34,56) && Menu_Button_Color(true, true) == RGB(12,34,56),
+        "inherit UISettings colors and preserve missing Button.Disabled");
+    custom.Put_String("UISettings", "Color.Slider.Text", "40,224,136");
+    custom.Put_String("UISettings", "Color.Slider.Disabled", "240,104,32");
+    custom.Put_String("UISettings", "Color.Checkbox.Text", "12,160,240");
+    custom.Put_String("UISettings", "Color.Checkbox.Disabled", "184,92,240");
+    custom.Put_String("UISettings", "Color.Button.Text", "56,208,88");
+    custom.Put_String("UISettings", "Color.Button.Disabled", "0,0,0");
+    custom.Put_String("UISettings", "Color.Radio.Text", "248,80,24");
+    AresUI::ControlColors overrides;
+    overrides.Read(custom);
+    Check(overrides.Button == RGB(56,208,88) && overrides.ButtonDisabled == 0
+        && overrides.Radio == RGB(248,80,24) && overrides.Slider == RGB(40,224,136)
+        && overrides.SliderDisabled == RGB(240,104,32) && overrides.Checkbox == RGB(12,160,240)
+        && overrides.CheckboxDisabled == RGB(184,92,240), "distinct custom UISettings colors");
+    // Exercise both palettes on the existing size and state matrix.
     for (SIZE size : {SIZE{128, 22}, SIZE{263, 21}}) {
+        colors = size.cx == 128 ? defaults : overrides;
         const int w = size.cx, h = size.cy;
         // Switch OD_TRACKNUMBERS at both ends without replacing the control.
         for (int value = -1; value <= 11; ++value) {
@@ -102,10 +160,10 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
             const TrackBarLayout layout(w, numbered);
             const int offset = 1 + layout.ThumbOffset(numbered ? value : (value < 0 ? 0 : 6), numbered ? 10 : 6);
             const int disabled = value % 2 ? OwnerDraw::DisabledOverlayAlpha : -1;
-            const unsigned color = disabled >= 0 ? OwnerDraw::DisabledTextColor : OwnerDraw::PrimaryTextColor;
+            const unsigned color = disabled >= 0 ? colors.SliderDisabled : colors.Slider;
             const MenuTrack track{size, offset, 64, unsigned(ODColorToHiColor(light)), unsigned(ODColorToHiColor(shadow)),
                 unsigned(ODColorToHiColor(mid)), 12, numbered ? value : -1,
-                unsigned(ODColorToHiColor(color)), font->field_1C, font->State_2C};
+                unsigned(ODColorToHiColor(Menu_Slider_Color(disabled >= 0))), font->field_1C, font->State_2C};
             Check(layer.Set_Track(context, settings, volume, MenuItem::Music, {x, y}, track, disabled,
                 value == -1 ? base.data() : nullptr, logical.cx * 2), "original track");
 
@@ -192,10 +250,322 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
             }, focused != 0);
         }
     }
+    for (int cursor : {0, 1, 2}) for (bool blink : {false, true}) {
+        comparePaint([&] {
+            wchar_t text[] = L"Player name";
+            Rect area(9, 6, blink ? 62 : 185, 20);
+            int scroll = 0;
+            DAT_00AC48C8 = blink;
+            Draw_Menu_Edit_Run(reference.get(), &area, text, 6, font, OwnerDraw::PrimaryTextColor,
+                &scroll, 1, 0, 0, 0, {L"\u4e2d\u6587", 2, cursor, 1});
+        }, blink);
+    }
+    std::puts("PASS IME composition snapshot, cursor positions, clipping and blink");
+    for (const char* name : {"cce_i.pcx", "cue_i.pcx", "cce_il.pcx", "cce_ir.pcx"}) {
+        auto* box = image(name);
+        colors = std::strcmp(name, "cce_i.pcx") == 0 ? defaults : overrides;
+        for (int alpha : {-1, OwnerDraw::DisabledOverlayAlpha}) {
+            comparePaint([&] {
+                Rect rect(9, 6, 18, 18);
+                if (MenuCapture::current) Menu_Image(paint, Menu_Rect(rect), box, false, {}, {}, alpha);
+                else {
+                    Check(reference->Blit_From(rect, *box, box->Get_Rect()), "checkbox");
+                    if (alpha >= 0) ODFillRectTrans(&rect, reference.get(), 0, alpha);
+                }
+                LTRBStruct clip{35, 6, 232, 24};
+                OwnerDraw::DrawWideText(reference.get(), L"Enable \u4e2d\u6587", &clip, font,
+                    MenuCapture::current ? Menu_Checkbox_Color(alpha >= 0)
+                        : (alpha < 0 ? colors.Checkbox : colors.CheckboxDisabled), 4, 12, 0, 0, 0);
+            }, alpha >= 0);
+        }
+    }
+    for (int h : {24, 30}) {
+        colors = h == 24 ? defaults : overrides;
+        for (bool down : {false, true}) {
+            auto piece = [&](const char* label) {
+                char name[32];
+                sprintf_s(name, "b%ce_%si%d.pcx", down ? 'd' : 'u', label, h);
+                return image(name);
+            };
+            auto* l = piece("l");
+            auto* m = piece("m");
+            auto* r = piece("r");
+            for (bool radio : {false, true}) for (bool disabled : {false, true}) {
+                if (down && disabled) continue;
+                const int width = radio ? 213 : 99;
+                std::unique_ptr<DSurface> bg(DSurface::Create_Memory_Surface(width + 1, h + 5));
+                Check(bg && bg->Fill(0x5b8f), "button background");
+                comparePaint([&] {
+                    Rect area(11, 6, width, h + 4);
+                    const int top = area.Y + 2 + (down ? 2 : 0);
+                    if (MenuCapture::current) {
+                        Menu_Button(paint, Menu_Rect(area), bg.get(), nullptr, L"Test \u4e2d\u6587", font,
+                            reference.get(), down, disabled, radio);
+                        return;
+                    }
+                    Check(reference->Blit_From(Rect(11, 6, width + 1, h + 5), *bg, bg->Get_Rect()), "button bg");
+                    Check(reference->Blit_From(Rect(11, top, 7, h), *l, Rect(0, 0, 7, h)), "button left");
+                    Check(SurfaceCache.Draw(Rect(18, top, width - 10, m->Get_Height()), *reference, *m),
+                        "button middle");
+                    const int rh = r->Get_Height();
+                    Check(reference->Blit_From(Rect(width + 1, top, 10, rh), *r, Rect(0, 0, 10, rh)), "button right");
+                    LTRBStruct clip{11 + (down ? 2 : 0), top + (down ? 5 : 1), 9 + width,
+                        top + l->Get_Height() - (radio ? 2 : 0)};
+                    const int ink = radio ? colors.Radio :
+                        (disabled && colors.ButtonDisabled >= 0 ? colors.ButtonDisabled : colors.Button);
+                    OwnerDraw::DrawWideText(reference.get(), L"Test \u4e2d\u6587", &clip, font, ink, 5, 12, 0, 0, 0);
+                    if (disabled) ODFillRectTrans(&area, reference.get(), 0, 128);
+                }, radio != down);
+            }
+        }
+    }
+    comparePaint([&] {
+        if (MenuCapture::current) Menu_Bevel(paint, {8, 3, 219, 51});
+        else OwnerDraw::DrawBeveledBorder(*reference, Rect(10, 5, 207, 44), 2, -1);
+    }, true);
+    colors = savedColors;
+    std::puts("PASS original checkbox, button, radio and bevel software comparison");
+    std::puts("PASS default, inherited and custom checkbox, slider, radio and button colors");
+    auto* icon = image("cue_i.pcx");
+    std::unique_ptr<DSurface> parent(DSurface::Create_Memory_Surface(257, 64));
+    Check(parent && parent->Fill(0xca93), "list background");
+    for (int selection : {0, 1}) {
+        comparePaint([&] {
+            Rect rowArea(12, 5, 187, 42);
+            Rect selected(12, 5 + 21 * selection, 187, 21);
+            Rect iconArea(169, 6, 18, 18);
+            if (MenuCapture::current) {
+                Menu_Image(paint, Menu_Rect(rowArea), parent.get(), false, {187, 42}, {33, 7}, 87);
+                Menu_Bevel(paint, {10, 3, 201, 49});
+                paint.Fill(Menu_Rect(selected), 0x12bf);
+                Menu_Image(paint, Menu_Rect(iconArea), icon, false, {}, {}, -1, 0, 0xf81f);
+            } else {
+                Check(reference->Blit_From(rowArea, *parent, Rect(33, 7, 187, 42)), "list parent");
+                ODFillRectTrans(&rowArea, reference.get(), 0, 87);
+                OwnerDraw::DrawBeveledBorder(*reference, rowArea, 2, -1);
+                Check(reference->Fill_Rect(selected, 0x12bf), "list highlight");
+                Check(SurfaceCache.DrawTrans(iconArea, *reference, *icon, short(0xf81f)), "list icon");
+            }
+            for (int row : {0, 1}) {
+                OwnerDraw::PrintTextFixedLength(OwnerDraw::PrimaryTextColor, font, Rect(15, 5 + 21 * row, 65, 21),
+                    row == selection ? L"First" : L"Other", 5, 0, 0, reference.get(), 0);
+                OwnerDraw::PrintTextFixedLength(OwnerDraw::DisabledTextColor, font, Rect(89, 5 + 21 * row, 67, 21),
+                    L"\u4e2d\u6587", 2, 0, 0, reference.get(), 0);
+            }
+        }, selection != 0);
+    }
+    for (auto* name : {"sbgript.pcx", "sbgripm.pcx", "sbgripb.pcx", "gsbgript.pcx", "gsbgripm.pcx",
+             "gsbgripb.pcx", "dnarrowp.pcx", "uparrowp.pcx", "dnarrowr.pcx", "uparrowr.pcx",
+             "gdnarrowp.pcx", "guparrowp.pcx", "gdnarrowr.pcx", "guparrowr.pcx"}) image(name);
+    std::unique_ptr<DSurface> panel(DSurface::Create_Memory_Surface(187, 94));
+    Check(panel && panel->Fill(0x8764), "scroll parent");
+    for (bool dark : {false, true}) for (bool pressed : {false, true}) {
+        comparePaint([&] {
+            const int top = pressed ? 22 : 41;
+            const int bottom = top + 19;
+            if (MenuCapture::current) {
+                Menu_Scroll(paint, {38, 4, 56, 92}, panel.get(), {11, 3}, nullptr, 71,
+                    top, bottom, dark, pressed, !pressed);
+                return;
+            }
+            Rect area(38, 4, 18, 88);
+            Check(reference->Blit_From(area, *panel, Rect(11, 3, 18, 88)), "scroll background");
+            OwnerDraw::DrawBeveledBorder(*reference, area, 2, -1);
+            auto* mid = SurfaceCache.GetSurface(dark ? "gsbgripm.pcx" : "sbgripm.pcx");
+            auto* a = SurfaceCache.GetSurface(dark ? "gsbgript.pcx" : "sbgript.pcx");
+            auto* b = SurfaceCache.GetSurface(dark ? "gsbgripb.pcx" : "sbgripb.pcx");
+            SurfaceCache.Draw(Rect(38, 4 + top, mid->Get_Width(), 19), *reference, *mid);
+            Rect source(0, 0, mid->Get_Height(), mid->Get_Width());
+            reference->Blit_From(Rect(38, 4 + top, 18, a->Get_Height()), *a, source);
+            reference->Blit_From(Rect(38, 4 + bottom - b->Get_Height(), 18, a->Get_Height()), *b, source);
+            for (bool up : {false, true}) {
+                Rect button(38, up ? 4 : 70, 18, 22);
+                const bool down = up ? pressed : !pressed;
+                reference->Blit_From(button, *panel, Rect(11, button.Y - 1, 18, 22));
+                ODFillRectTrans(&button, reference.get(), 0xffff, 71);
+                ODDrawEdgeGlows(*reference, button, !down, 2, 127, 127, 127, 127);
+                ODDrawArrowBitmap(reference.get(), button, up, down, dark);
+            }
+        }, dark);
+        comparePaint([&] {
+            Rect area(8, 5, 154, 24);
+            if (MenuCapture::current) {
+                Menu_Image(paint, Menu_Rect(area), panel.get(), false, {154, 24}, {0, 0}, 65);
+                paint.quads.back().mode = 7;
+                paint.quads.back().key = dark ? 3 : 2;
+                Menu_Bevel(paint, {6, 3, 164, 31});
+                Menu_Arrow(paint, {143, 6}, pressed, pressed, dark, dark ? 65 : -1);
+            } else {
+                reference->Blit_From(area, *panel, Rect(0, 0, 154, 24));
+                ODFillRectTrans(&area, reference.get(), 0, 65);
+                ODFillRectTrans(&area, reference.get(), 0, 65);
+                OwnerDraw::DrawBeveledBorder(*reference, area, 2, -1);
+                ODDrawArrowBitmap(reference.get(), Rect(143, 6, 154, 24), pressed, pressed, dark);
+                if (dark) ODFillRectTrans(&area, reference.get(), 0, 65);
+            }
+        }, pressed);
+    }
+    std::puts("PASS scroll grip, end caps, arrows and combo dimming");
+    for (int ms : {0, 299, 300, 499, 500, 1000}) {
+        comparePaint([&] {
+            Rect bar(53, 6, 32, 12);
+            Rect row(9, 4, 187, 20);
+            const int amount = (ms << 16) / 1000;
+            const unsigned color = ms < 300 ? 0x600 : ms < 500 ? 0xc600 : 0xc000;
+            const int selected = ms % 2 ? 0x16ae : -1;
+            if (MenuCapture::current) {
+                Menu_Image(paint, Menu_Rect(row), parent.get(), false, {187, 20}, {3, 1}, 63);
+                if (selected >= 0) paint.Fill(Menu_Rect(row), selected);
+                paint.Ping({bar.X, bar.Y}, amount, color, selected);
+            } else {
+                reference->Blit_From(row, *parent, Rect(3, 1, 187, 20));
+                ODFillRectTrans(&row, reference.get(), 0, 63);
+                if (selected >= 0) reference->Fill_Rect(row, selected);
+                OwnerDraw::BlendGradientRect(bar, *reference, color, amount);
+            }
+        }, ms % 2 != 0);
+    }
+    std::puts("PASS ping gradients over highlighted and dimmed rows");
+    const HWND drop = reinterpret_cast<HWND>(79);
+    paint.Reset();
+    paint.Fill({0, 0, logical.cx, logical.cy}, 0x48f7);
+    Check(layer.Set_Paint(context, settings, drop, paint, MenuPlane::Drop), "dropdown upload");
+    ComparePixels(device, context, frame, layer, logical, {523, 147}, settings, covered, MenuPaintDrawn,
+        [](POINT) { return 0x48f7; }, MenuPlane::Drop);
+    Check(layer.Remove(drop), "close dropdown");
+    std::puts("PASS multi-column rows, selections, icons, dropdown and tooltip occlusion");
+    auto palette = [](const char* name) {
+        CCFileClass file(name);
+        unsigned char data[768];
+        Check(file.Is_Available(), name);
+        Check(file.Read(data, sizeof data) == sizeof data, "read palette");
+        PaletteClass result;
+        for (int i = 0; i < 256; ++i)
+            result[i] = RGBClass(data[i*3] << 2, data[i*3+1] << 2, data[i*3+2] << 2);
+        return result;
+    };
+    const auto buttonColors = palette("SDBTNANM.PAL");
+    ConvertClass buttonDrawer(buttonColors, buttonColors, *reference);
+    SHPReference button("SDBTNANM.SHP");
+    Check(button.Get_Count() == 17, "SDBTNANM.SHP frame count");
+    for (int i = 0; i < button.Get_Count(); ++i) {
+        comparePaint([&] {
+            const Point2D at(i % 2 ? -10 : 8, 5);
+            Rect clip = reference->Get_Rect();
+            if (MenuCapture::current) Menu_Shape(paint, &button, &buttonDrawer, i, at, Menu_Rect(clip));
+            else Draw_Shape(*reference, buttonDrawer, reinterpret_cast<const ShapeSet*>(&button), i, at, clip, SHAPE_WIN_REL);
+            if (i >= 2 && i <= 4) {
+                LTRBStruct caption{at.X, 6, at.X + button.Get_Width() - 2, 5 + button.Get_Height()};
+                OwnerDraw::DrawWideText(reference.get(), L"Menu \u4e2d\u6587", &caption, font,
+                    OwnerDraw::PrimaryTextColor, 5, 12, 0, 0, 0);
+            }
+        }, i % 2 != 0);
+    }
+    std::printf("PASS SDBTNANM.SHP %dx%d, %d frames against Draw_Shape\n",
+        button.Get_Width(), button.Get_Height(), button.Get_Count());
+    for (bool reverse : {true, false}) {
+        for (bool exitButton : {true, false}) {
+            MenuSlide slide;
+            const int order[] = {1, 2};
+            const Rect row(8, 5, button.Get_Width(), button.Get_Height());
+            Check(reference->Fill(BaseColor), "initial button strip");
+            for (int step = 0; step < 9; ++step) {
+                slide.Step(&button, &buttonDrawer, row, 2, 1, exitButton, row.Y + row.Height, reverse, step, order);
+                for (int i = 0; i < 2; ++i) {
+                    const bool empty = i && !exitButton;
+                    const int phase = step - order[i];
+                    const int start = empty ? 0 : 1;
+                    const int frameId = phase < 0 ? (reverse ? 10 : start) : phase >= 6 ? (reverse ? start : 10)
+                        : (empty ? (reverse ? 16 : 11) : (reverse ? 10 : 5)) + phase * (reverse ? -1 : 1);
+                    Draw_Shape(*reference, buttonDrawer, reinterpret_cast<const ShapeSet*>(&button), frameId,
+                        Point2D(row.X, row.Y + i * row.Height), reference->Get_Rect(), SHAPE_WIN_REL);
+                }
+                if (reverse && step < 2) continue;
+                Check(layer.Set_Paint(context, settings, volume, slide.paint), "menu slide");
+                const auto* pixels = static_cast<const std::uint16_t*>(reference->Lock());
+                const int stride = reference->Stride() / 2;
+                ComparePixels(device, context, frame, layer, logical, step % 2 ? SIZE{517, 197} : logical,
+                    settings, clear, MenuPaintDrawn, [&](POINT p) { return pixels[p.y * stride + p.x]; });
+                reference->Unlock();
+            }
+        }
+    }
+    std::puts("PASS opening and closing transitions including hidden steps, empty rows and exit buttons");
+    // Restore the control under the tooltip for the next comparison.
+    paint.Reset();
+    paint.Fill({12, 9, 35, 25}, 0xfff0);
+    Check(layer.Set_Paint(context, settings, volume, paint), "control beneath tooltip");
+    const HWND tip = reinterpret_cast<HWND>(78);
+    constexpr RECT tooltipCover[2]{{10, 12, 65, 36}, {125, 5, 182, 27}};
+    paint.Reset();
+    const Rect bounds(6, 3, 214, 51);
+    Check(reference->Fill(BaseColor), "tooltip base");
+    {
+        MenuCapture capture(paint, reference.get());
+        Menu_Tooltip(paint, bounds, 0xe75b, L"Tooltip \u4e2d\u6587", reference.get());
+    }
+    Check(layer.Set_Paint(context, settings, tip, paint, MenuPlane::Tooltip), "tooltip upload");
+    Check(reference->Fill_Rect(bounds, 0xe75b), "tooltip fill");
+    ODDrawBevelDarken(bounds, *reference, 8, 4);
+    OwnerDraw::PrintTextFixedLength(OwnerDraw::PrimaryTextColor, nullptr, bounds, L"Tooltip \u4e2d\u6587",
+        10, 1, 1, reference.get(), 0);
+    OwnerDraw::DrawBeveledBorder(*reference, Rect(7, 4, 212, 49), 1, -1);
+    const auto* tipPixels = static_cast<const std::uint16_t*>(reference->Lock());
+    ComparePixels(device, context, frame, layer, logical, {481, 113}, settings, tooltipCover, MenuPaintDrawn,
+        [&](POINT p) { return tipPixels[p.y * reference->Stride() / 2 + p.x]; }, MenuPlane::Tooltip);
+    reference->Unlock();
+    Check(layer.Remove(tip) && layer.Has_Items(), "hide tooltip and retain controls");
+    std::puts("PASS tooltip bevel, Chinese caption and popup order");
     GameInFocus = previousFocus;
     Check(layer.Remove(volume) && !layer.Has_Items(), "remove menu paint");
     std::printf("PASS text and edit software comparison, GAME.FNT Chinese indices %u %u\n",
         f.SymbolTable[0x4e2d], f.SymbolTable[0x6587]);
+    // Load the same neutral MIX art as Load_Interface_Art without creating
+    // another set of archives. Call the original layout and both CPU passes.
+    const auto oldWidth = VideoModeWidth, oldHeight = VideoModeHeight;
+    auto* oldSurface = AlternateSurface;
+    AlternateSurface = reference.get();
+    Load_Interface_Shapes();
+    Load_Interface_Palettes();
+    DAT_00B0FBE0 = true;
+    for (SIZE size : {SIZE{640, 480}, SIZE{800, 600}, SIZE{1024, 768}}) {
+        VideoModeWidth = size.cx;
+        VideoModeHeight = size.cy;
+        Layout_Interface_Art(size.cx, size.cy);
+        std::unique_ptr<DSurface> screen(DSurface::Create_Memory_Surface(size.cx, size.cy));
+        const Rect area(0, 0, size.cx, size.cy);
+        const bool compact = size.cx == 640;
+        base.assign(size.cx * size.cy, BaseColor);
+        Check(screen && SUCCEEDED(frame.Upload(device, context, {base.data(), unsigned(size.cx), unsigned(size.cy),
+            unsigned(size.cx * 2)})), "menu base upload");
+        for (bool empty : {false, true}) {
+            const MenuBackdrop art{FUN_0072E280(), FUN_0072E2A0(), OwnerDraw::GetSmallButtonAnimConvert(),
+                FUN_0072E280(), DAT_00B0FAF8, DAT_00B0FA74, OwnerDraw::SmallButtonAnimShape, DAT_00B0FA38,
+                compact ? DAT_00B0FAE8 : DAT_00B0FA54, compact ? DAT_00B0FB50 : DAT_00B0FA04,
+                *DAT_00B0FC20, *DAT_00B0FC24, *DAT_00B0FC10, *DAT_00B0FC28, *DAT_00B0FC2C, *DAT_00B0FC1C,
+                DAT_00B0FA20, empty};
+            paint.Reset();
+            art.Build(paint, size);
+            Check(layer.Set_Paint(context, settings, settings, paint, MenuPlane::Backdrop), "menu backdrop");
+            Check(screen->Fill(0), "clear background");
+            FUN_0072E450(screen.get(), &area, !empty);
+            FUN_0072E730(screen.get(), &area, FUN_0072E280(), DAT_00B0FB50, DAT_00B0FA04);
+            const auto* pixels = static_cast<const std::uint16_t*>(screen->Lock());
+            const int stride = screen->Stride() / 2;
+            ComparePixels(device, context, frame, layer, size, empty ? SIZE{1333, 735} : size, settings,
+                empty ? covered : clear, MenuBackdropDrawn, [&](POINT p) { return pixels[p.y * stride + p.x]; });
+            screen->Unlock();
+        }
+        Check(layer.Remove(settings) && !layer.Has_Backdrop(settings), "release main backdrop");
+        Free_Interface_Rects();
+    }
+    FUN_0072EF60();
+    FUN_0072F140();
+    DAT_00B0FBE0 = false;
+    VideoModeWidth = oldWidth;
+    VideoModeHeight = oldHeight;
+    AlternateSurface = oldSurface;
+    std::puts("PASS main menu backdrop, original 640, 800 and centered 1024 layouts");
     BitText::Instance = nullptr;
     std::puts("PASS original settings resources and software renderer, 26 track states");
 }

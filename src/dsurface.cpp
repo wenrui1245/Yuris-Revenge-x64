@@ -18,6 +18,7 @@
 #include <math.h>
 #if defined(YR_X64_DX11)
 #include "display/game_display.h"
+#include "display/gpu_surface_trace.h"
 #include "game/gpu_shroud.h"
 #include "game/gpu_sprite_batch.h"
 #endif
@@ -129,6 +130,9 @@ bool Blit_Scaled_Hicolor(Surface & dest, const Rect & dest_clip, const Rect & de
 	}
 	const bool dest_unlocked = dest.Unlock();
 	const bool source_unlocked = source.Unlock();
+#if defined(YR_X64_DX11)
+	if (auto* work = YR::Display::surfaceWork) work->scale.Add(target.Width, target.Height);
+#endif
 	return dest_unlocked && source_unlocked;
 }
 
@@ -296,9 +300,12 @@ void DSurface::Invalidate_Window(Rect const *area) const
 {
 	if (!Uses_Window_Presentation() || !MainWindow) return;
 #if defined(YR_X64_DX11)
-	// Surface rectangles are in logical pixels. The presenter scales the full frame.
-	(void)area;
-	YR::Display::Request_Game_Present();
+	if (area && area->Is_Valid() && area->X >= 0 && area->Y >= 0 &&
+		area->Width <= Width - area->X && area->Height <= Height - area->Y) {
+		YR::Display::Request_Game_Present({area->X, area->Y, area->X + area->Width, area->Y + area->Height});
+	} else {
+		YR::Display::Request_Game_Present();
+	}
 #else
 	if (area) {
 		const RECT rect{area->X, area->Y, area->X + area->Width, area->Y + area->Height};
@@ -1146,6 +1153,10 @@ bool DSurface::Fill_Rect_Trans(Rect const & xcliprect, const RGBClass & color, u
 	b_mask <<= (unsigned short)BlueRight;
 
 #if defined(YR_X64_DX11)
+	if (r_mask == 0xf800 && g_mask == 0x07e0 && b_mask == 0x001f &&
+		(!LockCount || (LockCount == 1 && YR::Display::PrimitiveBatchScope::Covers(this))) &&
+		YR::Display::Try_Queue_Blended_Fill(*this, cliprect,
+			Build_Hicolor_Pixel(color.Get_Red(), color.Get_Green(), color.Get_Blue()), opacity)) return true;
 	YR::Display::SpriteAccessScope access(this, cliprect);
 #endif
 	unsigned short *ptr = (unsigned short *)Lock(cliprect.Top_Left());
@@ -1186,6 +1197,9 @@ bool DSurface::Fill_Rect_Trans(Rect const & xcliprect, const RGBClass & color, u
 		}
 	}
 
+#if defined(YR_X64_DX11)
+	if (auto* work = YR::Display::surfaceWork) work->blend.Add(cliprect.Width, cliprect.Height);
+#endif
 	Unlock();
 	return(true);
 }
@@ -1289,8 +1303,12 @@ static unsigned short * Effect_Line_Alpha(Point2D const & point, Rect const & ar
 	// These readers traverse a bounded part of the ring, including upward lines.
 	if (YR::Display::Shroud_Deferred()) {
 		const Rect & bounds = AlphaBuffer->Get_Bounds();
-		if (pitch == AlphaBuffer->Get_Buffer_Width() && Intersect(area, bounds) == area) {
-			YR::Display::Shroud_Read(area);
+		// The ring and deferred shroud have local X. Only the AA reader
+		// subtracts the left sidebar offset from its screen coordinates.
+		const Rect samples(point.X, area.Y, area.Width, area.Height);
+		if (pitch == AlphaBuffer->Get_Buffer_Width() &&
+			Intersect(samples, Rect(0, bounds.Y, bounds.Width, bounds.Height)) == samples) {
+			YR::Display::Shroud_Read(samples);
 			return reinterpret_cast<unsigned short *>(YR::Display::Shroud_Offset(*AlphaBuffer, point, 1, 1, true));
 		}
 	}
@@ -1350,6 +1368,9 @@ bool DSurface::Draw_Depth_Glow_Line(Rect const & cliprect, Point2D const & start
 
 	Bytes_Per_Pixel();
 #if defined(YR_X64_DX11)
+	if ((!LockCount || (LockCount == 1 && YR::Display::PrimitiveBatchScope::Covers(this))) &&
+		YR::Display::Try_Queue_Depth_Line(*this, start, end, rect.Y, zstart, zend, write_depth,
+			YR::Display::SceneRasterMode::DepthGlowLine, unsigned(glow_strength))) return true;
 	YR::Display::SpriteAccessScope access(this, Effect_Line_Bounds(start, end));
 #endif
 	void * buffer = Lock(start);
@@ -1620,6 +1641,10 @@ bool DSurface::Draw_Depth_Antialiased_Line(Rect const & cliprect, Point2D const 
 		}
 
 #if defined(YR_X64_DX11)
+		if ((!LockCount || (LockCount == 1 && YR::Display::PrimitiveBatchScope::Covers(this))) &&
+			YR::Display::Try_Queue_Depth_Line(*this, start, end, clip.Y, alpha_start, alpha_end, write_depth,
+				YR::Display::SceneRasterMode::DepthAntialiasLine, (red << 16) | (green << 8) | blue,
+				(unsigned(blend_red) << 2) | (unsigned(blend_green) << 1) | unsigned(blend_blue), intensity)) return true;
 		const Rect affected = Effect_Line_Bounds(start, end, true);
 		YR::Display::SpriteAccessScope access(this, affected);
 #endif
@@ -2109,6 +2134,9 @@ bool DSurface::DrawRGBMultiplyingLine(Rect const & cliprect, Point2D const & sta
 
 	Bytes_Per_Pixel();
 #if defined(YR_X64_DX11)
+	if (unsigned(r | g | b) <= 32767 && (!LockCount || (LockCount == 1 && YR::Display::PrimitiveBatchScope::Covers(this))) &&
+		YR::Display::Try_Queue_Depth_Line(*this, start, end, clipped_rect.Y, zstart, zend, false,
+			YR::Display::SceneRasterMode::RgbMultiplyingLine, (unsigned(r) << 16) | g, b)) return true;
 	const Rect affected = Effect_Line_Bounds(start, end);
 	YR::Display::SpriteAccessScope access(this, affected);
 #endif
@@ -2397,6 +2425,10 @@ bool DSurface::Draw_Trail_Line(Rect const & cliprect, Point2D & startpoint, Poin
 
 	Bytes_Per_Pixel();
 #if defined(YR_X64_DX11)
+	if (alpha <= 256 && (!LockCount || (LockCount == 1 && YR::Display::PrimitiveBatchScope::Covers(this))) &&
+		YR::Display::Try_Queue_Depth_Line(*this, start, end, rect.Y, zstart, zend, false,
+			YR::Display::SceneRasterMode::TrailLine, (color.Get_Red() << 16) | (color.Get_Green() << 8) |
+			color.Get_Blue(), alpha)) return true;
 	const Rect affected = Effect_Line_Bounds(start, end);
 	YR::Display::SpriteAccessScope access(this, affected);
 #endif
@@ -2641,6 +2673,11 @@ bool DSurface::Draw_Ping_Pong_Gradient_Line(Rect const & cliprect, Point2D const
 
 #if defined(YR_X64_DX11)
 		const Rect affected = Effect_Line_Bounds(start, end);
+		if ((!LockCount || (LockCount == 1 && YR::Display::PrimitiveBatchScope::Covers(this))) &&
+			YR::Display::Try_Queue_Gradient_Line(*const_cast<DSurface *>(this), start, end,
+				(start_color.Get_Red() << 16) | (start_color.Get_Green() << 8) | start_color.Get_Blue(),
+				(end_color.Get_Red() << 16) | (end_color.Get_Green() << 8) | end_color.Get_Blue(),
+				gradient_step, gradient_position)) return true;
 		YR::Display::SpriteAccessScope access(nullptr, affected, this, &affected);
 #endif
 		void * buffer = Lock(start);
@@ -2827,6 +2864,9 @@ bool DSurface::Draw_Depth_Shaded_Line(Rect const & cliprect, Point2D const & sta
 
 	Bytes_Per_Pixel();
 #if defined(YR_X64_DX11)
+	if ((!LockCount || (LockCount == 1 && YR::Display::PrimitiveBatchScope::Covers(this))) &&
+		YR::Display::Try_Queue_Depth_Line(*this, start, end, clipped_rect.Y, zstart, zend, write_depth,
+			YR::Display::SceneRasterMode::DepthShadedLine, static_cast<unsigned short>(color))) return true;
 	const Rect affected = Effect_Line_Bounds(start, end);
 	YR::Display::SpriteAccessScope access(this, affected);
 #endif

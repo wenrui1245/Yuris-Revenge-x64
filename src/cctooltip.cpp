@@ -18,6 +18,10 @@
 #include "color.hh"
 #include <math.h>
 #include "bitfont.h"
+#if defined(YR_X64_DX11)
+#include "display/game_movie.h"
+#include "game/gpu_panel.h"
+#endif
 
 CCToolTip * ToolTips;
 
@@ -211,6 +215,14 @@ void CCToolTip::Draw(ToolTipText const * text)
 		bounds.Bottom = bounds.Top + height;
 		int color = DSurface::Build_Hicolor_Pixel(DAT_00B0FA1C);
 		drawrect.Set(bounds.Left, bounds.Top, width, height);
+#if defined(YR_X64_DX11)
+		if (surface == SidebarSurface) {
+			YR::Display::Cover_Radar_Movie(drawrect.X, drawrect.Y, drawrect.Width, drawrect.Height);
+		}
+		// Keep the opaque background, outline and clipped BitFont glyphs in
+		// one ordered update after the strip and controls.
+		YR::Display::SidebarPanelScope tip(YR::Display::SidebarPanelScope::Tooltip);
+#endif
 		surface->Fill_Rect(drawrect, TBLACK);
 		surface->Draw_Rect(drawrect, color);
 		font->SetClipMode(true);

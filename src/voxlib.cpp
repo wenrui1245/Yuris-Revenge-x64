@@ -371,7 +371,7 @@ int VoxelLibrary::Memory_Used(void)
 namespace {
 
 void Prepare_Voxel_Arguments(VoxelFuncArgumentStruct& arg,
-    const VoxelLibrary::LayerInfoStruct& layerinfo, VoxelRenderStruct& voxel, Vector3& center)
+    const VoxelLibrary::LayerInfoStruct& layerinfo, VoxelRenderStruct& voxel, Vector3& center, bool useDepth)
 {
 	const int orientation = voxel.AnchorCornerIndex;
 	unsigned char x_size = layerinfo.XSize;
@@ -407,7 +407,7 @@ void Prepare_Voxel_Arguments(VoxelFuncArgumentStruct& arg,
 	arg.TransformMatrix[2].J = short(float(corner_y.Y - corner_0.Y) / y_size * 256);
 	arg.TransformMatrix[3].J = short(float(corner_z.Y - corner_0.Y) / z_size * 256);
 
-	if (VoxelDrawSystem::EnableZBuffer) {
+	if (useDepth) {
 		arg.TransformMatrix[1].K = short(float(corner_x.Z - corner_0.Z) / x_size * 256);
 		arg.TransformMatrix[2].K = short(float(corner_y.Z - corner_0.Z) / y_size * 256);
 		arg.TransformMatrix[3].K = short(float(corner_z.Z - corner_0.Z) / z_size * 256);
@@ -424,6 +424,12 @@ std::uint32_t Pack_Voxel_Position(const Vector3i16& value)
 bool VoxelLibrary::Prepare_Dx11_Projection(VoxelRenderStruct& voxel, Vector3& center,
     YR::Display::VoxelProjectionInput& projection)
 {
+    return Prepare_Dx11_Projection(voxel, center, projection, false);
+}
+
+bool VoxelLibrary::Prepare_Dx11_Projection(VoxelRenderStruct& voxel, Vector3& center,
+    YR::Display::VoxelProjectionInput& projection, bool useDepth)
+{
     if (VoxelDrawSystem::EnableZBuffer || LoadFailed || !Data || DataSize <= 0
         || voxel.Layer < 0 || static_cast<unsigned>(voxel.Layer) >= LayerCount
         || voxel.AnchorCornerIndex < 0 || voxel.AnchorCornerIndex >= VOXEL_BOUNDS_COUNT) return false;
@@ -431,7 +437,11 @@ bool VoxelLibrary::Prepare_Dx11_Projection(VoxelRenderStruct& voxel, Vector3& ce
     const auto info = static_cast<std::int64_t>(LayerHeaders[voxel.Layer].InfoIndex) + voxel.Info;
     if (info < 0 || static_cast<std::uint64_t>(info) >= LayerInfoCount) return false;
     const auto& layer = LayerInfos[info];
-    if (!layer.NormalType || layer.NormalType > 4 || !layer.XSize || !layer.YSize || !layer.ZSize) return false;
+    if (layer.NormalType > 4 || !layer.XSize || !layer.YSize || !layer.ZSize) return false;
+    // The legacy one-byte drawer initializes only 255 - ZSize skip entries
+    // (all 256 for ZSize == 255). Preserve software behavior where a skip
+    // could depend on an earlier draw. UseBuffer always fills all entries.
+    if (!layer.NormalType && !useDepth && layer.ZSize > 127 && layer.ZSize != 255) return false;
 
     const auto base = reinterpret_cast<std::uintptr_t>(Data);
     const auto bytes = static_cast<unsigned>(DataSize);
@@ -446,13 +456,20 @@ bool VoxelLibrary::Prepare_Dx11_Projection(VoxelRenderStruct& voxel, Vector3& ce
         || !offset(layer.DataOffset, data)) return false;
 
     VoxelFuncArgumentStruct args;
-    Prepare_Voxel_Arguments(args, layer, voxel, center);
+    Prepare_Voxel_Arguments(args, layer, voxel, center, useDepth);
     const auto* palette = reinterpret_cast<const std::uint8_t*>(&VoxelPaletteTranslateTable);
     projection = {{Data, bytes}, VoxelNormalTranslateTable, {palette, sizeof(VoxelPaletteTranslateTable)},
         start, end, data, Pack_Voxel_Position(args.TransformMatrix[0]), Pack_Voxel_Position(args.TransformMatrix[1]),
         Pack_Voxel_Position(args.TransformMatrix[2]), Pack_Voxel_Position(args.TransformMatrix[3]),
         args.XSize, args.YSize, args.ZSize, args.StartIndex, args.StrideX, args.StrideY,
         VoxelRenderOrientations[voxel.AnchorCornerIndex].Reversed != 0, VoxelDrawSystem::EnableLighting != 0};
+    projection.colorOnly = !layer.NormalType;
+    if (projection.colorOnly && LayerCount == 1) projection.lighting = false;
+    if (useDepth) {
+        const auto& m = args.TransformMatrix;
+        projection.depth = {std::uint16_t(m[0].K), std::uint16_t(m[1].K),
+            std::uint16_t(m[2].K), std::uint16_t(m[3].K), true};
+    }
     return true;
 }
 #endif
@@ -466,7 +483,7 @@ void VoxelLibrary::Render_Object(VoxelRenderStruct & voxel, Vector3 & center)
 	VoxelFuncArgumentStruct arg;
 
 #if defined(YR_X64_DX11)
-	Prepare_Voxel_Arguments(arg, layerinfo, voxel, center);
+	Prepare_Voxel_Arguments(arg, layerinfo, voxel, center, VoxelDrawSystem::EnableZBuffer != 0);
 #else
 	unsigned char x_size = layerinfo.XSize;
 	unsigned char y_size = layerinfo.YSize;

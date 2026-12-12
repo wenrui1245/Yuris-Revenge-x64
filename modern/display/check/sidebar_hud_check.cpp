@@ -11,8 +11,17 @@
 #include "palette.h"
 #include "pk.h"
 #include "ramfile.h"
+#include "radar.h"
+#include "bsurface.h"
 #include "shapebtn.h"
 #include "shapeset.h"
+#include "_rect.h"
+#include "bitfont.h"
+#include "cctooltip.h"
+#include "dialog.h"
+#include "goptions.h"
+#include "scheme.h"
+#include "tactical.h"
 #include "game/gpu_hud_shape.h"
 
 #include <d3d11.h>
@@ -27,6 +36,9 @@
 #include "game/gpu_sprite_batch.cpp"
 
 extern const char Keys[];
+extern RGBClass DAT_00B0FA1C;
+extern unsigned short ODRComponentMask, ODGComponentMask, ODBComponentMask;
+void __fastcall ODFillRectTrans(Rect*, Surface*, unsigned short, int);
 
 namespace {
 using namespace YR::Display;
@@ -206,7 +218,8 @@ bool Check_Publication(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
         for (int y = 0; y < Height; ++y) {
             for (int x = 0; x < Width; ++x) {
                 const auto i = static_cast<std::size_t>(y * Width + x);
-                exact[i] = (exact[i] & 65535u) | (static_cast<unsigned>(published.depth[i]) << 16);
+                const unsigned z = published.depth.empty() ? 0xffffu : published.depth[i];
+                exact[i] = (exact[i] & 65535u) | (z << 16);
                 if (marker.Is_Point_Within({x - worldRect.X, y})) exact[i] = (exact[i] & 0xffff0000u) | 0xf81f;
             }
         }
@@ -218,6 +231,16 @@ bool Check_Publication(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
         return ok;
     };
 
+    {
+        SidebarPanelScope bar(SidebarPanelScope::CommandBar);
+        Draw_Shape(*world, ui, rle.Get(), 0, {-2, -2}, worldBounds);
+        if (batch.pending.size() != 1 || batch.pending.front().command.depthWrite ||
+            batch.pending.front().command.baseZ != -1) return false;
+        Flush_Sprite_Batch();
+        if (!world->Fill(World)) return false;
+        Flush_Sprite_Batch();
+        Clear_Batch();
+    }
     Begin_Sidebar_Pips(sidebar);
     const bool captured = Try_Queue_Sidebar_Pip(sidebar, ui, raw.Get(), 0, first, bounds) &&
         Try_Queue_Sidebar_Pip(sidebar, ui, rle.Get(), 0, second, bounds);
@@ -246,7 +269,31 @@ bool Check_Publication(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
     if (ok && !replayed) std::fprintf(stderr, "Partial copy=%d, no deferred=%d, source=%04x, dest=%04x, expected=%04x.\n",
         partialCopy, noDeferred, sourceColor, destColor, ui.Convert_Pixel(1));
     ok = replayed;
+    // Resolving a partial HUD replacement cannot require replaying the
+    // independent world glyph. The visible HUD must now be in the base.
+    if (ok && (published.commands.size() != 1 || !compare())) {
+        std::fprintf(stderr, "Sidebar replacement consumed or damaged the tactical scene.\n");
+        ok = false;
+    }
 
+    // A visible CPU read after publication must apply a non-idempotent
+    // overlay exactly once, including the source replay on hide.
+    if (ok) {
+        SidebarPanelScope panel(SidebarPanelScope::Cameo(0));
+        Rect shade(2, 3, 4, 3);
+        ODRComponentMask = 0xf800;
+        ODGComponentMask = 0x07e0;
+        ODBComponentMask = 0x001f;
+        ODFillRectTrans(&shade, reference.get(), 0, 0xaf);
+        const auto value = reference->Get_Pixel(shade.Top_Left());
+        ok = Try_Queue_Cameo_Backdrop(sidebar, shade) &&
+            Blit_Sidebar_Hud(visible, sideRect, sidebar, bounds) && publishWorld() &&
+            published.commands.size() == 2 && visible.Get_Pixel(shade.Top_Left() + sideRect.Top_Left()) == value &&
+            !sidebarCopy.pass;
+        Hide_Sidebar_Hud();
+        ok = ok && sidebar.Get_Pixel(shade.Top_Left()) == value;
+        if (!ok) std::fprintf(stderr, "Visible shade replay mismatch.\n");
+    }
     // Losing the frame after the sidebar copy must finish the software destination.
     Begin_Sidebar_Pips(sidebar);
     ok = ok && Try_Queue_Sidebar_Pip(sidebar, ui, rle.Get(), 0, second, bounds) &&
@@ -304,6 +351,42 @@ bool Check_Publication(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
         ok = ok && !sidebarPips && !sidebarCopy.pass && visible.Get_Pixel(corner + sideRect.Top_Left()) == ground &&
             sidebar.Get_Pixel(moved.Top_Left()) == ink && visible.Get_Pixel(moved.Bottom_Right() + sideRect.Top_Left()) == ink;
         if (!ok) std::fprintf(stderr, "Radar software access, rejected bounds or hide failed.\n");
+    }
+
+    if (ok) {
+        // Event gradients are drawn on the radar source before the view and
+        // can outlive the first world publication, even after a source read.
+        auto* previousRadar = std::exchange(Map.RadarSurface, radar.get());
+        const auto event = [&](DSurface& surface) {
+            float rate = 0.213f, phase = 0.0f;
+            const RGBClass from(240, 46, 202), to(0, 251, 5);
+            return surface.Draw_Ping_Pong_Gradient_Line(surface.Get_Rect(), {0, 1}, {10, 4},
+                       from, to, rate, phase) &&
+                surface.Draw_Ping_Pong_Gradient_Line(surface.Get_Rect(), {10, 4}, {3, 0},
+                       from, to, rate, phase);
+        };
+        std::unique_ptr<DSurface> software(DSurface::Create_Memory_Surface(map.Width, map.Height));
+        const auto point = Point2D(0, 1);
+        ok = software && software->Fill(ground) && event(*software) &&
+            radar->Fill(ground) && event(*radar) && radarSource.lines && radarSource.lines->rows.size() == 2 &&
+            reference->Fill(Sidebar) && reference->Blit_From(map, *software, software->Get_Rect()) &&
+            reference->Draw_Rect(moved, ink) && reference->Draw_Rect(frame, ink) &&
+            sidebar.Fill(Sidebar) && Copy_Side(*baseline, *reference, sideX) && Read(*baseline, expected) &&
+            Try_Draw_Sidebar_Radar(sidebar, *radar, map, map, moved, ink) &&
+            sidebarPips && sidebarPips->gradients && Blit_Sidebar_Hud(visible, sideRect, sidebar, bounds) &&
+            publishWorld() && published.commands.size() == 7 && compare();
+        if (ok) {
+            SpriteLockScope inspect(radar.get(), &sidebar);
+            ok = radar->Get_Pixel(point) == ground && sidebar.Get_Pixel(map.Top_Left() + point) == ground;
+        }
+        ok = ok && radar->Get_Pixel(point) == software->Get_Pixel(point) && !radarSource.lines &&
+            publishWorld() && compare() && radar->Fill(ground) && event(*radar) &&
+            Try_Draw_Sidebar_Radar(sidebar, *radar, map, patch, moved, ink) &&
+            !radarSource.lines && !sidebarPips->gradients &&
+            sidebar.Get_Pixel(map.Top_Left() + point) == software->Get_Pixel(point);
+        Hide_Sidebar_Hud();
+        Map.RadarSurface = previousRadar;
+        if (!ok) std::fprintf(stderr, "Radar event gradient copy, partial replacement or replay failed.\n");
     }
 
     // Changing sides puts the new sidebar over the old tactical copy. Preserve
@@ -461,6 +544,264 @@ bool Check_Commands(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Spri
     return ok;
 }
 
+bool Check_Panels(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
+    PaletteClass& palette, const std::array<const ShapeSet*, 6>& art)
+{
+    constexpr unsigned w = 168, h = 512;
+    const Rect bounds(0, 0, w, h);
+    std::unique_ptr<DSurface> side(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> ref(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> image(DSurface::Create_Memory_Surface(19, 11));
+    if (!side || !visible || !ref || !image || !side->Fill(Sidebar) || !ref->Fill(Sidebar) ||
+        !image->Fill(0xf81f) || !image->Fill_Rect(image->Get_Rect(), {2, 1, 3, 7}, 0)) return false;
+    ZBuffer depth(bounds);
+    ABuffer alpha(bounds);
+    DepthBuffer = &depth;
+    AlphaBuffer = &alpha;
+    SidebarSurface = side.get();
+    VisibleSurface = visible.get();
+    batch.frameActive = true;
+    PaletteClass different(RGBClass(63, 208, 240));
+    ConvertClass ui(palette, palette, *side, 1, false), other(different, different, *side, 1, false);
+    Shape custom(true);
+    using Panel = SidebarPanelScope;
+    const auto paint = [&](Surface& target) {
+        const auto shape = [&](unsigned i, int x, int y) {
+            Draw_Shape(target, ui, art[i], 0, {x, y}, bounds, SHAPE_WIN_REL);
+        };
+        { Panel p(Panel::Credits); shape(0, 0, 0); }
+        { Panel p(Panel::Head); shape(1, 0, 16); }
+        { Panel p(Panel::Body); shape(2, 0, 242); shape(2, 0, 292); shape(3, 0, 342); }
+        { Panel p(Panel::Tabs); shape(4, 16, 198); }
+        Panel observer(Panel::Observer);
+        shape(5, 23, 372);
+        Draw_Shape(target, other, custom.Get(), 0, {38, 381}, bounds);
+        const Rect dest(39, 382, 19, 11);
+        if (&target == side.get()) {
+            if (!Try_Queue_Panel_Image(target, *image, dest, true)) return false;
+            const unsigned char glyph[] = {0x50, 0x20};
+            SpriteLockScope borrow(&target);
+            if (!target.Lock()) return false;
+            const bool queued = Try_Queue_Glyph(target, 41, 384, 3, 2, glyph, 1, 1, 0xffe0);
+            target.Unlock();
+            return queued;
+        }
+        return target.Blit_From(dest, *image, image->Get_Rect(), true, true) &&
+            target.Put_Pixel({41, 384}, 0xffe0) && target.Put_Pixel({43, 384}, 0xffe0) &&
+            target.Put_Pixel({42, 385}, 0xffe0);
+    };
+    std::vector<unsigned> base(w*h), expected(w*h);
+    const auto submit = [&](std::size_t count) {
+        if (!Blit_Sidebar_Hud(*visible, bounds, *side, bounds) || !sidebarCopy.pending ||
+            !Read(*ref, expected)) return false;
+        std::vector<SpriteRasterCommand> commands;
+        std::vector<SpriteRasterRow> rows;
+        std::vector<unsigned> bytes, tables;
+        sidebarCopy.pass->Publish({0, 0}, commands, rows, bytes, tables);
+        SpriteLockScope suppress(visible.get());
+        if (!Read(*visible, base) || commands.size() != count) {
+            std::fprintf(stderr, "Expected %zu queued panel commands, got %zu.\n", count, commands.size());
+            return false;
+        }
+        return Compare(device, context, raster, {w, h, base, {}, commands, rows, bytes, tables}, expected);
+    };
+    bool ok = paint(*ref) && paint(*side) && image->Fill(0) && submit(10);
+    if (ok) {
+        Panel p(Panel::Credits);
+        Draw_Shape(*side, ui, art[0], 0, {0, 0}, bounds);
+        const Rect top(0, 0, w, art[0]->Get_Height());
+        ok = Blit_Sidebar_Hud(*visible, top, *side, top) && sidebarCopy.pending &&
+            sidebarPips && sidebarPips->panels == sidebarCopy.pass->panels;
+        if (!ok) std::fprintf(stderr, "Partial credits refresh lost retained panels.\n");
+    }
+    if (ok) {
+        // The map touches only the head. Keep the body, tabs, observer and
+        // credits on the GPU. The previous visible snapshot remains immutable.
+        const Rect patch(5, 25, 138, 105);
+        ok = side->Fill_Rect(bounds, patch, World) && ref->Fill_Rect(bounds, patch, World) &&
+            sidebarPips && sidebarPips->panels != sidebarCopy.pass->panels && submit(9);
+    }
+    Hide_Sidebar_Hud();
+    ok = ok && Read(*side, base) && base == expected && Read(*visible, base) && base == expected;
+    batch.frameActive = false;
+    Forget_Sprite_Surface(visible.get());
+    VisibleSurface = SidebarSurface = nullptr;
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+    if (ok) std::printf("PASS panel art, tabs, observer palette, PCX color key, glyph, map patch and recovery.\n");
+    return ok;
+}
+
+bool Check_Cameos(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
+    PaletteClass& palette, const ShapeSet* dark, const ShapeSet* clock)
+{
+    constexpr unsigned w = 140, h = 64;
+    const Rect bounds(0, 0, w, h), slot(8, 5, 60, 48), other(70, 5, 60, 48);
+    const Point2D at = slot.Top_Left();
+    std::unique_ptr<DSurface> side(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> ref(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> pcx(DSurface::Create_Memory_Surface(60, 48));
+    if (!side || !ref || !visible || !pcx || !ref->Fill(Sidebar) || !side->Fill(Sidebar) ||
+        !pcx->Fill(0xdef7) || !pcx->Put_Pixel({2, 3}, 0)) return false;
+    ZBuffer depth(bounds);
+    ABuffer alpha(bounds);
+    DepthBuffer = &depth;
+    AlphaBuffer = &alpha;
+    SidebarSurface = side.get();
+    VisibleSurface = visible.get();
+    batch.frameActive = true;
+    ODRComponentMask = 0xf800;
+    ODGComponentMask = 0x07e0;
+    ODBComponentMask = 0x001f;
+    ConvertClass ui(palette, palette, *side, 1, false);
+    Shape raw(false);
+    std::vector<unsigned> base(w*h), expected(w*h);
+    const auto label = [&](Surface& target, int x) {
+        Rect box(x, 6, 12, 9);
+        const unsigned char digit[] = {0xe0, 0x20, 0xe0, 0x80, 0xe0};
+        if (&target == side.get()) {
+            return Try_Queue_Cameo_Backdrop(target, box) &&
+                Try_Queue_Glyph(target, x + 3, 8, 3, 5, digit, 1, 0, 0xfee0);
+        }
+        ODFillRectTrans(&box, &target, 0, 0xaf);
+        for (int y = 0; y < 5; ++y) for (int i = 0; i < 3; ++i)
+            if (digit[y] & (128 >> i)) target.Put_Pixel({x + 3 + i, 8 + y}, 0xfee0);
+        return true;
+    };
+    const auto paint = [&](Surface& target, int frame) {
+        SidebarPanelScope panel(SidebarPanelScope::Cameo(0));
+        if (&target == side.get()) {
+            if (!Try_Queue_Panel_Image(target, *pcx, slot, false)) return false;
+        } else if (!target.Blit_From(slot, *pcx, pcx->Get_Rect(), false, true)) return false;
+        target.Draw_Rect(bounds, slot, 0x1234);
+        Draw_Shape(target, ui, dark, 0, at, bounds, SHAPE_DARKEN);
+        Draw_Shape(target, ui, dark, 0, at, bounds, SHAPE_TRANSLUCENT50);
+        if (!label(target, 55)) return false;
+        Draw_Shape(target, ui, clock, frame, at, bounds, SHAPE_TRANSLUCENT50);
+        return label(target, 12);
+    };
+    bool ok = clock->Get_Count() > 1;
+    {
+        SidebarPanelScope panel(SidebarPanelScope::Cameo(1));
+        Draw_Shape(*side, ui, raw.Get(), 0, other.Top_Left(), bounds);
+        Draw_Shape(*ref, ui, raw.Get(), 0, other.Top_Left(), bounds);
+    }
+    for (int frame = 1; ok && frame < clock->Get_Count(); ++frame) {
+        const Rect update = frame == 1 ? bounds : slot;
+        ok = paint(*ref, frame) && paint(*side, frame) &&
+            Blit_Sidebar_Hud(*visible, update, *side, update) && sidebarCopy.pending && Read(*ref, expected);
+        if (!ok) break;
+        std::vector<SpriteRasterCommand> commands;
+        std::vector<SpriteRasterRow> rows;
+        std::vector<unsigned> bytes, tables;
+        sidebarCopy.pass->Publish({0, 0}, commands, rows, bytes, tables);
+        SpriteLockScope suppress(visible.get());
+        ok = Read(*visible, base) && (base[5*w+8] & 0xffff) == Sidebar &&
+            commands.size() >= 12 && commands.size() <= 13 && commands[1].mode == SceneRasterMode::HudImage &&
+            commands[2].mode == SceneRasterMode::Solid && commands[2].shadeOffset == 0 &&
+            commands[6].mode == SceneRasterMode::ShadowSprite && commands[7].mode == SceneRasterMode::Blend50 &&
+            commands[8].mode == SceneRasterMode::HudShade && commands[9].mode == SceneRasterMode::GlyphMask &&
+            Compare(device, context, raster, {w, h, base, {}, commands, rows, bytes, tables}, expected);
+        if (!ok) std::fprintf(stderr, "Frame %d, %zu commands.\n", frame, commands.size());
+    }
+    Hide_Sidebar_Hud();
+    ok = ok && Read(*side, base) && base == expected && Read(*visible, base) && base == expected;
+    batch.frameActive = false;
+    Forget_Sprite_Surface(visible.get());
+    VisibleSurface = SidebarSurface = nullptr;
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+    if (ok) std::printf("PASS %d clock frames, hover, opaque PCX, darken, flash, label shade, digit, slot refresh and recovery.\n",
+        clock->Get_Count() - 1);
+    else std::fprintf(stderr, "Production ordering or fallback failed.\n");
+    return ok;
+}
+
+bool Check_Tactical_Art(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
+    PaletteClass& palette, const ShapeSet* place)
+{
+    constexpr unsigned w = 150, h = 82;
+    const Rect bounds(0, 0, w, h), clip(3, 12, w - 6, h - 14);
+    std::unique_ptr<DSurface> target(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> ref(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(w, h));
+    if (!target || !ref || !visible || !target->Fill(World) || !ref->Fill(World)) return false;
+    ConvertClass colors(palette, palette, *target, 1, false);
+    ZBuffer depth({0, 12, w, h - 12});
+    ABuffer alpha({0, 12, w, h - 12});
+    DepthBuffer = &depth;
+    AlphaBuffer = &alpha;
+    depth.Fill(0);
+    alpha.Fill(127);
+    CompositeSurface = target.get();
+    VisibleSurface = visible.get();
+    Shape raw(false), rle(true);
+    auto* table = static_cast<unsigned short*>(const_cast<void*>(colors.Get_Translate_Table()));
+    const auto paint = [&](Surface& dest) {
+        Draw_Shape(dest, colors, raw.Get(), 0, {1, 0}, bounds);
+        for (int pass = 0; pass < 2; ++pass) {
+            const int flags = SHAPE_WIN_REL | SHAPE_CENTER | (pass ? SHAPE_ZERO_ALPHA : SHAPE_NONZERO_ALPHA);
+            Draw_Shape(dest, colors, place, pass, {4 + 12 * pass, 6}, clip, ShapeFlags_Type(flags), nullptr, -17);
+            Draw_Shape(dest, colors, place, 0, {64, 38}, clip, ShapeFlags_Type(flags | SHAPE_TRANSLUCENT75));
+            Draw_Shape(dest, colors, raw.Get(), 0, {48, 40}, clip, ShapeFlags_Type(flags | SHAPE_TRANSLUCENT75));
+            Draw_Shape(dest, colors, rle.Get(), 0, {51, 41}, clip, ShapeFlags_Type(flags | SHAPE_TRANSLUCENT75));
+            const auto old = table[1];
+            table[1] = pass ? 0xf800 : 0x07e0;
+            Draw_Shape(dest, colors, rle.Get(), 0, {102 + 10 * pass, 55}, clip,
+                ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_CENTER));
+            table[1] = old;
+        }
+    };
+    std::vector<unsigned> base(w*h), expected(w*h), replay(w*h);
+    paint(*ref);
+    bool ok = Read(*ref, expected);
+    batch.frameActive = true;
+    {
+        SpriteLockScope lock(target.get());
+        if (!target->Lock()) return false;
+        PrimitiveBatchScope primitives(target.get());
+        SidebarPanelScope active(SidebarPanelScope::TacticalMarker);
+        paint(*target);
+        target->Unlock();
+    }
+    ok = ok && batch.pending.size() == 11;
+    if (ok) {
+        SpriteCopyScope copy(visible.get(), bounds, target.get(), bounds);
+        ok = visible->Blit_From(bounds, *target, bounds, false, true);
+        if (ok) copy.Commit();
+    }
+    if (ok) {
+        SpriteLockScope borrow(visible.get());
+        ok = Read(*visible, base) && published.commands.size() == 11;
+        for (unsigned i = 0; i < expected.size(); ++i) {
+            const auto z = (published.depth.empty() ? 0xffffu : published.depth[i]) << 16;
+            ok = ok && (base[i] & 0xffffu) == World;
+            base[i] = World | z;
+            expected[i] = (expected[i] & 0xffffu) | z;
+        }
+        // No alpha input at all: unlit placement art and the top bar must
+        // not sample the ring, even with zero depth or above its top edge.
+        ok = ok && Compare(device, context, raster, {w, h, base, {}, published.commands, published.rows,
+            published.bytes, published.tables}, expected);
+    }
+    Flush_Sprite_Batch();
+    ok = ok && Read(*target, replay);
+    for (unsigned i = 0; ok && i < expected.size(); ++i)
+        ok = (replay[i] & 0xffffu) == (expected[i] & 0xffffu);
+    if (!ok) std::fprintf(stderr, "Tactical art mismatch, published %zu commands.\n", published.commands.size());
+    else std::printf("PASS two PLACE.SHP passes, clipped 75%% walls, raw/RLE, waypoint colors, top bar and replay.\n");
+    batch.frameActive = false;
+    Clear_Batch();
+    Forget_Sprite_Surface(visible.get());
+    CompositeSurface = nullptr;
+    VisibleSurface = nullptr;
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+    return ok;
+}
+
 bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
     Dx11SpriteRaster& raster, const std::string& dir)
 {
@@ -471,6 +812,11 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
     const auto key = ini.Get_PKey(true);
     MixFileClass md((dir + "/RA2MD.MIX").c_str(), &key), base((dir + "/RA2.MIX").c_str(), &key);
     MixFileClass sideMD("SIDEC01MD.MIX", &key), side("SIDEC01.MIX", &key);
+    MixFileClass localmd("LOCALMD.MIX", &key), local("LOCAL.MIX", &key);
+    MixFileClass cachemd("CACHEMD.MIX", &key), cache("CACHE.MIX", &key);
+    MixFileClass cameomd("CAMEOMD.MIX", &key), cameo("CAMEO.MIX", &key);
+    MixFileClass conqmd("CONQMD.MIX", &key), conquer("CONQUER.MIX", &key);
+    MixFileClass genermd("GENERMD.MIX", &key), generic("GENERIC.MIX", &key);
     const auto load = [](const char* name) {
         CCFileClass file(name);
         std::vector<unsigned char> data;
@@ -490,9 +836,266 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
     const auto* a = reinterpret_cast<const ShapeSet*>(repair.data());
     const auto* b = reinterpret_cast<const ShapeSet*>(sell.data());
     if (!Check_Commands(device, context, raster, ui, a, b)) return false;
+    const std::array names{"CREDITS.SHP", "SIDE1.SHP", "SIDE2.SHP", "SIDE3.SHP", "TAB00.SHP", "OBSALLI.SHP"};
+    std::array<std::vector<unsigned char>, names.size()> art;
+    std::array<const ShapeSet*, names.size()> shapes;
+    for (unsigned i = 0; i < names.size(); ++i) {
+        art[i] = load(names[i]);
+        if (art[i].empty()) return false;
+        shapes[i] = reinterpret_cast<const ShapeSet*>(art[i].data());
+    }
+    if (!Check_Panels(device, context, raster, ui, shapes)) return false;
+    const auto place = load("PLACE.SHP");
+    if (place.empty() || !Check_Tactical_Art(device, context, raster, ui,
+        reinterpret_cast<const ShapeSet*>(place.data()))) return false;
+    const auto clock = load("GCLOCK2.SHP");
+    const auto dark = CCFileClass("DARKEN.SHP").Is_Available() ? load("DARKEN.SHP") : std::vector<unsigned char>{};
+    Shape mask(true);
+    std::printf("Darken mask: %s\n", dark.empty() ? "synthetic RLE" : "DARKEN.SHP");
+    if (clock.empty() || !Check_Cameos(device, context, raster, ui,
+        dark.empty() ? mask.Get() : reinterpret_cast<const ShapeSet*>(dark.data()),
+        reinterpret_cast<const ShapeSet*>(clock.data()))) return false;
     std::printf("PASS original REPAIR.SHP (%dx%d, %d frames), SELL.SHP (%dx%d, %d frames), SIDEBAR.PAL.\n",
         a->Get_Width(), a->Get_Height(), a->Get_Count(), b->Get_Width(), b->Get_Height(), b->Get_Count());
     return true;
+}
+
+#include "radar_map_check.inc"
+#include "radar_panel_check.inc"
+
+struct OverlayFont : BitFont {
+    unsigned short symbols[128]{};
+    unsigned char masks[2][6]{{3, 0xe0, 0x20, 0xe0, 0x80, 0xe0}, {2, 0, 0, 0, 0, 0}};
+    InternalData data{3, 1, 5, 6, 2, 6, symbols, reinterpret_cast<char*>(masks), 2};
+
+    OverlayFont() : BitFont("fixture-no-font.fnt")
+    {
+        std::fill_n(symbols, 128, 1);
+        symbols[' '] = 2;
+        InternalPTR = &data;
+        field_18 = data.Stride;
+        field_1C = data.Lines;
+        Make_Missing_Char();
+    }
+    ~OverlayFont() override { InternalPTR = nullptr; }
+};
+
+struct OverlayTip : CCToolTip {
+    OverlayTip() : CCToolTip(nullptr) { UseSidebarSurface = true; }
+};
+
+bool Check_Overlay_Text(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster)
+{
+    constexpr int w = 112, h = 64;
+    const Rect bounds(0, 0, w, h);
+    std::unique_ptr<DSurface> target(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> side(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(2*w, h));
+    if (!target || !side || !visible) return false;
+    ZBuffer depth(bounds);
+    ABuffer alpha(bounds);
+    depth.Fill(0x1234);
+    alpha.Fill(127);
+    DepthBuffer = &depth;
+    AlphaBuffer = &alpha;
+    CompositeSurface = target.get();
+    SidebarSurface = side.get();
+    VisibleSurface = visible.get();
+    TacticalRect = bounds;
+    OverlayTip tip;
+    OverlayFont font;
+    BitText text;
+    ColorScheme scheme;
+    scheme.HSV = HSVClass(18, 200, 255);
+    BitFont::Instance = &font;
+    BitText::Instance = &text;
+    DAT_00B0FA1C = RGBClass(240, 150, 70);
+    std::vector<unsigned> base(2*w*h), expected(2*w*h), actual(2*w*h);
+    bool ok = true;
+    for (const bool right : {false, true}) {
+        Options.IsSidebarOnRight = right;
+        SidebarRect = Rect(right ? w : 0, 0, w, h);
+        const Rect world(right ? 0 : w, 0, w, h);
+        const auto paint = [&]() {
+            Tactical::DrawTimer(0, &scheme, 125, L"Time", nullptr, nullptr);
+            Tactical::DrawTimer(1, &scheme, 3682, L"Time", nullptr, nullptr);
+            const Point2D p(50, 8);
+            Simple_Text_Print_Wide(L"+25", target.get(), &bounds, &p, 0xf800u, 0, TextPrintType(0x149), 1);
+            ToolTipText msg{{world.X + 10, 11}, 24, 10, L"X2"};
+            tip.Draw(&msg);
+            msg.Pos = {SidebarRect.X + 13, 7};
+            tip.Draw(&msg);
+            tip.Draw(&msg);
+        };
+        if (!target->Fill(World) || !side->Fill(Sidebar)) return false;
+        paint();
+        if (!visible->Blit_From(world, *target, bounds) || !visible->Blit_From(SidebarRect, *side, bounds) ||
+            !Read(*visible, expected) || !target->Fill(World) || !side->Fill(Sidebar)) return false;
+        batch.frameActive = true;
+        paint();
+        if (!sidebarPips || !sidebarPips->panels || batch.pending.size() < 20 ||
+            !Blit_Sidebar_Hud(*visible, SidebarRect, *side, bounds) || !sidebarCopy.pending) return false;
+        {
+            SpriteCopyScope copy(visible.get(), world, target.get(), bounds);
+            if (!visible->Blit_From(world, *target, bounds, false, true)) return false;
+            copy.Commit();
+        }
+        {
+            SpriteLockScope suppress(visible.get());
+            ok = Read(*visible, base) && published.commands.size() == published.hudStart + 7;
+            for (unsigned i = 0; i < expected.size(); ++i) {
+                const unsigned z = (published.depth.empty() ? 0xffffu : published.depth[i]) << 16;
+                ok = ok && ((base[i] & 65535u) == (int(i % (2*w)) / w == world.X / w ? World : Sidebar));
+                base[i] = (base[i] & 65535u) | z;
+                expected[i] = (expected[i] & 65535u) | z;
+            }
+            ok = ok && Compare(device, context, raster, {2*w, h, base, {}, published.commands, published.rows,
+                published.bytes, published.tables}, expected);
+        }
+        if (!ok) std::fprintf(stderr, "Tooltip mismatch: %zu scene draws, %zu HUD draws.\n",
+            published.hudStart, published.commands.size() - published.hudStart);
+        Hide_Sidebar_Hud();
+        ok = ok && Read(*visible, actual);
+        for (unsigned i = 0; ok && i < expected.size(); ++i)
+            ok = (actual[i] & 65535u) == (expected[i] & 65535u);
+        batch.frameActive = false;
+        Clear_Batch();
+        Forget_Sprite_Surface(visible.get());
+        if (!ok) break;
+    }
+    // A caller holding a raw sidebar pointer must observe the glyph at
+    // return, even while a panel scope is active.
+    if (ok) {
+        SidebarPanelScope credits(SidebarPanelScope::Credits);
+        if (!side->Fill(Sidebar)) return false;
+        batch.frameActive = true;
+        const auto* held = static_cast<const unsigned short*>(side->Lock());
+        if (!held) return false;
+        font.Bounds = {};
+        font.SetColor(0x07e0);
+        text.PrintChar(&font, side.get(), '2', 1, 1);
+        ok = !sidebarPips && held[side->Stride()/2 + 1] == 0x07e0;
+        side->Unlock();
+        Hide_Sidebar_Hud();
+        batch.frameActive = false;
+        if (!ok) std::fprintf(stderr, "Delayed glyph under an external sidebar lock.\n");
+    }
+    BitFont::Instance = nullptr;
+    BitText::Instance = nullptr;
+    VisibleSurface = SidebarSurface = CompositeSurface = nullptr;
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+    if (ok) std::printf("PASS DrawTimer (minutes/hours), floating text and repeated map/left/right sidebar tips.\n");
+    return ok;
+}
+
+bool Check_Range_Rays(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster)
+{
+    constexpr int w = 192, h = 108, top = 8;
+    const Rect bounds(0, 0, w, h), clip(0, top, w, h - top);
+    std::unique_ptr<DSurface> side(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> ref(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(w, h));
+    if (!side || !ref || !visible) return false;
+    ZBuffer depth(clip);
+    ABuffer alpha(clip);
+    DepthBuffer = &depth;
+    AlphaBuffer = &alpha;
+    CompositeSurface = side.get();
+    VisibleSurface = visible.get();
+    depth.Pan(13, -27, 0xffff);
+    alpha.Pan(-7, 14, 127);
+    depth.Set_Scroll(2400);
+    std::vector<unsigned> base(w*h), expected(w*h), replay(w*h);
+    const unsigned short coverage[]{0, 1, 127, 255, 83, 178};
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            if (y >= top) {
+                const Point2D p(x, y - top);
+                *reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset(p)) = coverage[(x + 3*y) % 6];
+                *reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset(p)) =
+                    static_cast<unsigned short>(1900 - y + ((x + y) % 5) - 1);
+            }
+            side->Put_Pixel({x, y}, (x * 1751 + y * 601) & 65535);
+        }
+    }
+    const Point2D ends[]{{178, 48}, {109, 7}, {135, 88}, {176, 67}, {176, 28}, {46, 92},
+        {95, 5}, {95, 92}, {-11, 10}, {211, 89}, {140, 3}, {94, 48}};
+    const auto paint = [&](Surface& target, bool mixed) {
+        RGBClass ink(249, 54, 131);
+        if (mixed) {
+            target.Draw_Ellipse({95, 56}, 88, 44, clip, 0x7e00);
+            target.Draw_Ellipse({95, 56}, 87, 43, clip, 0x7e00);
+        }
+        for (auto end : ends) {
+            for (float gain : {.05f, .2f, .4f, 1.f})
+                if (!target.Draw_Depth_Antialiased_Line(clip, {95, 48}, end, ink, -500, -500,
+                    false, true, true, true, gain)) return false;
+        }
+        return !mixed || target.Fill_Rect({91, 52, 10, 4}, 0x1111);
+    };
+    bool ok = true;
+    for (bool mixed : {false, true}) {
+        ok = ref->Blit_From(bounds, *side, bounds) && Read(*side, base) && paint(*ref, mixed) && Read(*ref, expected);
+        batch.frameActive = true;
+        {
+            SpriteLockScope borrow(side.get());
+            if (!side->Lock()) return false;
+            PrimitiveBatchScope foreground(side.get());
+            ok = ok && paint(*side, mixed);
+            side->Unlock();
+        }
+        unsigned rays = 0;
+        // Constant-depth rays use the same two-sample rasterizer as other AA lines.
+        for (const auto& op : batch.pending) {
+            const auto& c = op.command;
+            if (c.mode == SceneRasterMode::DepthAntialiasLine && !c.depthWrite &&
+                (c.paletteOffset >> 1) == 7 && batch.rows[c.firstRow].baseZ == 0) ++rays;
+        }
+        if (!ok || rays != 4*std::size(ends)) {
+            std::fprintf(stderr, "Queued %u range rays, mixed=%d.\n", rays, mixed);
+            return false;
+        }
+        {
+            SpriteCopyScope copy(visible.get(), bounds, side.get(), bounds);
+            if (!visible->Blit_From(bounds, *side, bounds, false, true)) return false;
+            copy.Commit();
+        }
+        {
+            SpriteLockScope borrow(visible.get());
+            if (!Read(*visible, replay) || base != replay) return false;
+            const auto* data = visible->Lock();
+            if (!data) return false;
+            SpriteRasterInput input{w, h, {}, {}, published.commands, published.rows, published.bytes,
+                published.tables, {}, {data, static_cast<std::size_t>(visible->Stride()), published.depth, published.alpha}};
+            for (unsigned i = 0; i < expected.size(); ++i)
+                expected[i] = (expected[i] & 65535u) | ((published.depth.empty() ? 0xffffu : published.depth[i]) << 16);
+            ok = Compare(device, context, raster, input, expected);
+            if (!mixed) {
+                auto invalid = published.commands.front();
+                ++invalid.width;
+                input.commands = {&invalid, 1};
+                ok = ok && !raster.Render(device, context, input);
+            }
+            visible->Unlock();
+        }
+        Flush_Sprite_Batch();
+        for (DSurface* surface : {side.get(), visible.get()}) {
+            ok = ok && Read(*surface, replay);
+            for (unsigned i = 0; ok && i < replay.size(); ++i)
+                ok = (replay[i] & 65535u) == (expected[i] & 65535u);
+        }
+        batch.frameActive = false;
+        Clear_Batch();
+        Forget_Sprite_Surface(visible.get());
+        if (!ok) break;
+    }
+    VisibleSurface = CompositeSurface = nullptr;
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+    if (ok) std::printf("PASS paired range rings, 96 rays, panned depth/alpha, overlap, clipping and replay.\n");
+    else std::fprintf(stderr, "Range ray comparison failed.\n");
+    return ok;
 }
 
 bool Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix)
@@ -510,6 +1113,9 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix)
     ConvertClass ui(uiPalette, uiPalette, *sidebar);
     ConvertClass clocks(clockPalette, clockPalette, *sidebar);
     Dx11SpriteRaster raster;
+
+    if (!Check_Radar_Map(device, context, raster, 269, 233, 0) ||
+        !Check_Radar_Map(device, context, raster, 82, 47, 96)) return false;
 
     for (const int copyX : {0, Width - SideWidth}) {
         Shape raw(false), rle(true);
@@ -530,10 +1136,11 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix)
             !layer(rle, ui, 256, {-2, -2}, clippedWindow, SHAPE_WIN_REL) ||
             !layer(rle, ui, 256, {0, 3}, bounds, SHAPE_DARKEN) ||
             !layer(rle, clocks, 512, {0, 2}, bounds, SHAPE_TRANSLUCENT50) ||
+            !layer(raw, ui, 256, {-2, -1}, clippedWindow, SHAPE_DARKEN) ||
+            !layer(raw, ui, 256, {0, 1}, bounds, SHAPE_TRANSLUCENT50) ||
             !layer(raw, ui, 256, {9, 12}, bounds, SHAPE_CENTER)) return false;
 
-        if (Describe_Hud_Shape(*sidebar, ui, raw.Get(), 0, {0, 1}, bounds, SHAPE_TRANSLUCENT50) ||
-            Describe_Hud_Shape(*sidebar, ui, rle.Get(), 0, {0, 1}, bounds, SHAPE_ALPHA) ||
+        if (Describe_Hud_Shape(*sidebar, ui, rle.Get(), 0, {0, 1}, bounds, SHAPE_ALPHA) ||
             Describe_Hud_Shape(*sidebar, ui, rle.Get(), 1, {0, 1}, bounds, SHAPE_NORMAL) ||
             Describe_Hud_Shape(*sidebar, ui, rle.Get(), 0, {0, Height}, bounds, SHAPE_NORMAL)) return false;
 
@@ -549,8 +1156,10 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix)
     }
     ButtonShape buttons;
     const auto* art = reinterpret_cast<const ShapeSet*>(&buttons.header);
-    return Check_Commands(device, context, raster, uiPalette, art, art) &&
-        (!mix || Check_Mix_Commands(device, context, raster, mix));
+    return Check_Range_Rays(device, context, raster) && Check_Overlay_Text(device, context, raster) &&
+        Check_Commands(device, context, raster, uiPalette, art, art) &&
+        (!mix || (Check_Mix_Commands(device, context, raster, mix) &&
+            Check_Radar_Panels(device, context, raster, mix)));
 }
 } // namespace
 
@@ -568,6 +1177,6 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "Sidebar HUD comparison failed on %s.\n", argv[1]);
         return 1;
     }
-    std::printf("PASS %s HUD SHP, buttons and radar view: RGB565 and depth, layering, movement, retained and partial copies, hide and side change.\n", argv[1]);
+    std::printf("PASS %s HUD SHP, buttons, radar gradients and view: RGB565 and depth, layering, movement, retained and partial copies, hide and side change.\n", argv[1]);
     return 0;
 }

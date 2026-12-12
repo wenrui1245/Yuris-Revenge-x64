@@ -8,7 +8,7 @@
 
 namespace YR::Display {
 
-enum class MenuPlane : unsigned { Control, Drop, Tooltip };
+enum class MenuPlane : unsigned { Control, Drop, Tooltip, Backdrop };
 
 // One ordered list per WM_PAINT. Rectangles are half-open in logical pixels.
 // Keep FNT rows packed, including any padding. No font or surface pointers
@@ -24,12 +24,16 @@ struct MenuPaint {
     std::vector<Quad> quads;
     std::vector<std::uint8_t> bytes;
     bool failed = false;
+    RECT dim{};
+    int alpha = -1;
 
     void Reset() noexcept
     {
         quads.clear();
         bytes.clear();
         failed = false;
+        dim = {};
+        alpha = -1;
     }
 
     void Fill(RECT rect, unsigned color)
@@ -48,6 +52,67 @@ struct MenuPaint {
         }
         const auto offset = Copy(data, pitch * height);
         Append({rect, 1, offset, unsigned(pitch), unsigned(first), color & 65535u});
+    }
+
+    // Source PCX rows, never an image of a rendered control. Tiling uses
+    // the original centered margins, including the partial final tile.
+    void Image(RECT rect, SIZE size, const void* data, unsigned pitch, bool tile = false,
+        unsigned key = 0x10000, int tint = -1, unsigned tintColor = 0)
+    {
+        if (IsRectEmpty(&rect)) return;
+        if (!data || size.cx <= 0 || size.cy <= 0 || size.cx > 4096 || size.cy > 4096
+            || pitch < unsigned(size.cx * 2) || pitch > 65536 || tint < -1 || tint > 255) {
+            failed = true;
+            return;
+        }
+        const unsigned row = size.cx * 2;
+        const unsigned offset = unsigned(bytes.size());
+        if (row * size.cy > MaxBytes - offset || failed) {
+            failed = true;
+            return;
+        }
+        if (pitch == row) Copy(data, row * size.cy);
+        else {
+            bytes.resize(offset + row * size.cy);
+            // A subrectangle of a pitched source has disjoint rows. Only
+            // copy its own source bytes once per paint, not the parent image.
+            for (int y = 0; y < size.cy; ++y)
+                std::memcpy(bytes.data() + offset + y * row, static_cast<const std::uint8_t*>(data) + y * pitch, row);
+        }
+        Append({rect, tile ? 3u : 2u, offset, row, unsigned(tint + 1), tintColor & 65535u,
+            unsigned(size.cx), unsigned(size.cy), key});
+    }
+
+    void Border(RECT outer, unsigned light, unsigned shadow, unsigned middle,
+        unsigned gapLeft = 0, unsigned gapRight = 0)
+    {
+        if (outer.right - outer.left < 4 || outer.bottom - outer.top < 4) {
+            failed = true;
+            return;
+        }
+        Append({outer, 4, 0, gapLeft, gapRight, light & 65535u, shadow & 65535u, middle & 65535u, 0});
+    }
+
+    // ListBoxHandler emits its background first. Reference those same
+    // bytes for the translucent ends of a ping bar, or the selected fill.
+    void Ping(POINT start, int amount, unsigned color, int selection)
+    {
+        const int count = (32 * amount) >> 16;
+        if (count < 0) return;
+        const RECT bar{start.x, start.y, start.x + (count ? count : 1), start.y + 12};
+        if (failed || quads.empty() || quads.front().mode != 2) {
+            failed = true;
+            return;
+        }
+        const auto& base = quads.front();
+        if (bar.left < base.rect.left || bar.top < base.rect.top || bar.right > base.rect.right
+            || bar.bottom > base.rect.bottom || base.width != unsigned(base.rect.right - base.rect.left)
+            || base.height != unsigned(base.rect.bottom - base.rect.top)) {
+            failed = true;
+            return;
+        }
+        const unsigned offset = base.offset + (bar.top - base.rect.top) * base.pitch + (bar.left - base.rect.left) * 2;
+        Append({bar, 9, offset, base.pitch, base.first, color & 65535u, 0, 0, unsigned(selection)});
     }
 
     unsigned Copy(const void* data, unsigned size)
@@ -84,6 +149,13 @@ struct MenuCapture {
 };
 
 inline constexpr unsigned MenuPaintDrawn = 1u << 12;
+inline constexpr unsigned MenuBackdropDrawn = 1u << 13;
+bool Menu_Backdrop_Ready(HWND dialog) noexcept;
+bool Menu_Backdrop_Available(HWND dialog) noexcept;
+bool Menu_Movie_Ready(HWND dialog) noexcept;
+void Hold_Menu_Movie_Frame(HWND dialog, bool hold) noexcept;
+void Fail_Menu_Backdrop(HWND dialog) noexcept;
+void Destroy_Game_Menu_Item(HWND window) noexcept;
 bool Set_Menu_Paint(HWND dialog, HWND window, const MenuPaint& paint, MenuPlane plane);
 
 } // namespace YR::Display

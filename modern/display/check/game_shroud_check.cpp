@@ -16,6 +16,12 @@
 
 #include <algorithm>
 
+#ifdef YR_DX11_SHROUD_CHECK
+namespace YR::Display {
+extern thread_local std::size_t shroudUploadBytes;
+}
+#endif
+
 namespace {
 using namespace YR::Display;
 using Microsoft::WRL::ComPtr;
@@ -98,6 +104,7 @@ bool Publish_Plane(const Rect& source, const Rect& mapped, bool gpu)
     CHECK(Shroud_Deferred() == gpu);
     copy.Commit();
     CHECK(published.commands.size() == 1 && bool(published.shroud.Source()) == gpu);
+    CHECK(!gpu || published.alpha.empty());
     return true;
 }
 
@@ -392,6 +399,42 @@ bool Check_Lights(ID3D11Device& device, ID3D11DeviceContext& context)
     return true;
 }
 
+bool Check_Clipped_Queues()
+{
+    CHECK(Shroud_Deferred() && batch.pending.empty());
+    std::array<unsigned short, 512> palette{};
+    palette.fill(0x6abc);
+    std::array<unsigned short, 256> shades{};
+    std::array<unsigned char, TerrainDiamondBytes> indices{};
+    const auto diamond = Prepare_Terrain_Diamond(0, Top, {0, Top, 3, 2});
+    {
+        TerrainBatchScope terrain(CompositeSurface);
+        TerrainCaptureGuard capture(*CompositeSurface, true);
+        auto* pixels = static_cast<unsigned short*>(CompositeSurface->Lock({0, Top}));
+        CHECK(pixels && capture);
+        const TerrainDraw draw{CompositeSurface, pixels, CompositeSurface->Stride(), indices.data(), nullptr,
+            nullptr, 0, reinterpret_cast<unsigned short*>(Shroud_Offset(*AlphaBuffer, {0, 0}, 3, 2, true)),
+            MaskWidth, 0, shades.data(), palette.data(), 512};
+        CHECK(Try_Queue_Terrain(draw, diamond));
+        auto malformed = diamond;
+        malformed.rows[0] = {2, 2, 0};
+        CHECK(!Try_Queue_Terrain(draw, malformed));
+        CompositeSurface->Unlock();
+        CHECK(batch.pending.empty() && batch.rows.empty() && batch.bytes.empty());
+    }
+    // The alpha viewport begins at X=4. A clipped draw may still use ring X=0.
+    indices.fill(7);
+    BSurface source(3, 1, 1, indices.data());
+    BlitTransXlatAlphaZRead<unsigned short> lit(palette.data(), 2);
+    SpriteBatchScope sprites(CompositeSurface);
+    CHECK(Bit_Blit(*CompositeSurface, Rect(-1, Top, 3, 1), source, source.Get_Rect(), lit, 0, ZGRAD_GROUND, 1000));
+    CHECK(batch.pending.size() == 1 && batch.pending.front().command.x == 0 &&
+        batch.pending.front().command.width == 2 && Shroud_Deferred());
+    CHECK(CompositeSurface->Get_Pixel({0, Top}) == 0x6abc && batch.pending.empty());
+    Clear_Batch();
+    return true;
+}
+
 bool Check_Offset_Ring(ID3D11Device& device, ID3D11DeviceContext& context)
 {
     Clear_Batch();
@@ -408,7 +451,9 @@ bool Check_Offset_Ring(ID3D11Device& device, ID3D11DeviceContext& context)
     light.LightFrame = 0;
     light.DrawRect = {3, 2, MaskWidth, MaskHeight};
     light.ImageData = &cover.file;
+    batch.frameActive = false;
     CHECK(CompositeSurface->Fill_Rect(Scene, Background) && VisibleSurface->Fill_Rect(Scene, Background));
+    batch.frameActive = true;
     CHECK(DepthBuffer->Fill(0xffff) && shiftedAlpha.Fill(127));
     const auto draw = [&](ABuffer& target) {
         Raster::DrawFogFrame(target, fog.file, 0, shifted.Top_Left(), shifted, Top);
@@ -423,6 +468,7 @@ bool Check_Offset_Ring(ID3D11Device& device, ID3D11DeviceContext& context)
         CHECK(capture);
         draw(shiftedAlpha);
     }
+    CHECK(Check_Clipped_Queues());
     const auto expected = Expected_Plane(reference, plane, plane);
     CHECK(Publish_Plane(plane, plane, true));
     CHECK(Compare_GPU(raster, device, context, expected, 1));
@@ -487,7 +533,25 @@ bool Check_History(ID3D11Device& device, ID3D11DeviceContext& context)
         if (i == 0 || i == 127 || i == 128 || i >= 255) {
             const auto expected = Expected_Plane(reference);
             CHECK(Publish_Plane(Scene, Scene, true));
+#ifdef YR_DX11_SHROUD_CHECK
+            shroudUploadBytes = 0;
+#endif
             CHECK(Compare_GPU(raster, device, context, expected, ++revision));
+#ifdef YR_DX11_SHROUD_CHECK
+            if (i == 128 || i == 256) {
+                // Cover and fog only. A replacement device must take the
+                // immutable CPU seed as well, without a read from the old GPU.
+                CHECK(shroudUploadBytes == 2 * MaskWidth * MaskHeight);
+                ComPtr<ID3D11Device> replacement;
+                ComPtr<ID3D11DeviceContext> replacementContext;
+                CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr,
+                    0, D3D11_SDK_VERSION, &replacement, nullptr, &replacementContext)));
+                shroudUploadBytes = 0;
+                CHECK(Compare_GPU(raster, *replacement.Get(), *replacementContext.Get(), expected, revision));
+                CHECK(shroudUploadBytes == 3 * MaskWidth * MaskHeight);
+                CHECK(Compare_GPU(raster, device, context, expected, revision));
+            }
+#endif
             CHECK(Check_Replay(expected, false));
         }
     }
@@ -554,6 +618,12 @@ bool Check(ID3D11Device& device, ID3D11DeviceContext& context)
             CHECK(*last == 127);
             if (revision == 2) {
                 // The same immutable scene must recreate its mask after a device change.
+                published.uploaded = true;
+                published.changes.previousRevision = 23;
+                batch.checkedDevice = &device;
+                Release_Sprite_Device();
+                CHECK(!batch.checkedDevice && !published.uploaded && !published.changes.previousRevision &&
+                    published.shroud.Source() && published.commands.size() == 1);
                 ComPtr<ID3D11Device> replacement;
                 ComPtr<ID3D11DeviceContext> replacementContext;
                 CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr,

@@ -29,6 +29,24 @@
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "ccfile.h"
+#if defined(YR_X64_DX11)
+#include "ownrdraw.h"
+#include "windlg.h"
+extern OwnerDraw::Tooltip ODTooltip;
+namespace OwnerDraw { extern HWND ComboDropActiveDropHwnd; }
+
+void YR::Display::Radar_Dialog_Cover(RECT& dialog, RECT& tooltip, RECT& dropdown) noexcept
+{
+	// Paused scenario dialogs can paint directly onto VisibleSurface even
+	// when GPU menu controls are disabled. Use the same coordinates as OD.
+	if (const HWND top = WS_Top_Window(); top && IsWindowVisible(top)) Get_Display_Rect(top, &dialog);
+	if (ODTooltip.isActive && !ODTooltip.isHidden) {
+		const auto& r = ODTooltip.bounds;
+		tooltip = {r.X, r.Y, r.X + r.Width, r.Y + r.Height};
+	}
+	if (OwnerDraw::ComboDropActiveDropHwnd) Get_Display_Rect(OwnerDraw::ComboDropActiveDropHwnd, &dropdown);
+}
+#endif
 
 using LegacyBink::BinkClose;
 using LegacyBink::BinkDoFrame;
@@ -52,8 +70,12 @@ static unsigned int Bink_Surface_Format()
 static bool Copy_Native_Bink_Frame(BinkInfo * movie, Surface * surface, int x, int y, unsigned int format)
 {
 	if (!movie || !surface || surface->Bytes_Per_Pixel() != 2) return false;
-	const Rect clip = Intersect(Rect(0, 0, surface->Get_Width(), surface->Get_Height()),
+	Rect clip = Intersect(Rect(0, 0, surface->Get_Width(), surface->Get_Height()),
 		Rect(x, y, movie->Width, movie->Height));
+#if defined(YR_X64_DX11)
+	if (surface == SidebarSurface && clip.Height > YR::Display::RadarMovieHeight)
+		clip.Height = YR::Display::RadarMovieHeight;
+#endif
 	if (clip.Width <= 0 || clip.Height <= 0) {
 #if defined(YR_X64_DX11)
 		if (surface == VisibleSurface) YR::Display::Discard_Fullscreen_Frame(movie);
@@ -61,6 +83,8 @@ static bool Copy_Native_Bink_Frame(BinkInfo * movie, Surface * surface, int x, i
 		return true;
 	}
 #if defined(YR_X64_DX11)
+	if (surface == SidebarSurface && format == LegacyBink::rgb565
+		&& YR::Display::Try_Upload_Radar_Movie(movie, x, y)) return true;
 	if (surface == AlternateSurface && format == LegacyBink::rgb565
 		&& YR::Display::Try_Upload_Menu_Movie(movie, x, y)) return true;
 #endif
@@ -90,6 +114,16 @@ static bool Copy_Native_Bink_Frame(BinkInfo * movie, Surface * surface, int x, i
 }
 
 #if defined(YR_X64_DX11)
+bool YR::Display::Get_Radar_Bink_Pixels(BinkInfo* movie, VqaPlane& plane)
+{
+	if (!movie) return false;
+	int pitch = 0;
+	const auto* pixels = LegacyBink::Frame_Pixels(movie, LegacyBink::rgb565, pitch);
+	if (!pixels || pitch < movie->Width * 2) return false;
+	plane = {VqaPlane::Format::RGB565, pixels, movie->Width, movie->Height, pitch, nullptr, false};
+	return true;
+}
+
 bool YR::Display::MovieCaption::Update(Dx11MovieLayer& layer, ID3D11Device& device,
 	ID3D11DeviceContext& context, MovieSubtitles* subs, int width, int height, int offsetX, int offsetY)
 {
@@ -342,6 +376,19 @@ void BinkHandle::FUN_00432BD0(int frame)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #if defined(YR_X64_DX11)
 	YR::Display::Discard_Fullscreen_Frame(Bink);
+	// The normal Process cursor only moves forward. Rewinding a local
+	// caption must also rewind its cursor, without replaying radar messages.
+	// Reuse Process on the next decoded frame so coincident and overlapping
+	// cues keep file order. This work is confined to explicit backward seeks.
+	if (Bink && (frame <= 0 || static_cast<unsigned>(frame) < Bink->FrameNum)
+		&& Subtitles && Subtitles->mSubTitleIndex && !Subtitles->Callback) {
+		if (Subtitles->SubSurface && Subtitles->CaptionRect.Is_Valid()) {
+			Subtitles->SubSurface->Fill_Rect(Subtitles->CaptionRect, 0);
+		}
+		Subtitles->PreviousRect = Subtitles->CaptionRect;
+		Subtitles->CaptionRect = Rect(0, 0, 0, 0);
+		Subtitles->Reset();
+	}
 #endif
 	BinkGoto(Bink, frame > 0 ? static_cast<unsigned int>(frame) : 1u);
 #else

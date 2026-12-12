@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dx11_frame_renderer.h"
+#include "gpu_path_trace.h"
 
 #include <d3dcompiler.h>
 
@@ -14,7 +15,12 @@ using Microsoft::WRL::ComPtr;
 
 constexpr char FrameShader[] = R"(
 Texture2D<float> frame : register(t0);
-SamplerState nearestSampler : register(s0);
+cbuffer FrameViewport : register(b0) {
+    uint2 frameSize;
+    uint2 viewportOrigin;
+    uint2 viewportSize;
+    uint2 padding;
+};
 struct Vertex {
     float4 position : SV_POSITION;
     float2 uv : TEXCOORD0;
@@ -26,8 +32,12 @@ Vertex VS(uint id : SV_VertexID) {
     return output;
 }
 float4 PS(Vertex input) : SV_TARGET {
-    // Point-sampled R16_UNORM carries the complete RGB565 word.
-    uint color = (uint)(frame.Sample(nearestSampler, input.uv) * 65535.0f + 0.5f);
+    // Match the exact pixel-center mapping used by UI cutouts and sprite
+    // scenes. Hardware point samplers round differently near texel edges.
+    uint2 pixel = uint2(input.position.xy) - viewportOrigin;
+    if (any(frameSize != viewportSize))
+        pixel = ((pixel * 2u + 1u) * frameSize) / (viewportSize * 2u);
+    uint color = (uint)(frame.Load(int3(pixel, 0)) * 65535.0f + 0.5f);
     uint red = color >> 11;
     uint green = (color >> 5) & 63u;
     uint blue = color & 31u;
@@ -120,13 +130,11 @@ HRESULT Dx11FrameRenderer::Initialize(ID3D11Device& device)
         nullptr, pixelShader.GetAddressOf());
     if (FAILED(result)) return result;
 
-    D3D11_SAMPLER_DESC desc{};
-    desc.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
-    desc.AddressU = desc.AddressV = desc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-    desc.MaxAnisotropy = 1;
-    desc.ComparisonFunc = D3D11_COMPARISON_NEVER;
-    desc.MaxLOD = D3D11_FLOAT32_MAX;
-    result = device.CreateSamplerState(&desc, sampler.GetAddressOf());
+    D3D11_BUFFER_DESC viewportDesc{};
+    viewportDesc.ByteWidth = sizeof(SceneViewportConstants);
+    viewportDesc.Usage = D3D11_USAGE_DEFAULT;
+    viewportDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    result = device.CreateBuffer(&viewportDesc, nullptr, spriteDimensions.GetAddressOf());
     if (FAILED(result)) return result;
 
     // The normal presenter supports feature level 10. The indexed scene shader
@@ -134,26 +142,19 @@ HRESULT Dx11FrameRenderer::Initialize(ID3D11Device& device)
     if (device.GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0) {
         ComPtr<ID3DBlob> spriteCode;
         ComPtr<ID3D11PixelShader> spriteShader;
-        ComPtr<ID3D11Buffer> viewportBuffer;
-        D3D11_BUFFER_DESC viewportDesc{};
-        viewportDesc.ByteWidth = sizeof(SceneViewportConstants);
-        viewportDesc.Usage = D3D11_USAGE_DEFAULT;
-        viewportDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (SUCCEEDED(D3DCompile(SpriteSceneShader, sizeof(SpriteSceneShader) - 1, "DX11 sprite scene",
                 nullptr, nullptr, "PS", "ps_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0,
                 spriteCode.GetAddressOf(), nullptr))
             && SUCCEEDED(device.CreatePixelShader(spriteCode->GetBufferPointer(),
-                spriteCode->GetBufferSize(), nullptr, spriteShader.GetAddressOf()))
-            && SUCCEEDED(device.CreateBuffer(&viewportDesc, nullptr, viewportBuffer.GetAddressOf()))) {
+                spriteCode->GetBufferSize(), nullptr, spriteShader.GetAddressOf()))) {
             spritePixelShader = std::move(spriteShader);
-            spriteDimensions = std::move(viewportBuffer);
         }
     }
     return S_OK;
 }
 
 HRESULT Dx11FrameRenderer::Upload(ID3D11Device& device, ID3D11DeviceContext& context,
-    Rgb565FrameView frame)
+    Rgb565FrameView frame, FrameDamage damage)
 {
     const auto rowBytes = std::size_t(frame.width) * sizeof(std::uint16_t);
     if (!frame.pixels || !frame.width || !frame.height || frame.pitch < rowBytes
@@ -164,7 +165,14 @@ HRESULT Dx11FrameRenderer::Upload(ID3D11Device& device, ID3D11DeviceContext& con
         return E_INVALIDARG;
     }
 
-    if (frameWidth != frame.width || frameHeight != frame.height) {
+    const auto address = reinterpret_cast<std::uintptr_t>(frame.pixels);
+    const bool resized = frameWidth != frame.width || frameHeight != frame.height;
+    const bool replaced = resized || sourceAddress != address || sourcePitch != frame.pitch;
+    if (!replaced && !damage.edges) {
+        Trace_Gpu_Path("base", "redraw");
+        return S_OK;
+    }
+    if (resized) {
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width = frame.width;
         desc.Height = frame.height;
@@ -188,19 +196,31 @@ HRESULT Dx11FrameRenderer::Upload(ID3D11Device& device, ID3D11DeviceContext& con
     // A previous draw may still bind this texture as an input.
     ID3D11ShaderResourceView* unbind = nullptr;
     context.PSSetShaderResources(0, 1, &unbind);
-    const auto pitch = frame.height == 1 ? rowBytes : frame.pitch;
+    const auto r = damage.Area();
+    const bool partial = !replaced && r.left < r.right && r.top < r.bottom &&
+        UINT(r.right) <= frame.width && UINT(r.bottom) <= frame.height;
+    const D3D11_BOX box = partial
+        ? D3D11_BOX{UINT(r.left), UINT(r.top), 0, UINT(r.right), UINT(r.bottom), 1}
+        : D3D11_BOX{0, 0, 0, frame.width, frame.height, 1};
+    const auto* source = static_cast<const std::byte*>(frame.pixels) +
+        frame.pitch * box.top + sizeof(std::uint16_t) * box.left;
+    const UINT bytes = (box.right - box.left) * sizeof(std::uint16_t);
+    const auto pitch = box.bottom == box.top + 1 ? bytes : frame.pitch;
     if (pitch <= (std::numeric_limits<UINT>::max)()) {
-        context.UpdateSubresource(frameTexture.Get(), 0, nullptr, frame.pixels, static_cast<UINT>(pitch), 0);
+        context.UpdateSubresource(frameTexture.Get(), 0, partial ? &box : nullptr, source, static_cast<UINT>(pitch), 0);
     } else {
         // The frame's size_t pitch can exceed the UINT accepted by D3D11.
-        const auto* source = static_cast<const std::byte*>(frame.pixels);
-        for (UINT y = 0; y < frame.height; ++y) {
-            const D3D11_BOX row{0, y, 0, frame.width, y + 1, 1};
-            context.UpdateSubresource(frameTexture.Get(), 0, &row, source + pitch * y,
-                static_cast<UINT>(rowBytes), 0);
+        for (UINT y = box.top; y < box.bottom; ++y) {
+            const D3D11_BOX row{box.left, y, 0, box.right, y + 1, 1};
+            context.UpdateSubresource(frameTexture.Get(), 0, &row, source + pitch * (y - box.top), bytes, 0);
         }
     }
-    return device.GetDeviceRemovedReason();
+    const auto result = device.GetDeviceRemovedReason();
+    sourceAddress = SUCCEEDED(result) ? address : 0;
+    sourcePitch = frame.pitch;
+    Trace_Gpu_Path("base", replaced ? "surface" : partial ? "region" : "unknown",
+        0, std::size_t(box.right - box.left) * (box.bottom - box.top), result);
+    return result;
 }
 
 bool Dx11FrameRenderer::Draw(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
@@ -209,13 +229,20 @@ bool Dx11FrameRenderer::Draw(ID3D11DeviceContext& context, ID3D11RenderTargetVie
     if (!frameView || !width || !height) return false;
 
     const auto viewport = FitViewport(width, height, frameWidth, frameHeight);
+    const SceneViewportConstants constants{
+        frameWidth, frameHeight,
+        static_cast<UINT>(viewport.TopLeftX), static_cast<UINT>(viewport.TopLeftY),
+        static_cast<UINT>(viewport.Width), static_cast<UINT>(viewport.Height), {},
+    };
+    context.UpdateSubresource(spriteDimensions.Get(), 0, nullptr, &constants, 0, 0);
     PrepareDraw(context, target, viewport, vertexShader.Get());
     context.PSSetShader(pixelShader.Get(), nullptr, 0);
     auto* input = frameView.Get();
-    auto* filter = sampler.Get();
     context.PSSetShaderResources(0, 1, &input);
-    context.PSSetSamplers(0, 1, &filter);
+    context.PSSetConstantBuffers(0, 1, spriteDimensions.GetAddressOf());
     context.Draw(3, 0);
+    ID3D11Buffer* nullBuffer = nullptr;
+    context.PSSetConstantBuffers(0, 1, &nullBuffer);
     return true;
 }
 

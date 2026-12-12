@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Included inside YR::Display after the scene publication helpers.
+
+namespace {
+struct ChronoCue {
+    std::shared_ptr<FrozenScene> frozen;
+    int height = 0;
+    float factor = 0;
+    unsigned alpha = 0;
+    bool white = false;
+    bool chop = false;
+};
+
+thread_local ChronoCue chronoCue;
+
+bool Queue_Transition(Surface& dest, SpriteRasterCommand cmd, const std::shared_ptr<FrozenScene>& source,
+    bool restore = false)
+{
+    if ((!restore && !Can_Queue_Primitive(&dest)) || !Contains(dest.Get_Rect(), Bounds(cmd))) return false;
+    BatchAppend append;
+    try {
+        cmd.firstRow = append.firstRow;
+        batch.rows.push_back({});
+        batch.pending.push_back({cmd, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
+        if (source) batch.chrono = source;
+        append.committed = true;
+        return true;
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+}
+} // namespace
+
+void Reset_Chrono()
+{
+    chronoCue = {};
+}
+
+bool Freeze_Chrono(Surface& source, int reservedRows)
+{
+    const auto bounds = source.Get_Rect();
+    if (!Sprites_Enabled() || &source != CompositeSurface || !DepthBuffer || !AlphaBuffer ||
+        reservedRows < 0 || reservedRows >= bounds.Height || source.Bytes_Per_Pixel() != 2 ||
+        source.Stride() != bounds.Width * 2 || DSurface::Get_Primary_Color_Mode() != COLORMODE_565) return false;
+    const SpritePresentScope guard(&source);
+    if (!guard || (!batch.frameActive && (!Get_Game_D3D11_Device(batch.device, batch.context) ||
+        batch.device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0 || !Hardware_Device()))) return false;
+    if (batch.chrono) Flush_Sprite_Batch(); // Restarting a transition must not retain a chain of scenes.
+    try {
+        auto frozen = std::make_shared<FrozenScene>();
+        auto& image = frozen->scene;
+        // Freeze on each of the two cuts only. Preserve the raw underlay plus
+        // the original ordered commands, depth, shroud and projection owners.
+        // A CPU lock without this scope would first paint every pending sprite.
+        Publish(&source, bounds, &source, bounds, false, image);
+        const auto count = std::size_t(bounds.Width) * bounds.Height;
+        // Unlike a borrowed paint view, a frozen cut always owns its underlay.
+        image.fallback.resize(count);
+        if (image.commands.empty()) {
+            image.width = bounds.Width;
+            image.height = bounds.Height;
+            image.depth.assign(count, 0xffff);
+            image.alpha.assign(count, 127);
+            image.commands.push_back({0, 0, 1, 1, 0, 0, 0, 0, 0, SceneRasterMode::WhiteBlend, 0});
+            image.rows.push_back({});
+        }
+        image.surface = nullptr; // The temporary surface may be destroyed before presentation.
+        const SpriteLockScope suppress(&source);
+        const auto* pixels = source.Lock();
+        if (!pixels) return false;
+        std::memcpy(image.fallback.data(), pixels, count * sizeof(unsigned short));
+        source.Unlock();
+        chronoCue.frozen = std::move(frozen);
+        chronoCue.height = bounds.Height - reservedRows;
+        return true;
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+}
+
+bool Set_Chrono_Rotation(float factor, unsigned alpha)
+{
+    if (!chronoCue.frozen) return false;
+    chronoCue.white = false;
+    chronoCue.factor = factor;
+    chronoCue.alpha = alpha;
+    chronoCue.chop = _MM_GET_ROUNDING_MODE() == _MM_ROUND_TOWARD_ZERO;
+    return true;
+}
+
+bool Set_Chrono_White()
+{
+    if (!chronoCue.frozen) return false;
+    chronoCue.white = true;
+    return true;
+}
+
+void Draw_Chrono(Surface& dest, const Rect& tactical)
+{
+    if (chronoCue.white) {
+        dest.Fill_Rect(tactical, tactical, 0xffff);
+        return;
+    }
+    const auto& frozen = chronoCue.frozen;
+    if (!frozen) return;
+    const SpriteRasterCommand command{0, 0, int(frozen->scene.width), chronoCue.height, 0,
+        std::bit_cast<unsigned>(chronoCue.factor), unsigned(chronoCue.chop), 0, chronoCue.alpha,
+        SceneRasterMode::Chrono, 0};
+    if (Queue_Transition(dest, command, frozen)) return;
+    if (!Contains(dest.Get_Rect(), Bounds(command))) return;
+    if (auto* pixels = static_cast<unsigned short*>(dest.Lock())) {
+        Replay_Transition(command, frozen.get(), pixels, dest.Stride() / 2);
+        dest.Unlock();
+    }
+}
+
+bool Restore_Chrono(Surface& dest)
+{
+    const auto& frozen = chronoCue.frozen;
+    if (!frozen) return false;
+    // The next full tactical render replaces this copy. Keep an identity
+    // command for a legacy surface borrower between the tick and the redraw.
+    const SpriteRasterCommand command{0, 0, int(frozen->scene.width), int(frozen->scene.height),
+        0, 0, 0, 0, 0, SceneRasterMode::Chrono, 0};
+    if (!Queue_Transition(dest, command, frozen, true) && Contains(dest.Get_Rect(), Bounds(command))) {
+        if (auto* pixels = static_cast<unsigned short*>(dest.Lock())) {
+            Replay_Transition(command, frozen.get(), pixels, dest.Stride() / 2);
+            dest.Unlock();
+        }
+    }
+    return true;
+}
+
+bool Try_Queue_White_Blend(Surface& dest, int height, unsigned alpha)
+{
+    return alpha <= 255 && Queue_Transition(dest,
+        {0, 0, dest.Get_Width(), height, 0, 0, 0, 0, alpha, SceneRasterMode::WhiteBlend, 0}, {});
+}

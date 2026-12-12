@@ -936,7 +936,12 @@ void BulletClass::Detonate(Coord const & coord)
 		}
 	} else if (Warhead->Parasite) {
 		if (Payback != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			auto *source = As_Foot(Payback);
+			if (source && source->ParasiteImUsing && As_Foot(TarCom)) source->ParasiteImUsing->TryInfect(As_Foot(TarCom));
+#else
 			((FootClass *)Payback)->ParasiteImUsing->TryInfect(As_Foot(TarCom));
+#endif
 		}
 	} else if (Warhead->Temporal) {
 		if (Payback != NULL && TarCom != NULL) {
@@ -950,7 +955,11 @@ void BulletClass::Detonate(Coord const & coord)
 						Payback->Assign_Target(techno);
 					}
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (techno && Payback->TemporalImUsing) Payback->TemporalImUsing->Fire(techno);
+#else
 				Payback->TemporalImUsing->Fire(techno);
+#endif
 			}
 		}
 	} else if (Warhead->IsLocomotor) {

@@ -692,6 +692,26 @@ void TechnoClass::Init(void)
 			SlaveManager = new SlaveManagerClass(this, TClass->Enslaves, TClass->SlavesNumber, TClass->SlaveRegenRate, TClass->SlaveReloadRate);
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Both fixed slots may require an instance. Prefer primary settings on duplicates.
+		for (int slot = 0; slot < 2; ++slot) {
+			const auto *data = Get_Class_Weapon_Data(slot);
+			const auto *weapon = data ? data->Weapon : nullptr;
+			const auto *warhead = weapon ? weapon->WarheadPtr : nullptr;
+			if (!warhead) continue;
+			if (warhead->MindControl && !CaptureManager) {
+				CaptureManager = new CaptureManagerClass(this, weapon->Attack, weapon->InfiniteMindControl);
+			}
+			if (warhead->Parasite && RTTI != RTTI_BUILDING) {
+				auto *foot = static_cast<FootClass *>(this);
+				if (!foot->ParasiteImUsing) foot->ParasiteImUsing = new ParasiteClass(foot);
+			}
+			if (warhead->Temporal && !TemporalImUsing) {
+				TemporalImUsing = new TemporalClass(this);
+				TemporalImUsing->WarpPerStep = weapon->Attack;
+			}
+		}
+#else
 		if (Get_Class_Weapon_Data(0)->Weapon != NULL && Get_Class_Weapon_Data(0)->Weapon->WarheadPtr->MindControl) {
 			CaptureManager = new CaptureManagerClass(this, Get_Class_Weapon_Data(0)->Weapon->Attack, Get_Class_Weapon_Data(0)->Weapon->InfiniteMindControl);
 		}
@@ -704,6 +724,7 @@ void TechnoClass::Init(void)
 			TemporalImUsing = new TemporalClass(this);
 			TemporalImUsing->WarpPerStep = Get_Class_Weapon_Data(0)->Weapon->Attack;
 		}
+#endif
 
 		if (TClass->AirstrikeTeam > 0) {
 			Airstrike = new AirstrikeClass(this);
@@ -3205,6 +3226,9 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 		return FIRE_ILLEGAL;
 	}
 	if (InOpenToppedTransport) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (weapon->WarheadPtr && weapon->WarheadPtr->Temporal && !TemporalImUsing) return FIRE_ILLEGAL;
+#endif
 		if (!weapon->FireInTransport) {
 			return FIRE_ILLEGAL;
 		}

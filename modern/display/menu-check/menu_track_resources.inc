@@ -256,6 +256,42 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
         else OwnerDraw::DrawBeveledBorder(*reference, Rect(10, 5, 207, 44), 2, -1);
     }, true);
     std::puts("PASS original checkbox, button, radio and bevel software comparison");
+    auto* icon = image("cue_i.pcx");
+    std::unique_ptr<DSurface> parent(DSurface::Create_Memory_Surface(257, 64));
+    Check(parent && parent->Fill(0xca93), "list background");
+    for (int selection : {0, 1}) {
+        comparePaint([&] {
+            Rect rowArea(12, 5, 187, 42);
+            Rect selected(12, 5 + 21 * selection, 187, 21);
+            Rect iconArea(169, 6, 18, 18);
+            if (MenuCapture::current) {
+                Menu_Image(paint, Menu_Rect(rowArea), parent.get(), false, {187, 42}, {33, 7}, 87);
+                Menu_Bevel(paint, {10, 3, 201, 49});
+                paint.Fill(Menu_Rect(selected), 0x12bf);
+                Menu_Image(paint, Menu_Rect(iconArea), icon, false, {}, {}, -1, 0, 0xf81f);
+            } else {
+                Check(reference->Blit_From(rowArea, *parent, Rect(33, 7, 187, 42)), "list parent");
+                ODFillRectTrans(&rowArea, reference.get(), 0, 87);
+                OwnerDraw::DrawBeveledBorder(*reference, rowArea, 2, -1);
+                Check(reference->Fill_Rect(selected, 0x12bf), "list highlight");
+                Check(SurfaceCache.DrawTrans(iconArea, *reference, *icon, short(0xf81f)), "list icon");
+            }
+            for (int row : {0, 1}) {
+                OwnerDraw::PrintTextFixedLength(OwnerDraw::PrimaryTextColor, font, Rect(15, 5 + 21 * row, 65, 21),
+                    row == selection ? L"First" : L"Other", 5, 0, 0, reference.get(), 0);
+                OwnerDraw::PrintTextFixedLength(OwnerDraw::DisabledTextColor, font, Rect(89, 5 + 21 * row, 67, 21),
+                    L"\u4e2d\u6587", 2, 0, 0, reference.get(), 0);
+            }
+        }, selection != 0);
+    }
+    const HWND drop = reinterpret_cast<HWND>(79);
+    paint.Reset();
+    paint.Fill({0, 0, 320, 64}, 0x48f7);
+    Check(layer.Set_Paint(context, settings, drop, paint, MenuPlane::Drop), "dropdown upload");
+    ComparePixels(device, context, frame, layer, logical, {523, 147}, settings, covered, MenuPaintDrawn,
+        [](POINT) { return 0x48f7; }, MenuPlane::Drop);
+    Check(layer.Remove(drop), "close dropdown");
+    std::puts("PASS multi-column rows, selections, icons, dropdown and tooltip occlusion");
     const HWND tip = reinterpret_cast<HWND>(78);
     constexpr RECT tooltipCover[2]{{10, 12, 65, 36}, {125, 5, 182, 27}};
     paint.Reset();

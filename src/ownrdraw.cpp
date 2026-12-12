@@ -5879,6 +5879,10 @@ HWND YR::Display::Active_Game_Menu(RECT (&occlusion)[2]) noexcept
 	}
 	if (OwnerDraw::ComboDropActiveDropHwnd) {
 		Get_Display_Rect(OwnerDraw::ComboDropActiveDropHwnd, &occlusion[0]);
+		const auto *drop = Find_Data(OwnerDraw::ComboDropActiveDropHwnd);
+		if (drop && reinterpret_cast<UINT_PTR>(drop->attachedWindow) > 1) {
+			occlusion[0].right += drop->scrollBarWidth;
+		}
 	}
 	if (ODTooltip.isActive && !ODTooltip.isHidden && !MenuTooltipActive) {
 		const Rect &bounds = ODTooltip.bounds;
@@ -11979,6 +11983,10 @@ static inline void Play_Static_Movie(OwnerDraw::WinData *data, HWND window, char
 // FUNCTION: GAMEMD 0x0060D540
 LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
+#if defined(YR_X64_DX11)
+	Remove_Menu_Item_On_Window_Change(window, message, wparam, lparam);
+	if (message == WM_NCDESTROY) YR::Display::Remove_Game_Menu_Item(window);
+#endif
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	static HBRUSH solid_brush = CreateSolidBrush(0x306030);
 #endif
@@ -12200,6 +12208,17 @@ LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WP
 		src.Y = rect.top - parent_rect.top;
 		src.Width = client.right;
 		src.Height = client.bottom;
+#if defined(YR_X64_DX11)
+		auto drawDrop = [&](YR::Display::MenuPaint *paint) {
+		if (paint) {
+			// This window copies only dest_rect to VisibleSurface. Its
+			// outside bevel is never part of the copied rectangle.
+			YR::Display::Menu_Image(*paint, YR::Display::Menu_Rect(dest_rect),
+				data->cachedSurface ? data->cachedSurface : parent_data->cachedSurface, false,
+				{dest_rect.Width, dest_rect.Height}, data->cachedSurface ? POINT{} : POINT{src.X, src.Y},
+				data->cachedSurface ? -1 : data->alpha);
+		} else {
+#endif
 		if (data->cachedSurface == 0) {
 			Rect dst(0, 0, client.right, client.bottom);
 			BSurface *surface = new BSurface(client.right, client.bottom, 2);
@@ -12235,6 +12254,9 @@ LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WP
 			outer.Width += scrollbar_width;
 			OwnerDraw::DrawBeveledBorder(*AlternateSurface, outer, 2, color);
 		}
+#if defined(YR_X64_DX11)
+		}
+#endif
 		int first = data->ComboDrop.scrollTop;
 		Rect row;
 		for (int index = first; index < item_count; index++) {
@@ -12257,6 +12279,10 @@ LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WP
 				} else {
 					fill_color = ODColorToHiColor(OD_CONTROL_COLOR(ComboSelection, OwnerDraw::ListSelectionFillColor));
 				}
+#if defined(YR_X64_DX11)
+				if (paint) paint->Fill(YR::Display::Menu_Rect(fill), fill_color);
+				else
+#endif
 				AlternateSurface->Fill_Rect(fill, fill_color);
 			}
 			RECT text_rect;
@@ -12277,6 +12303,10 @@ LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WP
 					fill2.Width = width;
 					fill2.Height = item_height;
 					FUN_0072A9E0(&fill2, 2);
+#if defined(YR_X64_DX11)
+					if (paint) paint->Fill(YR::Display::Menu_Rect(fill2), ODColorToHiColor(text_color));
+					else
+#endif
 					AlternateSurface->Fill_Rect(fill2, ODColorToHiColor(text_color));
 				}
 			}
@@ -12291,6 +12321,15 @@ LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WP
 			}
 			OwnerDraw::DrawWideText(AlternateSurface, text, (LTRBStruct *)&text_rect, font, text_color, 4, 12, 0, 0, 0);
 		}
+#if defined(YR_X64_DX11)
+		};
+		if (Try_Menu_Paint(window, Menu_Paint_Dialog(window), AlternateSurface,
+			[&](YR::Display::MenuPaint &paint) { drawDrop(&paint); }, YR::Display::MenuPlane::Drop)) {
+			ValidateRect(window, nullptr);
+			return 0;
+		}
+		drawDrop(nullptr);
+#endif
 		AlternateSurface->Lock();
 		VisibleSurface->Lock();
 		Rect screen(dest_rect);
@@ -13572,11 +13611,36 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 		case WM_PAINT: {
 			call_default = false;
 			BitFont * font = data->Font;
+#if defined(YR_X64_DX11)
+			RECT pending{};
+			const bool update = GetUpdateRect(window, &pending, FALSE) != FALSE;
+			auto drawList = [&](YR::Display::MenuPaint *paint) {
+			if (paint) {
+				auto *owner = Find_Data(parent);
+				RECT parentRect{};
+				Get_Display_Rect(parent, &parentRect);
+				auto *background = data->cachedSurface ? data->cachedSurface : owner ? owner->cachedSurface : nullptr;
+				const POINT position = data->cachedSurface ? POINT{ControlInsetPx, ControlInsetPx}
+					: POINT{content_rect.X - parentRect.left, content_rect.Y - parentRect.top};
+				RECT outer = YR::Display::Menu_Rect(content_rect);
+				YR::Display::Menu_Image(*paint, outer, background, false, {content_rect.Width, content_rect.Height},
+					position, data->cachedSurface ? -1 : data->alpha);
+				InflateRect(&outer, 2, 2);
+				YR::Display::Menu_Bevel(*paint, outer);
+			} else {
+#endif
 			CopyDimmedBackground(content_rect, window, data->alpha);
 			DrawBeveledBorder(*AlternateSurface, content_rect, 2, -1);
+#if defined(YR_X64_DX11)
+			}
+#endif
 			int fill_color = ODColorToHiColor(OD_CONTROL_COLOR(ListSelection, ListSelectionFillColor));
+#if defined(YR_X64_DX11)
+			if (update) {
+#else
 			RECT update_rect;
 			if (GetUpdateRect(window, &update_rect, FALSE)) {
+#endif
 				int count = SendMessage(window, LB_GETCOUNT, 0, 0);
 				LONG style = GetWindowLong(window, GWL_STYLE);
 				int index = SendMessage(window, LB_GETTOPINDEX, 0, 0);
@@ -13596,6 +13660,10 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 								fill.Y = item_rect.top + display_rect.top;
 								fill.Width = item_rect.right - item_rect.left;
 								fill.Height = item_rect.bottom - item_rect.top;
+#if defined(YR_X64_DX11)
+								if (paint) paint->Fill(YR::Display::Menu_Rect(fill), fill_color);
+								else
+#endif
 								AlternateSurface->Fill_Rect(fill, fill_color);
 							}
 							ColumnData * column = NULL;
@@ -13649,9 +13717,19 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 										height = cell->surf->Get_Height();
 										int width = cell->surf->Get_Width();
 										Rect image(column->xPos + item_rect.left + display_rect.left, (item_rect.bottom - item_rect.top - height) / 2 + item_rect.top + display_rect.top, width, height);
+#if defined(YR_X64_DX11)
+										if (paint) {
+											YR::Display::Menu_Image(*paint, YR::Display::Menu_Rect(image), cell->surf,
+												false, {}, {}, -1, 0, 0xf81f);
+										} else
+#endif
 										SurfaceCache.DrawTrans(image, *AlternateSurface, *cell->surf, DSurface::Build_Hicolor_Pixel(0xff, 0, 0xff));
 									}
 								} else if (cell->type == CellData::PING) {
+#if defined(YR_X64_DX11)
+									// The gradient reads earlier, potentially overlapping cells.
+									if (paint) { paint->failed = true; return; }
+#endif
 									Rect bar;
 									bar.X = column->xPos + item_rect.left + display_rect.left;
 									bar.Y = item_rect.top + display_rect.top;
@@ -13691,6 +13769,10 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 								fill.Y = item_rect.top + display_rect.top;
 								fill.Width = item_rect.right - item_rect.left;
 								fill.Height = item_rect.bottom - item_rect.top;
+#if defined(YR_X64_DX11)
+								if (paint) paint->Fill(YR::Display::Menu_Rect(fill), fill_color);
+								else
+#endif
 								AlternateSurface->Fill_Rect(fill, fill_color);
 							}
 							Rect text_rect;
@@ -13703,9 +13785,20 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 					}
 					++index;
 				}
+#if !defined(YR_X64_DX11)
 				ValidateRect(window, &update_rect);
 				if (data->attachedWindow != NULL) InvalidateRect(data->attachedWindow, NULL, FALSE);
+#endif
 			}
+#if defined(YR_X64_DX11)
+			};
+			if (!Try_Menu_Paint(window, Menu_Paint_Dialog(window), AlternateSurface,
+				[&](YR::Display::MenuPaint &paint) { drawList(&paint); })) drawList(nullptr);
+			if (update) {
+				ValidateRect(window, &pending);
+				if (data->attachedWindow) InvalidateRect(data->attachedWindow, NULL, FALSE);
+			}
+#endif
 			break;
 		}
 

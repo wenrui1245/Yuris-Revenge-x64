@@ -16,6 +16,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "dialog_data.h"
 #include "dialog_paint_budget.h"
+#include "display/trackbar_layout.h"
 #include "window_data.h"
 
 void Trace_Startup(char const *stage, HRESULT result);
@@ -8806,7 +8807,9 @@ LRESULT CALLBACK OwnerDraw::TrackBarHandler(HWND window, UINT message, WPARAM wp
 	RECT display_rect;
 	GetClientRect(window, &client_rect);
 	Get_Display_Rect(window, &display_rect);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	int number_width = 50;
+#endif
 
 	OwnerDraw::WinData *data = Find_Data(window);
 	if (data == NULL) {
@@ -8818,10 +8821,16 @@ LRESULT CALLBACK OwnerDraw::TrackBarHandler(HWND window, UINT message, WPARAM wp
 	int range = data->TrackBar.range;
 	int value = data->TrackBar.value;
 	int minimum = data->TrackBar.minimum;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	int thumb_pos = data->TrackBar.thumbPos;
+#endif
 	int step = data->TrackBar.step;
 	int show_numbers = data->TrackBar.showNumbers;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A zero-length range is valid after the control has been initialized.
+	if (!range && !step) {
+#else
 	if (!show_numbers) {
 		number_width = 0;
 	}
@@ -8832,6 +8841,7 @@ LRESULT CALLBACK OwnerDraw::TrackBarHandler(HWND window, UINT message, WPARAM wp
 	}
 
 	if (!range) {
+#endif
 		WNDPROC proc = NULL;
 		WNDPROC *found = NULL;
 		if (OwnerDraw::DialogProcs.getPointer(window, &found) && found) {
@@ -8842,12 +8852,14 @@ LRESULT CALLBACK OwnerDraw::TrackBarHandler(HWND window, UINT message, WPARAM wp
 		minimum = CallWindowProc(proc, window, TBM_GETRANGEMIN, 0, 0);
 		range -= minimum;
 		value = CallWindowProc(proc, window, TBM_GETPOS, 0, 0) - minimum;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		thumb_pos = value * slider_width / range;
 		if (!range) {
 			range = 100;
 		}
 
 		data->TrackBar.thumbPos = thumb_pos;
+#endif
 		data->TrackBar.range = range;
 		data->TrackBar.value = value;
 		data->TrackBar.minimum = minimum;
@@ -8856,11 +8868,28 @@ LRESULT CALLBACK OwnerDraw::TrackBarHandler(HWND window, UINT message, WPARAM wp
 	}
 
 	if (!step) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		number_width = 50;
+#endif
 		step = 1;
 		show_numbers = 1;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// OD_SUBCLASSED can set the position before Resize_Dialogs changes the width.
+	// Paint and button hit testing must both use the final client coordinates.
+	const YR::Display::TrackBarLayout layout(client_rect.right - client_rect.left, show_numbers != 0);
+	const int number_width = layout.numberWidth;
+	if (dragging) {
+		POINT point;
+		if (GetCursorPos(&point) && ScreenToClient(window, &point)) {
+			const int idx = layout.IndexAt(point.x, range);
+			value = step * ((minimum + idx) / step) - minimum;
+		}
+	}
+	const LONG grip_left = client_rect.left + layout.ThumbOffset(value, range) + 1;
+	const LONG grip_right = grip_left + YR::Display::TrackBarLayout::GripWidth;
+#else
 	LONG grip_left;
 	LONG grip_right;
 	if (!dragging) {
@@ -8889,6 +8918,7 @@ LRESULT CALLBACK OwnerDraw::TrackBarHandler(HWND window, UINT message, WPARAM wp
 		grip_left = thumb_pos + 1;
 		grip_right = grip_left + 12;
 	}
+#endif
 
 	switch (message) {
 		case WM_NCHITTEST:
@@ -9048,6 +9078,10 @@ LRESULT CALLBACK OwnerDraw::TrackBarHandler(HWND window, UINT message, WPARAM wp
 						dragging = 1;
 					}
 				} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					const int idx = layout.IndexAt(xpos, range);
+					value = step * ((minimum + idx) / step) - minimum;
+#else
 					int x = xpos - 6;
 					if (x < 1) {
 						x = 1;
@@ -9064,6 +9098,7 @@ LRESULT CALLBACK OwnerDraw::TrackBarHandler(HWND window, UINT message, WPARAM wp
 
 					value = step * ((minimum + idx) / step) - minimum;
 					thumb_pos = value * slider_width / range;
+#endif
 				}
 			}
 			break;
@@ -9077,13 +9112,23 @@ LRESULT CALLBACK OwnerDraw::TrackBarHandler(HWND window, UINT message, WPARAM wp
 				value = lparam - minimum;
 			}
 			play_click = false;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			thumb_pos = value * slider_width / range;
+#endif
 			break;
 
 		case TBM_SETRANGE: {
 			minimum = LOWORD(lparam);
 			int maximum = HIWORD(lparam);
 			range = maximum - minimum;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (range <= 0) {
+				range = 0;
+				value = 0;
+				play_click = false;
+				break;
+			}
+#endif
 			if (value > range) {
 				value = range;
 			}
@@ -9091,7 +9136,9 @@ LRESULT CALLBACK OwnerDraw::TrackBarHandler(HWND window, UINT message, WPARAM wp
 				value = minimum;
 			}
 			play_click = false;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			thumb_pos = value * slider_width / range;
+#endif
 			break;
 		}
 
@@ -9100,6 +9147,9 @@ LRESULT CALLBACK OwnerDraw::TrackBarHandler(HWND window, UINT message, WPARAM wp
 			break;
 
 		case OD_TRACKNUMBERS:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (show_numbers != lparam) InvalidateRect(window, NULL, FALSE);
+#endif
 			show_numbers = lparam;
 			break;
 
@@ -9115,7 +9165,9 @@ LRESULT CALLBACK OwnerDraw::TrackBarHandler(HWND window, UINT message, WPARAM wp
 
 	data->TrackBar.result = message_result;
 	data->TrackBar.dragging = dragging;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	data->TrackBar.thumbPos = thumb_pos;
+#endif
 	data->TrackBar.range = range;
 	data->TrackBar.value = value;
 	data->TrackBar.minimum = minimum;

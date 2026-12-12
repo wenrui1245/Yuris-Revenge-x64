@@ -6,6 +6,12 @@ procedures. The owner-draw cleanup restores its previous procedure while
 it owns the top of the subclass chain. An explicit cleanup retains the old
 handler state if a later subclass is still installed.
 
+The x64 options dialog sets slider values before it resizes the controls.
+Track bars derive the grip from the current client width and value on each
+paint or pointer event. Numeric sliders reserve 50 pixels for the readout.
+The `yr_trackbar_layout_check` test in `modern/display/window_check` covers
+both layouts, including a resize after setting the value.
+
 ## Verify with hidden test windows
 
 Run from the repository root in an x64 Visual Studio Developer PowerShell.

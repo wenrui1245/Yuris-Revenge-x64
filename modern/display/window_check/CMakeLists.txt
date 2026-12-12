@@ -16,3 +16,7 @@ target_compile_features(yr_window_presentation_check PRIVATE cxx_std_20)
 target_compile_definitions(yr_window_presentation_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(yr_window_presentation_check PRIVATE d3d11 dxgi d3dcompiler user32)
 add_test(NAME yr_window_presentation_check COMMAND yr_window_presentation_check)
+
+add_executable(yr_trackbar_layout_check trackbar_layout_check.cpp)
+target_compile_features(yr_trackbar_layout_check PRIVATE cxx_std_20)
+add_test(NAME yr_trackbar_layout_check COMMAND yr_trackbar_layout_check)

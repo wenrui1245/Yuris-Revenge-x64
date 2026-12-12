@@ -6,11 +6,12 @@ namespace YR::Display {
 // The artwork leaves one pixel before the twelve-pixel grip.
 struct TrackBarLayout {
     static constexpr int GripWidth = 12;
+    static constexpr int NumberWidth = 50;
     const int numberWidth;
     const int travel;
 
     constexpr TrackBarLayout(int width, bool numbers)
-        : numberWidth(numbers ? 50 : 0),
+        : numberWidth(numbers ? NumberWidth : 0),
           travel(width > numberWidth + GripWidth + 1 ? width - numberWidth - GripWidth - 1 : 0)
     {}
 

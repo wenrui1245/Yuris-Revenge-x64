@@ -9,13 +9,13 @@
 namespace YR::Display {
 
 enum class MenuItem : unsigned {
-    Decoration, Detail, Difficulty, Scroll, Music, Sound, Voice, Count
+    Decoration, Detail, Difficulty, Scroll, Music, Sound, Voice, Speed, Connection, Count
 };
 
 inline constexpr unsigned MenuTextureLimit = 128;
 inline constexpr unsigned MenuTrackDrawn = 1u << static_cast<unsigned>(MenuItem::Count);
 
-// Unnumbered track, excluding the two-pixel bevel. The thumb starts at
+// Full client area, excluding the two-pixel bevel. The thumb starts at
 // least one pixel into the track. Zero denotes an ordinary artwork draw.
 struct MenuTrack {
     SIZE size;
@@ -23,6 +23,25 @@ struct MenuTrack {
     int backgroundAlpha;
     unsigned light, shadow, middle;
     int gripWidth;
+    int number = -1; // The settings dialogs use 0..10, or no readout.
+    unsigned textColor = 0;
+    int lineHeight = 0;
+    int spacing = 0;
+};
+
+struct MenuTrackImage {
+    SIZE size;
+    const void* pixels;
+    unsigned pitch;
+};
+
+// Borrowed only during upload. A GAME.FNT symbol is a width byte followed
+// by MSB-first rows. The symbol table uses one-based bitmap indices.
+struct MenuNumberArt {
+    MenuTrackImage left, center, right;
+    const std::uint16_t* symbols;
+    const std::uint8_t* bitmaps;
+    int count, symbolBytes, stride, height;
 };
 
 // TrackBarHandler draws the number bevel after the grip, even for the empty
@@ -40,6 +59,8 @@ bool Game_Menu_Enabled() noexcept;
 // borrowed rows and optional 256-entry RGB565 palette before returning.
 bool Menu_Grip_Ready(HWND dialog) noexcept;
 bool Upload_Menu_Grip(HWND dialog, SIZE size, const void* pixels, unsigned pitch);
+bool Menu_Number_Art_Ready(HWND dialog, const void* bitmaps) noexcept;
+bool Upload_Menu_Number_Art(HWND dialog, const MenuNumberArt& art);
 bool Set_Menu_Grip(HWND dialog, HWND control, MenuItem item, RECT area, int disabledAlpha);
 // Omit pixels to move a retained track's grip. A cache miss needs the
 // original local background, before the grip or either bevel is painted.

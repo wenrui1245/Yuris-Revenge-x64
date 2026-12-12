@@ -248,6 +248,19 @@ bool Set_Menu_Grip(HWND dialog, HWND control, MenuItem item, RECT area, int disa
     return display.menu.Set_Grip(dialog, control, item, area, disabledAlpha);
 }
 
+bool Menu_Number_Art_Ready(HWND dialog, const void* bitmaps) noexcept
+{
+    return display.menu.Has_Number_Art(dialog, bitmaps);
+}
+
+bool Upload_Menu_Number_Art(HWND dialog, const MenuNumberArt& art)
+{
+    ID3D11Device* device;
+    ID3D11DeviceContext* context;
+    return display.gpuMenu && display.presenter.Get_Device(device, context)
+        && display.menu.Upload_Number_Art(*context, dialog, art);
+}
+
 bool Set_Menu_Track(HWND dialog, HWND control, MenuItem item, POINT position,
     const MenuTrack& track, int disabledAlpha, const void* pixels, unsigned pitch)
 {

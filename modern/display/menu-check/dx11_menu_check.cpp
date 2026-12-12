@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#if defined(YR_X64_DX11)
+#define INCLUDE_COM
+#include "always.h"
+#endif
 #include "../dx11_frame_renderer.h"
 #include "../dx11_menu_layer.h"
 #include "../trackbar_layout.h"
@@ -121,13 +125,47 @@ void Compare(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRender
 }
 
 constexpr SIZE SettingsSize{800, 600};
-constexpr int TrackPitch = 184;
+constexpr int TrackPitch = 268;
 using Patch = std::array<std::uint16_t, TrackPitch * 22>;
+
+// Independent source images with row padding. Non-consecutive symbols,
+// variable advances and nonzero padding bits exercise the GAME.FNT lookup.
+struct NumberFixture {
+    static constexpr int GlyphHeight = 19, Stride = 3, SymbolBytes = 1 + Stride * GlyphHeight + 2;
+    std::array<std::uint16_t, 8 * 26> left{};
+    std::array<std::uint16_t, 60 * 26> center{};
+    std::array<std::uint16_t, 11 * 26> right{};
+    std::array<std::uint16_t, L'9' + 1> symbols{};
+    std::array<std::uint8_t, 10 * SymbolBytes> bitmaps{};
+
+    NumberFixture()
+    {
+        auto fill = [](auto& image, int start) {
+            for (unsigned i = 0; i < image.size(); ++i) image[i] = std::uint16_t(start + i * 13);
+        };
+        fill(left, 0x257a);
+        fill(center, 0x5543);
+        fill(right, 0xccc1);
+        for (int digit = 0; digit < 10; ++digit) {
+            const int index = (digit * 7 + 3) % 10;
+            symbols[L'0' + digit] = index + 1;
+            auto* glyph = bitmaps.data() + index * SymbolBytes;
+            glyph[0] = std::uint8_t(9 + digit % 4);
+            for (int i = 1; i < SymbolBytes; ++i) glyph[i] = std::uint8_t(i * 19 + 11 * digit);
+        }
+    }
+
+    MenuNumberArt Art(int centerWidth = 7) const
+    {
+        return {{{6, 26}, left.data(), 16}, {{centerWidth, 24}, center.data(), 120},
+            {{9, 21}, right.data(), 22}, symbols.data(), bitmaps.data(), 10, SymbolBytes, Stride, GlyphHeight};
+    }
+};
 
 // CPU oracle follows the original line endpoints and overwrite order,
 // including Draw_Line's reversed horizontal segment for the empty field.
 void PaintTrack(std::vector<std::uint16_t>& frame, POINT origin, const MenuTrack& track,
-    const Patch& patch, int disabledAlpha)
+    const Patch& patch, int disabledAlpha, const MenuNumberArt* art = nullptr)
 {
     auto put = [&](int x, int y, unsigned color) {
         frame[(origin.y + y) * SettingsSize.cx + origin.x + x] = std::uint16_t(color);
@@ -136,6 +174,21 @@ void PaintTrack(std::vector<std::uint16_t>& frame, POINT origin, const MenuTrack
         for (int x = 0; x < track.size.cx; ++x) {
             put(x, y, Dim(patch[y * TrackPitch + x], track.backgroundAlpha));
         }
+    }
+    const int width = track.size.cx, height = track.size.cy;
+    if (art) {
+        auto draw = [&](const MenuTrackImage& image, int left, int w) {
+            const int margin = (std::max)(0L, (image.size.cx - w) / 2);
+            for (int y = 0; y < image.size.cy; ++y) {
+                const auto* row = static_cast<const std::uint16_t*>(image.pixels) + y * image.pitch / 2;
+                for (int x = 0; x < w; ++x) put(left + x, y - 1, row[(margin + x) % image.size.cx]);
+            }
+        };
+        draw(art->center, width - 49, 50);
+        draw(art->left, width - 49, art->left.size.cx);
+        draw(art->right, width + 1 - art->right.size.cx, art->right.size.cx);
+    }
+    for (int y = 0; y < track.size.cy; ++y) {
         for (int x = 0; x < track.gripWidth; ++x) {
             const auto color = Grip[(y * 2 / track.size.cy) * 4 + x * 4 / track.gripWidth];
             put(track.gripLeft + x, y, Dim(color, disabledAlpha));
@@ -154,8 +207,30 @@ void PaintTrack(std::vector<std::uint16_t>& frame, POINT origin, const MenuTrack
             put(l, b, track.middle);
         }
     };
-    bevel(0, track.size.cx);
-    bevel(track.size.cx + 1, -1);
+    bevel(0, art ? width - 50 : width);
+    bevel(art ? width - 48 : width + 1, art ? 48 : -1);
+    if (!art) return;
+
+    // DrawWideText and BitText::DrawText with style 5, then BitFont::Blit
+    // with inclusive clip bounds. Render the decimal string independently.
+    char text[16];
+    std::snprintf(text, sizeof text, "%d", track.number);
+    auto glyph = [&](char digit) { return art->bitmaps + (art->symbols[digit] - 1) * art->symbolBytes; };
+    int advance = 0;
+    for (const char* ch = text; *ch; ++ch) advance += *glyph(*ch) + track.spacing;
+    int left = width - 49 + (49 - advance) / 2;
+    const int top = (height - track.lineHeight) / 2;
+    for (const char* ch = text; *ch; ++ch) {
+        const auto* symbol = glyph(*ch);
+        for (int y = 0; y < art->height; ++y) {
+            if (y + top < 0 || y + top > height) continue;
+            for (int x = 0; x < *symbol; ++x) {
+                const unsigned bits = symbol[1 + y * art->stride + x / 8];
+                if (bits & (0x80u >> (x % 8))) put(left + x, top + y, track.textColor);
+            }
+        }
+        left += *symbol + track.spacing;
+    }
 }
 
 void TestTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRenderer& frame,
@@ -182,8 +257,8 @@ void TestTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRen
     Check(!layer.Set_Track(context, settings, first, MenuItem::Detail, detail, track, -1), "empty track");
     Check(!layer.Set_Track(context, settings, first, MenuItem::Detail, detail, track, -1, patch.data(), 359),
         "short row");
-    Check(!layer.Set_Track(context, settings, first, MenuItem::Music, detail, track, -1, patch.data(), TrackPitch * 2),
-        "numbered slot excluded");
+    Check(!layer.Set_Track(context, settings, first, MenuItem::Count, detail, track, -1, patch.data(), TrackPitch * 2),
+        "invalid slot excluded");
     auto upload = [&](HWND control, MenuItem item, POINT origin) {
         // Different backgrounds also catch accidentally sharing one texture.
         patch[12 * TrackPitch + 64] = std::uint16_t(unsigned(item) * 0x4188u);
@@ -236,7 +311,122 @@ void TestTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRen
         "reused dialog handle requires a new background");
 }
 
+void TestNumberedTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRenderer& frame,
+    HWND settings, HWND modal)
+{
+    Dx11MenuLayer layer;
+    NumberFixture fixture;
+    auto art = fixture.Art();
+    constexpr RECT clear[2]{}, covered[2]{{188, 465, 231, 493}, {440, 470, 528, 500}};
+    const HWND music = reinterpret_cast<HWND>(21), sound = reinterpret_cast<HWND>(22);
+    const HWND voice = reinterpret_cast<HWND>(23), other = reinterpret_cast<HWND>(24);
+    constexpr POINT musicAt{123, 469}, soundAt{269, 469}, voiceAt{416, 469};
+    std::vector<std::uint16_t> expected(SettingsSize.cx * SettingsSize.cy, BaseColor);
+    Check(SUCCEEDED(frame.Upload(device, context, {expected.data(), SettingsSize.cx, SettingsSize.cy,
+        SettingsSize.cx * sizeof(std::uint16_t)})), "numeric settings frame");
+    Patch patch;
+    for (unsigned i = 0; i < patch.size(); ++i) patch[i] = std::uint16_t(i * 139u + 0x8532u);
+    constexpr TrackBarLayout compact(128, true);
+    MenuTrack track{{128, 22}, 1, 80, 0xa5f8, 0x6bd0, 0x84f4, compact.GripWidth, 0, 0xfee0, 17, 1};
+    constexpr unsigned pitch = TrackPitch * sizeof(std::uint16_t);
+    unsigned mask = 0;
+    auto compare = [&](SIZE client, const RECT (&occlusion)[2]) {
+        ComparePixels(device, context, frame, layer, SettingsSize, client, settings, occlusion, mask,
+            [&](POINT p) { return expected[p.y * SettingsSize.cx + p.x]; });
+    };
+    auto paint = [&](HWND window, MenuItem item, POINT pos, int disabled, bool initial) {
+        track.textColor = disabled >= 0 ? 0x7800 : 0xfee0;
+        Check(layer.Set_Track(context, settings, window, item, pos, track, disabled,
+            initial ? patch.data() : nullptr, initial ? pitch : 0), "paint settings track");
+        mask |= MenuTrackDrawn | (1u << unsigned(item));
+        PaintTrack(expected, pos, track, patch, disabled, track.number < 0 ? nullptr : &art);
+    };
+    Check(!layer.Upload_Number_Art(context, settings, art), "art before grip");
+    Check(layer.Upload_Grip(context, settings, {4, 2}, Grip.data(), 8), "numbered grip");
+    Check(!layer.Set_Track(context, settings, music, MenuItem::Music, musicAt, track, -1, patch.data(), pitch),
+        "missing number art");
+    auto invalid = art;
+    invalid.center.pitch = 3;
+    Check(!layer.Upload_Number_Art(context, settings, invalid), "short center row");
+    invalid = art;
+    invalid.symbolBytes = art.height * art.stride;
+    Check(!layer.Upload_Number_Art(context, settings, invalid), "truncated font");
+    invalid = art;
+    invalid.count = 9;
+    Check(!layer.Upload_Number_Art(context, settings, invalid)
+        && !layer.Has_Number_Art(settings, art.bitmaps), "incomplete digit atlas");
+    Check(layer.Upload_Number_Art(context, settings, art) && layer.Has_Number_Art(settings, art.bitmaps)
+        && !layer.Has_Number_Art(modal, art.bitmaps) && !layer.Has_Number_Art(settings, art.bitmaps + 1),
+        "number art recovery and ownership");
+    paint(music, MenuItem::Music, musicAt, -1, true);
+    track.number = 10;
+    track.gripLeft = 1 + compact.ThumbOffset(10, 10);
+    track.backgroundAlpha = -1;
+    paint(sound, MenuItem::Sound, soundAt, DisabledAlpha, true);
+    track.number = 6;
+    track.gripLeft = 1 + compact.ThumbOffset(6, 10);
+    track.backgroundAlpha = 128;
+    paint(voice, MenuItem::Voice, voiceAt, -1, true);
+    compare(SettingsSize, clear);
+    compare({1213, 770}, covered);
+    ComparePixels(device, context, frame, layer, SettingsSize, {400, 300}, modal, clear, 0,
+        [](POINT) { return BaseColor; });
+    compare({640, 480}, clear); // return from modal without repainting
+
+    // Walk all volume levels and cross the one/two digit boundary twice.
+    for (int level : {10, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0}) {
+        const int x = 7 + (level * compact.travel + 10) / 11;
+        track.number = compact.IndexAt(x, 10);
+        Check(track.number == level, "click selects volume");
+        track.gripLeft = 1 + compact.ThumbOffset(track.number, 10);
+        paint(voice, MenuItem::Voice, voiceAt, level == 9 ? DisabledAlpha : -1, false);
+        compare(SettingsSize, clear);
+    }
+    track.number = 11;
+    Check(!layer.Set_Track(context, settings, voice, MenuItem::Voice, voiceAt, track, -1), "unsupported number");
+    track.number = 10;
+    track.gripLeft = 2 + compact.travel;
+    Check(!layer.Set_Track(context, settings, voice, MenuItem::Voice, voiceAt, track, -1), "grip over number");
+    track.gripLeft = 1 + compact.travel;
+    Check(!layer.Upload_Number_Art(context, settings, fixture.Art(57)), "protect live field textures");
+    compare(SettingsSize, clear);
+    Check(layer.Remove(voice) && !layer.Set_Track(context, settings, voice, MenuItem::Voice, voiceAt, track, -1),
+        "hidden volume needs fresh background");
+    Check(layer.Remove(settings) && !layer.Has_Number_Art(settings, art.bitmaps), "clear digit atlas");
+
+    // Wider sound and pause controls, centered crop of oversized artwork,
+    // clipped text and a no-number speed slider in the same layer.
+    art = fixture.Art(57);
+    Check(layer.Upload_Grip(context, settings, {4, 2}, Grip.data(), 8)
+        && layer.Upload_Number_Art(context, settings, art), "reopen settings");
+    expected.assign(expected.size(), BaseColor);
+    mask = 0;
+    track.size = {263, 22};
+    track.gripLeft = 1 + TrackBarLayout(263, true).travel;
+    track.lineHeight = 27;
+    track.spacing = 2;
+    paint(sound, MenuItem::Sound, {235, 98}, -1, true);
+    track.size = {210, 18};
+    track.gripLeft = 1;
+    track.number = 3;
+    track.lineHeight = 15;
+    paint(other, MenuItem::Connection, {201, 221}, DisabledAlpha, true);
+    track.number = -1;
+    track.gripLeft = 1 + TrackBarLayout(210, false).travel;
+    paint(voice, MenuItem::Speed, {201, 257}, -1, true);
+    compare(SettingsSize, clear);
+    compare({1365, 768}, clear);
+    layer = {};
+    Check(!layer.Has_Number_Art(settings, art.bitmaps) && !layer.Has_Items(), "device reset clears art");
+    Check(layer.Upload_Grip(context, settings, {4, 2}, Grip.data(), 8)
+        && layer.Upload_Number_Art(context, settings, art), "restore art after device reset");
+}
+
 } // namespace
+
+#if defined(YR_X64_DX11)
+#include "menu_track_resources.inc"
+#endif
 
 int main(int argc, char** argv)
 {
@@ -309,5 +499,10 @@ int main(int argc, char** argv)
     layer.Remove(settings);
     Check(!layer.Owner() && !layer.Has_Grip(settings), "remove dialog");
     TestTracks(*device.Get(), *context.Get(), frame, settings, mainMenu);
+    TestNumberedTracks(*device.Get(), *context.Get(), frame, settings, mainMenu);
+#if defined(YR_X64_DX11)
+    Check(argc == 3, "MIX directory");
+    TestOriginalTracks(*device.Get(), *context.Get(), frame, settings, grip, argv[2]);
+#endif
     std::puts("DX11 menu composition passed");
 }

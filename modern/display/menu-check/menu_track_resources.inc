@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Optional off-screen comparison with the game's resource and drawing code.
+#include "bitfont.h"
+#include "cd.h"
+#include "dsurface.h"
+#include "ini.h"
+#include "mixfile.h"
+#include "ownrdraw.h"
+#include "pk.h"
+#include "ramfile.h"
+#include "srfcache.h"
+
+#include <string>
+
+extern const char Keys[];
+void ODInitMasks();
+int ODColorToHiColor(COLORREF color);
+void __fastcall ODFillRectTrans(Rect*, Surface*, unsigned short, int);
+namespace OwnerDraw {
+extern int BevelLightColor, BevelShadowColor, PrimaryTextColor, DisabledTextColor, DisabledOverlayAlpha;
+void DrawBeveledBorder(Surface&, const Rect&, int, int);
+int __fastcall DrawWideText(Surface*, const wchar_t*, LTRBStruct*, BitFont*, unsigned, int, int, int, int, int);
+}
+
+namespace {
+struct TrackColors : DSurface {
+    static void Init()
+    {
+        RedRight = 11;
+        RedLeft = 3;
+        GreenRight = 5;
+        GreenLeft = 2;
+        BlueRight = 0;
+        BlueLeft = 3;
+        PrimaryColorMode = COLORMODE_565;
+        ODInitMasks();
+        OwnerDraw::Initialize();
+    }
+};
+
+void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRenderer& frame,
+    HWND settings, HWND volume, const std::string& dir)
+{
+    CD::Override_Swap(true);
+    RAMFileClass keys(const_cast<char*>(Keys), static_cast<int>(std::strlen(Keys)));
+    INIClass ini;
+    ini.Load(keys);
+    const auto key = ini.Get_PKey(true);
+    MixFileClass langmd((dir + "/LANGMD.MIX").c_str(), &key), language((dir + "/LANGUAGE.MIX").c_str(), &key);
+    MixFileClass md((dir + "/RA2MD.MIX").c_str(), &key), ra2((dir + "/RA2.MIX").c_str(), &key);
+    MixFileClass cachemd("CACHEMD.MIX", &key), cache("CACHE.MIX", &key);
+    MixFileClass localmd("LOCALMD.MIX", &key), local("LOCAL.MIX", &key);
+    TrackColors::Init();
+    BitText text;
+    BitText::Instance = &text;
+    auto* font = BitFont::Instance;
+    Check(font && font->InternalPTR, "GAME.FNT");
+    const auto& f = *font->InternalPTR;
+    std::printf("GAME.FNT stride %d, height %d, line %d\n", f.Stride, f.FontHeight, font->field_1C);
+    auto image = [](const char* name) {
+        Check(SurfaceCache.CachePCX(name), name);
+        auto* pcx = SurfaceCache.GetSurface(name);
+        Check(pcx && pcx->Bytes_Per_Pixel() == 2, name);
+        std::printf("%s %d x %d\n", name, pcx->Get_Width(), pcx->Get_Height());
+        return pcx;
+    };
+    auto* grip = image("trakgrip.pcx");
+    auto* left = image("trofl.pcx");
+    auto* center = image("trofm.pcx");
+    auto* right = image("trofr.pcx");
+    auto borrow = [](Surface* s) -> MenuTrackImage {
+        return {{s->Get_Width(), s->Get_Height()}, s->Lock(), unsigned(s->Stride())};
+    };
+    Dx11MenuLayer layer;
+    const auto source = borrow(grip);
+    Check(layer.Upload_Grip(context, settings, source.size, source.pixels, source.pitch), "original grip");
+    grip->Unlock();
+    Check(layer.Upload_Number_Art(context, settings, {borrow(left), borrow(center), borrow(right),
+        f.SymbolTable, reinterpret_cast<const std::uint8_t*>(f.Bitmaps), f.Count, f.SymbolDataSize,
+        f.Stride, f.FontHeight}), "original number field");
+    right->Unlock();
+    center->Unlock();
+    left->Unlock();
+
+    constexpr SIZE logical{320, 64};
+    constexpr RECT clear[2]{};
+    constexpr int x = 21, y = 15;
+    constexpr unsigned mask = MenuTrackDrawn | (1u << unsigned(MenuItem::Music));
+    std::unique_ptr<DSurface> reference(DSurface::Create_Memory_Surface(logical.cx, logical.cy));
+    std::vector<std::uint16_t> base(logical.cx * logical.cy, BaseColor);
+    Check(reference && SUCCEEDED(frame.Upload(device, context, {base.data(), logical.cx, logical.cy,
+        logical.cx * sizeof(std::uint16_t)})), "original frame");
+    const unsigned light = OwnerDraw::BevelLightColor, shadow = OwnerDraw::BevelShadowColor;
+    const unsigned mid = (light & shadow) + (((light ^ shadow) & 0xfefefe) >> 1);
+    for (SIZE size : {SIZE{128, 22}, SIZE{263, 21}}) {
+        const int w = size.cx, h = size.cy;
+        // Switch OD_TRACKNUMBERS at both ends without replacing the control.
+        for (int value = -1; value <= 11; ++value) {
+            const bool numbered = value >= 0 && value <= 10;
+            const TrackBarLayout layout(w, numbered);
+            const int offset = 1 + layout.ThumbOffset(numbered ? value : (value < 0 ? 0 : 6), numbered ? 10 : 6);
+            const int disabled = value % 2 ? OwnerDraw::DisabledOverlayAlpha : -1;
+            const unsigned color = disabled >= 0 ? OwnerDraw::DisabledTextColor : OwnerDraw::PrimaryTextColor;
+            const MenuTrack track{size, offset, 64, unsigned(ODColorToHiColor(light)), unsigned(ODColorToHiColor(shadow)),
+                unsigned(ODColorToHiColor(mid)), 12, numbered ? value : -1,
+                unsigned(ODColorToHiColor(color)), font->field_1C, font->State_2C};
+            Check(layer.Set_Track(context, settings, volume, MenuItem::Music, {x, y}, track, disabled,
+                value == -1 ? base.data() : nullptr, logical.cx * 2), "original track");
+
+            // Use the same surface operations as the fallback in TrackBarHandler.
+            Check(reference->Fill(BaseColor), "reset reference");
+            Rect client(x, y, w, h);
+            ODFillRectTrans(&client, reference.get(), 0, 64);
+            if (numbered) {
+                Check(SurfaceCache.Draw(Rect(x + w - 49, y - 1, 50, center->Get_Height()), *reference, *center),
+                    "reference tiles");
+                auto blit = [&](int dst, Surface* piece) {
+                    Check(reference->Blit_From(Rect(dst, y - 1, piece->Get_Width(), piece->Get_Height()),
+                        *piece, piece->Get_Rect()), "reference caps");
+                };
+                blit(x + w - 49, left);
+                blit(x + w + 1 - right->Get_Width(), right);
+            }
+            Rect thumb(x + offset, y, 12, h);
+            Check(reference->Blit_From(thumb, *grip, grip->Get_Rect()), "reference grip");
+            if (disabled >= 0) ODFillRectTrans(&thumb, reference.get(), 0, disabled);
+            OwnerDraw::DrawBeveledBorder(*reference, Rect(x, y, w - layout.numberWidth, h), 2, 0);
+            const int field = numbered ? 48 : -1;
+            OwnerDraw::DrawBeveledBorder(*reference, Rect(x + w - field, y, field, h), 2, 0);
+            if (numbered) {
+                wchar_t number[8];
+                swprintf_s(number, L"%d", value);
+                LTRBStruct clip{x + w - 49, y, x + w, y + h};
+                OwnerDraw::DrawWideText(reference.get(), number, &clip, font, color, 5, 12, 0, 0, 0);
+            }
+            const auto* pixels = static_cast<const std::uint16_t*>(reference->Lock());
+            Check(pixels != nullptr, "lock CPU reference");
+            const int stride = reference->Stride() / 2;
+            ComparePixels(device, context, frame, layer, logical, value % 2 ? SIZE{533, 127} : logical,
+                settings, clear, mask, [&](POINT p) { return pixels[p.y * stride + p.x]; });
+            reference->Unlock();
+        }
+    }
+    BitText::Instance = nullptr;
+    std::puts("PASS original settings resources and software renderer, 26 track states");
+}
+} // namespace

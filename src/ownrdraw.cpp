@@ -5821,14 +5821,25 @@ void __fastcall WideToCharString(char * dest, wchar_t const * src, int count);
 bool __fastcall Is_Web_Browser_Visible(void);
 
 #if defined(YR_X64_DX11)
+// Pause_Scenario leaves ScenarioActive set. Only these settings dialogs
+// can submit tracks over the paused frame, never the tactical HUD.
+static bool Is_Pause_Slider_Dialog(int id)
+{
+	return id == IDD_OPT_CTRL_GAME_MP || id == IDD_OPT_CTRL_GAME_SP
+		|| id == IDD_SOUND_OPTIONS_DIALOG || id == 255; // Internet game controls
+}
+
 HWND YR::Display::Active_Game_Menu(RECT (&occlusion)[2]) noexcept
 {
 	HWND dialog = WS_Top_Window();
-	if (!dialog || ScenarioActive || !IsWindowVisible(dialog) || Is_Web_Browser_Visible()) return nullptr;
+	if (!dialog || !IsWindowVisible(dialog) || Is_Web_Browser_Visible()) return nullptr;
+	const int id = WS_Top_Window_ID();
+	if (ScenarioActive && !Is_Pause_Slider_Dialog(id)) return nullptr;
 	// The first child paints precede the opening slide. Only the right
 	// panel is presented until DefaultHandler copies the settings page.
 	// During the closing slide the settings background is already visible.
-	if (WS_Top_Window_ID() == IDD_OPT_MAIN && !IsWindowEnabled(dialog)) {
+	if ((id == IDD_OPT_MAIN || id == IDD_SOUND_OPTIONS_DIALOG_LITE || Is_Pause_Slider_Dialog(id))
+		&& !IsWindowEnabled(dialog)) {
 		const auto *data = Find_Data(dialog);
 		if (data && data->animState == 2 && !data->HasFadeAnimation) return nullptr;
 	}
@@ -5842,9 +5853,9 @@ HWND YR::Display::Active_Game_Menu(RECT (&occlusion)[2]) noexcept
 	return dialog;
 }
 
-static HWND Menu_Paint_Dialog(HWND control)
+static HWND Menu_Paint_Dialog(HWND control, bool pauseSlider = false)
 {
-	if (!YR::Display::Game_Menu_Enabled() || !GameInFocus || ScenarioActive || !VisibleSurface
+	if (!YR::Display::Game_Menu_Enabled() || !GameInFocus || (ScenarioActive && !pauseSlider) || !VisibleSurface
 		|| !static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()) return nullptr;
 	HWND dialog = GetParent(control);
 	if (!dialog || dialog != WS_Top_Window() || !IsWindowEnabled(dialog)
@@ -8907,6 +8918,8 @@ static YR::Display::MenuItem Menu_Slider_Item(HWND control)
 		case IDC_MUSIC_VOLUME: return MenuItem::Music;
 		case IDC_SOUND_VOLUME: return MenuItem::Sound;
 		case IDC_VOICE_VOLUME: return MenuItem::Voice;
+		case IDC_GAME_SPEED_SLIDER: return MenuItem::Speed;
+		case 1007: return MenuItem::Connection; // Internet game controls (dialog 255)
 		default: return MenuItem::Count;
 	}
 }
@@ -8922,15 +8935,45 @@ static bool Upload_Menu_Grip_Image(HWND dialog, Surface &image)
 	return uploaded;
 }
 
-static bool Try_Draw_Menu_Track(HWND control, const OwnerDraw::WinData &data, const Rect &rect,
-	int gripLeft, int disabledAlpha)
+static bool Prepare_Menu_Number_Art(HWND dialog, const BitFont &font)
 {
 	using namespace YR::Display;
-	const HWND dialog = Menu_Paint_Dialog(control);
-	if (!dialog || WS_Top_Window_ID() != IDD_OPT_MAIN || ODRComponentMask != 0xf800
+	const auto *source = font.InternalPTR;
+	if (!source || font.field_18 != source->Stride) return false;
+	if (Menu_Number_Art_Ready(dialog, source->Bitmaps)) return true;
+
+	// Borrow the three original PCXs for the synchronous resource upload.
+	// Subsequent values need only a number and font metrics.
+	struct LockedImage {
+		Surface *surface;
+		MenuTrackImage image{};
+
+		explicit LockedImage(const char *name) : surface(SurfaceCache.GetSurface(name, NULL))
+		{
+			if (surface && surface->Bytes_Per_Pixel() == 2 && surface->Stride() > 0) {
+				image = {{surface->Get_Width(), surface->Get_Height()}, surface->Lock(), unsigned(surface->Stride())};
+			}
+		}
+		~LockedImage() { if (image.pixels) surface->Unlock(); }
+	};
+	const LockedImage left("trofl.pcx"), center("trofm.pcx"), right("trofr.pcx");
+	return Upload_Menu_Number_Art(dialog, {left.image, center.image, right.image, source->SymbolTable,
+		reinterpret_cast<const std::uint8_t *>(source->Bitmaps), source->Count, source->SymbolDataSize,
+		source->Stride, source->FontHeight});
+}
+
+static bool Try_Draw_Menu_Track(HWND control, const OwnerDraw::WinData &data, const Rect &rect,
+	int gripLeft, int disabledAlpha, bool showNumbers, int number)
+{
+	using namespace YR::Display;
+	const int id = WS_Top_Window_ID();
+	const bool pauseSlider = Is_Pause_Slider_Dialog(id);
+	if (!pauseSlider && id != IDD_OPT_MAIN && id != IDD_SOUND_OPTIONS_DIALOG_LITE) return false;
+	const HWND dialog = Menu_Paint_Dialog(control, pauseSlider);
+	if (!dialog || ODRComponentMask != 0xf800
 		|| ODGComponentMask != 0x07e0 || ODBComponentMask != 0x001f) return false;
 	const MenuItem item = Menu_Slider_Item(control);
-	if (item < MenuItem::Detail || item > MenuItem::Scroll) return false;
+	if (item == MenuItem::Count) return false;
 	if (!Menu_Grip_Ready(dialog)) {
 		Surface *image = SurfaceCache.GetSurface("trakgrip.pcx", NULL);
 		if (!image || !Upload_Menu_Grip_Image(dialog, *image)) return false;
@@ -8942,9 +8985,16 @@ static bool Try_Draw_Menu_Track(HWND control, const OwnerDraw::WinData &data, co
 	const unsigned shadow = OwnerDraw::BevelShadowColor;
 	const unsigned middle = (light & shadow) + (((light ^ shadow) & 0xfefefe) >> 1);
 	const POINT position{rect.X, rect.Y};
-	const MenuTrack track{{rect.Width, rect.Height}, gripLeft, data.cachedSurface ? -1 : data.alpha,
+	MenuTrack track{{rect.Width, rect.Height}, gripLeft, data.cachedSurface ? -1 : data.alpha,
 		unsigned(ODColorToHiColor(light)), unsigned(ODColorToHiColor(shadow)), unsigned(ODColorToHiColor(middle)),
 		TrackBarLayout::GripWidth};
+	if (showNumbers) {
+		if (number < 0 || number > 10 || !data.Font || !Prepare_Menu_Number_Art(dialog, *data.Font)) return false;
+		track.number = number;
+		track.textColor = ODColorToHiColor(disabledAlpha >= 0 ? OwnerDraw::DisabledTextColor : OwnerDraw::PrimaryTextColor) & 0xffff;
+		track.lineHeight = data.Font->field_1C;
+		track.spacing = data.Font->State_2C;
+	}
 	if (Set_Menu_Track(dialog, control, item, position, track, disabledAlpha)) return true;
 
 	// Borrow only the untouched patch under this control on the first paint.
@@ -9142,9 +9192,10 @@ LRESULT CALLBACK OwnerDraw::TrackBarHandler(HWND window, UINT message, WPARAM wp
 			LONG style = GetWindowLong(window, GWL_STYLE);
 
 #if defined(YR_X64_DX11)
-			if (!show_numbers && disp_rect.Width == client_rect.right && disp_rect.Height == client_rect.bottom
+			if (disp_rect.Width == client_rect.right && disp_rect.Height == client_rect.bottom
 				&& Try_Draw_Menu_Track(window, *data, disp_rect, grip_left,
-					(style & WS_DISABLED) ? OwnerDraw::DisabledOverlayAlpha : -1)) {
+					(style & WS_DISABLED) ? OwnerDraw::DisabledOverlayAlpha : -1,
+					show_numbers != 0, show_numbers ? step * ((minimum + value) / step) : 0)) {
 				ValidateRect(window, NULL);
 				break;
 			}

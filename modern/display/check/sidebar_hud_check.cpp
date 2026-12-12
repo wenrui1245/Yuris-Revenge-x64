@@ -1226,6 +1226,109 @@ bool Check_Range_Rays(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
     return ok;
 }
 
+bool Check_Credit_Glyphs(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
+    PaletteClass& palette)
+{
+    constexpr int w = 168, h = 64;
+    const Rect bounds(0, 0, w, h);
+    DSurface side(w, h), visible(w, h), reference(w, h);
+    ZBuffer depth(bounds);
+    ABuffer alpha(bounds);
+    if (!side.Fill(Sidebar) || !reference.Fill(Sidebar) || !visible.Fill(World)) return false;
+    ConvertClass ui(palette, palette, side, 1, false);
+    struct Strip {
+        SHPFile file{};
+        std::array<unsigned char, 168 * 32> pixels{};
+        Strip(short height, unsigned char index)
+        {
+            auto& frame = file.Frames[0];
+            file.Count = 1;
+            file.Width = frame.Width = 168;
+            file.Height = frame.Height = height;
+            frame.Offset = sizeof(file);
+            pixels.fill(index);
+        }
+        const ShapeSet* Get() const { return reinterpret_cast<const ShapeSet*>(&file); }
+    } credits(16, 1), header(32, 2);
+    unsigned char glyph[49]{5};
+    glyph[1 + 12 * 3] = 0xf8;
+    glyph[1 + 13 * 3] = 0x38; // Ink immediately above the header.
+    OverlayFont font;
+    font.data = {20, 3, 16, 17, 1, sizeof(glyph), font.symbols, reinterpret_cast<char*>(glyph), 1};
+    font.field_18 = font.data.Stride;
+    font.field_1C = font.data.Lines;
+    font.SetClipMode(true);
+    font.SetColor(0xffe0);
+    BitText text;
+    DepthBuffer = &depth;
+    AlphaBuffer = &alpha;
+    SidebarSurface = &side;
+    VisibleSurface = &visible;
+    batch.frameActive = true;
+    std::vector<unsigned> base(w*h), expected(w*h);
+    using Panel = SidebarPanelScope;
+    const auto frame = [&](Panel::Part part, int clip, int y, unsigned char penultimate,
+                           unsigned char last, bool redrawHeader, unsigned compared) {
+        glyph[1 + 14 * 3] = penultimate;
+        glyph[1 + 15 * 3] = last;
+        const auto paint = [&](Surface& target) {
+            Panel panel(part);
+            // TabClass and CreditClass both draw the same backing SHP.
+            Draw_Shape(target, ui, credits.Get(), 0, {0, 0}, bounds);
+            Draw_Shape(target, ui, credits.Get(), 0, {0, 0}, bounds);
+            font.Bounds = {72 + clip, 0, w - 1, h - 1};
+            text.Print(&font, &target, clip ? L"0" : L"0000", 72, y, 0, 0);
+        };
+        paint(reference);
+        paint(side);
+        if (redrawHeader) {
+            Draw_Shape(reference, ui, header.Get(), 0, {0, 16}, bounds);
+            if (!Queue_Radar_Part(side, ui, header.Get(), 0, {0, 16}, true)) return false;
+        }
+        SurfaceWork work;
+        surfaceWork = &work;
+        const bool copied = Blit_Sidebar_Hud(visible, bounds, side, bounds);
+        surfaceWork = nullptr;
+        if (!copied || !sidebarCopy.pending || !sidebarCopy.pass || work.blit.calls ||
+            work.visibleCopy.pixels != compared) {
+            std::fprintf(stderr, "Credit panel %u y=%d tail=%02x%02x compared %zu, expected %u.\n",
+                unsigned(part), y, penultimate, last, work.visibleCopy.pixels, compared);
+            return false;
+        }
+        std::vector<SpriteRasterCommand> commands;
+        std::vector<SpriteRasterRow> rows;
+        std::vector<unsigned> bytes, tables;
+        sidebarCopy.pass->Publish({0, 0}, commands, rows, bytes, tables);
+        SpriteLockScope suppress(&visible);
+        return Read(reference, expected) && Read(visible, base) &&
+            Compare(device, context, raster, {w, h, base, {}, commands, rows, bytes, tables}, expected);
+    };
+    bool ok = frame(Panel::Credits, 0, 2, 0, 0, true, w*h) &&
+        frame(Panel::Credits, 0, 2, 0, 0, false, 0) &&
+        frame(Panel::Credits, 2, 2, 0x80, 0x01, false, 0) && // clipped/padding bits
+        frame(Panel::Credits, 2, 2, 0x20, 0, false, w*48) &&
+        frame(Panel::Credits, 0, 1, 0, 0, true, 0) &&
+        frame(Panel::Credits, 0, 1, 0, 0, false, 0) &&
+        frame(Panel::Credits, 0, 2, 0, 0x08, false, w*48) &&
+        frame(Panel::Credits, 0, 2, 0, 0, true, 0) &&
+        frame(Panel::Credits, 0, 3, 0, 0, false, w*48) && // taller overflow
+        frame(Panel::Credits, 0, 2, 0, 0, true, 0) &&
+        frame(Panel::Observer, 0, 2, 0, 0, false, w*48);
+    glyph[0] = 9;
+    glyph[1 + 15 * 3 + 1] = 0x80; // A custom digit with ink in its second byte.
+    ok = ok && frame(Panel::Credits, 0, 2, 0, 0, true, 0) &&
+        frame(Panel::Credits, 0, 2, 0, 0, false, w*48);
+    Hide_Sidebar_Hud();
+    const bool replay = ok && Read(visible, base) && base == expected && Read(side, base) && base == expected;
+    batch.frameActive = false;
+    Clear_Batch();
+    VisibleSurface = SidebarSurface = nullptr;
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+    if (replay) std::puts("PASS credits: blank tails compare 0, ink and non-credit glyphs retain 168x48 replay.");
+    return replay;
+}
+
 bool Check_Sidebar_Base(ID3D11Device& device, ID3D11DeviceContext& context)
 {
     constexpr int width = 800, height = 600, side = 168;
@@ -1368,7 +1471,8 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix)
     ConvertClass clocks(clockPalette, clockPalette, *sidebar);
     Dx11SpriteRaster raster;
 
-    if (!Check_Radar_Map(device, context, raster, 269, 233, 0) ||
+    if (!Check_Credit_Glyphs(device, context, raster, uiPalette) ||
+        !Check_Radar_Map(device, context, raster, 269, 233, 0) ||
         !Check_Radar_Map(device, context, raster, 82, 47, 96)) return false;
 
     for (const int copyX : {0, Width - SideWidth}) {

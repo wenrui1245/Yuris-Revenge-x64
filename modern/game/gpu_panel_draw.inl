@@ -1,12 +1,39 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Included by gpu_sprite_batch.cpp inside YR::Display, alongside the retained HUD.
 
-static bool Queue_Panel_Draw(Surface& target, const HudShapeDraw& draw)
+// A credit digit can extend into the radar header by two blank rows.
+// Trim only proven padding before testing overlap and retaining the run.
+static const HudShapeDraw& Credit_Glyph(const HudShapeDraw& glyph, HudShapeDraw& trimmed)
+{
+    if (!sidebarPips || !sidebarPips->panels || sidebarPips->panels->runs.empty()) return glyph;
+    const auto& run = sidebarPips->panels->runs.back();
+    if (!run || run->part != SidebarPanelScope::Credits || run->commands.empty()) return glyph;
+    const auto& background = run->commands.front();
+    if (background.mode != SceneRasterMode::IndexedSprite && background.mode != SceneRasterMode::LitSprite)
+        return glyph;
+    const int height = background.y + background.height - glyph.dest.Y;
+    const int extra = glyph.dest.Height - height;
+    const int bits = glyph.leadSkip + glyph.dest.Width;
+    if (height <= 0 || extra < 1 || extra > 2 || bits > 8) return glyph;
+
+    // Try_Queue_Glyph already advanced the pointer to the clipped first byte.
+    const auto* tail = glyph.pixels + std::size_t(height) * glyph.sourceStride;
+    const unsigned mask = (0xffu >> glyph.leadSkip) & (0xffu << (8 - bits));
+    if ((tail[0] & mask) || (extra == 2 && (tail[glyph.sourceStride] & mask))) return glyph;
+    trimmed = glyph;
+    trimmed.dest.Height = height;
+    return trimmed;
+}
+
+static bool Queue_Panel_Draw(Surface& target, const HudShapeDraw& source)
 {
     auto* scope = SidebarPanelScope::current;
     if (!scope || &target != SidebarSurface || target.Is_Direct_Draw() ||
         DSurface::Get_Primary_Color_Mode() != COLORMODE_565) return false;
     if (sidebarPips && sidebarPips->target != &target) return false;
+    HudShapeDraw trimmed;
+    const auto& draw = source.mode == SceneRasterMode::GlyphMask &&
+        scope->part == SidebarPanelScope::Credits && scope->started ? Credit_Glyph(source, trimmed) : source;
     // Independent overlays publish last. Resolve an older overlapping one
     // before inserting art at its location.
     if (sidebarPips && ((sidebarPips->shapes && sidebarPips->shapes->Hits_Controls(draw.dest)) ||

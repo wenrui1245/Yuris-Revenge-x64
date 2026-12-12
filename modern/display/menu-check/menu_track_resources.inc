@@ -935,15 +935,17 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
         edit[size.cy * stride - 1] ^= 1;
         Check(screen->Unlock() && fullCopy() == 2, "two distant changes in a single menu copy");
         verify(false);
-        Check(screen->Fill(0), "blank menu");
-        fullCopy();
+        Check(screen->Fill(0) && !fullCopy(), "blank menu clear");
         verify(false);
         Check(!fullCopy(), "unchanged blank menu uploaded");
+        Check(screen->Fill_Rect(Rect(17, 9, 1, 1), 1) && fullCopy() == 1, "nonzero word after clear");
+        verify(false);
+        Check(screen->Fill(0) && fullCopy() == 1, "small erasure remains local");
         frame.Invalidate_Base();
         Check(fullCopy() == unsigned(area.Size()), "rebuild despite unchanged copy");
         verify(false);
         std::printf("PASS menu %ld x %ld, full-copy pixels repeated 0, covered 1, reveal 0, corners 2, "
-            "blank repeat 0, rebuild %d\n", size.cx, size.cy, area.Size());
+            "blank clear and repeat 0, rebuild %d\n", size.cx, size.cy, area.Size());
         const Rect missing(size.cx, size.cy, 1, 1);
         Check(Copy_Menu_Frame(*visible, *screen, true, strip, strip, &missing, &missing).edges == UINT64_MAX
             && Copy_Menu_Frame(*visible, *screen, true, Rect(0, 0, 1, 1), Rect(0, 0, 2, 2)).edges == UINT64_MAX
@@ -975,6 +977,8 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
     Check(a->Fill_Rect(Rect(34, 6, 1, 1), 0xffff)
         && Copy_Menu_Frame(*b, *a, true, odd, odd).edges == FrameDamage::Region({34, 6, 35, 7}).edges,
         "final scalar pixel");
+    Check(a->Fill(0) && a->Fill_Rect(Rect(33, 6, 1, 1), 1)
+        && !Copy_Menu_Frame(*b, *a, true, odd, odd).Is_Black(), "nonzero scalar tail prevents clear");
     Check(b->Lock() && Copy_Menu_Frame(*b, *a, true, odd, odd).edges == UINT64_MAX && b->Unlock(),
         "nested full copy retains unknown damage");
     FUN_0072EF60();

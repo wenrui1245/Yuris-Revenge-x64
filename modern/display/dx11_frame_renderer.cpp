@@ -179,15 +179,23 @@ HRESULT Dx11FrameRenderer::Upload(ID3D11Device& device, ID3D11DeviceContext& con
         desc.Height = frame.height;
         desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
         desc.Format = DXGI_FORMAT_R16_UNORM;
-        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
 
         ComPtr<ID3D11Texture2D> texture;
         HRESULT result = device.CreateTexture2D(&desc, nullptr, texture.GetAddressOf());
-        if (FAILED(result)) return result;
+        if (FAILED(result)) {
+            // Clearing is optional. Retain the original upload-only path.
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            result = device.CreateTexture2D(&desc, nullptr, texture.ReleaseAndGetAddressOf());
+            if (FAILED(result)) return result;
+        }
         ComPtr<ID3D11ShaderResourceView> view;
         result = device.CreateShaderResourceView(texture.Get(), nullptr, view.GetAddressOf());
         if (FAILED(result)) return result;
 
+        frameClear.Reset();
+        if (desc.BindFlags & D3D11_BIND_RENDER_TARGET)
+            device.CreateRenderTargetView(texture.Get(), nullptr, frameClear.GetAddressOf());
         frameTexture = std::move(texture);
         frameView = std::move(view);
         frameWidth = frame.width;
@@ -222,13 +230,21 @@ HRESULT Dx11FrameRenderer::Upload(ID3D11Device& device, ID3D11DeviceContext& con
         }
         return (box.right - box.left) * (box.bottom - box.top);
     };
-    UINT pixels = upload(partial ? first : RECT{0, 0, LONG(frame.width), LONG(frame.height)});
-    if (partial && damage.second) pixels += upload(second);
+    const bool clear = !replaced && frameClear && damage.Is_Black()
+        && damage.edges == FrameDamage::Black(frame.width, frame.height).edges;
+    UINT pixels = 0;
+    if (clear) {
+        constexpr float black[4]{};
+        context.ClearRenderTargetView(frameClear.Get(), black);
+    } else {
+        pixels = upload(partial ? first : RECT{0, 0, LONG(frame.width), LONG(frame.height)});
+        if (partial && damage.second) pixels += upload(second);
+    }
     if (uploadedPixels) *uploadedPixels = pixels;
     const auto result = device.GetDeviceRemovedReason();
     sourceAddress = SUCCEEDED(result) ? address : 0;
     sourcePitch = frame.pitch;
-    Trace_Gpu_Path("base", replaced ? "surface" : partial ? "region" : "unknown",
+    Trace_Gpu_Path("base", replaced ? "surface" : clear ? "clear" : partial ? "region" : "unknown",
         0, pixels, result);
     return result;
 }

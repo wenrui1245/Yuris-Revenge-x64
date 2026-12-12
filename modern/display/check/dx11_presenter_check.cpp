@@ -733,6 +733,23 @@ int CheckAllRgb565(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11Devi
     if (!check(pending.Take(), full)) return Fail("Out-of-bounds second rectangle");
     renderer.Invalidate_Base();
     if (!check(corners, full)) return Fail("Rebuild before split upload");
+    std::fill(source.begin(), source.end(), 0);
+    std::fill(expected.begin(), expected.end(), 0xff000000);
+    const auto black = FrameDamage::Black(width, height);
+    if (!check(black, 0) || !check(FrameDamage::Unchanged_Copy(), 0))
+        return Fail("GPU black clear and redraw");
+    source.back() = 0x001f;
+    expected.back() = 0xff0000ff;
+    const auto last = FrameDamage::Region({255, 255, 256, 256});
+    if (!check(last, 1)) return Fail("Retain clear outside new region");
+    if (!check(black.With(last), full) || !check(last.With(black), full)
+        || !check(FrameDamage::Black(width - 1, height), full))
+        return Fail("Conflicting or mismatched clear must restore pixels");
+    pending.Invalidate();
+    pending.Merge(black);
+    if (!check(pending.Take(), full)) return Fail("Clear must not mask unknown damage");
+    renderer.Invalidate_Base();
+    if (!check(black, full)) return Fail("Invalid base must not trust clear");
     std::puts("RGB565 corner updates 3/65536 pixels, redraw 0, unknown, invalid and rebuilt 65536 each.");
     return 0;
 }

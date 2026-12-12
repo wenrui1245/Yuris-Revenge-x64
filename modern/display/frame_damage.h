@@ -18,6 +18,14 @@ struct FrameDamage {
     // a loading page. Keep this distinct from a cursor-only paint.
     static constexpr FrameDamage Unchanged_Copy() { return {0, UINT64_MAX}; }
     constexpr bool Has_Update() const { return edges || second; }
+    // A nonempty first slot and an otherwise impossible second rectangle
+    // certify an all-zero copy of exactly this extent.
+    static constexpr FrameDamage Black(LONG width, LONG height)
+    {
+        const auto frame = Region({0, 0, width, height});
+        return frame.edges == UINT64_MAX ? Full() : FrameDamage{frame.edges, UINT64_MAX};
+    }
+    constexpr bool Is_Black() const { return edges && second == UINT64_MAX; }
     static constexpr FrameDamage Region(RECT r)
     {
         if (r.left < 0 || r.top < 0 || r.right <= r.left || r.bottom <= r.top ||
@@ -32,13 +40,20 @@ struct FrameDamage {
     }
     constexpr RECT Area() const
     {
-        return edges && second ? Bounds(First(), FrameDamage{second}.First()) : First();
+        return second && second != UINT64_MAX ? Bounds(First(), FrameDamage{second}.First()) : First();
+    }
+    constexpr std::uint64_t Region_Pixels() const
+    {
+        return Pixels(First()) + (second && second != UINT64_MAX ? Pixels(FrameDamage{second}.First()) : 0);
     }
     constexpr FrameDamage With(FrameDamage update) const
     {
         if (!update.Has_Update()) return *this;
         if (!edges || update.edges == UINT64_MAX) return update;
         if (!update.edges || edges == UINT64_MAX) return *this;
+        // A pending write and a clear can race. Never extend a proof to
+        // pixels that could have been overwritten by another producer.
+        if (Is_Black() || update.Is_Black()) return Full();
         auto merged = Append(update.First());
         return update.second ? merged.Append(FrameDamage{update.second}.First()) : merged;
     }

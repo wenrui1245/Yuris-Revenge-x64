@@ -25,10 +25,13 @@ inline FrameDamage Copy_Menu_Base(Surface& target, const Surface& source, Rect d
     const auto* in = static_cast<const std::uint16_t*>(input);
     FrameDamage damage{};
     RECT band{};
+    auto bits = _mm_setzero_si128();
+    unsigned nonzero = 0;
     for (int y = 0; y < dest.Height; ++y) {
         int left = dest.Width, right = 0, x = 0;
         // Both extremes changed: no comparison can narrow this row.
-        if (out[0] != in[0] && out[dest.Width - 1] != in[dest.Width - 1]) {
+        nonzero |= in[0] | in[dest.Width - 1];
+        if (nonzero && out[0] != in[0] && out[dest.Width - 1] != in[dest.Width - 1]) {
             std::memcpy(out, in, dest.Width * sizeof(*out));
             left = 0;
             right = x = dest.Width;
@@ -37,6 +40,7 @@ inline FrameDamage Copy_Menu_Base(Surface& target, const Surface& source, Rect d
             const auto* from = reinterpret_cast<const __m128i*>(in + x);
             auto* to = reinterpret_cast<__m128i*>(out + x);
             const auto a = _mm_loadu_si128(from), b = _mm_loadu_si128(from + 1);
+            bits = _mm_or_si128(bits, _mm_or_si128(a, b));
             const auto equal = _mm_packs_epi16(_mm_cmpeq_epi16(a, _mm_loadu_si128(to)),
                 _mm_cmpeq_epi16(b, _mm_loadu_si128(to + 1)));
             const unsigned changed = unsigned(_mm_movemask_epi8(equal)) ^ 0xffffu;
@@ -48,6 +52,7 @@ inline FrameDamage Copy_Menu_Base(Surface& target, const Surface& source, Rect d
         }
         for (; x < dest.Width; ++x) {
             const auto pixel = in[x];
+            nonzero |= pixel;
             if (out[x] == pixel) continue;
             out[x] = pixel;
             if (!right) left = x;
@@ -67,7 +72,15 @@ inline FrameDamage Copy_Menu_Base(Surface& target, const Surface& source, Rect d
     if (surfaceWork) surfaceWork->blit.Add(dest.Width, dest.Height);
     const bool released = target.Unlock();
     if (!source.Unlock() || !released) return FrameDamage::Full();
-    return band.right ? damage.With(FrameDamage::Region(band)) : damage;
+    if (band.right) damage = damage.With(FrameDamage::Region(band));
+    // Reuse only the loads made by the copy. The bulk path is taken only
+    // after a nonzero input word. Keep sparse erasures local instead of
+    // touching the entire GPU texture for less than half a frame.
+    if (!nonzero && damage.edges && damage.edges != UINT64_MAX
+        && _mm_movemask_epi8(_mm_cmpeq_epi8(bits, _mm_setzero_si128())) == 0xffff
+        && damage.Region_Pixels() * 2 >= std::uint64_t(dest.Width) * dest.Height)
+        return FrameDamage::Black(dest.Width, dest.Height);
+    return damage;
 }
 
 // Only these one or two opaque copies write the visible surface between the

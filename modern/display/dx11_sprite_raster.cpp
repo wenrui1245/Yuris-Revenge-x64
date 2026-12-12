@@ -83,7 +83,7 @@ cbuffer Batch : register(b0) {
     uint commandEnd;
     uint2 threadOrigin;
     uint initializeScene;
-    uint padding;
+    uint voxelBase;
 };
 
 StructuredBuffer<uint> alphas : register(t0);
@@ -293,7 +293,7 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
                 if (command.mode == IndexedMode) {
                     index = ReadByte(data.rleOffset + (column - x));
                 } else {
-                    uint source = command.voxelSlot * 65536u + (command.voxelY + row) * 256u + command.voxelX;
+                    uint source = (command.voxelSlot - voxelBase) * 65536u + (command.voxelY + row) * 256u + command.voxelX;
                     index = projected[source + column - x] & 255u;
                 }
                 if (index == 0u) continue;
@@ -361,7 +361,7 @@ struct BatchConstants {
     unsigned commandEnd;
     unsigned threadOrigin[2];
     unsigned initializeScene;
-    unsigned padding;
+    unsigned voxelBase;
 };
 
 static_assert(sizeof(unsigned) == 4 && sizeof(int) == 4);
@@ -633,9 +633,44 @@ struct CommandBin {
     unsigned count;
 };
 
-struct WarpPass {
+// Only one atlas is live. Its slots are relative to the current range in
+// the published scene, even if a consumer references earlier slots again.
+struct ProjectionRange {
+    UINT first{}, count{};
+
+    bool Contains(UINT slot) const { return slot - first < count; }
+};
+
+ProjectionRange NextProjections(std::span<const VoxelProjectionInput> inputs, UINT first)
+{
+    constexpr std::size_t byteBudget = 32u * 1024 * 1024;
+    ProjectionRange range{first};
+    unsigned layers = 0;
+    std::size_t bytes = 0;
+    // Size each submitted projection once per range. Shared transforms cost
+    // a dispatch each, but only one model snapshot per part (at most three).
+    for (const auto& input : inputs.subspan(first)) {
+        if (input.parts.size() > Dx11VoxelRaster::MaxParts) break;
+        unsigned nextLayers = input.parts.empty() ? 1u : 0u;
+        auto nextBytes = input.bytes.size();
+        for (const auto& part : input.parts) {
+            nextLayers += 1 + part.extra.count;
+            nextBytes += part.layer.bytes.size();
+        }
+        if (range.count && (layers + nextLayers > Dx11VoxelRaster::MaxLayers
+            || bytes + nextBytes > byteBudget)) break;
+        ++range.count;
+        layers += nextLayers;
+        bytes += nextBytes;
+        if (layers >= Dx11VoxelRaster::MaxLayers || bytes >= byteBudget) break;
+    }
+    return range;
+}
+
+struct ScenePass {
     UINT command;
     RECT precedingCoverage;
+    ProjectionRange projections{}; // Empty for a warp snapshot.
 };
 
 RECT CommandRect(const SpriteRasterCommand& command)
@@ -644,7 +679,7 @@ RECT CommandRect(const SpriteRasterCommand& command)
 }
 
 bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& bins,
-    std::vector<unsigned>& indices, std::vector<WarpPass>* warpPasses, RECT& trailingCoverage)
+    std::vector<unsigned>& indices, std::vector<ScenePass>* passes, RECT& trailingCoverage, ProjectionRange range)
 {
     const auto across = RoundUpGroups(input.width, PixelsPerThread);
     const auto down = RoundUpGroups(input.height, GroupHeight);
@@ -670,18 +705,24 @@ bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& b
     }
     indices.resize(count);
     const RECT empty{static_cast<LONG>(input.width), static_cast<LONG>(input.height), 0, 0};
-    if (warpPasses) {
-        warpPasses->clear();
+    if (passes) {
+        passes->clear();
         trailingCoverage = empty;
     }
     // Every bin traverses commands in original draw order.
     for (unsigned i = 0; i < input.commands.size(); ++i) {
         const auto& command = input.commands[i];
         visit(command, [&](CommandBin& bin) { indices[bin.first + bin.count++] = i; });
-        if (!warpPasses) continue;
+        if (!passes) continue;
         // Record the dispatch boundaries in the existing ordered command walk.
+        if (command.voxelSlot != SpriteRasterCommand::NoVoxel && !range.Contains(command.voxelSlot)) {
+            range = NextProjections(input.voxels, command.voxelSlot);
+            if (!range.count) return false;
+            passes->push_back({i, trailingCoverage, range});
+            trailingCoverage = empty;
+        }
         if (Is_Warp(command.mode)) {
-            warpPasses->push_back({i, trailingCoverage});
+            passes->push_back({i, trailingCoverage});
             trailingCoverage = empty;
             continue;
         }
@@ -720,7 +761,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
     if (!FitsBuffer(input.commands) || !FitsBuffer(input.rows)
         || !FitsBuffer(input.bytes) || !FitsBuffer(input.tables)
         || input.commands.empty() || input.rows.empty()
-        || input.voxels.size() > Dx11VoxelRaster::MaxLayers) return false;
+        || !FitsBuffer(input.voxels)) return false;
 
     const auto byteCount = input.bytes.size_bytes();
     for (const auto& command : input.commands) {
@@ -855,8 +896,8 @@ struct Dx11SpriteRaster::State {
     ComPtr<ID3D11UnorderedAccessView> warpOutput;
     ComPtr<ID3D11ShaderResourceView> warpInput;
     UINT warpCapacity = 0;
-    std::vector<WarpPass> warpPasses;
-    RECT warpTrailingCoverage{};
+    std::vector<ScenePass> passes;
+    RECT trailingCoverage{};
     ComPtr<ID3D11Buffer> constants;
     InputBuffer alpha;
     ScenePlane baseColor, baseDepth, baseAlpha;
@@ -971,11 +1012,11 @@ struct Dx11SpriteRaster::State {
         return true;
     }
 
-    bool EnsureInputs(const SpriteRasterInput& input, bool hasWarp)
+    bool EnsureInputs(const SpriteRasterInput& input, bool split, ProjectionRange range)
     {
         try {
             if (!BuildCommandBins(input, cpuBins, cpuBinIndices,
-                    hasWarp ? &warpPasses : nullptr, warpTrailingCoverage)) return false;
+                    split ? &passes : nullptr, trailingCoverage, range)) return false;
         } catch (const std::bad_alloc&) {
             return false;
         }
@@ -1093,17 +1134,19 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
         state = std::move(next);
     }
     auto& batch = *state;
-    if (!batch.EnsureInputs(input, warpPixels != 0) || !batch.EnsureWarpSnapshot(warpPixels)) return nullptr;
+    const auto initial = NextProjections(input.voxels, 0);
+    const bool split = warpPixels || initial.count != input.voxels.size();
+    if (!batch.EnsureInputs(input, split, initial) || !batch.EnsureWarpSnapshot(warpPixels)) return nullptr;
 
-    ID3D11ShaderResourceView* projected = nullptr;
-    if (!input.voxels.empty()) {
+    const auto project = [&](ProjectionRange range) -> ID3D11ShaderResourceView* {
         try {
-            projected = batch.voxels.Project(device, context, input.voxels);
+            return batch.voxels.Project(device, context, input.voxels.subspan(range.first, range.count));
         } catch (const std::bad_alloc&) {
             return nullptr;
         }
-        if (!projected) return nullptr;
-    }
+    };
+    auto* projected = initial.count ? project(initial) : nullptr;
+    if (!input.voxels.empty() && !projected) return nullptr;
 
     ID3D11ShaderResourceView* externalAlpha = nullptr;
     if (input.planes.alphaSource) {
@@ -1164,14 +1207,34 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
         constants.initializeScene = 0;
     };
     const auto count = static_cast<UINT>(input.commands.size());
-    if (!warpPixels) {
+    bool complete = true;
+    if (!split) {
         dispatch(0, count, full);
     } else {
         UINT first = 0;
-        for (const auto& pass : batch.warpPasses) {
+        for (const auto& pass : batch.passes) {
             const UINT i = pass.command;
             const auto& command = input.commands[i];
             dispatch(first, i, pass.precedingCoverage);
+            if (pass.projections.count) {
+                // Retain the scene UAV contents, unbind the old atlas before
+                // projecting into it and restore the scene bindings Project uses.
+                context.CSSetShaderResources(7, 1, &nullView);
+                context.CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
+                views[7] = project(pass.projections);
+                if (!views[7]) {
+                    complete = false;
+                    break;
+                }
+                constants.voxelBase = pass.projections.first;
+                context.CSSetShader(batch.shader.Get(), nullptr, 0);
+                context.CSSetConstantBuffers(0, 1, batch.constants.GetAddressOf());
+                context.CSSetShaderResources(0, 2, views);
+                context.CSSetShaderResources(7, 1, views + 7);
+                context.CSSetUnorderedAccessViews(0, 1, batch.colorDepthView.GetAddressOf(), nullptr);
+                first = i;
+                continue;
+            }
             // A Warp samples the scene after its predecessors. Because the
             // legacy walk is forward and every sample is at or after the
             // current pixel, all those values can be captured before it writes.
@@ -1191,7 +1254,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
             context.CSSetShaderResources(11, 1, &nullView);
             first = i + 1;
         }
-        dispatch(first, count, batch.warpTrailingCoverage);
+        if (complete) dispatch(first, count, batch.trailingCoverage);
     }
 
     ID3D11ShaderResourceView* nullViews[ARRAYSIZE(views)]{};
@@ -1201,7 +1264,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
     context.CSSetConstantBuffers(0, 1, &nullBuffer);
     context.CSSetShader(nullptr, nullptr, 0);
 
-    return SUCCEEDED(device.GetDeviceRemovedReason()) ? batch.sceneView.Get() : nullptr;
+    return complete && SUCCEEDED(device.GetDeviceRemovedReason()) ? batch.sceneView.Get() : nullptr;
 }
 
 } // namespace YR::Display

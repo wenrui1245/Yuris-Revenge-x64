@@ -117,14 +117,12 @@ bool Read(Surface& surface, Pixels& result)
 bool Compare_GPU(ID3D11Device& device, ID3D11DeviceContext& context,
     Dx11SpriteRaster& raster, Surface& surface, const Pixels& expected)
 {
-    std::array<VoxelProjectionInput, Dx11VoxelRaster::MaxLayers> projections;
-    if (published.voxels.size() > projections.size()) return false;
-    std::ranges::transform(published.voxels, projections.begin(), [](const auto& v) { return v->projection; });
+    if (published.voxels.size() != published.projections.size()) return false;
     SpriteLockScope lock(&surface);
     const auto* pixels = surface.Lock();
     if (!pixels) return false;
     const SpriteRasterInput input{Width, Height, {}, {}, published.commands,
-        published.rows, published.bytes, published.tables, {projections.data(), published.voxels.size()},
+        published.rows, published.bytes, published.tables, published.projections,
         {pixels, static_cast<std::size_t>(surface.Stride()), published.depth, published.alpha}};
     auto* scene = raster.Render(device, context, input);
     surface.Unlock();
@@ -359,9 +357,9 @@ bool Check_Shadow_Z_State(HouseClass& owner)
 
 bool Check_Full_Batch(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, Vehicle& unit)
 {
-    // Fill the batch with complete projections. The next cold draw must
-    // submit both indexed bands without duplicating any of its parts.
-    constexpr auto draws = Dx11VoxelRaster::MaxLayers / 3;
+    // Cross the 64-layer and 64-slot boundaries. The last cold pose must
+    // reach a different location with both depth bands and no indexed fallback.
+    constexpr auto draws = 2 * Dx11VoxelRaster::MaxLayers + 1;
     const auto draw = [&] {
         ObjectTypeClass::Clear_Voxel_Indexes();
         SpriteBatchScope sprites(LogicalSurface);
@@ -380,10 +378,8 @@ bool Check_Full_Batch(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
     batch.frameActive = true;
     draw();
     cell.IsUnderBridge = false;
-    return batch.pending.size() == draws + 2 && batch.pending[draws - 1].voxel
-        && batch.pending[draws].command.mode == SceneRasterMode::IndexedSprite
-        && batch.pending[draws + 1].command.mode == SceneRasterMode::IndexedSprite
-        && Check_Submission(device, context, raster, blank, expected, draws);
+    return batch.pending.size() == draws + 1 && batch.pending[draws].voxel
+        && Check_Submission(device, context, raster, blank, expected, draws + 1);
 }
 
 struct AircraftProbe : AircraftClass {
@@ -672,10 +668,10 @@ int main(int argc, char** argv)
             coldPose, false, nullptr, nullptr, Bands::Normal, CacheStart::Cold) || coldPose != clipped) return 1;
     type.TooBigToFitUnderBridge = true;
     if (!Check_Full_Batch(*device.Get(), *context.Get(), raster, unit)) {
-        std::fputs("Full batch did not preserve the cold vehicle's two indexed bands\n", stderr);
+        std::fputs("Multi-batch VXL submission lost a projection or a depth band\n", stderr);
         return 1;
     }
-    std::printf("PASS %s: cold, warm and mixed body/shadow caches, contour cleanup and full batch fallback.\n", argv[1]);
+    std::printf("PASS %s: cold, warm and mixed body/shadow caches, contour cleanup and 130 queued VXL draws.\n", argv[1]);
 
     grizzlyType.IsTurretEquipped = true;
     grizzlyType.NoShadow = false;

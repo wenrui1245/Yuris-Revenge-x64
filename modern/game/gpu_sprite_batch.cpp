@@ -171,6 +171,7 @@ struct PublishedScene {
     std::vector<unsigned short> alpha;
     std::vector<unsigned short> fallback;
     std::vector<std::shared_ptr<const OwnedVoxelProjection>> voxels;
+    std::vector<VoxelProjectionInput> projections;
 
     ScenePlaneRect World_Rect() const
     {
@@ -897,6 +898,7 @@ void Materialize_Published(const Surface* surface, const Coverage<Row>* region)
         surface->Unlock();
         published.commands.clear();
         published.voxels.clear();
+        published.projections.clear();
     }
 }
 
@@ -984,6 +986,7 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         published.height == static_cast<unsigned>(dest->Get_Height());
     published.commands.clear();
     published.voxels.clear();
+    published.projections.clear();
     published.foreground = 0;
     published.foregroundLit = 0;
     published.terrain = 0;
@@ -1078,6 +1081,7 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
             command.voxelX = pending.voxel->x;
             command.voxelY = pending.voxel->y;
             published.voxels.push_back(pending.voxel);
+            published.projections.push_back(pending.voxel->projection);
         }
         published.commands.push_back(command);
         if (Is_Terrain(command.mode)) {
@@ -1457,6 +1461,7 @@ void SpriteCopyScope::Commit()
         } catch (const std::bad_alloc&) {
             published.commands.clear();
             published.voxels.clear();
+            published.projections.clear();
             Materialize_Sidebar_Copy();
         }
         // The copy already completed with the base pixels. Restore the missing
@@ -1510,13 +1515,10 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
         if (baseChanged && published.uploaded && !changes.color.right) {
             changes.color = {0, 0, published.width, published.height};
         }
-        std::array<VoxelProjectionInput, Dx11VoxelRaster::MaxLayers> projections;
-        std::ranges::transform(published.voxels, projections.begin(),
-            [](const auto& voxel) { return voxel->projection; });
         auto* mask = published.shroud.Source();
         const SpriteRasterInput input{published.width, published.height, {}, {},
             published.commands, published.rows, published.bytes, published.tables,
-            {projections.data(), published.voxels.size()},
+            published.projections,
             {frame.pixels, frame.pitch, published.depth,
                 mask ? std::span<const unsigned short>{} : std::span<const unsigned short>(published.alpha), changes, mask,
                 published.depthContent, published.World_Rect()}};
@@ -1567,6 +1569,7 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
         frame.pitch = static_cast<std::size_t>(frame.width) * sizeof(*pixels);
         published.commands.clear();
         published.voxels.clear();
+        published.projections.clear();
         if (sidebarCopy.target == surface && !sidebarCopy.pending) sidebarCopy = {};
         return result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET;
     }
@@ -1585,6 +1588,7 @@ void Forget_Sprite_Surface(const Surface* surface)
         published.shroud.Reset();
         published.commands.clear();
         published.voxels.clear();
+        published.projections.clear();
     }
     std::erase_if(batch.pending, [&](const PendingDraw& pending) { return pending.dest == surface; });
     for (auto& pending : batch.pending) {
@@ -2112,23 +2116,15 @@ bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,
 bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& projection, const Rect& sourceBounds)
 {
     const Rect atlas{0, 0, Dx11VoxelRaster::Width, Dx11VoxelRaster::Height};
-    constexpr std::size_t maxRawBytesPerBatch = 32 * 1024 * 1024;
     unsigned newLayers;
     if (draw.zShape || draw.mode != SceneRasterMode::LitSprite || draw.depthWrite || draw.leadSkip ||
         draw.width != sourceBounds.Width || draw.height != sourceBounds.Height ||
         projection.groundRows < 0 || projection.groundRows > draw.height ||
         !Contains(atlas, sourceBounds) || !Can_Queue(draw) || !Is_Valid_Voxel_Projection(projection, &newLayers)) return false;
 
-    // Count only live pending draws so software materialization immediately frees capacity.
+    // Only surviving draws need atlas space. Split them at submission, after
+    // clipping, copies and software accesses have selected the actual commands.
     const auto newRawBytes = OwnedVoxelProjection::Raw_Bytes(projection);
-    std::size_t rawBytes = newRawBytes;
-    auto layers = newLayers;
-    for (const auto& pending : batch.pending) {
-        if (!pending.voxel) continue;
-        rawBytes += pending.voxel->rawSize;
-        layers += pending.voxel->layerCount;
-    }
-    if (rawBytes > maxRawBytesPerBatch || layers > Dx11VoxelRaster::MaxLayers) return false;
 
     BatchAppend append;
     try {

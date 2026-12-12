@@ -427,7 +427,46 @@ bool CheckScene(ID3D11Device& device, ID3D11DeviceContext& context)
     expected[at(1, 1)] = pack(0x0103, 100);
     expected[at(2, 1)] = pack(0x0203, 100);
     expected[at(4, 1)] = pack(0x0443, 100);
-    return compare(voxelOnly, "VXL-only scene");
+    if (!compare(voxelOnly, "VXL-only scene")) return false;
+
+    // Cross both a raw-byte boundary and a slot boundary, take a Warp
+    // snapshot of the preceding draw, then re-use an earlier atlas slot.
+    std::vector<std::uint8_t> padded(1024 * 1024);
+    std::ranges::copy(voxels.data, padded.begin());
+    std::vector<VoxelProjectionInput> many(2 * Dx11VoxelRaster::MaxLayers + 1, inputs[0]);
+    for (unsigned i = 0; i < 33; ++i) many[i].bytes = padded;
+    std::vector<SpriteRasterCommand> ordered{commands[0]};
+    for (unsigned i = 0; i < many.size(); ++i) {
+        auto cmd = commands[1];
+        cmd.voxelSlot = i;
+        cmd.width = 2;
+        cmd.height = 1;
+        if (i == 32) {
+            ordered.push_back({2, 1, 1, 1, 0, 0, 256, 0, 0x7bef, SceneRasterMode::Warp50, 0});
+        }
+        if (i >= 32) cmd.x = 3;
+        ordered.push_back(cmd);
+    }
+    auto earlier = ordered.back();
+    earlier.voxelSlot = 0;
+    earlier.x = 6;
+    earlier.width = 1;
+    ordered.push_back(earlier);
+    auto multi = scene;
+    multi.voxels = many;
+    multi.commands = ordered;
+    expected[at(1, 1)] = pack(0x00a0, 7);
+    expected[at(2, 1)] = pack(((0x00a0 >> 1) & 0x7bef) + ((0x0203 >> 1) & 0x7bef), 100);
+    expected[at(3, 1)] = pack(0x0103, 100);
+    tables[256 + (256 | 22)] = 0x0420;
+    expected[at(4, 1)] = pack(0x0423, 100);
+    expected[at(6, 1)] = pack(0x0103, 100);
+    expected[at(2, 2)] = pixels[at(2, 2)];
+    if (!compare(multi, "ordered VXL batches around Warp")) return false;
+    many.back().zCount = 0;
+    if (raster.Render(device, context, multi)) return false;
+    many.back().zCount = inputs[0].zCount;
+    return compare(multi, "VXL recovery after invalid late batch");
 }
 
 bool CheckLayeredPart(ID3D11Device& device, ID3D11DeviceContext& context)

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Inside the scene queue's anonymous namespace.
 
-void Replay_Published(unsigned short* pixels, int pitch, const char* reason = "explicit",
+bool Replay_Published(unsigned short* pixels, int pitch, const char* reason = "explicit",
     PublishedScene& scene = published, const GpuReplayAccess* access = nullptr);
 
 struct FrozenScene {
@@ -48,7 +48,7 @@ struct FrozenScene {
             // Only a CPU borrower or renderer failure needs a software image.
             // Flatten at most once. A replacement device can use the flattened
             // base with an identity blend, without applying the scene twice.
-            Replay_Published(scene.fallback.data(), int(scene.width), "frozen", scene);
+            if (!Replay_Published(scene.fallback.data(), int(scene.width), "frozen", scene)) return nullptr;
             scene.shroud.Reset();
             scene.voxels.clear();
             scene.projections.clear();
@@ -75,6 +75,7 @@ void Replay_Transition(const SpriteRasterCommand& cmd, FrozenScene* frozen, unsi
     const bool rotate = cmd.mode == SceneRasterMode::Chrono;
     if (rotate && !frozen) return;
     const auto* source = rotate ? frozen->Software() : nullptr;
+    if (rotate && !source) return;
     const auto saved = _mm_getcsr();
     if (rotate) _mm_setcsr((saved & ~_MM_ROUND_MASK) |
         (cmd.paletteOffset ? _MM_ROUND_TOWARD_ZERO : _MM_ROUND_NEAREST));

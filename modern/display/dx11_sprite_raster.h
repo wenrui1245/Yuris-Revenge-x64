@@ -169,8 +169,9 @@ protected:
     ~NativeAlphaSource() = default;
 };
 
-// Complete snapshots borrowed through Render, also needed on a cache miss.
-// Color uses byte pitch. Depth and alpha are contiguous 16-bit planes.
+// Borrowed through Render. Color uses byte pitch. Nonempty depth and alpha
+// spans are contiguous 16-bit planes. Empty native depth denotes all 0xffff
+// and cannot accompany a nonempty depthContent rectangle.
 struct NativeScenePlanes {
     const void* color{};
     std::size_t pitch{};

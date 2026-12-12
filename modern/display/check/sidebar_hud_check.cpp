@@ -218,7 +218,8 @@ bool Check_Publication(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
         for (int y = 0; y < Height; ++y) {
             for (int x = 0; x < Width; ++x) {
                 const auto i = static_cast<std::size_t>(y * Width + x);
-                exact[i] = (exact[i] & 65535u) | (static_cast<unsigned>(published.depth[i]) << 16);
+                const unsigned z = published.depth.empty() ? 0xffffu : published.depth[i];
+                exact[i] = (exact[i] & 65535u) | (z << 16);
                 if (marker.Is_Point_Within({x - worldRect.X, y})) exact[i] = (exact[i] & 0xffff0000u) | 0xf81f;
             }
         }
@@ -775,7 +776,7 @@ bool Check_Tactical_Art(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
         SpriteLockScope borrow(visible.get());
         ok = Read(*visible, base) && published.commands.size() == 11;
         for (unsigned i = 0; i < expected.size(); ++i) {
-            const auto z = static_cast<unsigned>(published.depth[i]) << 16;
+            const auto z = (published.depth.empty() ? 0xffffu : published.depth[i]) << 16;
             ok = ok && (base[i] & 0xffffu) == World;
             base[i] = World | z;
             expected[i] = (expected[i] & 0xffffu) | z;
@@ -943,7 +944,7 @@ bool Check_Overlay_Text(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
             SpriteLockScope suppress(visible.get());
             ok = Read(*visible, base) && published.commands.size() == published.hudStart + 7;
             for (unsigned i = 0; i < expected.size(); ++i) {
-                const unsigned z = static_cast<unsigned>(published.depth[i]) << 16;
+                const unsigned z = (published.depth.empty() ? 0xffffu : published.depth[i]) << 16;
                 ok = ok && ((base[i] & 65535u) == (int(i % (2*w)) / w == world.X / w ? World : Sidebar));
                 base[i] = (base[i] & 65535u) | z;
                 expected[i] = (expected[i] & 65535u) | z;
@@ -1068,7 +1069,7 @@ bool Check_Range_Rays(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
             SpriteRasterInput input{w, h, {}, {}, published.commands, published.rows, published.bytes,
                 published.tables, {}, {data, static_cast<std::size_t>(visible->Stride()), published.depth, published.alpha}};
             for (unsigned i = 0; i < expected.size(); ++i)
-                expected[i] = (expected[i] & 65535u) | (unsigned(published.depth[i]) << 16);
+                expected[i] = (expected[i] & 65535u) | ((published.depth.empty() ? 0xffffu : published.depth[i]) << 16);
             ok = Compare(device, context, raster, input, expected);
             if (!mixed) {
                 auto invalid = published.commands.front();

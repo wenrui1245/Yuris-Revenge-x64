@@ -311,7 +311,8 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
     if (initializeScene != 0u) {
         for (uint column = firstX; column < lastX; ++column) {
             int3 pos = int3(column, thread.y, 0);
-            colorDepth[scanline + column] = baseColor.Load(pos) | (baseDepth.Load(pos) << 16);
+            uint depth = (nativePlanes & 2u) ? 65535u : baseDepth.Load(pos);
+            colorDepth[scanline + column] = baseColor.Load(pos) | (depth << 16);
         }
     }
     const uint2 bin = bins[(thread.y / 8u) * binsX + thread.x];
@@ -1033,7 +1034,8 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
     if (stream.rows > input.rows.size() || stream.words > input.bytes.size() || stream.tables > input.tables.size() ||
         (stream.id && !planes.color)) return false;
     if (planes.color) {
-        if (!input.pixels.empty() || !input.alpha.empty() || planes.depth.size() != count
+        if (!input.pixels.empty() || !input.alpha.empty()
+            || (planes.depth.empty() ? (planes.depthContent && planes.depthContent->Area()) : planes.depth.size() != count)
             || (planes.depthContent && !IsValidSceneRect(*planes.depthContent, input.width, input.height))
             || !IsValidSceneRect(planes.world, input.width, input.height)
             || (planes.alphaSource ? !planes.alpha.empty() : planes.alpha.size() != count)
@@ -1292,6 +1294,7 @@ struct Dx11SpriteRaster::State {
     InputBuffer alpha;
     ScenePlane baseColor, baseDepth, baseAlpha;
     ComPtr<ID3D11Texture2D> scrollScratch;
+    bool farDepth = false;
     bool externalAlpha = false;
     std::uint64_t nativeSceneRevision = 0;
     InputBuffer commands;
@@ -1463,7 +1466,7 @@ struct Dx11SpriteRaster::State {
             context.CopySubresourceRegion(plane.texture.Get(), 0, move.x, move.y, 0, scrollScratch.Get(), 0, &box);
         };
         if (move.planes & ScenePlaneScroll::Color) copy(baseColor);
-        if (move.planes & ScenePlaneScroll::Depth) copy(baseDepth);
+        if ((move.planes & ScenePlaneScroll::Depth) && !farDepth) copy(baseDepth);
         if ((move.planes & ScenePlaneScroll::Alpha) && !external && !externalAlpha) copy(baseAlpha);
         return true;
     }
@@ -1471,14 +1474,15 @@ struct Dx11SpriteRaster::State {
     bool RestoreNativeScene(ID3D11DeviceContext& context, const SpriteRasterInput& input)
     {
         const bool external = input.planes.alphaSource != nullptr;
-        if (!baseColor.Matches(input.width, input.height) || !baseDepth.Matches(input.width, input.height)) {
+        const bool clearDepth = input.planes.depth.empty();
+        if (!baseColor.Matches(input.width, input.height)) {
             // Invalidate before replacing any member. A failed resize can leave
             // a mix of texture sizes, and the retry may reuse successful allocations.
             nativeSceneRevision = 0;
             scrollScratch.Reset();
-            if (!baseColor.Ensure(*device.Get(), input.width, input.height, true)
-                || !baseDepth.Ensure(*device.Get(), input.width, input.height, true)) return false;
+            if (!baseColor.Ensure(*device.Get(), input.width, input.height, true)) return false;
         }
+        if (!clearDepth && !baseDepth.Ensure(*device.Get(), input.width, input.height, true)) return false;
         // A shroud source replaces only alpha. Do not discard the two other
         // resident textures if CPU alpha is needed again or allocation fails.
         if (!external && !baseAlpha.Ensure(*device.Get(), input.width, input.height)) return false;
@@ -1497,9 +1501,14 @@ struct Dx11SpriteRaster::State {
                 })) {
                 baseColor.RestoreColor(context, clearContext.Get(), planes, incremental ? ScenePlaneRect(color) : full);
             }
-            baseDepth.RestoreDepth(context, clearContext.Get(), planes,
-                incremental ? changes.depth : ScenePlaneDamage(full));
         }
+        // A far plane has no SRV. Rebuild just depth when leaving this mode,
+        // including retries that reuse the same color revision.
+        if (!clearDepth && (!same || farDepth)) {
+            baseDepth.RestoreDepth(context, clearContext.Get(), planes,
+                incremental && !farDepth ? changes.depth : ScenePlaneDamage(full));
+        }
+        farDepth = clearDepth;
         if (!external && (!same || externalAlpha)) {
             const auto damage = incremental && !externalAlpha ? changes.alpha : ScenePlaneDamage(full);
             const auto upload = [&](ScenePlaneRect box) { baseAlpha.Upload(context, planes.alpha.data(), stride, box); };
@@ -1608,7 +1617,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
 
     BatchConstants constants{input.width, input.height,
         RoundUpGroups(input.width, PixelsPerThread), static_cast<UINT>(input.bytes.size_bytes()),
-        static_cast<UINT>(input.tables.size()), input.planes.color ? 1u : 0u, 0, 0, {},
+        static_cast<UINT>(input.tables.size()), input.planes.color ? (batch.farDepth ? 3u : 1u) : 0u, 0, 0, {},
         input.planes.color ? 1u : 0u, 0};
 
     ID3D11ShaderResourceView* views[] = {
@@ -1617,7 +1626,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
         input.tables.empty() ? nullptr : batch.tables.srv.Get(),
         batch.bins.srv.Get(), batch.binIndices.srv.Get(), projected,
         input.planes.color ? batch.baseColor.view.Get() : nullptr,
-        input.planes.color ? batch.baseDepth.view.Get() : nullptr,
+        input.planes.color && !batch.farDepth ? batch.baseDepth.view.Get() : nullptr,
         externalAlpha ? externalAlpha : (input.planes.color ? batch.baseAlpha.view.Get() : nullptr),
         nullptr, nullptr,
         input.radar ? batch.radar.ground.Get() : nullptr, input.radar ? batch.radar.points.srv.Get() : nullptr,

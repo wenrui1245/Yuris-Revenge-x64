@@ -66,7 +66,9 @@ int CheckChronoGame(Device& owner, D3D_DRIVER_TYPE driver)
     if (!base) return Fail("chrono game", "published underlay");
     Scene reference(w, h, 0);
     reference.command.mode = SceneRasterMode::Chrono;
-    reference.depth = published.depth;
+    // Keep the CPU oracle full-sized even when the GPU receives implicit far Z.
+    if (published.depth.empty()) std::fill(reference.depth.begin(), reference.depth.end(), 0xffffu);
+    else reference.depth = published.depth;
     for (int y = 0; y < h; ++y)
         std::copy_n(base + y * w, w, reference.color.data() + y * reference.stride);
     dest->Unlock();
@@ -82,6 +84,7 @@ int CheckChronoGame(Device& owner, D3D_DRIVER_TYPE driver)
         input.rows = published.rows;
         input.bytes = published.bytes;
         input.tables = published.tables;
+        input.planes.depth = published.depth;
         input.planes.alpha = published.alpha;
         input.chrono = view;
         return raster.Render(*gpu.device.Get(), *gpu.context.Get(), input);

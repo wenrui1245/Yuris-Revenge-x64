@@ -938,10 +938,26 @@ void Replay_Selected(std::size_t selected, const char* reason)
     Trace_Gpu_Path("replay_selected", reason, selected);
 }
 
-void Replay_Published(unsigned short* pixels, int pitch, const char* reason, PublishedScene& published,
+bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, PublishedScene& published,
     const GpuReplayAccess* access)
 {
     Trace_Gpu_Path("replay_published", reason, published.commands.size(), 0, 0, access);
+    // Allocate before changing any pixel, including a possible frozen cut.
+    // Freeze_Chrono prevents nesting, so at most two scenes need storage.
+    const auto prepare = [](PublishedScene& scene) {
+        if (scene.depth.empty()) {
+#if defined(YR_DX11_REPLAY_CHECK)
+            if (failReplayAllocation) throw std::bad_alloc{};
+#endif
+            scene.depth.assign(std::size_t(scene.width) * scene.height, 0xffffu);
+        }
+    };
+    try {
+        prepare(published);
+        if (published.chrono) prepare(published.chrono->scene);
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
     published.shroud.Replay(published.alpha, published.width);
     auto* bytes = reinterpret_cast<unsigned char*>(published.bytes.data());
     for (const auto& command : published.commands) {
@@ -1005,6 +1021,7 @@ void Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
             });
         }
     }
+    return true;
 }
 
 bool Replay_Sidebar_Hud(const SidebarHudPass& pass, const Surface& surface, const Point2D& shift)
@@ -1238,7 +1255,10 @@ void Materialize_Published(const Surface* surface, const Coverage<Row>* region, 
     if (auto* pixels = static_cast<unsigned short*>(surface->Lock())) {
         const auto r = region ? region->bounds : TerrainRect{0, 0, surface->Get_Width(), surface->Get_Height()};
         const GpuReplayAccess access{caller, r.x, r.y, r.width, r.height};
-        Replay_Published(pixels, surface->Stride() / 2, region ? "region" : "unbounded", published, &access);
+        if (!Replay_Published(pixels, surface->Stride() / 2, region ? "region" : "unbounded", published, &access)) {
+            surface->Unlock();
+            return;
+        }
         published.chrono.reset();
         surface->Unlock();
         // Published commands include the HUD. Retire this placement once,
@@ -1383,7 +1403,7 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
     if (!retained || published.outsideMapping || !planes.Is_Valid() ||
         published.mapped.X != mapped.X || published.mapped.Y != mapped.Y ||
         published.mapped.Width != mapped.Width || published.mapped.Height != mapped.Height) {
-        published.depth.assign(area, 0xffffu);
+        published.depth.clear();
         content = {};
         published.alpha.assign(area, 127);
         changes.depth = changes.alpha = {0, 0, width, height};
@@ -1399,6 +1419,13 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
             mappedZ = firstZ;
             mappedA = firstA;
             const int clearRows = Clear_Depth_Rows(firstZ, planes);
+            if (clearRows == planes.Height) {
+                if (content.right) changes.depth = {0, 0, width, height};
+                published.depth.clear();
+                content = {};
+            } else if (published.depth.empty()) {
+                published.depth.assign(area, 0xffffu);
+            }
             const int oldTop = content.right ? int(content.top) - top : clearRows;
             const int oldBottom = int(content.bottom) - top;
             for (int y = mask ? (std::min)(clearRows, oldTop) : 0; y < planes.Height; ++y) {
@@ -1418,7 +1445,7 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
             content.top = (std::max)(content.top, unsigned(top + clearRows));
             if (content.top >= content.bottom) content = {};
         } else {
-            std::fill(published.depth.begin(), published.depth.end(), 0xffffu);
+            published.depth.clear();
             content = {};
             std::fill(published.alpha.begin(), published.alpha.end(), 127);
             changes.depth = changes.alpha = {0, 0, width, height};
@@ -1487,6 +1514,8 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
             mappedA = 0;
         }
         if (mappedZ && (mask || mappedA)) continue;
+        // A noncanonical command can still reference a live, non-far Z span.
+        if (!mappedZ && published.depth.empty()) published.depth.assign(area, 0xffffu);
         for (int y = 0; y < command.height; ++y) {
             const auto start = static_cast<std::size_t>(command.y + y) * width + command.x;
             if (!mappedZ) {
@@ -2182,7 +2211,7 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
     FILE* file = Trace();
     if (file) QueryPerformanceCounter(&start);
     const auto count = published.commands.size();
-    const auto area = published.depth.size();
+    const auto area = std::size_t(published.width) * published.height;
     const bool changed = baseChanged || !published.uploaded || !presenter.Retains_Sprite_Scene();
     if (changed) {
         // A missed presentation leaves the accumulated rectangles untouched.
@@ -2261,7 +2290,12 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
                 return true;
             }
         }
-        Replay_Published(pixels, pitch, "submit_failed");
+        if (!Replay_Published(pixels, pitch, "submit_failed")) {
+            surface->Unlock();
+            result = E_OUTOFMEMORY;
+            Trace_Gpu_Path("resource", "fallback_failed", 0, 0, result);
+            return true;
+        }
         published.chrono.reset();
         if (!shared) {
             // A detached caller cannot keep the surface lock past this call.

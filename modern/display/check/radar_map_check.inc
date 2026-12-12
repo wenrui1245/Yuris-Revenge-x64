@@ -150,7 +150,7 @@ bool Check_Radar_Map(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Spr
         const auto* pixels = visible->Lock();
         if (!pixels) return false;
         for (unsigned i = 0; i < expected.size(); ++i)
-            expected[i] = (expected[i] & 65535u) | (unsigned(published.depth[i]) << 16);
+            expected[i] = (expected[i] & 65535u) | ((published.depth.empty() ? 0xffffu : published.depth[i]) << 16);
         const SpriteRasterInput input{w, h, {}, {}, published.commands, published.rows, published.bytes,
             published.tables, {}, {pixels, std::size_t(visible->Stride()), published.depth, published.alpha},
             sidebarCopy.Radar()};

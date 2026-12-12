@@ -17,7 +17,10 @@
 #include "weapon.h"
 #include "tactical.h"
 extern Rect TacticalDimensions;
+static bool failReplayAllocation = false;
+#define YR_DX11_REPLAY_CHECK
 #include "game/gpu_sprite_batch.cpp"
+#undef YR_DX11_REPLAY_CHECK
 #endif
 #include "../dx11_sprite_raster.h"
 #include "../dx11_scene_effects.h"
@@ -526,7 +529,10 @@ int CheckPublication(Device& owner)
                 scene.alpha[y * w + x] = y ? *reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({x, y - 1})) : 127;
             }
         }
-        if (published.depth != scene.depth || published.alpha != scene.alpha) return Fail(stage, "ring snapshot differs");
+        const bool allFar = std::ranges::all_of(scene.depth, [](unsigned z) { return z == 0xffffu; });
+        if (allFar ? !published.depth.empty() : published.depth != scene.depth)
+            return Fail(stage, "expected implicit far depth or exact live occluders");
+        if (published.alpha != scene.alpha) return Fail(stage, "alpha differs");
         if (!submit) return 0;
         SpriteLockScope lock(dest.get());
         const auto* color = dest->Lock();
@@ -541,7 +547,8 @@ int CheckPublication(Device& owner)
         return result;
     };
     const auto full = scene.PlaneBytes();
-    if (check("publish clear ring", {full, full}) || check("reuse clear ring", {})) return 1;
+    if (check("publish clear ring", {full, full}) || published.depth.capacity() ||
+        CheckAllocations(2, "only color and alpha for clear Z") || check("reuse clear ring", {})) return 1;
     const auto paint = [&](int x, int y, unsigned short value) {
         scene.color[y * scene.stride + x] = value;
         return source->Put_Pixel({x, y}, value);
@@ -622,7 +629,34 @@ int CheckPublication(Device& owner)
     if (check("clear RGB565 beneath spark", {w * 2})) return 1;
     if (!source->Put_Pixel({w - 1, h - 1}, 0x1234)) return Fail("publication", "last color write");
     scene.color[(h - 1) * scene.stride + w - 1] = 0x1234;
-    return check("packed RGB565 mismatch on last pixel", {2});
+    if (check("packed RGB565 mismatch on last pixel", {2}) || published.fallback.capacity())
+        return Fail("publication", "allocated detached recovery frame during a normal submit");
+    if (!z.Fill(0xffff) || check("borrowed recovery", {})) return 1;
+    SpriteLockScope lock(dest.get());
+    const auto* base = static_cast<const unsigned short*>(dest->Lock());
+    if (!base) return Fail("borrowed recovery", "visible lock");
+    Dx11Presenter unavailable;
+    const auto pitch = std::size_t(dest->Stride());
+    Rgb565FrameView frame{base, w, h, pitch};
+    long error = S_OK;
+    const auto commandCount = published.commands.size();
+    const auto spark = scene.command.y * (pitch / 2) + scene.command.x;
+    const auto before = base[spark];
+    failReplayAllocation = true;
+    const bool stopped = Try_Present_Sprites(unavailable, frame, true, error);
+    failReplayAllocation = false;
+    if (!stopped || error != E_OUTOFMEMORY || !commandCount || published.commands.size() != commandCount ||
+        !published.depth.empty() || frame.pixels != base || frame.pitch != pitch || base[spark] != before) {
+        dest->Unlock();
+        return Fail("borrowed recovery", "failed allocation consumed the pending scene");
+    }
+    const bool handled = Try_Present_Sprites(unavailable, frame, true, error);
+    const bool recovered = !handled && FAILED(error) && published.commands.empty() &&
+        frame.pixels == base && frame.pitch == pitch && !published.fallback.capacity() &&
+        base[scene.command.y * (pitch / 2) + scene.command.x] == Unlit &&
+        base[(h - 1) * (pitch / 2) + w - 1] == 0x1234;
+    dest->Unlock();
+    return recovered && !dest->Is_Locked() ? 0 : Fail("borrowed recovery", "retry did not replay or release the lock");
 }
 #include "dx11_chrono_game_check.inc"
 #include "dx11_ripple_game_check.inc"

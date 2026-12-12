@@ -70,7 +70,7 @@ To package a build with the matching x64 FFmpeg runtime, double-click `package_x
 
 ## Mod support
 
-See the [mod migration guide (Chinese)](modern/MOD-MIGRATION.md) for AI difficulty ordering, team build limits and save versions.
+See the [mod migration guide (Chinese)](modern/MOD-MIGRATION.md) for INI differences from Ares 3.0p1, including AI difficulty ordering.
 
 Resource and INI mods use the game's normal file-loading paths. The experimental native extension host loads an x64 DLL selected through `YR_X64_EXTENSION`. The current C ABI provides startup, shutdown, logging, and an offline frame callback. DLL mods that target the original 32-bit engine need to be ported to the x64 ABI. [Extension setup and ABI](modern/README.md#native-x64-extension-host)
 

@@ -70,7 +70,7 @@ cmake --build --preset v145-x64 --target yr_game_x64
 
 ## MOD 支持
 
-升级前请查看 [MOD 迁移指南](modern/MOD-MIGRATION.md)，核对 AI 难度顺序、建造上限和存档版本。
+升级前请查看 [MOD 迁移指南](modern/MOD-MIGRATION.md)，核对 AI 难度顺序等与 Ares 3.0p1 不同的 INI 写法。
 
 资源和 INI 类 MOD 沿用游戏的资源读取入口。实验性的原生扩展宿主通过 `YR_X64_EXTENSION` 加载指定的 x64 DLL。目前的 C ABI 提供启动、关闭、日志和离线对局帧回调。面向原版 32 位引擎的 DLL MOD 需要移植到 x64 ABI。 [扩展配置和 ABI](modern/README.md#native-x64-extension-host)
 

@@ -80,9 +80,14 @@
 #include <vector>
 
 #include "light.h"
+#include "game/light_grid.h"
 #include "tracker.h"
 #include "phobos_astar_check.inc"
 #include "phobos_wave_check.inc"
+#include "phobos_terrain_image_check.inc"
+#include "phobos_ai_check.inc"
+#include "phobos_detach_check.inc"
+#include "phobos_deploy_cursor_check.inc"
 namespace {
 int failures = 0;
 void Check(bool result, const char* name)
@@ -934,6 +939,8 @@ int main()
     rules.MaximumQueuedObjects = 20;
     ScenarioClass scenario;
     Scen = &scenario;
+    YR::Tests::TerrainImageOwnership::Run(Check);
+    YR::Tests::AIReachability::Run(Check);
     PhobosTiberiumChecks();
     PhobosLightSaveChecks();
     HouseTypeClass country("LIMITCOUNTRY");
@@ -949,6 +956,8 @@ int main()
     AircraftOrder plane("LIMITPLANE"), padPlane("LIMITPAD"), otherPad("LIMITPAD2");
     HouseClass owner(&country);
     owner.Credits = 10000;
+    YR::Tests::TemporaryReferences::Run(Check, owner);
+    YR::Tests::DeployCursor::Run(Check, owner);
     Session.Type = GAME_NORMAL;
     CCINIClass defaults;
     defaults.Put_String(vehicle.Name(), "Name", "Production limit fixture");

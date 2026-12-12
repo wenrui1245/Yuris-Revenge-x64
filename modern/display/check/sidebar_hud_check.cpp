@@ -1,0 +1,347 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#define INCLUDE_COM
+#include "always.h"
+#include "draw.h"
+#include "geometry.h"
+#include "palette.h"
+#include "game/gpu_hud_shape.h"
+
+#include <d3d11.h>
+#include <wrl/client.h>
+
+#include <array>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+#include "game/gpu_sprite_batch.cpp"
+
+namespace {
+using namespace YR::Display;
+using Microsoft::WRL::ComPtr;
+
+constexpr int Width = 34, Height = 15, SideWidth = 13;
+constexpr unsigned short World = 0x21c9, Sidebar = 0x7b6b;
+using Pixels = std::array<unsigned, Width * Height>;
+
+struct ColorSetup : DSurface {
+    static void Set_RGB565()
+    {
+        PrimaryColorMode = COLORMODE_565;
+        RedRight = 11;
+        RedLeft = 3;
+        GreenRight = 5;
+        GreenLeft = 2;
+        BlueRight = 0;
+        BlueLeft = 3;
+        HalfbrightMask = 0x7bef;
+        QuarterbrightMask = 0x39e7;
+    }
+};
+
+struct Shape {
+    SHPFile file{};
+    std::array<unsigned char, 30> data{};
+
+    explicit Shape(bool rle)
+    {
+        file.Width = 10;
+        file.Height = 6;
+        file.Count = 1;
+        auto& frame = file.Frames[0];
+        frame.Left = 1;
+        frame.Top = 1;
+        frame.Width = 6;
+        frame.Height = 4;
+        frame.Flags = rle ? 3 : 1;
+        frame.Offset = static_cast<int>(reinterpret_cast<const char*>(data.data()) -
+            reinterpret_cast<const char*>(&file));
+        if (rle) {
+            // Row 1 and 3 end in three literals after the three transparent pixels.
+            data = {8, 0, 3, 0, 2, 1, 2, 3, 7, 0, 0, 3, 1, 2, 3,
+                8, 0, 2, 2, 2, 0, 2, 1, 7, 0, 0, 3, 3, 2, 1};
+        } else {
+            data = {1, 0, 3, 2, 0, 1, 0, 2, 0, 2, 1, 0, 2, 3, 1, 0, 1, 2, 3, 1, 0, 0, 2, 3};
+        }
+    }
+
+    const ShapeSet* Get() const { return reinterpret_cast<const ShapeSet*>(&file); }
+};
+
+struct Packet {
+    std::vector<SpriteRasterCommand> commands;
+    std::vector<SpriteRasterRow> rows;
+    std::vector<unsigned> bytes;
+    std::array<unsigned, 3 * 256> tables{};
+
+    bool Add(HudShapeDraw draw, int copyX, unsigned paletteOffset)
+    {
+        const auto firstRow = static_cast<unsigned>(rows.size());
+        const auto store = [&](const unsigned char* source, unsigned size) {
+            const auto offset = static_cast<unsigned>(bytes.size() * sizeof(unsigned));
+            bytes.resize(bytes.size() + (size + 3) / 4);
+            std::memcpy(reinterpret_cast<unsigned char*>(bytes.data()) + offset, source, size);
+            return offset;
+        };
+        if (!Append_Hud_Shape_Rows(draw, store, [&](auto row) { rows.push_back(row); })) return false;
+        if (draw.palette) std::copy_n(draw.palette, 256, tables.begin() + paletteOffset);
+        draw.dest.X += copyX;
+        commands.push_back(Hud_Shape_Command(draw, firstRow, 0, paletteOffset));
+        return true;
+    }
+};
+
+bool Copy_Side(DSurface& visible, const DSurface& sidebar, int x)
+{
+    const Rect dest(x, 0, SideWidth, Height);
+    return visible.Fill(World) && visible.Blit_From(dest, sidebar, sidebar.Get_Rect(), false, false);
+}
+
+bool Read(DSurface& surface, Pixels& out)
+{
+    const auto* pixels = static_cast<const unsigned short*>(surface.Lock());
+    if (!pixels) return false;
+    for (unsigned y = 0; y < Height; ++y) {
+        for (unsigned x = 0; x < Width; ++x) {
+            // Include zero and nontrivial scene depths in the shader comparison.
+            const unsigned z = ((y + x) % 7) * 9137u;
+            out[y * Width + x] = (z << 16) | pixels[y * (surface.Stride() / 2) + x];
+        }
+    }
+    surface.Unlock();
+    return true;
+}
+
+bool Compare(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
+    const SpriteRasterInput& input, const Pixels& expected)
+{
+    auto* output = raster.Render(device, context, input);
+    if (!output) return false;
+
+    // Only the test reads back rendered pixels.
+    ComPtr<ID3D11Resource> resource;
+    ComPtr<ID3D11Buffer> source, staging;
+    output->GetResource(resource.GetAddressOf());
+    if (FAILED(resource.As(&source))) return false;
+    D3D11_BUFFER_DESC desc{};
+    source->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.BindFlags = desc.MiscFlags = desc.StructureByteStride = 0;
+    if (FAILED(device.CreateBuffer(&desc, nullptr, staging.GetAddressOf()))) return false;
+    context.CopyResource(staging.Get(), source.Get());
+    D3D11_MAPPED_SUBRESOURCE map{};
+    if (FAILED(context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &map))) return false;
+    const auto* actual = static_cast<const unsigned*>(map.pData);
+    bool ok = true;
+    for (unsigned i = 0; i < expected.size(); ++i) {
+        if (actual[i] == expected[i]) continue;
+        std::fprintf(stderr, "pixel %u,%u expected %08x, got %08x\n",
+            i % Width, i / Width, expected[i], actual[i]);
+        ok = false;
+        break;
+    }
+    context.Unmap(staging.Get(), 0);
+    return ok;
+}
+
+bool Check_Publication(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
+    ConvertClass& ui, DSurface& sidebar, DSurface& visible, int sideX)
+{
+    const Rect worldBounds(0, 0, Width - SideWidth, Height);
+    const Rect sideRect(sideX, 0, SideWidth, Height);
+    const Rect worldRect(sideX ? 0 : SideWidth, 0, worldBounds.Width, Height);
+    std::unique_ptr<DSurface> world(DSurface::Create_Memory_Surface(worldBounds.Width, Height));
+    std::unique_ptr<DSurface> reference(DSurface::Create_Memory_Surface(SideWidth, Height));
+    if (!world || !reference || !world->Fill(World) || !reference->Fill(Sidebar) || !sidebar.Fill(Sidebar)) return false;
+    Shape raw(false), rle(true);
+    const Rect bounds = sidebar.Get_Rect();
+    const Point2D first(0, 4), second(1, 5);
+    Draw_Shape(*reference, ui, raw.Get(), 0, first, bounds);
+    Draw_Shape(*reference, ui, rle.Get(), 0, second, bounds);
+    Pixels expected{};
+    if (!Copy_Side(visible, *reference, sideX) || !Read(visible, expected) || !visible.Fill(World)) return false;
+
+    ZBuffer depth(worldBounds);
+    ABuffer alpha(worldBounds);
+    depth.Fill(0x1234);
+    alpha.Fill(73);
+    DepthBuffer = &depth;
+    AlphaBuffer = &alpha;
+    SidebarSurface = &sidebar;
+    VisibleSurface = &visible;
+    CompositeSurface = world.get();
+    batch.frameActive = true;
+
+    const Rect marker(3, 4, 2, 2);
+    const auto publishWorld = [&]() {
+        if (!Try_Queue_Fill(*world, marker, 0xf81f)) return false;
+        SpriteCopyScope copy(&visible, worldRect, world.get(), worldBounds);
+        if (!visible.Blit_From(worldRect, *world, worldBounds, false, true)) return false;
+        copy.Commit();
+        Clear_Batch();
+        return true;
+    };
+    const auto compare = [&]() {
+        SpriteLockScope lock(&visible);
+        const auto* pixels = visible.Lock();
+        if (!pixels) return false;
+        Pixels exact = expected;
+        for (int y = 0; y < Height; ++y) {
+            for (int x = 0; x < Width; ++x) {
+                const auto i = static_cast<std::size_t>(y * Width + x);
+                exact[i] = (exact[i] & 65535u) | (static_cast<unsigned>(published.depth[i]) << 16);
+                if (marker.Is_Point_Within({x - worldRect.X, y})) exact[i] = (exact[i] & 0xffff0000u) | 0xf81f;
+            }
+        }
+        const SpriteRasterInput input{Width, Height, {}, {}, published.commands, published.rows,
+            published.bytes, published.tables, {},
+            {pixels, static_cast<std::size_t>(visible.Stride()), published.depth, published.alpha}};
+        const bool ok = Compare(device, context, raster, input, exact);
+        visible.Unlock();
+        return ok;
+    };
+
+    Begin_Sidebar_Pips(sidebar);
+    const bool captured = Try_Queue_Sidebar_Pip(sidebar, ui, raw.Get(), 0, first, bounds) &&
+        Try_Queue_Sidebar_Pip(sidebar, ui, rle.Get(), 0, second, bounds);
+    const bool mapped = captured && Blit_Sidebar_Hud(visible, sideRect, sidebar, bounds) && sidebarCopy.pending;
+    bool ok = mapped && publishWorld() && published.commands.size() == 3 && !sidebarCopy.pending && compare();
+    if (!ok) std::fprintf(stderr, "First publish: captured=%d, mapped=%d, count=%zu, pending=%d\n",
+        captured, mapped, published.commands.size(), sidebarCopy.pending);
+
+    // A credit-only update and another tactical frame must preserve the power meter.
+    const Rect credit(0, 0, SideWidth, 2);
+    const bool retained = ok && Blit_Sidebar_Hud(visible, credit + sideRect.Top_Left(), sidebar, credit) &&
+        publishWorld() && published.commands.size() == 3 && compare();
+    if (ok && !retained) std::fprintf(stderr, "Credit-only copy lost the retained power meter.\n");
+    ok = retained;
+
+    // A clipped copy crossing the first pip requires software source replay. The
+    // corresponding placement is replayed before that partial visible replacement.
+    const Point2D firstPixel(1, 5);
+    const Rect partial(firstPixel.X, firstPixel.Y, 1, 1);
+    const bool partialCopy = ok && Blit_Sidebar_Hud(visible, partial + sideRect.Top_Left(), sidebar, partial);
+    const bool noDeferred = !sidebarPips && !sidebarCopy.pass;
+    const auto sourceColor = sidebar.Get_Pixel(firstPixel);
+    const auto destColor = visible.Get_Pixel(firstPixel + sideRect.Top_Left());
+    const bool replayed = partialCopy && noDeferred && sourceColor == ui.Convert_Pixel(1) &&
+        destColor == ui.Convert_Pixel(1);
+    if (ok && !replayed) std::fprintf(stderr, "Partial copy=%d, no deferred=%d, source=%04x, dest=%04x, expected=%04x.\n",
+        partialCopy, noDeferred, sourceColor, destColor, ui.Convert_Pixel(1));
+    ok = replayed;
+
+    // Losing the frame after the sidebar copy must finish the software destination.
+    Begin_Sidebar_Pips(sidebar);
+    ok = ok && Try_Queue_Sidebar_Pip(sidebar, ui, rle.Get(), 0, second, bounds) &&
+        Blit_Sidebar_Hud(visible, sideRect, sidebar, bounds) && sidebarCopy.pending;
+    Hide_Sidebar_Hud();
+    ok = ok && !sidebarPips && !sidebarCopy.pass;
+
+    // Changing sides puts the new sidebar over the old tactical copy. Preserve
+    // the old layer until that region is replaced, then publish the new split.
+    Begin_Sidebar_Pips(sidebar);
+    const int movedX = sideX ? 0 : Width - SideWidth;
+    const Rect movedSide(movedX, 0, SideWidth, Height);
+    const Rect movedWorld(movedX ? 0 : SideWidth, 0, worldBounds.Width, Height);
+    const Point2D oldPixel = firstPixel + sideRect.Top_Left();
+    const Point2D newPixel = firstPixel + movedSide.Top_Left();
+    if (ok) {
+        ok = Try_Queue_Sidebar_Pip(sidebar, ui, raw.Get(), 0, first, bounds) &&
+            Blit_Sidebar_Hud(visible, sideRect, sidebar, bounds) && publishWorld() &&
+            Blit_Sidebar_Hud(visible, movedSide, sidebar, bounds);
+        if (ok) {
+            SpriteCopyScope copy(&visible, movedWorld, world.get(), worldBounds);
+            ok = visible.Blit_From(movedWorld, *world, worldBounds, false, true);
+            if (ok) copy.Commit();
+        }
+        ok = ok && !sidebarCopy.pass && visible.Get_Pixel(oldPixel) == World &&
+            visible.Get_Pixel(newPixel) == ui.Convert_Pixel(1);
+        if (!ok) std::fprintf(stderr, "Switching sidebar sides left a stale placement.\n");
+    }
+
+    batch.frameActive = false;
+    Clear_Batch();
+    Forget_Sprite_Surface(&visible);
+    CompositeSurface = nullptr;
+    SidebarSurface = nullptr;
+    VisibleSurface = nullptr;
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+    if (!ok) std::fprintf(stderr, "Sidebar publication or fallback failed (x=%d).\n", sideX);
+    return ok;
+}
+
+bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    ColorSetup::Set_RGB565();
+    std::unique_ptr<DSurface> sidebar(DSurface::Create_Memory_Surface(SideWidth, Height));
+    std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(Width, Height));
+    if (!sidebar || !visible) return false;
+    PaletteClass uiPalette(RGBClass(0, 0, 0));
+    uiPalette[1] = RGBClass(248, 32, 120);
+    uiPalette[2] = RGBClass(0, 250, 40);
+    uiPalette[3] = RGBClass(144, 88, 255);
+    PaletteClass clockPalette(uiPalette);
+    clockPalette[1] = RGBClass(240, 255, 128);
+    ConvertClass ui(uiPalette, uiPalette, *sidebar);
+    ConvertClass clocks(clockPalette, clockPalette, *sidebar);
+    Dx11SpriteRaster raster;
+
+    for (const int copyX : {0, Width - SideWidth}) {
+        Shape raw(false), rle(true);
+        Packet packet;
+        Pixels base{}, expected{};
+        if (!sidebar->Fill(Sidebar) || !Copy_Side(*visible, *sidebar, copyX) || !Read(*visible, base)) return false;
+
+        const auto layer = [&](const Shape& shape, ConvertClass& convert, unsigned palette,
+            Point2D at, const Rect& clip, ShapeFlags_Type flags) {
+            const auto draw = Describe_Hud_Shape(*sidebar, convert, shape.Get(), 0, at, clip, flags);
+            if (!draw || !packet.Add(*draw, copyX, palette)) return false;
+            Draw_Shape(*sidebar, convert, shape.Get(), 0, at, clip, flags);
+            return true;
+        };
+        const auto bounds = sidebar->Get_Rect();
+        const Rect clippedWindow(3, 4, 7, 4);
+        if (!layer(raw, ui, 256, {0, 1}, bounds, SHAPE_NORMAL) ||
+            !layer(rle, ui, 256, {-2, -2}, clippedWindow, SHAPE_WIN_REL) ||
+            !layer(rle, ui, 256, {0, 3}, bounds, SHAPE_DARKEN) ||
+            !layer(rle, clocks, 512, {0, 2}, bounds, SHAPE_TRANSLUCENT50) ||
+            !layer(raw, ui, 256, {9, 12}, bounds, SHAPE_CENTER)) return false;
+
+        if (Describe_Hud_Shape(*sidebar, ui, raw.Get(), 0, {0, 1}, bounds, SHAPE_TRANSLUCENT50) ||
+            Describe_Hud_Shape(*sidebar, ui, rle.Get(), 0, {0, 1}, bounds, SHAPE_ALPHA) ||
+            Describe_Hud_Shape(*sidebar, ui, rle.Get(), 1, {0, 1}, bounds, SHAPE_NORMAL) ||
+            Describe_Hud_Shape(*sidebar, ui, rle.Get(), 0, {0, Height}, bounds, SHAPE_NORMAL)) return false;
+
+        raw.data.fill(0);
+        rle.data.fill(0);
+        Pixels alpha{};
+        for (unsigned i = 0; i < alpha.size(); ++i) alpha[i] = i & 255;
+        const SpriteRasterInput input{Width, Height, base, alpha, packet.commands, packet.rows,
+            packet.bytes, packet.tables};
+        if (!Copy_Side(*visible, *sidebar, copyX) || !Read(*visible, expected) || expected == base ||
+            !Compare(device, context, raster, input, expected) ||
+            !Check_Publication(device, context, raster, ui, *sidebar, *visible, copyX)) return false;
+    }
+    return true;
+}
+} // namespace
+
+int main(int argc, char** argv)
+{
+    if (argc != 2 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
+    const bool warp = std::strcmp(argv[1], "warp") == 0;
+    SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    if (FAILED(D3D11CreateDevice(nullptr, warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE,
+            nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())) ||
+        device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) return warp ? 1 : 77;
+    if (!Run(*device.Get(), *context.Get())) {
+        std::fprintf(stderr, "Sidebar HUD comparison failed on %s.\n", argv[1]);
+        return 1;
+    }
+    std::printf("PASS %s HUD SHP: RGB565 and depth, layering, publication, retained and partial copies, hide and side change.\n", argv[1]);
+    return 0;
+}

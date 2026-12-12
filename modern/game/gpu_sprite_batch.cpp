@@ -5,6 +5,7 @@
 
 #include "display/dx11_sprite_raster.h"
 #include "game/gpu_sprite_coverage.h"
+#include "game/gpu_sidebar_hud.h"
 #include "display/game_display.h"
 #include "display/dx11_presenter.h"
 #include "spotlight_brighten.h"
@@ -158,6 +159,8 @@ struct PublishedScene {
     std::size_t foreground = 0;
     std::size_t foregroundLit = 0;
     std::size_t terrain = 0;
+    std::size_t hudStart = 0;
+    Rect worldCopy{0, 0, 0, 0};
     std::vector<SpriteRasterCommand> commands;
     std::vector<SpriteRasterRow> rows;
     std::vector<unsigned> bytes;
@@ -192,6 +195,11 @@ thread_local const SpriteLockScope* lockScope = nullptr;
 thread_local const SpriteCopyScope* copyScope = nullptr;
 // The window paint and mouse polling paths share this copy under the mouse mutex.
 PublishedScene published;
+thread_local std::shared_ptr<SidebarHudPass> sidebarPips;
+thread_local bool copyingSidebarHud = false;
+thread_local bool sidebarHudUsed = false;
+// The published placement is protected by the same mouse mutex as the scene.
+SidebarHudCopy sidebarCopy;
 
 void Extend_Damage(ScenePlaneRect& dirty, unsigned left, unsigned top, unsigned right, unsigned bottom)
 {
@@ -371,7 +379,7 @@ FILE* Trace()
         const DWORD length = GetEnvironmentVariableW(L"YR_X64_GPU_SPRITE_TRACE", path, 1024);
         FILE* file = nullptr;
         if (length && length < 1024 && _wfopen_s(&file, path, L"wt") == 0) {
-            std::fputs("mode,draws,pixels,cpu_us,lit,shadow,foreground,foreground_lit,spotlight,terrain,voxel,blend,spark,glyph,indexed,solid,shroud\n", file);
+            std::fputs("mode,draws,pixels,cpu_us,lit,shadow,foreground,foreground_lit,spotlight,terrain,voxel,blend,spark,glyph,indexed,solid,shroud,sidebar_pips\n", file);
         }
         return std::unique_ptr<FILE, decltype(&std::fclose)>{file, &std::fclose};
     }();
@@ -732,6 +740,53 @@ void Replay_Published(unsigned short* pixels, int pitch)
     }
 }
 
+bool Replay_Sidebar_Hud(const SidebarHudPass& pass, const Surface& surface, const Point2D& shift)
+{
+    const SpriteLockScope suppress(&surface);
+    const auto screenBounds = pass.bounds + shift;
+    auto* pixels = static_cast<unsigned short*>(surface.Lock(screenBounds.Top_Left()));
+    if (!pixels) return false;
+    const auto pitch = surface.Stride() / sizeof(*pixels);
+    const auto* bytes = reinterpret_cast<const unsigned char*>(pass.bytes.data());
+    for (const auto& command : pass.commands) {
+        const auto x = command.x - pass.bounds.X;
+        const auto top = command.y - pass.bounds.Y;
+        for (int y = 0; y < command.height; ++y) {
+            auto* dest = pixels + (top + y) * pitch + x;
+            Decode_Row(command, pass.rows[command.firstRow + y], bytes, nullptr,
+                [&](int column, unsigned index, int) { dest[column] = pass.palette[index]; });
+        }
+    }
+    surface.Unlock();
+    return true;
+}
+
+void Trim_Published_Hud()
+{
+    if (published.hudStart < published.commands.size()) published.commands.resize(published.hudStart);
+}
+
+template<class Row>
+bool Hits_Hud(const Coverage<Row>* region, const Rect& bounds)
+{
+    return bounds.Is_Valid() && (!region || Overlaps(Rect_Coverage(bounds), *region));
+}
+
+void Materialize_Sidebar_Source()
+{
+    if (sidebarPips && (!sidebarPips->bounds.Is_Valid() ||
+        Replay_Sidebar_Hud(*sidebarPips, *sidebarPips->target, Point2D(0, 0)))) sidebarPips.reset();
+}
+
+void Materialize_Sidebar_Copy()
+{
+    if (!sidebarCopy.pass || !Replay_Sidebar_Hud(*sidebarCopy.pass, *sidebarCopy.target, sidebarCopy.shift)) return;
+    const auto bounds = sidebarCopy.Bounds();
+    Extend_Damage(published.changes.color, bounds.X, bounds.Y, bounds.X + bounds.Width, bounds.Y + bounds.Height);
+    sidebarCopy = {};
+    Trim_Published_Hud();
+}
+
 template<class Row>
 void Materialize_Published(const Surface* surface, const Coverage<Row>* region)
 {
@@ -774,8 +829,13 @@ void Materialize(const Surface* surface, const Coverage<Row>* region)
     if (!surface || !Scene_Enabled()) return;
     if (surface == VisibleSurface) {
         const SpritePresentScope guard(surface);
-        if (guard) Materialize_Published(surface, region);
+        if (guard) {
+            Materialize_Published(surface, region);
+            if (surface == sidebarCopy.target && Hits_Hud(region, sidebarCopy.Bounds())) Materialize_Sidebar_Copy();
+        }
     }
+    if (sidebarPips && surface == sidebarPips->target && Hits_Hud(region, sidebarPips->bounds))
+        Materialize_Sidebar_Source();
     bool replay = false;
     for (auto& pending : batch.pending) {
         const auto area = Coverage_On(pending, surface);
@@ -820,7 +880,9 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
     published.foreground = 0;
     published.foregroundLit = 0;
     published.terrain = 0;
-    if (std::none_of(batch.pending.begin(), batch.pending.end(), [&](const auto& pending) {
+    const bool sidebar = sidebarCopy.target == dest && sidebarCopy.pass &&
+        !sidebarCopy.Bounds().Is_Overlapping(destRect);
+    if (!sidebar && std::none_of(batch.pending.begin(), batch.pending.end(), [&](const auto& pending) {
             return Contains(sourceRect, Bounds_On(pending, source));
         })) return;
 
@@ -830,6 +892,7 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
     published.width = width;
     published.height = height;
     published.uploaded = false;
+    published.worldCopy = destRect;
     const auto area = static_cast<std::size_t>(width) * height;
     published.fallback.resize(area);
 
@@ -916,6 +979,11 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
             }
         }
     }
+    published.hudStart = published.commands.size();
+    if (sidebar) {
+        sidebarCopy.pass->Publish(sidebarCopy.shift, published.commands, published.rows, published.bytes, published.tables);
+        sidebarCopy.pending = false;
+    }
 }
 
 } // namespace
@@ -926,6 +994,64 @@ bool Shroud_Frame_Ready() noexcept
     return enabled && batch.frameActive && Sprites_Enabled() && Terrain_Enabled();
 }
 
+void Begin_Sidebar_Pips(Surface& target)
+{
+    if (sidebarPips && sidebarPips->target == &target) Materialize_Sidebar_Source();
+}
+
+bool Try_Queue_Sidebar_Pip(Surface& target, const ConvertClass& convert, const ShapeSet* shape,
+    int frame, Point2D point, const Rect& window)
+{
+    if (!batch.frameActive || !Sprites_Enabled() || &target != SidebarSurface ||
+        !DepthBuffer || !AlphaBuffer || target.Is_Direct_Draw() || target.Is_Locked()) return false;
+    const auto draw = Describe_Hud_Shape(target, convert, shape, frame, point, window, SHAPE_WIN_REL);
+    if (!draw) return false;
+    if (!sidebarPips) {
+        try {
+            sidebarPips = std::make_shared<SidebarHudPass>();
+        } catch (const std::bad_alloc&) {
+            return false;
+        }
+        sidebarPips->target = &target;
+    }
+    if (sidebarPips->target != &target || sidebarPips.use_count() != 1 || !sidebarPips->Append(*draw)) return false;
+    sidebarHudUsed = true;
+    return true;
+}
+
+bool Blit_Sidebar_Hud(Surface& dest, const Rect& destRect, Surface& source, const Rect& sourceRect)
+{
+    if (!batch.frameActive || !sidebarPips || sidebarPips->target != &source || &dest != VisibleSurface ||
+        dest.Is_Direct_Draw() || destRect.Width != sourceRect.Width || destRect.Height != sourceRect.Height ||
+        !Contains(dest.Get_Rect(), destRect) || !Contains(source.Get_Rect(), sourceRect) ||
+        !Contains(sourceRect, sidebarPips->bounds) ||
+        (sidebarCopy.pass && !Contains(destRect, sidebarCopy.Bounds())) ||
+        (!published.commands.empty() && published.worldCopy.Is_Overlapping(destRect))) {
+        return dest.Blit_From(destRect, source, sourceRect, false, true);
+    }
+
+    copyingSidebarHud = true;
+    const bool copied = dest.Blit_From(destRect, source, sourceRect, false, true);
+    copyingSidebarHud = false;
+    if (copied) {
+        // The copy replaced the base under the old overlay. The next tactical
+        // publish gets this new snapshot; software access meanwhile can replay it.
+        Trim_Published_Hud();
+        sidebarCopy = {sidebarPips, &dest, destRect.Top_Left() - sourceRect.Top_Left(), true};
+    }
+    return copied;
+}
+
+void Hide_Sidebar_Hud()
+{
+    if (!sidebarHudUsed) return;
+    Materialize_Sidebar_Source();
+    const SpritePresentScope guard(VisibleSurface);
+    if (!guard) return;
+    Materialize_Sidebar_Copy();
+    sidebarHudUsed = sidebarPips || sidebarCopy.pass;
+}
+
 SpriteFrameScope::SpriteFrameScope(bool eligible)
 {
     if (!Scene_Enabled() || batch.frameActive) return;
@@ -934,6 +1060,7 @@ SpriteFrameScope::SpriteFrameScope(bool eligible)
         !Acquire_Mouse_Mutex(mutex, 100)) {
         Flush_Sprite_Batch();
         Clear_Batch();
+        Hide_Sidebar_Hud();
         return;
     }
     // A full tactical rebuild replaces both software copies of last frame.
@@ -945,6 +1072,7 @@ SpriteFrameScope::SpriteFrameScope(bool eligible)
 SpriteFrameScope::~SpriteFrameScope()
 {
     if (!active) return;
+    if (sidebarCopy.pending) Materialize_Sidebar_Copy();
     batch.frameActive = false;
     if (mutex) ReleaseMutex(mutex);
 }
@@ -969,6 +1097,7 @@ SpriteAccessScope::SpriteAccessScope(Surface* dest, const Rect& destRect,
     const Surface* source, const Rect* sourceRect)
     : locks(dest, source)
 {
+    if (copyingSidebarHud && dest == VisibleSurface && source == SidebarSurface) return;
     if (copyScope && copyScope->tracksCopies &&
         dest == copyScope->dest && source == copyScope->source) return;
     if (source) Materialize(source, sourceRect);
@@ -994,7 +1123,13 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
     // An entire replacement can discard the preceding GPU overlay on success.
     // A partial replacement must preserve its other pixels in the software surface.
     if (tracksCopies && dest == VisibleSurface) {
-        if (!std::ranges::all_of(published.commands, [&](const auto& command) {
+        if (dest == sidebarCopy.target && sidebarCopy.Bounds().Is_Overlapping(destRect)) {
+            Materialize(dest, &destRect);
+        }
+        auto world = std::span(published.commands);
+        if (sidebarCopy.target == dest && !sidebarCopy.pending)
+            world = world.first((std::min)(published.hudStart, world.size()));
+        if (!std::ranges::all_of(world, [&](const auto& command) {
                 return Contains(destRect, Bounds(command));
             })) {
             Materialize(dest, nullptr);
@@ -1075,6 +1210,7 @@ void SpriteCopyScope::Commit()
         } catch (const std::bad_alloc&) {
             published.commands.clear();
             published.voxels.clear();
+            Materialize_Sidebar_Copy();
         }
         // The copy already completed with the base pixels. Restore the missing
         // sprite pixels from the now-complete source before presenting it.
@@ -1159,9 +1295,11 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
         }
         const char* mode = FAILED(result) ? "cpu" : changed ? "gpu" : "gpu_reuse";
         const unsigned shroud = changed && result == S_OK && published.shroud.Source() != nullptr;
-        std::fprintf(file, "%s,%zu,%zu,%.3f,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%u\n", mode, count, area, elapsed,
+        const auto pips = changed && result == S_OK && published.commands.size() > published.hudStart
+            ? published.commands.size() - published.hudStart : std::size_t{0};
+        std::fprintf(file, "%s,%zu,%zu,%.3f,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%u,%zu\n", mode, count, area, elapsed,
             lit, shadow, published.foreground, published.foregroundLit,
-            spotlight, published.terrain, published.voxels.size(), blend, spark, glyph, indexed, solid, shroud);
+            spotlight, published.terrain, published.voxels.size(), blend, spark, glyph, indexed, solid, shroud, pips);
         std::fflush(file);
     }
     if (SUCCEEDED(result)) return true;
@@ -1181,6 +1319,7 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
         frame.pitch = static_cast<std::size_t>(frame.width) * sizeof(*pixels);
         published.commands.clear();
         published.voxels.clear();
+        if (sidebarCopy.target == surface && !sidebarCopy.pending) sidebarCopy = {};
         return result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET;
     }
     return true;
@@ -1190,6 +1329,9 @@ void Forget_Sprite_Surface(const Surface* surface)
 {
     if (!Scene_Enabled()) return;
     const SpritePresentScope guard(surface);
+    if (sidebarPips && sidebarPips->target == surface) sidebarPips.reset();
+    if (guard && sidebarCopy.target == surface) sidebarCopy = {};
+    if (guard && sidebarCopy.pass && sidebarCopy.pass->target == surface) Materialize_Sidebar_Copy();
     if (guard && published.surface == surface) {
         published.surface = nullptr;
         published.shroud.Reset();

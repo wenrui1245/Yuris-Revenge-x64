@@ -46,6 +46,9 @@
 #include "builtype.h"
 #include "data.h"
 #include "draw.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_hud_shape.h"
+#endif
 #include "dsurface.h"
 #include "globals.h"
 #include "house.h"
@@ -86,6 +89,9 @@ PowerClass::PowerClass(void) :
 // FUNCTION: GAMEMD 0x0063F730
 void PowerClass::Init_Clear(void)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::Hide_Sidebar_Hud();
+#endif
 	BASECLASS::Init_Clear();
 	RecordedDrain = -1;
 	RecordedPower = -1;
@@ -116,6 +122,9 @@ void PowerClass::Init_For_House(void)
 // FUNCTION: GAMEMD 0x0063F7E0
 void PowerClass::DisposeOfArt(void)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::Hide_Sidebar_Hud();
+#endif
 	BASECLASS::DisposeOfArt();
 	if (DAT_00AC4E78) {
 		delete [] (char *)PowerPipShape;
@@ -214,6 +223,17 @@ int PowerClass::Desired_Levels(int & green, int & yellow, int & red)
 	return(max_pips);
 }
 
+#if defined(YR_X64_DX11)
+static inline void Draw_Power_Pip(ShapeSet const *shape, int frame, const Point2D& point, const Rect& clip, bool defer)
+{
+	if (defer && YR::Display::Try_Queue_Sidebar_Pip(*SidebarSurface, *SidebarDrawer, shape, frame, point, clip)) {
+		SidebarDrawer->Set_Remap(NULL);
+		return;
+	}
+	Draw_Shape(*SidebarSurface, *SidebarDrawer, shape, frame, point, clip, SHAPE_WIN_REL);
+}
+
+#endif
 // FUNCTION: GAMEMD 0x0063FB20
 void PowerClass::Draw_It(bool complete)
 {
@@ -244,19 +264,33 @@ void PowerClass::Draw_It(bool complete)
 			}
 			int y = SidebarRect.Y + yoff;
 			Rect rect = SidebarSurface->Get_Rect();
+#if defined(YR_X64_DX11)
+			ShapeSet const *shape = (ShapeSet const *)PowerPipShape;
+			// Forced tactical radar redraws lock the whole sidebar while drawing their outline.
+			const bool defer = !complete || !Is_Radar_Tactical();
+			if (defer) YR::Display::Begin_Sidebar_Pips(*SidebarSurface);
+#endif
 
 			int num = Max_Power_Height() - RedPipCount - YellowPipCount - GreenPipCount;
 
 			int index;
 			for (index = 0; index < num; index++) {
+#if defined(YR_X64_DX11)
+				Draw_Power_Pip(shape, POWER_PIP_EMPTY, Point2D(x, y), rect, defer);
+#else
 				Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)PowerPipShape, POWER_PIP_EMPTY, Point2D(x, y), rect, SHAPE_WIN_REL);
+#endif
 				y += POWER_PIP_HEIGHT;
 			}
 
 			index = 0;
 			if (FlashCount > 0) {
 				if ((FlashCount % 2) == 0) {
+#if defined(YR_X64_DX11)
+					Draw_Power_Pip(shape, POWER_PIP_WHITE, Point2D(x, y), rect, defer);
+#else
 					Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)PowerPipShape, POWER_PIP_WHITE, Point2D(x, y), rect, SHAPE_WIN_REL);
+#endif
 					y += POWER_PIP_HEIGHT;
 					index++;
 				}
@@ -264,7 +298,11 @@ void PowerClass::Draw_It(bool complete)
 
 			if (GreenPipCount > 0) {
 				while (index < GreenPipCount) {
+#if defined(YR_X64_DX11)
+					Draw_Power_Pip(shape, POWER_PIP_GREEN, Point2D(x, y), rect, defer);
+#else
 					Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)PowerPipShape, POWER_PIP_GREEN, Point2D(x, y), rect, SHAPE_WIN_REL);
+#endif
 					y += POWER_PIP_HEIGHT;
 					index++;
 				}
@@ -273,7 +311,11 @@ void PowerClass::Draw_It(bool complete)
 
 			if (YellowPipCount > 0) {
 				while (index < YellowPipCount) {
+#if defined(YR_X64_DX11)
+					Draw_Power_Pip(shape, POWER_PIP_YELLOW, Point2D(x, y), rect, defer);
+#else
 					Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)PowerPipShape, POWER_PIP_YELLOW, Point2D(x, y), rect, SHAPE_WIN_REL);
+#endif
 					y += POWER_PIP_HEIGHT;
 					index++;
 				}
@@ -282,7 +324,11 @@ void PowerClass::Draw_It(bool complete)
 
 			if (RedPipCount > 0) {
 				while (index < RedPipCount) {
+#if defined(YR_X64_DX11)
+					Draw_Power_Pip(shape, POWER_PIP_RED, Point2D(x, y), rect, defer);
+#else
 					Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)PowerPipShape, POWER_PIP_RED, Point2D(x, y), rect, SHAPE_WIN_REL);
+#endif
 					y += POWER_PIP_HEIGHT;
 					index++;
 				}

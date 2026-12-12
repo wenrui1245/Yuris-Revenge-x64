@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "display/dx11_sprite_raster.h"
+#include "convert.h"
+#include "dsurface.h"
+#include "msanim.h"
+#include "xsurface.h"
+
+#include <optional>
+
+namespace YR::Display {
+
+struct HudShapeDraw {
+    Rect dest;
+    const unsigned char* pixels;
+    const unsigned short* palette;
+    int sourceStride;
+    int topSkip;
+    int leadSkip;
+    SceneRasterMode mode;
+    unsigned tint;
+};
+
+// This describes the default color-only Draw_Shape call (no remap, Z shape,
+// world lighting, or color tint). Like Draw_Shape, the point is relative to
+// the intersection of the supplied window and the surface.
+inline std::optional<HudShapeDraw> Describe_Hud_Shape(const Surface& surface, const ConvertClass& convert,
+    const ShapeSet* shapefile, int frame, Point2D point, const Rect& window, ShapeFlags_Type flags)
+{
+    constexpr unsigned supported = SHAPE_WIN_REL | SHAPE_CENTER | SHAPE_DARKEN | SHAPE_TRANSLUCENT50;
+    if (!shapefile || (static_cast<unsigned>(flags) & ~supported) ||
+        surface.Bytes_Per_Pixel() != 2 || convert.Bytes_Per_Pixel() != 2 ||
+        DSurface::Get_Primary_Color_Mode() != COLORMODE_565) return {};
+
+    const auto surfaceBounds = surface.Get_Rect();
+    const auto bounds = Intersect(window, surfaceBounds);
+    if (!bounds.Is_Valid()) return {};
+
+    auto* shape = reinterpret_cast<const SHPStruct*>(shapefile);
+    if (shape->Flags == -1) {
+        auto& reference = static_cast<const SHPReference&>(*shape);
+        if (!reference.Loaded) return {}; // Let Draw_Shape load the reference through its normal path.
+        shape = reference.Data;
+    }
+    if (!shape || frame < 0 || frame >= shape->Get_Count()) return {};
+
+    const bool compressed = shape->HasCompression(frame);
+    const bool blend = flags & SHAPE_TRANSLUCENT50;
+    const bool darken = (flags & SHAPE_DARKEN) && !blend;
+    // The current rasterizer has no raw-index variant of the darken or blend modes.
+    if (!compressed && (blend || darken)) return {};
+    auto mode = compressed ? SceneRasterMode::LitSprite : SceneRasterMode::IndexedSprite;
+    if (blend) mode = SceneRasterMode::Blend50;
+    if (darken) mode = SceneRasterMode::ShadowSprite;
+    const auto* pixels = shape->GetPixels(frame);
+    const auto* palette = static_cast<const unsigned short*>(convert.Get_Translate_Table());
+    if (!pixels || (!darken && !palette)) return {};
+
+    if (flags & SHAPE_CENTER) point -= Point2D(shape->Get_Width() / 2, shape->Get_Height() / 2);
+    const auto frameBounds = shape->GetFrameBounds(frame);
+    const Rect image(0, 0, frameBounds.Width, frameBounds.Height);
+    const auto origin = point + frameBounds.Top_Left();
+    Rect dest(origin.X, origin.Y, image.Width, image.Height);
+    Rect src = image;
+    if (!XSurface::Clip_Software_Copy(dest, bounds, surfaceBounds, src, image, image)) return {};
+    dest = dest + bounds.Top_Left();
+    const auto tint = blend || darken ? static_cast<unsigned>(DSurface::Get_Halfbright_Mask()) : 0u;
+    if (!compressed) {
+        pixels += static_cast<std::size_t>(src.Y) * image.Width + src.X;
+        return HudShapeDraw{dest, pixels, palette, image.Width, 0, 0, mode, tint};
+    }
+    return HudShapeDraw{dest, pixels, darken ? nullptr : palette, 0, src.Y, src.X, mode, tint};
+}
+
+// The caller owns packet storage, palette deduplication and rollback on a
+// rejected append. ShadeOffset must select an all-zero 256-entry table.
+// Signed depth -1 passes any RGB565 scene depth without changing it.
+template<class StoreBytes, class AppendRow>
+bool Append_Hud_Shape_Rows(const HudShapeDraw& draw, StoreBytes storeBytes, AppendRow appendRow)
+{
+    const auto* source = draw.pixels;
+    for (int y = -draw.topSkip; y < draw.dest.Height; ++y) {
+        if (draw.sourceStride) {
+            const auto width = static_cast<unsigned>(draw.dest.Width);
+            appendRow(SpriteRasterRow{storeBytes(source, width), width, SpriteRasterRow::FlatDepth, -1});
+            if (y + 1 < draw.dest.Height) source += draw.sourceStride;
+            continue;
+        }
+        const unsigned length = source[0] | (static_cast<unsigned>(source[1]) << 8);
+        if (length < 3) return false;
+        if (y >= 0) {
+            const auto size = length - 2;
+            appendRow(SpriteRasterRow{storeBytes(source + 2, size), size, SpriteRasterRow::FlatDepth,
+                -1, draw.leadSkip});
+        }
+        source += length;
+    }
+    return true;
+}
+
+inline SpriteRasterCommand Hud_Shape_Command(const HudShapeDraw& draw, unsigned firstRow,
+    unsigned shadeOffset, unsigned paletteOffset)
+{
+    return {draw.dest.X, draw.dest.Y, draw.dest.Width, draw.dest.Height, firstRow, shadeOffset,
+        paletteOffset, -1, draw.tint, draw.mode, 0};
+}
+
+void Begin_Sidebar_Pips(Surface& target);
+bool Try_Queue_Sidebar_Pip(Surface& target, const ConvertClass& convert, const ShapeSet* shape,
+    int frame, Point2D point, const Rect& window);
+bool Blit_Sidebar_Hud(Surface& dest, const Rect& destRect, Surface& source, const Rect& sourceRect);
+void Hide_Sidebar_Hud();
+
+} // namespace YR::Display

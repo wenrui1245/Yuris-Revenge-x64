@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Run in a VS2026 x64 developer shell against a Release x64 object snapshot.
+param(
+    [Parameter(Mandatory)][string]$BuildDirectory,
+    [Parameter(Mandatory)][string]$OutputDirectory
+)
+
+$ErrorActionPreference = 'Stop'
+$repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
+$build = (Resolve-Path -LiteralPath $BuildDirectory).Path
+$output = (New-Item -ItemType Directory -Force -Path $OutputDirectory).FullName
+$object = Join-Path $output 'sidebar_hud_check.obj'
+$exe = Join-Path $output 'sidebar_hud_check.exe'
+$flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/DWIN32',
+    '/DYR_MODERN_BUILD', '/DYR_X64_DX11', '/DNO_BLOWFISH_DLL', '/D_CRT_SECURE_NO_WARNINGS',
+    '/D_CRT_NONSTDC_NO_WARNINGS', '/Zc:strictStrings-', "/I$build/legacy-headers",
+    "/I$build/legacy-headers/vqalib", "/I$repo/modern")
+& cl.exe @flags "/Fo$object" (Join-Path $PSScriptRoot 'sidebar_hud_check.cpp')
+if ($LASTEXITCODE) { throw 'Sidebar HUD fixture compilation failed.' }
+
+$sources = @('src/power.cpp', 'src/sidebar.cpp', 'src/xsurface.cpp',
+    'modern/display/dx11_sprite_raster.cpp', 'modern/display/dx11_voxel_raster.cpp')
+if (Test-Path -LiteralPath "$repo/modern/game/gpu_shroud.cpp") {
+    $sources += 'modern/game/gpu_shroud.cpp', 'modern/display/dx11_shroud_mask.cpp', 'modern/shroud_blit.cpp'
+}
+$updated = foreach ($source in $sources) {
+    $file = Join-Path $output ([IO.Path]::GetFileNameWithoutExtension($source) + '.obj')
+    & cl.exe @flags "/Fo$file" (Join-Path $repo $source) | Out-Host
+    if ($LASTEXITCODE) { throw "Compilation failed for $source." }
+    $file
+}
+
+. (Join-Path $repo 'modern/game/x64_regression_dependencies.ps1')
+$dependencies = Get-X64RegressionDependencies $build
+$objects = Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj'
+$replaced = @('gpu_sprite_batch.obj') + @($updated | ForEach-Object { Split-Path -Leaf $_ })
+$inputs = foreach ($file in $objects) {
+    if ($file.Name -notin $replaced) { '"' + $file.FullName + '"' }
+}
+$inputs += $updated | ForEach-Object { '"' + $_ + '"' }
+$arguments = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO', "/OUT:`"$exe`"", "`"$object`"") +
+    $inputs + @("`"$build/Release/yr_modern_core.lib`"") + $dependencies.Libraries
+$response = Join-Path $output 'sidebar_hud_link.rsp'
+try {
+    [IO.File]::WriteAllLines($response, $arguments, [Text.Encoding]::Unicode)
+    & link.exe "@$response"
+    if ($LASTEXITCODE) { throw 'Sidebar HUD fixture link failed.' }
+} finally {
+    Remove-Item -LiteralPath $response -ErrorAction SilentlyContinue
+}
+foreach ($device in 'warp', 'hardware') {
+    Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory @($device)
+    if ($device -eq 'hardware' -and $LASTEXITCODE -eq 77) {
+        Write-Host 'SKIP hardware (D3D feature level 11.0 unavailable)'
+        continue
+    }
+    if ($LASTEXITCODE) { throw "Sidebar HUD fixture failed on $device (exit $LASTEXITCODE)." }
+}

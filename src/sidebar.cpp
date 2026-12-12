@@ -24,6 +24,9 @@
 #include "data.h"
 #include "dialog.h"
 #include "draw.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_hud_shape.h"
+#endif
 #include "dsurface.h"
 #include "event.h"
 #include "factory.h"
@@ -919,6 +922,13 @@ void SidebarClass::Draw_It(bool complete)
 }
 
 
+#if defined(YR_X64_DX11)
+static inline void Blit_Sidebar_Pixels(const Rect& dest, const Rect& source)
+{
+	YR::Display::Blit_Sidebar_Hud(*VisibleSurface, dest, *SidebarSurface, source);
+}
+
+#endif
 // FUNCTION: GAMEMD 0x006A70E0
 void SidebarClass::Blit_Sidebar(bool complete)
 {
@@ -941,6 +951,12 @@ void SidebarClass::Blit_Sidebar(bool complete)
 			if (Map.LastDrawRect == RECT_NONE) {
 				if (IsToRedrawCredits) {
 					MouseCursor->Draw_Mouse(SidebarSurface, true);
+#if defined(YR_X64_DX11)
+					Blit_Sidebar_Pixels(
+						Rect(scrnpt.x + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), scrnpt.y, SidebarRect.Width, 16),
+						Rect(0, 0, SidebarRect.Width, 16)
+					);
+#else
 					VisibleSurface->Blit_From(
 						Rect(scrnpt.x + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), scrnpt.y, SidebarRect.Width, 16),
 						*SidebarSurface,
@@ -948,6 +964,7 @@ void SidebarClass::Blit_Sidebar(bool complete)
 						false,
 						true
 					);
+#endif
 					IsToRedrawCredits = false;
 					SidebarClass::IsToEraseSidebarMouse = true;
 				}
@@ -961,18 +978,39 @@ void SidebarClass::Blit_Sidebar(bool complete)
 		MouseCursor->Draw_Mouse(SidebarSurface, true);
 		if (Map.LastDrawRect == RECT_NONE && !complete) {
 			if (IsToRedrawCredits) {
+#if defined(YR_X64_DX11)
+				Blit_Sidebar_Pixels(Rect(scrnpt.x + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), scrnpt.y, SidebarRect.Width, 16), Rect(0, 0, SidebarRect.Width, 16));
+#else
 				VisibleSurface->Blit_From(Rect(scrnpt.x + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), scrnpt.y, SidebarRect.Width, 16), *SidebarSurface, Rect(0, 0, SidebarRect.Width, 16), false, true);
+#endif
 				IsToRedrawCredits = false;
 			}
+#if defined(YR_X64_DX11)
+			Blit_Sidebar_Pixels(Rect(scrnpt.x + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), scrnpt.y + SidebarRect.Y, SidebarRect.Width, SidebarSurface->Get_Height() - SidebarRect.Y), Rect(0, SidebarRect.Y, SidebarRect.Width, SidebarRect.Height));
+#else
 			VisibleSurface->Blit_From(Rect(scrnpt.x + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), scrnpt.y + SidebarRect.Y, SidebarRect.Width, SidebarSurface->Get_Height() - SidebarRect.Y), *SidebarSurface, Rect(0, SidebarRect.Y, SidebarRect.Width, SidebarRect.Height), false, true);
+#endif
 		} else if (IsToBlitSidebar) {
 			Rect sb_rect = SidebarSurface->Get_Rect();
+#if defined(YR_X64_DX11)
+			Blit_Sidebar_Pixels(Rect(scrnpt.x + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), scrnpt.y, sb_rect.Width, sb_rect.Height), Rect(0, 0, sb_rect.Width, sb_rect.Height));
+#else
 			VisibleSurface->Blit_From(Rect(scrnpt.x + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), scrnpt.y, sb_rect.Width, sb_rect.Height), *SidebarSurface, Rect(0, 0, sb_rect.Width, sb_rect.Height), false, true);
+#endif
 		} else {
+#if defined(YR_X64_DX11)
+			Blit_Sidebar_Pixels(Rect(scrnpt.x + Map.LastDrawRect.X + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), scrnpt.y + Map.LastDrawRect.Y, Map.LastDrawRect.Width, Map.LastDrawRect.Height), Map.LastDrawRect);
+#else
 			VisibleSurface->Blit_From(Rect(scrnpt.x + Map.LastDrawRect.X + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), scrnpt.y + Map.LastDrawRect.Y, Map.LastDrawRect.Width, Map.LastDrawRect.Height), *SidebarSurface, Map.LastDrawRect, false, true);
+#endif
 		}
 		SidebarClass::IsToEraseSidebarMouse = true;
 	}
+#if defined(YR_X64_DX11)
+	else {
+		YR::Display::Hide_Sidebar_Hud();
+	}
+#endif
 	IsToBlitSidebar = false;
 }
 

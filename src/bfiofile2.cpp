@@ -48,22 +48,28 @@ static unsigned int Bink_Surface_Format()
 	return LegacyBink::bgr32;
 }
 
-static void Copy_Native_Bink_Frame(BinkInfo * movie, Surface * surface, int x, int y, unsigned int format)
+static bool Copy_Native_Bink_Frame(BinkInfo * movie, Surface * surface, int x, int y, unsigned int format)
 {
-	if (!movie || !surface) return;
-	if (surface->Bytes_Per_Pixel() != 2) return;
+	if (!movie || !surface || surface->Bytes_Per_Pixel() != 2) return false;
 	const Rect clip = Intersect(Rect(0, 0, surface->Get_Width(), surface->Get_Height()),
 		Rect(x, y, movie->Width, movie->Height));
-	if (clip.Width <= 0 || clip.Height <= 0) return;
+	if (clip.Width <= 0 || clip.Height <= 0) {
 #if defined(YR_X64_DX11)
+		if (surface == VisibleSurface) YR::Display::Discard_Fullscreen_Frame(movie);
+#endif
+		return true;
+	}
+#if defined(YR_X64_DX11)
+	if (surface == VisibleSurface && format == LegacyBink::rgb565
+		&& YR::Display::Try_Upload_Fullscreen_Movie(movie, x, y)) return true;
 	if (surface == AlternateSurface && format == LegacyBink::rgb565
-		&& YR::Display::Try_Upload_Menu_Movie(movie, x, y)) return;
+		&& YR::Display::Try_Upload_Menu_Movie(movie, x, y)) return true;
 #endif
 	int sourceStride = 0;
 	const auto* pixels = LegacyBink::Frame_Pixels(movie, format, sourceStride);
-	if (!pixels) return;
+	if (!pixels) return false;
 	void * buffer = surface->Lock(Point2D(0, 0));
-	if (!buffer) return;
+	if (!buffer) return false;
 	const int destStride = surface->Stride();
 	const int sourceBytesPerPixel = format == LegacyBink::bgr32 ? 4 : 2;
 	const auto* firstSource = pixels + (clip.Y - y) * sourceStride + (clip.X - x) * sourceBytesPerPixel;
@@ -81,8 +87,17 @@ static void Copy_Native_Bink_Frame(BinkInfo * movie, Surface * surface, int x, i
 			}
 		}
 	}
-	surface->Unlock();
+	return surface->Unlock();
 }
+
+#if defined(YR_X64_DX11)
+bool YR::Display::Repaint_Fullscreen_Frame(BinkInfo* movie, int x, int y)
+{
+	return VisibleSurface && !VisibleSurface->Is_Locked()
+		&& static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()
+		&& Copy_Native_Bink_Frame(movie, VisibleSurface, x, y, LegacyBink::rgb565);
+}
+#endif
 #else
 extern "C" {
 __declspec(dllimport) BinkInfo * __stdcall BinkOpen(void const *, unsigned int);
@@ -150,7 +165,7 @@ BinkHandle::~BinkHandle(void)
 	}
 	if (Bink != NULL) {
 #if defined(YR_X64_DX11)
-		YR::Display::Unregister_Menu_Movie(Bink);
+		YR::Display::Unregister_Movie(Bink);
 #endif
 		BinkClose(Bink);
 		Bink = NULL;
@@ -205,6 +220,12 @@ bool BinkHandle::Open(char const * name)
 	Subtitles = Subtitles_Open(name);
 	Rect draw(0, 0, Bink->Width, Bink->Height);
 	if (DrawSurface == NULL) {
+#if defined(YR_X64_DX11)
+		// Center on the logical surface. Client scaling happens at presentation.
+		DrawSurface = Subtitles && Subtitles->mSubTitles ? HiddenSurface : VisibleSurface;
+		draw.X = (DrawSurface->Get_Width() - draw.Width) / 2;
+		draw.Y = (DrawSurface->Get_Height() - draw.Height) / 2;
+#else
 		if (Subtitles != NULL && Subtitles->mSubTitles != NULL) {
 			DrawSurface = HiddenSurface;
 			draw.X = (DrawSurface->Get_Width() - draw.Width) / 2;
@@ -216,13 +237,18 @@ bool BinkHandle::Open(char const * name)
 			draw.X = (rc.right - rc.left - draw.Width) / 2;
 			draw.Y = (rc.bottom - rc.top - draw.Height) / 2;
 		}
+#endif
 	}
+#if defined(YR_X64_DX11)
+	Set_Position(draw.X, draw.Y);
+#else
 	DestRect = Intersect(DrawSurface->Get_Rect(), draw);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	CopyFlags = Bink_Surface_Format();
 #if defined(YR_X64_DX11)
-	// Only the opaque main-menu background is composited above the base.
-	// Other clips can be sampled by software effects or have subtitles.
+	// Only these menu backgrounds are opaque. Other owner-drawn clips
+	// can be sampled by software effects or covered by later sidebar blits.
 	if (DrawSurface == AlternateSurface && CopyFlags == LegacyBink::rgb565
 		&& (!Subtitles || !Subtitles->mSubTitles)
 		&& (!_stricmp(name, "Ra2ts_l.bik") || !_stricmp(name, "Ra2ts_s.bik"))) {
@@ -244,7 +270,7 @@ void BinkHandle::Close(void)
 	}
 	if (Bink != NULL) {
 #if defined(YR_X64_DX11)
-		YR::Display::Unregister_Menu_Movie(Bink);
+		YR::Display::Unregister_Movie(Bink);
 #endif
 		BinkClose(Bink);
 		Bink = NULL;
@@ -258,6 +284,14 @@ void BinkHandle::Close(void)
 // FUNCTION: GAMEMD 0x00432AB0
 void BinkHandle::Set_Position(int x, int y)
 {
+#if defined(YR_X64_DX11)
+	// The primary has no follow-up blit. Both the shader and the software
+	// copy need the original, possibly negative origin to crop the source.
+	if (DrawSurface == VisibleSurface) {
+		DestRect = Rect(x, y, Bink->Width, Bink->Height);
+		return;
+	}
+#endif
 	DestRect = Intersect(DrawSurface->Get_Rect(), Rect(x, y, Bink->Width, Bink->Height));
 }
 
@@ -265,6 +299,9 @@ void BinkHandle::Set_Position(int x, int y)
 void BinkHandle::FUN_00432BD0(int frame)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+	YR::Display::Discard_Fullscreen_Frame(Bink);
+#endif
 	BinkGoto(Bink, frame > 0 ? static_cast<unsigned int>(frame) : 1u);
 #else
 	BinkGoto(Bink, frame, 1);
@@ -316,6 +353,15 @@ void BinkHandle::FUN_00432C70(void)
 	Keyboard->Clear();
 	Playing = true;
 	Finished = false;
+#if defined(YR_X64_DX11)
+	// Play_Movie uses Flag to disallow skipping, not to select a target.
+	// Keep subtitle composition (HiddenSurface) and radar (SidebarSurface)
+	// on their original surfaces, even between two subtitle cues.
+	const bool fullscreen = DrawSurface && DrawSurface == VisibleSurface
+		&& static_cast<DSurface *>(DrawSurface)->Uses_Window_Presentation()
+		&& CopyFlags == LegacyBink::rgb565 && (!Subtitles || !Subtitles->mSubTitles);
+	if (fullscreen) YR::Display::Register_Fullscreen_Movie(Bink);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	BinkPause(Bink, 0);
 #endif
@@ -337,6 +383,9 @@ void BinkHandle::FUN_00432C70(void)
 			Sleep(33);
 		}
 		if (DrawSurface == VisibleSurface) {
+#if defined(YR_X64_DX11)
+			Draw_Frame(DrawSurface, DestRect.X, DestRect.Y);
+#else
 			RECT rc;
 			GetClientRect(MainWindow, &rc);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -347,6 +396,7 @@ void BinkHandle::FUN_00432C70(void)
 			int px = DestRect.X + rc.left;
 			int py = DestRect.Y + rc.top;
 			Draw_Frame(DrawSurface, px, py);
+#endif
 		} else if (Draw_Frame(DrawSurface, DestRect.X, DestRect.Y)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			Movie_Blit_Frame(*DrawSurface, DestRect, DestRect);
@@ -368,6 +418,9 @@ void BinkHandle::FUN_00432C70(void)
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!FUN_00432C50()) BinkPause(Bink, 1);
+#endif
+#if defined(YR_X64_DX11)
+	if (fullscreen) YR::Display::Unregister_Movie(Bink);
 #endif
 	Keyboard->Clear();
 }

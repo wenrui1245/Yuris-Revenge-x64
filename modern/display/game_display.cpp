@@ -27,16 +27,42 @@ struct MenuMovie {
     bool traced = false;
 };
 
+struct FullscreenMovie {
+    BinkInfo* owner = nullptr;
+    Dx11MovieLayer layer;
+    POINT position{};
+    SIZE backdrop{};
+    bool enabled = false;
+    bool active = false;
+    bool restore = false;
+    bool traced = false;
+
+    void Release_Device() noexcept
+    {
+        restore = restore || active;
+        active = false;
+        layer = {};
+        backdrop = {};
+    }
+};
+
 struct GameDisplay {
     Dx11Presenter presenter;
     Dx11MenuLayer menu;
     MenuMovie movie;
+    FullscreenMovie fullscreen;
     HWND window = nullptr;
     HRESULT lastFailure = S_OK;
     HRESULT lastCursorFailure = S_OK;
     unsigned tracedMenuItems = 0;
     bool presented = false;
     bool gpuMenu = false;
+
+    bool Show_Menu() const noexcept
+    {
+        // Ownership spans seeks and software frames as well as GPU draws.
+        return !fullscreen.owner && (movie.dialog || menu.Has_Items());
+    }
 };
 
 constexpr UINT_PTR presentTimer = 0xD311;
@@ -45,6 +71,12 @@ std::atomic<bool> framePending = false;
 // A paint request can be consumed before a frame can be borrowed (e.g.
 // while minimized). Retain invalidation until the source is actually read.
 std::atomic<bool> baseDirty = true;
+
+bool Gpu_Movie_Enabled() noexcept
+{
+    wchar_t enabled[2]{};
+    return GetEnvironmentVariableW(L"YR_X64_GPU_MOVIE", enabled, 2) != 1 || enabled[0] != L'0';
+}
 
 HRESULT Initialize_Presenter(Dx11Presenter& presenter, HWND window)
 {
@@ -79,17 +111,42 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
     const auto draw = [&]() -> HRESULT {
         logical = {};
         menuDrawn = 0;
+        auto& screen = game.fullscreen;
+        if (screen.restore) {
+            // Before borrowing the base, re-submit the paused decoder image.
+            // If the new device rejects the planes the player writes this
+            // same frame to VisibleSurface. Never present just its backdrop.
+            if (!Repaint_Fullscreen_Frame(screen.owner, screen.position.x, screen.position.y)) {
+                Request_Cursor_Present();
+                return S_FALSE;
+            }
+            screen.restore = false;
+        }
         HRESULT result = S_FALSE;
         const bool read = source([&](const WindowPresentation::FrameView& frame) {
             Rgb565FrameView rgb565{frame.pixels, static_cast<std::uint32_t>(frame.width),
                 static_cast<std::uint32_t>(frame.height), frame.pitch};
             logical = {frame.width, frame.height};
             const bool changed = baseDirty.exchange(false, std::memory_order_relaxed);
-            if (!Try_Present_Sprites(game.presenter, rgb565, changed, result)) {
+            // The blocking player only invalidates the window. Keep its unchanged
+            // RGB565 backdrop on the device between YUV uploads and resizes.
+            if (screen.active && !changed && screen.backdrop.cx == logical.cx && screen.backdrop.cy == logical.cy) {
+                result = game.presenter.Redraw();
+            } else if (!Try_Present_Sprites(game.presenter, rgb565, changed, result)) {
                 result = game.presenter.Submit(rgb565);
             }
+            if (screen.active) screen.backdrop = result == S_OK ? logical : SIZE{};
             if (result == S_OK) {
-                if (game.movie.dialog || game.menu.Has_Items()) {
+                if (screen.active) {
+                    ID3D11Device* device;
+                    ID3D11DeviceContext* renderContext;
+                    constexpr RECT noCover[2]{};
+                    if (game.presenter.Get_Device(device, renderContext)
+                        && screen.layer.Draw(*renderContext, client, logical, noCover) && !screen.traced) {
+                        Trace_Startup("DX11 fullscreen movie", S_OK);
+                        screen.traced = true;
+                    }
+                } else if (game.Show_Menu()) {
                     RECT occlusion[2]{};
                     ID3D11Device* device;
                     ID3D11DeviceContext* renderContext;
@@ -125,6 +182,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
         const HWND menu = game.movie.dialog ? game.movie.dialog : game.menu.Owner();
         game.movie.layer = {};
         game.movie.dialog = nullptr;
+        game.fullscreen.Release_Device();
         game.menu = {};
         result = Initialize_Presenter(game.presenter, window);
         if (result == S_OK && menu && IsWindowVisible(menu)) {
@@ -188,19 +246,59 @@ HRESULT Start_Game_Display(HWND window, int width, int height)
 
 void Register_Menu_Movie(BinkInfo* movie) noexcept
 {
-    wchar_t enabled[2]{};
-    if (!display.gpuMenu || (GetEnvironmentVariableW(L"YR_X64_GPU_MOVIE", enabled, 2) == 1
-        && enabled[0] == L'0')) return;
+    if (!display.gpuMenu || !Gpu_Movie_Enabled()) return;
     display.movie = {};
     display.movie.owner = movie;
 }
 
-void Unregister_Menu_Movie(BinkInfo* movie) noexcept
+void Register_Fullscreen_Movie(BinkInfo* movie) noexcept
 {
+    if (!display.window) return;
+    display.fullscreen = {};
+    display.fullscreen.owner = movie;
+    display.fullscreen.enabled = Gpu_Movie_Enabled();
+}
+
+void Discard_Fullscreen_Frame(BinkInfo* movie) noexcept
+{
+    auto& screen = display.fullscreen;
+    if (screen.owner != movie || (!screen.active && !screen.restore)) return;
+    screen.active = false;
+    screen.restore = false;
+    screen.backdrop = {};
+    Request_Cursor_Present();
+}
+
+void Unregister_Movie(BinkInfo* movie) noexcept
+{
+    if (display.fullscreen.owner == movie) {
+        display.fullscreen = {};
+        Request_Cursor_Present();
+    }
     if (display.movie.owner != movie) return;
     const bool redraw = display.movie.dialog != nullptr;
     display.movie = {};
     if (redraw) Request_Cursor_Present();
+}
+
+bool Try_Upload_Fullscreen_Movie(BinkInfo* movie, int x, int y)
+{
+    auto& screen = display.fullscreen;
+    if (!screen.enabled || movie != screen.owner) return false;
+    LegacyBink::VideoPlanes frame{};
+    ID3D11Device* device;
+    ID3D11DeviceContext* context;
+    if (!LegacyBink::Frame_Planes(movie, frame) || !display.presenter.Get_Device(device, context)
+        || !screen.layer.Upload(*device, *context, frame, {x, y})) {
+        // Never leave the previous GPU frame on top of a software fallback.
+        if (!screen.restore) Discard_Fullscreen_Frame(movie);
+        return false;
+    }
+    screen.position = {x, y};
+    screen.active = true;
+    screen.restore = false;
+    // Movie_Request_Redraw invalidates the window after the frame is complete.
+    return true;
 }
 
 bool Try_Upload_Menu_Movie(BinkInfo* movie, int x, int y)
@@ -297,6 +395,7 @@ void Stop_Game_Display() noexcept
     }
     display.menu = {};
     display.movie = {};
+    display.fullscreen = {};
     display.presenter.Reset();
     display.window = nullptr;
     display.lastFailure = S_OK;

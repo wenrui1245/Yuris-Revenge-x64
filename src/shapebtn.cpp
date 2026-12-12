@@ -14,6 +14,9 @@
 #include "draw.h"
 #include "dsurface.h"
 #include "shapeset.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_panel.h"
+#endif
 
 // SYNTHETIC: GAMEMD 0x0069DCD0 SYMBOL
 // _$E2
@@ -115,6 +118,13 @@ int ShapeButtonClass::Draw_Me(int forced)
 			surf = LogicalSurface;
 		}
 		Rect rect = surf->Get_Rect();
+#if defined(YR_X64_DX11)
+		if (DrawOnSidebar && !DrawFaded && ShapeDrawer == SidebarDrawer &&
+			YR::Display::Try_Queue_Input_Button(*surf, *ShapeDrawer, ShapeData, shapenum,
+				Point2D(DrawOffset.X + X, DrawOffset.Y + Y), rect)) {
+			ShapeDrawer->Set_Remap(NULL);
+		} else
+#endif
 		Draw_Shape(*surf, *ShapeDrawer, ShapeData, shapenum, Point2D(DrawOffset.X + X, DrawOffset.Y + Y), rect, DrawFaded ? SHAPE_ALPHA : SHAPE_NORMAL);
 		IsDrawn = true;
 		return(true);

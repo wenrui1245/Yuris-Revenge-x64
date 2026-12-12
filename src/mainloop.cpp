@@ -59,6 +59,9 @@
 
 #include <math.h>
 #include "geometry.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_panel.h"
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/game/frame_trace.h"
 #include "game/frame_cost.h"
@@ -569,6 +572,9 @@ bool Main_Loop(void)
 #endif
 	if (!Session.Play) {
 		if (SpecialDialog == 0 && GameInFocus) {
+#if defined(YR_X64_DX11)
+			YR::Display::SidebarInputScope sidebar_input(GameActive && ScenarioActive && TacticalActive);
+#endif
 			Map.Input(input, x, y);
 			Keyboard_Process(input);
 			if (Session.EnableMultiplayerDebug) {

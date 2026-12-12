@@ -443,6 +443,126 @@ struct ButtonShape {
     }
 };
 
+bool Check_Input_Buttons(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
+    PaletteClass& palette)
+{
+    struct Peer : GadgetClass {
+        Peer() : GadgetClass(0, 0, 1, 1, 0) {}
+        int draws = 0;
+        int Draw_Me(int) override { return ++draws; }
+    } peer;
+    constexpr int w = 16, h = 12;
+    const Rect bounds(0, 0, w, h);
+    DSurface side(w, h), reference(w, h), visible(w, h);
+    ConvertClass ui(palette, palette, side, 1, false);
+    ZBuffer depth(bounds);
+    ABuffer alpha(bounds);
+    DepthBuffer = &depth;
+    AlphaBuffer = &alpha;
+    VisibleSurface = &visible;
+    SidebarDrawer = &ui;
+    ButtonShape art;
+    ShapeButtonClass button;
+    button.Set_Shape(reinterpret_cast<const ShapeSet*>(&art.header));
+    button.DrawOnSidebar = true;
+    button.ShapeDrawer = &ui;
+    button.DrawOffset = {-100, 0};
+    button.Make_Peer(peer);
+    std::vector<unsigned> expected(w * h), base(w * h), before(w * h), light(w * h, 127);
+    const auto draw = [&](int x, int y, bool pressed) {
+        button.Set_Position(100 + x, y);
+        button.IsPressed = pressed;
+        button.IsDrawn = false;
+        button.Flag_To_Redraw();
+        const int calls = peer.draws;
+        return button.Draw_Me(false) && button.IsDrawn && !button.Is_To_Redraw() &&
+            !button.Draw_Me(false) && peer.draws == calls + 2;
+    };
+    const auto row = [&] { return draw(2, 3, true) && draw(4, 3, false) && draw(2, 3, false); };
+    // The second state has a transparent pixel over the first state.
+    // Preserve it even with a clipped control in a different row.
+    const auto paint = [&] { return row() && draw(-1, 9, false); };
+    const auto check = [&]() {
+        SidebarSurface = &reference;
+        SidebarInputScope disabled(false);
+        if (sidebarInput || !reference.Fill(Sidebar) || !paint() || sidebarPips ||
+            !Read(reference, expected)) return false;
+        SidebarSurface = &side;
+        if (!side.Fill(Sidebar) || !visible.Fill(Sidebar)) return false;
+        {
+            SpriteLockScope inspect(&visible);
+            if (!Read(visible, before)) return false;
+        }
+        {
+            // The fixture owns a standalone device, not the game presenter.
+            SidebarInputScope input(true);
+            if (sidebarInput) return false;
+            sidebarInput = &input;
+            if (!paint() || !sidebarPips || !sidebarPips->panels) return false;
+            batch.frameActive = true;
+            if (!Blit_Sidebar_Hud(visible, bounds, side, bounds) || !sidebarCopy.pending || sidebarInput) return false;
+            batch.frameActive = false;
+        }
+        std::vector<SpriteRasterCommand> commands;
+        std::vector<SpriteRasterRow> rows;
+        std::vector<unsigned> bytes, tables;
+        sidebarCopy.pass->Publish({0, 0}, commands, rows, bytes, tables);
+        {
+            SpriteLockScope inspect(&visible);
+            if (!Read(visible, base) || base != before) return false;
+        }
+        if (commands.size() != 4 || !Compare(device, context, raster,
+            {w, h, base, light, commands, rows, bytes, tables}, expected)) return false;
+        Hide_Sidebar_Hud();
+        if (!Read(visible, base) || base != expected) return false;
+        if (!side.Fill(Sidebar)) return false;
+        {
+            SidebarInputScope input(false);
+            sidebarInput = &input;
+            if (!paint() || !sidebarPips) return false;
+            Release_Sprite_Device();
+            SpriteLockScope inspect(&side);
+            if (sidebarInput || sidebarPips || !Read(side, base) || base != expected) return false;
+        }
+        // An input scope without a successful blit restores the source.
+        if (!side.Fill(Sidebar)) return false;
+        {
+            SidebarInputScope input(false);
+            sidebarInput = &input;
+            if (!paint() || !sidebarPips) return false;
+        }
+        {
+            SpriteLockScope inspect(&side);
+            if (sidebarPips || !Read(side, base) || base != expected) return false;
+        }
+        if (!side.Fill(Sidebar)) return false;
+        {
+            SidebarInputScope input(false);
+            sidebarInput = &input;
+            if (!paint() || !sidebarPips || !Read(side, base) || sidebarPips || base != expected) return false;
+        }
+        // A raw address can still be used after Unlock.
+        if (!side.Fill(Sidebar)) return false;
+        {
+            SidebarInputScope input(false);
+            sidebarInput = &input;
+            if (!paint() || sidebarPips || !Read(side, base) || base != expected) return false;
+        }
+        return true;
+    };
+    const bool ok = check();
+    batch.frameActive = false;
+    Hide_Sidebar_Hud();
+    SidebarDrawer = nullptr;
+    SidebarSurface = nullptr;
+    VisibleSurface = nullptr;
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+    if (ok) std::puts("PASS initial buttons: peer, clipping, transparency, untouched base, early read, old pointer and recovery.");
+    else std::fprintf(stderr, "Initial sidebar button capture or replay failed.\n");
+    return ok;
+}
+
 bool Check_Commands(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
     PaletteClass& palette, const ShapeSet* repairArt, const ShapeSet* sellArt)
 {
@@ -1515,6 +1635,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix)
     ButtonShape buttons;
     const auto* art = reinterpret_cast<const ShapeSet*>(&buttons.header);
     return Check_Range_Rays(device, context, raster) && Check_Overlay_Text(device, context, raster) &&
+        Check_Input_Buttons(device, context, raster, uiPalette) &&
         Check_Commands(device, context, raster, uiPalette, art, art) &&
         (!mix || (Check_Mix_Commands(device, context, raster, mix) &&
             Check_Radar_Panels(device, context, raster, mix)));

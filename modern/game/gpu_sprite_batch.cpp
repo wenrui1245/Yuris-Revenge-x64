@@ -534,6 +534,7 @@ thread_local const SpriteCopyScope* copyScope = nullptr;
 // The window paint and mouse polling paths share this copy under the mouse mutex.
 PublishedScene published;
 thread_local std::optional<SidebarHudPass> sidebarPips;
+thread_local const SidebarInputScope* sidebarInput = nullptr;
 thread_local bool drawingRadarHeader = false;
 thread_local RadarGradientSource radarSource;
 thread_local bool copyingSidebarHud = false;
@@ -2289,6 +2290,47 @@ static const ShapeSet* Sidebar_Art(const ShapeSet* shape)
     return reinterpret_cast<const ShapeSet*>(ref.Data);
 }
 
+SidebarInputScope::SidebarInputScope(bool eligible)
+{
+    // Start with an empty source. Never capture ordinary input over a
+    // retained HUD, or capture buttons on a software-only display.
+    if (!eligible || sidebarHudUsed || sidebarInput || batch.frameActive || sidebarPips ||
+        !Sprites_Enabled() || !Get_Game_D3D11_Device(batch.device, batch.context) ||
+        batch.device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0 || !Hardware_Device()) return;
+    sidebarInput = this;
+}
+
+SidebarInputScope::~SidebarInputScope()
+{
+    if (sidebarInput != this) return;
+    sidebarInput = nullptr;
+    // No frame, failed copy or skipped sidebar. Keep input's CPU result.
+    Materialize_Sidebar_Source();
+}
+
+bool Try_Queue_Input_Button(Surface& target, ConvertClass& convert, const ShapeSet* shape, int frame,
+    const Point2D& point, const Rect& window)
+{
+    if (!sidebarInput || batch.frameActive || &target != SidebarSurface || !DepthBuffer || !AlphaBuffer ||
+        typeid(target) != typeid(DSurface) || target.Is_Direct_Draw() || target.Is_Locked() ||
+        !target.Can_Lock() || pixelBorrows.Exposed(&target)) return false;
+    const auto draw = Describe_Hud_Shape(target, convert, Sidebar_Art(shape), frame, point, window, SHAPE_NORMAL);
+    if (!draw) return false;
+    // These are underlays, even for transparent skins. Group adjacent
+    // buttons on one line without coupling the header to the bottom row.
+    SidebarPanelScope panel(SidebarPanelScope::InputButtons);
+    if (sidebarPips && sidebarPips->panels && !sidebarPips->panels->runs.empty()) {
+        const auto& last = sidebarPips->panels->runs.back();
+        if (last && last->part == panel.part) {
+            const auto& a = last->bounds;
+            const auto& b = draw->dest;
+            panel.started = a.Y == b.Y && a.Height == b.Height &&
+                (a.X + a.Width == b.X || b.X + b.Width == a.X);
+        }
+    }
+    return Queue_Panel_Draw(target, *draw);
+}
+
 static bool Queue_Sidebar_Shape(Surface& target, const ConvertClass& convert, const ShapeSet* shape,
     int frame, Point2D point, const Rect& window, bool button)
 {
@@ -2530,12 +2572,14 @@ bool Blit_Sidebar_Hud(Surface& dest, const Rect& destRect, Surface& source, cons
         // publish gets this new snapshot; software access meanwhile can replay it.
         Trim_Published_Hud();
         sidebarCopy = {sidebarPips, &dest, destRect.Top_Left() - sourceRect.Top_Left(), true, destRect};
+        sidebarInput = nullptr;
     }
     return copied;
 }
 
 void Hide_Sidebar_Hud()
 {
+    sidebarInput = nullptr;
     if (!sidebarHudUsed) return;
     Materialize_Sidebar_Source();
     const SpritePresentScope guard(VisibleSurface);
@@ -3401,6 +3445,10 @@ SpritePresentScope::~SpritePresentScope()
 
 void Release_Sprite_Device() noexcept
 {
+    if (sidebarInput) {
+        sidebarInput = nullptr;
+        Materialize_Sidebar_Source();
+    }
     batch.base.deferred.Restore();
     batch.visible.source = nullptr;
     batch.base.tile = nullptr;
@@ -3580,7 +3628,10 @@ void Forget_Sprite_Surface(const Surface* surface)
     if (surface == batch.terrain.tile || surface == batch.terrain.composite) batch.terrain = {};
     const SpritePresentScope guard(surface);
     if (radarSource.surface == surface) radarSource = {};
-    if (sidebarPips && sidebarPips->target == surface) sidebarPips.reset();
+    if (sidebarPips && sidebarPips->target == surface) {
+        sidebarInput = nullptr;
+        sidebarPips.reset();
+    }
     if (guard && sidebarCopy.target == surface) sidebarCopy = {};
     if (guard && sidebarCopy.pass && sidebarCopy.pass->target == surface) Materialize_Sidebar_Copy();
     if (!guard) {

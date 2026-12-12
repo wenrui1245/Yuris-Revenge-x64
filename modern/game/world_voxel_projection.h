@@ -8,6 +8,9 @@
 #include "lightcon.h"
 #include "rlerle.h"
 #include "techno.h"
+#include "tactical.h"
+#include "_tactica.h"
+#include "_rect.h"
 #include "game/gpu_shroud.h"
 #include "game/gpu_sprite_batch.h"
 #include "game/unit_voxel_projection.h"
@@ -100,7 +103,7 @@ inline bool Queue_Cached_World_Voxel(Surface& target, const Rect& area, int bott
 
 inline bool Try_Queue_World_Voxel(const TechnoClass& object, Surface& target, const VoxelDataStruct& model,
     int frame, const Matrix3D& matrix, const CachedUnitVoxelPart* pose, const VoxelIndexClass* cache, int key,
-    const Rect& clip, const Point2D& point, ShapeFlags_Type flags, int brightness, unsigned short tint)
+    Rect clip, const Point2D& point, ShapeFlags_Type flags, int brightness, unsigned short tint)
 {
     VoxelProjectionPart part{};
     SurfaceRegion region;
@@ -117,11 +120,25 @@ inline bool Try_Queue_World_Voxel(const TechnoClass& object, Surface& target, co
     }
 
     const Rect atlas(0, 0, Dx11VoxelRaster::Width, Dx11VoxelRaster::Height);
+    // Only a freshly rendered object establishes or applies the waterline.
+    // A cached draw uses Techno_Blit_Voxel's original clip and bottom.
+    if (!pose && object.SinkingYOffset > 0) {
+        clip = Intersect(clip, Rect(0, 0, TacticalRect.Width, object.SinkingYOffset - TacticalMap->TacPixelY));
+    }
+    const auto commitWaterline = [&] {
+        if (!pose && object.IsSinking && object.SinkingYOffset <= 0) {
+            const_cast<TechnoClass&>(object).SinkingYOffset =
+                TacticalMap->TacPixelY + point.Y + region.Point.Y + region.Bounds.Height;
+        }
+    };
     Rect source = region.Bounds;
     Rect dest(region.Point + point, source.Width, source.Height);
     const int bottom = clip.Y + dest.Y + dest.Height;
     const bool visible = XSurface::Clip_Software_Copy(dest, clip, target.Get_Rect(), source, atlas, atlas);
-    if (!visible && (pose || !cache || key == -1)) return true;
+    if (!visible && (pose || !cache || key == -1)) {
+        commitWaterline();
+        return true;
+    }
 
     auto* converter = object.GetRemapColour();
     if (!converter) return false;
@@ -148,6 +165,7 @@ inline bool Try_Queue_World_Voxel(const TechnoClass& object, Surface& target, co
     // Blit_Block can clip away the entire image after the original pose has
     // already been rasterized. A later same-key draw must see that pose too.
     if (cache && key != -1) UnitVoxelPoses.Remember_Direct(*cache, key, *model.VoxLib, part, region);
+    commitWaterline();
     converter->Set_Remap(nullptr);
     return true;
 }

@@ -27,6 +27,8 @@
 #include "scenario.h"
 #include "scheme.h"
 #include "tactical.h"
+#include "_tactica.h"
+#include "_rect.h"
 #include "unit.h"
 #include "unittype.h"
 #include "voxdrsys.h"
@@ -213,6 +215,7 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
     const DirType* hotBarrelPitch = nullptr, BarrelPixels* barrelPixels = nullptr, Bands bands = Bands::Normal,
     CacheStart start = CacheStart::Current)
 {
+    const auto initialOffset = unit.SinkingYOffset;
     unit.SecondaryFacing.Set(facing);
     const auto draw = [&] { unit.Unit_Draw_Voxel(point, clip, 1200, 0, unit.Class); };
     const auto fill = [&] {
@@ -261,6 +264,8 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
     draw();
     if (!Read(*LogicalSurface, expected) || blank == expected) return false;
 
+    const auto expectedOffset = unit.SinkingYOffset;
+    unit.SinkingYOffset = initialOffset;
     // The CPU reference must not supply the GPU run's first-use entries.
     prepare();
     fill();
@@ -280,7 +285,7 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
             partsExpected, bodyLayers, withShadow, batch.pending.size());
         return false;
     }
-    if (!Check_Bands(unit, bands)) return false;
+    if (unit.SinkingYOffset != expectedOffset || !Check_Bands(unit, bands)) return false;
     if (start != CacheStart::Current) {
         const int entries = unit.Class->DisableVoxelCache ? 0 : 1;
         const int auxiliary = unit.Class->IsTurretEquipped ? entries : 0;
@@ -426,7 +431,10 @@ bool Check_World_Model(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
         Pixels blank, expected, special;
         LogicalSurface->Fill_Rect(Area, Background);
         if (!Read(*LogicalSurface, blank)) return false;
+        const auto initialOffset = object.SinkingYOffset;
         draw(key, 1, tilted, point, clip, light, tint);
+        const auto expectedOffset = object.SinkingYOffset;
+        object.SinkingYOffset = initialOffset;
         if (!Read(*LogicalSurface, expected) || expected == blank) return false;
         if (start == Start::Special) {
             LogicalSurface->Fill_Rect(Area, Background);
@@ -491,7 +499,7 @@ bool Check_World_Model(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
         const bool untouched = center == (before ^ 0xff);
         center = before;
         const bool rle = start == Start::Rle || recover;
-        if (!untouched || cache.Count() != int(rle || start == Start::Collision) || (rle && cache[key] != entry)
+        if (!untouched || object.SinkingYOffset != expectedOffset || cache.Count() != int(rle || start == Start::Collision) || (rle && cache[key] != entry)
             || batch.pending.size() != 1 || !batch.pending.front().voxel) return false;
         const auto& queued = *batch.pending.front().voxel;
         const auto& projection = queued.projection;
@@ -520,6 +528,14 @@ bool Check_World_Model(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
             aircraft ? "aircraft" : "building", layers, batch.pending.size());
         return false;
     }
+    object.IsSinking = true;
+    object.SinkingYOffset = 0;
+    if (!check(-1, Start::Cold, {44, 38}, Area, 1200, 0) || object.SinkingYOffset <= 0) return false;
+    object.SinkingYOffset = TacticalMap->TacPixelY + 38;
+    if (!check(0, Start::Cold, {44, 38}, Area, 1200, 0)
+        || !check(0, Start::Rle, {44, 38}, Area, 1200, 0)) return false;
+    object.SinkingYOffset = 0;
+    object.IsSinking = false;
     // A missing side record must defer to the surviving RLE entry.
     UnitVoxelPoses.Invalidate_Model(*model.VoxLib);
     batch.frameActive = true;
@@ -603,6 +619,8 @@ int main(int argc, char** argv)
 
     Map.MapClass::One_Time();
     Tactical tactical;
+    TacticalRect = Area;
+    tactical.TacPixelY = 17;
     ColorSetup::Set_RGB565();
     std::unique_ptr<DSurface> target(DSurface::Create_Memory_Surface(Width, Height));
     std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(Width, Height));
@@ -642,6 +660,16 @@ int main(int argc, char** argv)
     Pixels unshadowed, clipped, shadowed;
     if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, unshadowed)
         || !Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_S << 8), {13, 37}, Rect(3, 4, 80, 64), clipped)) return 1;
+    unit.IsSinking = true;
+    Pixels firstSinking, halfSubmerged;
+    if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, firstSinking)
+        || unit.SinkingYOffset <= tactical.TacPixelY + 38 || firstSinking != unshadowed) return 1;
+    unit.SinkingYOffset = tactical.TacPixelY + 38;
+    if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, halfSubmerged)
+        || halfSubmerged == firstSinking) return 1;
+    unit.IsSinking = false;
+    unit.SinkingYOffset = 0;
+    std::printf("PASS %s: first sinking offset, clipped waterline, RGB565/Z and replays.\n", argv[1]);
     UseVoxelCache = true;
     type.DisableVoxelCache = true;
     type.NoShadow = false;

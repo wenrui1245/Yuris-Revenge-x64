@@ -2249,7 +2249,6 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	const bool canCapture = old_surface && old_surface == CompositeSurface
 		&& YR::Display::Is_Sprite_Capture_Active(old_surface)
 		&& !Class->UseBuffer && !VoxelDrawSystem::EnableZBuffer
-		&& !IsSinking && SinkingYOffset <= 0
 		&& !IsBeingWarpedOut() && !IsWarpingIn() && Visual_Character() == VISUAL_NORMAL
 		&& !(House->Is_Player_Control() && IsDisguised());
 
@@ -2267,7 +2266,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	bool preparedShadow = false;
 	Matrix3D shadowMatrix;
 	int preparedShadowKey = -1;
-	if (canCapture && !In_Air() && Cloak == UNCLOAKED && !Class->NoShadow && Locomotion->Is_To_Have_Shadow()) {
+	if (canCapture && !IsSinking && !In_Air() && Cloak == UNCLOAKED && !Class->NoShadow && Locomotion->Is_To_Have_Shadow()) {
 		canProject = !Class->DisableShadowCache;
 		if (canProject) {
 			shadowMatrix = shadow_transform(preparedShadowKey);
@@ -2438,8 +2437,10 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	rect = xcliprect;
 	if (SinkingYOffset > 0) {
 		rect = Intersect(rect, Rect(0, 0, TacticalRect.Width, SinkingYOffset - TacticalMap->TacPixelY));
+#if !defined(YR_X64_DX11)
 	} else if (IsSinking) {
 		SinkingYOffset = TacticalMap->TacPixelY + xdrawpoint.Y + UnitCompositeDirtyRect.Y + UnitCompositeDirtyRect.Height - 128;
+#endif
 	}
 
 	brightness = Apparent_Brightness(brightness);
@@ -2521,6 +2522,11 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			}
 		}
 		if (!projected && !composited) draw_pending_parts();
+	}
+	// A deferred part has no CPU dirty rectangle until projection or
+	// fallback has resolved every component. Use its full, unclipped bottom.
+	if (IsSinking && SinkingYOffset <= 0) {
+		SinkingYOffset = TacticalMap->TacPixelY + xdrawpoint.Y + UnitCompositeDirtyRect.Y + UnitCompositeDirtyRect.Height - 128;
 	}
 	if (!projected) Unit_Blit_Voxel(old_surface, xdrawpoint, rect, brightness, tint);
 #else

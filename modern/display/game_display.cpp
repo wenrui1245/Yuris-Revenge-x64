@@ -67,6 +67,7 @@ struct GameDisplay {
     HWND window = nullptr;
     HWND restoreMenu = nullptr;
     DisplayRecovery recovery;
+    HardwareRetry hardware;
     HRESULT lastFailure = S_OK;
     HRESULT lastCursorFailure = S_OK;
     unsigned tracedMenuItems = 0;
@@ -282,6 +283,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
         Trace_Gpu_Path("recovery", "initialize", 0, 0, result);
         if (game.window != window) return {};
         game.recovery.rebuild = FAILED(result);
+        game.hardware.Schedule(GetTickCount64(), result == S_OK && game.presenter.Uses_Warp());
         const HWND menu = game.restoreMenu;
         if (result == S_OK) game.restoreMenu = nullptr;
         if (result == S_OK && !gamePage.visible && menu && IsWindowVisible(menu)) {
@@ -353,6 +355,7 @@ HRESULT Start_Game_Display(HWND window, int width, int height)
         return E_FAIL;
     }
     display.window = window;
+    display.hardware.Schedule(GetTickCount64(), display.presenter.Uses_Warp());
     wchar_t menu[2]{};
     const DWORD configured = GetEnvironmentVariableW(L"YR_X64_GPU_MENU", menu, 2);
     display.gpuMenu = configured == 0 || (configured == 1 && menu[0] == L'1');
@@ -716,6 +719,7 @@ void Stop_Game_Display() noexcept
     display.tracedPanels = 0;
     display.restoreMenu = nullptr;
     display.recovery.Restored();
+    display.hardware = {};
     Release_Sprite_Device();
     display.presenter.Reset();
     display.window = nullptr;
@@ -759,7 +763,21 @@ void Present_Game_Window(HWND window)
 bool Handle_Game_Present_Timer(HWND window, WPARAM timer)
 {
     if (window != display.window || timer != presentTimer) return false;
-    if (display.recovery.retryAt && display.recovery.Due(GetTickCount64())) Request_Cursor_Present();
+    if (display.recovery.retryAt) {
+        if (display.recovery.Due(GetTickCount64())) Request_Cursor_Present();
+    } else if (display.hardware.next && display.hardware.Due(GetTickCount64()) && !IsIconic(window)) {
+        const HRESULT ready = Dx11Presenter::Probe_Hardware();
+        Trace_Gpu_Path("recovery", "hardware_probe", 0, 0, ready);
+        if (ready == S_OK) {
+            display.hardware.next = 0;
+            display.restoreMenu = display.movie.dialog ? display.movie.dialog :
+                (display.panels.Owner() ? display.panels.Owner() : display.menu.Owner());
+            display.recovery.rebuild = true;
+            Request_Cursor_Present();
+        } else {
+            display.hardware.Schedule(GetTickCount64(), true);
+        }
+    }
     Present_Game_Window(window);
     return true;
 }

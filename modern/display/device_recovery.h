@@ -28,4 +28,22 @@ struct DisplayRecovery {
     void Restored() noexcept { *this = {}; }
 };
 
+// HardwareThenWarp can succeed while the adapter is temporarily missing.
+// Poll only while on WARP and never on the hot hardware presentation path.
+struct HardwareRetry {
+    ULONGLONG next = 0;
+    unsigned interval = 15000;
+
+    void Schedule(ULONGLONG now, bool warp) noexcept
+    {
+        if (!warp) {
+            *this = {};
+            return;
+        }
+        next = now + interval;
+        if (interval < 60000) interval *= 2;
+    }
+    bool Due(ULONGLONG now) const noexcept { return next && now >= next; }
+};
+
 } // namespace YR::Display

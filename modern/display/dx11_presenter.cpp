@@ -53,6 +53,7 @@ struct Dx11Presenter::State {
     UINT bufferWidth = 0;
     UINT bufferHeight = 0;
     bool minimized = false;
+    bool software = false;
 };
 
 Dx11Presenter::Dx11Presenter() = default;
@@ -100,6 +101,7 @@ HRESULT Dx11Presenter::InitializeAdapter(HWND window, RECT client, IDXGIAdapter*
     if (!next) return E_OUTOFMEMORY;
     HRESULT result = CreateDevice(selected, warp, next->device.GetAddressOf(), next->context.GetAddressOf());
     if (FAILED(result)) return result;
+    next->software = warp;
     result = next->renderer.Initialize(*next->device.Get());
     if (FAILED(result)) return result;
     result = next->cursor.Initialize(*next->device.Get());
@@ -210,6 +212,22 @@ HRESULT Dx11Presenter::Draw_Cursor(const CursorView& cursor, SIZE logical)
 bool Dx11Presenter::Retains_Sprite_Scene() const noexcept
 {
     return state && state->scene;
+}
+
+bool Dx11Presenter::Uses_Warp() const noexcept
+{
+    return state && state->software;
+}
+
+HRESULT Dx11Presenter::Probe_Hardware() noexcept
+{
+    // Do not disturb the live software swap chain just to test availability.
+    // Initialization still applies the user's adapter preference on success.
+    ComPtr<ID3D11Device> candidate;
+    ComPtr<ID3D11DeviceContext> immediate;
+    const auto result = CreateDevice(nullptr, false, &candidate, &immediate);
+    if (FAILED(result)) return result;
+    return candidate->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0 ? S_OK : DXGI_ERROR_UNSUPPORTED;
 }
 
 HRESULT Dx11Presenter::Draw_Then_Present(const std::function<HRESULT()>& draw)

@@ -56,6 +56,8 @@ public:
     // Overlay the borrowed cursor after a successful submission inside Draw_Then_Present.
     HRESULT Draw_Cursor(const CursorView& cursor, SIZE logical);
     bool Retains_Sprite_Scene() const noexcept;
+    bool Uses_Warp() const noexcept;
+    static HRESULT Probe_Hardware() noexcept;
     // Submit/Redraw inside draw issue rendering commands. The swap-chain
     // Present runs after draw returns S_OK and has released its source.
     HRESULT Draw_Then_Present(const std::function<HRESULT()>& draw);

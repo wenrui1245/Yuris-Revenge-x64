@@ -552,6 +552,15 @@ int Check_Scene_Increment(ID3D11Device& device, ID3D11DeviceContext& context, bo
     if (FAILED(result)) return Fail("Create replacement scene device", result);
     if (render("device replacement", *otherDevice.Get(), *otherContext.Get())) return 1;
     if (sceneUploadBytes != std::array{planeBytes, planeBytes}) return Fail("Rebuild both scene planes on device change");
+    if (!warp) {
+        ComPtr<ID3D11Device> software;
+        ComPtr<ID3D11DeviceContext> softwareContext;
+        const auto created = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
+            D3D11_CREATE_DEVICE_SINGLETHREADED, nullptr, 0, D3D11_SDK_VERSION, &software, nullptr, &softwareContext);
+        if (FAILED(created) || render("temporary WARP", *software.Get(), *softwareContext.Get()) ||
+            FAILED(Dx11Presenter::Probe_Hardware()) || render("restored hardware", device, context) ||
+            sceneUploadBytes != std::array{planeBytes, planeBytes}) return Fail("Restore hardware after WARP");
+    }
 
     std::puts("Incremental scene RGB565 and depth comparisons passed.");
     return 0;
@@ -823,6 +832,13 @@ int CheckMinimumFeatureLevel(D3D_DRIVER_TYPE driver)
 
 int CheckRecovery()
 {
+    HardwareRetry probe;
+    probe.Schedule(100, true);
+    if (probe.Due(15099) || !probe.Due(15100)) return Fail("Early hardware probe");
+    probe.Schedule(15100, true);
+    if (probe.Due(45099) || !probe.Due(45100)) return Fail("Hardware retry backoff");
+    probe.Schedule(45100, false);
+    if (probe.Due(200000)) return Fail("Unexpected probe after hardware recovery");
     if (Device_Lost(E_OUTOFMEMORY) || Device_Lost(E_INVALIDARG) || Device_Lost(S_FALSE) ||
         !Device_Lost(DXGI_ERROR_DEVICE_REMOVED) || !Device_Lost(DXGI_ERROR_DEVICE_RESET) ||
         !Device_Lost(DXGI_ERROR_DEVICE_HUNG) || !Device_Lost(DXGI_ERROR_DRIVER_INTERNAL_ERROR))

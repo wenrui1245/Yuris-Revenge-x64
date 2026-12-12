@@ -562,7 +562,10 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 		sprite.y = origin.Y;
 		sprite.width = srect.Width;
 		sprite.height = height;
-		sprite.leadSkip = leftmargin;
+		// A nonzero source window can yield a negative margin. The RLE
+		// blitters skip tokens only for positive margins. Keep the signed
+		// value above when locating the independently offset Z shape.
+		sprite.leadSkip = leftmargin > 0 ? leftmargin : 0;
 		sprite.encoded = static_cast<const unsigned char*>(sbuffer);
 		sprite.zShape = zshape ? reinterpret_cast<const signed char*>(zshapelock) : nullptr;
 		sprite.zStride = zshapew;

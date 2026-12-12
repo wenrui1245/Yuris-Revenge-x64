@@ -25,7 +25,7 @@ const Rect RightEdge(143, 7, ShapeWidth, ShapeHeight);
 const Rect LeftClipped(-2, -1, ShapeWidth, ShapeHeight);
 using RleFramePixels = std::array<unsigned, Width * Height>;
 
-enum class Delivery { Gpu, PendingReplay, PublishedReplay, NeighborWrite, CroppedCopy, WarpFirst, ConsecutiveWarp };
+enum class Delivery { Gpu, PendingReplay, PublishedReplay, NeighborWrite, CroppedCopy, WarpFirst, ConsecutiveWarp, OffsetClip };
 
 bool Require(bool ok, const char* message)
 {
@@ -154,8 +154,15 @@ struct Fixture {
         const Rect neighbor(0, 8, 2, 1);
         const bool crop = delivery == Delivery::CroppedCopy;
         const bool warpFirst = delivery == Delivery::WarpFirst;
-        if ((!warpFirst && !Fill(neighbor, 0xffdf, capture))
-            || !Draw_Warp(blitter, Screen, RightEdge, false)) return false;
+        if (!warpFirst && !Fill(neighbor, 0xffdf, capture)) return false;
+        if (delivery == Delivery::OffsetClip) {
+            // The source clip's nonzero origin makes both legacy margins
+            // negative. The Z pointer retains its independent signed offset.
+            const Rect sourceClip(2, 1, ShapeWidth - 2, ShapeHeight - 1);
+            if (!RLE_Blit(*target, Screen, RightEdge, source, sourceClip, Shape, blitter,
+                IncomingDepth - depth.Get_Scroll_Delta(RightEdge.Y), ZGRAD_GROUND, 1000, 0,
+                &signedDepth, {2, 1}, 0x001f)) return false;
+        } else if (!Draw_Warp(blitter, Screen, RightEdge, false)) return false;
         if (capture && !Require(!batch.pending.empty() && batch.pending.back().command.mode == mode
                 && batch.pending.back().command.depthWrite == unsigned(writes)
                 && (!Is_Blend(mode) || batch.pending.back().command.Unlit()),
@@ -249,7 +256,8 @@ int main(int argc, char** argv)
         {SceneRasterMode::Blend75, &blend75}, {SceneRasterMode::Blend50, &write50, true}};
     for (const auto& test : cases) {
         for (const auto delivery : {Delivery::Gpu, Delivery::PendingReplay, Delivery::PublishedReplay,
-                 Delivery::NeighborWrite, Delivery::CroppedCopy, Delivery::WarpFirst, Delivery::ConsecutiveWarp}) {
+                 Delivery::NeighborWrite, Delivery::CroppedCopy, Delivery::WarpFirst,
+                 Delivery::ConsecutiveWarp, Delivery::OffsetClip}) {
             if (Is_Blend(test.mode) && (delivery == Delivery::NeighborWrite || delivery == Delivery::CroppedCopy)) continue;
             RleFramePixels expected{}, actual{};
             if (!fixture.Draw(*device.Get(), *context.Get(), *test.blitter, test.mode, delivery, false, expected)

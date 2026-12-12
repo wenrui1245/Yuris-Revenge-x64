@@ -4915,6 +4915,17 @@ bool TechnoClass::Captured(HouseClass * newowner, bool announce)
 			vt_entry_48C(0, 0, 0, 0);
 		}
 		House = newowner;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (SlaveManager) {
+			const auto &nodes = SlaveManager->SlaveNodes;
+			for (int i = nodes.Count() - 1; i >= 0; --i) {
+				auto *slave = nodes[i] ? nodes[i]->Slave : nullptr;
+				if (slave && slave->SlaveOwner == this && slave->House != newowner) {
+					slave->Captured(newowner, false);
+				}
+			}
+		}
+#endif
 		IsOwnedByPlayer = (House == PlayerPtr && PlayerPtr != NULL);
 		if (!IsInLimbo) {
 			if (cell != NULL) {

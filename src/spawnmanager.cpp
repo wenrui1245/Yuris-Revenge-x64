@@ -194,12 +194,18 @@ void SpawnManagerClass::AI()
 				break;
 			}
 			if (SpawnedNodes[i]->IsSpawnMissile == 1) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					auto *carrier = As_Foot(Owner);
+					if (carrier && carrier->Locomotion &&
+						(carrier->Locomotion->Is_Moving() || carrier->Locomotion->Is_Moving_Now())) break;
+#else
 				if (((FootClass *)Owner)->Locomotion.operator->()->Is_Moving()) {
 					break;
 				}
 				if (((FootClass *)Owner)->Locomotion.operator->()->Is_Moving_Now()) {
 					break;
 				}
+#endif
 			}
 			if (Owner != NULL && (Owner->AbstractFlags & 4) &&
 				As_Foot(Owner)->IsAttackedByLocomotor) {

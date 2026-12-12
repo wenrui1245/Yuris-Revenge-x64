@@ -52,64 +52,41 @@ static bool Queue_Panel_Draw(Surface& target, const HudShapeDraw& draw)
     }
 }
 
-// The command bar is drawn between tactical background and foreground.
-// Keep scene order without testing or writing world depth.
-static bool Queue_Bar_Art(Surface& target, const HudShapeDraw& art)
+// Color-only overlays can cross the command bar above the tactical Z/A
+// rings. They sample neither ring, including during clipped software replay.
+static bool Queue_Scene_Art(Surface& target, const HudShapeDraw& art)
 {
-    if (art.sourceStride && art.mode != SceneRasterMode::IndexedSprite) return false;
-    if (&target != CompositeSurface || target.Is_Locked() || target.Is_Direct_Draw() ||
-        !DepthBuffer || !AlphaBuffer) return false;
-    SpriteBatchScope scope(&target);
-    SpriteCaptureGuard capture(target, true);
-    if (!capture) return false;
-    const auto& area = art.dest;
-    const auto& z = DepthBuffer->Get_Bounds();
-    const auto& a = AlphaBuffer->Get_Bounds();
-    if (!Contains({0, z.Y, z.Width, z.Height}, area) || !Contains({0, a.Y, a.Width, a.Height}, area)) return false;
-    static constexpr unsigned short unlit[256] = {};
-    SpriteDraw draw{};
-    draw.dest = &target;
-    draw.x = area.X;
-    draw.y = area.Y;
-    draw.width = area.Width;
-    draw.height = area.Height;
-    draw.encoded = art.pixels;
-    draw.indexStride = art.sourceStride;
-    draw.leadSkip = art.leadSkip;
-    // RLE has only a length prefix per row, no random-access row index.
-    for (int i = 0; i < art.topSkip; ++i) {
-        const int size = draw.encoded[0] | (draw.encoded[1] << 8);
-        if (size < 3) return false;
-        draw.encoded += size;
+    if (&target != CompositeSurface || target.Is_Direct_Draw() || !DepthBuffer || !AlphaBuffer ||
+        !art.palette || batch.capturing || (target.Is_Locked() && !PrimitiveBatchScope::Covers(&target))) return false;
+    BatchAppend append;
+    try {
+        if (!Append_Hud_Shape_Rows(art, Store_Bytes, [](auto row) { batch.rows.push_back(row); })) return false;
+        const auto command = Hud_Shape_Command(art, append.firstRow, SpriteRasterCommand::NoShade,
+            Store_Table(art.palette, 256));
+        batch.pending.push_back({command, &target, nullptr, 0, nullptr, 0, nullptr, 0});
+        append.committed = true;
+        return true;
+    } catch (const std::bad_alloc&) {
+        return false;
     }
-    draw.mode = art.mode;
-    draw.tint = static_cast<unsigned short>(art.tint);
-    draw.baseZ = -1;
-    draw.zStepNumerator = 1;
-    draw.shadeTable = unlit;
-    draw.palette = art.palette;
-    draw.paletteSize = 256;
-    draw.destPixels = static_cast<unsigned short*>(target.Lock(area.Top_Left()));
-    if (!draw.destPixels) return false;
-    draw.pitch = target.Stride();
-    draw.depth = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset({area.X, area.Y - z.Y}));
-    draw.depthStride = DepthBuffer->Get_Buffer_Width();
-    draw.alpha = reinterpret_cast<unsigned short*>(Shroud_Offset(*AlphaBuffer, {area.X, area.Y - a.Y},
-        area.Width, area.Height, true));
-    draw.alphaStride = AlphaBuffer->Get_Buffer_Width();
-    const bool queued = Try_Queue_Sprite(draw);
-    target.Unlock();
-    return queued;
 }
 
 bool Try_Queue_Panel_Art(Surface& target, ConvertClass& convert, const ShapeSet* shape, int frame,
     const Point2D& point, const Rect& window, ShapeFlags_Type flags)
 {
     if (!SidebarPanelScope::current || !batch.frameActive || !Sprites_Enabled()) return false;
-    const bool bar = SidebarPanelScope::current->part == SidebarPanelScope::CommandBar;
-    if (!bar && !Can_Queue_Sidebar(target)) return false;
+    const auto part = SidebarPanelScope::current->part;
+    const bool scene = part == SidebarPanelScope::CommandBar || part == SidebarPanelScope::TacticalMarker;
+    if (!scene && !Can_Queue_Sidebar(target)) return false;
+    if (part == SidebarPanelScope::TacticalMarker) {
+        // ConvertClass only uses ZERO/NONZERO on the raw 50% blitter.
+        // Both placement passes select ordinary transparent or 75% artwork.
+        const unsigned effect = flags & SHAPE_TRANSLUCENT75;
+        if (effect && effect != SHAPE_TRANSLUCENT75) return false;
+        flags = ShapeFlags_Type(flags & ~(SHAPE_ZERO_ALPHA | SHAPE_NONZERO_ALPHA));
+    }
     const auto draw = Describe_Hud_Shape(target, convert, shape, frame, point, window, flags);
-    return draw && (bar ? Queue_Bar_Art(target, *draw) : Queue_Panel_Draw(target, *draw));
+    return draw && (scene ? Queue_Scene_Art(target, *draw) : Queue_Panel_Draw(target, *draw));
 }
 
 bool Try_Queue_Cameo_Backdrop(Surface& target, Rect box)

@@ -91,7 +91,7 @@ constexpr bool Is_Terrain(SceneRasterMode mode)
 
 struct SpriteRasterCommand {
     static constexpr unsigned NoVoxel = 0xffffffffu;
-    static constexpr unsigned NoShade = 0xffffffffu; // Unlit RLE blend uses raw palette indices.
+    static constexpr unsigned NoShade = 0xffffffffu; // Unlit RLE blends and HUD art use raw palette indices.
 
     int x;
     int y;
@@ -110,6 +110,12 @@ struct SpriteRasterCommand {
 
     bool Unlit() const { return Is_Unlit_Warp(mode) || (Is_Blend(mode) && shadeOffset == NoShade); }
 };
+
+inline bool Is_Hud_Art(const SpriteRasterCommand& c)
+{
+    return c.shadeOffset == SpriteRasterCommand::NoShade && c.baseZ == -1 && !c.depthWrite &&
+        (c.mode == SceneRasterMode::IndexedSprite || c.mode == SceneRasterMode::LitSprite || Is_Blend(c.mode));
+}
 
 struct SpriteRasterRow {
     static constexpr unsigned FlatDepth = 0xffffffffu;

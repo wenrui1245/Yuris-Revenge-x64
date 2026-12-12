@@ -42,7 +42,7 @@ struct HudShapeDraw {
 inline std::optional<HudShapeDraw> Describe_Hud_Shape(const Surface& surface, const ConvertClass& convert,
     const ShapeSet* shapefile, int frame, Point2D point, const Rect& window, ShapeFlags_Type flags)
 {
-    constexpr unsigned supported = SHAPE_WIN_REL | SHAPE_CENTER | SHAPE_DARKEN | SHAPE_TRANSLUCENT50;
+    constexpr unsigned supported = SHAPE_WIN_REL | SHAPE_CENTER | SHAPE_DARKEN | SHAPE_TRANSLUCENT75;
     if (!shapefile || (static_cast<unsigned>(flags) & ~supported) ||
         surface.Bytes_Per_Pixel() != 2 || convert.Bytes_Per_Pixel() != 2 ||
         DSurface::Get_Primary_Color_Mode() != COLORMODE_565) return {};
@@ -60,10 +60,11 @@ inline std::optional<HudShapeDraw> Describe_Hud_Shape(const Surface& surface, co
     if (!shape || frame < 0 || frame >= shape->Get_Count()) return {};
 
     const bool compressed = shape->HasCompression(frame);
-    const bool blend = flags & SHAPE_TRANSLUCENT50;
+    const auto blend = flags & SHAPE_TRANSLUCENT75;
+    if (blend == SHAPE_TRANSLUCENT25) return {};
     const bool darken = (flags & SHAPE_DARKEN) && !blend;
     auto mode = compressed ? SceneRasterMode::LitSprite : SceneRasterMode::IndexedSprite;
-    if (blend) mode = SceneRasterMode::Blend50;
+    if (blend) mode = blend == SHAPE_TRANSLUCENT75 ? SceneRasterMode::Blend75 : SceneRasterMode::Blend50;
     if (darken) mode = SceneRasterMode::ShadowSprite;
     const auto* pixels = shape->GetPixels(frame);
     const auto* palette = static_cast<const unsigned short*>(convert.Get_Translate_Table());
@@ -77,7 +78,8 @@ inline std::optional<HudShapeDraw> Describe_Hud_Shape(const Surface& surface, co
     Rect src = image;
     if (!XSurface::Clip_Software_Copy(dest, bounds, surfaceBounds, src, image, image)) return {};
     dest = dest + bounds.Top_Left();
-    const auto tint = blend || darken ? static_cast<unsigned>(DSurface::Get_Halfbright_Mask()) : 0u;
+    const auto tint = blend == SHAPE_TRANSLUCENT75 ? static_cast<unsigned>(DSurface::Get_Quarterbright_Mask()) :
+        blend || darken ? static_cast<unsigned>(DSurface::Get_Halfbright_Mask()) : 0u;
     if (!compressed) {
         pixels += static_cast<std::size_t>(src.Y) * image.Width + src.X;
         return HudShapeDraw{dest, pixels, darken ? nullptr : palette, image.Width, 0, 0, mode, tint};

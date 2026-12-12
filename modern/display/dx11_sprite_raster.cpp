@@ -1078,7 +1078,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
             || Is_Terrain(command.mode) || warp || command.mode == SceneRasterMode::Voxel) {
             if (command.paletteOffset >= input.tables.size()
                 || input.tables.size() - command.paletteOffset < 256) return false;
-            if (!command.Unlit() && ((!planes.color && input.alpha.empty())
+            if (!command.Unlit() && !Is_Hud_Art(command) && ((!planes.color && input.alpha.empty())
                 || command.shadeOffset >= input.tables.size()
                 || input.tables.size() - command.shadeOffset < 256)) return false;
         }

@@ -703,6 +703,89 @@ bool Check_Cameos(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sprite
     return ok;
 }
 
+bool Check_Tactical_Art(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
+    PaletteClass& palette, const ShapeSet* place)
+{
+    constexpr unsigned w = 150, h = 82;
+    const Rect bounds(0, 0, w, h), clip(3, 12, w - 6, h - 14);
+    std::unique_ptr<DSurface> target(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> ref(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(w, h));
+    if (!target || !ref || !visible || !target->Fill(World) || !ref->Fill(World)) return false;
+    ConvertClass colors(palette, palette, *target, 1, false);
+    ZBuffer depth({0, 12, w, h - 12});
+    ABuffer alpha({0, 12, w, h - 12});
+    DepthBuffer = &depth;
+    AlphaBuffer = &alpha;
+    depth.Fill(0);
+    alpha.Fill(127);
+    CompositeSurface = target.get();
+    VisibleSurface = visible.get();
+    Shape raw(false), rle(true);
+    auto* table = static_cast<unsigned short*>(const_cast<void*>(colors.Get_Translate_Table()));
+    const auto paint = [&](Surface& dest) {
+        Draw_Shape(dest, colors, raw.Get(), 0, {1, 0}, bounds);
+        for (int pass = 0; pass < 2; ++pass) {
+            const int flags = SHAPE_WIN_REL | SHAPE_CENTER | (pass ? SHAPE_ZERO_ALPHA : SHAPE_NONZERO_ALPHA);
+            Draw_Shape(dest, colors, place, pass, {4 + 12 * pass, 6}, clip, ShapeFlags_Type(flags), nullptr, -17);
+            Draw_Shape(dest, colors, place, 0, {64, 38}, clip, ShapeFlags_Type(flags | SHAPE_TRANSLUCENT75));
+            Draw_Shape(dest, colors, raw.Get(), 0, {48, 40}, clip, ShapeFlags_Type(flags | SHAPE_TRANSLUCENT75));
+            Draw_Shape(dest, colors, rle.Get(), 0, {51, 41}, clip, ShapeFlags_Type(flags | SHAPE_TRANSLUCENT75));
+            const auto old = table[1];
+            table[1] = pass ? 0xf800 : 0x07e0;
+            Draw_Shape(dest, colors, rle.Get(), 0, {102 + 10 * pass, 55}, clip,
+                ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_CENTER));
+            table[1] = old;
+        }
+    };
+    std::vector<unsigned> base(w*h), expected(w*h), replay(w*h);
+    paint(*ref);
+    bool ok = Read(*ref, expected);
+    batch.frameActive = true;
+    {
+        SpriteLockScope lock(target.get());
+        if (!target->Lock()) return false;
+        PrimitiveBatchScope primitives(target.get());
+        SidebarPanelScope active(SidebarPanelScope::TacticalMarker);
+        paint(*target);
+        target->Unlock();
+    }
+    ok = ok && batch.pending.size() == 11;
+    if (ok) {
+        SpriteCopyScope copy(visible.get(), bounds, target.get(), bounds);
+        ok = visible->Blit_From(bounds, *target, bounds, false, true);
+        if (ok) copy.Commit();
+    }
+    if (ok) {
+        SpriteLockScope borrow(visible.get());
+        ok = Read(*visible, base) && published.commands.size() == 11;
+        for (unsigned i = 0; i < expected.size(); ++i) {
+            const auto z = static_cast<unsigned>(published.depth[i]) << 16;
+            ok = ok && (base[i] & 0xffffu) == World;
+            base[i] = World | z;
+            expected[i] = (expected[i] & 0xffffu) | z;
+        }
+        // No alpha input at all: unlit placement art and the top bar must
+        // not sample the ring, even with zero depth or above its top edge.
+        ok = ok && Compare(device, context, raster, {w, h, base, {}, published.commands, published.rows,
+            published.bytes, published.tables}, expected);
+    }
+    Flush_Sprite_Batch();
+    ok = ok && Read(*target, replay);
+    for (unsigned i = 0; ok && i < expected.size(); ++i)
+        ok = (replay[i] & 0xffffu) == (expected[i] & 0xffffu);
+    if (!ok) std::fprintf(stderr, "Tactical art mismatch, published %zu commands.\n", published.commands.size());
+    else std::printf("PASS two PLACE.SHP passes, clipped 75%% walls, raw/RLE, waypoint colors, top bar and replay.\n");
+    batch.frameActive = false;
+    Clear_Batch();
+    Forget_Sprite_Surface(visible.get());
+    CompositeSurface = nullptr;
+    VisibleSurface = nullptr;
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+    return ok;
+}
+
 bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
     Dx11SpriteRaster& raster, const std::string& dir)
 {
@@ -746,6 +829,9 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
         shapes[i] = reinterpret_cast<const ShapeSet*>(art[i].data());
     }
     if (!Check_Panels(device, context, raster, ui, shapes)) return false;
+    const auto place = load("PLACE.SHP");
+    if (place.empty() || !Check_Tactical_Art(device, context, raster, ui,
+        reinterpret_cast<const ShapeSet*>(place.data()))) return false;
     const auto clock = load("GCLOCK2.SHP");
     const auto dark = CCFileClass("DARKEN.SHP").Is_Available() ? load("DARKEN.SHP") : std::vector<unsigned char>{};
     Shape mask(true);

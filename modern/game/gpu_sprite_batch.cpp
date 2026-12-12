@@ -644,6 +644,9 @@ void Replay_Mask_Row(unsigned short* dest, const unsigned char* bytes, const Spr
     }
 }
 
+unsigned short Resolve_Color(const SpriteRasterCommand& command, const std::vector<unsigned>& tables,
+    unsigned index, unsigned alpha, unsigned short before);
+
 void Replay_Mask(Surface& surface, const Rect& bounds, const SpriteRasterCommand& command)
 {
     const SpriteLockScope suppress(&surface);
@@ -653,7 +656,13 @@ void Replay_Mask(Surface& surface, const Rect& bounds, const SpriteRasterCommand
     auto* bytes = reinterpret_cast<unsigned char*>(batch.bytes.data());
     const int pitch = surface.Stride() / sizeof(*pixels);
     for (int y = 0; y < bounds.Height; ++y) {
-        Replay_Mask_Row(pixels + y * pitch, bytes, batch.rows[Row_Index(command, y)], command);
+        auto* dest = pixels + y * pitch;
+        const auto& row = batch.rows[Row_Index(command, y)];
+        if (Is_Hud_Art(command)) {
+            Decode_Row(command, row, bytes, nullptr, [&](int x, unsigned index, int) {
+                dest[x] = Resolve_Color(command, batch.tables, index, 0, dest[x]);
+            });
+        } else Replay_Mask_Row(dest, bytes, row, command);
     }
     surface.Unlock();
 }
@@ -746,7 +755,7 @@ unsigned short Resolve_Color(const SpriteRasterCommand& command, const std::vect
         };
         return static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(channel(16), channel(8), channel(0)));
     }
-    const unsigned shade = command.Unlit() ? 0 : tables[command.shadeOffset + alpha];
+    const unsigned shade = command.Unlit() || Is_Hud_Art(command) ? 0 : tables[command.shadeOffset + alpha];
     const unsigned color = tables[command.paletteOffset + (shade | index)];
     const auto mode = Is_Warp(command.mode)
         ? static_cast<SceneRasterMode>(static_cast<unsigned>(SceneRasterMode::Blend25)
@@ -833,7 +842,8 @@ void Replay(const PendingDraw& pending)
         }
         return;
     }
-    if (Is_Color_Mask(command.mode)) {
+    // An unlit RLE blend with base Z -1 still has a live depth plane.
+    if (Is_Color_Mask(command.mode) || (!pending.depth && Is_Hud_Art(command))) {
         Replay_Mask(*pending.dest, Bounds(command), command);
         if (copy) Replay_Mask(*copy, Bounds_On(pending, copy), command);
         return;
@@ -1385,7 +1395,8 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         // Scene effects read the mapped depth without owning or modifying alpha.
         if (Is_Scene_Effect(command.mode)) continue;
         // Masked lines use the mapped scene alpha directly and never own a Z span.
-        if (Is_Color_Mask(command.mode) || Is_Integer_Primitive(command.mode)) continue;
+        if (Is_Color_Mask(command.mode) || Is_Integer_Primitive(command.mode) ||
+            (!pending.depth && Is_Hud_Art(command))) continue;
         const bool inside = Contains(mapped, Bounds(command));
         if (!inside) published.outsideMapping = true;
         // A standard command already has its exact ring spans in the snapshot.

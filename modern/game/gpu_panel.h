@@ -11,7 +11,8 @@ class SidebarPanelScope {
 public:
     // Match the 60 on-screen SelectButton positions per strip. Production
     // updates only touch the specific visible slot chosen by Draw_It.
-    enum Part : unsigned { Credits, Head, Body, Tabs, Observer, CommandBar, FirstCameo, Count = FirstCameo + 60 };
+    enum Part : unsigned { Credits, Head, Body, Tabs, Observer, CommandBar, TacticalMarker, FirstCameo,
+        Count = FirstCameo + 60 };
     static Part Cameo(unsigned position) { return static_cast<Part>(FirstCameo + position % 60); }
     explicit SidebarPanelScope(Part part) : previous(current), part(part) { current = this; }
     ~SidebarPanelScope() { current = previous; }

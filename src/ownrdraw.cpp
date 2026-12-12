@@ -6704,6 +6704,9 @@ extern RGBClass DAT_00B0FA94;
 #if defined(YR_X64_DX11)
 #include "game/menu_controls.h"
 
+static void Paint_Menu_Edit(HWND window, OwnerDraw::WinData &data, bool combo, Rect area,
+	wchar_t *text, int cursor, bool password);
+
 static bool Try_Menu_Tooltip()
 {
 	HWND dialog = WS_Top_Window();
@@ -7408,14 +7411,10 @@ LRESULT CALLBACK OwnerDraw::EditHandler(HWND window, UINT message, WPARAM wparam
 
 			LONG text_style = GetWindowLong(window, GWL_STYLE);
 #if defined(YR_X64_DX11)
-			if (!Try_Menu_Paint(window, Menu_Paint_Dialog(is_combo ? GetParent(window) : window), AlternateSurface,
-				[&](YR::Display::MenuPaint &) {
-					Rect copy = text_rect;
-					FUN_00623880(AlternateSurface, &copy, _buffer, cursor, data->Font, OD_CONTROL_COLOR(Edit, OwnerDraw::PrimaryTextColor),
-						&data->scrollStart, data->hasFocus, (text_style & ES_PASSWORD) != 0, 0, 0);
-				}))
-#endif
+			Paint_Menu_Edit(window, *data, is_combo, text_rect, _buffer, cursor, (text_style & ES_PASSWORD) != 0);
+#else
 			FUN_00623880(AlternateSurface, &text_rect, _buffer, cursor, data->Font, OD_CONTROL_COLOR(Edit, OwnerDraw::PrimaryTextColor), &data->scrollStart, data->hasFocus, (text_style & ES_PASSWORD) != 0, 0, 0);
+#endif
 
 			ValidateRect(window, NULL);
 		}
@@ -7605,20 +7604,13 @@ LRESULT CALLBACK OwnerDraw::NewEditHandler(HWND window, UINT message, WPARAM wpa
 				text_rect.Height = display_rect.bottom - display_rect.top + 1;
 				DAT_00AC48C8 = data->caretBlink;
 #if defined(YR_X64_DX11)
-				if (!Try_Menu_Paint(window, Menu_Paint_Dialog(is_combo ? parent : window), AlternateSurface,
-					[&](YR::Display::MenuPaint &) {
-						Rect copy = text_rect;
-						FUN_00623880(AlternateSurface, &copy, data->editText->get(), data->caretIndex, data->Font,
-							PrimaryTextColor, &data->scrollStart, data->hasFocus, (data->styleFlags & ES_PASSWORD) != 0, 0, 0);
-					})) {
-					DAT_00AC48C8 = data->caretBlink;
-#endif
+				Paint_Menu_Edit(window, *data, is_combo, text_rect, data->editText->get(), data->caretIndex,
+					(data->styleFlags & ES_PASSWORD) != 0);
+#else
 				FUN_00623880(AlternateSurface, &text_rect, data->editText->get(),
 				data->caretIndex, data->Font, OD_CONTROL_COLOR(Edit, PrimaryTextColor),
 				&data->scrollStart, data->hasFocus,
 				(data->styleFlags & ES_PASSWORD) != 0, 0, 0);
-#if defined(YR_X64_DX11)
-				}
 #endif
 				ValidateRect(window, NULL);
 			}
@@ -11577,11 +11569,49 @@ inline T Edit_Text_Maximum(T a, T b)
 	return a < b ? b : a;
 }
 
+#if defined(YR_X64_DX11)
+static YR::Display::MenuComposition Read_Menu_Composition(bool focused)
+{
+	if (!focused) return {};
+	OwnerDraw::UpdateIMECompositionString();
+	return {OwnerDraw::IMECompositionString, OwnerDraw::IMECompositionStringLength,
+		OwnerDraw::IMECompositionCursorPos, OwnerDraw::IMEComposing};
+}
+
+static void Paint_Menu_Edit(HWND window, OwnerDraw::WinData &data, bool combo, Rect area,
+	wchar_t *text, int cursor, bool password)
+{
+	const auto composition = Read_Menu_Composition(data.hasFocus != 0);
+	const int blink = DAT_00AC48C8;
+	const int scroll = data.scrollStart;
+	auto draw = [&]() {
+		Rect copy = area;
+		DAT_00AC48C8 = blink;
+		data.scrollStart = scroll;
+		YR::Display::Draw_Menu_Edit_Run(AlternateSurface, &copy, text, cursor, data.Font,
+			OD_CONTROL_COLOR(Edit, OwnerDraw::PrimaryTextColor), &data.scrollStart, data.hasFocus, password, 0, 0, composition);
+	};
+	if (!Try_Menu_Paint(window, Menu_Paint_Dialog(combo ? GetParent(window) : window), AlternateSurface,
+		[&](YR::Display::MenuPaint &) { draw(); })) draw();
+}
+
+void __fastcall FUN_00623880(Surface *surface, Rect *rect, wchar_t *text, int caret, BitFont *font,
+	unsigned color, int *scroll, int ime, int password, int frame, int unknown9)
+{
+	YR::Display::Draw_Menu_Edit_Run(surface, rect, text, caret, font, color, scroll, ime, password,
+		frame, unknown9, Read_Menu_Composition(ime != 0));
+}
+
+void YR::Display::Draw_Menu_Edit_Run(Surface *surface, Rect *rect, wchar_t *text, int caret,
+	BitFont *font, unsigned color, int *scroll, int ime, int password, int frame, int unknown9,
+	MenuComposition composition)
+#else
 // FUNCTION: GAMEMD 0x00623880
 void __fastcall FUN_00623880(
 	Surface *surface, Rect *rect, wchar_t *text, int caret,
 	BitFont *font, unsigned int color, int *scroll, int ime,
 	int password, int frame, int unknown9)
+#endif
 {
 	wchar_t buffer[0x800];
 	int caret_x = -1;
@@ -11594,15 +11624,25 @@ void __fastcall FUN_00623880(
 	if (caret < 0 || caret > text_length) {
 		caret = 0;
 	}
+#if defined(YR_X64_DX11)
+	caret = (std::min)(caret, 0x7ff);
+	composition_length = (std::min)(composition.length, 0x7ff - caret);
+	composing = composition.composing;
+#else
 	if (ime) {
 		OwnerDraw::UpdateIMECompositionString();
 		composition_length = OwnerDraw::IMECompositionStringLength;
 		composing = OwnerDraw::IMEComposing;
 	}
+#endif
 	buffer[0] = 0;
 	wcsncpy(buffer, text, 0x800);
 	if (composition_length) {
+#if defined(YR_X64_DX11)
+		wcsncpy(&buffer[caret], composition.text,
+#else
 		wcsncpy(&buffer[caret], OwnerDraw::IMECompositionString,
+#endif
 				0x800 - caret);
 		wcsncpy(&buffer[composition_length + caret], &text[caret],
 				0x800 - composition_length - caret);
@@ -11617,7 +11657,11 @@ void __fastcall FUN_00623880(
 	}
 	int cursor;
 	if (composing || composition_length) {
+#if defined(YR_X64_DX11)
+		cursor = (std::min)(composition.cursor, composition_length) + caret;
+#else
 		cursor = OwnerDraw::IMECompositionCursorPos + caret;
+#endif
 	} else {
 		cursor = caret;
 	}

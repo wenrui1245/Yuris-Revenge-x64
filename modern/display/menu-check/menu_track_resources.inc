@@ -33,6 +33,7 @@ ConvertClass* FUN_0072E2A0();
 void __fastcall FUN_0072E450(Surface*, const Rect*, bool);
 void __fastcall FUN_0072E730(Surface*, const Rect*, ConvertClass*, SHPStruct*, SHPStruct*);
 extern bool GameInFocus;
+extern int DAT_00AC48C8;
 void __fastcall FUN_00623880(Surface*, Rect*, wchar_t*, int, BitFont*, unsigned, int*, int, int, int, int);
 void ODInitMasks();
 int ODColorToHiColor(COLORREF color);
@@ -223,6 +224,17 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
             }, focused != 0);
         }
     }
+    for (int cursor : {0, 1, 2}) for (bool blink : {false, true}) {
+        comparePaint([&] {
+            wchar_t text[] = L"Player name";
+            Rect area(9, 6, blink ? 62 : 185, 20);
+            int scroll = 0;
+            DAT_00AC48C8 = blink;
+            Draw_Menu_Edit_Run(reference.get(), &area, text, 6, font, OwnerDraw::PrimaryTextColor,
+                &scroll, 1, 0, 0, 0, {L"\u4e2d\u6587", 2, cursor, 1});
+        }, blink);
+    }
+    std::puts("PASS IME composition snapshot, cursor positions, clipping and blink");
     for (const char* name : {"cce_i.pcx", "cue_i.pcx", "cce_il.pcx", "cce_ir.pcx"}) {
         auto* box = image(name);
         for (int alpha : {-1, OwnerDraw::DisabledOverlayAlpha}) {

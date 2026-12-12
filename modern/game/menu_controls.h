@@ -7,6 +7,16 @@
 
 namespace YR::Display {
 
+// Borrowed for one paint. Read the Win32 composition once, then pass the
+// same text, scroll and caret state to either rendering path.
+struct MenuComposition {
+    const wchar_t* text{};
+    int length{}, cursor{}, composing{};
+};
+
+void Draw_Menu_Edit_Run(Surface* surface, Rect* area, wchar_t* text, int caret, BitFont* font,
+    unsigned color, int* scroll, int focused, int password, int frame, int extra, MenuComposition composition);
+
 inline RECT Menu_Rect(const Rect& r)
 {
     return {r.X, r.Y, r.X + r.Width, r.Y + r.Height};

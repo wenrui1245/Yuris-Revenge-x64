@@ -222,6 +222,95 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& 
     compare(expected, cache, false);
     Check(pause.Remove(parent) && !pause.Owner(), "close pause");
     std::puts("PASS pause, list selection, modal background and button, return to pause");
+
+    auto radarArt = Load("RADAR.SHP"), radarPalette = Load("SIDEBAR.PAL");
+    auto* radar = reinterpret_cast<SHPStruct*>(radarArt.data());
+    // Convert the 256 MIX palette entries once, as for the main reference.
+    for (auto& c : radarPalette) c <<= 2;
+    PaletteClass pal(radarPalette.data());
+    ConvertClass side(pal, pal, cache);
+    const Rect at(632, 48, 168, 110);
+    constexpr RECT title{637, 2, 799, 23}, firstButton{653, 198, 800, 242};
+    auto expanded = region;
+    Check(!Reserve_Pause_Radar(expanded, at, *radar, 800, {637, 10, 799, 46}, firstButton)
+        && !Reserve_Pause_Radar(expanded, at, *radar, 800, title, {653, 150, 800, 194})
+        && !Reserve_Pause_Radar(expanded, at, *radar, 801, title, firstButton)
+        && IsRectEmpty(&expanded.radar) && EqualRect(&expanded.bounds, &region.bounds), "custom side layout fallback");
+    Check(Reserve_Pause_Radar(expanded, at, *radar, 800, title, firstButton), "pause radar layout");
+    auto topArt = Load("TOP.SHP");
+    auto* top = reinterpret_cast<SHPStruct*>(topArt.data());
+    const Rect border(632, 16, 168, 32);
+    expanded.radarTopRows = Pause_Top_Rows(expanded.radar, title, border, *top);
+    Check(expanded.radarTopRows == 17
+        && Pause_Top_Rows(expanded.radar, {637, 1, 799, 8}, border, *top) == 32
+        && !Pause_Top_Rows(expanded.radar, {637, 2, 799, 40}, border, *top)
+        && !Pause_Top_Rows(expanded.radar, title, {632, 17, 168, 32}, *top), "pause title protection");
+    constexpr unsigned short untouched = 0x4163;
+    cache.Fill_Rect(border, untouched);
+    expected.Fill_Rect(border, untouched);
+    Draw_Shape(expected, side, reinterpret_cast<ShapeSet*>(top), 0, border.Top_Left(), expected.Get_Rect(), SHAPE_WIN_REL);
+    Pause_Title_Base(cache, side, top, border, expanded.radarTopRows);
+    const auto* cpu = static_cast<const unsigned short*>(cache.Lock());
+    const auto* original = static_cast<const unsigned short*>(expected.Lock());
+    // Inspect all 168x32 source pixels once per device. Final screen equality
+    // alone cannot detect a redundant CPU pass underneath the GPU overlay.
+    const int oldStride = expected.Stride() / 2, cpuStride = cache.Stride() / 2;
+    unsigned omitted = 0;
+    for (int y = border.Y; y < at.Y; ++y) {
+        for (int x = border.X; x < at.X + at.Width; ++x) {
+            const bool kept = y < at.Y - expanded.radarTopRows;
+            const auto old = original[y * oldStride + x];
+            if (!kept && old != untouched) ++omitted;
+            Check(cpu[y * cpuStride + x] == (kept ? old : untouched), "software title rows only");
+        }
+    }
+    expected.Unlock();
+    cache.Unlock();
+    Check(omitted != 0, "nonempty TOP.SHP rows moved off CPU");
+    auto showRadar = [&](const PauseRegion& layout) {
+        auto* list = pause.Begin(parent, parent, PanelSlot::Preview, layout.bounds, nullptr);
+        Check(list && Record_Pause_Art(*list, layout, drawer, bg, false)
+            && Record_Pause_Top(*list, layout, side, *top)
+            && Record_Pause_Radar(*list, layout, side, radar) && pause.Commit(device, gpu), "pause radar");
+    };
+    // The software strips and the selected list row must show through.
+    const Rect topLabel(635, 1, 152, 19), sideButton(656, 207, 118, 24);
+    auto strips = [&](Surface& dest) {
+        dest.Fill_Rect(topLabel, 0x2749);
+        LTRBStruct caption{637, 2, 798, 22};
+        OwnerDraw::DrawWideText(&dest, L"Save Game", &caption, BitFont::Instance, 0xe6c558, 17, 12, 0, 9, 1);
+        dest.Fill_Rect(sideButton, 0x6141);
+    };
+    strips(cache);
+    strips(expected);
+    Draw_Shape(expected, side, reinterpret_cast<ShapeSet*>(radar), 0, at.Top_Left(), expected.Get_Rect(), SHAPE_WIN_REL);
+    showRadar(expanded);
+    compare(expected, cache, false);
+    pause.Release_Device();
+    Check(pause.Recreate(device, gpu), "recover pause radar");
+    compare(expected, cache, false);
+    // A confirmation over the right edge captures only the affected patch.
+    const Rect crossing(487, 19, 226, 190);
+    DSurface local(crossing.Width, crossing.Height, true);
+    local.Blit_From(local.Get_Rect(), cache, crossing, false, true);
+    constexpr RECT popupArea{487, 19, 713, 209};
+    Pause_Modal_Base(local, drawer, bg, expanded, popupArea);
+    Pause_Modal_Top(local, side, top, expanded, popupArea);
+    Pause_Modal_Radar(local, side, radar, expanded, popupArea);
+    composed.Blit_From(composed.Get_Rect(), cache, cache.Get_Rect(), false, true);
+    composed.Blit_From(crossing, local, local.Get_Rect(), false, true);
+    constexpr RECT popupCover[2]{popupArea, {}};
+    Compare_Panels(device, gpu, expected, static_cast<const unsigned short*>(composed.Lock()), none,
+        [&](SIZE client, SIZE logical) { return pause.Draw(gpu, parent, client, logical, popupCover) != 0; });
+    composed.Unlock();
+    expanded.controls = {};
+    showRadar(expanded);
+    Draw_Shape(expected, drawer, reinterpret_cast<ShapeSet*>(bg), 0, {0, 0}, expected.Get_Rect(), SHAPE_WIN_REL);
+    compare(expected, cache, false);
+    Check(pause.Remove(parent) && !pause.Owner(), "release pause radar");
+    std::puts("PASS pause radar, title and buttons, list mask, popup crossing, restore and teardown");
+    std::printf("PASS pause TOP.SHP, %d rows retained and %u changed pixels omitted from software\n",
+        expanded.radarTopRows, omitted);
 }
 
 void Score_Status(ID3D11Device& device, ID3D11DeviceContext& gpu)

@@ -99,6 +99,7 @@ namespace Unsorted { }
 #include "game/unit_voxel_projection.h"
 #include "game/voxel_blit.h"
 #include "game/voxel_shadow.h"
+#include <optional>
 #include "xsurface.h"
 
 namespace YR::Display {
@@ -2496,6 +2497,10 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 
 #if defined(YR_X64_DX11)
 	bool projected = false;
+	// A clipped body has no scene command. Keep its input alive through the
+	// independent shadow pass, including the optional first-pose remap.
+	std::array<unsigned char, 512> tables;
+	std::optional<YR::Display::VoxelProjectionInput> clippedBody;
 	if (canProject) {
 		if (useCachedParts || !cachedMatrices) {
 			bool ready = true;
@@ -2523,7 +2528,6 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 				if (!ready) break;
 			}
 			auto input = projection.View(static_cast<const unsigned char*>(EightBitDrawer->Get_Translate_Table()));
-			std::array<unsigned char, 512> tables;
 			if (ready && remap) {
 				// Techno_Render_Voxel_Object applies the eight-bit remap on a
 				// cold part only. Resolve the mutable palette once (256 entries)
@@ -2560,6 +2564,12 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 						source + cliprect.Top_Left(), input, converter->RLEBlitter_From_Flags(flags),
 						z, split ? ZGRAD_90DEG : Get_Z_Gradient(), brightness, tint);
 					if (projected) UnitCompositeDirtyRect = dirty;
+				} else if (YR::Display::Is_Valid_Voxel_Projection(input)) {
+					// Keep reserved keys and the unclipped sinking anchor. The body
+					// contributes no pixels, but its shadow may still be visible.
+					clippedBody.emplace(input);
+					UnitCompositeDirtyRect = dirty;
+					projected = true;
 				}
 			}
 		}
@@ -2639,7 +2649,8 @@ plain:
 		}
 
 #if defined(YR_X64_DX11)
-		YR::Display::UnitShadowScope contour(projected && shadow_surface, composited);
+		YR::Display::UnitShadowScope contour(projected && shadow_surface, composited,
+			clippedBody ? &*clippedBody : nullptr);
 #endif
 		if (Get_Height_AGL() > 0) {
 			Draw_Voxel_Shadow(drawclass->Voxel, drawclass->ShadowIndex, key, &drawclass->ShadowVoxelIndex, xcliprect, shadow_drawpoint, Get_Isometric_View_Matrix() * main_matrix, true, shadow_surface, Locomotion->Shadow_Point().X, Locomotion->Shadow_Point().Y + 1);

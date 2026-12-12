@@ -7353,15 +7353,15 @@ void TechnoClass::Techno_Draw_Voxel_Shadow(VoxelDataStruct const & voxeldata, in
 		if (!cached && key != -1 && !force_cache) return;
 		auto* contour = surface ? UnitShadowScope::current : nullptr;
 		const bool eligible = LogicalSurface && LogicalSurface == CompositeSurface
-			&& (cached || !surface || (contour && contour->body && surface == EightBitSurface));
+			&& (cached || !surface || (contour && (contour->body || contour->clipped) && surface == EightBitSurface));
 		SpriteBatchScope sprites(eligible ? LogicalSurface : nullptr);
 		const auto flags = ShapeFlags_Type(SHAPE_DARKEN | SHAPE_ZGRAD);
 		if (eligible && Is_Sprite_Capture_Active(LogicalSurface)) {
 			try {
 				ShadowPose fresh;
 				if (!cached && Prepare_Shadow(fresh, voxeldata, layer_index, matrix,
-					Techno_Type_Class()->ConsideredAircraft, shadow_x, shadow_y, key != -1,
-					contour ? contour->body : nullptr)) {
+					Techno_Type_Class()->ConsideredAircraft, shadow_x, shadow_y, key != -1, contour, point, cliprect)) {
+					if (!fresh.input.shadow) return; // Fully clipped, uncached shadow.
 					if (key == -1) cached = &fresh;
 					else if (ShadowPoses.Remember(*cache, key, *voxeldata.VoxLib, fresh))
 						cached = ShadowPoses.Find(*cache, key, *voxeldata.VoxLib);

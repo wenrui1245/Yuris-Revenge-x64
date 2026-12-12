@@ -20,6 +20,7 @@
 #include "shapeset.h"
 #if defined(YR_X64_DX11)
 #include "game/menu_shapes.h"
+#include "game/menu_blit.h"
 #endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -3460,6 +3461,10 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 		if (step < replayUntil) continue;
 #endif
 #endif
+#if defined(YR_X64_DX11)
+		YR::Display::Copy_Menu_Frame(*VisibleSurface, *AlternateSurface, !ScenarioActive && !Session.FUN_0069BBE0(),
+			to, from, animate_main_screen ? &main_destination : nullptr, animate_main_screen ? &main_source : nullptr);
+#else
 		VisibleSurface->Lock();
 		AlternateSurface->Lock();
 		VisibleSurface->Blit_From(to, *AlternateSurface, from, false, true);
@@ -3468,6 +3473,7 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 		}
 		AlternateSurface->Unlock();
 		VisibleSurface->Unlock();
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		static_cast<DSurface *>(VisibleSurface)->Present_Window_Frame();
 #endif
@@ -6598,14 +6604,15 @@ LRESULT CALLBACK OwnerDraw::DefaultHandler(HWND window, UINT message, WPARAM wpa
 					screen_rect.Y += offset_y;
 #if defined(YR_X64_DX11)
 					if (!YR::Display::Menu_Backdrop_Ready(WS_Top_Window())) {
-#endif
+						YR::Display::Copy_Menu_Frame(*VisibleSurface, *AlternateSurface,
+							!ScenarioActive && !Session.FUN_0069BBE0(), screen_rect, whole_rect);
+					}
+#else
 						VisibleSurface->Lock();
 						AlternateSurface->Lock();
 						VisibleSurface->Blit_From(screen_rect, *AlternateSurface, whole_rect, false, true);
 						AlternateSurface->Unlock();
 						VisibleSurface->Unlock();
-#if defined(YR_X64_DX11)
-					}
 #endif
 
 					ArrayList<HWND> children;
@@ -6629,14 +6636,15 @@ LRESULT CALLBACK OwnerDraw::DefaultHandler(HWND window, UINT message, WPARAM wpa
 					}
 #if defined(YR_X64_DX11)
 					if (!YR::Display::Menu_Backdrop_Ready(WS_Top_Window())) {
-#endif
+						YR::Display::Copy_Menu_Frame(*VisibleSurface, *AlternateSurface,
+							!ScenarioActive && !Session.FUN_0069BBE0(), screen_rect, rect2);
+					}
+#else
 						VisibleSurface->Lock();
 						AlternateSurface->Lock();
 						VisibleSurface->Blit_From(screen_rect, *AlternateSurface, rect2, false, true);
 						AlternateSurface->Unlock();
 						VisibleSurface->Unlock();
-#if defined(YR_X64_DX11)
-					}
 #endif
 				}
 			}

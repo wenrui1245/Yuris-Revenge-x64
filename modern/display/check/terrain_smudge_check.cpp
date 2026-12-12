@@ -125,20 +125,43 @@ bool Read_Composite(Pixels& frame)
     return true;
 }
 
-bool Compare_GPU(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& context, const Pixels& cpu)
+bool Compare_GPU(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& context, const Pixels& cpu,
+    bool revisions = false)
 {
     SpriteLockScope lock(VisibleSurface);
     const auto* pixels = VisibleSurface->Lock();
     CHECK(pixels);
     auto* mask = published.shroud.Source();
+    static std::uint64_t revision;
+    if (revisions) published.changes.revision = ++revision;
     const SpriteRasterInput input{Width, Height, {}, {}, published.commands, published.rows,
         published.bytes, published.tables, {}, {pixels, static_cast<std::size_t>(VisibleSurface->Stride()),
-        published.depth, mask ? std::span<const unsigned short>{} : published.alpha, {}, mask,
-        published.depthContent, published.World_Rect(), published.prefix}};
+        published.depth, mask ? std::span<const unsigned short>{} : published.alpha,
+        revisions ? published.changes : NativeSceneChanges{}, mask, published.depthContent, published.World_Rect(),
+        published.prefix, published.Kept_Color()}};
+    if (revisions && published.Kept_Color().Area()) {
+        auto stale = input;
+        stale.planes.changes.previousRevision += 2;
+        CHECK(!raster.Render(device, context, stale));
+        stale = input;
+        --stale.height;
+        --stale.planes.keepColor.bottom;
+        stale.planes.changes.color = {};
+        CHECK(!raster.Render(device, context, stale));
+        stale = input;
+        const auto y = unsigned(published.commands.front().y);
+        stale.planes.keepColor = {0, y, Width, y + 1};
+        CHECK(!raster.Render(device, context, stale));
+    }
     auto* scene = raster.Render(device, context, input);
     VisibleSurface->Unlock();
     CHECK(scene);
 
+    if (revisions) {
+        published.changes = {0, revision};
+        published.uploaded = true;
+        if (published.bar) published.bar->resident = true;
+    }
     // Read back the off-screen regression only. The game never needs the result on the CPU.
     ComPtr<ID3D11Resource> resource;
     scene->GetResource(&resource);
@@ -266,6 +289,105 @@ struct Fixture {
         }
         if (dirty) CHECK((cpu[33 * Width + 44] & 0xffff) == Background &&
             (cpu[33 * Width + 47] & 0xffff) != Background);
+        return true;
+    }
+
+    bool Check_Command_Bar(int inset)
+    {
+        const Rect full(inset, 0, Width - 2 * inset, Height);
+        const Rect shorter(inset, 0, full.Width, Height - 8);
+        const Rect map(0, Top, Width, shorter.Height - Top);
+        auto* oldDepth = DepthBuffer;
+        auto* oldAlpha = AlphaBuffer;
+        ZBuffer z(map);
+        ABuffer a(map);
+        DepthBuffer = &z;
+        AlphaBuffer = &a;
+        batch.frameActive = false;
+        Clear_Batch();
+        published.commands.clear();
+        CHECK(z.Fill(0xffff) && a.Fill(127));
+        CHECK(CompositeSurface->Fill(Background) && VisibleSurface->Fill(Background));
+        batch.frameActive = true;
+        constexpr int row = Height - 4;
+        constexpr unsigned short red = 0xf800, blue = 0x001f;
+        const unsigned char raw[]{1, 0, 2, 1}, rle[]{6, 0, 2, 0, 2, 1};
+        unsigned short palette[256]{0, red, blue};
+        Pixels expected{};
+        const auto submit = [&](const Rect& view, bool draw, unsigned short color) {
+            if (draw) {
+                CHECK(Queue_Scene_Art(*CompositeSurface, {{4, row, 4, 1}, raw, palette, 4, 0, 0,
+                    SceneRasterMode::IndexedSprite, 0}));
+                CHECK(Queue_Scene_Art(*CompositeSurface, {{6, row, 4, 1}, rle, palette, 0, 0, 0,
+                    SceneRasterMode::LitSprite, 0}));
+            }
+            if (color != Background) CHECK(Try_Queue_Fill(*CompositeSurface, {10, Top, 1, 1}, color));
+            SpriteCopyScope copy(VisibleSurface, view, CompositeSurface, view);
+            CHECK(copy.Copy_Visible_Base());
+            copy.Commit();
+            Clear_Batch();
+            if (view == full) expected.fill(0xffff0000u | Background);
+            expected[Top * Width + 10] = 0xffff0000u | color;
+            if (draw) {
+                expected[row * Width + 4] = 0xffff0000u | red;
+                expected[row * Width + 6] = 0xffff0000u | blue;
+                expected[row * Width + 7] = 0xffff0000u | red;
+                expected[row * Width + 9] = 0xffff0000u | red;
+            }
+            return true;
+        };
+        CHECK(submit(full, true, red) && Compare_GPU(raster, device, context, expected, true));
+        CHECK(submit(shorter, false, blue) && published.bar && !published.bar->attached);
+        CHECK(published.commands.size() == 1 && published.Kept_Color().Area() == unsigned(full.Width * 8));
+        CHECK(Compare_GPU(raster, device, context, expected, true));
+        if (inset) {
+            // The retained output has no claim on pixels to either side.
+            CHECK(VisibleSurface->Put_Pixel({0, row}, blue));
+            expected[row * Width] = 0xffff0000u | blue;
+        }
+        const auto* storage = published.bar->art.bytes.data();
+        CHECK(submit(shorter, false, red) && published.bar && published.bar->art.bytes.data() == storage);
+        CHECK(published.commands.size() == 1 && Compare_GPU(raster, device, context, expected, true));
+        if (inset) CHECK(VisibleSurface->Put_Pixel({0, row}, Background));
+        if (inset) expected[row * Width] = 0xffff0000u | Background;
+        CHECK(submit(shorter, false, Background) && published.commands.size() == 1 && !published.bar->attached);
+        CHECK(Compare_GPU(raster, device, context, expected, true));
+        CHECK(submit(shorter, false, red) && Compare_GPU(raster, device, context, expected, true));
+        // A legacy read must see both the retained strip and the new world.
+        CHECK(VisibleSurface->Get_Pixel({9, row}) == red && published.commands.empty() && !published.bar);
+        CHECK(VisibleSurface->Get_Pixel({10, Top}) == red);
+        CHECK(submit(full, true, red) && Compare_GPU(raster, device, context, expected, true));
+        CHECK(submit(shorter, false, blue) && published.bar && Compare_GPU(raster, device, context, expected, true));
+        // A covered window may miss several updates before getting a new device.
+        CHECK(submit(shorter, false, red) && submit(shorter, false, blue));
+        Release_Sprite_Device();
+        Dx11SpriteRaster fresh;
+        published.Prepare_Bar(false);
+        CHECK(published.commands.size() == 3 && !published.Kept_Color().Area());
+        CHECK(Compare_GPU(fresh, device, context, expected, true));
+        CHECK(submit(shorter, false, red) && published.bar && published.commands.size() == 1);
+        CHECK(Compare_GPU(fresh, device, context, expected, true));
+        // A full replacement drops the old SHPs instead of stamping a stale strip.
+        CHECK(submit(full, false, blue) && !published.bar && Compare_GPU(fresh, device, context, expected, true));
+        // The first large copy may never reach the presenter. In that case
+        // an older GPU revision does not own the newly drawn color.
+        CHECK(submit(full, true, red) && submit(shorter, false, blue));
+        CHECK(published.bar && !published.bar->resident);
+        published.Prepare_Bar(true);
+        CHECK(published.commands.size() == 3 && Compare_GPU(fresh, device, context, expected, true));
+        CHECK(submit(shorter, false, red) && !published.bar->attached);
+        CHECK(Compare_GPU(fresh, device, context, expected, true));
+        CHECK(VisibleSurface->Put_Pixel({4, row}, blue) && !published.bar && published.commands.empty());
+        CHECK(VisibleSurface->Get_Pixel({4, row}) == blue && VisibleSurface->Get_Pixel({9, row}) == red);
+        CHECK(submit(full, true, red) && Compare_GPU(fresh, device, context, expected, true));
+        CHECK(submit(shorter, false, blue) && published.bar);
+        Forget_Sprite_Surface(VisibleSurface);
+        CHECK(!published.bar && published.commands.empty());
+        published.commands.clear();
+        Clear_Batch();
+        batch.frameActive = false;
+        DepthBuffer = oldDepth;
+        AlphaBuffer = oldAlpha;
         return true;
     }
 
@@ -723,7 +845,8 @@ int main(int argc, char** argv)
         c.TileBrightness = 860;
     }
     Fixture fixture{*device.Get(), *context.Get(), tactical, cells[0], smudge};
-    bool ok = fixture.Check_Terrain_Restore() && fixture.Check_Pan_Base(View) &&
+    bool ok = fixture.Check_Command_Bar(0) && fixture.Check_Command_Bar(3) &&
+        fixture.Check_Terrain_Restore() && fixture.Check_Pan_Base(View) &&
         fixture.Check_Pan_Base(Rect(3, Top, Width - 6, Height - Top));
     for (bool rle : {true, false}) {
         if (!ok) break;
@@ -757,7 +880,7 @@ int main(int argc, char** argv)
     DepthBuffer = nullptr;
     AlphaBuffer = nullptr;
     if (!ok) return 1;
-    std::printf("PASS terrain smudges: sparse base restore, solid pan, RLE/raw, retained foreground removal, pan/reverse/clip, ring resets, "
+    std::printf("PASS terrain smudges: retained command bar, sparse base restore, solid pan, RLE/raw, retained foreground removal, pan/reverse/clip, ring resets, "
         "full/dirty/cell, 2x2 removal, depth, order, shroud and replay on %s.\n", argv[1]);
     return 0;
 }

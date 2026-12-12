@@ -55,7 +55,14 @@ bool Try_Queue_Wave(Surface& dest, const Rect& clip, const Rect& tactical,
     const PolygonShapeStruct& shape, const Point2D& start, int z, unsigned kind,
     WaveParameters params, std::span<const short> phase)
 {
-    if (!Can_Queue_Effect(dest) || !shape.Vertices || shape.Count < 3 || shape.Count > 6 ||
+    if (!Can_Queue_Effect(dest)) return false;
+    // Coincident planar endpoints leave the previous vertices in place. An
+    // empty shape draws nothing and must not force a CPU surface lock.
+    if (shape.Count == 0) return true;
+    constexpr int sonicMargin = 3;
+    const bool sonic = kind == 0;
+    if (sonic && (clip.Width <= 2 * sonicMargin || clip.Height <= 2 * sonicMargin)) return true;
+    if (!shape.Vertices || shape.Count < 3 || shape.Count > 6 ||
         tactical.Y != DepthBuffer->Get_Bounds().Y) return false;
     const bool laser = params.strength >= 0;
     const int dx = params.originX - start.X;
@@ -91,12 +98,18 @@ bool Try_Queue_Wave(Surface& dest, const Rect& clip, const Rect& tactical,
     const int bottom = (std::min)(dest.Get_Height(), tactical.Y + DepthBuffer->Get_Buffer_Height());
     if (first >= bottom || last < tactical.Y || last < first) return true;
     const int startRow = (std::max)(first, tactical.Y);
-    const auto firstZ = DepthBuffer->Get_Buffer_Offset({0, startRow - tactical.Y});
-    if (!firstZ) return false;
-    const bool wrapped = firstZ + sizeof(unsigned short) *
-        (dest.Get_Width() + stride * (last - startRow + 1)) >= DepthBuffer->Get_Buffer_End();
-    const int margin = wrapped ? 2 : laser ? 0 : 3;
-    const int endMargin = margin ? margin : 1;
+    // Draw_Sonic reserves three sample pixels on every edge even when Z
+    // wraps. The last drawable coordinate is inclusive, so subtract 1 + 3.
+    int margin = sonicMargin, endMargin = 1 + sonicMargin;
+    if (!sonic) {
+        // Only magnetic and laser waves still change clipping at the ring seam.
+        const auto firstZ = DepthBuffer->Get_Buffer_Offset({0, startRow - tactical.Y});
+        if (!firstZ) return false;
+        const bool wrapped = firstZ + sizeof(unsigned short) *
+            (dest.Get_Width() + stride * (last - startRow + 1)) >= DepthBuffer->Get_Buffer_End();
+        margin = wrapped ? 2 : laser ? 0 : 3;
+        endMargin = margin ? margin : 1;
+    }
     left = (std::max)({left + dx, clip.X + margin, 0});
     right = (std::min)({right + dx, clip.X + clip.Width - endMargin, width - 1});
     const int top = (std::max)(startRow, clip.Y + margin);

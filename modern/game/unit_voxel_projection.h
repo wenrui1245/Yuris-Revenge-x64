@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstring>
 
 // Read only the active draw on the game thread, before the next Reset.
@@ -120,7 +121,7 @@ public:
     {
         // The RLE entry now owns the first pose. Release its direct slot even
         // when the entry address hashes to that very slot.
-        Slot_For(&index, key).generation = 0;
+        Drop_Direct(index, key);
         if (Available(&entry, -1, model)) Store(&entry, -1, model, pose.layer, pose.extra, region);
     }
 
@@ -144,7 +145,7 @@ public:
 
     void Invalidate_Index(const void* index)
     {
-        auto& owner = owners[Index(index)];
+        auto& owner = Owner_Slot(index);
         if (owner.index == index) owner.index = nullptr;
     }
 
@@ -163,22 +164,17 @@ public:
     }
 
 private:
-    // A direct pose has no RLE backing. Protect both its slot and its model
-    // generation until reset/unload. A colliding cold key uses real RLE instead.
+    // Never evict a live direct pose. With both candidates protected the
+    // caller must materialize a real RLE entry for the new key.
     bool Available(const void* owner, int key, const VoxelLibrary& model)
     {
         if (key != -1) {
-            const auto& indexSlot = owners[Index(owner)];
-            if (indexSlot.index && indexSlot.index != owner && indexSlot.generation == generation) return false;
+            const auto& indexSlot = Owner_Slot(owner);
+            if (indexSlot.index != owner && Protected(indexSlot)) return false;
         }
         const auto& target = Model_Slot(model);
-        if (target.model && target.model != &model && target.directGeneration == generation) return false;
-        const auto& slot = Slot_For(owner, key);
-        if (slot.generation != generation || slot.key == -1) return true;
-        const auto& previousOwner = owners[Index(slot.owner)];
-        if (previousOwner.index != slot.owner || previousOwner.serial != slot.ownerSerial) return true;
-        const auto& previous = models[Index(slot.model)];
-        return previous.model != slot.model || previous.generation != slot.modelGeneration;
+        if (target.model != &model && Protected(target)) return false;
+        return !Protected(Slot_For(owner, key));
     }
 
     void Store(const void* owner, int key, const VoxelLibrary& model, VoxelProjectionInput layer,
@@ -208,14 +204,16 @@ private:
         }
         if (key != -1) {
             modelSlot.directGeneration = generation;
-            auto& indexSlot = owners[Index(owner)];
+            auto& indexSlot = Owner_Slot(owner);
             if (indexSlot.index != owner) {
                 indexSlot.index = owner;
                 ++indexSlot.serial;
             }
             indexSlot.generation = generation;
+            slot.ownerSlot = static_cast<std::uint16_t>(&indexSlot - owners.data());
             slot.ownerSerial = indexSlot.serial;
         }
+        slot.modelSlot = static_cast<std::uint16_t>(&modelSlot - models.data());
         slot.modelGeneration = modelSlot.generation;
         if (layer.lighting) {
             if (layer.normalShades.data() != slot.normalShades.data())
@@ -232,19 +230,16 @@ private:
     const CachedUnitVoxelPart* Lookup(const void* owner, int key, const VoxelLibrary* model)
     {
         const auto& slot = Slot_For(owner, key);
-        if (!model || slot.generation != generation || slot.owner != owner || slot.key != key
-            || slot.model != model) return nullptr;
-        if (key != -1) {
-            const auto& indexSlot = owners[Index(owner)];
-            if (indexSlot.index != owner || indexSlot.serial != slot.ownerSerial) return nullptr;
-        }
-        const auto& modelSlot = Model_Slot(*model);
-        return modelSlot.model == model && modelSlot.generation == slot.modelGeneration ? &slot.part : nullptr;
+        return model && slot.generation == generation && slot.owner == owner && slot.key == key
+            && slot.model == model && Bound(slot) ? &slot.part : nullptr;
     }
 
     struct Slot {
         const void* owner;
         int key;
+        // Use the existing x64 padding. Serials belong to a specific slot:
+        // rebinding the same address in its neighbor must not revive a pose.
+        std::uint16_t ownerSlot, modelSlot;
         const VoxelLibrary* model;
         std::uint64_t generation;
         std::uint64_t modelGeneration;
@@ -271,10 +266,57 @@ private:
         return address >> (64 - IndexBits);
     }
 
-    Slot& Slot_For(const void* owner, int key) { return slots[Index(owner, key)]; }
-    ModelSlot& Model_Slot(const VoxelLibrary& model) { return models[Index(&model)]; }
+    bool Bound(const Slot& slot) const
+    {
+        if (slot.key != -1) {
+            const auto& owner = owners[slot.ownerSlot];
+            if (owner.index != slot.owner || owner.serial != slot.ownerSerial) return false;
+        }
+        const auto& model = models[slot.modelSlot];
+        return model.model == slot.model && model.generation == slot.modelGeneration;
+    }
 
+    bool Protected(const Slot& slot) const
+    {
+        return slot.generation == generation && slot.key != -1 && Bound(slot);
+    }
+
+    bool Protected(const OwnerSlot& slot) const { return slot.index && slot.generation == generation; }
+    bool Protected(const ModelSlot& slot) const { return slot.model && slot.directGeneration == generation; }
+
+    // Each original bucket has one fixed neighbor. Keep primary hits at one
+    // probe. Check the neighbor for an existing binding before recycling a
+    // vacated primary, including after single-index clears or asset unloads.
+    Slot& Slot_For(const void* owner, int key)
+    {
+        const auto i = Index(owner, key);
+        auto& primary = slots[i];
+        if (primary.owner == owner && primary.key == key) return primary;
+        auto& other = slots[i ^ 1u];
+        return (other.owner == owner && other.key == key) || Protected(primary) ? other : primary;
+    }
+
+    OwnerSlot& Owner_Slot(const void* index)
+    {
+        const auto i = Index(index);
+        auto& primary = owners[i];
+        if (primary.index == index) return primary;
+        auto& other = owners[i ^ 1u];
+        return other.index == index || Protected(primary) ? other : primary;
+    }
+
+    ModelSlot& Model_Slot(const VoxelLibrary& model)
+    {
+        const auto i = Index(&model);
+        auto& primary = models[i];
+        if (primary.model == &model) return primary;
+        auto& other = models[i ^ 1u];
+        return other.model == &model || Protected(primary) ? other : primary;
+    }
+
+    friend struct UnitVoxelPoseCacheCheck;
     static constexpr unsigned IndexBits = 10;
+    static_assert(IndexBits <= 16);
     std::array<Slot, 1u << IndexBits> slots{};
     std::array<ModelSlot, 1u << IndexBits> models{};
     std::array<OwnerSlot, 1u << IndexBits> owners{};

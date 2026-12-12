@@ -57,16 +57,8 @@ int CheckWaveGame(Device& owner)
         }
     }
     auto reference = base;
-    for (int test = 0; test < 8; ++test) {
-        if (test == 4) depth.Pan(0, -76, 65535);
-        for (int y = 0; y < h; ++y)
-            for (int x = 0; x < w; ++x)
-                depth.Set(depth.Get_Buffer_Offset({x, y}), 1, base.depth[y * w + x]);
-        const auto type = WaveType(test % 4);
-        const Coord end = origin + (test < 4 ? Coord(512, -374, 0) : Coord(-617, 199, 0));
-        WaveClass wave(end, origin, &emitter, type, nullptr, 0, test < 4 ? nullptr : &custom);
-        const Point2D point(w / 2, h / 2);
-        const Rect clip(49, 33, 149, 66);
+    const Point2D point(w / 2, h / 2);
+    const auto compare = [&](WaveClass& wave, const Rect& clip) -> int {
         for (const bool capture : {false, true}) {
             Clear_Batch();
             batch.frameActive = false;
@@ -108,6 +100,66 @@ int CheckWaveGame(Device& owner)
             if (!Replay_Published(replay.data(), int(base.stride)) || replay != reference.color)
                 return Fail("wave game", "copy/replay differs");
         }
+        return 0;
+    };
+    const auto fillPreserved = [] {
+        return batch.pending.size() == 1 && batch.pending.front().command.mode == SceneRasterMode::Solid &&
+            batch.rows.size() == 1 && batch.bytes.empty() && batch.tables.empty();
+    };
+    const Coord forward(512, -374, 0), backward(-617, 199, 0);
+    for (int test = 0; test < 8; ++test) {
+        if (test == 4) depth.Pan(0, -76, 65535);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+                depth.Set(depth.Get_Buffer_Offset({x, y}), 1, base.depth[y * w + x]);
+        const auto type = WaveType(test % 4);
+        const Coord end = origin + (test < 4 ? forward : backward);
+        WaveClass wave(end, origin, &emitter, type, nullptr, 0, test < 4 ? nullptr : &custom);
+        if (compare(wave, {49, 33, 149, 66})) return 1;
+        if (type != WAVE_SONIC) continue;
+
+        // Cut across the interior of a real wave in both scan directions,
+        // before and after the Z ring seam moves through the polygon.
+        for (const bool reverse : {false, true}) {
+            WaveClass sonic(origin + (reverse ? backward : forward), origin, &emitter, WAVE_SONIC,
+                nullptr, 0, test < 4 ? nullptr : &custom);
+            const int x = reverse ? 123 : 149, y = 74;
+            if (compare(sonic, {x - 3, y - 3, 7, 7})) return 1;
+            const auto center = y * base.stride + x;
+            if (reference.color[center] == base.color[center])
+                return Fail("wave game", "missing central sonic pixel");
+            if (!std::equal(base.color.begin(), base.color.begin() + center, reference.color.begin()) ||
+                !std::equal(base.color.begin() + center + 1, base.color.end(), reference.color.begin() + center + 1))
+                return Fail("wave game", "sonic margin overwritten");
+
+            // Six pixels leave only the sampling margin. Neither an empty
+            // clip nor a collapsed polygon may flush a pending draw.
+            Clear_Batch();
+            if (!Try_Queue_Fill(*src, full, 0x07e0)) return Fail("wave game", "prior fill");
+            sonic.Draw_It(point, {x - 3, y - 3, 6, 7});
+            sonic.Draw_It(point, {x - 3, y - 3, 7, 6});
+            if (!fillPreserved()) return Fail("wave game", "empty sonic clip disturbed prior draw");
+        }
     }
+    // Draw_NonMagnetic retains the backing vertices when the endpoints
+    // coincide. Exercise that state with the previous draw still queued.
+    Clear_Batch();
+    if (!Try_Queue_Fill(*src, full, 0x07e0)) return Fail("wave game", "prior fill");
+    Point2D vertices[] = {{10, 10}, {20, 10}, {20, 20}, {10, 20}};
+    PolygonShapeStruct shape;
+    shape.Vertices = vertices;
+    const WaveParameters params{point.X, point.Y, 1, 0, {}, {0, 256, 256}, -1};
+    const auto skipped = [&] {
+        return Try_Queue_Wave(*src, full, full, shape, point, 0, WAVE_SONIC, params, {}) && fillPreserved();
+    };
+    if (!skipped()) return Fail("wave game", "empty polygon disturbed prior draw");
+    shape.Count = 4;
+    vertices[2] = {30, 10};
+    vertices[3] = {40, 10};
+    if (!skipped()) return Fail("wave game", "flat polygon disturbed prior draw");
+    shape.Count = 3;
+    vertices[1] = {20, 11};
+    vertices[2] = {5, 11};
+    if (!skipped()) return Fail("wave game", "zero scanlines disturbed prior draw");
     return 0;
 }

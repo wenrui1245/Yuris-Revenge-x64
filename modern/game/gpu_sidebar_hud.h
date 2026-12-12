@@ -82,6 +82,7 @@ struct SidebarHudShapes {
         if (c.x > old.X || c.y > old.Y || old.X + old.Width > c.x + c.width ||
             old.Y + old.Height > c.y + c.height) return false;
         if (c.mode == SceneRasterMode::HudImage) return !c.tint;
+        if (c.mode == SceneRasterMode::Solid) return true;
         if (c.mode != SceneRasterMode::LitSprite && c.mode != SceneRasterMode::IndexedSprite) return false;
         for (int y = old.Y - c.y; y < old.Y - c.y + old.Height; ++y) {
             const auto& row = rows[c.firstRow + y];

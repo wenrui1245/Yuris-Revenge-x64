@@ -2279,6 +2279,9 @@ static void Append_Solid(Surface& dest, const Rect& bounds, unsigned short color
 
 bool Try_Queue_Fill(Surface& dest, const Rect& bounds, unsigned short color)
 {
+    if (&dest == SidebarSurface && SidebarPanelScope::current && Can_Queue_Sidebar(dest) &&
+        dest.Bytes_Per_Pixel() == 2 && Contains(dest.Get_Rect(), bounds))
+        return Queue_Panel_Draw(dest, {bounds, nullptr, nullptr, 0, 0, 0, SceneRasterMode::Solid, color});
     if (!Can_Queue_Primitive(&dest) || bounds.X < 0 || bounds.Y < 0 || !bounds.Is_Valid() ||
         bounds.Width > dest.Get_Width() - bounds.X || bounds.Height > dest.Get_Height() - bounds.Y) return false;
     BatchAppend append;

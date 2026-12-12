@@ -15,6 +15,13 @@
 #include "bsurface.h"
 #include "shapebtn.h"
 #include "shapeset.h"
+#include "_rect.h"
+#include "bitfont.h"
+#include "cctooltip.h"
+#include "dialog.h"
+#include "goptions.h"
+#include "scheme.h"
+#include "tactical.h"
 #include "game/gpu_hud_shape.h"
 
 #include <d3d11.h>
@@ -29,6 +36,7 @@
 #include "game/gpu_sprite_batch.cpp"
 
 extern const char Keys[];
+extern RGBClass DAT_00B0FA1C;
 extern unsigned short ODRComponentMask, ODGComponentMask, ODBComponentMask;
 void __fastcall ODFillRectTrans(Rect*, Surface*, unsigned short, int);
 
@@ -846,6 +854,115 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
 
 #include "radar_map_check.inc"
 
+struct OverlayFont : BitFont {
+    unsigned short symbols[128]{};
+    unsigned char masks[2][6]{{3, 0xe0, 0x20, 0xe0, 0x80, 0xe0}, {2, 0, 0, 0, 0, 0}};
+    InternalData data{3, 1, 5, 6, 2, 6, symbols, reinterpret_cast<char*>(masks), 2};
+
+    OverlayFont() : BitFont("fixture-no-font.fnt")
+    {
+        std::fill_n(symbols, 128, 1);
+        symbols[' '] = 2;
+        InternalPTR = &data;
+        field_18 = data.Stride;
+        field_1C = data.Lines;
+        Make_Missing_Char();
+    }
+    ~OverlayFont() override { InternalPTR = nullptr; }
+};
+
+struct OverlayTip : CCToolTip {
+    OverlayTip() : CCToolTip(nullptr) { UseSidebarSurface = true; }
+};
+
+bool Check_Overlay_Text(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster)
+{
+    constexpr int w = 112, h = 64;
+    const Rect bounds(0, 0, w, h);
+    std::unique_ptr<DSurface> target(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> side(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(2*w, h));
+    if (!target || !side || !visible) return false;
+    ZBuffer depth(bounds);
+    ABuffer alpha(bounds);
+    depth.Fill(0x1234);
+    alpha.Fill(127);
+    DepthBuffer = &depth;
+    AlphaBuffer = &alpha;
+    CompositeSurface = target.get();
+    SidebarSurface = side.get();
+    VisibleSurface = visible.get();
+    TacticalRect = bounds;
+    OverlayTip tip;
+    OverlayFont font;
+    BitText text;
+    ColorScheme scheme;
+    scheme.HSV = HSVClass(18, 200, 255);
+    BitFont::Instance = &font;
+    BitText::Instance = &text;
+    DAT_00B0FA1C = RGBClass(240, 150, 70);
+    std::vector<unsigned> base(2*w*h), expected(2*w*h), actual(2*w*h);
+    bool ok = true;
+    for (const bool right : {false, true}) {
+        Options.IsSidebarOnRight = right;
+        SidebarRect = Rect(right ? w : 0, 0, w, h);
+        const Rect world(right ? 0 : w, 0, w, h);
+        const auto paint = [&]() {
+            Tactical::DrawTimer(0, &scheme, 125, L"Time", nullptr, nullptr);
+            Tactical::DrawTimer(1, &scheme, 3682, L"Time", nullptr, nullptr);
+            const Point2D p(50, 8);
+            Simple_Text_Print_Wide(L"+25", target.get(), &bounds, &p, 0xf800u, 0, TextPrintType(0x149), 1);
+            ToolTipText msg{{world.X + 10, 11}, 24, 10, L"X2"};
+            tip.Draw(&msg);
+            msg.Pos = {SidebarRect.X + 13, 7};
+            tip.Draw(&msg);
+            tip.Draw(&msg);
+        };
+        if (!target->Fill(World) || !side->Fill(Sidebar)) return false;
+        paint();
+        if (!visible->Blit_From(world, *target, bounds) || !visible->Blit_From(SidebarRect, *side, bounds) ||
+            !Read(*visible, expected) || !target->Fill(World) || !side->Fill(Sidebar)) return false;
+        batch.frameActive = true;
+        paint();
+        if (!sidebarPips || !sidebarPips->panels || batch.pending.size() < 20 ||
+            !Blit_Sidebar_Hud(*visible, SidebarRect, *side, bounds) || !sidebarCopy.pending) return false;
+        {
+            SpriteCopyScope copy(visible.get(), world, target.get(), bounds);
+            if (!visible->Blit_From(world, *target, bounds, false, true)) return false;
+            copy.Commit();
+        }
+        {
+            SpriteLockScope suppress(visible.get());
+            ok = Read(*visible, base) && published.commands.size() == published.hudStart + 7;
+            for (unsigned i = 0; i < expected.size(); ++i) {
+                const unsigned z = static_cast<unsigned>(published.depth[i]) << 16;
+                ok = ok && ((base[i] & 65535u) == (int(i % (2*w)) / w == world.X / w ? World : Sidebar));
+                base[i] = (base[i] & 65535u) | z;
+                expected[i] = (expected[i] & 65535u) | z;
+            }
+            ok = ok && Compare(device, context, raster, {2*w, h, base, {}, published.commands, published.rows,
+                published.bytes, published.tables}, expected);
+        }
+        if (!ok) std::fprintf(stderr, "Tooltip mismatch: %zu scene draws, %zu HUD draws.\n",
+            published.hudStart, published.commands.size() - published.hudStart);
+        Hide_Sidebar_Hud();
+        ok = ok && Read(*visible, actual);
+        for (unsigned i = 0; ok && i < expected.size(); ++i)
+            ok = (actual[i] & 65535u) == (expected[i] & 65535u);
+        batch.frameActive = false;
+        Clear_Batch();
+        Forget_Sprite_Surface(visible.get());
+        if (!ok) break;
+    }
+    BitFont::Instance = nullptr;
+    BitText::Instance = nullptr;
+    VisibleSurface = SidebarSurface = CompositeSurface = nullptr;
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+    if (ok) std::printf("PASS DrawTimer (minutes/hours), floating text and repeated map/left/right sidebar tips.\n");
+    return ok;
+}
+
 bool Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix)
 {
     ColorSetup::Set_RGB565();
@@ -904,7 +1021,8 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix)
     }
     ButtonShape buttons;
     const auto* art = reinterpret_cast<const ShapeSet*>(&buttons.header);
-    return Check_Commands(device, context, raster, uiPalette, art, art) &&
+    return Check_Overlay_Text(device, context, raster) &&
+        Check_Commands(device, context, raster, uiPalette, art, art) &&
         (!mix || Check_Mix_Commands(device, context, raster, mix));
 }
 } // namespace

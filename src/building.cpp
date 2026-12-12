@@ -2121,9 +2121,20 @@ void BuildingClass::Do_Destruction(TechnoClass * last_contact, TechnoClass * sou
 	}
 
 	if (Class->DestroyAnim.Count() > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AnimTypeClass const * type = Class->DestroyAnim.Random_Pick(Scen->RandomNumber);
+#else
 		AnimTypeClass const * type = Class->DestroyAnim.Pick(Scen->RandomNumber);
+#endif
 		if (type != NULL) {
 			AnimClass * anim = new AnimClass(type, Render_Coord(), 0, 1, (ShapeFlags_Type)0x600, 0, false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			anim->Owner = House;
+			if (House && !Techno_Type_Class()->Palette) {
+				anim->LightConvert = GetRemapColour();
+				anim->LightConvertIndex = House->Scheme;
+			}
+#endif
 			if (Techno_Type_Class()->Palette != NULL) {
 				anim->LightConvert = GetRemapColour();
 				if (Class->PaletteFile[0]) {

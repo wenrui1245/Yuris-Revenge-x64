@@ -1160,7 +1160,11 @@ void UnitClass::Explode(void)
 	}
 
 	if (Class->DestroyAnim.Count() > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AnimTypeClass const * anim = Class->DestroyAnim.Random_Pick(Scen->RandomNumber);
+#else
 		AnimTypeClass const * anim = Class->DestroyAnim.Pick(Scen->RandomNumber);
+#endif
 		new AnimClass(anim, PositionCoord);
 	}
 }

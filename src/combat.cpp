@@ -343,6 +343,11 @@ int __fastcall Explosion_Damage(
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Map[cell].Is_Tile_Destroyable_Cliff() && Percent_Chance(Rule->CollapseChance)) {
+		Map.Collapse_Cliff(&Map[cell]);
+	}
+#endif
 	bool ion = warhead == Rule->IonCannonWarhead;
 	cptr = &Map[cell];
 
@@ -503,6 +508,9 @@ int __fastcall Explosion_Damage(
 // FUNCTION: GAMEMD 0x0048A4F0
 AnimTypeClass const * Combat_Anim(int damage, WarheadTypeClass const * warhead, LandType land, Coord const & coord)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (damage < 0) damage = damage == INT_MIN ? INT_MAX : -damage;
+#endif
 	if (damage == 0 || warhead == NULL) {
 		return(NULL);
 	}

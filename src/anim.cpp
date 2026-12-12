@@ -829,11 +829,17 @@ void AnimClass::AI(void)
 				if (Accum >= 1 && !IsInert) {
 					int damage = Accum;
 					Accum -= damage;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto *warhead = Type->Warhead ? Type->Warhead :
+				(_stricmp(Type->IniName, "INVISO") == 0 ? Rule->C4Warhead : Rule->FlameDamage2);
+			if (warhead) Explosion_Damage(Center_Coord(), damage, NULL, warhead, true, NULL);
+#else
 					if (strcmp(Type->IniName, "INVISO") == 0) {
 						Explosion_Damage(Center_Coord(), damage, NULL, Rule->C4Warhead, true, NULL);
 					} else {
 						Explosion_Damage(Center_Coord(), damage, NULL, Rule->FlameDamage2, true, NULL);
 					}
+#endif
 					if (!IsActive) {
 						return;
 					}

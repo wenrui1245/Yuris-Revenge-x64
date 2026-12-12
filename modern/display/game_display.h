@@ -13,6 +13,7 @@ HRESULT Start_Game_Display(HWND window, int width, int height);
 void Stop_Game_Display() noexcept;
 bool Get_Game_D3D11_Device(ID3D11Device*& device, ID3D11DeviceContext*& context) noexcept;
 void Request_Game_Present() noexcept;
+void Request_Game_Present(RECT area) noexcept;
 void Request_Cursor_Present() noexcept;
 // Only valid inside the locked Read_Window_Frame callback.
 CursorView Get_Game_Cursor() noexcept;

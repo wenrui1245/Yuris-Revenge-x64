@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dx11_frame_renderer.h"
+#include "gpu_path_trace.h"
 
 #include <d3dcompiler.h>
 
@@ -153,7 +154,7 @@ HRESULT Dx11FrameRenderer::Initialize(ID3D11Device& device)
 }
 
 HRESULT Dx11FrameRenderer::Upload(ID3D11Device& device, ID3D11DeviceContext& context,
-    Rgb565FrameView frame)
+    Rgb565FrameView frame, FrameDamage damage)
 {
     const auto rowBytes = std::size_t(frame.width) * sizeof(std::uint16_t);
     if (!frame.pixels || !frame.width || !frame.height || frame.pitch < rowBytes
@@ -164,7 +165,14 @@ HRESULT Dx11FrameRenderer::Upload(ID3D11Device& device, ID3D11DeviceContext& con
         return E_INVALIDARG;
     }
 
-    if (frameWidth != frame.width || frameHeight != frame.height) {
+    const auto address = reinterpret_cast<std::uintptr_t>(frame.pixels);
+    const bool resized = frameWidth != frame.width || frameHeight != frame.height;
+    const bool replaced = resized || sourceAddress != address || sourcePitch != frame.pitch;
+    if (!replaced && !damage.edges) {
+        Trace_Gpu_Path("base", "redraw");
+        return S_OK;
+    }
+    if (resized) {
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width = frame.width;
         desc.Height = frame.height;
@@ -188,19 +196,31 @@ HRESULT Dx11FrameRenderer::Upload(ID3D11Device& device, ID3D11DeviceContext& con
     // A previous draw may still bind this texture as an input.
     ID3D11ShaderResourceView* unbind = nullptr;
     context.PSSetShaderResources(0, 1, &unbind);
-    const auto pitch = frame.height == 1 ? rowBytes : frame.pitch;
+    const auto r = damage.Area();
+    const bool partial = !replaced && r.left < r.right && r.top < r.bottom &&
+        UINT(r.right) <= frame.width && UINT(r.bottom) <= frame.height;
+    const D3D11_BOX box = partial
+        ? D3D11_BOX{UINT(r.left), UINT(r.top), 0, UINT(r.right), UINT(r.bottom), 1}
+        : D3D11_BOX{0, 0, 0, frame.width, frame.height, 1};
+    const auto* source = static_cast<const std::byte*>(frame.pixels) +
+        frame.pitch * box.top + sizeof(std::uint16_t) * box.left;
+    const UINT bytes = (box.right - box.left) * sizeof(std::uint16_t);
+    const auto pitch = box.bottom == box.top + 1 ? bytes : frame.pitch;
     if (pitch <= (std::numeric_limits<UINT>::max)()) {
-        context.UpdateSubresource(frameTexture.Get(), 0, nullptr, frame.pixels, static_cast<UINT>(pitch), 0);
+        context.UpdateSubresource(frameTexture.Get(), 0, partial ? &box : nullptr, source, static_cast<UINT>(pitch), 0);
     } else {
         // The frame's size_t pitch can exceed the UINT accepted by D3D11.
-        const auto* source = static_cast<const std::byte*>(frame.pixels);
-        for (UINT y = 0; y < frame.height; ++y) {
-            const D3D11_BOX row{0, y, 0, frame.width, y + 1, 1};
-            context.UpdateSubresource(frameTexture.Get(), 0, &row, source + pitch * y,
-                static_cast<UINT>(rowBytes), 0);
+        for (UINT y = box.top; y < box.bottom; ++y) {
+            const D3D11_BOX row{box.left, y, 0, box.right, y + 1, 1};
+            context.UpdateSubresource(frameTexture.Get(), 0, &row, source + pitch * (y - box.top), bytes, 0);
         }
     }
-    return device.GetDeviceRemovedReason();
+    const auto result = device.GetDeviceRemovedReason();
+    sourceAddress = SUCCEEDED(result) ? address : 0;
+    sourcePitch = frame.pitch;
+    Trace_Gpu_Path("base", replaced ? "surface" : partial ? "region" : "unknown",
+        0, std::size_t(box.right - box.left) * (box.bottom - box.top), result);
+    return result;
 }
 
 bool Dx11FrameRenderer::Draw(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,

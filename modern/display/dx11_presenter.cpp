@@ -163,10 +163,10 @@ HRESULT Dx11Presenter::Resize(std::uint32_t width, std::uint32_t height)
     return state->target ? S_OK : state->MakeTarget();
 }
 
-HRESULT Dx11Presenter::Submit(Rgb565FrameView frame)
+HRESULT Dx11Presenter::Submit(Rgb565FrameView frame, FrameDamage damage)
 {
     if (!state) return E_UNEXPECTED;
-    const HRESULT result = state->renderer.Upload(*state->device.Get(), *state->context.Get(), frame);
+    const HRESULT result = state->renderer.Upload(*state->device.Get(), *state->context.Get(), frame, damage);
     if (FAILED(result)) return result;
     state->scene = nullptr;
     return Redraw();
@@ -175,6 +175,8 @@ HRESULT Dx11Presenter::Submit(Rgb565FrameView frame)
 HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene)
 {
     if (!state) return E_UNEXPECTED;
+    // A later software frame must include changes made during scene rendering.
+    state->renderer.Invalidate_Base();
     state->scene = state->spriteRaster.Render(*state->device.Get(), *state->context.Get(), scene);
     if (!state->scene) {
         const HRESULT reason = state->device->GetDeviceRemovedReason();
@@ -188,6 +190,8 @@ HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene)
 HRESULT Dx11Presenter::Submit_Page(ID3D11ShaderResourceView& pixels, SIZE logical)
 {
     if (!state || !deferredPresent || !state->target) return E_UNEXPECTED;
+    // The loading page consumed any earlier software damage. Refresh the base on return.
+    state->renderer.Invalidate_Base();
     // This borrowed view must never replace the retained tactical scene.
     if (!state->renderer.Draw_Sprite_Scene(*state->context.Get(), *state->target.Get(),
             state->bufferWidth, state->bufferHeight, pixels, logical.cx, logical.cy)) return E_FAIL;

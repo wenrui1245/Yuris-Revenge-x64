@@ -2,6 +2,7 @@
 #pragma once
 
 #include <windows.h>
+#include "frame_damage.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -49,7 +50,7 @@ public:
     HRESULT Resize(std::uint32_t clientWidth, std::uint32_t clientHeight);
 
     // The source is native-endian RGB565, top down, and borrowed only for the call.
-    HRESULT Submit(Rgb565FrameView frame);
+    HRESULT Submit(Rgb565FrameView frame, FrameDamage damage = FrameDamage::Full());
     HRESULT Submit_Sprite_Scene(const SpriteRasterInput& scene);
     HRESULT Submit_Page(ID3D11ShaderResourceView& pixels, SIZE logical);
     // Overlay the borrowed cursor after a successful submission inside Draw_Then_Present.

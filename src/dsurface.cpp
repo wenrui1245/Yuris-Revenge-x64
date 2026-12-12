@@ -296,9 +296,12 @@ void DSurface::Invalidate_Window(Rect const *area) const
 {
 	if (!Uses_Window_Presentation() || !MainWindow) return;
 #if defined(YR_X64_DX11)
-	// Surface rectangles are in logical pixels. The presenter scales the full frame.
-	(void)area;
-	YR::Display::Request_Game_Present();
+	if (area && area->Is_Valid() && area->X >= 0 && area->Y >= 0 &&
+		area->Width <= Width - area->X && area->Height <= Height - area->Y) {
+		YR::Display::Request_Game_Present({area->X, area->Y, area->X + area->Width, area->Y + area->Height});
+	} else {
+		YR::Display::Request_Game_Present();
+	}
 #else
 	if (area) {
 		const RECT rect{area->X, area->Y, area->X + area->Width, area->Y + area->Height};

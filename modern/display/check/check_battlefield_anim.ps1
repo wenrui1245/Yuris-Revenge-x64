@@ -22,23 +22,19 @@ if (!(Test-Path -LiteralPath "$build/modern/game/Release/gamemd_x64.exe")) {
 $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/DWIN32',
     '/DYR_MODERN_BUILD', '/DYR_X64_DX11', '/DNO_BLOWFISH_DLL', '/D_CRT_SECURE_NO_WARNINGS',
     '/D_CRT_NONSTDC_NO_WARNINGS', '/Zc:strictStrings-',
-    "/I$build/legacy-headers", "/I$build/legacy-headers/vqalib", "/I$repo/modern")
+    "/I$output", "/I$build/legacy-headers", "/I$build/legacy-headers/vqalib", "/I$repo/modern")
+# A donor build may predate the x64 palette accessors.
+Copy-Item -LiteralPath "$repo/include/rlerle.h" -Destination "$output/rlerle.h"
 $fixtureObject = Join-Path $output "$Fixture.obj"
 $tactical = Join-Path $output 'tactical.obj'
 $blit = Join-Path $output 'blit.obj'
 $replaced = @('tactical.obj', 'blit.obj', 'gpu_sprite_batch.obj')
 $extra = @()
+$updated = @('modern/display/dx11_sprite_raster')
 if ($Fixture -eq 'game_shroud_check') {
     # The offscreen build measures bytes uploaded to the actual mask atlas.
     $flags += '/DYR_DX11_SHROUD_CHECK'
-    foreach ($file in 'game/gpu_shroud', 'display/dx11_shroud_mask', 'display/dx11_sprite_raster') {
-        $name = [IO.Path]::GetFileName($file) + '.obj'
-        $objectPath = Join-Path $output $name
-        & cl.exe @flags "/Fo$objectPath" "$repo/modern/$file.cpp"
-        if ($LASTEXITCODE) { throw "$file compilation failed." }
-        $replaced += $name
-        $extra += '"' + $objectPath + '"'
-    }
+    $updated += 'modern/game/gpu_shroud', 'modern/display/dx11_shroud_mask'
 }
 & cl.exe @flags "/Fo$fixtureObject" (Join-Path $PSScriptRoot "$Fixture.cpp")
 if ($LASTEXITCODE) { throw "$Fixture compilation failed." }
@@ -47,25 +43,27 @@ if ($LASTEXITCODE) { throw 'Production tactical compilation failed.' }
 & cl.exe @flags "/Fo$blit" "$repo/src/blit.cpp"
 if ($LASTEXITCODE) { throw 'Production blit compilation failed.' }
 
-$primitiveObjects = @()
 if ($Fixture -eq 'primitive_line_check') {
     # The fixture includes the production queue after legacy headers. Also
     # compile it standalone so fixture-only includes cannot hide dependencies.
     & cl.exe @flags "/Fo$output/gpu_sprite_batch.obj" "$repo/modern/game/gpu_sprite_batch.cpp"
     if ($LASTEXITCODE) { throw 'Production GPU queue compilation failed.' }
-    foreach ($unit in 'modern/display/dx11_sprite_raster', 'src/dsurface', 'src/xsurface') {
-        $object = Join-Path $output ((Split-Path -Leaf $unit) + '.obj')
-        & cl.exe @flags "/Fo$object" "$repo/$unit.cpp"
-        if ($LASTEXITCODE) { throw "$unit compilation failed." }
-        $primitiveObjects += '"' + $object + '"'
-    }
+    $updated += 'src/dsurface', 'src/xsurface', 'modern/display/dx11_presenter',
+        'modern/display/dx11_frame_renderer', 'modern/display/game_display'
+}
+foreach ($source in $updated) {
+    $name = [IO.Path]::GetFileName($source) + '.obj'
+    $object = Join-Path $output $name
+    & cl.exe @flags "/Fo$object" "$repo/$source.cpp"
+    if ($LASTEXITCODE) { throw "$source compilation failed." }
+    $replaced += $name
+    $extra += '"' + $object + '"'
 }
 
 # The fixture includes the unmodified production queue to inspect off-screen
 # submission. Relink the changed files and the queue against the remaining game objects.
 $objects = Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj'
 $inputs = foreach ($object in $objects) {
-    if ($Fixture -eq 'primitive_line_check' -and $object.Name -in 'dx11_sprite_raster.obj', 'dsurface.obj', 'xsurface.obj') { continue }
     if ($object.Name -notin $replaced) {
         '"' + $object.FullName + '"'
     }
@@ -76,7 +74,7 @@ $exe = Join-Path $output "$Fixture.exe"
 $response = Join-Path $output 'link.rsp'
 $arguments = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO',
     ('/OUT:"' + $exe + '"'), ('"' + $fixtureObject + '"'), ('"' + $tactical + '"'), ('"' + $blit + '"')) +
-    $extra + $primitiveObjects + $inputs + @('"' + "$build/Release/yr_modern_core.lib" + '"') + $dependencies.Libraries
+    $extra + $inputs + @('"' + "$build/Release/yr_modern_core.lib" + '"') + $dependencies.Libraries
 [IO.File]::WriteAllLines($response, $arguments, [Text.Encoding]::Unicode)
 & link.exe "@$response"
 if ($LASTEXITCODE) { throw "$Fixture link failed." }

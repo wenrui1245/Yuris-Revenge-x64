@@ -11,7 +11,9 @@ namespace YR::Display {
 class Dx11FrameRenderer {
 public:
     HRESULT Initialize(ID3D11Device& device);
-    HRESULT Upload(ID3D11Device& device, ID3D11DeviceContext& context, Rgb565FrameView frame);
+    HRESULT Upload(ID3D11Device& device, ID3D11DeviceContext& context, Rgb565FrameView frame,
+        FrameDamage damage = FrameDamage::Full());
+    void Invalidate_Base() noexcept { sourceAddress = 0; }
     bool Draw(ID3D11DeviceContext& context, ID3D11RenderTargetView& target, UINT width, UINT height) const;
     bool Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
         UINT clientWidth, UINT clientHeight, ID3D11ShaderResourceView& pixels,
@@ -27,6 +29,8 @@ private:
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> frameView;
     UINT frameWidth = 0;
     UINT frameHeight = 0;
+    std::uintptr_t sourceAddress = 0;
+    std::size_t sourcePitch = 0;
 };
 
 } // namespace YR::Display

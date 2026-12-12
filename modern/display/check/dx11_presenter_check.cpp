@@ -735,6 +735,38 @@ int CheckFramePixels(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11De
     if (CompareDraw(renderer, device, context, 8, 4, letterboxed.data())
         || CompareDraw(renderer, device, context, 7, 6, resized.data())) return 1;
 
+    PendingFrameDamage dirty;
+    if (dirty.Take().edges != UINT64_MAX || dirty.Take().edges) return Fail("Initial damage");
+    dirty.Add({2, 0, 3, 1});
+    dirty.Add({0, 1, 1, 2});
+    if (dirty.Take().edges != FrameDamage::Region({0, 0, 3, 2}).edges) return Fail("Merge dirty pixels");
+    dirty.Add({1, 1, 2, 2});
+    dirty.Invalidate();
+    dirty.Add({0, 0, 1, 1});
+    if (dirty.Take().edges != UINT64_MAX) return Fail("Unknown damage must dominate known spans");
+    if (FAILED(renderer.Upload(device, context, view, dirty.Take())) ||
+        CompareDraw(renderer, device, context, 3, 2, expected.data())) return Fail("Clean repaint uploaded RGB565");
+    // The borrowed source was cleared. A partial upload must preserve all other GPU pixels.
+    dirty.Add({1, 1, 2, 2});
+    auto changed = expected;
+    changed[4] = black;
+    if (FAILED(renderer.Upload(device, context, view, dirty.Take())) ||
+        CompareDraw(renderer, device, context, 3, 2, changed.data())) return Fail("Padded partial update");
+    auto other = source;
+    const Rgb565FrameView next{other.data() + 1, 3, 2, 9};
+    std::array<std::uint32_t, 6> clear;
+    clear.fill(black);
+    if (FAILED(renderer.Upload(device, context, next, dirty.Take())) ||
+        CompareDraw(renderer, device, context, 3, 2, clear.data())) return Fail("Same-size replacement");
+    other = PaddedRgb565Input;
+    dirty.Add({0, 0, 4, 2});
+    if (FAILED(renderer.Upload(device, context, next, dirty.Take())) ||
+        CompareDraw(renderer, device, context, 3, 2, expected.data())) return Fail("Invalid damage must upload all");
+    renderer.Invalidate_Base();
+    other.fill(0);
+    if (FAILED(renderer.Upload(device, context, next, dirty.Take())) ||
+        CompareDraw(renderer, device, context, 3, 2, clear.data())) return Fail("Scene-to-software refresh");
+
     source = PaddedRgb565Input;
     constexpr std::uint16_t replacement = 0xffff;
     std::memcpy(source.data() + 1, &replacement, sizeof(replacement));
@@ -769,7 +801,8 @@ int CheckMinimumFeatureLevel(D3D_DRIVER_TYPE driver)
 
 int main(int argc, char** argv)
 {
-    if (argc != 2 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
+    const bool offscreen = argc == 3 && !std::strcmp(argv[2], "--offscreen");
+    if ((!offscreen && argc != 2) || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
     const bool warp = !std::strcmp(argv[1], "warp");
     const D3D_DRIVER_TYPE driver = warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE;
     ComPtr<ID3D11Device> device;
@@ -793,6 +826,7 @@ int main(int argc, char** argv)
     if (CheckFramePixels(renderer, *device.Get(), *context.Get())
         || (device->GetFeatureLevel() > D3D_FEATURE_LEVEL_10_0 && CheckMinimumFeatureLevel(driver))) return 1;
 
+    if (offscreen) return 0;
     const Rgb565FrameView windowInput{PaddedRgb565Input.data() + 1, 3, 2, 9};
     return CheckWindowPresenter(warp ? Dx11Driver::WarpOnly : Dx11Driver::HardwareOnly, windowInput);
 }

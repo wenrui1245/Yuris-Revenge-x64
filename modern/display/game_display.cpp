@@ -83,7 +83,7 @@ GameDisplay display;
 std::atomic<bool> framePending = false;
 // A paint request can be consumed before a frame can be borrowed (e.g.
 // while minimized). Retain invalidation until the source is actually read.
-std::atomic<bool> baseDirty = true;
+PendingFrameDamage baseDirty;
 
 bool Gpu_Movie_Enabled() noexcept
 {
@@ -143,7 +143,8 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
             Rgb565FrameView rgb565{frame.pixels, static_cast<std::uint32_t>(frame.width),
                 static_cast<std::uint32_t>(frame.height), frame.pitch};
             logical = {frame.width, frame.height};
-            const bool changed = baseDirty.exchange(false, std::memory_order_relaxed);
+            const auto damage = baseDirty.Take();
+            const bool changed = damage.edges != 0;
             // The blocking player only invalidates the window. Keep its unchanged
             // RGB565 backdrop on the device between YUV uploads and resizes.
             if (changed) gamePage.visible = false;
@@ -170,10 +171,13 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
             } else if (!Try_Present_Sprites(game.presenter, rgb565, changed, result)) {
                 // A new menu layer does not invalidate the software base.
                 // Never reuse a tactical scene as a dialog background.
-                const bool reuse = !changed && game.Show_Menu() && !game.presenter.Retains_Sprite_Scene()
+                const bool reuse = !changed && SUCCEEDED(result) && game.Show_Menu() && !game.presenter.Retains_Sprite_Scene()
                     && game.menuBase.cx == logical.cx && game.menuBase.cy == logical.cy;
-                result = reuse ? game.presenter.Redraw() : game.presenter.Submit(rgb565);
+                // A failed scene submission may have materialized the entire frame.
+                result = reuse ? game.presenter.Redraw()
+                    : game.presenter.Submit(rgb565, FAILED(result) ? FrameDamage::Full() : damage);
             }
+            if (!page && result != S_OK) baseDirty.Invalidate();
             game.menuBase = !page && result == S_OK && game.Show_Menu() && !game.presenter.Retains_Sprite_Scene()
                 ? logical : SIZE{};
             if (screen.active) screen.backdrop = result == S_OK ? logical : SIZE{};
@@ -653,7 +657,8 @@ bool Show_Game_Page()
     ID3D11Device* device;
     ID3D11DeviceContext* gpu;
     if (!display.presenter.Get_Device(device, gpu) || !display.page.Render(*device, *gpu, gamePage)) return false;
-    baseDirty.store(false, std::memory_order_relaxed);
+    // The page replaces pending software draws until a new base update arrives.
+    baseDirty.Take();
     gamePage.visible = true;
     Request_Cursor_Present();
     return true;
@@ -683,12 +688,18 @@ void Stop_Game_Display() noexcept
     display.presented = false;
     display.gpuMenu = false;
     framePending.store(false, std::memory_order_relaxed);
-    baseDirty.store(true, std::memory_order_relaxed);
+    baseDirty.Invalidate();
 }
 
 void Request_Game_Present() noexcept
 {
-    baseDirty.store(true, std::memory_order_relaxed);
+    baseDirty.Invalidate();
+    Request_Cursor_Present();
+}
+
+void Request_Game_Present(RECT area) noexcept
+{
+    baseDirty.Add(area);
     Request_Cursor_Present();
 }
 

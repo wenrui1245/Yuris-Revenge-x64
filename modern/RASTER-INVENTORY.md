@@ -2,6 +2,15 @@
 
 初次盘点基线是 `38271309`。工程有独立软件绘制测试和默认构建之外的整机目标 `yr_game_x64`。光照调色板、战场遮罩、探照灯和体素的绘制入口均已接入 x64。
 
+## DX11-08 的 x64 场景绘制
+
+普通帧借用可见表面上传 RGB565，由像素着色器展开颜色。窗口在释放表面锁后才调用 `Present`。启动前分别设置 `YR_X64_GPU_SPRITES=1` 和 `YR_X64_GPU_TERRAIN=1`，可在支持 D3D 特性级别 11.0 的硬件上启用精灵和地形队列。符合条件的非建筑战场动画、TMP 菱形及其带深度或无深度的附加图按绘制顺序合成。CPU 仍生成底图、侧栏和部分深度、Alpha 数据。扭曲等需要读取邻近像素的效果、表面访问冲突或提交失败时，CPU 按需重放相关命令。正常合成无需从 GPU 读回画面。
+
+- **场景更新**　旧表面允许直接写像素，缺少完整的脏区通知。[呈现入口](game/gpu_sprite_batch.cpp)每次尝试提交场景时逐行合入可见区颜色。重新光栅化时，[场景绘制器](display/dx11_sprite_raster.cpp)逐块比较颜色与深度合并平面及可用的 Alpha 平面。每个平面需扫描宽 × 高个元素，并保留每像素 4 字节的 CPU 副本。每平面最多上传 32 段，避免逐行提交或每帧全量上传。尺寸、设备或缓冲区变化时重传失效平面。GPU 每批从底图完整恢复颜色与深度，防止移动或消失的对象留下残影。
+- **体素缓存**　[VXL 投影](display/dx11_voxel_raster.cpp)每批最多 64 层。模型地址可能复用，每层按长度和四处采样筛选最多 256 项，再逐字节核对候选快照。仅比较指针会误命中，直接计算完整哈希仍需扫描模型。内容不匹配时复制并上传新模型，按最近使用顺序淘汰旧项。CPU 快照与 GPU 模型数据各限 64 MiB。光照表按需独立更新，设备更换后重建缓存，分配失败时回退。
+
+**复测**　在 VS2026/v145 x64 环境中分别配置和构建 [呈现器](display/check)、[窗口](display/window_check)及[地形](terrain/check)的独立 CMake 工程，地形需提供 `TIBSUN_CODE_DIR`。对各构建目录执行 `ctest --test-dir <构建目录> -C Release --output-on-failure`。根工程另有 `voxel_projection_hardware` 和 `voxel_projection_warp`。整机 Release 链接后运行 [check_battlefield_anim.ps1](display/check/check_battlefield_anim.ps1) 并传入 `-BuildDirectory` 和 `-OutputDirectory`。WARP 仅供软件设备对照，硬件项退出码 77 表示跳过。
+
 ## 现有 C++ 路径
 
 | 原入口或范围 | 调用和数据 | 验证结果 |

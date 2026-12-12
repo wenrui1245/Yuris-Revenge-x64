@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Run from an x64 Visual Studio developer shell with a Release game build of this baseline.
+param(
+    [Parameter(Mandatory)][string]$BuildDirectory,
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    # An object snapshot can use link metadata from an equivalent x64 configuration.
+    [string]$LinkMetadataDirectory = $BuildDirectory
+)
+
+$ErrorActionPreference = 'Stop'
+$build = (Resolve-Path -LiteralPath $BuildDirectory).Path
+$repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
+$output = (New-Item -ItemType Directory -Force -Path $OutputDirectory).FullName
+if (!(Test-Path -LiteralPath "$build/modern/game/Release/gamemd_x64.exe")) {
+    throw 'Supply a linked Release x64 game build.'
+}
+
+$flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/DWIN32',
+    '/DYR_MODERN_BUILD', '/DYR_X64_DX11', '/DNO_BLOWFISH_DLL', '/D_CRT_SECURE_NO_WARNINGS',
+    '/D_CRT_NONSTDC_NO_WARNINGS', '/Zc:strictStrings-',
+    "/I$build/legacy-headers", "/I$build/legacy-headers/vqalib", "/I$repo/modern")
+$fixture = Join-Path $output 'battlefield_anim_check.obj'
+$tactical = Join-Path $output 'tactical.obj'
+$blit = Join-Path $output 'blit.obj'
+& cl.exe @flags "/Fo$fixture" (Join-Path $PSScriptRoot 'battlefield_anim_check.cpp')
+if ($LASTEXITCODE) { throw 'Battlefield animation fixture compilation failed.' }
+& cl.exe @flags "/Fo$tactical" "$repo/src/tactical.cpp"
+if ($LASTEXITCODE) { throw 'Production tactical compilation failed.' }
+& cl.exe @flags "/Fo$blit" "$repo/src/blit.cpp"
+if ($LASTEXITCODE) { throw 'Production blit compilation failed.' }
+
+# The fixture includes the unmodified production queue to inspect off-screen
+# submission. Relink the changed files and the queue against the remaining game objects.
+$objects = Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj'
+$inputs = foreach ($object in $objects) {
+    if ($object.Name -notin 'tactical.obj', 'blit.obj', 'gpu_sprite_batch.obj') {
+        '"' + $object.FullName + '"'
+    }
+}
+. (Join-Path $repo 'modern/game/x64_regression_dependencies.ps1')
+$dependencies = Get-X64RegressionDependencies (Resolve-Path -LiteralPath $LinkMetadataDirectory).Path
+$exe = Join-Path $output 'battlefield_anim_check.exe'
+$response = Join-Path $output 'link.rsp'
+$arguments = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO',
+    ('/OUT:"' + $exe + '"'), ('"' + $fixture + '"'), ('"' + $tactical + '"'), ('"' + $blit + '"')) +
+    $inputs + @('"' + "$build/Release/yr_modern_core.lib" + '"') + $dependencies.Libraries
+[IO.File]::WriteAllLines($response, $arguments, [Text.Encoding]::Unicode)
+& link.exe "@$response"
+if ($LASTEXITCODE) { throw 'Battlefield animation fixture link failed.' }
+foreach ($device in 'warp', 'hardware') {
+    Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory @($device)
+    if ($device -eq 'hardware' -and $LASTEXITCODE -eq 77) { continue }
+    if ($LASTEXITCODE) { throw "Battlefield animation regression failed on $device (exit $LASTEXITCODE)." }
+}

@@ -12,6 +12,7 @@
 #if defined(YR_X64_DX11)
 #include "rlerle.h"
 #include "game/gpu_sprite_batch.h"
+#include <typeinfo>
 #endif
 
 // SYNTHETIC: GAMEMD 0x00437190 SYMBOL
@@ -212,6 +213,17 @@ bool Bit_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 }
 
 #if defined(YR_X64_DX11)
+static bool RLE_Reads_Neighbor_Pixels(RLEBlitter const & blitter)
+{
+	const auto& mode = typeid(blitter);
+	return mode == typeid(RLEBlitTransLucent25ZReadWarp<unsigned short>)
+		|| mode == typeid(RLEBlitTransLucent50ZReadWarp<unsigned short>)
+		|| mode == typeid(RLEBlitTransLucent75ZReadWarp<unsigned short>)
+		|| mode == typeid(RLEBlitTransLucent25AlphaZReadWarp<unsigned short>)
+		|| mode == typeid(RLEBlitTransLucent50AlphaZReadWarp<unsigned short>)
+		|| mode == typeid(RLEBlitTransLucent75AlphaZReadWarp<unsigned short>);
+}
+
 bool Try_Queue_Voxel_Blit(Surface& dest, const Rect& clip, const Point2D& point, const Rect& source,
 	const YR::Display::VoxelProjectionInput& projection, const Blitter* blitter,
 	int zdepth, ZGradientType zgrad, int alpha, unsigned short tint)
@@ -345,8 +357,17 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 	const bool gpuDarken = gpuDarkenWrite || gpuDarkenRead;
 	YR::Display::SpriteCaptureGuard capture(dest, gpuLit || gpuDarken);
 	const Point2D origin = dcliprect.Top_Left() + drect.Top_Left();
-	const Rect destAccess = sharedSurface ? dest.Get_Rect()
+	Rect destAccess = sharedSurface ? dest.Get_Rect()
 		: Rect(origin.X, origin.Y, srect.Width, MIN(srect.Height, drect.Height));
+	if (!capture && !sharedSurface && RLE_Reads_Neighbor_Pixels(blitter)) {
+		// Warp samples up to three pixels later in memory, possibly on the next row.
+		constexpr int neighbors = 3;
+		if (destAccess.X + destAccess.Width <= dest.Get_Width() - neighbors) {
+			destAccess.Width += neighbors;
+		} else {
+			destAccess = dest.Get_Rect();
+		}
+	}
 	YR::Display::SpriteAccessScope cpuAccess(capture ? nullptr : &dest, destAccess);
 	bool gpuShapeFits = false;
 #endif

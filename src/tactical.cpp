@@ -2465,6 +2465,9 @@ void Tactical::Draw_Objects(bool forced)
 						if (!anim->IsBuildingAnim && anim->Type->ShouldFogRemove && Map.Is_Fogged(obj->Center_Coord())) {
 							continue;
 						}
+#if defined(YR_X64_DX11)
+						YR::Display::SpriteBatchScope sprites(anim->IsBuildingAnim ? nullptr : LogicalSurface);
+#endif
 						obj->Render(TacticalRect, forced, false);
 					}
 				} else if (rtti == RTTI_TERRAIN) {

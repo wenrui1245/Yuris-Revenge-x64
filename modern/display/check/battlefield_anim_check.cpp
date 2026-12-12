@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Build against the x64 game objects with check_battlefield_anim.ps1.
+#define INCLUDE_COM
+#include "always.h"
+#include "geometry.h"
+#include "_convert.h"
+#include "_map.h"
+#include "_rect.h"
+#include "_tactica.h"
+#include "anim.h"
+#include "convert.h"
+#include "display.h"
+#include "dsurface.h"
+#include "globals.h"
+#include "msanim.h"
+#include "tactical.h"
+
+#include "game/gpu_sprite_batch.cpp"
+
+extern Rect TacticalDimensions;
+
+namespace {
+using namespace YR::Display;
+using Microsoft::WRL::ComPtr;
+
+constexpr int Width = 32, Height = 24;
+constexpr unsigned short Background = 0x39e7;
+const Rect Bounds(0, 0, Width, Height);
+using ScenePixels = std::array<unsigned, Width * Height>;
+
+// A single real SHP frame with a transparent run between opaque indices.
+struct Shape {
+    SHPFile file{};
+    std::array<std::array<unsigned char, 8>, 3> rows;
+
+    explicit Shape(unsigned char ink)
+    {
+        file.Flags = 0;
+        file.Width = 6;
+        file.Height = 3;
+        file.Count = 1;
+        auto& frame = file.Frames[0];
+        frame.Width = file.Width;
+        frame.Height = file.Height;
+        frame.Flags = 3;
+        frame.Offset = static_cast<int>(reinterpret_cast<const char*>(rows.data()) -
+            reinterpret_cast<const char*>(&file));
+        rows.fill({8, 0, ink, 0, 2, ink, ink, ink});
+    }
+};
+
+struct ColorSetup : DSurface {
+    static void Set_RGB565()
+    {
+        RedRight = 11;
+        RedLeft = 3;
+        GreenRight = 5;
+        GreenLeft = 2;
+        BlueRight = 0;
+        BlueLeft = 3;
+        PrimaryColorMode = COLORMODE_565;
+        HalfbrightMask = 0x7bef;
+        QuarterbrightMask = 0x39e7;
+        EighthbrightMask = 0x18e3;
+    }
+};
+
+struct Animation {
+    Shape shape;
+    AnimTypeClass type;
+    AnimClass anim;
+
+    Animation(const char* name, unsigned char ink, int z, bool writesDepth)
+        : shape(ink), type(name)
+    {
+        type.ImageData = &shape.file;
+        type.UseNormalLight = true;
+        type.Layer = LAYER_GROUND;
+        anim.Type = &type;
+        anim.PositionCoord = Coord(640, 640, 0);
+        anim.HeightAGL = 0;
+        anim.Height = 0;
+        anim.IsInLimbo = false;
+        anim.IsFogged = false;
+        anim.TranslucencyLevel = 0;
+        anim.ZAdjust = z;
+        anim.AnimFlags = ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_CENTER | (writesDepth ? SHAPE_ZWRITE : 0));
+    }
+};
+
+bool Require(bool passed, const char* message)
+{
+    if (!passed) std::fprintf(stderr, "%s\n", message);
+    return passed;
+}
+
+bool Render_Queued(ID3D11Device& device, ID3D11DeviceContext& context, Surface& visible, ScenePixels& frame)
+{
+    {
+        SpriteLockScope lock(&visible);
+        const auto* pixels = static_cast<const unsigned short*>(visible.Lock());
+        if (!pixels) return false;
+        for (int y = 0; y < Height; ++y) {
+            for (int x = 0; x < Width; ++x) published.pixels[y * Width + x] |= pixels[y * (visible.Stride() / 2) + x];
+        }
+        visible.Unlock();
+    }
+
+    Dx11SpriteRaster raster;
+    const SpriteRasterInput input{Width, Height, published.pixels, published.alpha, published.commands,
+        published.rows, published.bytes, published.tables};
+    auto* scene = raster.Render(device, context, input);
+    if (!scene) return false;
+
+    ComPtr<ID3D11Resource> result;
+    scene->GetResource(result.GetAddressOf());
+    D3D11_BUFFER_DESC description{};
+    ComPtr<ID3D11Buffer> buffer;
+    if (FAILED(result.As(&buffer))) return false;
+    buffer->GetDesc(&description);
+    description.Usage = D3D11_USAGE_STAGING;
+    description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    description.BindFlags = description.MiscFlags = description.StructureByteStride = 0;
+    ComPtr<ID3D11Buffer> staging;
+    if (FAILED(device.CreateBuffer(&description, nullptr, staging.GetAddressOf()))) return false;
+    context.CopyResource(staging.Get(), buffer.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+    std::memcpy(frame.data(), mapped.pData, sizeof(frame));
+    context.Unmap(staging.Get(), 0);
+    return true;
+}
+
+struct Scene {
+    Tactical tactical;
+    std::unique_ptr<DSurface> target{DSurface::Create_Memory_Surface(Width, Height)};
+    std::unique_ptr<DSurface> visible{DSurface::Create_Memory_Surface(Width, Height)};
+    ZBuffer depth{Bounds};
+    ABuffer alpha{Bounds};
+
+    Scene()
+    {
+        TacticalRect = TacticalDimensions = Bounds;
+        const auto center = tactical.Coord_To_Pixel_Absolute(Coord(640, 640, 0));
+        tactical.TacPixelX = center.X - 16;
+        tactical.TacPixelY = center.Y - 10;
+        LogicalSurface = target.get();
+        VisibleSurface = visible.get();
+        DepthBuffer = &depth;
+        AlphaBuffer = &alpha;
+    }
+
+    ~Scene()
+    {
+        batch.frameActive = false;
+        Clear_Batch();
+        published.commands.clear();
+        DisplayClass::Layer[LAYER_GROUND].Clear();
+        LogicalSurface = VisibleSurface = nullptr;
+        DepthBuffer = nullptr;
+        AlphaBuffer = nullptr;
+    }
+
+    bool Draw(ID3D11Device& device, ID3D11DeviceContext& context, std::initializer_list<AnimClass*> order,
+        bool capture, std::initializer_list<unsigned> depthWrites, ScenePixels& frame)
+    {
+        Clear_Batch();
+        published.commands.clear();
+        auto& layer = DisplayClass::Layer[LAYER_GROUND];
+        layer.Clear();
+        for (auto* anim : order) {
+            if (!layer.Submit(anim, false)) return false;
+        }
+        target->Fill_Rect(Bounds, Background);
+        for (int y = 0; y < Height; ++y) {
+            for (int x = 0; x < Width; ++x) {
+                const auto z = x % 4 == 0 ? depth.Get_Scroll_Delta(y) - 32 : 0xffff;
+                depth.Set(depth.Get_Buffer_Offset({x, y}), 1, static_cast<unsigned short>(z));
+                alpha.Set(alpha.Get_Buffer_Offset({x, y}), 1, static_cast<unsigned short>(x % 2 ? 127 : 255));
+            }
+        }
+
+        // WARP is excluded by the game's device policy. Open only the frame gate in this fixture.
+        batch.frameActive = capture;
+        tactical.Draw_Objects(true);
+        if (batch.pending.size() != depthWrites.size()) {
+            std::fprintf(stderr, "expected %zu queued draws, got %zu\n", depthWrites.size(), batch.pending.size());
+            return false;
+        }
+        auto write = depthWrites.begin();
+        for (const auto& pending : batch.pending) {
+            if (!Require(pending.dest == target.get() && pending.command.mode == SceneRasterMode::LitSprite
+                    && pending.command.depthWrite == *write++, "queued sprite mode or order differs")) return false;
+        }
+
+        if (!batch.pending.empty()) {
+            SpriteCopyScope copy(visible.get(), Bounds, target.get(), Bounds);
+            if (!visible->Blit_From(Bounds, *target, Bounds)) return false;
+            copy.Commit();
+            return Require(published.commands.size() == depthWrites.size(), "sprite commands lost on copy")
+                && Render_Queued(device, context, *visible, frame);
+        }
+        const auto* pixels = static_cast<const unsigned short*>(target->Lock());
+        if (!pixels) return false;
+        for (int y = 0; y < Height; ++y) {
+            for (int x = 0; x < Width; ++x) {
+                const auto z = *reinterpret_cast<const unsigned short*>(depth.Get_Buffer_Offset({x, y}));
+                frame[y * Width + x] = (static_cast<unsigned>(z) << 16) | pixels[y * (target->Stride() / 2) + x];
+            }
+        }
+        target->Unlock();
+        return true;
+    }
+};
+
+bool Compare(const ScenePixels& expected, const ScenePixels& actual)
+{
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        if (expected[i] == actual[i]) continue;
+        std::fprintf(stderr, "x=%zu y=%zu expected Z/RGB565 %08X, got %08X\n", i % Width, i / Width,
+            expected[i], actual[i]);
+        return false;
+    }
+    return true;
+}
+} // namespace
+
+int main(int argc, char** argv)
+{
+    if (argc != 2 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
+    const bool warpDevice = !std::strcmp(argv[1], "warp");
+    SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    const auto driver = warpDevice ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE;
+    if (FAILED(D3D11CreateDevice(nullptr, driver, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+            device.GetAddressOf(), nullptr, context.GetAddressOf()))
+        || device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) {
+        std::fprintf(stderr, "D3D11 %s compute device unavailable.\n", argv[1]);
+        return warpDevice ? 1 : 77;
+    }
+
+    Map.MapClass::One_Time();
+    ColorSetup::Set_RGB565();
+    Scene scene;
+    if (!scene.target || !scene.visible) return 1;
+    PaletteClass palette(RGBClass(0, 0, 0));
+    palette[1] = RGBClass(220, 70, 30);
+    palette[2] = RGBClass(20, 190, 110);
+    palette[3] = RGBClass(100, 10, 250);
+    ConvertClass drawer(palette, palette, *scene.target, 5, false);
+    AnimDrawer = &drawer;
+
+    Animation first("FIRST", 1, 0, true);
+    first.type.Flat = true;
+    Animation second("SECOND", 2, -8, false);
+    second.anim.PositionCoord = Coord(656, 640, 0);
+    Animation blend("BLEND", 3, -4, false);
+    blend.type.Translucency = 50;
+    Animation warp("WARP", 3, -12, false);
+    warp.anim.PositionCoord = Coord(614, 666, 0);
+    warp.anim.AnimFlags = ShapeFlags_Type(warp.anim.AnimFlags | SHAPE_PREDATOR);
+    warp.type.Translucency = 50;
+    Animation building("BUILD", 3, 0, false);
+    building.anim.IsBuildingAnim = true;
+    Animation delayed("DELAYED", 3, 0, false);
+    delayed.anim.LoopDelay = 1;
+    Animation fogged("FOGGED", 3, 0, false);
+    fogged.anim.IsFogged = true;
+    Animation offscreen("OFFSCREEN", 3, 0, false);
+    offscreen.anim.PositionCoord = Coord(30000, 30000, 0);
+
+    ScenePixels empty{}, cpu{}, reversed{}, gpu{}, blended{}, fallback{};
+    const auto draw = [&](std::initializer_list<AnimClass*> order, bool capture,
+                          std::initializer_list<unsigned> writes, ScenePixels& frame) {
+        return scene.Draw(*device.Get(), *context.Get(), order, capture, writes, frame);
+    };
+    if (!draw({}, false, {}, empty)
+        || !draw({&first.anim, &second.anim}, false, {}, cpu)
+        || !draw({&second.anim, &first.anim}, false, {}, reversed)
+        || !Require(cpu != empty && cpu != reversed, "opaque fixtures did not exercise color and order")
+        || !draw({&first.anim, &second.anim}, true, {true, false}, gpu) || !Compare(cpu, gpu)) return 1;
+    std::printf("PASS: Tactical animations queued in order; %s matches CPU RGB565 and Z.\n", argv[1]);
+
+    if (!draw({&first.anim, &blend.anim, &second.anim}, false, {}, blended)
+        || !Require(blended != cpu, "translucent fixture did not affect output")
+        || !draw({&first.anim, &blend.anim, &second.anim}, true, {false}, gpu)
+        || !Compare(blended, gpu)) return 1;
+    std::puts("PASS: Overlapping translucent animation stays on CPU and preserves draw order.");
+
+    // The RLE warp rectangle ends at x=12, but samples the sprite starting at x=13.
+    ScenePixels warpOnly{}, cpuWarp{};
+    if (!draw({&warp.anim}, false, {}, warpOnly)
+        || !draw({&first.anim, &warp.anim}, false, {}, cpuWarp)
+        || !Require(cpuWarp[9 * Width + 11] != warpOnly[9 * Width + 11], "warp did not sample its neighbor")
+        || !draw({&first.anim, &warp.anim}, true, {}, fallback) || !Compare(cpuWarp, fallback)) return 1;
+    std::puts("PASS: RLE warp samples the preceding sprite outside its own rectangle.");
+
+    if (!draw({&building.anim}, false, {}, cpu) || !Require(cpu != empty, "building fixture did not draw")
+        || !draw({&building.anim, &delayed.anim, &fogged.anim, &offscreen.anim}, true, {}, fallback)
+        || !Compare(cpu, fallback) || !Require(!offscreen.anim.IsVisible, "offscreen animation marked visible")) return 1;
+    std::puts("PASS: Building animations remain on CPU; delayed, fogged and offscreen animations do not queue.");
+    AnimDrawer = nullptr;
+    return 0;
+}

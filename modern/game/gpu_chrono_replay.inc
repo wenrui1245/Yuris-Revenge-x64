@@ -2,7 +2,7 @@
 // Inside the scene queue's anonymous namespace.
 
 void Replay_Published(unsigned short* pixels, int pitch, const char* reason = "explicit",
-    PublishedScene& scene = published);
+    PublishedScene& scene = published, const GpuReplayAccess* access = nullptr);
 
 struct FrozenScene {
     PublishedScene scene;

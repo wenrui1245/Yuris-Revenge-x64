@@ -3,26 +3,50 @@
 
 #include <windows.h>
 #include <cstdio>
+#include <cstdint>
 #include <memory>
 
 namespace YR::Display {
 
+struct GpuReplayAccess {
+    const char* caller;
+    int x = 0, y = 0, width = 0, height = 0;
+};
+
 // Opt-in event log. A single fprintf keeps game and paint thread events intact.
 // Count commands at the operation itself, including work between presentations.
 inline void Trace_Gpu_Path(const char* operation, const char* reason, std::size_t commands = 0,
-    std::size_t pixels = 0, long result = 0) noexcept
+    std::size_t pixels = 0, long result = 0, const GpuReplayAccess* access = nullptr) noexcept
 {
     static const auto stream = [] {
         wchar_t path[1024]{};
         const auto size = GetEnvironmentVariableW(L"YR_X64_GPU_PATH_TRACE", path, 1024);
         FILE* file = nullptr;
         if (size && size < 1024 && !_wfopen_s(&file, path, L"wt"))
-            std::fputs("operation,reason,commands,pixels,hresult\n", file);
+            std::fputs("operation,reason,commands,pixels,hresult,caller,x,y,width,height,caller_rvas\n", file);
         return std::unique_ptr<FILE, decltype(&std::fclose)>{file, &std::fclose};
     }();
     if (stream) {
-        std::fprintf(stream.get(), "%s,%s,%zu,%zu,%08lx\n", operation, reason, commands, pixels,
-            static_cast<unsigned long>(result));
+        if (access) {
+            // Only a traced published replay unwinds the stack. Limit the
+            // diagnostic to 12 frames so a PDB can locate an indirect Lock.
+            void* frames[12]{};
+            const auto count = CaptureStackBackTrace(1, 12, frames, nullptr);
+            const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+            char offsets[12 * 9 + 1]{};
+            unsigned used = 0;
+            for (unsigned i = 0; i < count; ++i) {
+                const auto rva = reinterpret_cast<std::uintptr_t>(frames[i]) - base;
+                if (rva > UINT32_MAX) continue;
+                used += std::snprintf(offsets + used, sizeof(offsets) - used, "%08x ", unsigned(rva));
+            }
+            std::fprintf(stream.get(), "%s,%s,%zu,%zu,%08lx,%s,%d,%d,%d,%d,%s\n", operation, reason,
+                commands, pixels, static_cast<unsigned long>(result), access->caller,
+                access->x, access->y, access->width, access->height, offsets);
+        } else {
+            std::fprintf(stream.get(), "%s,%s,%zu,%zu,%08lx,,,,,,\n", operation, reason, commands, pixels,
+                static_cast<unsigned long>(result));
+        }
         std::fflush(stream.get());
     }
 }

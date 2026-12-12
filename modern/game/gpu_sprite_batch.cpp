@@ -910,9 +910,10 @@ void Replay_Selected(std::size_t selected, const char* reason)
     Trace_Gpu_Path("replay_selected", reason, selected);
 }
 
-void Replay_Published(unsigned short* pixels, int pitch, const char* reason, PublishedScene& published)
+void Replay_Published(unsigned short* pixels, int pitch, const char* reason, PublishedScene& published,
+    const GpuReplayAccess* access)
 {
-    Trace_Gpu_Path("replay_published", reason, published.commands.size());
+    Trace_Gpu_Path("replay_published", reason, published.commands.size(), 0, 0, access);
     published.shroud.Replay(published.alpha, published.width);
     auto* bytes = reinterpret_cast<unsigned char*>(published.bytes.data());
     for (const auto& command : published.commands) {
@@ -1143,7 +1144,7 @@ void Materialize_Sidebar_Copy()
 }
 
 template<class Row>
-void Materialize_Published(const Surface* surface, const Coverage<Row>* region)
+void Materialize_Published(const Surface* surface, const Coverage<Row>* region, const char* caller)
 {
     if (surface != published.surface || published.commands.empty()) return;
     // Visible writes outside the tactical copy (for example the sidebar) also
@@ -1172,7 +1173,9 @@ void Materialize_Published(const Surface* surface, const Coverage<Row>* region)
 
     const SpriteLockScope suppress(surface);
     if (auto* pixels = static_cast<unsigned short*>(surface->Lock())) {
-        Replay_Published(pixels, surface->Stride() / 2, region ? "region" : "unbounded");
+        const auto r = region ? region->bounds : TerrainRect{0, 0, surface->Get_Width(), surface->Get_Height()};
+        const GpuReplayAccess access{caller, r.x, r.y, r.width, r.height};
+        Replay_Published(pixels, surface->Stride() / 2, region ? "region" : "unbounded", published, &access);
         published.chrono.reset();
         surface->Unlock();
         // Published commands include the HUD. Retire this placement once,
@@ -1185,13 +1188,13 @@ void Materialize_Published(const Surface* surface, const Coverage<Row>* region)
 }
 
 template<class Row>
-void Materialize(const Surface* surface, const Coverage<Row>* region)
+void Materialize(const Surface* surface, const Coverage<Row>* region, const char* caller)
 {
     if (!surface || !Scene_Enabled()) return;
     if (surface == VisibleSurface) {
         const SpritePresentScope guard(surface);
         if (guard) {
-            Materialize_Published(surface, region);
+            Materialize_Published(surface, region, caller);
             if (surface == sidebarCopy.target && Hits_Hud(region, sidebarCopy.Bounds())) Materialize_Sidebar_Copy();
         }
     }
@@ -1213,10 +1216,10 @@ void Materialize(const Surface* surface, const Coverage<Row>* region)
     if (selected) Replay_Selected(selected, region ? "region" : "unbounded");
 }
 
-void Materialize(const Surface* surface, const Rect* region)
+void Materialize(const Surface* surface, const Rect* region, const char* caller)
 {
     const auto coverage = Rect_Coverage(region ? *region : Rect(0, 0, 0, 0));
-    Materialize(surface, region ? &coverage : nullptr);
+    Materialize(surface, region ? &coverage : nullptr, caller);
 }
 
 // A scanline fits within one revolution. The two rings can wrap at
@@ -1723,15 +1726,17 @@ SpriteAccessScope::SpriteAccessScope(Surface* dest, const Rect& destRect,
     if (copyingSidebarHud && dest == VisibleSurface && source == SidebarSurface) return;
     if (copyScope && copyScope->tracksCopies &&
         dest == copyScope->dest && source == copyScope->source) return;
-    if (source) Materialize(source, sourceRect);
-    Materialize(dest, &destRect);
+    if (source) Materialize(source, sourceRect, "SpriteAccessScope.source");
+    Materialize(dest, &destRect, !source ? "SpriteAccessScope.draw" :
+        source == SidebarSurface ? "SpriteAccessScope.sidebar" :
+        source == CompositeSurface ? "SpriteAccessScope.composite" : "SpriteAccessScope.blit");
 }
 
 TerrainAccessScope::TerrainAccessScope(Surface* dest, const TerrainDiamond& diamond)
     : locks(dest)
 {
     const Coverage<TerrainDiamondRow> coverage{diamond.bounds, diamond.rows.data()};
-    Materialize(dest, &coverage);
+    Materialize(dest, &coverage, "TerrainAccessScope");
 }
 
 SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
@@ -1747,7 +1752,7 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
     // A partial replacement must preserve its other pixels in the software surface.
     if (tracksCopies && dest == VisibleSurface) {
         if (dest == sidebarCopy.target && sidebarCopy.Bounds().Is_Overlapping(destRect)) {
-            Materialize(dest, &destRect);
+            Materialize(dest, &destRect, "SpriteCopyScope.hud_overlap");
         }
         auto world = std::span(published.commands);
         if (sidebarCopy.target == dest && !sidebarCopy.pending)
@@ -1758,13 +1763,13 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
         if (!replacesWorld && !std::ranges::all_of(world, [&](const auto& command) {
                 return Contains(destRect, Bounds(command));
             })) {
-            Materialize(dest, nullptr);
+            Materialize(dest, nullptr, "SpriteCopyScope.partial_world");
         }
     } else {
-        Materialize(dest, &destRect);
+        Materialize(dest, &destRect, "SpriteCopyScope.destination");
     }
     if (!tracksCopies) {
-        Materialize(source, &sourceRect);
+        Materialize(source, &sourceRect, "SpriteCopyScope.source");
         return;
     }
     // A packed one-to-one replacement contains every source command,
@@ -2068,7 +2073,7 @@ static bool Requires_Access(const Surface* surface)
 
 void Flush_Before_Surface_Access(const Surface* surface)
 {
-    if (Requires_Access(surface)) Materialize(surface, nullptr);
+    if (Requires_Access(surface)) Materialize(surface, nullptr, "DSurface.Lock");
 }
 
 void* Lock_Sprite_Pixel(const Surface& surface, const Point2D& point)
@@ -2077,7 +2082,7 @@ void* Lock_Sprite_Pixel(const Surface& surface, const Point2D& point)
     if (!Requires_Access(&surface) || !surface.Get_Rect().Is_Point_Within(point)) return surface.Lock(point);
     const Rect area(point.X, point.Y, 1, 1);
     const SpriteLockScope suppress(&surface);
-    Materialize(&surface, &area);
+    Materialize(&surface, &area, "XSurface.pixel");
     return surface.Lock(point);
 }
 

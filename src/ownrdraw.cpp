@@ -6249,7 +6249,18 @@ LRESULT CALLBACK OwnerDraw::DefaultHandler(HWND window, UINT message, WPARAM wpa
 
 								if (childproc != (WNDPROC)OwnerDraw::ComboDropWindowHandler) {
 									InvalidateRect(child, NULL, FALSE);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+									// The pause screen is composed in game pixels. The native button
+									// may be outside the visible desktop even though DX11 shows it.
+									if (window == owner && (data->DialogID == 181 || data->DialogID == 255 || data->DialogID == 3002) &&
+										childproc == OwnerDraw::OwnerDrawButtonHandler && IsWindowVisible(child)) {
+										SendMessage(child, WM_PAINT, 0, 0);
+									} else {
+										UpdateWindow(child);
+									}
+#else
 									UpdateWindow(child);
+#endif
 								} else {
 									combo_owner = child;
 								}

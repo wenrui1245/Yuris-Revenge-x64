@@ -109,6 +109,8 @@ inline SpriteRasterCommand Hud_Shape_Command(const HudShapeDraw& draw, unsigned 
 void Begin_Sidebar_Pips(Surface& target);
 bool Try_Queue_Sidebar_Pip(Surface& target, const ConvertClass& convert, const ShapeSet* shape,
     int frame, Point2D point, const Rect& window);
+bool Try_Draw_Sidebar_Radar(Surface& target, const Surface& radar, const Rect& area,
+    const Rect& dirty, const Rect& view, unsigned short color);
 bool Blit_Sidebar_Hud(Surface& dest, const Rect& destRect, Surface& source, const Rect& sourceRect);
 void Hide_Sidebar_Hud();
 

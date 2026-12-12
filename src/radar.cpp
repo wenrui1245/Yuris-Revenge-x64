@@ -50,6 +50,9 @@
 #include "fastmath.h"
 #include "coord.h"
 #include "geometry.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_hud_shape.h"
+#endif
 
 // SYNTHETIC: GAMEMD 0x00652660 SYMBOL
 // _$E2
@@ -1951,6 +1954,10 @@ void RadarClass::Render_Radar(void)
 				Draw_Shape(*SidebarSurface, *drawer, (ShapeSet const *)RadarAnim, 32, Point2D(RadX, RadWidth), SidebarSurface->Get_Rect());
 			}
 
+#if defined(YR_X64_DX11)
+			if (!RadarSurface || !YR::Display::Try_Draw_Sidebar_Radar(*SidebarSurface, *RadarSurface,
+				RadarRect, LastDrawRect, RadarViewRect, RadPHeight)) {
+#endif
 			if (LastDrawRect.Is_Valid()) {
 				SidebarSurface->Blit_From(LastDrawRect, *RadarSurface, LastDrawRect - Point2D(RadarRect.X, RadarRect.Y));
 			}
@@ -1959,6 +1966,9 @@ void RadarClass::Render_Radar(void)
 			Rect area = RadarRect;
 			Rect rr(area.X - 1, area.Y - 1, area.Width + 2, area.Height + 2);
 			SidebarSurface->Draw_Rect(rr, RadPHeight);
+#if defined(YR_X64_DX11)
+			}
+#endif
 		}
 
 		if (moved) {

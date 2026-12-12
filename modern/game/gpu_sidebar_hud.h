@@ -8,14 +8,15 @@
 #include <cstring>
 #include <memory>
 #include <new>
+#include <optional>
+#include <utility>
 #include <vector>
 
 namespace YR::Display {
 
-// One power-meter redraw. Source pixels and palette can be discarded or changed as soon
-// as Draw_It returns. The sidebar and its last successful visible copy may need distinct passes.
-struct SidebarHudPass {
-    Surface* target;
+// Source pixels and palette can be discarded or changed as soon as Draw_It returns.
+// Camera movement can keep this snapshot without copying its SHP data.
+struct SidebarHudShapes {
     Rect bounds{0, 0, 0, 0};
     std::array<unsigned short, 256> palette{};
     std::vector<SpriteRasterCommand> commands;
@@ -49,8 +50,7 @@ struct SidebarHudPass {
     void Publish(const Point2D& shift, std::vector<SpriteRasterCommand>& outCommands,
         std::vector<SpriteRasterRow>& outRows, std::vector<unsigned>& outBytes, std::vector<unsigned>& tables) const
     {
-        // Publication retains only the last meter pass. Rows and commands need rebasing once
-        // per publication because the preceding tactical packet can change size each frame.
+        // Rebase once per publication since the preceding tactical packet can change size.
         const auto rowOffset = static_cast<unsigned>(outRows.size());
         const auto byteOffset = static_cast<unsigned>(outBytes.size() * sizeof(unsigned));
         const auto shade = static_cast<unsigned>(tables.size());
@@ -73,8 +73,62 @@ struct SidebarHudPass {
     }
 };
 
+// Keep both view positions inline. Only SHP storage is shared so moving the
+// camera neither allocates a new pass nor changes the last successful copy.
+struct SidebarHudPass {
+    Surface* target = nullptr;
+    Rect bounds{0, 0, 0, 0};
+    std::shared_ptr<SidebarHudShapes> shapes;
+    Rect view{0, 0, 0, 0};
+    unsigned short ink = 0;
+
+    bool Append(const HudShapeDraw& draw)
+    {
+        if (!shapes) {
+            try {
+                shapes = std::make_shared<SidebarHudShapes>();
+            } catch (const std::bad_alloc&) {
+                return false;
+            }
+        }
+        if (shapes.use_count() != 1) return false;
+        if (!shapes->Append(draw)) {
+            if (shapes->commands.empty()) shapes.reset();
+            return false;
+        }
+        bounds = Union(shapes->bounds, view);
+        return true;
+    }
+
+    // Match Draw_Rect's inclusive endpoints without submitting duplicate corners.
+    template<class Paint>
+    void View_Edges(Paint paint) const
+    {
+        paint(Rect(view.X, view.Y, view.Width, 1));
+        if (view.Height > 1) paint(Rect(view.Bottom_Left(), view.Width, 1));
+        if (view.Height > 2) {
+            paint(Rect(view.X, view.Y + 1, 1, view.Height - 2));
+            if (view.Width > 1) paint(Rect(view.X + view.Width - 1, view.Y + 1, 1, view.Height - 2));
+        }
+    }
+
+    void Publish(const Point2D& shift, std::vector<SpriteRasterCommand>& outCommands,
+        std::vector<SpriteRasterRow>& outRows, std::vector<unsigned>& outBytes, std::vector<unsigned>& tables) const
+    {
+        if (shapes) shapes->Publish(shift, outCommands, outRows, outBytes, tables);
+        if (!view.Is_Valid()) return;
+        // All solid edges share a single empty row, even after a nonempty tactical packet.
+        const auto row = static_cast<unsigned>(outRows.size());
+        outRows.push_back({0, 0, SpriteRasterRow::FlatDepth});
+        View_Edges([&](const Rect& edge) {
+            outCommands.push_back({edge.X + shift.X, edge.Y + shift.Y, edge.Width, edge.Height,
+                row, 0, 0, 0, ink, SceneRasterMode::Solid, 0});
+        });
+    }
+};
+
 struct SidebarHudCopy {
-    std::shared_ptr<const SidebarHudPass> pass;
+    std::optional<SidebarHudPass> pass;
     Surface* target = nullptr;
     Point2D shift{0, 0};
     bool pending = false;

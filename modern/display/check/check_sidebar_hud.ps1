@@ -14,11 +14,13 @@ $exe = Join-Path $output 'sidebar_hud_check.exe'
 $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/DWIN32',
     '/DYR_MODERN_BUILD', '/DYR_X64_DX11', '/DNO_BLOWFISH_DLL', '/D_CRT_SECURE_NO_WARNINGS',
     '/D_CRT_NONSTDC_NO_WARNINGS', '/Zc:strictStrings-', "/I$build/legacy-headers",
-    "/I$build/legacy-headers/vqalib", "/I$repo/modern")
+    "/I$build/legacy-headers/vqalib", "/I$repo/src/resources", "/I$repo/modern")
 & cl.exe @flags "/Fo$object" (Join-Path $PSScriptRoot 'sidebar_hud_check.cpp')
 if ($LASTEXITCODE) { throw 'Sidebar HUD fixture compilation failed.' }
 
-$sources = @('src/power.cpp', 'src/sidebar.cpp', 'src/xsurface.cpp',
+# The donor can predate the voxel projection layout used by the current rasterizer.
+$sources = @('src/power.cpp', 'src/radar.cpp', 'src/sidebar.cpp', 'src/xsurface.cpp',
+    'src/techno.cpp', 'src/unit.cpp', 'src/voxlib.cpp',
     'modern/display/dx11_sprite_raster.cpp', 'modern/display/dx11_voxel_raster.cpp')
 if (Test-Path -LiteralPath "$repo/modern/game/gpu_shroud.cpp") {
     $sources += 'modern/game/gpu_shroud.cpp', 'modern/display/dx11_shroud_mask.cpp', 'modern/shroud_blit.cpp'

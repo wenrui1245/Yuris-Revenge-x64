@@ -175,7 +175,9 @@ bool Check_Publication(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
 
     const Rect marker(3, 4, 2, 2);
     const auto publishWorld = [&]() {
-        if (!Try_Queue_Fill(*world, marker, 0xf81f)) return false;
+        // Exercise HUD row offsets after nonempty tactical data.
+        const unsigned char mask[] = {0xc0, 0xc0};
+        if (!Try_Queue_Glyph(*world, marker.X, marker.Y, 2, 2, mask, 1, 0, 0xf81f)) return false;
         SpriteCopyScope copy(&visible, worldRect, world.get(), worldBounds);
         if (!visible.Blit_From(worldRect, *world, worldBounds, false, true)) return false;
         copy.Commit();
@@ -238,16 +240,69 @@ bool Check_Publication(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
     Hide_Sidebar_Hud();
     ok = ok && !sidebarPips && !sidebarCopy.pass;
 
+    // Run the production radar copy against the legacy blit + Draw_Rect pair.
+    const Rect map(1, 2, 11, 6), frame(0, 1, 13, 8), view(1, 2, 5, 4), moved(7, 4, 5, 4);
+    const Rect patch(3, 2, 2, 2);
+    constexpr unsigned short ink = 0xffe0, ground = 0x1d2a, change = 0xc65b;
+    std::unique_ptr<DSurface> radar(DSurface::Create_Memory_Surface(map.Width, map.Height));
+    std::unique_ptr<DSurface> baseline(DSurface::Create_Memory_Surface(Width, Height));
+    const Point2D pipAt(1, 9);
+    const auto radarUpdate = [&](const Rect& next, const Rect& dirty, const Rect& copy, unsigned edges) {
+        if (dirty.Is_Valid() && !reference->Blit_From(dirty, *radar, dirty - map.Top_Left())) return false;
+        reference->Draw_Rect(next, ink);
+        reference->Draw_Rect(frame, ink);
+        if (!Copy_Side(*baseline, *reference, sideX) || !Read(*baseline, expected) ||
+            !Try_Draw_Sidebar_Radar(sidebar, *radar, map, dirty, next, ink) ||
+            !Blit_Sidebar_Hud(visible, copy + sideRect.Top_Left(), sidebar, copy) ||
+            !sidebarCopy.pending || !publishWorld() || sidebarCopy.pending ||
+            published.commands.size() != 2 + edges || published.rows.size() != 7 ||
+            !compare()) return false;
+        // Both CPU bases must still contain the map, not a prepainted border.
+        SpriteLockScope lock(&sidebar, &visible);
+        return sidebar.Get_Pixel(next.Top_Left()) == ground &&
+            visible.Get_Pixel(next.Top_Left() + sideRect.Top_Left()) == ground;
+    };
+    ok = ok && radar && baseline && radar->Fill(ground) && reference->Fill(Sidebar) && sidebar.Fill(Sidebar);
+    if (ok) {
+        Draw_Shape(*reference, ui, raw.Get(), 0, pipAt, bounds);
+        ok = Try_Queue_Sidebar_Pip(sidebar, ui, raw.Get(), 0, pipAt, bounds) &&
+            radarUpdate(view, map, bounds, 4) &&
+            radar->Fill_Rect(radar->Get_Rect(), patch - map.Top_Left(), change) &&
+            radarUpdate(view, patch, patch, 4) &&
+            radarUpdate(moved, view, map, 4) && publishWorld() && compare() &&
+            radarUpdate(Rect(7, 4, 1, 4), moved, map, 3) &&
+            radarUpdate(Rect(7, 4, 1, 1), moved, map, 1) &&
+            radarUpdate(view, map, map, 4);
+        if (!ok) std::fprintf(stderr, "Radar GPU publication, partial update or movement failed.\n");
+    }
+    if (ok) {
+        // A later software touch must preserve the whole old view before overwriting one pixel.
+        const Point2D corner = view.Top_Left();
+        ok = sidebar.Put_Pixel(corner, change) && !sidebarPips &&
+            sidebar.Get_Pixel(view.Bottom_Right()) == ink &&
+            visible.Get_Pixel(corner + sideRect.Top_Left()) == ink && !sidebarCopy.pass &&
+            sidebar.Get_Pixel(corner) == change &&
+            !Try_Draw_Sidebar_Radar(sidebar, *radar, map, map, Rect(0, 0, 4, 4), ink) &&
+            !Try_Draw_Sidebar_Radar(sidebar, *radar, map, map, Rect(1, 2, 0, 4), ink) &&
+            Try_Draw_Sidebar_Radar(sidebar, *radar, map, map, moved, ink) &&
+            Blit_Sidebar_Hud(visible, sideRect, sidebar, bounds) && sidebarCopy.pending;
+        Hide_Sidebar_Hud();
+        ok = ok && !sidebarPips && !sidebarCopy.pass && visible.Get_Pixel(corner + sideRect.Top_Left()) == ground &&
+            sidebar.Get_Pixel(moved.Top_Left()) == ink && visible.Get_Pixel(moved.Bottom_Right() + sideRect.Top_Left()) == ink;
+        if (!ok) std::fprintf(stderr, "Radar software access, rejected bounds or hide failed.\n");
+    }
+
     // Changing sides puts the new sidebar over the old tactical copy. Preserve
     // the old layer until that region is replaced, then publish the new split.
     Begin_Sidebar_Pips(sidebar);
     const int movedX = sideX ? 0 : Width - SideWidth;
     const Rect movedSide(movedX, 0, SideWidth, Height);
     const Rect movedWorld(movedX ? 0 : SideWidth, 0, worldBounds.Width, Height);
-    const Point2D oldPixel = firstPixel + sideRect.Top_Left();
-    const Point2D newPixel = firstPixel + movedSide.Top_Left();
+    const Point2D oldPixel = moved.Top_Left() + sideRect.Top_Left();
+    const Point2D newPixel = moved.Top_Left() + movedSide.Top_Left();
     if (ok) {
-        ok = Try_Queue_Sidebar_Pip(sidebar, ui, raw.Get(), 0, first, bounds) &&
+        ok = Try_Queue_Sidebar_Pip(sidebar, ui, raw.Get(), 0, pipAt, bounds) &&
+            Try_Draw_Sidebar_Radar(sidebar, *radar, map, map, moved, ink) &&
             Blit_Sidebar_Hud(visible, sideRect, sidebar, bounds) && publishWorld() &&
             Blit_Sidebar_Hud(visible, movedSide, sidebar, bounds);
         if (ok) {
@@ -256,7 +311,8 @@ bool Check_Publication(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
             if (ok) copy.Commit();
         }
         ok = ok && !sidebarCopy.pass && visible.Get_Pixel(oldPixel) == World &&
-            visible.Get_Pixel(newPixel) == ui.Convert_Pixel(1);
+            visible.Get_Pixel(newPixel) == ink &&
+            visible.Get_Pixel(pipAt + Point2D(1, 1) + movedSide.Top_Left()) == ui.Convert_Pixel(1);
         if (!ok) std::fprintf(stderr, "Switching sidebar sides left a stale placement.\n");
     }
 
@@ -342,6 +398,6 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "Sidebar HUD comparison failed on %s.\n", argv[1]);
         return 1;
     }
-    std::printf("PASS %s HUD SHP: RGB565 and depth, layering, publication, retained and partial copies, hide and side change.\n", argv[1]);
+    std::printf("PASS %s HUD SHP and radar view: RGB565 and depth, layering, movement, retained and partial copies, hide and side change.\n", argv[1]);
     return 0;
 }

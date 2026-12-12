@@ -203,7 +203,7 @@ thread_local const SpriteLockScope* lockScope = nullptr;
 thread_local const SpriteCopyScope* copyScope = nullptr;
 // The window paint and mouse polling paths share this copy under the mouse mutex.
 PublishedScene published;
-thread_local std::shared_ptr<SidebarHudPass> sidebarPips;
+thread_local std::optional<SidebarHudPass> sidebarPips;
 thread_local bool copyingSidebarHud = false;
 thread_local bool sidebarHudUsed = false;
 // The published placement is protected by the same mouse mutex as the scene.
@@ -755,15 +755,25 @@ bool Replay_Sidebar_Hud(const SidebarHudPass& pass, const Surface& surface, cons
     auto* pixels = static_cast<unsigned short*>(surface.Lock(screenBounds.Top_Left()));
     if (!pixels) return false;
     const auto pitch = surface.Stride() / sizeof(*pixels);
-    const auto* bytes = reinterpret_cast<const unsigned char*>(pass.bytes.data());
-    for (const auto& command : pass.commands) {
-        const auto x = command.x - pass.bounds.X;
-        const auto top = command.y - pass.bounds.Y;
-        for (int y = 0; y < command.height; ++y) {
-            auto* dest = pixels + (top + y) * pitch + x;
-            Decode_Row(command, pass.rows[command.firstRow + y], bytes, nullptr,
-                [&](int column, unsigned index, int) { dest[column] = pass.palette[index]; });
+    if (pass.shapes) {
+        const auto& shapes = *pass.shapes;
+        const auto* bytes = reinterpret_cast<const unsigned char*>(shapes.bytes.data());
+        for (const auto& command : shapes.commands) {
+            const auto x = command.x - pass.bounds.X;
+            const auto top = command.y - pass.bounds.Y;
+            for (int y = 0; y < command.height; ++y) {
+                auto* dest = pixels + (top + y) * pitch + x;
+                Decode_Row(command, shapes.rows[command.firstRow + y], bytes, nullptr,
+                    [&](int column, unsigned index, int) { dest[column] = shapes.palette[index]; });
+            }
         }
+    }
+    if (pass.view.Is_Valid()) {
+        // Software access or frame cancellation needs only the outline, never its interior.
+        pass.View_Edges([&](const Rect& edge) {
+            auto* start = pixels + (edge.Y - pass.bounds.Y) * pitch + (edge.X - pass.bounds.X);
+            for (int y = 0; y < edge.Height; ++y) std::fill_n(start + y * pitch, edge.Width, pass.ink);
+        });
     }
     surface.Unlock();
     return true;
@@ -1064,27 +1074,93 @@ bool Shroud_Frame_Ready() noexcept
 
 void Begin_Sidebar_Pips(Surface& target)
 {
-    if (sidebarPips && sidebarPips->target == &target) Materialize_Sidebar_Source();
+    if (!sidebarPips || sidebarPips->target != &target || !sidebarPips->shapes) return;
+    if (!sidebarPips->view.Is_Valid()) {
+        Materialize_Sidebar_Source();
+        return;
+    }
+    // The view is disjoint from every SHP. A meter refresh must
+    // not bake that independently retained outline into the software base.
+    SidebarHudPass previous;
+    previous.bounds = sidebarPips->shapes->bounds;
+    previous.shapes = std::move(sidebarPips->shapes);
+    if (Replay_Sidebar_Hud(previous, target, Point2D(0, 0))) sidebarPips->bounds = sidebarPips->view;
+    else sidebarPips->shapes = std::move(previous.shapes);
+}
+
+static bool Can_Queue_Sidebar(Surface& target)
+{
+    return batch.frameActive && Sprites_Enabled() && &target == SidebarSurface &&
+        DepthBuffer && AlphaBuffer && !target.Is_Direct_Draw() && !target.Is_Locked();
 }
 
 bool Try_Queue_Sidebar_Pip(Surface& target, const ConvertClass& convert, const ShapeSet* shape,
     int frame, Point2D point, const Rect& window)
 {
-    if (!batch.frameActive || !Sprites_Enabled() || &target != SidebarSurface ||
-        !DepthBuffer || !AlphaBuffer || target.Is_Direct_Draw() || target.Is_Locked()) return false;
+    if (!Can_Queue_Sidebar(target)) return false;
     const auto draw = Describe_Hud_Shape(target, convert, shape, frame, point, window, SHAPE_WIN_REL);
     if (!draw) return false;
-    if (!sidebarPips) {
-        try {
-            sidebarPips = std::make_shared<SidebarHudPass>();
-        } catch (const std::bad_alloc&) {
-            return false;
-        }
-        sidebarPips->target = &target;
+    if (!sidebarPips) sidebarPips.emplace().target = &target;
+    if (sidebarPips->target != &target || draw->dest.Is_Overlapping(sidebarPips->view)) return false;
+    if (!sidebarPips->Append(*draw)) {
+        if (!sidebarPips->bounds.Is_Valid()) sidebarPips.reset();
+        return false;
     }
-    if (sidebarPips->target != &target || sidebarPips.use_count() != 1 || !sidebarPips->Append(*draw)) return false;
     sidebarHudUsed = true;
     return true;
+}
+
+bool Try_Draw_Sidebar_Radar(Surface& target, const Surface& radar, const Rect& area,
+    const Rect& dirty, const Rect& view, unsigned short color)
+{
+    if (!Can_Queue_Sidebar(target) || &target == &radar || target.Bytes_Per_Pixel() != 2 ||
+        DSurface::Get_Primary_Color_Mode() != COLORMODE_565 || !Contains(area, view) ||
+        radar.Get_Width() != area.Width || radar.Get_Height() != area.Height) return false;
+    const Rect frame(area.X - 1, area.Y - 1, area.Width + 2, area.Height + 2);
+    if (!Contains(target.Get_Rect(), frame)) return false;
+
+    // The base copy clips to the radar. Discard the old view only if the copy
+    // erases it completely or the new outline repaints the same pixels.
+    if (sidebarPips) {
+        if (sidebarPips->target != &target) return false;
+        const auto& old = sidebarPips->view;
+        if ((sidebarPips->shapes && sidebarPips->shapes->bounds.Is_Overlapping(frame)) ||
+            (old.Is_Valid() && old != view && (!Contains(area, old) || !Contains(dirty, old)))) {
+            Materialize_Sidebar_Source();
+            if (sidebarPips) return false;
+        }
+    }
+    // Neither the opaque map update nor the surrounding frame needs the old
+    // outline. Leave the last visible placement intact until its copy succeeds.
+    auto previous = std::exchange(sidebarPips, std::nullopt);
+    if (dirty.Is_Valid() && !target.Blit_From(dirty, radar, dirty - area.Top_Left())) {
+        sidebarPips = std::move(previous);
+        return false;
+    }
+    target.Draw_Rect(frame, color);
+    auto& pass = sidebarPips.emplace();
+    pass.target = &target;
+    if (previous) pass.shapes = std::move(previous->shapes);
+    pass.view = view;
+    pass.ink = color;
+    pass.bounds = pass.shapes ? Union(pass.shapes->bounds, view) : view;
+    sidebarHudUsed = true;
+    return true;
+}
+
+static bool Covers_Sidebar_Update(const Rect& destRect, const Rect& sourceRect)
+{
+    if (Contains(sourceRect, sidebarPips->bounds) &&
+        (!sidebarCopy.pass || Contains(destRect, sidebarCopy.Bounds()))) return true;
+
+    // A map patch can cross an unchanged edge. Moving the view must replace
+    // both positions. Retained SHPs must be the very same immutable snapshot.
+    const auto& prior = sidebarCopy.pass;
+    return prior && sidebarCopy.target == VisibleSurface && prior->target == sidebarPips->target &&
+        sidebarCopy.shift == destRect.Top_Left() - sourceRect.Top_Left() &&
+        prior->shapes == sidebarPips->shapes && sidebarPips->view.Is_Valid() &&
+        ((prior->view == sidebarPips->view && prior->ink == sidebarPips->ink) ||
+            (Contains(sourceRect, prior->view) && Contains(sourceRect, sidebarPips->view)));
 }
 
 bool Blit_Sidebar_Hud(Surface& dest, const Rect& destRect, Surface& source, const Rect& sourceRect)
@@ -1092,8 +1168,7 @@ bool Blit_Sidebar_Hud(Surface& dest, const Rect& destRect, Surface& source, cons
     if (!batch.frameActive || !sidebarPips || sidebarPips->target != &source || &dest != VisibleSurface ||
         dest.Is_Direct_Draw() || destRect.Width != sourceRect.Width || destRect.Height != sourceRect.Height ||
         !Contains(dest.Get_Rect(), destRect) || !Contains(source.Get_Rect(), sourceRect) ||
-        !Contains(sourceRect, sidebarPips->bounds) ||
-        (sidebarCopy.pass && !Contains(destRect, sidebarCopy.Bounds())) ||
+        !Covers_Sidebar_Update(destRect, sourceRect) ||
         (!published.commands.empty() && published.worldCopy.Is_Overlapping(destRect))) {
         return dest.Blit_From(destRect, source, sourceRect, false, true);
     }

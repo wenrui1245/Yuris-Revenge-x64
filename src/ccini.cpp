@@ -368,7 +368,11 @@ int CCINIClass::Get_Scheme_Index(char const * section, char const * entry, int d
 {
 	char buffer[32];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Get_String(section, entry, "", buffer, sizeof(buffer))) return defvalue;
+#else
 	Get_String(section, entry, ColorSchemes[defvalue]->Name, buffer, sizeof(buffer));
+#endif
 	for (int index = 0; index < ColorSchemes.Count(); index++) {
 		if (!strcmpi(ColorSchemes[index]->Name, buffer) && ColorSchemes[index]->IntensityLevels != 1) {
 			return(index);

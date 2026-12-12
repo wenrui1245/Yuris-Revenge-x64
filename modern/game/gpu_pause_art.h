@@ -43,10 +43,36 @@ inline bool Pause_Control_Area(HWND dialog, int type, RECT& controls)
 
 inline Rect Pause_Rect(RECT r) { return {r.left, r.top, r.right - r.left, r.bottom - r.top}; }
 
+// Keep the right strip transparent except for the static radar frame.
+// A custom layout that overlaps a caption or a button stays in software.
+inline bool Reserve_Pause_Radar(PauseRegion& region, const Rect& at, const SHPStruct& image,
+    int width, const RECT& title, const RECT& button)
+{
+    if (at.X != region.bounds.right || at.X + at.Width != width
+        || at.Y < region.bounds.top || at.Y + at.Height > region.bounds.bottom
+        || image.Flags == -1 || !image.Get_Count() || at.Width != image.Get_Width()
+        || at.Height != image.Get_Height() || IsRectEmpty(&title) || IsRectEmpty(&button)
+        || title.bottom + 8 > at.Y || button.top - 8 < at.Y + at.Height) return false;
+    const auto frame = image.GetFrameBounds(0);
+    if (frame.X < 0 || frame.Y < 0 || !frame.Is_Valid()
+        || frame.X + frame.Width > at.Width || frame.Y + frame.Height > at.Height) return false;
+    region.radar = {at.X, at.Y, width, at.Y + at.Height};
+    region.bounds.right = width;
+    return true;
+}
+
+inline bool Record_Pause_Radar(PageCommands& list, const PauseRegion& region, ConvertClass& colors,
+    SHPStruct* image)
+{
+    const auto rect = Pause_Rect(region.radar);
+    return image && rect.Is_Valid() && Page_Shape(list, colors, image, rect.Top_Left(), rect);
+}
+
 inline bool Record_Pause_Art(PageCommands& list, const PauseRegion& region, ConvertClass& colors,
     SHPStruct* shape, bool popup)
 {
-    const auto rect = Pause_Rect(region.bounds);
+    auto rect = Pause_Rect(region.bounds);
+    if (!IsRectEmpty(&region.radar)) rect.Width = region.radar.left - rect.X;
     if (!popup) Page_Box(list, rect, 0);
     if (!Page_Shape(list, colors, shape, {rect.X, rect.Y}, rect)) return false;
     // A hole exposes the list, edit or prompt, including the original backing
@@ -64,6 +90,14 @@ inline void Pause_Patch(Surface& dest, ConvertClass& colors, SHPStruct* shape, P
     const Point2D at(origin.x - clip.left, origin.y - clip.top);
     OffsetRect(&clip, -target.x, -target.y);
     Draw_Shape(dest, colors, reinterpret_cast<const ShapeSet*>(shape), 0, at, Pause_Rect(clip), SHAPE_WIN_REL);
+}
+
+inline void Pause_Modal_Radar(Surface& dest, ConvertClass& colors, SHPStruct* image,
+    const PauseRegion& region, RECT popup)
+{
+    RECT part{};
+    if (IntersectRect(&part, &region.radar, &popup))
+        Pause_Patch(dest, colors, image, {region.radar.left, region.radar.top}, {popup.left, popup.top}, part);
 }
 
 // The modal captures the legacy surface. Restore only missing pieces of

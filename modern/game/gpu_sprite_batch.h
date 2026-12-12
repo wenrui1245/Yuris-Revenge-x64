@@ -63,6 +63,7 @@ public:
     SpriteCopyScope(Surface* dest, const Rect& destRect, const Surface* source, const Rect& sourceRect);
     ~SpriteCopyScope();
     // For the opaque, unscaled tactical copy only. False requests the original blit.
+    bool Copy_Terrain_Base();
     bool Copy_Visible_Base();
     void Commit();
 

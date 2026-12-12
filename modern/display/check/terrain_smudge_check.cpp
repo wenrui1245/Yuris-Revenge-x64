@@ -269,6 +269,69 @@ struct Fixture {
         return true;
     }
 
+    bool Check_Terrain_Restore()
+    {
+        Clear_Batch();
+        published.commands.clear();
+        Tactical::DirtyAreas.Clear();
+        batch.frameActive = false;
+        CHECK(TileSurface->Fill_Rect(Scene, Background) && CompositeSurface->Fill_Rect(Scene, 0));
+        CHECK(DepthBuffer->Fill(0xffff) && AlphaBuffer->Fill(127));
+        batch.frameActive = true;
+        LogicalSurface = CompositeSurface;
+        tactical.IsToRedraw = false;
+        tactical.CellRedrawCount = 0;
+        tactical.LastTacPixelX = tactical.TacPixelX;
+        tactical.LastTacPixelY = tactical.TacPixelY;
+        tactical.LastTacticalCoord = tactical.TacticalCoord;
+        constexpr unsigned full = Width * (Height - Top);
+        const auto background = [&](unsigned pixels) {
+            SurfaceWork work;
+            surfaceWork = &work;
+            tactical.Render(CompositeSurface, false, DRAW_PASS_PAN);
+            tactical.Render(CompositeSurface, false, DRAW_PASS_BACKGROUND);
+            surfaceWork = nullptr;
+            if (work.blit.pixels != pixels)
+                std::fprintf(stderr, "Expected %u restored pixels, got %zu\n", pixels, work.blit.pixels);
+            CHECK(work.blit.pixels == pixels && batch.terrain.tile == TileSurface);
+            return true;
+        };
+        const auto pixel = [](int x, int y) {
+            SpriteLockScope inspect(CompositeSurface);
+            return CompositeSurface->Get_Pixel({x, y});
+        };
+        CHECK(background(full) && background(0));
+        // Distant terrain and foreground writes should not span the entire view.
+        CHECK(CompositeSurface->Put_Pixel({1, Top}, 0x1234));
+        CHECK(TileSurface->Put_Pixel({Width - 1, Height - 1}, 0x4321));
+        CHECK(CompositeSurface->Put_Pixel({0, 0}, 0x3210));
+        CHECK(background(2) && pixel(1, Top) == Background && pixel(Width - 1, Height - 1) == 0x4321);
+        CHECK(pixel(0, 0) == 0x3210 && background(0));
+        // Replaying a deferred foreground draw dirties the CPU base too.
+        CHECK(Try_Queue_Fill(*CompositeSurface, {4, Top + 1, 5, 3}, 0x5678));
+        CHECK(CompositeSurface->Get_Pixel({4, Top + 1}) == 0x5678 && batch.pending.empty());
+        CHECK(background(15) && pixel(8, Top + 3) == Background);
+        auto* raw = static_cast<unsigned short*>(CompositeSurface->Lock({3, Top}));
+        CHECK(raw);
+        *raw = 0xf81f;
+        CompositeSurface->Unlock();
+        CHECK(background(full) && pixel(3, Top) == Background && background(0));
+        raw = static_cast<unsigned short*>(TileSurface->Lock({3, Top}));
+        CHECK(raw);
+        *raw = 0xf800;
+        TileSurface->Unlock();
+        CHECK(background(full) && pixel(3, Top) == 0xf800 && background(0));
+        Release_Sprite_Device();
+        CHECK(background(full) && background(0));
+        Invalidate_Terrain_Frame();
+        CHECK(background(full) && background(0));
+        Forget_Sprite_Surface(CompositeSurface);
+        CHECK(background(full) && background(0));
+        Clear_Batch();
+        batch.frameActive = false;
+        return true;
+    }
+
     bool Check_Retained(const SHPStruct& shape)
     {
         Clear_Batch();
@@ -312,7 +375,7 @@ struct Fixture {
         const auto blit = [&]() {
             LogicalSurface = CompositeSurface;
             SpriteCopyScope copy(CompositeSurface, View, TileSurface, View);
-            CHECK(CompositeSurface->Blit_From(View, *TileSurface, View));
+            CHECK(copy.Copy_Terrain_Base() || CompositeSurface->Blit_From(View, *TileSurface, View));
             copy.Commit();
             CHECK(batch.terrain.tile == TileSurface);
             return true;
@@ -557,8 +620,9 @@ int main(int argc, char** argv)
         c.TileBrightness = 860;
     }
     Fixture fixture{*device.Get(), *context.Get(), tactical, cells[0], smudge};
-    bool ok = true;
+    bool ok = fixture.Check_Terrain_Restore();
     for (bool rle : {true, false}) {
+        if (!ok) break;
         Shape shape(rle);
         for (Pass pass : {Pass::Full, Pass::Dirty, Pass::CellRedraw, Pass::Pan, Pass::Multi,
                 Pass::Overhang, Pass::Overlap, Pass::Shroud}) {
@@ -589,7 +653,7 @@ int main(int argc, char** argv)
     DepthBuffer = nullptr;
     AlphaBuffer = nullptr;
     if (!ok) return 1;
-    std::printf("PASS terrain smudges: RLE/raw, retained foreground removal, pan/reverse/clip, ring resets, "
+    std::printf("PASS terrain smudges: sparse base restore, RLE/raw, retained foreground removal, pan/reverse/clip, ring resets, "
         "full/dirty/cell, 2x2 removal, depth, order, shroud and replay on %s.\n", argv[1]);
     return 0;
 }

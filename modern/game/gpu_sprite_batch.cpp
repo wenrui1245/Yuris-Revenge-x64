@@ -145,8 +145,37 @@ struct SpriteTables {
     std::vector<unsigned short> values;
 };
 
+// The last successful tactical copy established identical CPU pixels. Keep
+// only subsequent CPU damage to either surface. Deferred draws do not change
+// either base until Replay. Unknown borrows abandon the equality guarantee.
+struct TerrainBase {
+    const Surface* tile{};
+    const Surface* composite{};
+    ScenePlaneDamage damage;
+    ScenePlanePatches patches;
+
+    bool Tracks(const Surface* surface) const
+    {
+        return tile && (surface == tile || surface == composite);
+    }
+
+    void Begin(const TerrainHistory& history)
+    {
+        tile = history.tile;
+        composite = history.composite;
+        if (!tile) return;
+        if (tile->Is_Locked() || composite->Is_Locked()) {
+            tile = nullptr;
+            return;
+        }
+        damage = {};
+        patches.SetSize(tile->Get_Width(), tile->Get_Height());
+    }
+};
+
 struct FrozenScene;
 struct Batch {
+    TerrainBase base;
     TerrainHistory terrain;
     bool reusingTerrain = false;
     Point2D pan{0, 0};
@@ -365,8 +394,20 @@ bool Overlaps(const Coverage<FirstRow>& first, const Coverage<SecondRow>& second
     return Scene_Coverage_Overlaps(first.bounds, first.rows, second.bounds, second.rows);
 }
 
+void Damage_Terrain_Base(const Surface* surface, const Rect& rect)
+{
+    auto& base = batch.base;
+    if (!base.Tracks(surface)) return;
+    const auto area = Intersect(rect, batch.terrain.view);
+    if (area.Is_Valid()) {
+        base.patches.Add(base.damage, {unsigned(area.X), unsigned(area.Y),
+            unsigned(area.X + area.Width), unsigned(area.Y + area.Height)});
+    }
+}
+
 void Clear_Batch()
 {
+    batch.base.tile = nullptr;
     batch.terrain = {};
     batch.reusingTerrain = false;
     batch.pan = {0, 0};
@@ -803,6 +844,8 @@ unsigned short Resolve_Color(const SpriteRasterCommand& command, const std::vect
 
 void Replay(const PendingDraw& pending)
 {
+    Damage_Terrain_Base(pending.dest, Bounds(pending.command));
+    if (pending.copy) Damage_Terrain_Base(pending.copy, Bounds_On(pending, pending.copy));
     const auto& command = pending.command;
     if (Is_Depth_Line(command.mode)) {
         if (command.mode == SceneRasterMode::RgbMultiplyingLine) {
@@ -1905,6 +1948,7 @@ SpriteAccessScope::SpriteAccessScope(Surface* dest, const Rect& destRect,
     if (copyingSidebarHud && dest == VisibleSurface && source == SidebarSurface) return;
     if (copyScope && copyScope->tracksCopies &&
         dest == copyScope->dest && source == copyScope->source) return;
+    Damage_Terrain_Base(dest, destRect);
     if (source) Materialize(source, sourceRect, "SpriteAccessScope.source");
     Materialize(dest, &destRect, !source ? "SpriteAccessScope.draw" :
         source == SidebarSurface ? "SpriteAccessScope.sidebar" :
@@ -1914,6 +1958,8 @@ SpriteAccessScope::SpriteAccessScope(Surface* dest, const Rect& destRect,
 TerrainAccessScope::TerrainAccessScope(Surface* dest, const TerrainDiamond& diamond)
     : locks(dest)
 {
+    const auto& r = diamond.bounds;
+    Damage_Terrain_Base(dest, {r.x, r.y, r.width, r.height});
     const Coverage<TerrainDiamondRow> coverage{diamond.bounds, diamond.rows.data()};
     Materialize(dest, &coverage, "TerrainAccessScope");
 }
@@ -2016,6 +2062,7 @@ bool Begin_Terrain_Frame(const Rect& view, bool full)
 
 void Invalidate_Terrain_Frame() noexcept
 {
+    batch.base.tile = nullptr;
     batch.terrain.tile = nullptr;
 }
 
@@ -2024,6 +2071,7 @@ bool Pan_Terrain_Frame(const Rect& destRect, const Rect& sourceRect)
     if (!batch.frameActive || !batch.reusingTerrain ||
         !Contains(batch.terrain.view, destRect) || !Contains(batch.terrain.view, sourceRect)) return false;
     auto* dest = CompositeSurface;
+    batch.base.tile = nullptr;
     // Resolve just the draws crossing the clip edge while their original
     // depth and alpha rows are still valid. Completely hidden draws retire.
     SpriteCopyScope copy(dest, destRect, TileSurface, sourceRect);
@@ -2144,6 +2192,26 @@ static bool Copy_Visible_Rows(Surface* dest, const Rect& destRect, const Surface
     return in != nullptr;
 }
 
+bool SpriteCopyScope::Copy_Terrain_Base()
+{
+    const auto& base = batch.base;
+    if (!tracksCopies || !batch.reusingTerrain || source != base.tile || dest != base.composite ||
+        source != TileSurface || dest != CompositeSurface || batch.pan.X || batch.pan.Y ||
+        sourceRect != destRect || sourceRect != batch.terrain.view ||
+        source->Is_Locked() || dest->Is_Locked()) return false;
+    if (!base.damage.right) return true;
+
+    // One restore per retained background. Visit only occupied buckets (at
+    // most 64) when their combined area beats one blit, never scan the view.
+    bool ok = true;
+    const auto restore = [&](ScenePlaneRect box) {
+        const Rect area(int(box.left), int(box.top), int(box.right - box.left), int(box.bottom - box.top));
+        if (ok) ok = dest->Blit_From(area, *source, area);
+    };
+    if (!base.patches.SubmitSparse(base.damage, restore)) restore(base.damage);
+    return ok;
+}
+
 bool SpriteCopyScope::Copy_Visible_Base()
 {
     if (!tracksCopies || dest != VisibleSurface || source != CompositeSurface ||
@@ -2200,6 +2268,7 @@ void SpriteCopyScope::Commit()
         dest->Bytes_Per_Pixel() == 2 && source->Bytes_Per_Pixel() == 2 &&
         Contains(DepthBuffer->Get_Bounds(), sourceRect) && Contains(AlphaBuffer->Get_Bounds(), sourceRect);
     if (background) batch.terrain.Save(batch, source, dest, sourceRect);
+    else Damage_Terrain_Base(dest, destRect);
     for (auto& pending : batch.pending) {
         if (pending.dest != source || !Contains(sourceRect, Bounds(pending.command))) {
             if (background) batch.terrain.tile = nullptr;
@@ -2210,6 +2279,7 @@ void SpriteCopyScope::Commit()
         pending.copyX = pending.command.x + destRect.X - sourceRect.X;
         pending.copyY = pending.command.y + destRect.Y - sourceRect.Y;
     }
+    if (background) batch.base.Begin(batch.terrain);
 }
 
 SpritePresentScope::SpritePresentScope(const Surface* surface)
@@ -2224,6 +2294,7 @@ SpritePresentScope::~SpritePresentScope()
 
 void Release_Sprite_Device() noexcept
 {
+    batch.base.tile = nullptr;
     batch.checkedDevice.Reset();
     batch.device = nullptr;
     batch.context = nullptr;
@@ -2364,6 +2435,7 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
 void Forget_Sprite_Surface(const Surface* surface)
 {
     if (!Scene_Enabled()) return;
+    if (batch.base.Tracks(surface)) batch.base.tile = nullptr;
     if (surface == batch.terrain.tile || surface == batch.terrain.composite) batch.terrain = {};
     const SpritePresentScope guard(surface);
     if (radarSource.surface == surface) radarSource = {};
@@ -2441,6 +2513,7 @@ static bool Requires_Access(const Surface* surface)
 void Flush_Before_Surface_Access(const Surface* surface)
 {
     if (!Requires_Access(surface)) return;
+    if (batch.base.Tracks(surface)) batch.base.tile = nullptr;
     if (surfaceWork) ++surfaceWork->lock.calls;
     Materialize(surface, nullptr, "DSurface.Lock");
 }
@@ -2451,6 +2524,7 @@ void* Lock_Sprite_Pixel(const Surface& surface, const Point2D& point)
     if (!Requires_Access(&surface) || !surface.Get_Rect().Is_Point_Within(point)) return surface.Lock(point);
     const Rect area(point.X, point.Y, 1, 1);
     const SpriteLockScope suppress(&surface);
+    Damage_Terrain_Base(&surface, area);
     Materialize(&surface, &area, "XSurface.pixel");
     return surface.Lock(point);
 }
@@ -3120,6 +3194,7 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
 
 void Flush_Sprite_Batch()
 {
+    batch.base.tile = nullptr;
     batch.terrain = {};
     batch.reusingTerrain = false;
     Materialize_Radar_Gradients();

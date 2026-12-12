@@ -1110,7 +1110,7 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 	if (drawpass == DRAW_PASS_BACKGROUND || drawpass == DRAW_PASS_FULL) {
 #if defined(YR_X64_DX11)
 		YR::Display::SpriteCopyScope copy(LogicalSurface, TacticalRect, TileSurface, TacticalRect);
-		if (LogicalSurface->Blit_From(TacticalRect, *TileSurface, TacticalRect)) copy.Commit();
+		if (copy.Copy_Terrain_Base() || LogicalSurface->Blit_From(TacticalRect, *TileSurface, TacticalRect)) copy.Commit();
 #else
 		LogicalSurface->Blit_From(TacticalRect, *TileSurface, TacticalRect);
 #endif

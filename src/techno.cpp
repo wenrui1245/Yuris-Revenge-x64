@@ -7260,6 +7260,9 @@ SurfaceRegion TechnoClass::Techno_Render_Voxel_Shadow(VoxelDataStruct const & vo
 	Matrix3D mtx3;
 	Matrix3D mtx2 = matrix * Matrix3D(voxeldata.MotLib->Get_Layer_Matrix(layer_index, 0));
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const BOOL previousZBuffer = VoxelDrawSystem::EnableZBuffer;
+#endif
 	if (Techno_Type_Class()->UseBuffer) {
 		VoxelDrawSystem::EnableZBuffer = 1;
 	}
@@ -7278,9 +7281,14 @@ SurfaceRegion TechnoClass::Techno_Render_Voxel_Shadow(VoxelDataStruct const & vo
 		Blit_Block(*LogicalSurface, *NormalDrawer, *VoxelDrawSystem::Get_Surface(), region.Bounds, region.Point + point, cliprect, NULL, NormalDrawer->Blitter_From_Flags(flags), Get_Z_Adjust(), Get_Z_Gradient());
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A cached body may skip Techno_Render_Voxel_Object entirely.
+	VoxelDrawSystem::EnableZBuffer = previousZBuffer;
+#else
 	if (Techno_Type_Class()->UseBuffer) {
 		VoxelDrawSystem::EnableZBuffer = 1;
 	}
+#endif
 
 	return(region);
 }

@@ -313,6 +313,50 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
     return Check_Submission(device, context, raster, blank, expected, 1);
 }
 
+bool Check_Shadow_Z_State(HouseClass& owner)
+{
+    UnitTypeClass type("DX11ZTEST");
+    BuildingTypeClass buildingType("DX11ZBLD");
+    if (!Load_Part(type.Voxel, "HTNK.VXL", "HTNK.HVA")
+        || !Load_Part(buildingType.AuxVoxel, "HTNKTUR.VXL", "HTNKTUR.HVA")) return false;
+    type.UseBuffer = true;
+    type.NoShadow = false;
+    Vehicle unit(type, owner);
+    BuildingClass building;
+    building.Class = &buildingType;
+    building.House = &owner;
+    building.Cloak = UNCLOAKED;
+    building.PositionCoord = unit.PositionCoord;
+    const auto matrix = Get_Isometric_View_Matrix();
+    const Point2D point(45, 37);
+    const auto body = [&] {
+        unit.Draw_Voxel(type.Voxel, 0, 0, &type.VoxelIndex, Area, point, matrix, 1000, 0, SHAPE_NORMAL);
+    };
+    const auto miss = [&](int key) {
+        unit.Techno_Draw_Voxel_Shadow(type.Voxel, 0, key, &type.ShadowVoxelIndex, Area, point,
+            matrix, true, nullptr, 0, 0);
+    };
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    body();
+    const auto* original = type.VoxelIndex[0];
+    if (!original || VoxelDrawSystem::EnableZBuffer) return false;
+    VoxelDrawSystem::Enable_ZBuffer();
+    miss(1);
+    if (!type.ShadowVoxelIndex[1] || !VoxelDrawSystem::EnableZBuffer) return false;
+    VoxelDrawSystem::Disable_ZBuffer();
+    miss(0);
+    body(); // A hot body does not run the renderer that normally clears Z.
+    if (!type.ShadowVoxelIndex[0] || VoxelDrawSystem::EnableZBuffer || type.VoxelIndex[0] != original) return false;
+    batch.frameActive = true;
+    building.Draw_Voxel(buildingType.AuxVoxel, 0, -1, nullptr, Area, point, matrix, 1000, 0, SHAPE_NORMAL);
+    const bool queued = batch.pending.size() == 1 && batch.pending.front().voxel;
+    Flush_Sprite_Batch();
+    batch.frameActive = false;
+    Clear_Batch();
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    return queued;
+}
+
 bool Check_Full_Batch(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, Vehicle& unit)
 {
     // Fill the batch with complete projections. The next cold draw must
@@ -588,6 +632,11 @@ int main(int argc, char** argv)
     HouseClass owner(country);
     owner.Scheme = ColorSchemes.Count() - 1;
     PlayerPtr = &owner;
+    if (!Check_Shadow_Z_State(owner)) {
+        std::fputs("UseBuffer shadow miss leaked Z state across a cached body or blocked the next VXL draw\n", stderr);
+        return 1;
+    }
+    std::printf("PASS %s: UseBuffer shadow restores both Z states across a hot body and the next direct draw.\n", argv[1]);
     type.IsTurretEquipped = true;
     type.NoShadow = true;
     type.TurretOffset = 24;

@@ -38,6 +38,7 @@ extern "C" {
 #include <string>
 
 extern const char Keys[];
+LRESULT CALLBACK Windows_Procedure(HWND, UINT, WPARAM, LPARAM);
 void __fastcall Darken_Surface(Surface*, bool);
 extern int VideoModeWidth, VideoModeHeight;
 extern bool DAT_00B0FBE0;
@@ -276,11 +277,26 @@ void Check_Front_End_Copy(Dx11Driver driver)
     Update_Visible_Surface(true, HiddenSurface);
     Compare_Pixels(size, 0, false, pixel);
 
+    // Exercise the game's actual WM_PAINT source, including a nested paint
+    // while a read-only client holds the primary. No OS input or visible HWND.
+    Check(WindowPresentation::GameWindow.Attach(MainWindow, size, Present_Game_Frame, &display), "attach paint");
+    const auto busyPaint = [&] {
+        const Rect unchanged(0, 0, 0, 0);
+        Check(primary->Lock() != nullptr, "borrow before paint");
+        framePending.store(false);
+        Windows_Procedure(MainWindow, WM_PAINT, 0, 0);
+        Check(primary->Unlock_Region(&unchanged) && framePending.load(), "busy paint requests retry");
+    };
+    busyPaint();
+    expect({});
+    Compare_Pixels(scaled, 0, false, pixel);
     display.gpuMenu = true;
     Check(Begin_Game_Page(PageType::Startup, size.cx, size.cy), "front end startup");
     gamePage.background.Box(0, 0, size.cx, size.cy, Base);
     Check(Show_Game_Page(), "cover front end");
+    busyPaint();
     Compare_Pixels(scaled, 0, false, [](POINT) { return Base; });
+    Check(gamePage.visible, "busy paint must not retire a page");
     Update_Visible_Surface(false, HiddenSurface);
     expect(FrameDamage::Unchanged_Copy());
     Compare_Pixels(size, 0, false, pixel);
@@ -292,6 +308,7 @@ void Check_Front_End_Copy(Dx11Driver driver)
     const auto second = pixel({697, 501}) ^ 0x07e0;
     Check(hidden->Fill_Rect(Rect(71, 53, 1, 1), edit), "first hidden edit");
     Update_Visible_Surface(false, HiddenSurface);
+    busyPaint();
     Request_Cursor_Present();
     Check(hidden->Fill_Rect(Rect(697, 501, 1, 1), second), "second hidden edit");
     Update_Visible_Surface(true, HiddenSurface);
@@ -300,6 +317,16 @@ void Check_Front_End_Copy(Dx11Driver driver)
         return p.x == 71 && p.y == 53 ? edit : p.x == 697 && p.y == 501 ? second : pixel(p);
     };
     Compare_Pixels(scaled, 0, false, changed);
+    // Once the consumer ran, an unsuccessful release is still unsafe.
+    Check(!Present_Game_Frame(&display, MainWindow, size, [](const auto& consume) {
+        Check(Read_Window_Frame(consume), "consume before failed release");
+        return false;
+    }).cx, "reject failed release");
+    busyPaint();
+    expect(FrameDamage::Full());
+    Compare_Pixels(size, 0, false, changed);
+    WindowPresentation::GameWindow.Detach(MainWindow);
+    std::puts("PASS WM_PAINT retry: retained MIX, page, sparse edits and failed release.");
     Check(SUCCEEDED(display.presenter.Initialize(MainWindow, driver)), "replace front end device");
     Update_Visible_Surface(false, HiddenSurface);
     expect(FrameDamage::Unchanged_Copy());

@@ -281,7 +281,13 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                 game.lastCursorFailure = overlay;
             }
         });
-        return read ? result : S_FALSE;
+        if (read) return result;
+        // A busy mouse mutex or locked primary refused the borrow before
+        // Take_For_Paint. Retry without overwriting queued writes or closing
+        // a covering page. A failed release after consumption is different.
+        if (logical.cx) baseDirty.Invalidate();
+        Request_Cursor_Present();
+        return FAILED(result) ? result : S_FALSE;
     };
 
     // Resizing, swap-chain Present and device recovery run without either

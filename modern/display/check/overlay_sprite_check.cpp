@@ -12,6 +12,7 @@
 #include "display.h"
 #include "dsurface.h"
 #include "globals.h"
+#include "isotype.h"
 #include "lightcon.h"
 #include "msanim.h"
 #include "rules.h"
@@ -125,9 +126,11 @@ bool Read_Composite(Pixels& frame)
 }
 
 enum class Pass { Full, Dirty, Pan };
+enum class LayerToCheck { Overlay, CliffShadow };
 
-bool Run(ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical, Pass pass)
+bool Run(ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical, Pass pass, LayerToCheck layer)
 {
+    const bool cliff = layer == LayerToCheck::CliffShadow;
     const bool dirty = pass == Pass::Dirty;
     const bool pan = pass == Pass::Pan;
     const int bodyX = pan ? 0 : dirty ? 14 : 12;
@@ -150,19 +153,23 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical,
         AlphaBuffer->Set(AlphaBuffer->Get_Buffer_Offset({16, 10}), 1, 255);
         LogicalSurface = TileSurface;
         batch.frameActive = attempt != 0;
-        tactical.Render_Overlays(strip, RECT_NONE, pass == Pass::Full);
+        const auto render = [&] {
+            if (cliff) tactical.Render_Tile_Shadows(strip, RECT_NONE, pass == Pass::Full);
+            else tactical.Render_Overlays(strip, RECT_NONE, pass == Pass::Full);
+        };
+        render();
         // A second redraw with no intervening Z clear must not darken the shadow twice.
-        if (pass == Pass::Full) tactical.Render_Overlays(RECT_NONE, RECT_NONE, true);
-        const auto draws = pass == Pass::Full ? 4u : 2u;
+        if (pass == Pass::Full) render();
+        const auto draws = (pass == Pass::Full ? 2u : 1u) * (cliff ? 1u : 2u);
         if (batch.pending.size() != (attempt ? draws : 0u)) {
-            std::fprintf(stderr, "Overlay pass %d queued %zu draws on attempt %d.\n",
-                static_cast<int>(pass), batch.pending.size(), attempt);
+            std::fprintf(stderr, "%s pass %d queued %zu draws on attempt %d.\n",
+                cliff ? "Cliff" : "Overlay", static_cast<int>(pass), batch.pending.size(), attempt);
             return false;
         }
         if (attempt) {
             const auto& body = batch.pending[0].command;
-            const auto& shadow = batch.pending[1].command;
-            if (body.mode != SceneRasterMode::LitSprite || shadow.mode != SceneRasterMode::ShadowSprite ||
+            const auto& shadow = batch.pending[cliff ? 0 : 1].command;
+            if ((!cliff && body.mode != SceneRasterMode::LitSprite) || shadow.mode != SceneRasterMode::ShadowSprite ||
                 !body.depthWrite || !shadow.depthWrite || body.x != bodyX || body.y != bodyY ||
                 (pass != Pass::Full && batch.rows[body.firstRow].leadSkip != 2)) {
                 std::fprintf(stderr, "Unexpected overlay command order, depth or clipping at (%d,%d).\n", body.x, body.y);
@@ -185,9 +192,10 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical,
     const int row = 10 * Width;
     const int overlap = row + (pan ? 1 : 15);
     const unsigned shaded = (Background >> 1) & 0x7bef;
+    const int shadePixel = cliff ? overlap : overlap + 3;
     if ((cpu[overlap] & 0xffffu) == Background || (cpu[overlap] >> 16) == 0xffffu ||
-        (cpu[overlap + 3] & 0xffffu) != shaded || (cpu[overlap + 3] >> 16) == 0xffffu) {
-        std::fprintf(stderr, "Overlay did not exercise color and shadow at %08X, %08X.\n", cpu[overlap], cpu[overlap + 3]);
+        (cpu[shadePixel] & 0xffffu) != shaded || (cpu[shadePixel] >> 16) == 0xffffu) {
+        std::fprintf(stderr, "Expected color and shadow coverage at %08X, %08X.\n", cpu[overlap], cpu[shadePixel]);
         return false;
     }
     if (dirty && ((cpu[row + 12] & 0xffffu) != Background || (cpu[9 * Width + 15] & 0xffffu) != Background))
@@ -244,9 +252,30 @@ int main(int argc, char** argv)
     tactical.TacPixelX = rect.X - 12;
     tactical.TacPixelY = rect.Y - 9;
 
-    const bool ok = Run(*device.Get(), *context.Get(), tactical, Pass::Full)
-        && Run(*device.Get(), *context.Get(), tactical, Pass::Dirty)
-        && Run(*device.Get(), *context.Get(), tactical, Pass::Pan);
+    const auto check = [&](LayerToCheck layer) {
+        return Run(*device.Get(), *context.Get(), tactical, Pass::Full, layer)
+            && Run(*device.Get(), *context.Get(), tactical, Pass::Dirty, layer)
+            && Run(*device.Get(), *context.Get(), tactical, Pass::Pan, layer);
+    };
+    const bool overlays = check(LayerToCheck::Overlay);
+
+    // Register only the clear tile and the cliff under test. Art index 20 casts frame 1 at (30, 30).
+    IsometricTileTypeClass clear(ISOTILE_CLEAR, 0, 0, "CLEAR");
+    IsometricTileTypeClass cliff(static_cast<IsometricTileType>(20), 0, 0, "CLIFF");
+    IsometricTileTypeClass::ClearTile = static_cast<IsometricTileType>(IsometricTileTypes.ID(&clear));
+    IsometricTileTypeClass::ShadowCasterTiles[0] = ISOTILE_CLEAR;
+    IsometricTileTypeClass::CellShadowShapes = &shape.file;
+    cliff.IsShadowCaster = true;
+    cell.ITType = static_cast<IsometricTileType>(IsometricTileTypes.ID(&cliff));
+    cell.SubTile = 0;
+    cell.Height = 4;
+    TileDrawers.Add(&drawer);
+    // Match the overlay's projected bounds to exercise the same dirty rectangle and pan strip.
+    tactical.TacPixelX = rect.X - 12 + 30;
+    tactical.TacPixelY = rect.Y - 9 - 30;
+    const bool ok = overlays && check(LayerToCheck::CliffShadow);
+    TileDrawers.Delete(&drawer);
+    IsometricTileTypeClass::CellShadowShapes = nullptr;
     batch.frameActive = false;
     Clear_Batch();
     published.commands.clear();
@@ -258,6 +287,6 @@ int main(int argc, char** argv)
     DepthBuffer = nullptr;
     AlphaBuffer = nullptr;
     if (!ok) return 1;
-    std::printf("PASS: Overlay bodies and shadows, equal Z, dirty clipping, scrolling and replay match CPU RGB565/Z on %s.\n", argv[1]);
+    std::printf("PASS: Overlays and cliff shadows, equal Z, dirty clipping, scrolling and replay match CPU RGB565/Z on %s.\n", argv[1]);
     return 0;
 }

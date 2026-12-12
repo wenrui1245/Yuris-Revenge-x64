@@ -518,6 +518,9 @@ void Tactical::Render_Tiles(Rect const & xpanrect, Rect const & ypanrect, bool f
 // FUNCTION: GAMEMD 0x006D3040
 void Tactical::Render_Tile_Shadows(Rect const & xpanrect, Rect const & ypanrect, bool fullredraw)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::SpriteBatchScope sprites(TileSurface);
+#endif
 	// Redraw the view or the strips exposed by panning.
 	if (fullredraw) {
 		Draw_Tile_Shadows(TacticalRect, TacticalRect);

@@ -1089,10 +1089,20 @@ void SessionClass::Read_Scenario_Descriptions(void)
 				name = &block.cFileName[0];
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (stricmp(block.cFileName, "MISSIONSMD.PKT")) {
+#else
 			if (stricmp(name, "MISSIONSMD.PKT")) {
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				INIClass packet;
+				CCFileClass packetFile(block.cFileName);
+				if (packet.Load(packetFile, false)) Add_Missions(Scenarios, packet, name_buffer);
+#else
 				file.Set_Name(name);
 				ini.Load(file, false);
 				Add_Missions(Scenarios, ini, name_buffer);
+#endif
 			}
 		}
 

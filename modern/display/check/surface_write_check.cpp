@@ -16,9 +16,8 @@ const Rect Area(0, 0, Width, Height);
 constexpr unsigned short Base = 0x3165, Depth = 0x4321;
 using Colors = std::array<unsigned short, Width * Height>;
 
-bool Check_GPU(ID3D11Device& device, ID3D11DeviceContext& context, const Colors& expected)
+bool Check_GPU(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& context, const Colors& expected)
 {
-    Dx11SpriteRaster raster;
     ComPtr<ID3D11Resource> resource;
     {
         SpriteLockScope inspect(VisibleSurface);
@@ -72,9 +71,36 @@ bool Check_Frame(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& t
         CHECK(copy.Copy_Visible_Base());
         copy.Commit();
     }
-    CHECK(published.commands.size() == count && Check_GPU(device, context, expected));
+    Dx11SpriteRaster raster, restored;
+    CHECK(published.commands.size() == count && Check_GPU(raster, device, context, expected));
     Release_Sprite_Device();
-    CHECK(Check_GPU(device, context, expected));
+    CHECK(Check_GPU(restored, device, context, expected));
+    if (published.commands.front().paletteOffset) {
+        // Reject an invalid phase, a wrapped uint numerator and an oversized
+        // horizontal read before dispatching any commands.
+        SpriteLockScope inspect(&visible);
+        const auto* pixels = visible.Lock();
+        CHECK(pixels);
+        const auto original = published.commands.front();
+        auto image = original;
+        const SpriteRasterInput invalid{Width, Height, {}, {}, {&image, 1}, published.rows,
+            published.bytes, published.tables, {}, {pixels, std::size_t(visible.Stride()), published.depth, published.alpha}};
+        image.baseZ = image.paletteOffset;
+        CHECK(!restored.Render(device, context, invalid));
+        image = original;
+        image.shadeOffset = UINT_MAX;
+        CHECK(!restored.Render(device, context, invalid));
+        image = original;
+        image.shadeOffset *= 2;
+        CHECK(!restored.Render(device, context, invalid));
+
+        Dx11Presenter unavailable;
+        long result = S_OK;
+        Rgb565FrameView frame{pixels, Width, Height, std::size_t(visible.Stride())};
+        CHECK(!Try_Present_Sprites(unavailable, frame, true, result) && FAILED(result) &&
+            published.commands.empty() && frame.pixels == pixels &&
+            !std::memcmp(pixels, expected.data(), sizeof(expected)) && visible.Unlock());
+    }
     CHECK(Check_Colors(visible, expected) && published.commands.empty());
     CHECK(Check_Colors(target, expected) && batch.pending.empty());
     return true;
@@ -166,6 +192,11 @@ bool Scaling(ID3D11Device& device, ID3D11DeviceContext& context)
             batch.rows[0].rleOffset == batch.rows[5].rleOffset);
         CHECK(out.Blit_From({3, 2, 29, 17}, {-4, -2, 37, 20}, image,
             {2, 1, 13, 11}, {-2, -1, 15, 14}, true));
+        if (capture) {
+            const auto& cmd = batch.pending.back().command;
+            CHECK(cmd.shadeOffset == 15 && cmd.paletteOffset == 37 && cmd.baseZ == 1);
+            CHECK(batch.rows[cmd.firstRow].rleSize == 22 && cmd.width == 28);
+        }
         CHECK(out.Blit_From({4, 21, 11, 7}, {-2, -1, 13, 8}, image,
             {0, 0, 17, 13}, {0, 0, 17, 13}));
         CHECK(out.Blit_From({43, 4, 18, 15}, out, {41, 2, 13, 17}, true));
@@ -199,11 +230,12 @@ bool Scaling(ID3D11Device& device, ID3D11DeviceContext& context)
     return true;
 }
 
-bool Check_Phases()
+bool Check_Phases(ID3D11Device& device, ID3D11DeviceContext& context)
 {
-    DSurface target(Width, Height), reference(Width, Height), source(19, 15);
+    DSurface target(Width, Height), reference(Width, Height), source(19, 15), visible(Width, Height);
     CompositeSurface = &target;
-    VisibleSurface = nullptr;
+    VisibleSurface = &visible;
+    Dx11SpriteRaster raster;
     auto* raw = static_cast<unsigned short*>(source.Lock());
     CHECK(raw && source.Unlock());
     for (int i = 0; i < 19 * 15; ++i) raw[i] = i % 4 ? i : 0;
@@ -220,16 +252,26 @@ bool Check_Phases()
         batch.frameActive = true;
         CHECK(target.Blit_From(clip, dst, source, src, part, i & 1) == expected);
         CHECK(!m.work.scale.calls && !m.work.blit.calls);
-        hits += !batch.pending.empty();
-        Flush_Sprite_Batch();
-        const SpriteLockScope inspect(&target, &reference);
-        const auto* a = target.Lock();
+        Colors colors;
         const auto* b = reference.Lock();
-        CHECK(a && b && !std::memcmp(a, b, sizeof(Colors)));
-        CHECK(target.Unlock() && reference.Unlock());
+        CHECK(b);
+        std::memcpy(colors.data(), b, sizeof(colors));
+        CHECK(reference.Unlock());
+        if (!batch.pending.empty()) {
+            ++hits;
+            {
+                SpriteCopyScope copy(&visible, Area, &target, Area);
+                CHECK(copy.Copy_Visible_Base());
+                copy.Commit();
+            }
+            CHECK(published.commands.size() == 1 && Check_GPU(raster, device, context, colors));
+        }
+        Flush_Sprite_Batch();
+        const SpriteLockScope inspect(&target);
+        CHECK(Check_Colors(target, colors));
     }
-    std::printf("384 clipped sampling phases, %u queued draws, all pixels match software\n", hits);
-    return hits > 200;
+    std::printf("384 clipped sampling phases, %u GPU readbacks and 384 replays match software\n", hits);
+    return hits == 315;
 }
 
 bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
@@ -239,7 +281,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     CHECK(depth.Fill(Depth));
     DepthBuffer = &depth;
     AlphaBuffer = &alpha;
-    const bool ok = Copies(device, context) && Scaling(device, context) && Check_Phases();
+    const bool ok = Copies(device, context) && Scaling(device, context) && Check_Phases(device, context);
     batch.frameActive = false;
     Clear_Batch();
     VisibleSurface = CompositeSurface = nullptr;

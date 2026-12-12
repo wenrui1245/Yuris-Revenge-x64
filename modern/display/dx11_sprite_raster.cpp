@@ -412,7 +412,10 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
                     uint3 result = (((packed & masks) * command.tint) >> 8u) & masks;
                     color = result.x | result.y | result.z;
                 } else if (command.mode == HudImageMode) {
-                    uint address = data.rleOffset + (column - x) * 2u;
+                    uint sourceX = column - x;
+                    if (command.paletteOffset != 0u)
+                        sourceX = (sourceX * command.shadeOffset + uint(command.baseZ)) / command.paletteOffset;
+                    uint address = data.rleOffset + sourceX * 2u;
                     color = ReadByte(address) | (ReadByte(address + 1u) << 8u);
                     if (command.tint != 0u && color == 0u) continue;
                 } else if (command.mode == GlyphMode) {
@@ -1177,7 +1180,8 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
         const bool isGlyph = command.mode == SceneRasterMode::GlyphMask;
         const bool isIndexed = command.mode == SceneRasterMode::IndexedSprite;
         const bool isImage = command.mode == SceneRasterMode::HudImage;
-        if (isImage && (command.depthWrite || command.tint > 1)) return false;
+        const unsigned imageBytes = isImage ? Hud_Image_Row_Bytes(command) : 0;
+        if (isImage && (!imageBytes || command.depthWrite || command.tint > 1)) return false;
         const bool warp = Is_Warp(command.mode);
         if ((isSpotlight || isGlyph || isIndexed || warp) && command.depthWrite != 0) return false;
         if (isGlyph && command.tint > 0xffffu) return false;
@@ -1235,7 +1239,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
             if (rawEffect && (row.pixelCount != row.rleSize || command.depthWrite)) return false;
             if ((isSpotlight || isIndexed || rawEffect) && (row.rleSize != static_cast<unsigned>(command.width)
                 || row.depthOffset != SpriteRasterRow::FlatDepth || row.leadSkip != 0)) return false;
-            if (isImage && (row.rleSize != 2u * command.width || row.depthOffset != SpriteRasterRow::FlatDepth ||
+            if (isImage && (row.rleSize != imageBytes || row.depthOffset != SpriteRasterRow::FlatDepth ||
                 row.leadSkip != 0)) return false;
             if (isGlyph && (row.leadSkip > 7 || row.depthOffset != SpriteRasterRow::FlatDepth ||
                 row.rleSize != (static_cast<unsigned>(command.width) + row.leadSkip + 7u) / 8u)) return false;

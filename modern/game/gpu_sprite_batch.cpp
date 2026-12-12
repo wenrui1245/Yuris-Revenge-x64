@@ -940,7 +940,14 @@ void Replay_Mask_Row(unsigned short* dest, const unsigned char* bytes, const Spr
     }
     auto* mask = bytes + row.rleOffset;
     if (command.mode == SceneRasterMode::HudImage) {
-        if (!command.tint) std::memcpy(dest, mask, row.rleSize);
+        if (command.paletteOffset) {
+            // CPU read or submit failure. Match the shader's clipped phase.
+            for (int x = 0; x < command.width; ++x) {
+                const unsigned at = 2u * ((x * command.shadeOffset + unsigned(command.baseZ)) / command.paletteOffset);
+                const unsigned short color = mask[at] | (mask[at + 1] << 8);
+                if (!command.tint || color) dest[x] = color;
+            }
+        } else if (!command.tint) std::memcpy(dest, mask, row.rleSize);
         else for (int x = 0; x < command.width; ++x) {
             const unsigned short color = mask[2*x] | (mask[2*x+1] << 8);
             if (color) dest[x] = color;

@@ -44,48 +44,43 @@ struct SurfaceSampleStep {
 };
 
 struct SurfaceScale {
-    SurfaceSampleStep x, y;
+    unsigned sourceWidth, destWidth, phase;
+    SurfaceSampleStep y;
 };
 
-static bool Append_Scaled_Rows(const HudShapeDraw& draw, SurfaceScale scale)
+static void Append_Scaled_Rows(const HudShapeDraw& draw, SurfaceSampleStep step, unsigned size)
 {
-    // HudImage addresses one packed RGB565 row per output line. Repeated
-    // lines share the same bytes on the GPU and in software replay. Only
-    // horizontal resampling requires packing individual source samples.
-    const unsigned size = 2u * draw.dest.Width;
+    // One descriptor per output line. Copy each sampled source span once,
+    // even on enlarged images. The shader owns all horizontal addressing.
     const auto* src = draw.pixels;
     unsigned offset = 0;
     for (int y = 0; y < draw.dest.Height; ++y) {
-        const unsigned rows = y ? scale.y.Advance() : 0;
+        const unsigned rows = y ? step.Advance() : 0;
         if (!y || rows) {
             src += std::size_t(rows) * draw.sourceStride;
-            if (scale.x.whole == 1 && !scale.x.fraction) {
-                offset = Store_Bytes(src, size);
-            } else {
-                const auto words = batch.bytes.size();
-                offset = unsigned(words * sizeof(unsigned));
-                batch.bytes.resize(words + (size + 3u) / 4u);
-                auto* out = reinterpret_cast<unsigned char*>(batch.bytes.data() + words);
-                auto step = scale.x;
-                unsigned sample = 0;
-                for (unsigned x = 0; x < size; x += 2) {
-                    std::memcpy(out + x, src + 2u * sample, 2);
-                    sample += step.Advance();
-                }
-            }
+            offset = Store_Bytes(src, size);
         }
         batch.rows.push_back({offset, size, SpriteRasterRow::FlatDepth});
     }
-    return true;
 }
 
 static bool Queue_Surface_Image(Surface& dest, const Rect& target, const Surface& source,
     const Rect& samples, bool transparent, const SurfaceScale* scale)
 {
     const auto rows = std::size_t((std::min)(target.Height, samples.Height));
-    const auto words = rows * ((unsigned(target.Width) + 1u) / 2u);
+    const auto words = rows * ((unsigned(samples.Width) + 1u) / 2u);
     if (batch.bytes.size() + words > UINT_MAX / sizeof(unsigned) ||
         batch.rows.size() + target.Height > UINT_MAX / sizeof(SpriteRasterRow)) return false;
+    HudShapeDraw draw{target, nullptr, nullptr, source.Stride(), 0, 0,
+        SceneRasterMode::HudImage, transparent ? 1u : 0u};
+    auto command = Hud_Shape_Command(draw, 0, 0, 0);
+    if (scale && scale->sourceWidth != scale->destWidth) {
+        command.shadeOffset = scale->sourceWidth;
+        command.paletteOffset = scale->destWidth;
+        command.baseZ = int(scale->phase);
+    }
+    const unsigned size = Hud_Image_Row_Bytes(command);
+    if (!size || size != 2u * samples.Width) return false;
 
     // Resolve the read only. Overlapping self-copies also sample the old
     // pixels before any destination write. The batch owns every clipped row.
@@ -101,14 +96,12 @@ static bool Queue_Surface_Image(Surface& dest, const Rect& target, const Surface
     }
     BatchAppend append;
     try {
-        const HudShapeDraw draw{target, pixels, nullptr, source.Stride(), 0, 0,
-            SceneRasterMode::HudImage, transparent ? 1u : 0u};
-        if (scale ? Append_Scaled_Rows(draw, *scale) :
-            Append_Hud_Shape_Rows(draw, Store_Bytes, [](auto row) { batch.rows.push_back(row); })) {
-            const auto command = Hud_Shape_Command(draw, append.firstRow, 0, 0);
-            batch.pending.push_back({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
-            append.committed = true;
-        }
+        draw.pixels = pixels;
+        command.firstRow = append.firstRow;
+        if (scale) Append_Scaled_Rows(draw, scale->y, size);
+        else Append_Hud_Shape_Rows(draw, Store_Bytes, [](auto row) { batch.rows.push_back(row); });
+        batch.pending.push_back({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
+        append.committed = true;
     } catch (const std::bad_alloc&) {
         // BatchAppend restores the packet before the regular blit retries.
     }
@@ -133,8 +126,9 @@ bool Try_Queue_Scaled_Copy(Surface& dest, const Rect& target, const Surface& sou
 {
     if (!Can_Snapshot_Surface(dest, source) || !destRect.Is_Valid() || !sourceRect.Is_Valid() ||
         !Contains(dest.Get_Rect(), target) || !Contains(source.Get_Rect(), samples)) return false;
-    const SurfaceScale scale{{unsigned(sourceRect.Width), unsigned(destRect.Width), unsigned(skipped.X)},
+    const auto phase = std::uint64_t(skipped.X) * sourceRect.Width % destRect.Width;
+    const SurfaceScale scale{unsigned(sourceRect.Width), unsigned(destRect.Width), unsigned(phase),
         {unsigned(sourceRect.Height), unsigned(destRect.Height), unsigned(skipped.Y)}};
-    if (!scale.x.Fits(target.Width, samples.Width) || !scale.y.Fits(target.Height, samples.Height)) return false;
+    if (!scale.y.Fits(target.Height, samples.Height)) return false;
     return Queue_Surface_Image(dest, target, source, samples, transparent, &scale);
 }

@@ -18,7 +18,8 @@ $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/D
 Push-Location -LiteralPath $out
 try {
     # The fixture includes the production batch for queue and replay assertions.
-    $sources = "$PSScriptRoot/surface_write_check.cpp", "$repo/src/xsurface.cpp", "$repo/src/dsurface.cpp"
+    $sources = "$PSScriptRoot/surface_write_check.cpp", "$repo/src/xsurface.cpp", "$repo/src/dsurface.cpp",
+        "$repo/modern/display/dx11_sprite_raster.cpp"
     & cl.exe @flags @sources
     if ($LASTEXITCODE) { throw 'Surface write compilation failed.' }
     $local = $sources | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) + '.obj' }

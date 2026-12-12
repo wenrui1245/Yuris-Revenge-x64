@@ -117,6 +117,23 @@ inline bool Is_Hud_Art(const SpriteRasterCommand& c)
         (c.mode == SceneRasterMode::IndexedSprite || c.mode == SceneRasterMode::LitSprite || Is_Blend(c.mode));
 }
 
+// HudImage has no palette, lighting or Z. For horizontal stretches these
+// fields hold the original source width, destination width and remainder
+// at the clipped left edge. A direct image has both widths zero.
+inline unsigned Hud_Image_Row_Bytes(const SpriteRasterCommand& image)
+{
+    if (image.width <= 0) return 0;
+    const unsigned src = image.shadeOffset, dst = image.paletteOffset;
+    if (!dst) return src ? 0 : 2u * image.width;
+    if (!src || unsigned(image.width) > dst || unsigned(image.baseZ) >= dst) return 0;
+    // SM5 uses uint arithmetic. Bound the last numerator and its byte span
+    // before dispatch, even if a huge logical image was clipped to a few pixels.
+    const auto last = std::uint64_t(image.width - 1) * src + unsigned(image.baseZ);
+    if (last > UINT32_MAX) return 0;
+    const auto count = last / dst + 1;
+    return count <= UINT32_MAX / 2 ? unsigned(count * 2) : 0;
+}
+
 struct SpriteRasterRow {
     static constexpr unsigned FlatDepth = 0xffffffffu;
 

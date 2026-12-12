@@ -13,6 +13,10 @@
 #error Use an x64 compiler for this check.
 #endif
 
+namespace YR::Display {
+void Set_Scene_Upload_Check(void (*observer)(bool alpha, unsigned bytes) noexcept) noexcept;
+}
+
 namespace {
 
 using Microsoft::WRL::ComPtr;
@@ -242,6 +246,178 @@ int Check_Spotlight(ID3D11Device& device, ID3D11DeviceContext& context)
     return 0;
 }
 
+std::array<std::size_t, 2> sceneUploadBytes{};
+std::array<unsigned, 2> sceneUploadCalls{};
+
+void Count_Scene_Upload(bool alpha, unsigned bytes) noexcept
+{
+    sceneUploadBytes[alpha] += bytes;
+    ++sceneUploadCalls[alpha];
+}
+
+int Compare_Scene_Increment(ID3D11Device& device, ID3D11DeviceContext& context,
+    ID3D11ShaderResourceView& view, const SpriteRasterInput& input, std::span<const unsigned> expected)
+{
+    ComPtr<ID3D11Resource> resource;
+    view.GetResource(resource.GetAddressOf());
+    ComPtr<ID3D11Buffer> buffer;
+    HRESULT result = resource.As(&buffer);
+    if (FAILED(result)) return Fail("Get packed incremental scene buffer", result);
+
+    D3D11_BUFFER_DESC desc{};
+    buffer->GetDesc(&desc);
+    if (desc.ByteWidth < expected.size_bytes()) return Fail("Packed incremental scene buffer is too small");
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.MiscFlags = 0;
+    desc.StructureByteStride = 0;
+    ComPtr<ID3D11Buffer> staging;
+    result = device.CreateBuffer(&desc, nullptr, staging.GetAddressOf());
+    if (FAILED(result)) return Fail("Create incremental scene diagnostic buffer", result);
+    context.CopyResource(staging.Get(), buffer.Get());
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    result = context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+    if (FAILED(result)) return Fail("Read back incremental scene pixels", result);
+    const auto* actual = static_cast<const unsigned*>(mapped.pData);
+    int code = 0;
+    for (unsigned i = 0; i < expected.size(); ++i) {
+        if (actual[i] == expected[i]) continue;
+        std::fprintf(stderr, "Incremental scene mismatch at (%u,%u): expected %08X, observed %08X\n",
+            i % input.width, i / input.width, expected[i], actual[i]);
+        code = 1;
+        break;
+    }
+    context.Unmap(staging.Get(), 0);
+    return code;
+}
+
+int Check_Scene_Increment(ID3D11Device& device, ID3D11DeviceContext& context, bool warp)
+{
+    constexpr unsigned width = 128;
+    constexpr unsigned height = 96;
+    constexpr unsigned primary = 5 * width + 3;
+    constexpr unsigned secondary = 79 * width + 105;
+    constexpr auto packed = [](unsigned depth, unsigned color) { return (depth << 16) | color; };
+    constexpr std::size_t planeBytes = width * height * sizeof(unsigned);
+    std::array<unsigned, width * height> pixels;
+    for (unsigned i = 0; i < pixels.size(); ++i) {
+        pixels[i] = packed(300 + i % 64, 0x0020 + (i * 37) % 0xffdf);
+    }
+    std::array<unsigned, pixels.size()> alpha{};
+    std::array commands{
+        SpriteRasterCommand{3, 5, 1, 1, 0, 0, 256, 0, 0},
+        SpriteRasterCommand{105, 79, 1, 1, 2, 0, 256, 0, 0},
+    };
+    constexpr SpriteRasterCommand light{3, 5, 1, 1, 3, 0, 0, 0, 0, SceneRasterMode::Spotlight, 0};
+    constexpr std::array rows{
+        SpriteRasterRow{0, 1, SpriteRasterRow::FlatDepth, 100},
+        SpriteRasterRow{1, 1, SpriteRasterRow::FlatDepth, 200},
+        SpriteRasterRow{0, 1, SpriteRasterRow::FlatDepth, 150},
+        SpriteRasterRow{2, 1, SpriteRasterRow::FlatDepth},
+    };
+    constexpr std::array bytes{0x0201u};
+    std::array<unsigned, 768> tables{};
+    tables[17] = 256;
+    tables[257] = 0xf800;
+    tables[258] = 0x07e0;
+    tables[514] = 0x001f;
+
+    Dx11SpriteRaster raster;
+    SpriteRasterInput input{width, height, pixels, alpha, commands, rows, bytes, tables};
+    auto expected = pixels;
+    auto render = [&](const char* stage, ID3D11Device& owner, ID3D11DeviceContext& immediate) {
+        sceneUploadBytes = {};
+        sceneUploadCalls = {};
+        Set_Scene_Upload_Check(Count_Scene_Upload);
+        auto* view = raster.Render(owner, immediate, input);
+        Set_Scene_Upload_Check(nullptr);
+        std::printf("Scene increment %s: base %zu bytes (%u calls), alpha %zu bytes (%u calls)\n", stage,
+            sceneUploadBytes[0], sceneUploadCalls[0], sceneUploadBytes[1], sceneUploadCalls[1]);
+        if (!view) return Fail("Render incremental scene");
+        return Compare_Scene_Increment(owner, immediate, *view, input, expected);
+    };
+    auto check = [&](const char* stage, std::size_t baseBytes, std::size_t alphaBytes) {
+        if (render(stage, device, context)) return 1;
+        if (sceneUploadBytes != std::array{baseBytes, alphaBytes}) return Fail("Unexpected scene upload size");
+        return 0;
+    };
+
+    expected[primary] = packed(100, 0xf800);
+    expected[secondary] = packed(150, 0xf800);
+    if (check("initial", planeBytes, planeBytes) || check("unchanged", 0, 0)) return 1;
+
+    // Remove the second sprite and let a farther sprite replace the nearer first one.
+    input.commands = std::span(commands).first(1);
+    commands[0].firstRow = 1;
+    expected[primary] = packed(200, 0x07e0);
+    expected[secondary] = pixels[secondary];
+    if (check("removed and replaced commands", 0, 0)) return 1;
+
+    constexpr unsigned dirtyRows = 32;
+    for (unsigned y = 16; y < 16 + dirtyRows; ++y) {
+        for (unsigned x = 20; x < 23; ++x) {
+            const unsigned i = y * width + x;
+            pixels[i] ^= 0x07e0;
+        }
+    }
+    pixels[primary] = packed(50, pixels[primary] & 0xffffu);
+    expected = pixels;
+    if (render("local color and depth changes", device, context)) return 1;
+    if (!sceneUploadBytes[0] || sceneUploadBytes[0] > planeBytes / 2 || sceneUploadBytes[1]
+        || sceneUploadCalls[0] >= dirtyRows) return Fail("Local base changes should use grouped partial uploads");
+
+    pixels[primary] = packed(350, pixels[primary] & 0xffffu);
+    expected[primary] = packed(200, 0x07e0);
+    if (check("depth only", sizeof(unsigned), 0)) return 1;
+
+    alpha[primary] = 17;
+    expected[primary] = packed(200, 0x001f);
+    if (check("alpha only", 0, sizeof(unsigned))) return 1;
+
+    // A zero-mask spotlight exercises a valid scene with no alpha input.
+    input.commands = std::span(&light, 1);
+    input.alpha = {};
+    expected = pixels;
+    if (check("alpha absent", 0, 0)) return 1;
+
+    input.commands = std::span(commands).first(1);
+    input.alpha = alpha;
+    expected[primary] = packed(200, 0x001f);
+    if (check("alpha reappears", 0, planeBytes)) return 1;
+
+    // Keep the area fixed so the old buffers can be reused even though the layout has changed.
+    input.width = height;
+    input.height = width;
+    expected = pixels;
+    expected[5 * input.width + 3] = packed(200, 0x07e0);
+    if (check("dimensions changed", planeBytes, planeBytes)) return 1;
+
+    const auto validPixels = input.pixels;
+    input.pixels = validPixels.first(validPixels.size() - 1);
+    sceneUploadBytes = {};
+    sceneUploadCalls = {};
+    Set_Scene_Upload_Check(Count_Scene_Upload);
+    auto* rejected = raster.Render(device, context, input);
+    Set_Scene_Upload_Check(nullptr);
+    if (rejected || sceneUploadCalls[0] || sceneUploadCalls[1]) return Fail("Reject incomplete scene without uploading");
+    input.pixels = validPixels;
+    if (check("recovery after invalid input", 0, 0)) return 1;
+
+    ComPtr<ID3D11Device> otherDevice;
+    ComPtr<ID3D11DeviceContext> otherContext;
+    const HRESULT result = D3D11CreateDevice(nullptr, warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE,
+        nullptr, D3D11_CREATE_DEVICE_SINGLETHREADED, nullptr, 0, D3D11_SDK_VERSION,
+        otherDevice.GetAddressOf(), nullptr, otherContext.GetAddressOf());
+    if (FAILED(result)) return Fail("Create replacement scene device", result);
+    if (render("device replacement", *otherDevice.Get(), *otherContext.Get())) return 1;
+    if (sceneUploadBytes != std::array{planeBytes, planeBytes}) return Fail("Rebuild both scene planes on device change");
+
+    std::puts("Incremental scene RGB565 and depth comparisons passed.");
+    return 0;
+}
+
 int CheckSpritePresentation(Dx11Presenter& presenter, Rgb565FrameView input)
 {
     constexpr std::array<unsigned, 6> pixels{0xfffff800, 0xffff07e0, 0xffff001f,
@@ -367,7 +543,8 @@ int main(int argc, char** argv)
     if (FAILED(result)) return Fail("Initialize frame renderer", result);
     if (device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0 &&
         (Check_Read_Only_Depth(renderer, *device.Get(), *context.Get())
-            || Check_Spotlight(*device.Get(), *context.Get()))) return 1;
+            || Check_Spotlight(*device.Get(), *context.Get())
+            || Check_Scene_Increment(*device.Get(), *context.Get(), warp))) return 1;
     result = renderer.Upload(*device.Get(), *context.Get(), view);
     if (FAILED(result)) return Fail("Upload RGB565 with padded pitch", result);
     source.fill(0);

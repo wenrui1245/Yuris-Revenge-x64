@@ -10,6 +10,8 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <cstring>
+#include <iterator>
 #include <limits>
 #include <new>
 #include <utility>
@@ -293,6 +295,57 @@ void UploadBuffer(ID3D11DeviceContext& context, ID3D11Buffer& buffer, UINT offse
     context.UpdateSubresource(&buffer, 0, &box, data, 0, 0);
 }
 
+#ifndef YR_MODERN_BUILD
+// Standalone presenter checks observe the bytes actually passed to UpdateSubresource.
+thread_local void (*sceneUploadCheck)(bool alpha, unsigned bytes) noexcept = nullptr;
+#endif
+
+void UploadScenePlane(ID3D11DeviceContext& context, ID3D11Buffer& buffer,
+    std::span<const unsigned> pixels, std::span<unsigned> cached, bool valid, [[maybe_unused]] bool isAlpha)
+{
+    const auto upload = [&](UINT first, UINT end) {
+        const auto changed = pixels.subspan(first, end - first);
+        const auto bytes = static_cast<UINT>(changed.size_bytes());
+        UploadBuffer(context, buffer, first * sizeof(unsigned), changed.data(), bytes);
+        std::copy(changed.begin(), changed.end(), cached.begin() + first);
+#ifndef YR_MODERN_BUILD
+        if (sceneUploadCheck) sceneUploadCheck(isAlpha, bytes);
+#endif
+    };
+
+    const auto count = static_cast<UINT>(pixels.size());
+    if (!valid) {
+        upload(0, count);
+        return;
+    }
+
+    // Bound the number of updates even when changes are scattered across many rows.
+    // Trim unchanged ends and merge touching ranges across chunk boundaries.
+    constexpr UINT MaxUpdates = 32;
+    constexpr UINT MinChunkPixels = 4096;
+    const auto chunk = (std::max)(MinChunkPixels, RoundUpGroups(count, MaxUpdates));
+    UINT pendingFirst = 0;
+    UINT pendingEnd = 0;
+    for (UINT first = 0; first < count; first += chunk) {
+        const auto end = (std::min)(first + chunk, count);
+        const auto* source = pixels.data() + first;
+        const auto* known = cached.data() + first;
+        const auto length = end - first;
+        if (std::memcmp(source, known, length * sizeof(unsigned)) == 0) continue;
+
+        const auto* changed = std::mismatch(source, source + length, known).first;
+        const auto changedEnd = std::mismatch(std::make_reverse_iterator(source + length),
+            std::make_reverse_iterator(changed), std::make_reverse_iterator(known + length)).first.base();
+        const auto rangeFirst = static_cast<UINT>(changed - pixels.data());
+        if (rangeFirst != pendingEnd) {
+            if (pendingFirst != pendingEnd) upload(pendingFirst, pendingEnd);
+            pendingFirst = rangeFirst;
+        }
+        pendingEnd = static_cast<UINT>(changedEnd - pixels.data());
+    }
+    if (pendingFirst != pendingEnd) upload(pendingFirst, pendingEnd);
+}
+
 template<class T>
 constexpr bool FitsBuffer(std::span<const T> elements)
 {
@@ -403,6 +456,13 @@ bool IsValid(const SpriteRasterInput& input)
 
 } // namespace
 
+#ifndef YR_MODERN_BUILD
+void Set_Scene_Upload_Check(void (*observer)(bool alpha, unsigned bytes) noexcept) noexcept
+{
+    sceneUploadCheck = observer;
+}
+#endif
+
 struct Dx11SpriteRaster::State {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11ComputeShader> shader;
@@ -417,6 +477,11 @@ struct Dx11SpriteRaster::State {
     std::vector<CommandBin> cpuBins;
     std::vector<unsigned> cpuBinIndices;
     Dx11VoxelRaster voxels;
+    std::vector<unsigned> cachedPixels;
+    std::vector<unsigned> cachedAlpha;
+    UINT sceneWidth = 0;
+    UINT sceneHeight = 0;
+    ComPtr<ID3D11Buffer> sceneBase;
     ComPtr<ID3D11Buffer> colorDepth;
     ComPtr<ID3D11UnorderedAccessView> colorDepthView;
     ComPtr<ID3D11ShaderResourceView> sceneView;
@@ -481,6 +546,11 @@ struct Dx11SpriteRaster::State {
             return false;
         }
 
+        ComPtr<ID3D11Buffer> nextBase;
+        if (FAILED(device->CreateBuffer(&desc, nullptr, nextBase.GetAddressOf()))) return false;
+
+        cachedPixels.clear();
+        sceneBase = std::move(nextBase);
         colorDepth = std::move(nextColor);
         colorDepthView = std::move(nextView);
         sceneView = std::move(nextScene);
@@ -496,14 +566,44 @@ struct Dx11SpriteRaster::State {
             return false;
         }
         const auto elements = static_cast<UINT>(input.pixels.size());
-        return EnsureTarget(elements)
-            && alpha.Ensure(*device.Get(), static_cast<UINT>(input.alpha.size()), sizeof(unsigned))
-            && commands.Ensure(*device.Get(), static_cast<UINT>(input.commands.size()), sizeof(SpriteRasterCommand))
+        if (!EnsureTarget(elements)) return false;
+        const auto alphaCapacity = alpha.capacity;
+        if (!alpha.Ensure(*device.Get(), static_cast<UINT>(input.alpha.size()), sizeof(unsigned))) return false;
+        if (alpha.capacity != alphaCapacity) cachedAlpha.clear();
+        return commands.Ensure(*device.Get(), static_cast<UINT>(input.commands.size()), sizeof(SpriteRasterCommand))
             && rows.Ensure(*device.Get(), static_cast<UINT>(input.rows.size()), sizeof(SpriteRasterRow))
             && bytes.Ensure(*device.Get(), static_cast<UINT>(input.bytes.size()), sizeof(unsigned), true)
             && tables.Ensure(*device.Get(), static_cast<UINT>(input.tables.size()), sizeof(unsigned))
             && bins.Ensure(*device.Get(), static_cast<UINT>(cpuBins.size()), sizeof(CommandBin))
             && binIndices.Ensure(*device.Get(), static_cast<UINT>(cpuBinIndices.size()), sizeof(unsigned));
+    }
+
+    bool RestoreScene(ID3D11DeviceContext& context, const SpriteRasterInput& input)
+    {
+        const bool sameDimensions = sceneWidth == input.width && sceneHeight == input.height;
+        const bool validBase = sameDimensions && cachedPixels.size() == input.pixels.size();
+        const bool validAlpha = sameDimensions && cachedAlpha.size() == input.alpha.size();
+        try {
+            cachedPixels.resize(input.pixels.size());
+            cachedAlpha.resize(input.alpha.size());
+        } catch (const std::bad_alloc&) {
+            cachedPixels.clear();
+            cachedAlpha.clear();
+            return false;
+        }
+
+        UploadScenePlane(context, *sceneBase.Get(), input.pixels, cachedPixels, validBase, false);
+        if (!input.alpha.empty()) {
+            UploadScenePlane(context, *alpha.buffer.Get(), input.alpha, cachedAlpha, validAlpha, true);
+        }
+        sceneWidth = input.width;
+        sceneHeight = input.height;
+
+        // Restore the entire active scene in one GPU copy. Commands can disappear or move
+        // independently of changes to the uploaded base, and untouched pixels still need the base.
+        const D3D11_BOX box{0, 0, 0, static_cast<UINT>(input.pixels.size_bytes()), 1, 1};
+        context.CopySubresourceRegion(colorDepth.Get(), 0, 0, 0, 0, sceneBase.Get(), 0, &box);
+        return true;
     }
 };
 
@@ -539,11 +639,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
         if (!projected) return nullptr;
     }
 
-    const auto targetBytes = static_cast<UINT>(input.pixels.size_bytes());
-    UploadBuffer(context, *batch.colorDepth.Get(), 0, input.pixels.data(), targetBytes);
-    if (!input.alpha.empty()) {
-        UploadBuffer(context, *batch.alpha.buffer.Get(), 0, input.alpha.data(), targetBytes);
-    }
+    if (!batch.RestoreScene(context, input)) return nullptr;
     UploadBuffer(context, *batch.commands.buffer.Get(), 0, input.commands.data(), static_cast<UINT>(input.commands.size_bytes()));
     UploadBuffer(context, *batch.rows.buffer.Get(), 0, input.rows.data(), static_cast<UINT>(input.rows.size_bytes()));
     if (!input.bytes.empty()) {

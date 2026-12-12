@@ -93,6 +93,11 @@ bool Try_Replace_Menu_Backdrop(Surface& target, const Surface& source, const Rec
 inline FrameDamage Copy_Menu_Frame(Surface& target, const Surface& source, bool frontEnd,
     const Rect& to, const Rect& from, const Rect* panelTo = nullptr, const Rect* panelFrom = nullptr)
 {
+    // The pause dialog publishes its entire alternate page on the first
+    // paint. Only that opaque replacement can skip reading the old scene.
+    // Partial controls and two-piece animations still need the other pixels.
+    if (!frontEnd && !panelTo && !panelFrom && to == from &&
+        Try_Replace_Menu_Backdrop(target, source, to)) return FrameDamage::Full();
     auto* visible = frontEnd ? dynamic_cast<DSurface*>(&target) : nullptr;
     const bool bounded = visible && &target != &source && !target.Is_Locked()
         && !target.Is_Direct_Draw() && !source.Is_Direct_Draw()

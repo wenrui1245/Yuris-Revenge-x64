@@ -3539,13 +3539,21 @@ bool Lock_Menu_Frame_Surface(const Surface& surface)
 bool Try_Replace_Menu_Backdrop(Surface& target, const Surface& source, const Rect& area)
 {
     if (batch.frameActive || published.surface != &target || &target != VisibleSurface ||
-        &source != HiddenSurface || &target == &source || !Requires_Access(&target) || !Requires_Access(&source) ||
+        (&source != HiddenSurface && &source != AlternateSurface) || &target == &source ||
+        !Requires_Access(&target) || !Requires_Access(&source) ||
         typeid(target) != typeid(DSurface) || typeid(source) != typeid(DSurface) ||
         !static_cast<DSurface&>(target).Uses_Window_Presentation() ||
-        target.Is_Direct_Draw() || source.Is_Direct_Draw() || !area.Is_Valid() ||
-        area != target.Get_Rect() || area != source.Get_Rect()) return false;
+        target.Is_Direct_Draw() || source.Is_Direct_Draw() || !area.Is_Valid()) return false;
+    const auto screen = target.Get_Rect();
+    if (source.Get_Rect() != screen) return false;
+    // The owner-draw union can include a child outside the page. Prove
+    // full replacement with the same clipping rule used for the actual blit.
+    if (area != screen) {
+        auto to = area, from = area;
+        if (!XSurface::Clip_Software_Copy(to, screen, screen, from, screen, screen) || to != screen) return false;
+    }
 
-    // The primary and hidden page are independent packed RGB565 allocations.
+    // The primary and menu page are independent packed RGB565 allocations.
     // A reader must see either the intact scene or the complete new page.
     const SpritePresentScope guard(&target);
     if (!guard || published.surface != &target || published.commands.empty() ||
@@ -3561,8 +3569,8 @@ bool Try_Replace_Menu_Backdrop(Surface& target, const Surface& source, const Rec
     }
     // Comparing against the raw primary would miss differences hidden by
     // GPU draws. Write every pixel and invalidate the entire window instead.
-    std::memcpy(out, in, std::size_t(target.Stride()) * area.Height);
-    if (surfaceWork) surfaceWork->blit.Add(area.Width, area.Height);
+    std::memcpy(out, in, std::size_t(target.Stride()) * screen.Height);
+    if (surfaceWork) surfaceWork->blit.Add(screen.Width, screen.Height);
     batch.visible.source = nullptr;
     published.window.active = false;
     published.surface = nullptr;

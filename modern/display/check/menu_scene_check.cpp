@@ -111,6 +111,45 @@ bool Check_Exit(ID3D11Device& device, ID3D11DeviceContext& context)
     return true;
 }
 
+bool Check_Pause(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    DSurface menu(Width, Height);
+    AlternateSurface = &menu;
+    CHECK(menu.Fill(0) && menu.Put_Pixel({Width - 1, Height - 1}, Ground));
+    // A pointer obtained before entering the dialog must see the writes
+    // immediately, even if the caller keeps it beyond Unlock.
+    auto* escaped = static_cast<unsigned short*>(VisibleSurface->Lock());
+    CHECK(escaped && VisibleSurface->Unlock());
+    Pixels expected;
+    CHECK(Publish_World(device, context, expected));
+    CHECK(menu.Lock() && !Try_Replace_Menu_Backdrop(*VisibleSurface, menu, Area) && menu.Unlock());
+    CHECK(published.commands.size() == 1 && Check_GPU(device, context, expected));
+    for (const Rect area : {Area, Rect(-1, -2, Width + 3, Height + 4)}) {
+        const auto damage = Copy_Menu_Frame(*VisibleSurface, menu, false, area, area);
+        expected.fill(0);
+        expected.back() = Ground;
+        CHECK(damage.edges == UINT64_MAX && !std::memcmp(escaped, expected.data(), sizeof(expected)));
+        CHECK(published.commands.empty() && published.alpha.empty() && Check_CPU(expected));
+        CHECK(!menu.Is_Locked() && !VisibleSurface->Is_Locked());
+        // Cancel and resume. Neither the menu nor a stale color mapping
+        // may reappear when the next world frame is published.
+        CHECK(Publish_World(device, context, expected));
+    }
+
+    // A real partial paint must retain the battlefield everywhere else.
+    const Rect part(6, 3, 13, 7);
+    Copy_Menu_Frame(*VisibleSurface, menu, false, part, part);
+    for (int y = part.Y; y < part.Y + part.Height; ++y)
+        std::fill_n(expected.data() + y * Width + part.X, part.Width, 0);
+    CHECK(Check_CPU(expected) && published.commands.empty());
+    CHECK(Publish_World(device, context, expected));
+    CHECK(Check_CPU(expected) && published.commands.empty());
+    escaped[0] = 0xdead;
+    CHECK(VisibleSurface->Get_Pixel({0, 0}) == 0xdead);
+    AlternateSurface = nullptr;
+    return true;
+}
+
 bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
 {
     DSurface world(Width, Height), visible(Width, Height);
@@ -123,7 +162,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     VisibleSurface = &visible;
     visible.Set_As_Window_Surface();
     Options.IsSidebarOnRight = true;
-    const bool ok = Check_Exit(device, context);
+    const bool ok = Check_Exit(device, context) && Check_Pause(device, context);
     Clear_Batch();
     VisibleSurface = CompositeSurface = nullptr;
     DepthBuffer = nullptr;
@@ -148,6 +187,6 @@ int main(int argc, char** argv)
     DestroyWindow(MainWindow);
     MainWindow = nullptr;
     if (!ok) return 1;
-    std::printf("PASS %s: cancelled, complete and partial shell replacement, RGB565/Z.\n", argv[1]);
+    std::printf("PASS %s: exit and pause, full and partial copies, cancel, resume and CPU replay, RGB565/Z.\n", argv[1]);
     return 0;
 }

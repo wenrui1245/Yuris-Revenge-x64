@@ -15,7 +15,12 @@ using Microsoft::WRL::ComPtr;
 
 constexpr char FrameShader[] = R"(
 Texture2D<float> frame : register(t0);
-SamplerState nearestSampler : register(s0);
+cbuffer FrameViewport : register(b0) {
+    uint2 frameSize;
+    uint2 viewportOrigin;
+    uint2 viewportSize;
+    uint2 padding;
+};
 struct Vertex {
     float4 position : SV_POSITION;
     float2 uv : TEXCOORD0;
@@ -27,8 +32,12 @@ Vertex VS(uint id : SV_VertexID) {
     return output;
 }
 float4 PS(Vertex input) : SV_TARGET {
-    // Point-sampled R16_UNORM carries the complete RGB565 word.
-    uint color = (uint)(frame.Sample(nearestSampler, input.uv) * 65535.0f + 0.5f);
+    // Match the exact pixel-center mapping used by UI cutouts and sprite
+    // scenes. Hardware point samplers round differently near texel edges.
+    uint2 pixel = uint2(input.position.xy) - viewportOrigin;
+    if (any(frameSize != viewportSize))
+        pixel = ((pixel * 2u + 1u) * frameSize) / (viewportSize * 2u);
+    uint color = (uint)(frame.Load(int3(pixel, 0)) * 65535.0f + 0.5f);
     uint red = color >> 11;
     uint green = (color >> 5) & 63u;
     uint blue = color & 31u;
@@ -121,13 +130,11 @@ HRESULT Dx11FrameRenderer::Initialize(ID3D11Device& device)
         nullptr, pixelShader.GetAddressOf());
     if (FAILED(result)) return result;
 
-    D3D11_SAMPLER_DESC desc{};
-    desc.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
-    desc.AddressU = desc.AddressV = desc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-    desc.MaxAnisotropy = 1;
-    desc.ComparisonFunc = D3D11_COMPARISON_NEVER;
-    desc.MaxLOD = D3D11_FLOAT32_MAX;
-    result = device.CreateSamplerState(&desc, sampler.GetAddressOf());
+    D3D11_BUFFER_DESC viewportDesc{};
+    viewportDesc.ByteWidth = sizeof(SceneViewportConstants);
+    viewportDesc.Usage = D3D11_USAGE_DEFAULT;
+    viewportDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    result = device.CreateBuffer(&viewportDesc, nullptr, spriteDimensions.GetAddressOf());
     if (FAILED(result)) return result;
 
     // The normal presenter supports feature level 10. The indexed scene shader
@@ -135,19 +142,12 @@ HRESULT Dx11FrameRenderer::Initialize(ID3D11Device& device)
     if (device.GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0) {
         ComPtr<ID3DBlob> spriteCode;
         ComPtr<ID3D11PixelShader> spriteShader;
-        ComPtr<ID3D11Buffer> viewportBuffer;
-        D3D11_BUFFER_DESC viewportDesc{};
-        viewportDesc.ByteWidth = sizeof(SceneViewportConstants);
-        viewportDesc.Usage = D3D11_USAGE_DEFAULT;
-        viewportDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (SUCCEEDED(D3DCompile(SpriteSceneShader, sizeof(SpriteSceneShader) - 1, "DX11 sprite scene",
                 nullptr, nullptr, "PS", "ps_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0,
                 spriteCode.GetAddressOf(), nullptr))
             && SUCCEEDED(device.CreatePixelShader(spriteCode->GetBufferPointer(),
-                spriteCode->GetBufferSize(), nullptr, spriteShader.GetAddressOf()))
-            && SUCCEEDED(device.CreateBuffer(&viewportDesc, nullptr, viewportBuffer.GetAddressOf()))) {
+                spriteCode->GetBufferSize(), nullptr, spriteShader.GetAddressOf()))) {
             spritePixelShader = std::move(spriteShader);
-            spriteDimensions = std::move(viewportBuffer);
         }
     }
     return S_OK;
@@ -229,13 +229,20 @@ bool Dx11FrameRenderer::Draw(ID3D11DeviceContext& context, ID3D11RenderTargetVie
     if (!frameView || !width || !height) return false;
 
     const auto viewport = FitViewport(width, height, frameWidth, frameHeight);
+    const SceneViewportConstants constants{
+        frameWidth, frameHeight,
+        static_cast<UINT>(viewport.TopLeftX), static_cast<UINT>(viewport.TopLeftY),
+        static_cast<UINT>(viewport.Width), static_cast<UINT>(viewport.Height), {},
+    };
+    context.UpdateSubresource(spriteDimensions.Get(), 0, nullptr, &constants, 0, 0);
     PrepareDraw(context, target, viewport, vertexShader.Get());
     context.PSSetShader(pixelShader.Get(), nullptr, 0);
     auto* input = frameView.Get();
-    auto* filter = sampler.Get();
     context.PSSetShaderResources(0, 1, &input);
-    context.PSSetSamplers(0, 1, &filter);
+    context.PSSetConstantBuffers(0, 1, spriteDimensions.GetAddressOf());
     context.Draw(3, 0);
+    ID3D11Buffer* nullBuffer = nullptr;
+    context.PSSetConstantBuffers(0, 1, &nullBuffer);
     return true;
 }
 

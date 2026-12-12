@@ -7,7 +7,8 @@
 
 namespace YR::Display {
 
-class Dx11PagePanels {
+template<size_t Capacity>
+class PagePanelSet {
 public:
     HWND Owner() const { return visible ? owner : nullptr; }
 
@@ -149,12 +150,12 @@ private:
     }
 
     HWND owner{};
-    static_assert(unsigned(PanelSlot::Count) <= 64);
+    static_assert(Capacity > 0 && Capacity <= 64);
     unsigned selected{};
     std::uint64_t visible{};
     PageCommands commands;
     Dx11Page shared;
-    std::array<Item, unsigned(PanelSlot::Count)> items{};
+    std::array<Item, Capacity> items{};
     Microsoft::WRL::ComPtr<ID3D11Buffer> geometry;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> shader;
     static constexpr char Source[] = R"(
@@ -179,5 +180,7 @@ float4 PS(float4 position : SV_POSITION) : SV_TARGET {
 }
 )";
 };
+
+using Dx11PagePanels = PagePanelSet<unsigned(PanelSlot::Count)>;
 
 } // namespace YR::Display

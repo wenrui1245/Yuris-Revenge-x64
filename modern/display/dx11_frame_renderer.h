@@ -24,7 +24,6 @@ private:
     Microsoft::WRL::ComPtr<ID3D11PixelShader> pixelShader;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> spritePixelShader;
     Microsoft::WRL::ComPtr<ID3D11Buffer> spriteDimensions;
-    Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> frameTexture;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> frameView;
     UINT frameWidth = 0;

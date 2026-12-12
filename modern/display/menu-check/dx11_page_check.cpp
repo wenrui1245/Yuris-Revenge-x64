@@ -15,6 +15,7 @@
 #include "pk.h"
 #include "ramfile.h"
 #include "game/gpu_page_art.h"
+#include "game/gpu_pause_art.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -98,12 +99,115 @@ void Compare(ID3D11Device& device, ID3D11DeviceContext& gpu, Dx11Page& layer,
     gpu.Unmap(staging.Get(), 0);
 }
 
+template<class Draw>
+void Compare_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, Surface& expected,
+    const unsigned short* base, const RECT (&cover)[2], Draw draw)
+{
+    Dx11FrameRenderer frame;
+    constexpr SIZE logical{800, 600}, client{1251, 793};
+    Check(SUCCEEDED(frame.Initialize(device)) && SUCCEEDED(frame.Upload(device, gpu, {base, 800, 600, 1600})),
+        "panel frame");
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = client.cx;
+    desc.Height = client.cy;
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> target, staging;
+    ComPtr<ID3D11RenderTargetView> view;
+    Check(SUCCEEDED(device.CreateTexture2D(&desc, nullptr, target.GetAddressOf()))
+        && SUCCEEDED(device.CreateRenderTargetView(target.Get(), nullptr, view.GetAddressOf())), "target");
+    Check(frame.Draw(gpu, *view.Get(), client.cx, client.cy) && draw(client, logical), "panel owner");
+    desc.BindFlags = 0;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    Check(SUCCEEDED(device.CreateTexture2D(&desc, nullptr, staging.GetAddressOf())), "panel staging");
+    gpu.OMSetRenderTargets(0, nullptr, nullptr);
+    gpu.CopyResource(staging.Get(), target.Get());
+    D3D11_MAPPED_SUBRESOURCE out{};
+    Check(SUCCEEDED(gpu.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &out)), "panel readback");
+    const auto* src = static_cast<const unsigned short*>(expected.Lock());
+    const auto vp = WindowPresentation::Fit_Viewport(client, logical);
+    for (int y = 0; y < client.cy; ++y) {
+        const auto* row = reinterpret_cast<const unsigned*>(static_cast<const unsigned char*>(out.pData) + out.RowPitch * y);
+        for (int x = 0; x < client.cx; ++x) {
+            auto p = WindowPresentation::Map_Viewport_Point(vp, logical, {x, y});
+            unsigned c = !p.inside ? 0 : PtInRect(cover, p.logical) || PtInRect(cover + 1, p.logical)
+                ? 0x3926 : src[p.logical.y * 800 + p.logical.x];
+            unsigned r = c >> 11, g = (c >> 5) & 63, b = c & 31;
+            unsigned rgba = 0xff000000 | ((b << 3 | b >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (r << 3 | r >> 2);
+            if (row[x] != rgba) {
+                std::fprintf(stderr, "panel %d,%d GPU %08x expected %08x\n", x, y, row[x], rgba);
+                std::exit(3);
+            }
+        }
+    }
+    expected.Unlock();
+    gpu.Unmap(staging.Get(), 0);
+}
+
+void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& drawer,
+    SHPStruct* bg, SHPStruct* msg)
+{
+    Check(Pause_Dialog(IDD_OPT_CTRL_SP) && Pause_Dialog(IDD_OPT_CTRL_MP) && Pause_Dialog(IDD_MISSION_ABORT)
+        && Pause_Dialog(IDD_MISSION_LOAD) && Pause_Dialog(IDD_MISSION_DELETE) && Pause_Dialog(IDD_MISSION_SAVE)
+        && !Pause_Dialog(IDD_MAIN_MENU) && Confirmation_Dialog(288) && Confirmation_Dialog(289)
+        && Confirmation_Dialog(IDD_MSGBOX_1), "pause dialog selection");
+    PagePanelSet<1> pause, modal;
+    const HWND parent = reinterpret_cast<HWND>(11), popup = reinterpret_cast<HWND>(12);
+    const PauseRegion region{{0, 0, 632, 568}, {117, 73, 519, 439}};
+    const PauseRegion confirmation{{174, 137, 625, 463}, {225, 193, 614, 455}};
+    const RECT none[2]{}, cover[2]{confirmation.bounds, {}};
+    DSurface cache(800, 600, true), expected(800, 600, true);
+    cache.Fill(0);
+    expected.Fill(0);
+    auto record = [&](PagePanelSet<1>& panel, HWND owner, const PauseRegion& mask, SHPStruct* image) {
+        auto* list = panel.Begin(owner, owner, PanelSlot::Preview, mask.bounds, nullptr);
+        Check(list && Record_Pause_Art(*list, mask, drawer, image, owner == popup)
+            && panel.Commit(device, gpu), "pause panel");
+    };
+    record(pause, parent, region, bg);
+    Draw_Shape(expected, drawer, reinterpret_cast<ShapeSet*>(bg), 0, {0, 0}, expected.Get_Rect(), SHAPE_WIN_REL);
+    Pause_Patch(cache, drawer, bg, {}, {}, region.controls);
+    // This selection must survive opening, covering and closing the confirmation.
+    const Rect selection(169, 167, 196, 12);
+    cache.Fill_Rect(selection, 0x7125);
+    expected.Fill_Rect(selection, 0x7125);
+    auto compare = [&](Surface& reference, Surface& base, bool open) {
+        Compare_Panels(device, gpu, reference, static_cast<const unsigned short*>(base.Lock()), none,
+            [&](SIZE client, SIZE logical) {
+                return pause.Draw(gpu, parent, client, logical, open ? cover : none)
+                    && (!open || modal.Draw(gpu, popup, client, logical, none));
+            });
+        base.Unlock();
+    };
+    compare(expected, cache, false);
+    const Rect bounds = Pause_Rect(confirmation.bounds);
+    DSurface under(451, 326, true), composed(800, 600, true), reference(800, 600, true);
+    under.Blit_From(under.Get_Rect(), cache, bounds, false, true);
+    Pause_Modal_Base(under, drawer, bg, region, confirmation.bounds);
+    const POINT origin{bounds.X, bounds.Y};
+    Pause_Patch(under, drawer, msg, origin, origin, confirmation.controls);
+    composed.Blit_From(composed.Get_Rect(), cache, cache.Get_Rect(), false, true);
+    composed.Blit_From(bounds, under, under.Get_Rect(), false, true);
+    reference.Blit_From(reference.Get_Rect(), expected, expected.Get_Rect(), false, true);
+    Draw_Shape(reference, drawer, reinterpret_cast<ShapeSet*>(msg), 0, {0, 0}, bounds, SHAPE_WIN_REL);
+    const Rect button(516, 426, 75, 16);
+    composed.Fill_Rect(button, 0x8b75);
+    reference.Fill_Rect(button, 0x8b75);
+    record(modal, popup, confirmation, msg);
+    compare(reference, composed, true);
+    Check(modal.Remove(popup) && !pause.Remove(popup) && pause.Owner() == parent, "close confirmation");
+    compare(expected, cache, false);
+    Check(pause.Remove(parent) && !pause.Owner(), "close pause");
+    std::puts("PASS pause, list selection, modal background and button, return to pause");
+}
+
 void Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& drawer)
 {
     const HWND dialog = reinterpret_cast<HWND>(1), preview = reinterpret_cast<HWND>(2);
     const HWND campaign = reinterpret_cast<HWND>(3);
     Dx11PagePanels panels;
-    constexpr SIZE logical{800, 600}, client{1251, 793};
     constexpr RECT cover[2]{{90, 110, 131, 172}, {507, 326, 529, 400}};
     DSurface expected(800, 600, true), map(19, 23, true);
     expected.Fill(0x3926);
@@ -158,50 +262,12 @@ void Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& drawer
     }
     Check(ink && panels.Commit(device, gpu), "score typewriter");
     number(expected);
-    Dx11FrameRenderer frame;
     const std::vector<unsigned short> base(800 * 600, 0x3926);
-    Check(SUCCEEDED(frame.Initialize(device)) && SUCCEEDED(frame.Upload(device, gpu, {base.data(), 800, 600, 1600})),
-        "panel frame");
-    D3D11_TEXTURE2D_DESC desc{};
-    desc.Width = client.cx;
-    desc.Height = client.cy;
-    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
-    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
-    ComPtr<ID3D11Texture2D> target, staging;
-    ComPtr<ID3D11RenderTargetView> view;
-    Check(SUCCEEDED(device.CreateTexture2D(&desc, nullptr, target.GetAddressOf()))
-        && SUCCEEDED(device.CreateRenderTargetView(target.Get(), nullptr, view.GetAddressOf())), "target");
-    Check(frame.Draw(gpu, *view.Get(), client.cx, client.cy)
-        && !panels.Draw(gpu, preview, client, logical, cover)
-        && panels.Draw(gpu, dialog, client, logical, cover) == (3ull | (1ull << unsigned(PanelSlot::ScoreAnimation))
-            | (1ull << unsigned(PanelSlot::ScoreBar)) | (1ull << unsigned(cell))), "panel owner");
-    desc.BindFlags = 0;
-    desc.Usage = D3D11_USAGE_STAGING;
-    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    Check(SUCCEEDED(device.CreateTexture2D(&desc, nullptr, staging.GetAddressOf())), "panel staging");
-    gpu.OMSetRenderTargets(0, nullptr, nullptr);
-    gpu.CopyResource(staging.Get(), target.Get());
-    D3D11_MAPPED_SUBRESOURCE out{};
-    Check(SUCCEEDED(gpu.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &out)), "panel readback");
-    const auto* src = static_cast<const unsigned short*>(expected.Lock());
-    const auto vp = WindowPresentation::Fit_Viewport(client, logical);
-    for (int y = 0; y < client.cy; ++y) {
-        const auto* row = reinterpret_cast<const unsigned*>(static_cast<const unsigned char*>(out.pData) + out.RowPitch * y);
-        for (int x = 0; x < client.cx; ++x) {
-            auto p = WindowPresentation::Map_Viewport_Point(vp, logical, {x, y});
-            unsigned c = !p.inside ? 0 : PtInRect(cover, p.logical) || PtInRect(cover + 1, p.logical)
-                ? 0x3926 : src[p.logical.y * 800 + p.logical.x];
-            unsigned r = c >> 11, g = (c >> 5) & 63, b = c & 31;
-            unsigned rgba = 0xff000000 | ((b << 3 | b >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (r << 3 | r >> 2);
-            if (row[x] != rgba) {
-                std::fprintf(stderr, "panel %d,%d GPU %08x expected %08x\n", x, y, row[x], rgba);
-                std::exit(3);
-            }
-        }
-    }
-    expected.Unlock();
-    gpu.Unmap(staging.Get(), 0);
+    Compare_Panels(device, gpu, expected, base.data(), cover, [&](SIZE client, SIZE logical) {
+        return !panels.Draw(gpu, preview, client, logical, cover)
+            && panels.Draw(gpu, dialog, client, logical, cover) == (3ull | (1ull << unsigned(PanelSlot::ScoreAnimation))
+                | (1ull << unsigned(PanelSlot::ScoreBar)) | (1ull << unsigned(cell)));
+    });
     Check(!panels.Remove_Preview(&expected) && panels.Remove_Preview(&map)
         && panels.Remove(campaign) && panels.Remove(label) && panels.Remove(dialog) && !panels.Owner(), "preview teardown");
     std::puts("PASS score animation, PCX key, typewriter and score cells");
@@ -247,6 +313,7 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
     MixFileClass conqmd("CONQMD.MIX", &key), conq("CONQUER.MIX", &key);
     MixFileClass genermd("GENERMD.MIX", &key), generic("GENERIC.MIX", &key);
     MixFileClass loadmd("LOADMD.MIX", &key), load("LOAD.MIX", &key);
+    MixFileClass sidemd("SIDEC01MD.MIX", &key), side("SIDEC01.MIX", &key);
     Colors::Init();
     BitText text;
     BitText::Instance = &text;
@@ -262,6 +329,12 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
     for (auto& c : palette) c <<= 2;
     PaletteClass pal(palette.data());
     ConvertClass drawer(pal, pal, original);
+    auto pauseArt = Load("BKGDMD.SHP"), dialogArt = Load("PUDLGBGA.SHP");
+    auto* bg = reinterpret_cast<SHPStruct*>(pauseArt.data());
+    auto* msg = reinterpret_cast<SHPStruct*>(dialogArt.data());
+    std::printf("BKGDMD.SHP %dx%d PUDLGBGA.SHP %dx%d\n", bg->Get_Width(), bg->Get_Height(),
+        msg->Get_Width(), msg->Get_Height());
+    Pause_Panels(device, gpu, drawer, bg, msg);
     Panels(device, gpu, drawer);
     auto back = Load("LS800USTATES.SHP");
     auto bar = Load("PROGBARM.SHP");

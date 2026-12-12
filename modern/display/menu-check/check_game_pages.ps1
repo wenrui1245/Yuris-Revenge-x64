@@ -25,7 +25,7 @@ try {
     $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/DWIN32',
         '/DYR_MODERN_BUILD', '/DYR_X64_DX11', '/DNO_BLOWFISH_DLL', '/D_CRT_SECURE_NO_WARNINGS',
         '/D_CRT_NONSTDC_NO_WARNINGS', '/Zc:strictStrings-', "/I$build/legacy-headers",
-        "/I$build/legacy-headers/vqalib", "/I$repo/modern")
+        "/I$build/legacy-headers/vqalib", "/I$repo/modern", "/I$repo/src/resources")
     & cl.exe @flags "$PSScriptRoot/dx11_page_check.cpp"
     if ($LASTEXITCODE) { throw 'Game page compilation failed.' }
     $objects = Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj'

@@ -62,10 +62,16 @@ struct GameDisplay {
     Dx11RadarMovie radar;
     Dx11Page page;
     Dx11PagePanels panels;
+    PagePanelSet<1> pause, confirmation;
+    PauseRegion pauseRegion;
+    RECT modalBounds{};
+    HWND modal{};
+    bool pauseTraced{}, confirmationTraced{};
     std::uint64_t tracedPanels{};
     bool pageTraced = false;
     HWND window = nullptr;
     HWND restoreMenu = nullptr;
+    HWND restorePause{}, restoreModal{};
     DisplayRecovery recovery;
     HardwareRetry hardware;
     HRESULT lastFailure = S_OK;
@@ -79,7 +85,8 @@ struct GameDisplay {
     bool Show_Menu() const noexcept
     {
         // Ownership spans seeks and software frames as well as GPU draws.
-        return !fullscreen.owner && !fullscreen.vqa && (movie.dialog || menu.Has_Items() || panels.Owner());
+        return !fullscreen.owner && !fullscreen.vqa && (movie.dialog || menu.Has_Items() || panels.Owner()
+            || pause.Owner() || confirmation.Owner());
     }
 };
 
@@ -221,6 +228,21 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                             Trace_Startup("DX11 menu movie", S_OK);
                             movie.traced = true;
                         }
+                        const HWND pause = game.pause.Owner();
+                        if (pause && (menu == pause || (menu == game.modal && IsWindowVisible(pause)))) {
+                            // Modal dialogs have buttons and a label but no dropdown.
+                            const RECT cover[2]{menu == pause ? occlusion[0] : game.modalBounds, occlusion[1]};
+                            if (game.pause.Draw(*renderContext, pause, client, logical, cover) && !game.pauseTraced) {
+                                Trace_Startup("DX11 pause background", S_OK);
+                                game.pauseTraced = true;
+                            }
+                        }
+                        if (menu == game.confirmation.Owner()
+                            && game.confirmation.Draw(*renderContext, menu, client, logical, occlusion)
+                            && !game.confirmationTraced) {
+                            Trace_Startup("DX11 confirmation art", S_OK);
+                            game.confirmationTraced = true;
+                        }
                         if (menu == game.panels.Owner()) {
                             const auto drawn = game.panels.Draw(*renderContext, menu, client, logical, occlusion);
                             const auto first = drawn & ~game.tracedPanels;
@@ -268,6 +290,12 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
             game.restoreMenu = game.movie.dialog ? game.movie.dialog :
                 (game.panels.Owner() ? game.panels.Owner() : game.menu.Owner());
         }
+        // The presenter can take more than one attempt to recover.
+        if (game.pause.Owner()) game.restorePause = game.pause.Owner();
+        if (game.modal) game.restoreModal = game.modal;
+        game.pause = {};
+        game.confirmation = {};
+        game.modal = nullptr;
         game.movie.layer = {};
         game.movie.dialog = nullptr;
         game.fullscreen.Release_Device();
@@ -287,7 +315,15 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
         game.recovery.rebuild = FAILED(result);
         game.hardware.Schedule(GetTickCount64(), result == S_OK && game.presenter.Uses_Warp());
         const HWND menu = game.restoreMenu;
-        if (result == S_OK) game.restoreMenu = nullptr;
+        const HWND pause = game.restorePause, modal = game.restoreModal;
+        if (result == S_OK) game.restoreMenu = game.restorePause = game.restoreModal = nullptr;
+        if (result == S_OK && !gamePage.visible && (pause || modal)) {
+            if (pause && IsWindowVisible(pause)) RedrawWindow(pause, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+            if (modal && IsWindowVisible(modal)) RedrawWindow(modal, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+            game.recovery.Restored();
+            Request_Game_Present();
+            return {};
+        }
         if (result == S_OK && !gamePage.visible && menu && IsWindowVisible(menu)) {
             // Repaint the controls against the new device before presenting the
             // menu again. This runs after the previous frame released its locks.
@@ -640,7 +676,48 @@ void Remove_Game_Menu_Item(HWND window) noexcept
     if (window == display.fallbackDialog) display.fallbackDialog = nullptr;
     if (!display.gpuMenu) return;
     const bool panel = display.panels.Remove(window);
-    if (display.menu.Remove(window) || panel) Request_Cursor_Present();
+    const bool pause = display.pause.Remove(window);
+    const bool popup = display.confirmation.Remove(window);
+    if (window == display.modal) display.modal = nullptr;
+    if (window == display.restorePause) display.restorePause = nullptr;
+    if (window == display.restoreModal) display.restoreModal = nullptr;
+    if (display.menu.Remove(window) || panel || pause || popup) Request_Cursor_Present();
+}
+
+PageCommands* Begin_Pause_Art(HWND window, const PauseRegion& region, bool popup)
+{
+    if (!display.gpuMenu || !window) return nullptr;
+    if (popup) {
+        display.modal = window;
+        display.modalBounds = region.bounds;
+    } else {
+        display.pauseRegion = region;
+    }
+    auto& image = popup ? display.confirmation : display.pause;
+    return image.Begin(window, window, PanelSlot::Preview, region.bounds, nullptr);
+}
+
+bool Show_Pause_Art(bool popup)
+{
+    ID3D11Device* device;
+    ID3D11DeviceContext* gpu;
+    auto& image = popup ? display.confirmation : display.pause;
+    if (!display.presenter.Get_Device(device, gpu) || !image.Commit(*device, *gpu)) return false;
+    Request_Cursor_Present();
+    return true;
+}
+
+bool Pause_Underlay(PauseRegion& region)
+{
+    if (!display.pause.Owner() || !IsWindowVisible(display.pause.Owner())) return false;
+    region = display.pauseRegion;
+    return true;
+}
+
+void Clear_Pause_Art(HWND window, bool popup)
+{
+    auto& image = popup ? display.confirmation : display.pause;
+    if (image.Remove(window)) Request_Cursor_Present();
 }
 
 PageCommands* Begin_Game_Panel(HWND dialog, HWND control, PanelSlot slot, RECT area, const void* source)
@@ -720,6 +797,10 @@ void Stop_Game_Display() noexcept
     Close_Game_Page();
     display.page = {};
     display.panels = {};
+    display.pause = {};
+    display.confirmation = {};
+    display.modal = display.restorePause = display.restoreModal = nullptr;
+    display.pauseTraced = display.confirmationTraced = false;
     display.tracedPanels = 0;
     display.restoreMenu = nullptr;
     display.recovery.Restored();

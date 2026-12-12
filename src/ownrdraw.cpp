@@ -9,6 +9,7 @@
 #include "display/game_menu.h"
 #include "display/menu_paint.h"
 #include "game/gpu_page_art.h"
+#include "game/gpu_pause_art.h"
 #include "convert.h"
 #include "resource_ids.h"
 #endif
@@ -5929,7 +5930,10 @@ HWND YR::Display::Active_Game_Menu(RECT (&occlusion)[2]) noexcept
 	HWND dialog = WS_Top_Window();
 	if (!dialog || !IsWindowVisible(dialog) || Is_Web_Browser_Visible()) return nullptr;
 	const int id = WS_Top_Window_ID();
-	if (ScenarioActive && !Is_Pause_Slider_Dialog(id)) return nullptr;
+	if (ScenarioActive && !Is_Pause_Slider_Dialog(id) && !Pause_Dialog(id) && !Confirmation_Dialog(id)) {
+		const auto* data = Find_Data(dialog);
+		if (!data || data->LayoutBand != 2 || !Session.FUN_0069BBE0()) return nullptr;
+	}
 	// The first child paints precede the opening slide. Only the right
 	// panel is presented until DefaultHandler copies the settings page.
 	// During the closing slide the settings background is already visible.
@@ -10802,7 +10806,34 @@ extern SHPStruct * DAT_00B0FC80;
 extern SHPStruct * DAT_00B0FC84;
 extern SHPStruct * DAT_00B0FC88;
 extern SHPStruct * DAT_00B0FC8C;
+#if defined(YR_X64_DX11)
+void __fastcall FUN_0072F540(Surface * surface, Rect const * rect, bool flag, HWND dialog, int type);
+
+static bool Paint_Pause_Confirmation(HWND dialog, int type, Surface& surface, const Rect& area,
+	ConvertClass* palette, const void* image)
+{
+	using namespace YR::Display;
+	PauseRegion region{{area.X, area.Y, area.X + area.Width, area.Y + area.Height}};
+	// The original panel is transparent. Retain the actual list selection
+	// underneath it even when the dialog art is missing or has a custom palette.
+	Restore_Pause_Modal_Base(surface, region.bounds);
+	auto* list = Begin_Pause_Art(dialog, region, true);
+	if (!list || !palette || !image || !Confirmation_Dialog(type)
+		|| !Include_Pause_Control(dialog, IDC_MSGBOX_TEXT, region.controls)) return false;
+	const int button = type == IDD_MSGBOX_3_SMALL ? IDOK : type == IDD_MSGBOX_1 ? 1472 : IDC_MSGBOX_OK;
+	if (!Include_Pause_Control(dialog, button, region.controls)
+		|| ((type == 288 || type == 289) && !Include_Pause_Control(dialog, IDCANCEL, region.controls))
+		|| (type == 289 && !Include_Pause_Control(dialog, 1455, region.controls))) return false;
+	IntersectRect(&region.controls, &region.controls, &region.bounds);
+	auto* shape = static_cast<SHPStruct*>(const_cast<void*>(image));
+	if (!Record_Pause_Art(*list, region, *palette, shape, true) || !Show_Pause_Art(true)) return false;
+	const POINT origin{area.X, area.Y};
+	Pause_Patch(surface, *palette, shape, origin, origin, region.controls);
+	return true;
+}
+#else
 void __fastcall FUN_0072F540(Surface * surface, Rect const * rect, bool flag);
+#endif
 bool FUN_0072E260(void);
 void __fastcall FUN_0072E450(Surface * surface, Rect const * rect, bool flag);
 void __fastcall FUN_0072E730(Surface * surface, Rect const * area, ConvertClass * convert, SHPStruct * shape800, SHPStruct * shape);
@@ -10885,7 +10916,11 @@ void __fastcall OwnerDraw::Paint(HWND window)
 		int mode = entry->LayoutBand;
 		if (mode == 1) {
 			if (Session.FUN_0069BBE0()) {
+#if defined(YR_X64_DX11)
+				FUN_0072F540(surf, &rFull, false, window, entry->DialogID);
+#else
 				FUN_0072F540(surf, &rFull, false);
+#endif
 			} else if (FUN_0072E260()) {
 				FUN_0072E450(surf, &rFull, !entry->Unknown_0D4);
 
@@ -10943,10 +10978,17 @@ void __fastcall OwnerDraw::Paint(HWND window)
 				shape = DAT_00B0FC80;
 				palette = FUN_0072B030();
 			}
+#if defined(YR_X64_DX11)
+			if (!Session.FUN_0069BBE0() || !Paint_Pause_Confirmation(window, entry->DialogID, *surf, rFull, palette, shape)) {
+				YR::Display::Clear_Pause_Art(window, true);
+#endif
 			Point2D position(0, 0);
 			if (palette && shape) {
 				Draw_Shape(*surf, *palette, (ShapeSet const *)shape, 0, position, dst, SHAPE_WIN_REL);
 			}
+#if defined(YR_X64_DX11)
+			}
+#endif
 		} else {
 			Surface * back = SurfaceCache.GetSurface(DAT_00833654, NULL);
 

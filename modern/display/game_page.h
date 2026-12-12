@@ -194,6 +194,17 @@ bool Show_Game_Panel();
 bool Has_Parent_Preview(HWND dialog, HWND control, const void* source) noexcept;
 void Remove_Game_Preview(const void* source) noexcept;
 
+// A modal can be painted before the dialog stack switches its top HWND.
+// Keep the two images independent until WM_NCDESTROY or replacement.
+struct PauseRegion {
+    RECT bounds{};
+    RECT controls{};
+};
+PageCommands* Begin_Pause_Art(HWND window, const PauseRegion& region, bool popup);
+bool Show_Pause_Art(bool popup);
+bool Pause_Underlay(PauseRegion& region);
+void Clear_Pause_Art(HWND window, bool popup);
+
 enum class PageType { Loading, Startup, Credits };
 struct GamePage {
     PageType type{};

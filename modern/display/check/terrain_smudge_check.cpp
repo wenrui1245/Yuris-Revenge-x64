@@ -24,6 +24,7 @@
 #include "smudtype.h"
 #include "tactical.h"
 #include "game/gpu_sprite_batch.cpp"
+#include "game/menu_blit.h"
 
 #include <string>
 
@@ -519,6 +520,13 @@ struct Fixture {
         constexpr unsigned short red = 0xf800, blue = 0x001f;
         CHECK(DepthBuffer->Fill(0xffff) && AlphaBuffer->Fill(127));
         CHECK(tile->Fill(Background) && composite->Fill(Background) && visible->Fill(0));
+        // Front-end transitions use this same window surface before a game.
+        // Both outer locks discard the pointer and the two blits are bounded.
+        const Rect strip(2, 0, Width - 4, 2), panel(0, 2, 5, 2);
+        const auto menu = [&]() {
+            return Copy_Menu_Frame(*visible, *composite, true, strip, strip, &panel, &panel).edges != UINT64_MAX;
+        };
+        CHECK(menu() && menu() && !pixelBorrows.Exposed(visible.get()) && !pixelBorrows.Exposed(composite.get()));
         CHECK(tile->Put_Pixel({0, Top}, blue));
         Pixels expected;
         expected.fill(0xffff0000u | Background);
@@ -552,6 +560,10 @@ struct Fixture {
             return true;
         };
         CHECK(background(true) && publish(full) && background() && publish(0));
+        // Even a disjoint menu strip must materialize the old published
+        // picture before the outer lock. The next game copy starts afresh.
+        CHECK(menu() && published.commands.empty() && visible->Get_Pixel({10, Top}) == red);
+        CHECK(background() && publish(full) && background() && publish(0));
         // Accumulate GPU damage even though the CPU copy became current.
         CHECK(tile->Put_Pixel({1, Top}, red) && tile->Put_Pixel({Width - 1, Height - 1}, blue));
         expected[Top * Width + 1] = 0xffff0000u | red;
@@ -617,6 +629,8 @@ struct Fixture {
         CHECK(background() && publish(full));
         auto* screen = static_cast<unsigned short*>(visible->Lock());
         CHECK(screen && visible->Unlock() && background() && publish(full));
+        CHECK(menu() && pixelBorrows.Exposed(visible.get()) && pixelBorrows.Exposed(composite.get()));
+        CHECK(background() && publish(full));
         CHECK(background());
         // The old GPU pixel differs even though both CPU pointers now agree.
         raw[7] = screen[7] = blue;

@@ -3033,13 +3033,31 @@ static bool Requires_Access(const Surface* surface)
     return !lockScope || !lockScope->Covers(surface);
 }
 
+static void Resolve_Unbounded_Access(const Surface* surface)
+{
+    if (batch.base.Tracks(surface)) batch.base.tile = nullptr;
+    if (surfaceWork) ++surfaceWork->lock.calls;
+    Materialize(surface, nullptr, "DSurface.Lock");
+}
+
 void Flush_Before_Surface_Access(const Surface* surface)
 {
     if (!Requires_Access(surface)) return;
     pixelBorrows.Expose(surface);
-    if (batch.base.Tracks(surface)) batch.base.tile = nullptr;
-    if (surfaceWork) ++surfaceWork->lock.calls;
-    Materialize(surface, nullptr, "DSurface.Lock");
+    Resolve_Unbounded_Access(surface);
+}
+
+bool Lock_Menu_Frame_Surface(const Surface& surface)
+{
+    // Copy_Menu_Frame discards this address immediately. Only native memory
+    // surfaces have the matching Can_Lock/Lock checks and no virtual callback
+    // after the flush. Keep replay and all subsequent blits outside the scope.
+    if (typeid(surface) != typeid(DSurface) || surface.Is_Direct_Draw() || !Requires_Access(&surface))
+        return surface.Lock() != nullptr;
+    if (!surface.Can_Lock()) return false;
+    Resolve_Unbounded_Access(&surface);
+    const SpriteLockScope suppress(&surface);
+    return surface.Lock() != nullptr;
 }
 
 void* Lock_Sprite_Pixel(const Surface& surface, const Point2D& point, PixelAccess access)

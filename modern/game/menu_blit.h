@@ -83,6 +83,8 @@ inline FrameDamage Copy_Menu_Base(Surface& target, const Surface& source, Rect d
     return damage;
 }
 
+bool Lock_Menu_Frame_Surface(const Surface& surface);
+
 // Only these one or two opaque copies write the visible surface between the
 // outer locks. Nested Bit_Blit unlocks cannot report their individual damage.
 // Keep the ordinary locks (including sprite replay) and any prior invalidation.
@@ -96,8 +98,8 @@ inline FrameDamage Copy_Menu_Frame(Surface& target, const Surface& source, bool 
     const bool whole = bounded && !panelTo && !panelFrom && !source.Is_Locked()
         && to == from && to == target.Get_Rect() && from == source.Get_Rect()
         && typeid(target) == typeid(DSurface) && typeid(source) == typeid(DSurface);
-    const bool output = target.Lock() != nullptr;
-    const bool input = source.Lock() != nullptr;
+    const bool output = Lock_Menu_Frame_Surface(target);
+    const bool input = Lock_Menu_Frame_Surface(source);
     const auto copy = [&](Rect dest, Rect src) {
         if (!target.Blit_From(dest, source, src, false, true) || !bounded || !output || !input
             || dest.Width != src.Width || dest.Height != src.Height) return FrameDamage::Full();

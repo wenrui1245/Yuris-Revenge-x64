@@ -444,16 +444,24 @@ void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *
 #if defined(YR_X64_DX11)
 	if (dest_rect.Width == src_rect.Width && dest_rect.Height == src_rect.Height) {
 		YR::Display::SpriteCopyScope copy(VisibleSurface, dest_rect, surface, src_rect);
-		// Startup, movie backdrops and Darken_Surface replace the front end
-		// from HiddenSurface. Track the copy between mouse draw and restore,
-		// after the scope has resolved any preceding scene on the primary.
-		if (surface == HiddenSurface && !ScenarioActive && !TacticalActive && !Session.FUN_0069BBE0()
-			&& surface != VisibleSurface && dest_rect == src_rect && src_rect == surface->Get_Rect()
-			&& dest_rect == VisibleSurface->Get_Rect() && !surface->Is_Locked() && !VisibleSurface->Is_Locked()
+		// Select_Game copies HiddenSurface again after Start_Scenario sets
+		// TacticalActive but before Session.Resume. Complete rows can stop
+		// above the command bar. Compare only the rows actually copied.
+		if (surface == HiddenSurface && !Session.FUN_0069BBE0()
+			&& ((!ScenarioActive && !TacticalActive)
+				|| (ScenarioActive && TacticalActive && !::Frame && flip_mouse && rect == &default_rect))
+			&& surface != VisibleSurface && dest_rect == src_rect && !dest_rect.X && !dest_rect.Y
+			&& dest_rect.Width == surface->Get_Width() && dest_rect.Height > 0
+			&& dest_rect.Height <= surface->Get_Height() && surface->Get_Rect() == VisibleSurface->Get_Rect()
+			&& !surface->Is_Locked() && !VisibleSurface->Is_Locked()
 			&& typeid(*surface) == typeid(DSurface) && !surface->Is_Direct_Draw()
 			&& typeid(*VisibleSurface) == typeid(DSurface)
 			&& static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()) {
-			const auto damage = YR::Display::Copy_Menu_Frame(*VisibleSurface, *surface, true, dest_rect, src_rect);
+			// SpriteCopyScope already guards both surfaces. Prep_For_Blit
+			// takes the only pixel locks, released before notification.
+			const auto damage = YR::Display::Copy_Menu_Base(*static_cast<DSurface *>(VisibleSurface),
+				*surface, dest_rect, src_rect);
+			YR::Display::Request_Menu_Present(damage);
 			if (damage.edges != UINT64_MAX) copy.Commit();
 		} else if (copy.Copy_Visible_Base()
 			|| VisibleSurface->Blit_From(dest_rect, *surface, src_rect, false, _dialog_count == 0)) copy.Commit();

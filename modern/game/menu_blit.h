@@ -13,10 +13,10 @@
 
 namespace YR::Display {
 
-// Both memory surfaces own their packed RGB565 storage. Fold damage into
-// the required opaque copy: reuse source loads, omit equal blocks
-// and keep only the changed span of each row. No comparison pass or shadow.
-inline FrameDamage Copy_Menu_Base(Surface& target, const Surface& source, Rect dest, Rect src)
+// Independent packed RGB565 surfaces, copying complete rows from (0,0).
+// Fold damage into the required copy, with no comparison pass or shadow.
+// The caller publishes after releasing any outer locks, including on error.
+inline FrameDamage Copy_Menu_Base(DSurface& target, const Surface& source, Rect dest, Rect src)
 {
     bool overlap{};
     void *output{}, *input{};
@@ -70,13 +70,14 @@ inline FrameDamage Copy_Menu_Base(Surface& target, const Surface& source, Rect d
         in += dest.Width;
     }
     if (surfaceWork) surfaceWork->blit.Add(dest.Width, dest.Height);
-    const bool released = target.Unlock();
+    const Rect unchanged(0, 0, 0, 0);
+    const bool released = target.Unlock_Region(&unchanged);
     if (!source.Unlock() || !released) return FrameDamage::Full();
     if (band.right) damage = damage.With(FrameDamage::Region(band));
     // Reuse only the loads made by the copy. The bulk path is taken only
     // after a nonzero input word. Keep sparse erasures local instead of
     // touching the entire GPU texture for less than half a frame.
-    if (!nonzero && damage.edges && damage.edges != UINT64_MAX
+    if (!nonzero && damage.edges && damage.edges != UINT64_MAX && dest.Height == target.Get_Height()
         && _mm_movemask_epi8(_mm_cmpeq_epi8(bits, _mm_setzero_si128())) == 0xffff
         && damage.Region_Pixels() * 2 >= std::uint64_t(dest.Width) * dest.Height)
         return FrameDamage::Black(dest.Width, dest.Height);
@@ -108,7 +109,7 @@ inline FrameDamage Copy_Menu_Frame(Surface& target, const Surface& source, bool 
         if (!XSurface::Clip_Software_Copy(dest, d, d, src, s, s)) return FrameDamage::Full();
         return FrameDamage::Region({dest.X, dest.Y, dest.X + dest.Width, dest.Y + dest.Height});
     };
-    auto damage = whole && output && input ? Copy_Menu_Base(target, source, to, from) : copy(to, from);
+    auto damage = whole && output && input ? Copy_Menu_Base(*visible, source, to, from) : copy(to, from);
     if (panelTo && panelFrom) damage = damage.With(copy(*panelTo, *panelFrom));
     if (input && !source.Unlock()) damage = FrameDamage::Full();
     if (output && damage.edges != FrameDamage::Full().edges) {

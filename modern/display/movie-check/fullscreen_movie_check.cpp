@@ -6,6 +6,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "_keyboar.h"
+#include "_map.h"
 #include "_surface.h"
 #include "_xmouse.h"
 #include "cd.h"
@@ -41,6 +42,7 @@ extern const char Keys[];
 LRESULT CALLBACK Windows_Procedure(HWND, UINT, WPARAM, LPARAM);
 void __fastcall Darken_Surface(Surface*, bool);
 extern int VideoModeWidth, VideoModeHeight;
+extern Rect* DAT_00B0FC58;
 extern bool DAT_00B0FBE0;
 void Load_Interface_Shapes();
 void Load_Interface_Palettes();
@@ -357,6 +359,48 @@ void Check_Front_End_Copy(Dx11Driver driver)
     };
     shell(size, false);
     shell(scaled, true);
+    // Start_Scenario blanks the primary, then Select_Game copies HiddenSurface
+    // again with the tactical flag set, before Session.Resume. A pending clear
+    // must survive this copy even when the command bar is excluded.
+    Check(!ScenarioActive && !TacticalActive && !::Frame, "load before tactical activation");
+    Rect commandBar(0, size.cy - 32, size.cx - 168, 32);
+    auto* previousBar = DAT_00B0FC58;
+    DAT_00B0FC58 = &commandBar;
+    const auto oldBar = Map.unknown_byte_5546;
+    Check(hidden->Fill(0), "blank before resume");
+    Update_Visible_Surface(true, HiddenSurface);
+    ScenarioActive = TacticalActive = true;
+    Map.unknown_byte_5546 = 0;
+    Update_Visible_Surface(true, HiddenSurface);
+    expect(FrameDamage::Black(size.cx, size.cy));
+    Compare_Pixels(size, 0, true, black);
+    Map.unknown_byte_5546 = 1;
+    Update_Visible_Surface(true, HiddenSurface);
+    expect(FrameDamage::Unchanged_Copy());
+    Compare_Pixels(scaled, 0, true, black);
+    Check(hidden->Fill(Base), "nonblack load screen");
+    Update_Visible_Surface(true, HiddenSurface);
+    expect(FrameDamage::Region({0, 0, size.cx, size.cy}));
+    Compare_Pixels(size, Base, true, [](POINT) { return Base; });
+    Map.unknown_byte_5546 = 0;
+    const LONG end = size.cy - DAT_00B0FC58->Height;
+    Check(hidden->Fill_Rect(Rect(size.cx - 1, end - 1, 1, 2), Caption), "edit across command bar");
+    Update_Visible_Surface(true, HiddenSurface);
+    expect(FrameDamage::Region({size.cx - 1, end - 1, size.cx, end}));
+    Compare_Pixels(scaled, 0, false, [&](POINT p) { return p.x == size.cx - 1 && p.y == end - 1 ? Caption : Base; });
+    Check(hidden->Fill(0), "blank only above command bar");
+    Update_Visible_Surface(true, HiddenSurface);
+    expect(FrameDamage::Region({0, 0, size.cx, end}));
+    Compare_Pixels(size, 0, false, [&](POINT p) { return p.y < end ? 0 : Base; });
+    ::Frame = 1;
+    Update_Visible_Surface(true, HiddenSurface);
+    expect(FrameDamage::Full());
+    Compare_Pixels(size, 0, false, [&](POINT p) { return p.y < end ? 0 : Base; });
+    ::Frame = 0;
+    Map.unknown_byte_5546 = oldBar;
+    DAT_00B0FC58 = previousBar;
+    TacticalActive = ScenarioActive = false;
+    std::puts("PASS pre-resume copy: pending clear, repeat, full image and cropped command bar.");
     Free_Interface_Art();
     VideoModeWidth = width;
     VideoModeHeight = height;

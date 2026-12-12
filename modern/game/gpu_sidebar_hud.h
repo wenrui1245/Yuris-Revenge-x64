@@ -4,6 +4,7 @@
 #include "game/gpu_panel.h"
 #include "game/gpu_radar.h"
 #include "game/gpu_radar_overlays.h"
+#include "game/gpu_radar_gradient.h"
 
 #include <array>
 #include <algorithm>
@@ -168,11 +169,17 @@ struct SidebarHudPass {
     std::shared_ptr<SidebarPanels> panels;
     RadarMap radar;
     std::shared_ptr<const RadarOverlays> overlays;
+    std::shared_ptr<const RadarGradients> gradients;
+    Point2D radarOrigin{0, 0};
     Rect map{0, 0, 0, 0};
     Rect view{0, 0, 0, 0};
     unsigned short ink = 0;
 
-    Rect Radar_Bounds() const { return map.Is_Valid() ? map : view; }
+    Rect Radar_Bounds() const
+    {
+        if (map.Is_Valid()) return map;
+        return gradients ? Hud_Union(view, gradients->bounds + radarOrigin) : view;
+    }
     void Update_Bounds()
     {
         bounds = shapes ? Hud_Union(shapes->bounds, Radar_Bounds()) : Radar_Bounds();
@@ -217,6 +224,7 @@ struct SidebarHudPass {
                 if (run) run->Publish(shift, outCommands, outRows, outBytes, tables);
         }
         if (shapes) shapes->Publish(shift, outCommands, outRows, outBytes, tables);
+        if (gradients) gradients->Publish(shift + radarOrigin, outCommands, outRows);
         if (!view.Is_Valid()) return;
         // All solid edges share a single empty row, even after a nonempty tactical packet.
         const auto row = static_cast<unsigned>(outRows.size());

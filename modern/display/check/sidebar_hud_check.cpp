@@ -338,6 +338,42 @@ bool Check_Publication(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
         if (!ok) std::fprintf(stderr, "Radar software access, rejected bounds or hide failed.\n");
     }
 
+    if (ok) {
+        // Event gradients are drawn on the radar source before the view and
+        // can outlive the first world publication, even after a source read.
+        auto* previousRadar = std::exchange(Map.RadarSurface, radar.get());
+        const auto event = [&](DSurface& surface) {
+            float rate = 0.213f, phase = 0.0f;
+            const RGBClass from(240, 46, 202), to(0, 251, 5);
+            return surface.Draw_Ping_Pong_Gradient_Line(surface.Get_Rect(), {0, 1}, {10, 4},
+                       from, to, rate, phase) &&
+                surface.Draw_Ping_Pong_Gradient_Line(surface.Get_Rect(), {10, 4}, {3, 0},
+                       from, to, rate, phase);
+        };
+        std::unique_ptr<DSurface> software(DSurface::Create_Memory_Surface(map.Width, map.Height));
+        const auto point = Point2D(0, 1);
+        ok = software && software->Fill(ground) && event(*software) &&
+            radar->Fill(ground) && event(*radar) && radarSource.lines && radarSource.lines->rows.size() == 2 &&
+            reference->Fill(Sidebar) && reference->Blit_From(map, *software, software->Get_Rect()) &&
+            reference->Draw_Rect(moved, ink) && reference->Draw_Rect(frame, ink) &&
+            sidebar.Fill(Sidebar) && Copy_Side(*baseline, *reference, sideX) && Read(*baseline, expected) &&
+            Try_Draw_Sidebar_Radar(sidebar, *radar, map, map, moved, ink) &&
+            sidebarPips && sidebarPips->gradients && Blit_Sidebar_Hud(visible, sideRect, sidebar, bounds) &&
+            publishWorld() && published.commands.size() == 7 && compare();
+        if (ok) {
+            SpriteLockScope inspect(radar.get(), &sidebar);
+            ok = radar->Get_Pixel(point) == ground && sidebar.Get_Pixel(map.Top_Left() + point) == ground;
+        }
+        ok = ok && radar->Get_Pixel(point) == software->Get_Pixel(point) && !radarSource.lines &&
+            publishWorld() && compare() && radar->Fill(ground) && event(*radar) &&
+            Try_Draw_Sidebar_Radar(sidebar, *radar, map, patch, moved, ink) &&
+            !radarSource.lines && !sidebarPips->gradients &&
+            sidebar.Get_Pixel(map.Top_Left() + point) == software->Get_Pixel(point);
+        Hide_Sidebar_Hud();
+        Map.RadarSurface = previousRadar;
+        if (!ok) std::fprintf(stderr, "Radar event gradient copy, partial replacement or replay failed.\n");
+    }
+
     // Changing sides puts the new sidebar over the old tactical copy. Preserve
     // the old layer until that region is replaced, then publish the new split.
     Begin_Sidebar_Pips(sidebar);
@@ -801,6 +837,6 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "Sidebar HUD comparison failed on %s.\n", argv[1]);
         return 1;
     }
-    std::printf("PASS %s HUD SHP, buttons and radar view: RGB565 and depth, layering, movement, retained and partial copies, hide and side change.\n", argv[1]);
+    std::printf("PASS %s HUD SHP, buttons, radar gradients and view: RGB565 and depth, layering, movement, retained and partial copies, hide and side change.\n", argv[1]);
     return 0;
 }

@@ -49,6 +49,10 @@ if ($LASTEXITCODE) { throw 'Production blit compilation failed.' }
 
 $primitiveObjects = @()
 if ($Fixture -eq 'primitive_line_check') {
+    # The fixture includes the production queue after legacy headers. Also
+    # compile it standalone so fixture-only includes cannot hide dependencies.
+    & cl.exe @flags "/Fo$output/gpu_sprite_batch.obj" "$repo/modern/game/gpu_sprite_batch.cpp"
+    if ($LASTEXITCODE) { throw 'Production GPU queue compilation failed.' }
     foreach ($unit in 'modern/display/dx11_sprite_raster', 'src/dsurface', 'src/xsurface') {
         $object = Join-Path $output ((Split-Path -Leaf $unit) + '.obj')
         & cl.exe @flags "/Fo$object" "$repo/$unit.cpp"

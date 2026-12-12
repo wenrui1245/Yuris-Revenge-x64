@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
+#include "geometry.h"
 #include "game/gpu_sprite_batch.h"
 #include "game/gpu_scene_effects.h"
 #include "game/gpu_chrono.h"
@@ -21,6 +22,7 @@
 #include "game/gpu_effect_line.h"
 #include "game/gpu_gradient_line.h"
 #include "_surface.h"
+#include "_map.h"
 
 #include <d3d11.h>
 #include <dxgi.h>
@@ -220,6 +222,7 @@ thread_local const SpriteCopyScope* copyScope = nullptr;
 // The window paint and mouse polling paths share this copy under the mouse mutex.
 PublishedScene published;
 thread_local std::optional<SidebarHudPass> sidebarPips;
+thread_local RadarGradientSource radarSource;
 thread_local bool copyingSidebarHud = false;
 thread_local bool sidebarHudUsed = false;
 // The published placement is protected by the same mouse mutex as the scene.
@@ -993,6 +996,8 @@ bool Replay_Sidebar_Hud(const SidebarHudPass& pass, const Surface& surface, cons
         pass.radar.Replay(dest, static_cast<int>(pitch));
         if (pass.overlays) pass.overlays->Replay(dest, static_cast<int>(pitch));
     }
+    if (pass.gradients)
+        pass.gradients->Replay(pixels, int(pitch), pass.bounds.Top_Left() - pass.radarOrigin);
     if (pass.view.Is_Valid()) {
         // Software access or frame cancellation needs only the outline, never its interior.
         pass.View_Edges([&](const Rect& edge) {
@@ -1013,6 +1018,20 @@ template<class Row>
 bool Hits_Hud(const Coverage<Row>* region, const Rect& bounds)
 {
     return bounds.Is_Valid() && (!region || Overlaps(Rect_Coverage(bounds), *region));
+}
+
+bool Materialize_Radar_Gradients()
+{
+    if (!radarSource.lines) return true;
+    const auto* surface = radarSource.surface;
+    const SpriteLockScope suppress(surface);
+    const auto origin = radarSource.lines->bounds.Top_Left();
+    auto* pixels = static_cast<unsigned short*>(surface->Lock(origin));
+    if (!pixels) return false;
+    radarSource.lines->Replay(pixels, surface->Stride() / 2, origin);
+    surface->Unlock();
+    radarSource = {};
+    return true;
 }
 
 void Materialize_Sidebar_Source()
@@ -1078,6 +1097,8 @@ void Resolve_Sidebar_Area(const Rect& region)
         if (shapes) layer.shapes = pass.shapes;
         if (view) {
             layer.overlays = pass.overlays;
+            layer.gradients = pass.gradients;
+            layer.radarOrigin = pass.radarOrigin;
             layer.radar = pass.radar;
             layer.map = pass.map;
             layer.view = pass.view;
@@ -1088,6 +1109,7 @@ void Resolve_Sidebar_Area(const Rect& region)
         if (shapes) pass.shapes.reset();
         if (view) {
             pass.overlays.reset();
+            pass.gradients.reset();
             pass.radar = {};
             pass.map = pass.view = Rect(0, 0, 0, 0);
         }
@@ -1159,6 +1181,7 @@ void Materialize(const Surface* surface, const Coverage<Row>* region)
             if (surface == sidebarCopy.target && Hits_Hud(region, sidebarCopy.Bounds())) Materialize_Sidebar_Copy();
         }
     }
+    if (surface == radarSource.surface && Hits_Hud(region, radarSource.lines->bounds)) Materialize_Radar_Gradients();
     if (sidebarPips && surface == sidebarPips->target && Hits_Hud(region, sidebarPips->bounds)) {
         if (region && sidebarPips->panels) {
             const auto& r = region->bounds;
@@ -1531,7 +1554,9 @@ bool Try_Draw_Sidebar_Radar(Surface& target, const Surface& radar, const Rect& a
     if (sidebarPips) {
         if (sidebarPips->target != &target) return false;
         const auto& old = sidebarPips->view;
-        if (sidebarPips->map.Is_Valid() || (sidebarPips->shapes && sidebarPips->shapes->Hits_Controls(frame)) ||
+        if (sidebarPips->map.Is_Valid() ||
+            (sidebarPips->gradients && !Contains(dirty, sidebarPips->gradients->bounds + sidebarPips->radarOrigin)) ||
+            (sidebarPips->shapes && sidebarPips->shapes->Hits_Controls(frame)) ||
             (old.Is_Valid() && old != view && (!Contains(area, old) || !Contains(dirty, old)))) {
             Materialize_Sidebar_Source();
             if (sidebarPips) return false;
@@ -1539,8 +1564,14 @@ bool Try_Draw_Sidebar_Radar(Surface& target, const Surface& radar, const Rect& a
     }
     // Neither the opaque map update nor the surrounding frame needs the old
     // outline. Leave the last visible placement intact until its copy succeeds.
+    // Temporarily detach a fully covered event layer for the opaque base blit.
+    // A partial copy instead resolves only the source involved in that access.
+    const bool transfer = radarSource.surface == &radar &&
+        Contains(dirty, radarSource.lines->bounds + area.Top_Left());
+    auto events = transfer ? std::exchange(radarSource, RadarGradientSource{}) : RadarGradientSource{};
     auto previous = std::exchange(sidebarPips, std::nullopt);
     if (dirty.Is_Valid() && !target.Blit_From(dirty, radar, dirty - area.Top_Left())) {
+        if (transfer) radarSource = std::move(events);
         sidebarPips = std::move(previous);
         return false;
     }
@@ -1553,6 +1584,12 @@ bool Try_Draw_Sidebar_Radar(Surface& target, const Surface& radar, const Rect& a
     }
     pass.view = view;
     pass.ink = color;
+    if (transfer) {
+        radarSource = std::move(events);
+        radarSource.sealed = true;
+        pass.gradients = radarSource.lines;
+        pass.radarOrigin = area.Top_Left();
+    }
     pass.Update_Bounds();
     sidebarHudUsed = true;
     return true;
@@ -1584,6 +1621,9 @@ static bool Covers_Sidebar_Update(const Rect& destRect, const Rect& sourceRect)
     }
     return prior && sidebarCopy.target == VisibleSurface && prior->target == sidebarPips->target &&
         sidebarCopy.shift == destRect.Top_Left() - sourceRect.Top_Left() &&
+        ((prior->gradients == sidebarPips->gradients && prior->radarOrigin == sidebarPips->radarOrigin) ||
+            ((!prior->gradients || Contains(sourceRect, prior->gradients->bounds + prior->radarOrigin)) &&
+             (!sidebarPips->gradients || Contains(sourceRect, sidebarPips->gradients->bounds + sidebarPips->radarOrigin)))) &&
         prior->shapes == sidebarPips->shapes &&
         (sidebarPips->view.Is_Valid() || sidebarPips->panels || prior->panels) &&
         SidebarPanels::Same_Outside(prior->panels.get(), sidebarPips->panels.get(), sourceRect) &&
@@ -1643,6 +1683,7 @@ SpriteFrameScope::SpriteFrameScope(bool eligible)
 SpriteFrameScope::~SpriteFrameScope()
 {
     if (!active) return;
+    if (radarSource.lines) radarSource.sealed = true;
     if (sidebarCopy.pending) Materialize_Sidebar_Copy();
     batch.frameActive = false;
     if (mutex) ReleaseMutex(mutex);
@@ -1941,6 +1982,7 @@ void Forget_Sprite_Surface(const Surface* surface)
 {
     if (!Scene_Enabled()) return;
     const SpritePresentScope guard(surface);
+    if (radarSource.surface == surface) radarSource = {};
     if (sidebarPips && sidebarPips->target == surface) sidebarPips.reset();
     if (guard && sidebarCopy.target == surface) sidebarCopy = {};
     if (guard && sidebarCopy.pass && sidebarCopy.pass->target == surface) Materialize_Sidebar_Copy();
@@ -2404,13 +2446,30 @@ bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& en
 bool Try_Queue_Gradient_Line(Surface& dest, const Point2D& start, const Point2D& end,
     unsigned from, unsigned to, float& step, float& position)
 {
-    if (!Can_Queue_Primitive(&dest) || start.X > end.X || !dest.Get_Rect().Is_Point_Within(start) ||
+    const bool radar = &dest == Map.RadarSurface && SidebarSurface && Can_Queue_Sidebar(*SidebarSurface) &&
+        !batch.capturing && !dest.Is_Direct_Draw() && dest.Can_Lock() && dest.Bytes_Per_Pixel() == 2;
+    if ((!radar && !Can_Queue_Primitive(&dest)) || start.X > end.X || !dest.Get_Rect().Is_Point_Within(start) ||
         !dest.Get_Rect().Is_Point_Within(end) || !std::isfinite(step) || !(position >= 0 && position <= 1) ||
         (step && !std::isnormal(step)) || (position && !std::isnormal(position)) ||
         dest.Get_Width() > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
         dest.Get_Height() > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
         DSurface::RedLeft != 3 || DSurface::RedRight != 11 || DSurface::GreenLeft != 2 ||
         DSurface::GreenRight != 5 || DSurface::BlueLeft != 3 || DSurface::BlueRight != 0) return false;
+    if (radar) {
+        if (radarSource.lines && (radarSource.surface != &dest || radarSource.sealed) &&
+            !Materialize_Radar_Gradients()) return false;
+        if (!radarSource.lines) {
+            try {
+                radarSource.lines = std::make_shared<RadarGradients>();
+                radarSource.surface = &dest;
+            } catch (const std::bad_alloc&) {
+                return false;
+            }
+        }
+        if (radarSource.lines->Append(start, end, from, to, step, position)) return true;
+        if (radarSource.lines->commands.empty()) radarSource = {};
+        return false;
+    }
     BatchAppend append;
     const auto pendingBefore = batch.pending.size();
     try {
@@ -2652,6 +2711,7 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
 
 void Flush_Sprite_Batch()
 {
+    Materialize_Radar_Gradients();
     if (!batch.pending.empty()) Trace_Gpu_Path("replay_flush", "explicit", batch.pending.size());
     for (auto& pending : batch.pending) Replay(pending);
     batch.pending.clear();

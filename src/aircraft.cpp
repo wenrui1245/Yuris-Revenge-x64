@@ -542,9 +542,16 @@ void AircraftClass::AI(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Cargo.Is_Something_Attached() && Class->IsCarryall) {
+		// Copy only the angle. Assignment would replace the passenger's rotation speed.
+		Cargo.Attached_Object()->PrimaryFacing.Set(SecondaryFacing.Current());
+		Cargo.Attached_Object()->SecondaryFacing.Set(SecondaryFacing.Current());
+#else
 	if (Cargo.Is_Something_Attached() && Class->IsCarryall) {
 		Cargo.Attached_Object()->PrimaryFacing = SecondaryFacing;
 		Cargo.Attached_Object()->SecondaryFacing = SecondaryFacing;
+#endif
 		Cargo.Attached_Object()->PositionCoord = PositionCoord;
 	}
 }
@@ -635,11 +642,20 @@ int AircraftClass::Do_MISSION_UNLOAD(void)
 						Map.AddContentAt(&PositionCell, this);
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (unit->IsInTransport) {
+							Cargo.Attach(unit);
+						} else {
+							unit->Transporter = nullptr;
+							if (Team && !unit->Team) Team->AddMember(unit, false);
+						}
+#else
 						if (!unit->IsInTransport) {
 							if (unit->Team != NULL) {
 								Team->AddMember(unit, false);
 							}
 						}
+#endif
 
 						if (!Cargo.Is_Something_Attached()) {
 							Enter_Idle_Mode();
@@ -787,6 +803,9 @@ int AircraftClass::Exit_Object(TechnoClass * unit, Cell)
 		if (unit->Can_Enter_Cell(&Map[cell]) == MOVE_OK) break;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (face == FACING_COUNT) return false;
+#endif
 	if (unit->Unlimbo(PositionCoord, DirType(_toface[face]).As_Dir256())) {
 		unit->QueueMission(MISSION_MOVE, false);
 		unit->Assign_Destination(&Map[cell]);
@@ -816,11 +835,24 @@ int AircraftClass::Paradrop_Cargo(void)
 		CellClass * cell = &Map[drop];
 
 		if (passenger->Can_Enter_Cell(cell) == MOVE_OK) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Coord sub = passenger->RTTI == RTTI_INFANTRY ? cell->Closest_Free_Spot(drop, false, false, false) : cell->Center_Coord();
+#else
 			Coord sub = cell->Closest_Free_Spot(drop, false, false, false);
+#endif
 			if (sub != COORD_NONE) {
 				drop.X = sub.X;
 				drop.Y = sub.Y;
 				if (passenger->Paradrop(drop)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (passenger->InOpenToppedTransport) ExitedOpenTopped(passenger);
+				passenger->Transporter = nullptr;
+				passenger->IsInTransport = false;
+				if (FUN_0065AD30(0) == passenger) {
+					Transmit_Message(RADIO_UNTETHER, passenger);
+					Transmit_Message(RADIO_OVER_OUT, passenger);
+				}
+#endif
 					VocClass::PlayAt(Rule->ChuteSound, PositionCoord);
 					passenger->LastAdjacencyCell = Map[drop].Center_Coord().As_Cell();
 					if (Team != NULL) {
@@ -1026,6 +1058,9 @@ void AircraftClass::Drop_Off_Cargo(void)
 	DebugString("Do_MISSION_MOVE_Carryall - LAND - Dropping off cargo\n");
 
 	FootClass * unit = Cargo.Detach_Object();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!unit) return;
+#endif
 
 	Coord coord = PositionCoord;
 	coord.Z = Map.Get_Height_GL(coord);
@@ -1040,10 +1075,23 @@ void AircraftClass::Drop_Off_Cargo(void)
 	unit->Locomotion = ILocomotionPtr(unit->TClass->Locomotor);
 	unit->Locomotion->Link_To_Object(unit);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	TeamClass *previousTeam = unit->Team;
+	if (!unit->Unlimbo(coord, SecondaryFacing.Current().As_Dir256())) {
+		unit->IsOnBridge = false;
+		Cargo.Attach(unit);
+	} else {
+		unit->IsInTransport = false;
+		unit->Transporter = nullptr;
+		unit->Assign_Destination(nullptr, true);
+		unit->QueueMission(MISSION_GUARD, false);
+		if (previousTeam && !unit->Team) previousTeam->AddMember(unit, false);
+#else
 	if (!unit->Unlimbo(coord)) {
 		Cargo.Attach(unit);
 	} else {
 		unit->IsInTransport = false;
+#endif
 		unit->vt_entry_48C(0, 0, 0, 0);
 		unit->UpdateSight(0, 0, 0, 0, 0);
 		Map.RevealArea3(PositionCoord, unit->LastSightRange - 3, unit->LastSightRange + 3, false);
@@ -2423,6 +2471,9 @@ int AircraftClass::Do_MISSION_ENTER(void)
 								Drop_Off_Cargo();
 								Mark(MARK_DOWN);
 							} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								Cargo.Attach(static_cast<FootClass *>(cargo));
+#endif
 								Assign_Destination(Good_LZ());
 							}
 							QueueMission(MISSION_MOVE, false);

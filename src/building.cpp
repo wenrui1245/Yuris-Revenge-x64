@@ -2896,7 +2896,11 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 					if (base->Unlimbo(exitcoord, dir)) {
 
 						FootClass * foot = (FootClass *)base;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (Class->IsArmory || Class->IsHospital || (foot->NavCom != NULL && !base->Techno_Type_Class()->JumpJet && !base->Techno_Type_Class()->Teleporter)) {
+#else
 						if (foot->NavCom != NULL && !base->Techno_Type_Class()->JumpJet && !base->Techno_Type_Class()->Teleporter) {
+#endif
 							if (foot->NavCom != NULL) {
 								base->Assign_Archive_Target(foot->NavCom);
 							}
@@ -2904,7 +2908,11 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 							base->Assign_Destination(&Map[cell]);
 						}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (!House->Is_Human_Player() && !Class->IsArmory && !Class->IsHospital) {
+#else
 						if (!House->Is_Human_Player() || Class->IsHospital) {
+#endif
 							base->QueueMission(MISSION_GUARD_AREA, false);
 
 							Cell where = House->Where_To_Go((FootClass *)base);
@@ -3315,6 +3323,21 @@ bool BuildingClass::Limbo(void)
 		LaserFenceFrame = 0;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (res && GameActive && !ScenarioInit && (Class->IsHospital || Class->IsArmory)) {
+		// The foundation is now clear. Never leave a patient on a disappearing carrier.
+		while (auto *patient = Cargo.Detach_Object()) {
+			patient->Transporter = nullptr;
+			patient->IsInTransport = false;
+			Coord exit = Map.Closest_Free_Spot(coord, false);
+			if (exit != COORD_NONE && patient->Unlimbo(exit, DIR_S)) {
+				patient->QueueMission(MISSION_GUARD, false);
+			} else if (Exit_Object(patient, CELL_NONE) != 2) {
+				patient->Delete_Me();
+			}
+		}
+	}
+#endif
 	return(res);
 }
 
@@ -4976,6 +4999,28 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 		return(1);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Status 3 means treatment completed. A blocked exit must not consume
+	// another charge or promote the same patient a second time.
+	const auto finishService = [this]() {
+		auto *patient = Cargo.Detach_Object();
+		if (!patient) return true;
+		if (Exit_Object(patient, CELL_NONE) != 2) {
+			Cargo.Attach(patient);
+			Status = 3;
+			return false;
+		}
+		patient->IsInTransport = false;
+		patient->Transporter = nullptr;
+		if (FUN_0065AD30(0) == patient) Transmit_Message(RADIO_OVER_OUT, patient);
+		return true;
+	};
+	if ((Class->IsHospital || Class->IsArmory) && Status == 3) {
+		if (!finishService()) return 5;
+		QueueMission(MISSION_GUARD, false);
+		return 1;
+	}
+#endif
 	if (Class->IsHospital) {
 		switch (Status) {
 			case 0:
@@ -5004,12 +5049,20 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 							}
 
 						case RADIO_NEGATIVE:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (!finishService()) return 5;
+#else
 							Exit_Object(Cargo.Detach_Object(), CELL_NONE);
+#endif
 							QueueMission(MISSION_GUARD, false);
 							break;
 
 						case RADIO_CANT:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (!finishService()) return 5;
+#else
 							Exit_Object(Cargo.Detach_Object(), CELL_NONE);
+#endif
 							return(1);
 
 						default:
@@ -5038,13 +5091,22 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 			case 2:
 				BuildingStage.Graphic_Logic();
 				if (BuildingStage.Fetch_Stage() >= (Rule->IRepairRate * TICKS_PER_MINUTE)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					FootClass *contact = Cargo.Attached_Object();
+					if (!contact) { QueueMission(MISSION_GUARD, false); return 1; }
+#else
 					FootClass * contact = (FootClass *)FUN_0065AD30(0);
+#endif
 					if (contact->Veterancy.Is_Dumbass()) {
 						contact->Veterancy.Set_Veteran(true);
 					} else {
 						contact->Veterancy.Set_Elite(true);
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (!finishService()) return 5;
+#else
 					Exit_Object(Cargo.Detach_Object(), CELL_NONE);
+#endif
 					QueueMission(MISSION_GUARD, false);
 				}
 				break;

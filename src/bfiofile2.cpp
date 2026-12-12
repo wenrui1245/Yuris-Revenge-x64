@@ -114,6 +114,16 @@ static bool Copy_Native_Bink_Frame(BinkInfo * movie, Surface * surface, int x, i
 }
 
 #if defined(YR_X64_DX11)
+bool YR::Display::Get_Radar_Bink_Pixels(BinkInfo* movie, VqaPlane& plane)
+{
+	if (!movie) return false;
+	int pitch = 0;
+	const auto* pixels = LegacyBink::Frame_Pixels(movie, LegacyBink::rgb565, pitch);
+	if (!pixels || pitch < movie->Width * 2) return false;
+	plane = {VqaPlane::Format::RGB565, pixels, movie->Width, movie->Height, pitch, nullptr, false};
+	return true;
+}
+
 bool YR::Display::MovieCaption::Update(Dx11MovieLayer& layer, ID3D11Device& device,
 	ID3D11DeviceContext& context, MovieSubtitles* subs, int width, int height, int offsetX, int offsetY)
 {

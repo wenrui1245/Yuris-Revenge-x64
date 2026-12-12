@@ -152,6 +152,15 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
             screen.restore = false;
         }
         if (gamePage.visible && !game.page.View() && gamePage.restore) gamePage.restore();
+        const bool showRadar = game.radar.visible && !screen.owner && !screen.vqa && !game.movie.dialog;
+        if (showRadar && game.radar.restore) {
+            // Plane conversion and resource creation must not hold the
+            // primary read lock or invoke the playback clock.
+            ID3D11Device* device;
+            ID3D11DeviceContext* renderContext;
+            if (!game.presenter.Get_Device(device, renderContext) || !game.radar.Restore(*device, *renderContext))
+                Request_Cursor_Present();
+        }
         HRESULT result = S_FALSE;
         const bool read = source([&](const WindowPresentation::FrameView& frame) {
             Rgb565FrameView rgb565{frame.pixels, static_cast<std::uint32_t>(frame.width),
@@ -198,11 +207,11 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
             if (result == S_OK) {
                 // A paused settings panel may use GPU controls. Keep the
                 // uncovered portion of the movie below those controls.
-                if (!page && game.radar.visible && !screen.owner && !screen.vqa && !game.movie.dialog) {
+                if (!page && showRadar) {
                     ID3D11Device* device;
                     ID3D11DeviceContext* renderContext;
                     if (game.presenter.Get_Device(device, renderContext)
-                        && game.radar.Draw(*device, *renderContext, client, logical) && !game.radar.traced) {
+                        && game.radar.Draw(*renderContext, client, logical) && !game.radar.traced) {
                         Trace_Startup("DX11 radar movie", S_OK);
                         game.radar.traced = true;
                     }

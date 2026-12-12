@@ -49,6 +49,7 @@ void Radar_Dialog_Cover(tagRECT& dialog, tagRECT& tooltip, tagRECT& dropdown) no
 bool Try_Upload_Radar_Movie(BinkInfo* movie, int x, int y);
 bool Try_Upload_Radar_Vqa(VQHandle* movie, const VqaPlane& plane, int x, int y);
 bool Get_Radar_Vqa_Plane(VQHandle* movie, VqaPlane& plane);
+bool Get_Radar_Bink_Pixels(BinkInfo* movie, VqaPlane& plane);
 void Discard_Radar_Vqa(VQHandle* movie) noexcept;
 void Begin_Radar_Movie(bool playing) noexcept;
 void Cover_Radar_Movie(int x, int y, int width, int height) noexcept;

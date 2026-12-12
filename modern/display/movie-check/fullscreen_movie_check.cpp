@@ -338,7 +338,11 @@ void Check_Radar(Dx11Driver driver)
             Begin_Radar_Movie(true);
             display.radar.Release_Device();
             Check(SUCCEEDED(display.presenter.Initialize(MainWindow, driver)), "replace radar device");
+            const int flags = av_get_cpu_flags();
+            if (frame == 1) av_force_cpu_flags(flags & ~AV_CPU_FLAG_SSSE3);
             publish(Logical.cx - width, false, {1147, 803});
+            av_force_cpu_flags(flags);
+            Check(player.Bink->LastFrameNum == frame, "radar fallback preserves decoder position");
         }
     }
     Check(!display.radar.owner, "closed radar releases decoder");

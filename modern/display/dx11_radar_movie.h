@@ -84,26 +84,17 @@ struct Dx11RadarMovie {
                 saved.data[1] = static_cast<std::uint8_t*>(std::memcpy(tail.get() + y, frame.data[1], u));
                 saved.data[2] = static_cast<std::uint8_t*>(std::memcpy(tail.get() + y + u, frame.data[2], v));
             }
+        } else {
+            VqaPlane rgb{};
+            if (Get_Radar_Bink_Pixels(owner, rgb)) Save_Pixels(rgb);
         }
         owner = nullptr;
     }
 
     void Close_Vqa() noexcept
     {
-        // Same delayed publication as Bink. Preserve the native plane and
-        // only the palette used by indexed video, never a composed sidebar.
         VqaPlane frame{};
-        if (Get_Radar_Vqa_Plane(vqa, frame)) {
-            const auto bytes = std::size_t(frame.pitch) * frame.height;
-            const auto indexed = frame.format == VqaPlane::Format::Indexed;
-            tail.reset(new (std::nothrow) std::uint8_t[bytes + (indexed ? 768 : 0)]);
-            if (tail) {
-                savedVqa = frame;
-                savedVqa.pixels = static_cast<std::uint8_t*>(std::memcpy(tail.get(), frame.pixels, bytes));
-                savedVqa.palette = indexed ? static_cast<std::uint8_t*>(
-                    std::memcpy(tail.get() + bytes, frame.palette, 768)) : nullptr;
-            }
-        }
+        if (Get_Radar_Vqa_Plane(vqa, frame)) Save_Pixels(frame);
         vqa = nullptr;
     }
 
@@ -113,22 +104,31 @@ struct Dx11RadarMovie {
         layer = {};
     }
 
-    bool Draw(ID3D11Device& device, ID3D11DeviceContext& context, SIZE client, SIZE logical)
+    bool Restore(ID3D11Device& device, ID3D11DeviceContext& context)
     {
-        if (!visible) return false;
-        if (restore) {
-            const POINT origin{bounds.left, bounds.top};
-            if (vqa || savedVqa.pixels) {
-                VqaPlane plane = savedVqa;
-                if (vqa && !Get_Radar_Vqa_Plane(vqa, plane)) return false;
-                if (!layer.Upload_Vqa(device, context, plane, origin, {plane.width, plane.height})) return false;
-            } else {
-                LegacyBink::VideoPlanes frame{};
-                if (owner && !LegacyBink::Frame_Planes(owner, frame)) return false;
-                if (!layer.Upload(device, context, owner ? frame : saved, origin)) return false;
+        const POINT origin{bounds.left, bounds.top};
+        VqaPlane plane = savedVqa;
+        if (vqa) {
+            if (!Get_Radar_Vqa_Plane(vqa, plane)) return false;
+        } else if (!plane.pixels) {
+            LegacyBink::VideoPlanes frame = saved;
+            if ((!owner || LegacyBink::Frame_Planes(owner, frame))
+                && layer.Upload(device, context, frame, origin)) {
+                restore = false;
+                return true;
             }
-            restore = false;
+            // Keep the paused frame even when swscale is the only matching
+            // conversion path on recovery. The sidebar and tooltip stay intact.
+            if (!Get_Radar_Bink_Pixels(owner, plane)) return false;
         }
+        if (!layer.Upload_Vqa(device, context, plane, origin, {plane.width, plane.height})) return false;
+        restore = false;
+        return true;
+    }
+
+    bool Draw(ID3D11DeviceContext& context, SIZE client, SIZE logical)
+    {
+        if (!visible || restore) return false;
         RECT extra[2]{};
         cover[1] = {};
         Radar_Dialog_Cover(cover[1], extra[0], extra[1]);
@@ -137,6 +137,20 @@ struct Dx11RadarMovie {
     }
 
 private:
+    void Save_Pixels(const VqaPlane& frame) noexcept
+    {
+        // Save only the native image and any indexed palette on close.
+        const bool indexed = frame.format == VqaPlane::Format::Indexed;
+        const auto bytes = std::size_t(frame.pitch) * (frame.height - 1) + frame.width * (indexed ? 1 : 2);
+        tail.reset(new (std::nothrow) std::uint8_t[bytes + (indexed ? 768 : 0)]);
+        if (tail) {
+            savedVqa = frame;
+            savedVqa.pixels = static_cast<std::uint8_t*>(std::memcpy(tail.get(), frame.pixels, bytes));
+            savedVqa.palette = indexed ? static_cast<std::uint8_t*>(
+                std::memcpy(tail.get() + bytes, frame.palette, 768)) : nullptr;
+        }
+    }
+
     std::unique_ptr<std::uint8_t[]> tail;
     LegacyBink::VideoPlanes saved{};
     VqaPlane savedVqa{};

@@ -96,7 +96,7 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	CloakingSpeed(7),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	CloakStages(0), CloakSound(VOC_NONE), DecloakSound(VOC_NONE),
-	CloakAllowed(true), CloakDeployed(false), CloakPowered(false),
+	CloakAllowed(true), SensorWarn(true), CloakDeployed(false), CloakPowered(false),
 #endif
 	DebrisTypes(),
 	DebrisMaximums(),
@@ -196,7 +196,8 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	HijackerEnterSound(-1), HijackerLeaveSound(-1), HijackerKillPilots(0),
 	HijackerAllowed(true), HijackerOneTime(false), HijackerBreakMindControl(true),
 	CanDrive(false), CanBeDriven(true), AnyOperator(false),
-	EMPSparkles(nullptr), EMPModifier(1.0), EMPThreshold(-1), ImmuneToEMP(-1), HasEMPSparkles(false),
+	EMPSparkles(nullptr), Effect(AresEffects::Definition::Defaults()), EMPModifier(1.0), CurtainModifier(1.0), EMPThreshold(-1), ImmuneToEMP(-1),
+	ImmuneToBerserk(-1), BerserkROFMultiplier(-1.0), HasEMPSparkles(false),
 	Conversion{},
 	TurretROT(-1),
 	DeployDir(-1),
@@ -960,6 +961,9 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		ReselectIfLimboed = ini.Get_Bool(IniName, "ReselectIfLimboed", ReselectIfLimboed);
 		RejoinTeamIfLimboed = ini.Get_Bool(IniName, "RejoinTeamIfLimboed", RejoinTeamIfLimboed);
 		SensorsSight = ini.Get_Int(IniName, "SensorsSight", SensorsSight);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		SensorWarn = ini.Get_Bool(IniName, "SensorArray.Warn", SensorWarn);
+#endif
 		DetectDisguiseRange = ini.Get_Int(IniName, "DetectDisguiseRange", DetectDisguiseRange);
 		BombSight = ini.Get_Int(IniName, "BombSight", BombSight);
 		LeadershipRating = ini.Get_Int(IniName, "LeadershipRating", LeadershipRating);
@@ -991,8 +995,12 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		if (DeployDir < 0 || DeployDir > 7) DeployDir = -1;
 		ParachuteAnim = AresDrop::ReadChute(ini, IniName, ParachuteAnim);
 		if (ini.Is_Present(IniName, "ImmuneToEMP")) ImmuneToEMP = ini.Get_Bool(IniName, "ImmuneToEMP", ImmuneToEMP > 0);
+		if (ini.Is_Present(IniName, "ImmuneToBerserk")) ImmuneToBerserk = ini.Get_Bool(IniName, "ImmuneToBerserk", ImmuneToBerserk > 0);
+		BerserkROFMultiplier = ini.Get_Float(IniName, "Berserk.ROFMultiplier", BerserkROFMultiplier);
 		EMPModifier = ini.Get_Float(IniName, "EMP.Modifier", EMPModifier);
+		CurtainModifier = ini.Get_Float(IniName, "IronCurtain.Modifier", CurtainModifier);
 		EMPThreshold = AresEMP::ReadThreshold(ini, IniName, EMPThreshold);
+		Effect.Read(ini, IniName);
 		AresEMP::ReadSparkles(ini, IniName, EMPSparkles, HasEMPSparkles);
 		Harvest.LongScan = ini.Get_Int(IniName, "Harvester.LongScan", Harvest.LongScan);
 		Harvest.ShortScan = ini.Get_Int(IniName, "Harvester.ShortScan", Harvest.ShortScan);
@@ -1416,6 +1424,7 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Load(IStream * stream)
 		Swizzle_Pointer(&DeployingAnim);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Swizzle_Pointer(&ParachuteAnim);
+		Swizzle_Pointer(&Effect.Animation);
 		Swizzle_Pointer(&EMPSparkles);
 		Conversion.Swizzle();
 #endif
@@ -1585,12 +1594,18 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(CloakingSpeed);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(CloakStages);
-	crc(CloakAllowed);
+	crc(CloakAllowed); crc(SensorWarn); crc(SensorsSight);
 	crc(PromotePassengers); crc(ProtectedDriver); crc(DriverMinHealth);
 	crc(PromotionSounds[0]); crc(PromotionSounds[1]);
 	crc(PromotionVoices[0]); crc(PromotionVoices[1]);
 	crc(PromotionFlash[0]); crc(PromotionFlash[1]);
 	crc(VeteranAbilities[ABILITY_PROTECTED_DRIVER]); crc(EliteAbilities[ABILITY_PROTECTED_DRIVER]);
+	crc(int(ImmuneToBerserk)); crc(BerserkROFMultiplier);
+	crc(VeteranAbilities[ABILITY_RAD_IMMUNE]); crc(EliteAbilities[ABILITY_RAD_IMMUNE]);
+	crc(VeteranAbilities[ABILITY_UNWARPABLE]); crc(EliteAbilities[ABILITY_UNWARPABLE]);
+	crc(VeteranAbilities[ABILITY_POISON_IMMUNE]); crc(EliteAbilities[ABILITY_POISON_IMMUNE]);
+	crc(VeteranAbilities[ABILITY_PSIONIC_WEAPON_IMMUNE]); crc(EliteAbilities[ABILITY_PSIONIC_WEAPON_IMMUNE]);
+	crc(VeteranAbilities[ABILITY_PSIONICS_IMMUNE]); crc(EliteAbilities[ABILITY_PSIONICS_IMMUNE]);
 	crc(CloakDeployed);
 	crc(CloakPowered);
 	crc(IsCloakStop);
@@ -1645,8 +1660,9 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(Cost);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(ParachuteAnim ? int(ParachuteAnim->HeapID) : -1);
+	Effect.CRC(crc);
 	crc(EMPSparkles ? int(EMPSparkles->HeapID) : -1);
-	crc(EMPModifier); crc(EMPThreshold); crc(int(ImmuneToEMP)); crc(HasEMPSparkles);
+	crc(EMPModifier); crc(CurtainModifier); crc(EMPThreshold); crc(int(ImmuneToEMP)); crc(HasEMPSparkles);
 	crc(VeteranAbilities[ABILITY_EMP_IMMUNE]); crc(EliteAbilities[ABILITY_EMP_IMMUNE]);
 	crc(Harvest.LongScan);
 	crc(Harvest.ShortScan);
@@ -1926,5 +1942,6 @@ void TechnoTypeClass::Detach(AbstractClass const *target, bool all)
 	if (all && target == Requirements.ReversedAs) Requirements.ReversedAs = nullptr;
 	if (all && target == ParachuteAnim) ParachuteAnim = nullptr;
 	if (all && target == EMPSparkles) EMPSparkles = nullptr;
+	if (target == Effect.Animation) Effect.Animation = nullptr;
 }
 #endif

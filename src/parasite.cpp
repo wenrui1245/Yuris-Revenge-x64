@@ -64,6 +64,9 @@ DynamicVectorClass<ParasiteClass *> Parasites;
 // FUNCTION: GAMEMD 0x00629210
 ParasiteClass::ParasiteClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	WeaponSlot = 0;
+#endif
 	Parasites.Add(this);
 }
 
@@ -71,6 +74,9 @@ ParasiteClass::ParasiteClass(void)
 ParasiteClass::ParasiteClass(FootClass * owner)
 {
 	Owner = owner;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	WeaponSlot = 0;
+#endif
 	Victim = NULL;
 	DamageDeliveryTimer = 0;
 	SuppressionTimer = 0;
@@ -96,9 +102,21 @@ ParasiteClass::~ParasiteClass(void)
 }
 
 // FUNCTION: GAMEMD 0x006294D0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+WeaponTypeClass const *ParasiteClass::Active_Weapon() const
+{
+	if (!Owner || WeaponSlot < 0 || WeaponSlot >= TechnoTypeClass::MAX_WEAPONS) return nullptr;
+	const auto *slot = Owner->Get_Class_Weapon_Data(WeaponSlot);
+	const auto *weapon = slot ? slot->Weapon : nullptr;
+	return weapon && weapon->WarheadPtr && weapon->WarheadPtr->Parasite ? weapon : nullptr;
+}
+#endif
 void ParasiteClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(WeaponSlot);
+#endif
 	if (GrappleAnim != NULL) {
 		crc(GrappleAnim->Fetch_ID());
 	}
@@ -198,7 +216,15 @@ bool ParasiteClass::UpdateGrapple(void)
 // FUNCTION: GAMEMD 0x006297F0
 void ParasiteClass::UpdateSquid(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto *weapon = Active_Weapon();
+	if (!weapon) {
+		if (Owner && Victim) ExitUnit();
+		return;
+	}
+#else
 	WeaponTypeClass * weapon = Owner->Get_Class_Weapon_Data(0)->Weapon;
+#endif
 	int damage;
 	WarheadTypeClass const * warhead = weapon->WarheadPtr;
 	Coord coord = Victim->Position;
@@ -297,8 +323,13 @@ void ParasiteClass::UpdateSquid(void)
 				victim->Death_Announcement(Owner);
 				victim->Stun();
 				Clear_Grapple();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (Owner) Owner->ParalysisTimer = 0;
+				return;
+#else
 				Owner->ParalysisTimer = 0;
 				return;
+#endif
 			}
 			damage = weapon->Attack;
 			Victim->Take_Damage(damage, 0, warhead, Owner, false, true, NULL);
@@ -350,6 +381,9 @@ void FootClass::CreateWakes(Coord coords)
 // FUNCTION: GAMEMD 0x00629FD0
 void ParasiteClass::AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Owner) return;
+#endif
 	if (Victim == NULL) {
 		return;
 	}
@@ -357,7 +391,15 @@ void ParasiteClass::AI(void)
 		UpdateSquid();
 		return;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto *weapon = Active_Weapon();
+	if (!weapon) {
+		if (Owner && Victim) ExitUnit();
+		return;
+	}
+#else
 	WeaponTypeClass * weapon = Owner->Get_Class_Weapon_Data(0)->Weapon;
+#endif
 	WarheadTypeClass const * warhead = weapon->WarheadPtr;
 	Coord coord = Victim->Position;
 	if (DamageDeliveryTimer != 0) {
@@ -373,7 +415,11 @@ void ParasiteClass::AI(void)
 		new ParticleSystemClass(Rule->DefaultSparkSystem, coord, NULL, NULL, COORD_NONE, NULL);
 		DirType dir = Victim->PrimaryFacing.Current();
 		if (weapon->Anim.Count() != 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			AnimTypeClass const * type = weapon->Anim[weapon->Anim.Count() == 8 ? (int)dir.As_Dir8() : 0];
+#else
 			AnimTypeClass const * type = weapon->Anim[dir.As_Dir8()];
+#endif
 			if (type != NULL) {
 				new AnimClass(type, coord, 0, 1, ShapeFlags_Type(0x600), 0, false);
 			}
@@ -391,14 +437,27 @@ void ParasiteClass::AI(void)
 // FUNCTION: GAMEMD 0x0062A260
 void ParasiteClass::Detach(AbstractClass const * target, bool all)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (target == Owner) {
+		if (all) {
+			if (Victim && Victim->ParasiteEatingMe == Owner) Victim->ParasiteEatingMe = nullptr;
+			Victim = nullptr;
+			Owner = nullptr;
+		}
+		return;
+	}
+#else
 	if (target == Owner) {
 		Owner = NULL;
 		return;
 	}
+#endif
 	if (target == Victim) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// Losing sight of a cloaking victim leaves the infection intact.
 		if (!all) return;
+		if (!Victim || !Owner) { Victim = nullptr; return; }
+		if (Victim->ParasiteEatingMe == Owner) Victim->ParasiteEatingMe = nullptr;
 #endif
 		if (!ScenarioActive) {
 			Victim = NULL;
@@ -449,8 +508,13 @@ void ParasiteClass::Detach(AbstractClass const * target, bool all)
 		} else {
 			ScenarioInit--;
 			Owner->Strength = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Victim = nullptr;
+			Owner->Delete_Me();
+#else
 			Owner->Delete_Me();
 			Victim = NULL;
+#endif
 		}
 		return;
 	}
@@ -463,6 +527,9 @@ void ParasiteClass::Detach(AbstractClass const * target, bool all)
 // FUNCTION: GAMEMD 0x0062A4A0
 void ParasiteClass::ExitUnit(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Owner || !Victim) return;
+#endif
 	bool naval = Owner->Techno_Type_Class()->Naval;
 	int face = Victim->PrimaryFacing.Current().As_Dir8();
 	DirType dir;
@@ -490,9 +557,23 @@ placed:
 			coord = Map[cell].Center_Coord();
 		}
 		if (cell == CELL_NONE || coord == COORD_NONE || !CanExistOnVictimCell() || !Owner->Unlimbo(coord, dir.As_Dir256())) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Deleting the owner can destroy this parasite synchronously.
+			Victim->AngleRotatedSideways = 0;
+			Victim->ParalysisTimer = 0;
+			Victim->ParasiteEatingMe = nullptr;
+			Victim = nullptr;
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Owner->Strength = 0;
+			Owner->Delete_Me();
+			return;
+		} else {
+#else
 			Owner->Strength = 0;
 			Owner->Delete_Me();
 		} else {
+#endif
 			if (Owner->ShouldBeReselectOnUnlimbo && Owner->House->Is_Player_Control()) {
 				Owner->ShouldBeReselectOnUnlimbo = false;
 				Owner->Select();
@@ -507,7 +588,13 @@ placed:
 			}
 			Owner->Enter_Idle_Mode(false, true);
 			Owner->UpdateSight(false, false, false, NULL, 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto *weapon = Active_Weapon();
+			Owner->ParalysisTimer = weapon && weapon->ROF > 0 ?
+				(weapon->ROF > INT_MAX / 3 ? INT_MAX : weapon->ROF * 3) : 0;
+#else
 			Owner->ParalysisTimer = Owner->Get_Class_Weapon_Data(0)->Weapon->ROF * 3;
+#endif
 			Clear_Grapple();
 		}
 		Victim->AngleRotatedSideways = 0;
@@ -518,14 +605,22 @@ placed:
 		Owner->Strength = 0;
 		Victim->ParalysisTimer = 0;
 		Victim->ParasiteEatingMe = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Victim = nullptr;
+		Owner->Delete_Me();
+#else
 		Owner->Delete_Me();
 		Victim = NULL;
+#endif
 	}
 }
 
 // FUNCTION: GAMEMD 0x0062A8E0
 bool ParasiteClass::CanInfect(FootClass * victim) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Owner || Victim || victim == Owner || !Active_Weapon()) return false;
+#endif
 	if (victim == NULL || victim->IsInLimbo || !victim->IsActive || victim->Strength == 0 || victim->ParasiteEatingMe != NULL) {
 		return false;
 	} else if (!victim->Techno_Type_Class()->Parasiteable || victim->BunkerLinkedItem != NULL) {
@@ -541,6 +636,9 @@ bool ParasiteClass::CanInfect(FootClass * victim) const
 // FUNCTION: GAMEMD 0x0062A980
 void ParasiteClass::TryInfect(FootClass * target)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Owner || Victim) return;
+#endif
 	Clear_Grapple();
 	DamageDeliveryTimer = 0;
 	if (!CanInfect(target)) {

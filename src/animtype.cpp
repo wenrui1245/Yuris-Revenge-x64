@@ -106,6 +106,9 @@ AnimTypeClass::AnimTypeClass(char const * ininame) :
 	YDrawOffset(0),
 	ZAdjust(0),
 	MakeInfantry(-1),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	MakeInfantryOwner(InfantryOwner::Invoker),
+#endif
 	RunningFrames(0),
 	IsFlamingGuy(false),
 	IsVeins(false),
@@ -360,6 +363,18 @@ bool AnimTypeClass::Read_INI(CCINIClass & ini)
 		MaxXYVel = ini.Get_Float(Name(), "MaxXYVel", MaxXYVel);
 		MinZVel = ini.Get_Float(Name(), "MinZVel", MinZVel);
 		MakeInfantry = ini.Get_Int(Name(), "MakeInfantry", MakeInfantry);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		char recipient[32];
+		if (ini.Get_String(Name(), "MakeInfantryOwner", "", recipient, sizeof(recipient))) {
+			if (!_stricmp(recipient, "killer")) MakeInfantryOwner = InfantryOwner::Killer;
+			else if (!_stricmp(recipient, "victim")) MakeInfantryOwner = InfantryOwner::Victim;
+			else if (!_stricmp(recipient, "civilian")) MakeInfantryOwner = InfantryOwner::Civilian;
+			else if (!_stricmp(recipient, "special")) MakeInfantryOwner = InfantryOwner::Special;
+			else if (!_stricmp(recipient, "neutral")) MakeInfantryOwner = InfantryOwner::Neutral;
+			else if (!_stricmp(recipient, "random")) MakeInfantryOwner = InfantryOwner::Random;
+			else MakeInfantryOwner = InfantryOwner::Invoker;
+		}
+#endif
 
 		Spawns = TGet_Class(ini, Name(), "Spawns", Spawns);
 		SpawnCount = ini.Get_Int(Name(), "SpawnCount", SpawnCount);
@@ -476,6 +491,9 @@ void AnimTypeClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
 	crc(Layer);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(int(MakeInfantryOwner));
+#endif
 	crc(Normalized);
 	crc(Flat);
 	crc(Translucent);

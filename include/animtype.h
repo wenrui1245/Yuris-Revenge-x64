@@ -67,6 +67,11 @@ class AnimTypeClass : public ObjectTypeClass
 		int YDrawOffset;
 		int ZAdjust;
 		int MakeInfantry;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		enum class InfantryOwner : unsigned char { Invoker, Killer, Victim, Civilian, Special, Neutral, Random };
+		InfantryOwner MakeInfantryOwner;
+		bool Makes_Infantry() const;
+#endif
 		int RunningFrames;
 		bool IsFlamingGuy;
 		bool IsVeins;

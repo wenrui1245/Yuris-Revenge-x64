@@ -13,6 +13,9 @@
 #include "flasher.h"
 #include "ftimer.h"
 #include "globals.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_effects.h"
+#endif
 #include "house.h"
 #include "matrix3d.h"
 #include "point.h"
@@ -255,6 +258,8 @@ class TechnoClass : public RadioClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		bool BountyAwarded;
 		bool DriverKilled;
+		bool OperatorDeactivated;
+		AresEffects::List Effects;
 #endif
 
 		bool IsSinking;
@@ -294,6 +299,9 @@ class TechnoClass : public RadioClass
 		bool IsAutocreateRecruitable;
 
 		bool IsRadarTracked;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int LastSensorContact; // Local presentation only.
+#endif
 
 		bool IsInTransport;
 		bool IsCrashing;
@@ -568,13 +576,21 @@ class TechnoClass : public RadioClass
 
 		bool FUN_005F6C70(void) const;
 		EBolt * CreateEBolt(AbstractClass * target, WeaponTypeClass * weapon, Coord const & source_coord);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		EBolt * FireEBolt(ObjectClass * target, int which = -1);
+#else
 		EBolt * FireEBolt(ObjectClass * target);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		RadBeam * CreateRadBeam(ObjectClass * target, int type, int slot);
 #else
 		RadBeam * CreateRadBeam(ObjectClass * target, int type);
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void CreateRadBeams(int spread, WeaponTypeClass const *weapon = nullptr);
+#else
 		void CreateRadBeams(int spread);
+#endif
 		void FUN_006FF950(void);
 		int Estimate_Damage(TechnoClass * target, WeaponTypeClass const * weapon) const;
 		LaserDrawClass * CreateLaser(AbstractClass * target, int which, WeaponTypeClass * weapon, Coord const & source_coord);
@@ -666,6 +682,10 @@ class TechnoClass : public RadioClass
 		bool In_Weapon_Range(Coord const & coord, AbstractClass * target, WeaponTypeClass * weapon) const;
 		static void Remove_Target(AbstractClass * target);
 		bool Has_Ability(AbilityType ability) const;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool Immune_To_Berserk() const;
+		int Berserk_Delay(int frames) const;
+#endif
 		bool Should_Use_High_Arc(int which) const;
 		HouseClass * GetOriginalOwner(void) const;
 		void UpdateThreatInCell(CellClass * cell);

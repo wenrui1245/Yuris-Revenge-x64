@@ -58,7 +58,7 @@ WeaponTypeClass::WeaponTypeClass(char const * ininame) :
 	BASECLASS(ininame),
 	AmbientDamage(0),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	AmmoCost(1), ApplyDamage(-1),
+	AmmoCost(1), Ivan{}, AttackCursor{}, DistantCursor{}, ApplyDamage(-1),
 #endif
 	Burst(1),
 	Bullet(NULL),
@@ -122,8 +122,26 @@ WeaponTypeClass::WeaponTypeClass(char const * ininame) :
 	IsRadEruption(false),
 	RadLevel(0),
 	IsMagBeam(false)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	, Effects{}
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Effects.BoltColor[0] = Effects.BoltColor[1] = Effects.BoltColor[2] = -1;
+	Effects.BeamColor = Effects.BeamDuration = Effects.LaserThickness = -1;
+	Effects.BeamAmplitude = -1;
+	Effects.ProjectileRange = 100000;
+	for (auto &value : Effects.Reverse) value = -1;
+#endif
 	Create_ID();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Ivan.Delay = Ivan.Rate = -1;
+	Ivan.Damage = INT_MIN;
+	Ivan.Attach = Ivan.Tick = -2;
+	Ivan.TimeManual = Rule && Rule->CanDetonateTimeBomb;
+	Ivan.DeathManual = Rule && Rule->CanDetonateDeathBomb;
+	Ivan.OnSell = Ivan.Detachable = Ivan.Bridges = true;
+#endif
 	Weapons.Add(this);
 }
 
@@ -158,6 +176,9 @@ bool WeaponTypeClass::Read_INI(CCINIClass & ini)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		AmmoCost = ini.Get_Int(IniName, "Ammo", AmmoCost);
 		if (AmmoCost < 0) AmmoCost = 1;
+		Ivan.Read(ini, IniName);
+		AttackCursor.ReadKey(ini, IniName, "Cursor.Attack");
+		DistantCursor.ReadKey(ini, IniName, "Cursor.AttackOutOfRange");
 		if (ini.Is_Present(IniName, "ApplyDamage")) ApplyDamage = ini.Get_Bool(IniName, "ApplyDamage", Deals_Damage());
 #endif
 		IsSonic = ini.Get_Bool(IniName, "IsSonic", IsSonic);
@@ -224,6 +245,9 @@ bool WeaponTypeClass::Read_INI(CCINIClass & ini)
 		IsRadEruption = ini.Get_Bool(IniName, "IsRadEruption", IsRadEruption);
 		RadLevel = ini.Get_Int(IniName, "RadLevel", RadLevel);
 		IsMagBeam = ini.Get_Bool(IniName, "IsMagBeam", IsMagBeam);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Effects.Read(ini, IniName);
+#endif
 
 		char buffer[20];
 		buffer[0] = '\0';
@@ -241,6 +265,103 @@ bool WeaponTypeClass::Read_INI(CCINIClass & ini)
 	return(false);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <cstdlib>
+#include <cctype>
+
+namespace {
+bool ReadWaveTriplet(CCINIClass const &ini, char const *name, char const *key, int (&values)[3])
+{
+	char text[128];
+	if (!ini.Get_String(name, key, "", text, sizeof(text))) return false;
+	char *p = text;
+	int parsed[3];
+	for (int i = 0; i != 3; ++i) {
+		char *separator = strchr(p, ',');
+		if ((separator == nullptr) != (i == 2)) return false;
+		if (separator) *separator = 0;
+		char *end = p + strlen(p);
+		while (end != p && isspace(static_cast<unsigned char>(end[-1]))) --end;
+		const bool hex = end != p && (end[-1] == 'h' || end[-1] == 'H');
+		if (hex) --end;
+		*end = 0;
+		char *tail;
+		parsed[i] = strtol(p, &tail, hex ? 16 : 10);
+		if (tail == p || *tail) return false;
+		if (separator) p = separator + 1;
+	}
+	memcpy(values, parsed, sizeof(parsed));
+	return true;
+}
+
+void ReadEffectColor(CCINIClass const &ini, char const *name, char const *key, int &out)
+{
+	if (!ini.Is_Present(name, key)) return;
+	const auto rgb = ini.Get_RGBClass(name, key, RGBClass());
+	out = (rgb.Get_Red() << 16) | (rgb.Get_Green() << 8) | rgb.Get_Blue();
+}
+}
+
+void WeaponTypeClass::EffectSettings::Read(CCINIClass const &ini, char const *name)
+{
+	ReadEffectColor(ini, name, "Bolt.Color1", BoltColor[0]);
+	ReadEffectColor(ini, name, "Bolt.Color2", BoltColor[1]);
+	ReadEffectColor(ini, name, "Bolt.Color3", BoltColor[2]);
+	char particles[128];
+	if (ini.Get_String(name, "Bolt.ParticleSystem", "", particles, sizeof(particles))) {
+		HasBoltParticles = true;
+		// From_Name creates unknown types. Ares also accepts plain "none".
+		auto id = !stricmp(particles, "none") ? PARTSYS_NONE : ParticleSystemTypeClass::From_Name(particles);
+		BoltParticles = id >= 0 && id < ParticleSystemTypes.Count() ? ParticleSystemTypes[id] : nullptr;
+	}
+	ReadEffectColor(ini, name, "Beam.Color", BeamColor);
+	HouseBeam = ini.Get_Bool(name, "Beam.IsHouseColor", HouseBeam);
+	BeamDuration = ini.Get_Int(name, "Beam.Duration", BeamDuration);
+	BeamAmplitude = ini.Get_Float(name, "Beam.Amplitude", BeamAmplitude);
+	LaserThickness = ini.Get_Int(name, "LaserThickness", LaserThickness);
+	ProjectileRange = ini.Get_Lepton(name, "ProjectileRange", ProjectileRange);
+	DetachedRailgun = ini.Get_Bool(name, "IsDetachedRailgun", DetachedRailgun);
+	WaveLaser = ini.Get_Bool(name, "Wave.IsLaser", WaveLaser);
+	BigWaveLaser = ini.Get_Bool(name, "Wave.IsBigLaser", BigWaveLaser);
+	HouseWave = ini.Get_Bool(name, "Wave.IsHouseColor", HouseWave);
+	if (ReadWaveTriplet(ini, name, "Wave.Color", WaveColor)) HasWaveColor = true;
+	if (ReadWaveTriplet(ini, name, "Wave.Intensity", WaveIntensity)) HasWaveIntensity = true;
+	static constexpr char const *keys[] = {
+		"Wave.ReverseAgainstVehicles", "Wave.ReverseAgainstBuildings", "Wave.ReverseAgainstInfantry",
+		"Wave.ReverseAgainstAircraft", "Wave.ReverseAgainstOthers"
+	};
+	for (int i = 0; i < 5; ++i)
+		if (ini.Is_Present(name, keys[i])) Reverse[i] = ini.Get_Bool(name, keys[i], false);
+}
+
+bool WeaponTypeClass::EffectSettings::Reversed(RTTIType kind, bool magnetic) const
+{
+	const int index = kind == RTTI_UNIT ? 0 : kind == RTTI_BUILDING ? 1 :
+		kind == RTTI_INFANTRY ? 2 : kind == RTTI_AIRCRAFT ? 3 : 4;
+	return Reverse[index] < 0 ? magnetic && index == 0 : Reverse[index] != 0;
+}
+
+RGBClass WeaponTypeClass::EffectSettings::BeamTint(RGBClass fallback, RGBClass house) const
+{
+	if (HouseBeam) return house;
+	if (BeamColor < 0) return fallback;
+	return RGBClass(BeamColor >> 16, (BeamColor >> 8) & 255, BeamColor & 255);
+}
+
+RGBClass WeaponTypeClass::EffectSettings::Tint(RGBClass pixel, int strength, RGBClass house, int wave) const
+{
+	const bool laser = wave == 1 || wave == 2;
+	const auto channel = [&](int index, int input, int owner, int color, int intensity) {
+		const int add = HouseWave ? owner : HasWaveColor ? WaveColor[index] : laser ? color : 0;
+		const int scale = HasWaveIntensity ? WaveIntensity[index] : HasWaveColor || laser ? 0 : intensity;
+		const auto value = input + ((256LL * add + static_cast<long long>(input) * scale) * strength >> 16);
+		return static_cast<unsigned char>(value < 0 ? 0 : value > 255 ? 255 : value);
+	};
+	return RGBClass(channel(0, pixel.Get_Red(), house.Get_Red(), 64, wave == 3 ? 128 : 0),
+		channel(1, pixel.Get_Green(), house.Get_Green(), 0, wave == 3 ? 0 : 256),
+		channel(2, pixel.Get_Blue(), house.Get_Blue(), 96, wave == 3 ? 1024 : 256));
+}
+#endif
 // FUNCTION: GAMEMD 0x007729F0
 void WeaponTypeClass::Init_Max_Speed(void)
 {
@@ -312,9 +433,16 @@ void WeaponTypeClass::Compute_CRC(CRCEngine &crc) const
 	crc(AmbientDamage);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(AmmoCost);
+	Ivan.CRC(crc);
 	crc((int)ApplyDamage);
 #endif
 	crc(IsSonic);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(Effects.ProjectileRange);
+	crc(Effects.DetachedRailgun);
+	crc(Effects.WaveLaser); crc(Effects.BigWaveLaser);
+	for (auto flag : Effects.Reverse) crc(int(flag));
+#endif
 	crc(IsTurboBoosted);
 	crc(IsSupressed);
 	crc(IsCamera);
@@ -364,8 +492,15 @@ HRESULT STDMETHODCALLTYPE WeaponTypeClass::Load(IStream * stream)
 		DownReport.Load(stream);
 
 		Swizzle_Pointer(&WarheadPtr);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&Ivan.Warhead);
+		Ivan.Reload();
+#endif
 		Swizzle_Pointer(&Bullet);
 		Swizzle_Pointer(&AttachedParticleSystem);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&Effects.BoltParticles);
+#endif
 		Swizzle_Pointer(&AssaultAnim);
 		Swizzle_Pointer(&OccupantAnim);
 		Swizzle_Pointer(&OpenToppedAnim);

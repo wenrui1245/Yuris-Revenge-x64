@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_status.h"
+#include "game/ares_operator.h"
 #endif
 class PlanningTokenClass;
 class TechnoClass;
@@ -284,6 +285,7 @@ TechnoClass::TechnoClass(HouseClass * house) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	BountyAwarded(false),
 	DriverKilled(false),
+	OperatorDeactivated(false), Effects{nullptr, 1, 1, 1, 1, false},
 #endif
 	IsSinking(false),
 	WasSinkingAlready(false),
@@ -308,6 +310,9 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	IsTeamRecruitable(true),
 	IsAutocreateRecruitable(true),
 	IsRadarTracked(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	LastSensorContact(DETECTED_NONE),
+#endif
 	IsInTransport(false),
 	IsCrashing(false),
 	WasCrashingAlready(false),
@@ -753,11 +758,15 @@ void TechnoClass::Init(void)
 			}
 			if (warhead->Parasite && RTTI != RTTI_BUILDING) {
 				auto *foot = static_cast<FootClass *>(this);
-				if (!foot->ParasiteImUsing) foot->ParasiteImUsing = new ParasiteClass(foot);
+				if (!foot->ParasiteImUsing) {
+					foot->ParasiteImUsing = new ParasiteClass(foot);
+					foot->ParasiteImUsing->WeaponSlot = slot;
+				}
 			}
 			if (warhead->Temporal && !TemporalImUsing) {
 				TemporalImUsing = new TemporalClass(this);
 				TemporalImUsing->WarpPerStep = weapon->Attack;
+				TemporalImUsing->WeaponSlot = slot;
 			}
 		}
 #else
@@ -855,6 +864,9 @@ TechnoClass::TechnoClass(NoInitClass const & x) :
 // FUNCTION: GAMEMD 0x006F4500
 TechnoClass::~TechnoClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Effects.Head) Effects.Clear();
+#endif
 	if (PlanningToken != NULL) {
 		PlanningToken->Destroy();
 		PlanningToken = NULL;
@@ -1214,7 +1226,12 @@ void TechnoClass::Draw_Post_Render(Point2D const & point, Rect const & cliprect)
 		if (!Map[Get_Cell()].Is_Shrouded()) {
 			Point2D pixel;
 			TacticalMap->Coord_To_Pixel(Render_Coord(), pixel);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (auto *icon = AttachedBomb->Icon(); icon && icon->Get_Count() > 0)
+				Draw_Shape(*LogicalSurface, *MouseDrawer, icon, AttachedBomb->Get_Current_Flicker_Frame(), pixel, TacticalRect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA));
+#else
 			Draw_Shape(*LogicalSurface, *MouseDrawer, Rule->BOMBCURS_SHP, AttachedBomb->Get_Current_Flicker_Frame(), pixel, TacticalRect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA));
+#endif
 		}
 	}
 
@@ -1467,6 +1484,9 @@ void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect,
 // FUNCTION: GAMEMD 0x006F6AC0
 bool TechnoClass::Limbo(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!IsInLimbo && Effects.Head) Effects.Hide(true);
+#endif
 	if (!IsInLimbo && TClass != NULL) {
 		if (TClass->RevealToAll) {
 			vt_entry_48C(0, 0, 1, PlayerPtr);
@@ -2507,6 +2527,9 @@ AudioEvent * __fastcall FUN_00750D40(Coord const & coord, AudioController * cont
 // FUNCTION: GAMEMD 0x006F9E50
 void TechnoClass::AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Effects.Head || Techno_Type_Class()->Effect.Duration) Effects.Tick(*this);
+#endif
 	if (IsMouseHovering) {
 		IsMouseHovering = false;
 	}
@@ -3133,7 +3156,7 @@ void TechnoClass::Cloaking_AI(bool)
 // Ares 3.0p1 new/cloak. Loss of self-cloak can still leave generator coverage.
 bool TechnoClass::Can_Cloak(bool allowGenerator) const
 {
-	const bool active = !DriverKilled && !Deactivated && (Is_Allowed_To_Recloak() || Has_Ability(ABILITY_CLOAK));
+	const bool active = !DriverKilled && !Deactivated && (Is_Allowed_To_Recloak() || Has_Ability(ABILITY_CLOAK)) && AresOperator::Operated(*this);
 	if (!active && !allowGenerator) return false;
 	const auto * type = Techno_Type_Class();
 	if (!type->CloakAllowed || Parachute || (int)SonarLock > 0 || Is_Immobilized()) return false;
@@ -3271,6 +3294,9 @@ int TechnoClass::GetFireErrorWithoutRange(AbstractClass * target, int which) con
 // FUNCTION: GAMEMD 0x006FC0B0
 FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, bool check_range) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!AresOperator::Operated(*this)) return FIRE_ILLEGAL;
+#endif
 	if (!target) {
 		return FIRE_ILLEGAL;
 	}
@@ -3363,7 +3389,11 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 			return FIRE_ILLEGAL;
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (weapon->WarheadPtr && weapon->WarheadPtr->Psychedelic && techno && techno->Immune_To_Berserk()) {
+#else
 	if (weapon->WarheadPtr && weapon->WarheadPtr->Psychedelic && techno && techno->Techno_Type_Class()->ImmuneToPsionics) {
+#endif
 		return FIRE_ILLEGAL;
 	}
 	if (weapon->WarheadPtr && weapon->WarheadPtr->Psychedelic && techno && techno->BunkerLinkedItem) {
@@ -3396,7 +3426,7 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Changing type cannot add the special weapon managers created in Init().
 	if (const auto *wh = weapon->WarheadPtr) {
-		if ((wh->Temporal && !TemporalImUsing) || (wh->MindControl && !CaptureManager) ||
+		if ((wh->Temporal && !TemporalImUsing) || (wh->MindControl && !wh->PermanentControl && !CaptureManager) ||
 			(wh->Parasite && (!Is_Foot() || !static_cast<FootClass const *>(this)->ParasiteImUsing)))
 			return FIRE_ILLEGAL;
 	}
@@ -3426,6 +3456,9 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 			return FIRE_REARM;
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (weapon->WarheadPtr->Temporal && techno && techno->Has_Ability(ABILITY_UNWARPABLE)) return FIRE_ILLEGAL;
+#endif
 	if (weapon->WarheadPtr->Temporal && techno && techno->Fetch_RTTI() == RTTI_AIRCRAFT && techno->Techno_Type_Class()->Spawned) {
 		return FIRE_ILLEGAL;
 	}
@@ -3530,7 +3563,12 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 		if (weapon->WarheadPtr->Parasite && techno->IsIronCurtained()) {
 			return FIRE_ILLEGAL;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (weapon->WarheadPtr->MindControl && (weapon->WarheadPtr->PermanentControl
+			? !weapon->WarheadPtr->Can_Take_Control(*techno, House) : !CaptureManager->CanCapture(techno))) {
+#else
 		if (weapon->WarheadPtr->MindControl && !CaptureManager->CanCapture(techno)) {
+#endif
 			return FIRE_ILLEGAL;
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -3542,7 +3580,11 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 #endif
 			return FIRE_ILLEGAL;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (weapon->WarheadPtr->BombDisarm && (!techno->AttachedBomb || !techno->AttachedBomb->Detachable())) {
+#else
 		if (weapon->WarheadPtr->BombDisarm && !techno->AttachedBomb) {
+#endif
 			return FIRE_ILLEGAL;
 		}
 		if (weapon->WarheadPtr->IvanBomb && techno->AttachedBomb) {
@@ -3708,7 +3750,11 @@ int TechnoClass::Rearm_Delay(int which) const
 		return((delay != -1) ? delay : Random_Pick(3, 5));
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int delay = weapon->ROF * House->ROFBias * Effects.ROF + Random_Pick(0, 2);
+#else
 	int delay = weapon->ROF * House->ROFBias + Random_Pick(0, 2);
+#endif
 
 	if (Has_Ability(ABILITY_ROF)) {
 		delay = delay * Rule->VeteranROF;
@@ -3779,6 +3825,9 @@ LaserDrawClass * TechnoClass::CreateLaser(AbstractClass * target, int which, Wea
 	if (laser != NULL && weapon->IsHouseColor) {
 		laser->IsHouseColor = true;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (laser && weapon && weapon->Effects.LaserThickness >= 0) laser->Thickness = weapon->Effects.LaserThickness;
+#endif
 	return(laser);
 }
 
@@ -3811,14 +3860,24 @@ EBolt * TechnoClass::CreateEBolt(AbstractClass * target, WeaponTypeClass * weapo
 		ebolt->AlternateColor = weapon->IsAlternateColor;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ebolt->Fire(source_coord, dest, zadjust, weapon);
+#else
 	ebolt->Fire(source_coord, dest, zadjust);
+#endif
 	return(ebolt);
 }
 
 // FUNCTION: GAMEMD 0x006FD570
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+EBolt * TechnoClass::FireEBolt(ObjectClass * target, int which)
+{
+	if (which < 0) which = What_Weapon_Should_I_Use(target);
+#else
 EBolt * TechnoClass::FireEBolt(ObjectClass * target)
 {
 	int which = What_Weapon_Should_I_Use(target);
+#endif
 	WeaponTypeClass * weapon = Get_Class_Weapon_Data(which)->Weapon;
 	Coord source = Fire_Coord(which, Coord(0, 0, 0));
 	EBolt * ebolt = CreateEBolt(target, weapon, source);
@@ -3876,8 +3935,15 @@ none:
 
 	beam->Set_Source(source);
 	beam->Set_Target(dest);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto *weapon = Get_Class_Weapon_Data(slot)->Weapon;
+	beam->Set_Period(weapon && weapon->Effects.BeamDuration > 0 ? weapon->Effects.BeamDuration : 15);
+	beam->Set_Amplitude(weapon && weapon->Effects.BeamAmplitude >= 0 ? weapon->Effects.BeamAmplitude : 40.0);
+	if (weapon) color = weapon->Effects.BeamTint(color, House->LaserColor);
+#else
 	beam->Set_Period(15);
 	beam->Set_Amplitude(40.0);
+#endif
 	beam->Set_Color(color);
 	beam->Set_Z_Adjust(zadjust);
 	if (type == 2) {
@@ -3892,11 +3958,19 @@ none:
 }
 
 // FUNCTION: GAMEMD 0x006FD800
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void TechnoClass::CreateRadBeams(int spread, WeaponTypeClass const *weapon)
+#else
 void TechnoClass::CreateRadBeams(int spread)
+#endif
 {
 	Coord source = Center_Coord();
 	Cell cell = source.As_Cell();
 	RGBClass color = Rule->RadColor;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (weapon) color = weapon->Effects.BeamTint(
+		weapon->WarheadPtr && weapon->WarheadPtr->Temporal ? Rule->ChronoBeamColor : color, House->LaserColor);
+#endif
 	int longest = 0;
 	for (int x = -1; x <= 1; x++) {
 		for (int y = -1; y <= 1; y++) {
@@ -3915,8 +3989,13 @@ void TechnoClass::CreateRadBeams(int spread)
 			dest.Y += dy;
 			RadBeam * beam = RadBeam::Allocate(2);
 			beam->Set_Color(color);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			int period = weapon && weapon->Effects.BeamDuration > 0 ? weapon->Effects.BeamDuration : 15;
+			double amplitude = weapon && weapon->Effects.BeamAmplitude >= 0 ? weapon->Effects.BeamAmplitude : 40.0;
+#else
 			int period = NonCriticalRandomNumber(5, 20);
 			int amplitude = NonCriticalRandomNumber(100, 500);
+#endif
 			int end = NonCriticalRandomNumber(0, 20);
 			beam->Set_Source(source);
 			beam->Set_Target(dest);
@@ -3968,11 +4047,19 @@ int TechnoClass::Estimate_Damage(TechnoClass * target, WeaponTypeClass const * w
 	}
 
 	if (damage > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		damage = (int)(House->FirepowerBias * FirepowerBias * Effects.Firepower * damage);
+#else
 		damage = (int)(House->FirepowerBias * FirepowerBias * damage);
+#endif
 		if (Has_Ability(ABILITY_FIREPOWER)) {
 			damage = (int)(damage * Rule->VeteranCombat);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		damage = (int)((double)damage / (target->House->GetArmorMultiplier(Techno_Type_Class()) * target->ArmorBias * target->Effects.Armor));
+#else
 		damage = (int)((double)damage / (target->House->GetArmorMultiplier(Techno_Type_Class()) * ArmorBias));
+#endif
 		if (target->Has_Ability(ABILITY_STRONGER)) {
 			damage = (int)(damage / Rule->VeteranArmor);
 		}
@@ -3987,6 +4074,18 @@ int TechnoClass::Estimate_Damage(TechnoClass * target, WeaponTypeClass const * w
 #include "disklaser.h"
 
 // FUNCTION: GAMEMD 0x006FDD50
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static constexpr unsigned FireAnimIndex(int count, unsigned direction)
+{
+	// Round once in the native 16-bit direction domain, then rotate by 1/8 turn.
+	if (count < 8) return 0;
+	const unsigned facings = count >= 32 ? 32 : count >= 16 ? 16 : 8;
+	return ((((direction & 0xffffu) * facings + 32768u) >> 16) + facings / 8) & (facings - 1);
+}
+static_assert(FireAnimIndex(7, 16384) == 0 && FireAnimIndex(8, 0) == 1);
+static_assert(FireAnimIndex(15, 57344) == 0 && FireAnimIndex(16, 2048) == 3);
+static_assert(FireAnimIndex(31, 0) == 2 && FireAnimIndex(32, 65535) == 4);
+#endif
 BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 {
 	WeaponTypeClass * weapon = Get_Class_Weapon_Data(which)->Weapon;
@@ -3994,7 +4093,7 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 		return(NULL);
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (EMPLockRemaining || DriverKilled || (int)WeaponLock > 0 || (RTTI != RTTI_AIRCRAFT && !weapon->HasAmmo(Ammo))) return nullptr;
+	if (EMPLockRemaining || DriverKilled || (int)WeaponLock > 0 || !AresOperator::Operated(*this) || (RTTI != RTTI_AIRCRAFT && !weapon->HasAmmo(Ammo))) return nullptr;
 #endif
 
 	ObjectClass * object = As_Object(target);
@@ -4110,7 +4209,11 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 		firepower = 0;
 	}
 	if (firepower > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		firepower = (int)(House->FirepowerBias * FirepowerBias * Effects.Firepower * weapon->Attack);
+#else
 		firepower = (int)(House->FirepowerBias * FirepowerBias * weapon->Attack);
+#endif
 		if (Has_Ability(ABILITY_FIREPOWER)) {
 			firepower = (int)(firepower * Rule->VeteranCombat);
 		}
@@ -4144,6 +4247,13 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 
 	if (bullet != NULL) {
 		bullet->Set_Weapon_Type(weapon);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (weapon->WarheadPtr && weapon->WarheadPtr->Temporal && TemporalImUsing)
+			TemporalImUsing->WeaponSlot = which;
+		if (weapon->WarheadPtr && weapon->WarheadPtr->Parasite && Is_Foot()) {
+			if (auto *infection = static_cast<FootClass *>(this)->ParasiteImUsing) infection->WeaponSlot = which;
+		}
+#endif
 		bullet->Limbo();
 
 		if (Is_Foot() && ((FootClass *)this)->Locomotion->Is_Moving() && !Techno_Type_Class()->JumpJet) {
@@ -4283,7 +4393,11 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 				if (weapon->UseSparkParticles && ParticleSystems[1] == NULL) {
 					ParticleSystems[1] = new ParticleSystemClass(weapon->AttachedParticleSystem, fire_coord, target, this);
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if ((weapon->IsRailgun && !ParticleSystems[4]) || weapon->Effects.DetachedRailgun) {
+#else
 				if (weapon->IsRailgun && ParticleSystems[4] == NULL) {
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					const bool tracked = target == TarCom;
 					Coord end = Railgun_Beam_Damage(fire_coord, target, weapon);
@@ -4292,24 +4406,40 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 #else
 					Coord end = Railgun_Beam_Damage(fire_coord, target, weapon);
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (weapon->AttachedParticleSystem) {
+						auto *trail = new ParticleSystemClass(weapon->AttachedParticleSystem, fire_coord, NULL, this, end);
+						if (!weapon->Effects.DetachedRailgun) ParticleSystems[4] = trail;
+					}
+#else
 					ParticleSystems[4] = new ParticleSystemClass(weapon->AttachedParticleSystem, fire_coord, NULL, this, end);
+#endif
 				}
 
 				BurstIndex++;
 				int arm = Rearm_Delay(which);
 				if (Berzerk) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					arm = Berserk_Delay(arm);
+#else
 					arm /= 2;
+#endif
 				}
 				ChargeTurretDelay = arm;
 				Arm = arm;
 				BurstIndex %= weapon->Burst;
 
 				AnimTypeClass const * a = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const int count = weapon->Anim.Count();
+				if (count > 0) a = weapon->Anim[count < 8 ? 0 : FireAnimIndex(count, Fire_Direction().As_Int())];
+#else
 				if (weapon->Anim.Count() == 8) {
 					a = weapon->Anim[(Fire_Direction().As_Dir8() + FACING_NE) % FACING_COUNT];
 				} else if (weapon->Anim.Count() > 0) {
 					a = weapon->Anim[0];
 				}
+#endif
 				if (CanOccupyFire()) {
 					a = weapon->OccupantAnim;
 				}
@@ -4335,10 +4465,19 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 					}
 				}
 
-				if (weapon->IsSonic) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					Wave = new WaveClass(target_coord, fire_coord, this, WAVE_SONIC, (TechnoClass *)target, which, weapon);
+				// The legacy constructor deletes itself for short paths. Never assign a dangling wave.
+				auto canDrawWave = [&]() {
+					const long long dx = fire_coord.X - target_coord.X;
+					const long long dy = fire_coord.Y - target_coord.Y;
+					return dx * dx + dy * dy >= 240 * 240;
+				};
+				if ((weapon->IsSonic || weapon->HasLaserWave()) && canDrawWave()) {
+					// The documented Wave.IsLaser uses the wider of the two legacy shapes.
+					const auto style = weapon->IsSonic ? WAVE_SONIC : weapon->Effects.BigWaveLaser ? WAVE_LASER : WAVE_BIG_LASER;
+					Wave = new WaveClass(target_coord, fire_coord, this, style, (TechnoClass *)target, which, weapon);
 #else
+				if (weapon->IsSonic) {
 					Wave = new WaveClass(target_coord, fire_coord, this, WAVE_SONIC, (TechnoClass *)target);
 #endif
 				}
@@ -4361,11 +4500,18 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 					} else {
 						LaserDrawClass * laser = CreateLaser(target, which, weapon, COORD_NONE);
 						if (laser != NULL && weapon->IsHouseColor) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (weapon->Effects.LaserThickness < 0)
+#endif
 							laser->Thickness = 2;
 						}
 					}
 				} else if (weapon->IsElectricBolt) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					FireEBolt((ObjectClass *)target, which);
+#else
 					FireEBolt((ObjectClass *)target);
+#endif
 				} else if (weapon->IsRadBeam) {
 					if (weapon->WarheadPtr != NULL && weapon->WarheadPtr->Temporal) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -4381,11 +4527,15 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 #endif
 					}
 				} else if (weapon->IsRadEruption) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					CreateRadBeams(weapon->WarheadPtr->SpreadFactor, weapon);
+#else
 					CreateRadBeams(weapon->WarheadPtr->SpreadFactor);
+#endif
 				} else if (weapon->IsMagBeam) {
 					if (Wave == NULL || (As_Building(target) == NULL && Wave == NULL)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-						Wave = new WaveClass(target_coord, fire_coord, this, WaveType(3), (TechnoClass *)target, which, weapon);
+						if (canDrawWave()) Wave = new WaveClass(target_coord, fire_coord, this, WaveType(3), (TechnoClass *)target, which, weapon);
 #else
 						Wave = new WaveClass(target_coord, fire_coord, this, WaveType(3), (TechnoClass *)target);
 #endif
@@ -4591,6 +4741,12 @@ ActionType TechnoClass::What_Action(ObjectClass const * object, bool disallow_fo
 		return(ACTION_SELECT);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (object == this && CurrentObject.Count() == 1 && object->AttachedBomb &&
+		object->AttachedBomb->Manual() && object->AttachedBomb->OwnerHouse->Is_Player_Control()) {
+		return ACTION_DETONATE;
+	}
+#else
 	if (object == this && CurrentObject.Count() == 1 && object->AttachedBomb != NULL && object->AttachedBomb->OwnerHouse->Is_Player_Control()) {
 		if (object->AttachedBomb->Is_Death_Bomb() == 1 && Rule->CanDetonateDeathBomb) {
 			return(ACTION_DETONATE);
@@ -4599,6 +4755,7 @@ ActionType TechnoClass::What_Action(ObjectClass const * object, bool disallow_fo
 			return(ACTION_DETONATE);
 		}
 	}
+#endif
 
 	bool altdown = !disallow_force && (Keyboard->Down(Options.KeyForceMove1) || Keyboard->Down(Options.KeyForceMove2));
 	bool ctrldown = !disallow_force && (Keyboard->Down(Options.KeyForceAttack1) || Keyboard->Down(Options.KeyForceAttack2));
@@ -5203,11 +5360,13 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 	if (relative) damage = warhead->Relative_Damage(*this, damage);
 	if (damage == 0 && !forced && warhead) {
 		if (!relative && !warhead->AllowZeroDamage) return RESULT_NONE;
+		if (IsIronCurtained() && Strength > 0 && warhead->Effect.Penetrate && !warhead->EffectsRequireDamage &&
+			(!warhead->EffectsRequireVerses || warhead->Versus(Techno_Type_Class()->Armor) > 0)) Effects.Apply(*this, *warhead);
 		const auto* type = Techno_Type_Class();
 		if (Strength > 0 && warhead->Has_Hit_Effects() && !IsBeingWarpedOut() && !IsIronCurtained()
-			&& !(warhead->Radiation && type->ImmuneToRadiation)
-			&& !(warhead->PsychicDamage && type->ImmuneToPsionicWeapons)
-			&& !(warhead->Poison && type->ImmuneToPoison)
+			&& !(warhead->Radiation && (type->ImmuneToRadiation || Has_Ability(ABILITY_RAD_IMMUNE)))
+			&& !(warhead->PsychicDamage && (type->ImmuneToPsionicWeapons || Has_Ability(ABILITY_PSIONIC_WEAPON_IMMUNE)))
+			&& !(warhead->Poison && (type->ImmuneToPoison || Has_Ability(ABILITY_POISON_IMMUNE)))
 			&& !(source && type->IsTypeImmune && type == source->Techno_Type_Class() && House == source->House)) {
 			Apply_Hit_Effects(*warhead, false, negative, source);
 		}
@@ -5217,7 +5376,11 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 #else
 	if (!forced && !negative) {
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		damage = (int)((double)damage / (House->GetArmorMultiplier(Techno_Type_Class()) * ArmorBias * Effects.Armor));
+#else
 		damage = (int)((double)damage / (House->GetArmorMultiplier(Techno_Type_Class()) * ArmorBias));
+#endif
 		if (Has_Ability(ABILITY_STRONGER)) {
 			damage = (int)(damage / Rule->VeteranArmor);
 		}
@@ -5238,11 +5401,20 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 	}
 
 	if (IsIronCurtained() && !forced && !negative) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (warhead && warhead->Effect.Penetrate && !warhead->EffectsRequireDamage &&
+			(!warhead->EffectsRequireVerses || warhead->Versus(Techno_Type_Class()->Armor) > 0)) Effects.Apply(*this, *warhead);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (warhead ? warhead->CurtainLight(Rule->IronCurtainFlash) : Rule->IronCurtainFlash)
+			Combat_Lighting(Position, damage * 2, warhead, true, ForceShielded == 1 ? 6 : 1);
+#else
 		if (ForceShielded == 1) {
 			Combat_Lighting(Position, damage * 2, warhead, true, 6);
 		} else {
 			Combat_Lighting(Position, damage * 2, warhead, true, 1);
 		}
+#endif
 		damage = 0;
 		return(RESULT_NONE);
 	}
@@ -5274,15 +5446,27 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 	}
 
 	if (warhead != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (warhead->Radiation && (Techno_Type_Class()->ImmuneToRadiation || Has_Ability(ABILITY_RAD_IMMUNE))) {
+#else
 		if (warhead->Radiation && Techno_Type_Class()->ImmuneToRadiation) {
+#endif
 			damage = 0;
 			return(RESULT_NONE);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (warhead->PsychicDamage && (Techno_Type_Class()->ImmuneToPsionicWeapons || Has_Ability(ABILITY_PSIONIC_WEAPON_IMMUNE))) {
+#else
 		if (warhead->PsychicDamage && Techno_Type_Class()->ImmuneToPsionicWeapons) {
+#endif
 			damage = 0;
 			return(RESULT_NONE);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (warhead->Poison && (Techno_Type_Class()->ImmuneToPoison || Has_Ability(ABILITY_POISON_IMMUNE))) {
+#else
 		if (warhead->Poison && Techno_Type_Class()->ImmuneToPoison) {
+#endif
 			damage = 0;
 			return(RESULT_NONE);
 		}
@@ -5296,7 +5480,11 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 			if (House->Is_Ally(house)) {
 				return(RESULT_NONE);
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Immune_To_Berserk()) {
+#else
 			if (Techno_Type_Class()->ImmuneToPsionics) {
+#endif
 				return(RESULT_NONE);
 			}
 			if (this != NULL && Fetch_RTTI() == RTTI_BUILDING) {
@@ -5401,12 +5589,24 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 				CaptureManager->FreeAll();
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			{
+				const auto *deathType = Techno_Type_Class();
+				const int voice = warhead ? warhead->VoiceOverride : -2;
+				const int sound = warhead ? warhead->DieOverride : -2;
+				if (voice != -1 && deathType->VoiceDie.Count() && House->Is_Player_Control())
+					VocClass::PlayAt(voice == -2 ? deathType->VoiceDie.Pick(NonCriticalRandomNumber()) : voice, PositionCoord);
+				if (sound != -1 && deathType->DieSound.Count())
+					VocClass::PlayAt(sound == -2 ? deathType->DieSound.Pick(NonCriticalRandomNumber()) : sound, PositionCoord);
+			}
+#else
 			if (Techno_Type_Class()->VoiceDie.Count() > 0 && House->Is_Player_Control()) {
 				VocClass::PlayAt(Techno_Type_Class()->VoiceDie.Pick(NonCriticalRandomNumber()), PositionCoord);
 			}
 			if (Techno_Type_Class()->DieSound.Count() > 0) {
 				VocClass::PlayAt(Techno_Type_Class()->DieSound.Pick(NonCriticalRandomNumber()), PositionCoord);
 			}
+#endif
 
 			SendToEachLink(RADIO_OVER_OUT);
 			Stun();
@@ -5450,6 +5650,9 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 				WeaponTypeClass const * weapon = Get_Class_Weapon_Data(CurrentWeaponNumber)->Weapon;
 				if (Techno_Type_Class()->IsExploding || Has_Ability(ABILITY_EXPLODES) || (weapon != NULL && weapon->Suicide)) {
 					Kill_Cargo(source);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (!warhead || !warhead->SuppressesDeath(*Techno_Type_Class()))
+#endif
 					FireDeathWeapon(0);
 				}
 			}
@@ -5570,6 +5773,7 @@ void TechnoClass::Apply_Hit_Effects(WarheadTypeClass const& wh, bool dealtDamage
 	}
 	if (wh.DisableWeaponsDuration > (int)WeaponLock) WeaponLock = wh.DisableWeaponsDuration;
 	if (wh.FlashDuration > 0 && wh.FlashDuration > (int)Flashing.FlashCount) Clicked_As_Target(wh.FlashDuration);
+	if (wh.Effect.Duration) Effects.Apply(*this, wh);
 	if (wh.KillDriver) AresStatus::Neutralize(*this, wh, source);
 }
 #endif
@@ -6935,6 +7139,9 @@ static inline void Stop_Drain(TechnoClass * drainer)
 // FUNCTION: GAMEMD 0x007077C0
 void TechnoClass::Detach(AbstractClass const * target, bool all)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (all && Effects.Head) Effects.Expired(target);
+#endif
 	BASECLASS::Detach(target, all);
 
 	if (all) {
@@ -8667,6 +8874,10 @@ bool TechnoClass::Should_Self_Heal_Now(void) const
 HRESULT STDMETHODCALLTYPE TechnoClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Effects.Head = nullptr;
+	if (SUCCEEDED(result) && FAILED(result = Effects.Load(stream))) return result;
+#endif
 	if (SUCCEEDED(result)) {
 		PlanningToken = NULL;
 		Swizzle_Pointer(&House);
@@ -8733,8 +8944,13 @@ HRESULT STDMETHODCALLTYPE TechnoClass::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x0070C250
 HRESULT STDMETHODCALLTYPE TechnoClass::Save(IStream * stream, BOOL cleardirty)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HRESULT result = BASECLASS::Save(stream, cleardirty);
+	return FAILED(result) ? result : Effects.Save(stream);
+#else
 	BASECLASS::Save(stream, cleardirty);
 	return(S_OK);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0070C270
@@ -8744,6 +8960,8 @@ void TechnoClass::Compute_CRC(CRCEngine & crc) const
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(BountyAwarded);
 	crc(DriverKilled);
+	crc(OperatorDeactivated);
+	if (Effects.Head) Effects.CRC(crc);
 #endif
 	crc(Group);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -8819,7 +9037,11 @@ void TechnoClass::Compute_CRC(CRCEngine & crc) const
 // FUNCTION: GAMEMD 0x0070C5A0
 bool TechnoClass::Is_Allowed_To_Recloak(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (IsCloakable || Effects.Cloak) {
+#else
 	if (IsCloakable) {
+#endif
 		return(true);
 	}
 	return(false);
@@ -9378,11 +9600,22 @@ void TechnoClass::Update_Radar_Position(bool force_update)
 	bool visible = Is_Radar_Visible(detected);
 	Rect radar_rect = Map.RadarSurface->Get_Rect();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!visible || (Is_Foot() && ((FootClass *)this)->CurrentTube >= 0)) detected = DETECTED_NONE;
+	if (LastSensorContact != detected) {
+		LastSensorContact = detected;
+		if (detected != DETECTED_NONE && Techno_Type_Class()->SensorWarn) {
+			VoxClass::Play(detected == DETECTED_CLOAKED ? "EVA_CloakedUnitDetected" : "EVA_SubterraneanUnitDetected");
+			RadarEventClass::Create(RADAREVENT_ENEMY_SENSED, Get_Coord().As_Cell());
+		}
+	}
+#else
 	if (detected != DETECTED_NONE && visible) {
 		if (!Is_Foot() || ((FootClass *)this)->CurrentTube < 0) {
 			RadarEventClass::Create(RADAREVENT_ENEMY_SENSED, Get_Coord().As_Cell());
 		}
 	}
+#endif
 
 	if (!radar_rect.Is_Point_Within(point)) {
 		if (visible) {
@@ -9697,6 +9930,9 @@ int TechnoClass::IronCurtain(int duration, HouseClass * source, bool force_shiel
 	} else {
 		ForceShielded = 0;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return RESULT_NONE;
+#endif
 }
 #pragma warning(pop)
 
@@ -10409,11 +10645,16 @@ void TechnoClass::Reactivate()
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (DriverKilled) return;
+	if (RTTI == RTTI_UNIT && !AresOperator::Operated(*this)) {
+		if (Deactivated) OperatorDeactivated = true;
+		return;
+	}
 	if (EMPLockRemaining) {
 		// A powered-unit center may return before the EMP expires.
 		if (Deactivated && Techno_Type_Class()->PoweredUnit) EMPDeactivated = true;
 		return;
 	}
+	OperatorDeactivated = false;
 #endif
 	Guard();
 	if (this != NULL && (AbstractFlags & 4)) {
@@ -10597,6 +10838,9 @@ void TechnoClass::ImbueLocomotor(FootClass * target, CLSID clsid)
 // FUNCTION: GAMEMD 0x00710410
 void TechnoClass::AnimPointerExpired(AnimClass * anim)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Effects.Head) Effects.Expired(anim);
+#endif
 	if (anim == BehindAnim) {
 		BehindAnim = NULL;
 	}

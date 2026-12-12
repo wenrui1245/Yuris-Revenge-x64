@@ -9,6 +9,10 @@ class HouseClass;
 class NoInitClass;
 class ObjectClass;
 class TechnoClass;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+class WeaponTypeClass;
+class ShapeSet;
+#endif
 
 class BombClass : public AbstractClass
 {
@@ -25,6 +29,13 @@ class BombClass : public AbstractClass
 		int TickSound;
 		BOOL ShouldPlayTickingSound;
 		bool Harmless;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		WeaponTypeClass const *SourceWeapon;
+		bool Detachable() const;
+		bool Manual() const;
+		void Sell();
+		ShapeSet const *Icon() const;
+#endif
 
 		BombClass(void);
 		BombClass(NoInitClass const & x);

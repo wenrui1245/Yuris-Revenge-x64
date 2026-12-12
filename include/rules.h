@@ -3,6 +3,9 @@
 // Copyright 2025 Electronic Arts Inc.; 2026 OpenTS contributors
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 #pragma once
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_weapon_options.h"
+#endif
 
 #include "ccini.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -513,6 +516,9 @@ class RulesClass
 		int EliteFlashTimer;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		int VeteranFlashTimer;
+		AresCursor TakeVehicle;
+		bool IronCurtainFlash;
+		double DeactivateDimEMP, DeactivateDimOperator, DeactivateDimPowered;
 #endif
 		int ChronoDelay;
 		int ChronoReinfDelay;
@@ -796,6 +802,7 @@ class RulesClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		bool DamageAirConsiderBridges;
 		MissionType EMPAIRecoverMission;
+		double BerserkROFMultiplier;
 #endif
 		int RepairStep;
 		double RepairPercent;

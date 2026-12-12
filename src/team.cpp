@@ -7,6 +7,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_status.h"
+#include "game/ares_operator.h"
 #endif
 #include "geometry.h"
 #include "cast.h"
@@ -479,6 +480,15 @@ void TeamClass::AI(void)
 			INVOKE_YR(0x3F, ENTER_BATTLE_BUNKER);
 			INVOKE_YR(0x40, GARRISON_STRUCTURE);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			case (TeamMissionType)67:
+				for (auto *p = Member; p;) {
+					auto *next = p->Member;
+					if (p->Fetch_RTTI() == RTTI_INFANTRY && AresOperator::TakeVehicle(*static_cast<InfantryClass *>(p)))
+						Remove(p, -1, true);
+					p = next;
+				}
+				IsNextMission = true;
+				break;
 			case (TeamMissionType)66:
 			case (TeamMissionType)68:
 			case (TeamMissionType)69:

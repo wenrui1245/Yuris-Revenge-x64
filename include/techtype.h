@@ -10,6 +10,7 @@
 #include "game/ares_factories.h"
 #include "game/ares_payload.h"
 #include "game/ares_conversion.h"
+#include "game/ares_effects.h"
 #endif
 #include "typelist.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -108,6 +109,7 @@ class TechnoTypeClass : public ObjectTypeClass
 		VocType CloakSound;
 		VocType DecloakSound;
 		bool CloakAllowed;
+		bool SensorWarn;
 		bool CloakDeployed;
 		bool CloakPowered;
 		int Cloaking_Stages() const;
@@ -238,9 +240,13 @@ class TechnoTypeClass : public ObjectTypeClass
 		} BuildTime;
 		AnimTypeClass const *ParachuteAnim;
 		AnimTypeClass const *EMPSparkles;
+		AresEffects::Definition Effect;
 		double EMPModifier;
+		double CurtainModifier;
 		int EMPThreshold;
 		signed char ImmuneToEMP;
+		signed char ImmuneToBerserk;
+		double BerserkROFMultiplier;
 		bool HasEMPSparkles;
 		AresFactories::Product ProductionRules;
 		AresPayload::Manifest InitialPayload;

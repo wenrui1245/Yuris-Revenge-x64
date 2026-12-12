@@ -1437,7 +1437,11 @@ bool TActionClass::TAction_RESIZE_PLAYER_VIEW(HouseClass * , ObjectClass * , Tri
 }
 
 // FUNCTION: GAMEMD 0x006E2290
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool TActionClass::TAction_PLAY_ANIM(HouseClass *house, ObjectClass * , TriggerClass * , Cell const & )
+#else
 bool TActionClass::TAction_PLAY_ANIM(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
+#endif
 {
 	Cell waypoint = Scen->Get_Waypoint_Cell(EffectLocation);
 	Coord coord = Coord (waypoint);
@@ -1446,6 +1450,9 @@ bool TActionClass::TAction_PLAY_ANIM(HouseClass * , ObjectClass * , TriggerClass
 		coord.Z += BRIDGE_LEPTON_HEIGHT;
 	}
 	AnimClass * anim = new AnimClass(AnimTypes[Data.Anim], coord);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (anim->Type && anim->Type->Makes_Infantry()) anim->Set_Infantry_Owner(house, house, house, true);
+#endif
 	anim->IsInert = true;
 	return(true);
 }

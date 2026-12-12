@@ -703,7 +703,11 @@ void EventClass::Execute(void)
 		case DETONATE:
 			techno = Data.Target.Whom.As_Techno();
 			Planning_Clear_Techno(techno, NULL);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (techno && techno->AttachedBomb && techno->AttachedBomb->Manual() && techno->AttachedBomb->OwnerHouse->HeapID == ID) {
+#else
 			if (techno != NULL && techno->AttachedBomb != NULL) {
+#endif
 				techno->AttachedBomb->Detonate();
 			}
 			break;

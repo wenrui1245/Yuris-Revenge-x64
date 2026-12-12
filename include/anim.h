@@ -119,6 +119,9 @@ class AnimClass : public ObjectClass
 		bool Is_Valid_Flaming_Guy_Cell(Cell const & cell);
 		void FUN_00424C90(BulletClass * bullet);
 		void FUN_00424CA0(HouseClass * house);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void Set_Infantry_Owner(HouseClass *killer, HouseClass *victim, HouseClass *invoker, bool remap);
+#endif
 
 		virtual BounceResultType Bounce_AI(void);
 		virtual int Stage_Count(void) const;

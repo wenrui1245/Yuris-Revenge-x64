@@ -60,6 +60,9 @@ class FootClass : public TechnoClass
 		Cell LastPathingCell;
 		Cell LastAdjacencyCell;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int ActiveSensorCell;
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		short LastOreX, LastOreY;
 #endif
 		Cell LastFlightMapCoords;

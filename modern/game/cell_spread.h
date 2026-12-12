@@ -78,6 +78,7 @@ class Hits {
     struct Bucket {
         int first = -1;
         bool receivedPulse = false;
+        int lastCurtain = -1;
         std::vector<Candidate> heap;
     };
     static constexpr int Inline = 12;
@@ -98,7 +99,12 @@ public:
         flag = true;
         return true;
     }
-    void Add(ObjectClass* target, int distance, int limit) {
+    bool LastCurtain(ObjectClass* target, int index) const {
+        if (!limits) return false;
+        auto it = limits->find(target);
+        return it != limits->end() && it->second.lastCurtain == index;
+    }
+    void Add(ObjectClass* target, int distance, int limit, bool curtain = false) {
         if (!limit) return;
         if (limit > 0) {
             if (!limits) limits.emplace();
@@ -121,6 +127,12 @@ public:
                 heap.push_back({distance, count});
                 std::push_heap(heap.begin(), heap.end());
             }
+        }
+        // Evictions replace a more distant hit with a later, closer one.
+        // Remember the last accepted in-range hit, so all damage precedes protection.
+        if (curtain) {
+            if (!limits) limits.emplace();
+            (*limits)[target].lastCurtain = count;
         }
         if (count < Inline) local[count] = {target, distance};
         else extra.push_back({target, distance});

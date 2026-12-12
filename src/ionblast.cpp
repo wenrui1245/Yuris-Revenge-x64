@@ -6,6 +6,10 @@
 #include "always.h"
 #include "geometry.h"
 #include "ionblast.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "warhead.h"
+#include "map.h"
+#endif
 #include "_rect.h"
 #include "_rules.h"
 #include "_surface.h"
@@ -99,6 +103,43 @@ IonBlastClass::IonBlastClass(Coord coord) :
 	IonBlasts.Add(this);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Secondary damage enters the area path directly. It cannot recursively
+// launch a second impact even when the configured warhead refers to itself.
+void IonBlastClass::Launch(Coord coord, WarheadTypeClass const &warhead)
+{
+	const auto &impact = warhead.Impact;
+	const int frames = impact.Frames();
+	if ((!frames && !impact.Cannon) || !Map.In_Radar(coord)) return;
+	if (frames) {
+		auto *wave = new IonBlastClass(coord);
+		wave->CustomRipple = true;
+		wave->DisableIonBeam = true;
+		wave->RippleFrames = frames;
+		wave->Rock = impact.Rock;
+	}
+	if (!impact.Cannon) return;
+
+	auto const &cell = Map[coord];
+	auto const *blast = impact.HasBlast ? impact.Blast : Rule->IonBlast;
+	if (cell.Land_Type() == LAND_WATER)
+		blast = Rule->SplashList.Count() ? Rule->SplashList[Rule->SplashList.Count() - 1] : nullptr;
+	auto const *beam = impact.HasBeam ? impact.Beam : Rule->IonBeam;
+	const auto flags = ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL);
+	const Coord site = coord + Coord(0, 0, 5);
+	if (blast) new AnimClass(blast, site, 0, 1, flags, 0);
+	if (beam) new AnimClass(beam, site, 0, 1, flags, 0);
+
+	auto const *secondary = impact.HasSecondary ? impact.Secondary : Rule->IonCannonWarhead;
+	if (!secondary) return;
+	const int damage = impact.HasDamage ? impact.Damage : Rule->IonCannonDamage;
+	if (cell.IsUnderBridge)
+		Explosion_Damage(coord + Coord(0, 0, BRIDGE_LEPTON_HEIGHT), damage, nullptr, secondary, true);
+	Explosion_Damage(coord, damage, nullptr, secondary, true);
+	Combat_Lighting(coord, damage, secondary, false, 0);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0053CB90
 IonBlastClass::~IonBlastClass(void)
 {
@@ -115,16 +156,28 @@ static inline float Ion_Vector_Length(Vector3 const &v)
 // FUNCTION: GAMEMD 0x0053CBE0
 void IonBlastClass::AI()
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Lifetime >= RippleFrames) {
+#else
 	if (Lifetime >= 79) {
+#endif
 		delete this;
 		return;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DisableIonBeam != 1 || (CustomRipple && Rock && BlastSurfaces[Lifetime] && TacticalMap)) {
+#else
 	if (DisableIonBeam != 1) {
+#endif
 		Point2D point;
 		TacticalMap->Coord_To_Pixel(Position, point);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Lifetime && !CustomRipple) {
+#else
 		if (Lifetime == 0) {
+#endif
 			if (Map[Position].Land_Type() == 2) {
 				new AnimClass(
 					Rule->SplashList[Rule->SplashList.Count() - 1],
@@ -161,7 +214,13 @@ void IonBlastClass::AI()
 
 		for (int x_offset = -3; x_offset < 4; x_offset++) {
 			for (int y_offset = -3; y_offset < 4; y_offset++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const auto offset = center + Cell(x_offset, y_offset);
+				if (!Map.In_Radar(offset)) continue;
+				CellClass &cell = Map[offset];
+#else
 				CellClass &cell = Map[center + Cell(x_offset, y_offset)];
+#endif
 				ObjectClass *occupier = cell.Cell_Occupier();
 
 				while (occupier != 0) {
@@ -183,6 +242,10 @@ void IonBlastClass::AI()
 									Point2D(screen_dist + 256, 128));
 
 							if (*displacement > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								// A visual-only ripple must never stop the unit.
+								if (!CustomRipple)
+#endif
 								foot->Set_Speed(0.0);
 								int draw_offset =
 									Spiral_Index_To_Point(*displacement).Y;
@@ -342,6 +405,9 @@ void IonBlastClass::One_Time(void)
 // FUNCTION: GAMEMD 0x0053D550
 void IonBlastClass::Clear_All(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	while (IonBlasts.Count()) delete IonBlasts[IonBlasts.Count() - 1];
+#endif
 	for (int i = 0; i < ARRAY_SIZE(BlastSurfaces); i++) {
 		delete BlastSurfaces[i];
 		BlastSurfaces[i] = NULL;
@@ -351,6 +417,9 @@ void IonBlastClass::Clear_All(void)
 // FUNCTION: GAMEMD 0x0053D580
 void IonBlastClass::Draw_It(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!BlastSurfaces[Lifetime] || (CustomRipple && Lifetime > RippleFrames)) return;
+#endif
 	Point2D point;
 
 	if (Options.DetailLevel == 2 && TacticalMap->Coord_To_Pixel(Position, point)) {

@@ -29,6 +29,10 @@ class TemporalClass : public AbstractClass
 		TemporalClass * PrevTemporal;
 		int WarpRemaining;
 		int WarpPerStep;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int WeaponSlot;
+		class WeaponTypeClass const * Active_Weapon() const;
+#endif
 
 		TemporalClass(void);
 		TemporalClass(TechnoClass * owner);

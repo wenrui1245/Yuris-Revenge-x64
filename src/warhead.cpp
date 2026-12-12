@@ -133,7 +133,10 @@ WarheadTypeClass::WarheadTypeClass(char const * ininame) :
 	EffectsRequireDamage(false), EffectsRequireVerses(true),
 	KillDriver(false), RemoveDriverVeterancy(false), DriverChance(1.0), DriverBelow(1.0), DriverOwner(DriverHouse::Special),
 	FlashDuration(0), SonarDuration(0), DisableWeaponsDuration(0),
-	EMPDuration(0), EMPCap(-1), EMPSparkles(nullptr), HasEMPSparkles(false),
+	EMPDuration(0), EMPCap(-1),
+	TemporalWarpAway(nullptr), InfDeathAnim(nullptr), TemporalHealthFactor(0.0), DeployedDamage(1.0), PermanentControl(false),
+	CurtainDuration(0), CurtainCap(-1), CurtainFlash(-1), Impact{}, DieOverride(-2), VoiceOverride(-2),
+	SuppressVehicleDeath(false), SuppressInfantryDeath(false), EMPSparkles(nullptr), Effect(AresEffects::Definition::Defaults()), HasEMPSparkles(false),
 	DamageAirThreshold(0), MaxAffect(-1),
 #endif
 	Bullets(false),
@@ -163,6 +166,9 @@ WarheadTypeClass::WarheadTypeClass(char const * ininame) :
 #endif
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Impact.Ripple = Impact.Bridge = -1;
+	Impact.Rock = true;
+	Impact.Flash = ininame && !_stricmp(ininame, "NUKE") ? 30 : 0;
 	AresArmor::Read(*this, nullptr);
 #endif
 }
@@ -297,7 +303,69 @@ bool WarheadTypeClass::Read_INI(CCINIClass & ini)
 		SonarDuration = ini.Get_Int(Name(), "Sonar.Duration", SonarDuration);
 		EMPDuration = ini.Get_Int(Name(), "EMP.Duration", EMPDuration);
 		EMPCap = ini.Get_Int(Name(), "EMP.Cap", EMPCap);
+		CurtainDuration = ini.Get_Int(Name(), "IronCurtain.Duration", CurtainDuration);
+		CurtainCap = ini.Get_Int(Name(), "IronCurtain.Cap", CurtainCap);
+		if (ini.Is_Present(Name(), "IronCurtain.Flash"))
+			CurtainFlash = ini.Get_Bool(Name(), "IronCurtain.Flash", CurtainFlash != 0);
+		SuppressVehicleDeath = ini.Get_Bool(Name(), "DeathWeapon.SuppressVehicles", SuppressVehicleDeath);
+		SuppressInfantryDeath = ini.Get_Bool(Name(), "DeathWeapon.SuppressInfantry", SuppressInfantryDeath);
+		SuppressDeaths.Read(ini, Name(), "DeathWeapon.Suppress", true);
+		const auto sound = [&](char const *key, int previous) {
+			char name[128];
+			if (!ini.Get_String(Name(), key, "", name, sizeof(name))) return previous;
+			if (!_stricmp(name, "<none>") || !_stricmp(name, "none")) return -1;
+			return int(ini.Get_VocType(Name(), key, (VocType)previous));
+		};
+		DieOverride = sound("DieSound.Override", DieOverride);
+		VoiceOverride = sound("VoiceDie.Override", VoiceOverride);
+		Effect.Read(ini, Name());
 		AresEMP::ReadSparkles(ini, Name(), EMPSparkles, HasEMPSparkles);
+		PermanentControl = ini.Get_Bool(Name(), "MindControl.Permanent", PermanentControl);
+		const double factor = ini.Get_Float(Name(), "Temporal.HealthFactor", TemporalHealthFactor);
+		TemporalHealthFactor = factor > 0 ? (factor < 1 ? factor : 1) : 0;
+		DeployedDamage = ini.Get_Float(Name(), "Damage.Deployed", DeployedDamage);
+		auto animation = [&](char const *key, AnimTypeClass const *&field) {
+			char id[128];
+			if (ini.Get_String(Name(), key, "", id, sizeof(id)))
+				field = !_stricmp(id, "none") || !_stricmp(id, "<none>") ? nullptr : AnimTypeClass::Find_Or_Make(id);
+		};
+		animation("Temporal.WarpAway", TemporalWarpAway);
+		animation("InfDeathAnim", InfDeathAnim);
+		auto &impact = Impact;
+		impact.Moves = ini.Get_Bool(Name(), "PreImpactAnim.Moves", impact.Moves);
+		impact.Flash = ini.Get_Int(Name(), "NukeFlash.Duration", impact.Flash);
+		if (impact.Flash < 0) impact.Flash = 0;
+		impact.Cannon = ini.Get_Bool(Name(), "IonCannon", impact.Cannon);
+		impact.Rock = ini.Get_Bool(Name(), "IonCannon.Rock", impact.Rock);
+		if (ini.Is_Present(Name(), "IonCannon.Ripple")) {
+			const int frames = ini.Get_Int(Name(), "IonCannon.Ripple", impact.Frames());
+			impact.Ripple = frames < 0 ? 0 : frames > 79 ? 79 : frames;
+		}
+		if (ini.Is_Present(Name(), "BridgeAbsoluteDestroyer"))
+			impact.Bridge = ini.Get_Bool(Name(), "BridgeAbsoluteDestroyer", impact.Bridge > 0);
+		if (ini.Is_Present(Name(), "IonCannon.Damage")) {
+			impact.HasDamage = true;
+			impact.Damage = ini.Get_Int(Name(), "IonCannon.Damage", impact.Damage);
+		}
+		// Explicit none must survive rules layering and suppress each individual fallback.
+		if (ini.Is_Present(Name(), "PreImpactAnim")) {
+			impact.HasPreAnim = true;
+			animation("PreImpactAnim", impact.PreAnim);
+		}
+		if (ini.Is_Present(Name(), "IonCannon.Blast")) {
+			impact.HasBlast = true;
+			animation("IonCannon.Blast", impact.Blast);
+		}
+		if (ini.Is_Present(Name(), "IonCannon.Beam")) {
+			impact.HasBeam = true;
+			animation("IonCannon.Beam", impact.Beam);
+		}
+		char secondary[128];
+		if (ini.Get_String(Name(), "IonCannon.Warhead", "", secondary, sizeof(secondary))) {
+			impact.HasSecondary = true;
+			impact.Secondary = !_stricmp(secondary, "<none>") || !_stricmp(secondary, "none")
+				? nullptr : WarheadTypeClass::Find_Or_Make(secondary);
+		}
 		DisableWeaponsDuration = ini.Get_Int(Name(), "DisableWeapons.Duration", DisableWeaponsDuration);
 		DamageAirThreshold = ini.Get_Int(Name(), "DamageAirThreshold", DamageAirThreshold);
 		MaxAffect = ini.Get_Int(Name(), "CellSpread.MaxAffect", MaxAffect);
@@ -347,6 +415,13 @@ bool WarheadTypeClass::Read_INI(CCINIClass & ini)
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool WarheadTypeClass::SuppressesDeath(TechnoTypeClass const &type) const
+{
+	return (SuppressVehicleDeath && type.Fetch_RTTI() == RTTI_UNITTYPE) ||
+		(SuppressInfantryDeath && type.Fetch_RTTI() == RTTI_INFANTRYTYPE) ||
+		SuppressDeaths.ContainsType(type);
+}
+
 int WarheadTypeClass::Relative_Damage(ObjectClass const & victim, int damage) const
 {
 	if (!damage || victim.Strength <= 0) return 0;
@@ -396,7 +471,21 @@ void WarheadTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(EffectsRequireDamage); crc(EffectsRequireVerses);
 	crc(KillDriver); crc(RemoveDriverVeterancy); crc(DriverChance); crc(DriverBelow); crc((int)DriverOwner);
 	crc(FlashDuration); crc(SonarDuration); crc(DisableWeaponsDuration);
-	crc(EMPDuration); crc(EMPCap); crc(HasEMPSparkles); crc(EMPSparkles ? int(EMPSparkles->HeapID) : -1);
+	crc(EMPDuration); crc(EMPCap);
+	crc(CurtainDuration); crc(CurtainCap); crc(CurtainFlash); crc(DieOverride); crc(VoiceOverride);
+	crc(SuppressVehicleDeath); crc(SuppressInfantryDeath); SuppressDeaths.CRC(crc);
+	crc(Impact.Flash); crc(Impact.Ripple); crc(Impact.Damage); crc(Impact.Bridge);
+	crc(Impact.Moves); crc(Impact.Cannon); crc(Impact.Rock); crc(Impact.HasPreAnim);
+	crc(Impact.HasBlast); crc(Impact.HasBeam); crc(Impact.HasSecondary); crc(Impact.HasDamage);
+	crc(Impact.PreAnim ? int(Impact.PreAnim->HeapID) : -1);
+	crc(Impact.Blast ? int(Impact.Blast->HeapID) : -1);
+	crc(Impact.Beam ? int(Impact.Beam->HeapID) : -1);
+	if (Impact.Secondary) crc(Impact.Secondary->Name());
+	crc(HasEMPSparkles); Effect.CRC(crc);
+	crc(EMPSparkles ? int(EMPSparkles->HeapID) : -1);
+	crc(PermanentControl); crc(TemporalHealthFactor); crc(DeployedDamage);
+	crc(TemporalWarpAway ? int(TemporalWarpAway->HeapID) : -1);
+	crc(InfDeathAnim ? int(InfDeathAnim->HeapID) : -1);
 	crc(DamageAirThreshold); crc(MaxAffect);
 #endif
 	crc(IsWallDestroyer);
@@ -459,6 +548,7 @@ HRESULT STDMETHODCALLTYPE WarheadTypeClass::Load(IStream * stream)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ExplosionSet.Clear();
 	CustomVerses.Clear();
+	SuppressDeaths.Words.Clear();
 #endif
 	DebrisTypes.Clear();
 	DebrisMaximums.Clear();
@@ -468,7 +558,8 @@ HRESULT STDMETHODCALLTYPE WarheadTypeClass::Load(IStream * stream)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (FAILED(result = ExplosionSet.Load(stream)) || FAILED(result = DebrisTypes.Load(stream)) ||
-			FAILED(result = DebrisMaximums.Load(stream)) || FAILED(result = AresArmor::Load(*this, stream))) return result;
+			FAILED(result = DebrisMaximums.Load(stream)) || FAILED(result = AresArmor::Load(*this, stream)) ||
+			FAILED(result = SuppressDeaths.Words.Load(stream))) return result;
 #else
 		ExplosionSet.Load(stream);
 		DebrisTypes.Load(stream);
@@ -483,7 +574,14 @@ HRESULT STDMETHODCALLTYPE WarheadTypeClass::Load(IStream * stream)
 		}
 		Swizzle_Pointer(&Particle);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&Effect.Animation);
 		Swizzle_Pointer(&EMPSparkles);
+		Swizzle_Pointer(&TemporalWarpAway);
+		Swizzle_Pointer(&InfDeathAnim);
+		Swizzle_Pointer(&Impact.PreAnim);
+		Swizzle_Pointer(&Impact.Blast);
+		Swizzle_Pointer(&Impact.Beam);
+		Swizzle_Pointer(&Impact.Secondary);
 #endif
 
 		result = S_OK;
@@ -498,7 +596,8 @@ HRESULT STDMETHODCALLTYPE WarheadTypeClass::Save(IStream * stream, BOOL cleardir
 	if (SUCCEEDED(result)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (FAILED(result = ExplosionSet.Save(stream)) || FAILED(result = DebrisTypes.Save(stream)) ||
-			FAILED(result = DebrisMaximums.Save(stream)) || FAILED(result = CustomVerses.Save(stream))) return result;
+			FAILED(result = DebrisMaximums.Save(stream)) || FAILED(result = CustomVerses.Save(stream)) ||
+			FAILED(result = SuppressDeaths.Words.Save(stream))) return result;
 #else
 		ExplosionSet.Save(stream);
 		DebrisTypes.Save(stream);
@@ -524,6 +623,14 @@ void WarheadTypeClass::Detach(AbstractClass const * target, bool all)
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (target == EMPSparkles) EMPSparkles = nullptr;
+	if (target == TemporalWarpAway) TemporalWarpAway = nullptr;
+	if (target == InfDeathAnim) InfDeathAnim = nullptr;
+	if (target == Impact.PreAnim) Impact.PreAnim = nullptr;
+	if (target == Impact.Blast) Impact.Blast = nullptr;
+	if (target == Impact.Beam) Impact.Beam = nullptr;
+	if (target == Impact.Secondary) Impact.Secondary = nullptr;
+	if (all && target && SuppressDeaths.Any()) SuppressDeaths.DetachType(*target);
+	if (target == Effect.Animation) Effect.Animation = nullptr;
 #endif
 	ExplosionSet.Delete((AnimTypeClass *)target);
 }

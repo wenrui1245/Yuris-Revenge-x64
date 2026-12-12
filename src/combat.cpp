@@ -28,6 +28,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/cell_spread.h"
 #include "game/ares_emp.h"
+#include "game/ares_operator.h"
 #endif
 #include "overtype.h"
 #include "ovrlight.h"
@@ -134,7 +135,7 @@ int __fastcall Explosion_Damage(
 	int i;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!warhead || (!strength && !warhead->AllowZeroDamage && !warhead->EMPDuration) || Scen->Special.IsInert) {
+	if (!warhead || (!strength && !warhead->AllowZeroDamage && !warhead->EMPDuration && !warhead->CurtainDuration) || Scen->Special.IsInert) {
 #else
 	if (!strength || Scen->Special.IsInert || warhead == 0) {
 #endif
@@ -143,6 +144,7 @@ int __fastcall Explosion_Damage(
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const int rings = AreaDamage::Radius(warhead->SpreadFactor);
+	HouseClass *curtainOwner = warhead->CurtainDuration && source && source->House ? source->House : house;
 	int range = (int)(warhead->SpreadFactor * 256.0f);
 #else
 	int range = (int)(warhead->SpreadFactor * 256.0f);
@@ -186,7 +188,7 @@ int __fastcall Explosion_Damage(
 					distance = coord.Distance_To(techno->PositionCoord);
 					if (distance > range) continue;
 					if (close && distance < 0x55 && techno->IsIronCurtained() && !techno->ForceShielded) blocked = true;
-					groups.Add(techno, distance, warhead->MaxAffect);
+					groups.Add(techno, distance, warhead->MaxAffect, warhead->CurtainDuration != 0);
 				}
 			}
 		}
@@ -322,7 +324,8 @@ int __fastcall Explosion_Damage(
 				}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				groups.Add(object, group->Distance, warhead->MaxAffect);
+				groups.Add(object, group->Distance, warhead->MaxAffect, warhead->CurtainDuration &&
+					(group->Distance <= range || (object->Fetch_RTTI() == RTTI_AIRCRAFT && object->In_Air() && group->Distance / 2 <= range)));
 #else
 				groups.Add(group);
 #endif
@@ -359,6 +362,16 @@ int __fastcall Explosion_Damage(
 					if (warhead->EMPDuration && object->Is_Techno() && groups.FirstPulse(object, warhead->MaxAffect)) {
 						hit = true;
 						if (AresEMP::Apply(*static_cast<TechnoClass*>(object), *warhead, source, house)) continue;
+					}
+					if (warhead->CurtainDuration && object->Is_Techno() && groups.LastCurtain(object, j)) {
+						hit = true;
+						if (strength || warhead->AllowZeroDamage) {
+							int damage = strength;
+							const auto result = object->Take_Damage(damage, distance, warhead, source, false, false, house);
+							if (result == RESULT_DESTROYED || result == RESULT_ALREADY_DESTROYED) continue;
+						}
+						AresOperator::Curtain(*static_cast<TechnoClass*>(object), *warhead, curtainOwner);
+						continue;
 					}
 					if (!strength && !warhead->AllowZeroDamage) continue;
 #endif
@@ -433,7 +446,11 @@ int __fastcall Explosion_Damage(
 		Map.Collapse_Cliff(&Map[cell]);
 	}
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool ion = warhead->Impact.DestroysBridge(warhead == Rule->IonCannonWarhead);
+#else
 	bool ion = warhead == Rule->IonCannonWarhead;
+#endif
 	cptr = &Map[cell];
 
 	if (Scen->Special.IsDestroyBridges &&
@@ -465,7 +482,11 @@ int __fastcall Explosion_Damage(
 				 coord.Z > BRIDGE_LEPTON_HEIGHT +
 					LEVEL_LEPTON_H * (cptr->Height - 2))) {
 				if (warhead->IsWallDestroyer &&
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					(ion ||
+#else
 					(warhead == Rule->IonCannonWarhead ||
+#endif
 					 Random_Pick(1, Rule->BridgeStrength) < strength)) {
 					bool damaged = Map.Damage_Bridge(cell);
 					int tries = 3;
@@ -506,7 +527,11 @@ int __fastcall Explosion_Damage(
 				 coord.Z > BRIDGE_LEPTON_HEIGHT +
 					LEVEL_LEPTON_H * (cptr->Height - 2))) {
 				if (warhead->IsWallDestroyer &&
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					(ion ||
+#else
 					(warhead == Rule->IonCannonWarhead ||
+#endif
 					 Random_Pick(1, Rule->BridgeStrength) < strength)) {
 					bool damaged = Map.Damage_Bridge(cell);
 					int tries = 3;
@@ -530,7 +555,11 @@ int __fastcall Explosion_Damage(
 		}
 
 		if (cptr->Overlay >= OVERLAY_LOWBRIDGE_01 && cptr->Overlay <= OVERLAY_LOWBRIDGE_26) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (ion ||
+#else
 			if (warhead == Rule->IonCannonWarhead ||
+#endif
 				Random_Pick(1, Rule->BridgeStrength) < strength) {
 				if (Map.Damage_Low_Bridge(cell)) {
 					cptr->BecomeUntargetable();
@@ -539,7 +568,11 @@ int __fastcall Explosion_Damage(
 		}
 
 		if (cptr->Overlay >= 0xCD && cptr->Overlay <= 0xE6) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (ion ||
+#else
 			if (warhead == Rule->IonCannonWarhead ||
+#endif
 				Random_Pick(1, Rule->BridgeStrength) < strength) {
 				if (Map.FUN_0057CCF0(cell)) {
 					cptr->BecomeUntargetable();

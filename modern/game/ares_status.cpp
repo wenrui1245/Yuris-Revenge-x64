@@ -12,6 +12,8 @@
 #include "airctype.h"
 #include "capmgr.h"
 #include "anim.h"
+#include "ccrand.h"
+#include "scheme.h"
 #include "building.h"
 #include "builtype.h"
 #include "cell.h"
@@ -189,4 +191,41 @@ void TeamAction(FootClass *member, int action, int duration)
         member = next;
     }
 }
+}
+
+bool AnimTypeClass::Makes_Infantry() const
+{
+    // Only the last animation in a Next= chain can spawn infantry. Follow
+    // those links only, bounded by the type count to reject cyclic chains.
+    auto const *anim = this;
+    if (anim->Next) {
+        int remaining = AnimTypes.Count();
+        do {
+            if (--remaining <= 0) return false;
+            anim = anim->Next;
+        } while (anim->Next);
+    }
+    return anim->MakeInfantry >= 0 && anim->MakeInfantry < Rule->AnimToInfantry.Count();
+}
+
+void AnimClass::Set_Infantry_Owner(HouseClass *killer, HouseClass *victim, HouseClass *invoker, bool remap)
+{
+    using Choice = AnimTypeClass::InfantryOwner;
+    using Kind = WarheadTypeClass::DriverHouse;
+    if (!Type) return;
+    switch (Type->MakeInfantryOwner) {
+        case Choice::Killer: Owner = killer; break;
+        case Choice::Victim: Owner = victim; break;
+        case Choice::Civilian: Owner = AresStatus::Recipient(Kind::Civilian); break;
+        case Choice::Special: Owner = AresStatus::Recipient(Kind::Special); break;
+        case Choice::Neutral: Owner = AresStatus::Recipient(Kind::Neutral); break;
+        case Choice::Random: Owner = Houses.Count() ? Houses[Random_Pick(0, Houses.Count() - 1)] : nullptr; break;
+        default:
+            Owner = invoker;
+            if (!Owner && Type->Makes_Infantry()) Owner = AresStatus::Recipient(Kind::Neutral);
+            if (!remap) return;
+            break;
+    }
+    if (Owner && int(Owner->Scheme) >= 0 && int(Owner->Scheme) < ColorSchemes.Count() && ColorSchemes[Owner->Scheme])
+        LightConvert = ColorSchemes[Owner->Scheme]->Converter;
 }

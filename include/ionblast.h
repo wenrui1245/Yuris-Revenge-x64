@@ -30,10 +30,18 @@ class IonBlastClass
 
 		// Age in game frames; indexes the shockwave surface, and the blast ends at the last.
 		int Lifetime;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool CustomRipple = false;
+		int RippleFrames = 79;
+		bool Rock = true;
+#endif
 
 	public:
 		// Set for a blast that shows only the impact, with no beam from the sky.
 		BOOL DisableIonBeam;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		static void Launch(Coord coord, class WarheadTypeClass const &warhead);
+#endif
 
 		// Every blast in progress; each adds itself on creation and removes itself on death.
 		static DynamicVectorClass<IonBlastClass *> IonBlasts;

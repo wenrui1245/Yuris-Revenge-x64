@@ -53,6 +53,10 @@
 #include "palette.h"
 #include "queue.h"
 #include "rules.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "mouse.h"
+#include "weapon.h"
+#endif
 #include "session.h"
 #include "smudtype.h"
 #include "sidebar.h"
@@ -1540,11 +1544,25 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 			Set_Default_Mouse((MouseType)FUN_00731CC0(), wsmall);
 			break;
 		case ACTION_ATTACK:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (target && CurrentObject.Count() == 1 && CurrentObject[0]->Is_Techno()) {
+				auto *unit = static_cast<TechnoClass *>(CurrentObject[0]);
+				const int which = unit->What_Weapon_Should_I_Use(target);
+				const auto *slot = which >= 0 ? unit->Get_Class_Weapon_Data(which) : nullptr;
+				const bool close = slot && unit->In_Range(target, which);
+				if (slot && slot->Weapon && MouseClass::Use_Custom(close ? slot->Weapon->AttackCursor : slot->Weapon->DistantCursor, wsmall)) break;
+				if (close) {
+					Set_Default_Mouse(MOUSE_STAY_ATTACK, wsmall);
+					break;
+				}
+			}
+#else
 			if (target != NULL && CurrentObject.Count() == 1 && CurrentObject[0]->Is_Techno() &&
 				((TechnoClass *)CurrentObject[0])->IsCloseEnoughToAttack(target)) {
 				Set_Default_Mouse(MOUSE_STAY_ATTACK, wsmall);
 				break;
 			}
+#endif
 			// Fall through to the out-of-range attack cursor.
 		case ACTION_HARVEST:
 			Set_Default_Mouse(MOUSE_CAN_ATTACK, wsmall);
@@ -1553,6 +1571,11 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 		case ACTION_CAPTURE:
 		case ACTION_EATEN:
 		case ACTION_ENTER_TUNNEL:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (waypoint_action == ACTION_CAPTURE && object &&
+				(object->Fetch_RTTI() == RTTI_UNIT || object->Fetch_RTTI() == RTTI_AIRCRAFT) &&
+				MouseClass::Use_Custom(Rule->TakeVehicle, wsmall)) break;
+#endif
 			Set_Default_Mouse(MOUSE_ENTER, wsmall);
 			break;
 		case ACTION_NO_SELL:

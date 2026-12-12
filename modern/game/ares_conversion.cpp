@@ -73,6 +73,8 @@ bool Convert(TechnoClass &object, TechnoTypeClass *to, bool deploying = false)
     auto &owner = *object.House;
     const bool tracked = object.CountedAsOwned;
     const bool active = !object.IsInLimbo;
+    const bool sensorChanged = active && from->SensorsSight != to->SensorsSight;
+    if (sensorChanged && from->SensorsSight > 0) foot.RemoveSensorsAt(CELL_NONE);
     if (active) owner.Tracking_Active_Remove(&object, false);
     if (tracked) owner.Tracking_Remove(&object);
     switch (kind) {
@@ -92,6 +94,8 @@ bool Convert(TechnoClass &object, TechnoTypeClass *to, bool deploying = false)
     object.EstimatedHealth = object.Strength = scaled < 1 ? 1 : scaled > to->MaxStrength ? to->MaxStrength : int(scaled);
     if (object.Ammo < 0 || object.Ammo > to->MaxAmmo) object.Ammo = to->MaxAmmo;
     object.IsCloakable = to->IsCloakable || object.CrateCloakable;
+    object.Cargo.InvalidateOperator();
+    if (object.Transporter) object.Transporter->Cargo.InvalidateOperator();
     object.PrimaryFacing.Set_ROT(to->ROT);
     object.SecondaryFacing.Set_ROT(to->Turret_Rate());
     if (object.CurrentWeaponNumber >= to->WeaponCount || object.CurrentWeaponNumber < 0) object.CurrentWeaponNumber = 0;
@@ -109,6 +113,7 @@ bool Convert(TechnoClass &object, TechnoTypeClass *to, bool deploying = false)
     if (tracked) owner.Tracking_Add(&object);
     if (active) {
         owner.Tracking_Active_Add(&object, true);
+        if (sensorChanged && to->SensorsSight > 0) foot.AddSensorsAt(CELL_NONE);
         if (GameActive && object.IsDown) object.Mark(MARK_CHANGE);
     }
     owner.IsRecalcNeeded = true;

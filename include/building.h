@@ -131,6 +131,9 @@ class BuildingClass : public TechnoClass
 		bool IsRepairing;
 		bool HasBuildupData;
 		bool IsPoweredOn;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool SensorActive, DisguiseDetectorActive;
+#endif
 		char CloakGeneratorState;
 		char CurrentCloakRadius;
 		char TranslucencyLevel;

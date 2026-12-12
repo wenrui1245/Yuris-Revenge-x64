@@ -100,6 +100,12 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 	const HouseClass *eventOwner = playerSlot ? FUN_00510ED0(Data.House) :
 		(needsOwner && Data.House != HOUSE_NONE ? HouseClass::FindByCountryIndex(Data.House) : nullptr);
 	if (playerSlot && (!eventOwner || eventOwner->IsDefeated)) return false;
+	if (Event >= 62 && Event <= 65) {
+		if (Event != event || !object || !object->Is_Techno()) return false;
+		const bool active = static_cast<TechnoClass const *>(object)->EMPLockRemaining != 0;
+		if (active != (Event < 64)) return false;
+		return Event == 62 || Event == 64 || (source && source->House && source->House == eventOwner);
+	}
 #endif
 	switch (Event) {
 		case 60: {
@@ -446,6 +452,9 @@ NeedType Event_Needs(TEventType event)
 		case TEVENT_UNITS_DESTROYED:
 		case TEVENT_ALL_DESTROYED:
 		case TEVENT_LOW_POWER:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		case 63: case 65:
+#endif
 		case TEVENT_ATTACKED_BY:
 		case 53:
 		case 55:
@@ -542,6 +551,9 @@ AttachType Attaches_To(TEventType event)
 		case TEVENT_DESTROYED_ANY:
 		case TEVENT_DESTROYED_ANY_X:
 		case TEVENT_ATTACKED:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		case 62: case 63: case 64: case 65:
+#endif
 		case TEVENT_ATTACKED_BY:
 		case TEVENT_ANY:
 		case TEVENT_NONE:

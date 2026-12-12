@@ -10,6 +10,8 @@
 #include "armor.hh"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_armor.h"
+#include "game/ares_factories.h"
+#include "game/ares_effects.h"
 #endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -131,14 +133,36 @@ class WarheadTypeClass : public AbstractTypeClass
 		enum class DriverHouse { Special, Neutral, Civilian } DriverOwner;
 		int FlashDuration, SonarDuration, DisableWeaponsDuration;
 		int EMPDuration, EMPCap;
+		AnimTypeClass const *TemporalWarpAway, *InfDeathAnim;
+		double TemporalHealthFactor, DeployedDamage;
+		bool PermanentControl;
+		int Warp_Time(int strength, int maximum) const;
+		int Deployed_Damage(int amount) const;
+		bool Can_Take_Control(TechnoClass const &target, HouseClass const *owner) const;
+		bool Take_Control(TechnoClass &target, HouseClass *owner) const;
+		int CurtainDuration, CurtainCap, CurtainFlash;
+		struct ImpactOptions {
+			AnimTypeClass const *PreAnim, *Blast, *Beam;
+			WarheadTypeClass const *Secondary;
+			int Flash, Ripple, Damage, Bridge;
+			bool Moves, Cannon, Rock, HasPreAnim, HasBlast, HasBeam, HasSecondary, HasDamage;
+			int Frames() const { return Ripple < 0 ? (Cannon ? 79 : 0) : Ripple; }
+			bool DestroysBridge(bool fallback) const { return Bridge < 0 ? fallback : Bridge != 0; }
+		} Impact;
+		int DieOverride, VoiceOverride;
+		bool SuppressVehicleDeath, SuppressInfantryDeath;
+		AresFactories::Mask SuppressDeaths;
+		bool SuppressesDeath(TechnoTypeClass const &type) const;
+		bool CurtainLight(bool fallback) const { return CurtainFlash < 0 ? fallback : CurtainFlash != 0; }
 		AnimTypeClass const *EMPSparkles;
+		AresEffects::Definition Effect;
 		bool HasEMPSparkles;
 		int DamageAirThreshold, MaxAffect;
 
 		bool Affects_House(HouseClass const* attacker, HouseClass const* victim) const;
 		bool Affects_Air(int height, bool aboveBridge, bool useBridge) const;
 		bool Has_Hit_Effects() const {
-			return KillDriver || FlashDuration > 0 || SonarDuration > 0 || DisableWeaponsDuration > 0;
+			return Effect.Duration || KillDriver || FlashDuration > 0 || SonarDuration > 0 || DisableWeaponsDuration > 0;
 		}
 #endif
 		bool Bullets;

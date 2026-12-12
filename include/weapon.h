@@ -3,6 +3,9 @@
 // Copyright 2025 Electronic Arts Inc.; 2026 OpenTS contributors
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 #pragma once
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_weapon_options.h"
+#endif
 
 #include "abstype.h"
 #include "rgb.h"
@@ -51,6 +54,8 @@ class WeaponTypeClass : public AbstractTypeClass
 		int AmbientDamage;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		int AmmoCost;
+		AresIvan Ivan;
+		AresCursor AttackCursor, DistantCursor;
 		signed char ApplyDamage;
 		bool Deals_Damage() const { return ApplyDamage < 0 ? !IsSonic && !UseFireParticles : ApplyDamage != 0; }
 		bool HasAmmo(int current) const { return current < 0 || current >= AmmoCost; }
@@ -117,6 +122,25 @@ class WeaponTypeClass : public AbstractTypeClass
 		bool IsRadEruption;
 		int RadLevel;
 		bool IsMagBeam;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Trivial storage preserves saved overrides through NoInit reconstruction.
+		struct EffectSettings {
+			int BoltColor[3], BeamColor, BeamDuration, LaserThickness, ProjectileRange;
+			double BeamAmplitude;
+			ParticleSystemTypeClass *BoltParticles;
+			bool HasBoltParticles, HouseBeam, DetachedRailgun, WaveLaser, BigWaveLaser, HouseWave;
+			bool HasWaveColor, HasWaveIntensity;
+			int WaveColor[3], WaveIntensity[3];
+			signed char Reverse[5];
+
+			void Read(CCINIClass const &ini, char const *name);
+			bool Reversed(RTTIType kind, bool magnetic) const;
+			bool CustomWave() const { return HouseWave || HasWaveColor || HasWaveIntensity; }
+			RGBClass BeamTint(RGBClass fallback, RGBClass house) const;
+			RGBClass Tint(RGBClass pixel, int strength, RGBClass house, int wave) const;
+		} Effects;
+		bool HasLaserWave() const { return Effects.WaveLaser || Effects.BigWaveLaser; }
+#endif
 };
 
 ArmorType Armor_From_Name(char const * name);

@@ -95,6 +95,7 @@ bool Enter(InfantryClass &driver, TechnoClass &vehicle)
     if (vehicle.House != driver.House && !vehicle.Captured(driver.House, true)) return false;
     if (!vehicle.IsActive || !driver.IsActive) return !driver.IsActive;
     vehicle.GotHijacked();
+    driver.TakeVehicleMode = false;
     vehicle.DriverKilled = false;
     Clear(vehicle);
     if (action == Action::Hijack) {

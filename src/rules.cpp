@@ -489,7 +489,8 @@ RulesClass::RulesClass(void) :
 	Paratrooper(NULL),
 	EliteFlashTimer(100),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	VeteranFlashTimer(0),
+	VeteranFlashTimer(0), TakeVehicle{},
+	IronCurtainFlash(true), DeactivateDimEMP(0.8), DeactivateDimOperator(0.65), DeactivateDimPowered(0.5),
 #endif
 	ChronoDelay(60),
 	ChronoReinfDelay(60),
@@ -764,6 +765,7 @@ RulesClass::RulesClass(void) :
 	MaxDamage(1000),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	DamageAirConsiderBridges(false), EMPAIRecoverMission(MISSION_HUNT),
+	BerserkROFMultiplier(0.5),
 #endif
 	RepairStep(5),
 	RepairPercent(0.25),
@@ -1023,6 +1025,9 @@ void RulesClass::Initialize(CCINIClass & ini)
 // FUNCTION: GAMEMD 0x00668BF0
 bool RulesClass::Addition(CCINIClass & ini)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	TakeVehicle.Read(ini, "TakeVehicle");
+#endif
 	Color_Schemes(ini);
 	Read_ColorAdd(ini);
 	Do_HouseTypes(ini);
@@ -1325,6 +1330,10 @@ bool RulesClass::Audio_Visual_Rules(CCINIClass const & ini)
 		EliteFlashTimer = ini.Get_Int(AUDIOVISUAL, "EliteFlashTimer", EliteFlashTimer);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		VeteranFlashTimer = ini.Get_Int(AUDIOVISUAL, "VeteranFlashTimer", VeteranFlashTimer);
+		IronCurtainFlash = ini.Get_Bool(AUDIOVISUAL, "IronCurtainFlash", IronCurtainFlash);
+		DeactivateDimEMP = ini.Get_Float(AUDIOVISUAL, "DeactivateDimEMP", DeactivateDimEMP);
+		DeactivateDimOperator = ini.Get_Float(AUDIOVISUAL, "DeactivateDimOperator", DeactivateDimOperator);
+		DeactivateDimPowered = ini.Get_Float(AUDIOVISUAL, "DeactivateDimPowered", DeactivateDimPowered);
 #endif
 		SmallFire = TGet_Class(ini, AUDIOVISUAL, "SmallFire", SmallFire);
 		LargeFire = TGet_Class(ini, AUDIOVISUAL, "LargeFire", LargeFire);
@@ -1507,6 +1516,7 @@ bool RulesClass::Combat_Damage(CCINIClass const & ini)
 		HomingScatter = ini.Get_Lepton(COMBATDAMAGE, "HomingScatter", HomingScatter);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		char recovery[64];
+		BerserkROFMultiplier = ini.Get_Float(COMBATDAMAGE, "BerserkROFMultiplier", BerserkROFMultiplier);
 		if (ini.Get_String(COMBATDAMAGE, "EMPAIRecoverMission", "", recovery, sizeof(recovery))) {
 			auto mission = MissionClass::Mission_From_Name(recovery);
 			if (mission != MISSION_NONE) EMPAIRecoverMission = mission;

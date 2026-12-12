@@ -22,6 +22,10 @@
 #include "map.h"
 #include "noinit.h"
 #include "rules.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "weapon.h"
+#include "shapeset.h"
+#endif
 #include "techno.h"
 #include "swizzle.h"
 #include "techtype.h"
@@ -77,6 +81,12 @@ BombClass::BombClass(void) :
 	OwnerHouse = NULL;
 	Target = NULL;
 	Harmless = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	SourceWeapon = nullptr;
+	Owner = nullptr;
+	DeathBomb = false;
+	PlantingFrame = DetonationFrame = 0;
+#endif
 	Audio.Init();
 	TickSound = Rule->BombTickingSound;
 	Bombs.Add(this);
@@ -108,9 +118,21 @@ void BombClass::Detonate(void)
 			Target->BombVisible = false;
 			Harmless = true;
 			Coord coord = Target->Position;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			auto const *settings = SourceWeapon ? &SourceWeapon->Ivan : nullptr;
+			int damage = settings && settings->Damage != INT_MIN ? settings->Damage : Rule->IvanDamage;
+			auto *wh = settings && settings->Warhead ? settings->Warhead : Rule->IvanWarhead;
+			if (wh) {
+				Explosion_Damage(coord, damage, Owner, wh, true, OwnerHouse);
+				if (auto *anim = Combat_Anim(damage, wh, Map[Cell(coord)].Land_Type(), coord))
+					new AnimClass(anim, coord, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(coord));
+			}
+			if ((!settings || settings->Bridges) && Target && Target->Fetch_RTTI() == RTTI_BUILDING && ((BuildingClass *)Target)->Class->IsBridgeRepairHut) {
+#else
 			Explosion_Damage(coord, Rule->IvanDamage, Owner, Rule->IvanWarhead, true, NULL);
 			new AnimClass(Combat_Anim(Rule->IvanDamage, Rule->IvanWarhead, Map[Cell(coord)].Land_Type(), coord), coord, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(coord));
 			if (Target != NULL && Target->Fetch_RTTI() == RTTI_BUILDING && ((BuildingClass *)Target)->Class->IsBridgeRepairHut) {
+#endif
 				bool found = false;
 				for (int y = -2; y < 3; y++) {
 					for (int x = -2; x < 3; x++) {
@@ -158,8 +180,37 @@ BOOL BombClass::Is_Death_Bomb(void) const
 }
 
 // FUNCTION: GAMEMD 0x00438A00
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool BombClass::Detachable() const
+{
+	return !SourceWeapon || SourceWeapon->Ivan.Detachable;
+}
+
+bool BombClass::Manual() const
+{
+	if (Harmless || !OwnerHouse) return false;
+	if (SourceWeapon) return DeathBomb ? SourceWeapon->Ivan.DeathManual : SourceWeapon->Ivan.TimeManual;
+	return DeathBomb ? Rule->CanDetonateDeathBomb : Rule->CanDetonateTimeBomb;
+}
+
+void BombClass::Sell()
+{
+	if (SourceWeapon && !SourceWeapon->Ivan.OnSell) Disarm();
+	else Detonate();
+}
+
+ShapeSet const *BombClass::Icon() const
+{
+	return SourceWeapon && SourceWeapon->Ivan.Image ? SourceWeapon->Ivan.Image : Rule->BOMBCURS_SHP;
+}
+#endif
 int BombClass::Get_Current_Flicker_Frame(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int rate = SourceWeapon && SourceWeapon->Ivan.Rate >= 0 ? SourceWeapon->Ivan.Rate : Rule->IvanIconFlickerRate;
+	return AresIvan::Icon(Icon() ? Icon()->Get_Count() : 0, DeathBomb != 0,
+		DetonationFrame - PlantingFrame, rate, unsigned(::Frame) - unsigned(PlantingFrame));
+#else
 	if (DeathBomb == 1) return(12);
 	int rate = Rule->IvanIconFlickerRate;
 	int stage = (::Frame - PlantingFrame) / (Rule->IvanTimedDelay / 6);
@@ -167,6 +218,7 @@ int BombClass::Get_Current_Flicker_Frame(void) const
 	if (::Frame % (rate * 2) >= rate) stage++;
 	if (stage >= 12) stage = 11;
 	return(stage);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00438A70
@@ -184,6 +236,10 @@ void BombClass::Compute_CRC(CRCEngine & crc) const
 	if (Owner != NULL) crc(Owner->Fetch_ID());
 	if (Target != NULL) crc(Target->Fetch_ID());
 	crc(Harmless);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (SourceWeapon) crc(SourceWeapon->Fetch_ID());
+	crc(DeathBomb); crc(DetonationFrame);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00438B00
@@ -205,6 +261,9 @@ HRESULT STDMETHODCALLTYPE BombClass::Load(IStream * stream)
 		Swizzle_Pointer(&OwnerHouse);
 		Swizzle_Pointer(&Owner);
 		Swizzle_Pointer(&Target);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&SourceWeapon);
+#endif
 	}
 	return(result);
 }
@@ -256,7 +315,11 @@ void BombListClass::Update(void)
 		BombClass * bomb = Bombs[k];
 		bool wasvisible = bomb->Target->BombVisible;
 		bool visible = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (bomb->OwnerHouse && bomb->OwnerHouse->Is_Player_Control()) {
+#else
 		if (bomb->OwnerHouse->Is_Player_Control()) {
+#endif
 			visible = true;
 		} else {
 			for (int d = 0; d < Detectors.Count(); d++) {
@@ -284,7 +347,11 @@ void BombListClass::FUN_00438E60(void)
 }
 
 // FUNCTION: GAMEMD 0x00438E70
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void BombListClass::Plant(TechnoClass * source, ObjectClass * target, WeaponTypeClass const *weapon)
+#else
 void BombListClass::Plant(TechnoClass * source, ObjectClass * target)
+#endif
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (source != NULL) {
@@ -297,14 +364,29 @@ void BombListClass::Plant(TechnoClass * source, ObjectClass * target)
 			bomb->Owner = source;
 			bomb->Target = target;
 			bomb->PlantingFrame = ::Frame;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			bomb->SourceWeapon = weapon;
+			auto const *settings = weapon ? &weapon->Ivan : nullptr;
+			const int delay = settings && settings->Delay >= 0 ? settings->Delay : Rule->IvanTimedDelay;
+			bomb->DetonationFrame = delay > INT_MAX - ::Frame ? INT_MAX : ::Frame + delay;
+			bomb->DeathBomb = settings && (source->House->Is_Ally(target) ? settings->AlliedDeath : settings->Death);
+			if (settings && settings->Tick != -2) bomb->TickSound = settings->Tick;
+#else
 			bomb->DetonationFrame = Rule->IvanTimedDelay + bomb->PlantingFrame;
 			bomb->DeathBomb = false;
+#endif
 			target->AttachedBomb = bomb;
 			Bombs.Add(bomb);
 			UpdateDelay = 1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			int sound = settings && settings->Attach != -2 ? settings->Attach : Rule->BombAttachSound;
+			if (sound != -1 && source->House->Is_Player_Control()) {
+				VocClass::PlayAt(sound, target->Position, NULL);
+#else
 			if (Rule->BombAttachSound != -1 && source->House->Is_Player_Control()) {
 				Coord coord = target->Position;
 				VocClass::PlayAt(Rule->BombAttachSound, coord, NULL);
+#endif
 			}
 		}
 	}
@@ -342,6 +424,14 @@ void BombListClass::PointerGotInvalid(AbstractClass * target)
 	Bombs.Delete((BombClass *)target);
 	for (int index = 0; index < Bombs.Count(); index++) {
 		BombClass * bomb = Bombs[index];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (bomb && bomb->SourceWeapon == target) bomb->SourceWeapon = nullptr;
+		if (bomb && bomb->OwnerHouse == target) bomb->OwnerHouse = nullptr;
+		if (bomb && bomb->Target == target) {
+			bomb->Target = nullptr;
+			bomb->Harmless = true;
+		}
+#endif
 		if (bomb != NULL && bomb->Owner == target) {
 			bomb->Owner = NULL;
 		}

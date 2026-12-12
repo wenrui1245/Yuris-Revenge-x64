@@ -11,6 +11,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/building_index.h"
 #include "game/ares_emp.h"
+#include "game/ares_sensors.h"
 #endif
 #include "_convert.h"
 #include "_keyboar.h"
@@ -318,6 +319,9 @@ BuildingClass::BuildingClass(BuildingTypeClass const * type, HouseClass * house)
 	IsRepairing(false),
 	HasBuildupData(false),
 	IsPoweredOn(true),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	SensorActive(false), DisguiseDetectorActive(false),
+#endif
 	CloakGeneratorState(0),
 	CurrentCloakRadius(0),
 	TranslucencyLevel(0),
@@ -1554,6 +1558,19 @@ void BuildingClass::AI(void)
 		powered = false;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->IsSensorArray || Class->DetectDisguise) {
+		const bool online = powered && IsPoweredOn && !Deactivated && !IsBeingWarpedOut() && !IsInLimbo;
+		if (Class->IsSensorArray && SensorActive != online) {
+			if (online) SensorArrayActivate(CELL_NONE);
+			else SensorArrayDeactivate(CELL_NONE);
+		}
+		if (Class->DetectDisguise && DisguiseDetectorActive != online) {
+			if (online) DisguiseDetectorActivate(CELL_NONE);
+			else DisguiseDetectorDeactivate(CELL_NONE);
+		}
+	}
+#endif
 	if (powered != WasOnline) {
 		if (Class->WorkingSound != -1 || Class->NotWorkingSound != -1) {
 			Audio8.End();
@@ -3312,6 +3329,11 @@ bool BuildingClass::Limbo(void)
 			Update_Laser_Fence_Connections(false);
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (SensorActive) SensorArrayDeactivate(CELL_NONE);
+		if (DisguiseDetectorActive) DisguiseDetectorDeactivate(CELL_NONE);
+		if (!ScenarioInit) {
+#else
 		if (!ScenarioInit) {
 			if (Class->IsSensorArray) {
 				SensorArrayDeactivate(CELL_NONE);
@@ -3319,6 +3341,7 @@ bool BuildingClass::Limbo(void)
 			if (Class->DetectDisguise) {
 				DisguiseDetectorDeactivate(CELL_NONE);
 			}
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (Class->FactoryRules.ExtendsBase((Class->UndeploysInto == NULL || !Class->ResourceGatherer) && !IsStrange())) {
 				Release_Base_Area();
@@ -3540,12 +3563,17 @@ void BuildingClass::Grand_Opening(bool captured)
 			if (Class->IsLaserFencePost) {
 				Toggle_Laser_Fence_Post(false);
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Class->IsSensorArray) SensorArrayActivate(CELL_NONE);
+			if (Class->DetectDisguise) DisguiseDetectorActivate(CELL_NONE);
+#else
 			if (Class->IsSensorArray) {
 				DisguiseDetectorActivate(CELL_NONE);
 			}
 			if (Class->DetectDisguise) {
 				SensorArrayActivate(CELL_NONE);
 			}
+#endif
 			IsReadyToCommence = true;
 		}
 
@@ -4266,8 +4294,14 @@ bool BuildingClass::Captured(HouseClass * newowner, bool announce)
 			DestroyGap();
 		}
 		vt_entry_48C(false, false, false, NULL);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (SensorActive) SensorArrayDeactivate(CELL_NONE);
+		if (DisguiseDetectorActive) DisguiseDetectorDeactivate(CELL_NONE);
+#endif
 		BASECLASS::Captured(newowner);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Class->IsSensorArray) SensorArrayActivate(CELL_NONE);
+		if (Class->DetectDisguise) DisguiseDetectorActivate(CELL_NONE);
 		AresRequirements::Capture(*this, *newowner);
 #endif
 		if (Class->IsCloakGenerator && IsPowerOnline()) {
@@ -4804,7 +4838,7 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 			} else {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				if (AttachedBomb != NULL) {
-					AttachedBomb->Detonate();
+					AttachedBomb->Sell();
 					if (!IsActive || Strength <= 0) return 1;
 				}
 #endif
@@ -7435,6 +7469,10 @@ void BuildingClass::Power_On(void)
 	if (EMPLockRemaining) return;
 #endif
 	IsPoweredOn = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->IsSensorArray) SensorArrayActivate(CELL_NONE);
+	if (Class->DetectDisguise) DisguiseDetectorActivate(CELL_NONE);
+#endif
 	if (LightSource != NULL) {
 		LightSource->Enable();
 	}
@@ -7452,6 +7490,10 @@ void BuildingClass::Power_On(void)
 void BuildingClass::Power_Off(void)
 {
 	IsPoweredOn = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (SensorActive) SensorArrayDeactivate(CELL_NONE);
+	if (DisguiseDetectorActive) DisguiseDetectorDeactivate(CELL_NONE);
+#endif
 	if (LightSource != NULL) {
 		LightSource->Disable();
 	}
@@ -8257,6 +8299,9 @@ void BuildingClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsOn);
 	crc(IsPoweredOn);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(SensorActive); crc(DisguiseDetectorActive);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(SupportingPrisms);
 	crc(PrismStage);
 	crc(PrismSupportTarget != NULL ? PrismSupportTarget->Fetch_ID() : -1);
@@ -8659,9 +8704,47 @@ off:
 	return false;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void AresSensorCoverage(Cell center, int radius, HousesType house, bool add, bool disguise)
+{
+	if (unsigned(house) >= 24 || radius <= 0) return;
+	const int extent = radius > MAP_CELL_W + MAP_CELL_H ? MAP_CELL_W + MAP_CELL_H : radius;
+	const int x0 = MAX(0, center.X - extent + 1), x1 = MIN(int(MAP_CELL_W), center.X + extent);
+	const int y0 = MAX(0, center.Y - extent + 1), y1 = MIN(int(MAP_CELL_H), center.Y + extent);
+	for (int y = y0; y < y1; ++y) {
+		const int dy = y - center.Y;
+		const int width2 = extent * extent - dy * dy;
+		for (int x = x0; x < x1; ++x) {
+			const int dx = x - center.X;
+			if (dx * dx >= width2) continue;
+			const int index = y * MAP_CELL_W + x;
+			auto *cell = index < Map.Array.Length() ? Map.Array[index] : nullptr;
+			if (!cell) continue;
+			if (disguise) {
+				if (add) cell->Disguise_Sensed_By(house);
+				else if (cell->Is_Disguise_Sensed(house)) cell->Disguise_Unsensed_By(house);
+				continue;
+			}
+			const bool sensed = cell->Is_Sensed(house);
+			if (add) cell->Sensed_By(house);
+			else if (sensed) cell->Unsensed_By(house);
+			if (sensed == cell->Is_Sensed(house)) continue;
+			Cloak_Cell_Occupiers(cell);
+			if (auto *building = cell->Cell_Building(); building && building->House != PlayerPtr)
+				building->IsToDisplay = true;
+		}
+	}
+}
+#endif
 // FUNCTION: GAMEMD 0x004556D0
 void BuildingClass::SensorArrayDeactivate(Cell cell)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!SensorActive || !House) return;
+	SensorActive = false;
+	if (cell == CELL_NONE) cell = Center_Coord().As_Cell();
+	AresSensorCoverage(cell, Class->SensorsSight, House->HeapID, false);
+#else
 	int radius = Class->CloakRadiusInCells;
 	int dist = radius * radius;
 	HousesType houseid = House->HeapID;
@@ -8678,11 +8761,18 @@ void BuildingClass::SensorArrayDeactivate(Cell cell)
 			}
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00455820
 void BuildingClass::DisguiseDetectorActivate(Cell cell)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DisguiseDetectorActive || !House || !IsPoweredOn || !IsPowerOnline() || Deactivated || IsInLimbo || IsBeingWarpedOut()) return;
+	DisguiseDetectorActive = true;
+	if (cell == CELL_NONE) cell = Center_Coord().As_Cell();
+	AresSensorCoverage(cell, Class->DetectDisguiseRange, House->HeapID, true, true);
+#else
 	if (IsPowerOnline()) {
 		int radius = Class->SensorsSight;
 		int dist = radius * radius;
@@ -8701,11 +8791,18 @@ void BuildingClass::DisguiseDetectorActivate(Cell cell)
 			}
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00455980
 void BuildingClass::DisguiseDetectorDeactivate(Cell cell)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!DisguiseDetectorActive || !House) return;
+	DisguiseDetectorActive = false;
+	if (cell == CELL_NONE) cell = Center_Coord().As_Cell();
+	AresSensorCoverage(cell, Class->DetectDisguiseRange, House->HeapID, false, true);
+#else
 	int radius = Class->DetectDisguiseRange;
 	int dist = radius * radius;
 	HousesType houseid = House->HeapID;
@@ -8721,11 +8818,18 @@ void BuildingClass::DisguiseDetectorDeactivate(Cell cell)
 			}
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00455A80
 void BuildingClass::SensorArrayActivate(Cell cell)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (SensorActive || !House || !IsPoweredOn || !IsPowerOnline() || Deactivated || IsInLimbo || IsBeingWarpedOut()) return;
+	SensorActive = true;
+	if (cell == CELL_NONE) cell = Center_Coord().As_Cell();
+	AresSensorCoverage(cell, Class->SensorsSight, House->HeapID, true);
+#else
 	if (IsPowerOnline()) {
 		int radius = Class->DetectDisguiseRange;
 		int dist = radius * radius;
@@ -8743,6 +8847,7 @@ void BuildingClass::SensorArrayActivate(Cell cell)
 			}
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00455B90
@@ -8976,6 +9081,9 @@ void BuildingClass::Plot_On_Radar(void) const
 // FUNCTION: GAMEMD 0x004566B0
 int BuildingClass::GetRadialIndicatorRange(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->IsSensorArray) return Class->SensorsSight;
+#endif
 	int range = 0;
 	if (Class->PsychicDetectionRadius > 0) {
 		range = Class->PsychicDetectionRadius;

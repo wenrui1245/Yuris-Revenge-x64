@@ -68,6 +68,9 @@ void CargoClass::Attach(FootClass * object)
 	}
 
 	CargoHold = object;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	InvalidateOperator();
+#endif
 	Quantity = 0;
 	object = CargoHold;
 	while (object != NULL) {
@@ -86,6 +89,9 @@ FootClass * CargoClass::Detach_Object(void)
 	if (unit != NULL) {
 		CargoHold = (FootClass *)(ObjectClass *)unit->Next;
 		unit->Next = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		InvalidateOperator();
+#endif
 		Quantity--;
 	}
 	return unit;
@@ -126,6 +132,9 @@ void CargoClass::Detach(FootClass * object)
 	if (object != NULL && CargoHold != NULL) {
 		if (CargoHold == object) {
 			CargoHold = (FootClass *)CargoHold->Next;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			InvalidateOperator();
+#endif
 			Quantity--;
 		} else {
 			FootClass * o = CargoHold;
@@ -135,6 +144,9 @@ void CargoClass::Detach(FootClass * object)
 					if (o->Next == NULL) return;
 				}
 				o->Next = o->Next->Next;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				InvalidateOperator();
+#endif
 				Quantity--;
 			}
 		}

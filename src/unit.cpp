@@ -12,6 +12,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ore.h"
 #include "game/ares_hijack.h"
+#include "game/ares_operator.h"
 #include "bomb.h"
 #endif
 #include "_bench.h"
@@ -348,6 +349,9 @@ void UnitClass::Tunnel_AI(void)
 // FUNCTION: GAMEMD 0x007360C0
 void UnitClass::AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class && (OperatorDeactivated || Class->AnyOperator || Class->Operators.Any())) AresOperator::Update(*this);
+#endif
 	if (IsDeactivated()) {
 		Coord coord = PositionCoord;
 		int id = Fetch_ID();
@@ -2406,9 +2410,13 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			tint |= (((green >> 1) | (red << 5)) << 5) | blue;
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (IsDeactivated() || EMPLockRemaining) brightness = AresOperator::Brightness(*this, brightness);
+#else
 	if (IsDeactivated()) {
 		brightness /= 2;
 	}
+#endif
 
 #if defined(YR_X64_DX11)
 	bool projected = false;

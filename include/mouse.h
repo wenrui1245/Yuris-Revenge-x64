@@ -3,6 +3,9 @@
 // Copyright 2025 Electronic Arts Inc.; 2026 OpenTS contributors
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 #pragma once
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_weapon_options.h"
+#endif
 
 class ShapeSet;
 
@@ -55,7 +58,13 @@ class MouseClass: public ScrollClass
 			int X,Y;
 		};
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		static MouseStruct MouseControl[87];
+		public:
+		static bool Use_Custom(AresCursor const &cursor, bool miniMode);
+#else
 		static MouseStruct MouseControl[86];
+#endif
 
 	public:
 

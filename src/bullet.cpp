@@ -8,6 +8,10 @@
 #include "globals.h"
 #include "geometry.h"
 #include "bullet.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "ionblast.h"
+#include "lightstorm.h"
+#endif
 #include "_convert.h"
 #include "_map.h"
 #include "_rules.h"
@@ -131,6 +135,9 @@ BulletClass::BulletClass(void) :
 	LastMapCoords(-1, -1),
 	NextAnim(NULL),
 	SpawnNextAnim(false)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	, Range(100000)
+#endif
 {
 	Create_ID();
 	SourceCoords.X = 0;
@@ -332,7 +339,12 @@ void BulletClass::AI(void)
 		if (NextAnim != NULL) return;
 		AnimPtrTracker.Delete(this);
 		SpawnNextAnim = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A moving pre-impact animation replaces the original fuse destination.
+		Bullet_Explodes(Warhead && Warhead->Impact.Moves);
+#else
 		Bullet_Explodes(false);
+#endif
 		Delete_Me();
 		return;
 	}
@@ -560,6 +572,26 @@ void BulletClass::AI(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	bool exhausted = false;
+	if (Class->IsFueled && impact != IMPACT_EDGE) {
+		const int step = coord.Distance_To(PositionCoord);
+		if (Range <= step) {
+			// End the segment at the limit, before checking any barrier beyond it.
+			if (step > 0 && Range < step) {
+				const auto advance = [remaining = MAX(0, Range), step](int start, int end) {
+					return start + int((static_cast<long long>(end) - start) * remaining / step);
+				};
+				coord = Coord(advance(PositionCoord.X, coord.X), advance(PositionCoord.Y, coord.Y), advance(PositionCoord.Z, coord.Z));
+				collided = false;
+			}
+			forced = exhausted = true;
+			Range = 0;
+		} else {
+			Range -= step;
+		}
+	}
+#endif
 	switch (impact) {
 		case IMPACT_EDGE:
 			Mark();
@@ -578,7 +610,11 @@ void BulletClass::AI(void)
 			if (forced && HeightAGL < 0) {
 				HeightAGL = 0;
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			FuseResultType fuse = !exhausted && (Is_Homing() || Class->IsFueled) ? Fuse.Fuse_Checkup(coord) : FUSE_WAIT;
+#else
 			FuseResultType fuse = (Is_Homing() || Class->IsFueled) ? Fuse.Fuse_Checkup(coord) : FUSE_WAIT;
+#endif
 			if (Payback != NULL && Payback->Techno_Type_Class()->JumpJet && fuse == FUSE_EXPLODE_FAR) {
 				fuse = FUSE_EXPLODE_CLOSE;
 			}
@@ -601,6 +637,27 @@ void BulletClass::AI(void)
 						}
 					}
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const auto &impact = Warhead->Impact;
+				const bool nuke = *Warhead == "NUKE";
+				if (HeightAGL < 0 && (impact.Flash || impact.PreAnim || nuke)) HeightAGL = 0;
+				if (impact.Flash) {
+					FUN_0053AB70();
+					NukeFlash::Duration = impact.Flash;
+				}
+				if (nuke) RadarEventClass::Create(RADAREVENT_SUPERWEAPON_ACTIVATED, PositionCell);
+				auto const *pre = impact.PreAnim;
+				if (nuke && !impact.HasPreAnim) {
+					const auto index = AnimTypeClass::From_Name("NUKEBALL");
+					if (index != ANIM_NONE) pre = AnimTypes[index];
+				}
+				if (pre) {
+					NextAnim = new AnimClass(pre, PositionCoord, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(PositionCoord));
+					SpawnNextAnim = true;
+					AnimPtrTracker.Add(this);
+					break;
+				}
+#else
 				if (*Warhead == "NUKE") {
 					if (HeightAGL < 0) {
 						HeightAGL = 0;
@@ -618,6 +675,7 @@ void BulletClass::AI(void)
 						}
 					}
 				}
+#endif
 				Bullet_Explodes(forced);
 				Delete_Me();
 			}
@@ -720,6 +778,13 @@ void BulletClass::Detach(AbstractClass const * target, bool all)
 		WeaponType = NULL;
 	}
 	if (NextAnim == target) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Consume the final animation position on detach, without per-frame polling.
+		if (NextAnim && Warhead && Warhead->Impact.Moves && Map.In_Radar(NextAnim->Get_Coord())) {
+			PositionCoord = NextAnim->Get_Coord();
+			Assign_Target(&Map[PositionCoord]);
+		}
+#endif
 		NextAnim = NULL;
 	}
 
@@ -900,6 +965,12 @@ void BulletClass::Bullet_Explodes(bool forced)
 // FUNCTION: GAMEMD 0x004690B0
 void BulletClass::Detonate(Coord const & coord)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Warhead->Impact.Cannon || Warhead->Impact.Frames()) {
+		IonBlastClass::Launch(coord, *Warhead);
+		if (!IsActive) return;
+	}
+#endif
 	int result = 1;
 	bool nullified = false;
 
@@ -915,21 +986,37 @@ void BulletClass::Detonate(Coord const & coord)
 	}
 
 	if (Warhead->MindControl) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Payback && (Warhead->PermanentControl || Payback->CaptureManager)) {
+#else
 		if (Payback != NULL && Payback->CaptureManager != NULL) {
+#endif
 			ObjectClass * object = As_Object(TarCom);
 			bool player = (TarCom != NULL && (TarCom->AbstractFlags & 1) && ((TechnoClass *)TarCom)->House->Is_Player_Control());
 			if (object != NULL && object->IsActive && object->Tag != NULL) {
 				object->Tag->Spring(TEVENT_ATTACKED, object, CELL_NONE, false, Payback);
 				object->Tag->Spring(TEVENT_ATTACKED_BY, object, CELL_NONE, false, Payback);
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			auto *victim = As_Techno(TarCom);
+			const bool captured = victim && victim == object && victim->IsActive &&
+				(Warhead->PermanentControl ? Warhead->Take_Control(*victim, Payback->House) :
+				 Payback->CaptureManager && Payback->CaptureManager->CaptureUnit(victim));
+			if (captured && Rule->YuriMindControlSound != -1) {
+#else
 			if (Payback->CaptureManager->CaptureUnit(TarCom) && Rule->YuriMindControlSound != -1) {
+#endif
 				if (Payback->House->Is_Player_Control() || player) {
 					VocClass::PlayAt(Rule->YuriMindControlSound, object->PositionCoord);
 				}
 			}
 		}
 	} else if (Warhead->IvanBomb) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		BombListInstance.Plant(Payback, As_Techno(TarCom), WeaponType);
+#else
 		BombListInstance.Plant(Payback, As_Techno(TarCom));
+#endif
 	} else if (Warhead->ElectricAssault) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (TarCom && TarCom->Fetch_RTTI() == RTTI_BUILDING && Payback &&
@@ -1020,7 +1107,11 @@ void BulletClass::Detonate(Coord const & coord)
 		}
 	} else if (Warhead->BombDisarm) {
 		if (TarCom != NULL && (TarCom->AbstractFlags & 2) && ((ObjectClass *)TarCom)->AttachedBomb != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (auto *bomb = ((ObjectClass *)TarCom)->AttachedBomb; bomb->Detachable()) bomb->Disarm();
+#else
 			((ObjectClass *)TarCom)->AttachedBomb->Disarm();
+#endif
 		}
 	} else if (Warhead->MakesDisguise) {
 		if (Payback != NULL) {
@@ -1355,6 +1446,9 @@ void BulletClass::Draw_Voxel(VoxelDataStruct const & voxeldata, Matrix3D const &
 void BulletClass::Set_Weapon_Type(WeaponTypeClass * weapon)
 {
 	WeaponType = weapon;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Range = weapon ? weapon->Effects.ProjectileRange : 100000;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0046B270
@@ -1387,7 +1481,11 @@ void BulletClass::NukeMaker(void)
 	BulletClass * bullet = Create_Bullet(type, target, Payback, weapon->Attack, warhead, speed, true);
 	if (bullet != NULL) {
 		bullet->Limbo();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bullet->Set_Weapon_Type(weapon);
+#else
 		bullet->WeaponType = weapon;
+#endif
 		Coord coord = cptr->Center_Coord();
 		coord = coord + Coord(0, 0, WeaponType->Bullet->DetonationAltitude);
 		TVelocity3D<double> velocity(DIR_N, DIR_N, -1.0);

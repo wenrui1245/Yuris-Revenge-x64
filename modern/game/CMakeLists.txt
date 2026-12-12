@@ -33,6 +33,10 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     ares_emp.cpp
     ares_hijack.cpp
     ares_status.cpp
+    ares_effects.cpp
+    ares_weapon_options.cpp
+    ares_special.cpp
+    ares_operator.cpp
     ../display/dx11_frame_renderer.cpp
     ../display/dx11_presenter.cpp
     ../display/dx11_sprite_raster.cpp

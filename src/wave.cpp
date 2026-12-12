@@ -21,6 +21,9 @@
 #include "dsurface.h"
 #include "fastmath.h"
 #include "globals.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "house.h"
+#endif
 #include "goptions.h"
 #include "logic.h"
 #include "overtype.h"
@@ -108,10 +111,17 @@ WaveClass::WaveClass(Coord const & source_coord, Coord const & target_coord, Tec
 {
 	int dx = source_coord.X - target_coord.X;
 	int dy = source_coord.Y - target_coord.Y;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (static_cast<long long>(dx) * dx + static_cast<long long>(dy) * dy < 240 * 240) {
+		WaveEC = LaserEC = 0;
+		return;
+	}
+#else
 	if (fastmath::sqrt((double)(dy * dy + dx * dx)) < 240.0) {
 		Delete_Me();
 		return;
 	}
+#endif
 
 	Create_ID();
 	Waves.Add(this);
@@ -120,11 +130,20 @@ WaveClass::WaveClass(Coord const & source_coord, Coord const & target_coord, Tec
 		Init_Statics();
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Constructor arguments arrive as target, muzzle. Use the same direction as later ticks.
+	const bool reverse = weapon && target && weapon->Effects.Reversed(target->Fetch_RTTI(), Type == 3);
+	const auto &from = reverse ? source_coord : target_coord;
+	const auto &to = reverse ? target_coord : source_coord;
+	if (Type == 3) Draw_Magnetic(from, to);
+	else Draw_NonMagnetic(from, to);
+#else
 	if (Type == 3) {
 		Draw_Magnetic(source_coord, target_coord);
 	} else {
 		Draw_NonMagnetic(source_coord, target_coord);
 	}
+#endif
 	DrawData.Points = NULL;
 	Direction = Facing_Between_Points(WaveStartMiddle, WaveEndRight);
 	Unlimbo(StartCoord);
@@ -132,9 +151,16 @@ WaveClass::WaveClass(Coord const & source_coord, Coord const & target_coord, Tec
 	if (Type > 0 && Type <= 2) {
 		WaveProgress = 1.0;
 		LaserEC = 160;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Laser waves have full length from the first frame and fade in place.
+#endif
 		WaveShape.Vertices[PolygonShapeStruct::END_LEFT] = WaveEndLeft;
 		WaveShape.Vertices[PolygonShapeStruct::END_MIDDLE] = WaveEndMiddle;
 		WaveShape.Vertices[PolygonShapeStruct::END_RIGHT] = WaveEndRight;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (weapon && weapon->AmbientDamage) Wave_Recalc_Affected_Cells();
+		return;
+#endif
 	}
 
 	Update_Wave();
@@ -181,6 +207,13 @@ void WaveClass::Set_Sonic_Pixel(int x, int xoff, int y, unsigned short * buffer)
 	int mult = IntensityTable[amplitude];
 
 	RGBClass rgb = DSurface::Deconstruct_Hicolor_Pixel(color);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (FiringWeapon && FiringWeapon->Effects.CustomWave()) {
+		const auto house = Source && Source->House ? Source->House->LaserColor : RGBClass();
+		*buffer = DSurface::Build_Hicolor_Pixel(FiringWeapon->Effects.Tint(rgb, mult, house, Type));
+		return;
+	}
+#endif
 	int red = rgb.Get_Red();
 	int green = rgb.Get_Green();
 	int blue = rgb.Get_Blue();
@@ -194,6 +227,13 @@ void WaveClass::Set_Sonic_Pixel(int x, int xoff, int y, unsigned short * buffer)
 void WaveClass::Set_Laser_Pixel(unsigned short * buffer, int mult) const
 {
 	RGBClass rgb = DSurface::Deconstruct_Hicolor_Pixel(*buffer);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (FiringWeapon && FiringWeapon->Effects.CustomWave()) {
+		const auto house = Source && Source->House ? Source->House->LaserColor : RGBClass();
+		*buffer = DSurface::Build_Hicolor_Pixel(FiringWeapon->Effects.Tint(rgb, mult, house, Type));
+		return;
+	}
+#endif
 	int red = rgb.Get_Red() + ((mult * 64) >> 8);
 	int green = rgb.Get_Green();
 	int blue = rgb.Get_Blue() + ((mult * 96) >> 8);
@@ -295,7 +335,7 @@ void WaveClass::Sonic_Damage(Coord const & coord)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		auto *weapon = FiringWeapon;
-		if (!weapon || !weapon->WarheadPtr) return;
+		if (!weapon || !weapon->WarheadPtr || !weapon->AmbientDamage) return;
 #else
 		WeaponTypeClass * weapon = Source->PrimaryWeapon;
 #endif
@@ -306,6 +346,16 @@ void WaveClass::Sonic_Damage(Coord const & coord)
 		bool isbridge = (cptr->IsUnderBridge && StartCoord.Z >= LEVEL_LEPTON_H * (cptr->Height + BRIDGE_CELL_HEIGHT));
 
 		ObjectClass * obj = cptr->Cell_Occupier(isbridge);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		while (obj != NULL) {
+			auto *next = obj->Next;
+			if (obj != Source && obj->IsActive && obj->IsDown && !obj->IsInLimbo && obj->Strength > 0) {
+				damage = weapon->AmbientDamage;
+				obj->Take_Damage(damage, 0, warhead, Source);
+			}
+			obj = next;
+		}
+#else
 		while (obj != NULL) {
 			if (obj != Source) {
 				if (obj->IsActive && obj->IsDown && !obj->IsInLimbo && obj->Strength > 0) {
@@ -314,6 +364,7 @@ void WaveClass::Sonic_Damage(Coord const & coord)
 			}
 			obj = obj->Next;
 		}
+#endif
 
 		if (cptr->Overlay != OVERLAY_NONE) {
 			OverlayTypeClass *optr = OverlayTypes[cptr->Overlay];
@@ -342,6 +393,9 @@ void WaveClass::Sonic_Damage(Coord const & coord)
 // FUNCTION: GAMEMD 0x0075F4C0
 void WaveClass::Sonic_Add_Cell(Cell const & cell)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unsigned(cell.X) >= MAP_CELL_W || unsigned(cell.Y) >= MAP_CELL_H || !Map.Is_Valid(cell)) return;
+#endif
 	CellClass * cptr = &Map[cell];
 	if (AffectedCells.ID(cptr) == -1) {
 		AffectedCells.Add(cptr);
@@ -718,6 +772,13 @@ void WaveClass::FUN_00760190(int x, int xoff, int y, unsigned short * buffer) co
 	int mult = IntensityTable[amplitude];
 
 	RGBClass rgb = DSurface::Deconstruct_Hicolor_Pixel(color);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (FiringWeapon && FiringWeapon->Effects.CustomWave()) {
+		const auto house = Source && Source->House ? Source->House->LaserColor : RGBClass();
+		*buffer = DSurface::Build_Hicolor_Pixel(FiringWeapon->Effects.Tint(rgb, mult, house, Type));
+		return;
+	}
+#endif
 	int red = rgb.Get_Red();
 	int green = rgb.Get_Green();
 	int blue = rgb.Get_Blue();
@@ -1017,10 +1078,19 @@ void WaveClass::Draw_Laser(Point2D const & point, Rect const & cliprect)
 // FUNCTION: GAMEMD 0x00760F50
 void WaveClass::AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto ambient = [this]() {
+		if (!FiringWeapon || !FiringWeapon->AmbientDamage) return;
+		for (int i = 0; i < AffectedCells.Count(); ++i) Sonic_Damage(AffectedCells[i]->Cell_Coord());
+	};
+#endif
 	int i;
 	switch (Type) {
 		case 3:
 			Update_Wave();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			ambient();
+#endif
 			WaveEC -= 1;
 			if (WaveEC < 0) {
 				Delete_Me();
@@ -1042,6 +1112,9 @@ void WaveClass::AI(void)
 			return;
 		case WAVE_BIG_LASER:
 		case WAVE_LASER:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			ambient();
+#endif
 			LaserEC -= 6;
 			if (LaserEC < 32) {
 				Delete_Me();
@@ -1405,7 +1478,12 @@ void WaveClass::Update_Wave(void)
 	}
 
 	if (IsWaveActive) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const bool reverse = FiringWeapon && Target && FiringWeapon->Effects.Reversed(Target->Fetch_RTTI(), Type == 3);
+		if (Type == 3 && reverse) {
+#else
 		if (Type == 3 && Target != NULL && Target->RTTI == RTTI_UNIT) {
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			Draw_Magnetic(Target->As_Coord(), Source->Fire_Coord(WeaponSlot, Coord(0, 0, 0)));
 #else
@@ -1419,7 +1497,9 @@ void WaveClass::Update_Wave(void)
 #endif
 		} else {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			Draw_NonMagnetic(Source->Fire_Coord(WeaponSlot, Coord(0, 0, 0)), Target->As_Coord());
+			const auto muzzle = Source->Fire_Coord(WeaponSlot, Coord(0, 0, 0));
+			if (reverse) Draw_NonMagnetic(Target->As_Coord(), muzzle);
+			else Draw_NonMagnetic(muzzle, Target->As_Coord());
 #else
 			Draw_NonMagnetic(Source->Fire_Coord(0, Coord(0, 0, 0)), Target->As_Coord());
 #endif
@@ -1438,7 +1518,11 @@ void WaveClass::Update_Wave(void)
 		if (ShouldEnd && WaveStep * 0.5 + WaveProgress >= FadeProgress) {
 			FadeProgress += WaveStep;
 			if (FadeProgress >= WaveProgress) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				WaveEC = 0; // Let AI release the wave after this update returns.
+#else
 				Delete_Me();
+#endif
 				return;
 			}
 			WaveShape.Vertices[2] = Lerp(WaveStartRight, WaveEndRight, FadeProgress);
@@ -1457,7 +1541,11 @@ void WaveClass::Update_Wave(void)
 		if (ShouldEnd && WaveStep * 0.5 + WaveProgress >= FadeProgress) {
 			FadeProgress += WaveStep;
 			if (FadeProgress >= WaveProgress) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				WaveEC = 0; // Let AI release the wave after this update returns.
+#else
 				Delete_Me();
+#endif
 				return;
 			}
 			WaveShape.Vertices[PolygonShapeStruct::START_RIGHT] = Lerp(WaveStartRight, WaveEndRight, FadeProgress);

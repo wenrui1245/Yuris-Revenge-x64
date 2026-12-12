@@ -9,6 +9,9 @@ class AbstractClass;
 class BombClass;
 class ObjectClass;
 class TechnoClass;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+class WeaponTypeClass;
+#endif
 
 class BombListClass
 {
@@ -18,7 +21,11 @@ class BombListClass
 
 		void Update(void);
 		void FUN_00438E60(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void Plant(TechnoClass * source, ObjectClass * target, WeaponTypeClass const *weapon = nullptr);
+#else
 		void Plant(TechnoClass * source, ObjectClass * target);
+#endif
 		void AddDetector(TechnoClass * detector);
 		void RemoveDetector(TechnoClass * detector);
 		void PointerGotInvalid(AbstractClass * target);

@@ -8,6 +8,8 @@
 #include "foot.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ore.h"
+#include "game/ares_operator.h"
+#include "game/ares_sensors.h"
 #endif
 #include "_astar.h"
 #include "_bench.h"
@@ -142,6 +144,9 @@ FootClass::FootClass(HouseClass * house) :
 	MoveSoundDelay(0),
 	LastPathingCell(0,0),
 	LastAdjacencyCell(0,0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ActiveSensorCell(-1),
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	LastOreX(0), LastOreY(0),
 	LastFlightMapCoords(CELL_NONE),
@@ -610,6 +615,14 @@ int FootClass::Do_MISSION_PATROL(void)
 int FootClass::Do_MISSION_CAPTURE(void)
 {
 	InfantryClass * inf = (this == NULL) ? NULL : (RTTI == RTTI_INFANTRY) ? (InfantryClass *)this : NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A detached vehicle can clear both command references before Theft_AI.
+	// Keep script 67 from falling through to the generic AI hunt order.
+	if (inf && inf->TakeVehicleMode) {
+		if (!NavCom) AresOperator::TakeVehicle(*inf);
+		return Current_Mission_Control().Normal_Delay();
+	}
+#endif
 
 	if (TarCom != NULL && TarCom->RTTI == RTTI_BUILDING && NavCom == NULL && inf != NULL && (inf->Class->IsBomber || inf->Has_Ability(ABILITY_C4) || inf->Class->IsEngineer || inf->Class->Occupier || inf->Class->Assaulter || inf->Class->IsCapture)) {
 		Assign_Destination(TarCom);
@@ -1741,7 +1754,9 @@ void FootClass::Per_Cell_Process(PCPType why)
 		IsUnloading = false;
 
 		if (Techno_Type_Class()->SensorsSight != 0) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			RemoveSensorsAt(LastAdjacencyCell);
+#endif
 			AddSensorsAt(CELL_NONE);
 		}
 
@@ -2382,7 +2397,7 @@ void FootClass::Sell_Back(int control)
 	if (control != 0) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (AttachedBomb != NULL) {
-			AttachedBomb->Detonate();
+			AttachedBomb->Sell();
 			if (!IsActive || Strength <= 0) return;
 		}
 #endif
@@ -2575,7 +2590,11 @@ void FootClass::AI(void)
 		if (conversion.Water || conversion.Land) Ares_Convert_Terrain(*this);
 		if ((Rule->TiberiumDamageEnabled || Rule->TiberiumHealEnabled) && !IsInLimbo && AresOre::Tick(*this)) return;
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Rule->RadApplicationDelay > 0 && Frame % Rule->RadApplicationDelay == 0 && !Techno_Type_Class()->ImmuneToRadiation && !Has_Ability(ABILITY_RAD_IMMUNE) && !In_Air() && !IsInLimbo) {
+#else
 		if (Frame % Rule->RadApplicationDelay == 0 && !Techno_Type_Class()->ImmuneToRadiation && !In_Air() && !IsInLimbo) {
+#endif
 			Cell cell = Center_Coord();
 			int rad = Map[cell].GetRadLevel();
 			if (rad > 0) {
@@ -2789,7 +2808,11 @@ void FootClass::Draw_Voxel_Shadow(VoxelDataStruct const & voxeldata, int layer_i
 // FUNCTION: GAMEMD 0x004DB1A0
 int FootClass::Current_Speed(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int speed = Get_Max_Speed() * House->Speed_Multiplier(TClass) * SpeedBias * Effects.Speed;
+#else
 	int speed = Get_Max_Speed() * House->Speed_Multiplier(TClass) * SpeedBias;
+#endif
 	if (Has_Ability(ABILITY_FASTER)) {
 		speed *= Rule->VeteranSpeed;
 	}
@@ -3025,6 +3048,7 @@ void FootClass::Compute_CRC(CRCEngine & crc) const
 	BASECLASS::Compute_CRC(crc);
 	crc(ThreatAvoidanceCoefficient);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(ActiveSensorCell);
 	crc(int(LastOreX));
 	crc(int(LastOreY));
 #endif
@@ -3929,6 +3953,16 @@ bool FootClass::IsParalyzed(void) const
 // FUNCTION: GAMEMD 0x004DE7B0
 void FootClass::AddSensorsAt(Cell cell)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!House || Techno_Type_Class()->SensorsSight <= 0 || IsInLimbo) return;
+	if (cell == CELL_NONE) cell = Center_Coord().As_Cell();
+	if (unsigned(cell.X) >= MAP_CELL_W || unsigned(cell.Y) >= MAP_CELL_H) return;
+	const int index = cell.Y * MAP_CELL_W + cell.X;
+	if (index == ActiveSensorCell) return;
+	if (ActiveSensorCell >= 0) RemoveSensorsAt(CELL_NONE);
+	ActiveSensorCell = index;
+	AresSensorCoverage(cell, Techno_Type_Class()->SensorsSight, House->HeapID, true);
+#else
 	int radius = Techno_Type_Class()->SensorsSight;
 	int radius_sq = radius * radius;
 	HousesType house = House->HeapID;
@@ -3956,11 +3990,18 @@ void FootClass::AddSensorsAt(Cell cell)
 			}
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004DE940
 void FootClass::RemoveSensorsAt(Cell cell)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (ActiveSensorCell < 0 || !House) return;
+	cell = Cell(ActiveSensorCell % MAP_CELL_W, ActiveSensorCell / MAP_CELL_W);
+	ActiveSensorCell = -1;
+	AresSensorCoverage(cell, Techno_Type_Class()->SensorsSight, House->HeapID, false);
+#else
 	int radius = Techno_Type_Class()->SensorsSight;
 	int radius_sq = radius * radius;
 	HousesType house = House->HeapID;
@@ -3993,6 +4034,7 @@ void FootClass::RemoveSensorsAt(Cell cell)
 			}
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004DEAE0
@@ -4000,7 +4042,11 @@ int FootClass::IronCurtain(int duration, HouseClass * source, bool force_shield)
 {
 	if (Techno_Type_Class()->Organic) {
 		int damage = Techno_Type_Class()->MaxStrength;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		return Take_Damage(damage, 0, Rule->C4Warhead, nullptr, true, false, source);
+#else
 		return(Take_Damage(damage, 0, Rule->C4Warhead, NULL, false, false, NULL));
+#endif
 	}
 	if (ParasiteEatingMe != NULL) {
 		ParasiteEatingMe->ParasiteImUsing->SuppressionTimer = 50;

@@ -18,9 +18,16 @@ class EBolt
 		int WeaponSlot;
 		int Lifetime;
 		bool AlternateColor;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int Colors[3];
+#endif
 
 		EBolt(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void Fire(Coord start, Coord end, int zadjust, class WeaponTypeClass const *weapon = nullptr);
+#else
 		void Fire(Coord start, Coord end, int zadjust);
+#endif
 		void SetOwner(TechnoClass * owner, int weapon);
 		~EBolt(void);
 		void ClearOwner(void);

@@ -19,6 +19,9 @@
 #include "rules.h"
 #include "tactical.h"
 #include "techno.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "weapon.h"
+#endif
 #include "unit.h"
 #include "xsurface.h"
 
@@ -67,6 +70,9 @@ EBolt::EBolt(void)
 	unknown_18 = 0;
 	Lifetime = 0x10000;
 	AlternateColor = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Colors[0] = Colors[1] = Colors[2] = -1;
+#endif
 	Random = 0;
 	Owner = NULL;
 	WeaponSlot = 0;
@@ -83,7 +89,11 @@ void EBolt::ClearOwner(void)
 }
 
 // FUNCTION: GAMEMD 0x004C1E70
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void __stdcall FUN_004C1E70(Coord start, Coord end, int color, int start_depth, int end_depth, int custom = -1)
+#else
 void __stdcall FUN_004C1E70(Coord start, Coord end, int color, int start_depth, int end_depth)
+#endif
 {
 	Point2D p1;
 	Point2D p2;
@@ -91,7 +101,11 @@ void __stdcall FUN_004C1E70(Coord start, Coord end, int color, int start_depth, 
 	TacticalMap->Coord_To_Pixel(end, p2);
 	int d1 = start_depth - Tactical::Z_Lepton_To_Pixel(start.Z) - 2;
 	int d2 = end_depth - Tactical::Z_Lepton_To_Pixel(end.Z) - 2;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CompositeSurface->Draw_Depth_Shaded_Line(TacticalRect, p1, p2, custom < 0 ? NormalDrawer->Convert_Pixel(color) : custom, d1, d2);
+#else
 	CompositeSurface->Draw_Depth_Shaded_Line(TacticalRect, p1, p2, NormalDrawer->Convert_Pixel(color), d1, d2);
+#endif
 }
 
 struct BoltSegment
@@ -185,9 +199,15 @@ void EBolt::Draw_Bolt(Coord start, Coord end, int color)
 				memcpy(ends, mids, sizeof(ends));
 				end_z = mid_z;
 			} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				FUN_004C1E70(starts[1], ends[1], color, start_z, end_z, Colors[0]);
+				FUN_004C1E70(starts[2], ends[2], color, start_z, end_z, Colors[1]);
+				FUN_004C1E70(starts[0], ends[0], 15, start_z, end_z, Colors[2]);
+#else
 				FUN_004C1E70(starts[1], ends[1], color, start_z, end_z);
 				FUN_004C1E70(starts[2], ends[2], color, start_z, end_z);
 				FUN_004C1E70(starts[0], ends[0], 15, start_z, end_z);
+#endif
 				if (--depth < 0) break;
 				seg--;
 				memcpy(ends, seg->End, sizeof(ends));
@@ -246,14 +266,30 @@ void __fastcall FUN_004C29E0(void)
 }
 
 // FUNCTION: GAMEMD 0x004C2A60
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void EBolt::Fire(Coord start, Coord end, int zadjust, WeaponTypeClass const *weapon)
+#else
 void EBolt::Fire(Coord start, Coord end, int zadjust)
+#endif
 {
 	Point1 = start;
 	Point2 = end;
 	unknown_18 = zadjust;
 	Random = NonCriticalRandomNumber(0, 0x100);
 	EBoltArray.Add(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto *sparks = Rule->DefaultSparkSystem;
+	if (weapon) {
+		if (weapon->Effects.HasBoltParticles) sparks = weapon->Effects.BoltParticles;
+		for (int i = 0; i < 3; ++i) {
+			int rgb = weapon->Effects.BoltColor[i];
+			if (rgb >= 0) Colors[i] = DSurface::Build_Hicolor_Pixel(rgb >> 16, (rgb >> 8) & 255, rgb & 255);
+		}
+	}
+	if (sparks) new ParticleSystemClass(sparks, end, NULL, NULL, COORD_NONE, NULL);
+#else
 	new ParticleSystemClass(Rule->DefaultSparkSystem, end, NULL, NULL, COORD_NONE, NULL);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004C2B40

@@ -35,8 +35,8 @@
 static WarheadTypeClass const * Temporal_Warhead(TechnoClass const * owner)
 {
 	if (!owner) return nullptr;
-	const auto * slot = owner->Get_Class_Weapon_Data(owner->What_Weapon_Should_I_Use(nullptr));
-	return slot && slot->Weapon ? slot->Weapon->WarheadPtr : nullptr;
+	const auto *weapon = owner->TemporalImUsing ? owner->TemporalImUsing->Active_Weapon() : nullptr;
+	return weapon ? weapon->WarheadPtr : nullptr;
 }
 #endif
 
@@ -81,6 +81,9 @@ TemporalClass::TemporalClass(void) :
 	BASECLASS(),
 	LifeTimer()
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	WeaponSlot = 0;
+#endif
 	Temporals.Add(this);
 }
 
@@ -90,6 +93,9 @@ TemporalClass::TemporalClass(TechnoClass * owner) :
 	LifeTimer()
 {
 	Owner = owner;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	WeaponSlot = 0;
+#endif
 	Target = NULL;
 	LifeTimer = CDTimerClass<FrameTimerClass>();
 	NextTemporal = NULL;
@@ -115,9 +121,21 @@ TemporalClass::~TemporalClass(void)
 }
 
 // FUNCTION: GAMEMD 0x0071A650
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+WeaponTypeClass const *TemporalClass::Active_Weapon() const
+{
+	if (!Owner || WeaponSlot < 0 || WeaponSlot >= TechnoTypeClass::MAX_WEAPONS) return nullptr;
+	const auto *slot = Owner->Get_Class_Weapon_Data(WeaponSlot);
+	const auto *weapon = slot ? slot->Weapon : nullptr;
+	return weapon && weapon->WarheadPtr && weapon->WarheadPtr->Temporal ? weapon : nullptr;
+}
+#endif
 void TemporalClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(WeaponSlot);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0071A660
@@ -167,7 +185,16 @@ void TemporalClass::AI(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int step = GetWarpPerStep();
+	if (Target && !step) {
+		LetGo();
+		return;
+	}
+	WarpRemaining = WarpRemaining > step ? WarpRemaining - step : 0;
+#else
 	WarpRemaining -= GetWarpPerStep();
+#endif
 	if (WarpRemaining > 0) {
 		return;
 	}
@@ -175,7 +202,13 @@ void TemporalClass::AI(void)
 	if (Target == NULL) {
 		FUN_0071ADB0();
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto *wh = Temporal_Warhead(Owner);
+		const auto *anim = wh && wh->TemporalWarpAway ? wh->TemporalWarpAway : Rule->WarpAway;
+		if (anim) new AnimClass(anim, Coord(Target->Position), 0, 1, ShapeFlags_Type(0x600), 0, false);
+#else
 		new AnimClass(Rule->WarpAway, Coord(Target->Position), 0, 1, ShapeFlags_Type(0x600), 0, false);
+#endif
 	}
 
 	if (Target != NULL) {
@@ -247,8 +280,14 @@ int TemporalClass::GetWarpPerStep(int helpercount)
 	if (PrevTemporal != NULL && helpercount <= 50) {
 		helpers = PrevTemporal->GetWarpPerStep(helpercount + 1);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto *weapon = Active_Weapon();
+	WarpPerStep = weapon && weapon->Attack > 0 ? weapon->Attack : 0;
+	return helpers > INT_MAX - WarpPerStep ? INT_MAX : WarpPerStep + helpers;
+#else
 	WarpPerStep = Owner->Get_Class_Weapon_Data(Owner->What_Weapon_Should_I_Use(NULL))->Weapon->Attack;
 	return(WarpPerStep + helpers);
+#endif
 }
 
 #include "cell.h"
@@ -407,7 +446,11 @@ bool TemporalClass::CanWarpTarget(TechnoClass * target)
 	if (target == NULL) {
 		return(false);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!target->Techno_Type_Class()->Warpable || target->Has_Ability(ABILITY_UNWARPABLE)) {
+#else
 	if (!target->Techno_Type_Class()->Warpable) {
+#endif
 		return(false);
 	}
 	if (target->IsIronCurtained()) {
@@ -428,7 +471,9 @@ bool TemporalClass::CanWarpTarget(TechnoClass * target)
 void TemporalClass::Fire(TechnoClass * target)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!CanWarpTarget(target) || Owner == NULL || Owner->TemporalTargetingMe != NULL) return;
+	if (!CanWarpTarget(target) || !Owner || Owner->TemporalTargetingMe) return;
+	const auto *temporalWeapon = Active_Weapon();
+	if (!temporalWeapon || temporalWeapon->Attack <= 0) return;
 #endif
 	if (target != NULL) {
 		if (target->SpawnManager != NULL) {
@@ -451,7 +496,14 @@ void TemporalClass::Fire(TechnoClass * target)
 		Target = target;
 		if (Target->TemporalTargetingMe == NULL) {
 			Target->TemporalTargetingMe = this;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Target->Effects.Head) Target->Effects.Hide(false);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			WarpRemaining = temporalWeapon->WarheadPtr->Warp_Time(Target->Strength, Target->Techno_Type_Class()->MaxStrength);
+#else
 			WarpRemaining = Target->Techno_Type_Class()->MaxStrength * 10;
+#endif
 			if (Target != NULL && Target->Fetch_RTTI() == RTTI_UNIT) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				const auto * wh = Temporal_Warhead(Owner);

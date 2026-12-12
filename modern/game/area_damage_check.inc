@@ -111,6 +111,18 @@ static void AreaChecks(RulesClass& rules)
     wh.MaxAffect = -1;
     Explosion_Damage(Coord(center.CellID), 10, nullptr, &wh, false, &owner);
     Check(b.Strength == 110, "the same footprint with unlimited hits receives both");
+    wh.CurtainDuration = 8;
+    wh.CurtainCap = 0;
+    Explosion_Damage(Coord(center.CellID), 10, nullptr, &wh, false, &owner);
+    Check(b.Strength == 90 && (int)b.IronCurtainTimer == 8, "one curtain follows all conventional hits on a footprint");
+    b.IronCurtainTimer = 0;
+    wh.AllowZeroDamage = false;
+    Explosion_Damage(Coord(center.CellID), 0, nullptr, &wh, false, &owner);
+    Check(b.Strength == 90 && (int)b.IronCurtainTimer == 8, "curtain-only explosion works without AllowZeroDamage");
+    b.IronCurtainTimer = 0;
+    b.Strength = 110;
+    wh.CurtainDuration = 0;
+    wh.AllowZeroDamage = true;
     center.OccupierPtr = nullptr;
     farTile.OccupierPtr = nullptr;
     b.IsDown = false;

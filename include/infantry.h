@@ -39,6 +39,9 @@ class InfantryClass : public FootClass
 		unsigned char : 8;
 		int unknown_6E0;
 		bool ShouldDeploy;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool TakeVehicleMode;
+#endif
 		unsigned char : 8;
 		unsigned char : 8;
 		unsigned char : 8;

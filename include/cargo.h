@@ -14,6 +14,11 @@ class CargoClass {
 		friend class TechnoClass;
 
 	public:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Derived from this roster and its host type. Never trust on load.
+		mutable signed char OperatorPresent = -1;
+		void InvalidateOperator() { OperatorPresent = -1; }
+#endif
 
 		CargoClass(void) : Quantity(0), CargoHold(0) {};
 		CargoClass(NoInitClass const & ) {};

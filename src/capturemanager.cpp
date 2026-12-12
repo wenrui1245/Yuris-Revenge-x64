@@ -155,7 +155,11 @@ bool CaptureManagerClass::CanCapture(TechnoClass * techno)
 	if (techno->Owner_HouseClass() == Owner->Owner_HouseClass()) {
 		return false;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (techno->Techno_Type_Class()->ImmuneToPsionics || techno->Has_Ability(ABILITY_PSIONICS_IMMUNE)) {
+#else
 	if (techno->Techno_Type_Class()->ImmuneToPsionics) {
+#endif
 		return false;
 	}
 	if (techno->BunkerLinkedItem != NULL && techno->RTTI == RTTI_UNIT) {

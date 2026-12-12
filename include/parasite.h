@@ -22,6 +22,10 @@ class ParasiteClass : public AbstractClass
 	public:
 		FootClass * Owner;
 		FootClass * Victim;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int WeaponSlot;
+		class WeaponTypeClass const * Active_Weapon() const;
+#endif
 		CDTimerClass<FrameTimerClass> SuppressionTimer;
 		CDTimerClass<FrameTimerClass> DamageDeliveryTimer;
 		AnimClass * GrappleAnim;

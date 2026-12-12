@@ -7,6 +7,9 @@
 #include "always.h"
 #include "geometry.h"
 #include "mouse.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "_map.h"
+#endif
 #include "_mixfile.h"
 #include "animtype.h"
 #include "builtype.h"
@@ -590,7 +593,25 @@ MouseClass::MouseClass(NoInitClass const & x) :
 // TEMPLATE: GAMEMD 0x005BEA30
 // ??0?$DynamicVectorClass@U?$HashObject@II@@@@QAE@IPBU?$HashObject@II@@@Z
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool MouseClass::Use_Custom(AresCursor const &cursor, bool miniMode)
+{
+	if (!cursor.Count || !MouseShapes || !cursor.Fits(MouseShapes->Get_Count(), true)) return false;
+	constexpr int slot = 86;
+	auto &c = MouseControl[slot];
+	if (c.StartFrame != cursor.Frame || c.FrameCount != cursor.Count || c.FrameRate != cursor.Rate ||
+		c.SmallFrame != cursor.Mini || c.SmallFrameCount != cursor.MiniCount || c.X != cursor.X || c.Y != cursor.Y) {
+		c = { cursor.Frame, cursor.Count, cursor.Rate, cursor.Mini, cursor.MiniCount, cursor.X, cursor.Y };
+		if (Map.CurrentMouseShape == MouseType(slot)) Map.CurrentMouseShape = MOUSE_NORMAL;
+	}
+	Map.Set_Default_Mouse(MouseType(slot), miniMode);
+	return true;
+}
+
+MouseClass::MouseStruct MouseClass::MouseControl[87] = {
+#else
 MouseClass::MouseStruct MouseClass::MouseControl[86] = {
+#endif
 	{0, 1, 0, 1, 1, 0, 0},
 	{2, 1, 0, -1, -1, 12345, 0},
 	{3, 1, 0, -1, -1, 54321, 0},

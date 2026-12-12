@@ -4,6 +4,7 @@
 #include "geometry.h"
 #include "ares_emp.h"
 #include "ares_hijack.h"
+#include "game/ares_operator.h"
 #include "globals.h"
 #include "_rules.h"
 #include "rules.h"
@@ -20,6 +21,9 @@
 #include "slavemgr.h"
 #include "spawnmgr.h"
 #include "team.h"
+#include "tag.h"
+#include "revent.h"
+#include "vox.h"
 #include "temporal.h"
 #include "unittype.h"
 #include "warhead.h"
@@ -170,6 +174,29 @@ void Disable(TechnoClass& target, TechnoClass* source)
     }
 }
 
+// Only transitions caused by a pulse raise events. Natural expiry is silent.
+// A trigger can destroy its subject or replace the tag before the next event.
+bool Notify(TechnoClass &target, TechnoClass *source, bool enabled)
+{
+    if (target.Tag && source)
+        target.Tag->Spring(TEventType(enabled ? 63 : 65), &target, CELL_NONE, false, source);
+    if (target.IsActive && target.Strength > 0 && target.Tag)
+        target.Tag->Spring(TEventType(enabled ? 62 : 64), &target);
+    return !target.IsActive || target.Strength <= 0;
+}
+
+void Announce(TechnoClass &target)
+{
+    if (!PlayerPtr || target.House != PlayerPtr) return;
+    const auto &type = *target.Techno_Type_Class();
+    if (type.ResourceGatherer || (target.Fetch_RTTI() == RTTI_UNIT && static_cast<UnitTypeClass const &>(type).Harvester)) {
+        if (RadarEventClass::Create(RADAREVENT_HARVESTER_ATTACKED, target.Destination_Coord().As_Cell()))
+            VoxClass::Play("EVA_OreMinerUnderAttack");
+    } else if (target.Fetch_RTTI() == RTTI_BUILDING && !type.IsInsignificant && !target.IsStrange()) {
+        PlayerPtr->Attacked(static_cast<BuildingClass *>(&target));
+    }
+}
+
 void Restore(TechnoClass& target)
 {
     if (target.EMPAnim) {
@@ -183,13 +210,9 @@ void Restore(TechnoClass& target)
     if (!stopped || !target.Deactivated || target.DriverKilled || !target.House) return;
     auto* type = target.Techno_Type_Class();
     if (type->PoweredUnit && !target.House->GainedPoweredCenter(type)) return;
-    if (AresHijack::RequiresOperator(*type)) {
-        // Only this vehicle's current passengers matter at the recovery edge.
-        auto* passenger = target.Cargo.Attached_Object();
-        while (passenger && !AresHijack::IsOperator(*type, *passenger->Techno_Type_Class())) {
-            passenger = passenger->Next && passenger->Next->Is_Foot() ? static_cast<FootClass*>(passenger->Next) : nullptr;
-        }
-        if (!passenger) return;
+    if (target.Fetch_RTTI() == RTTI_UNIT && !AresOperator::Operated(target)) {
+        target.OperatorDeactivated = true;
+        return;
     }
     target.Reactivate();
     if (harvest) target.QueueMission(MISSION_HARVEST, true);
@@ -216,7 +239,7 @@ bool Apply(TechnoClass& target, WarheadTypeClass const& wh, TechnoClass* source,
     target.EMPLockRemaining = next;
     if (!next) {
         Restore(target);
-        return false;
+        return Notify(target, source, false);
     }
     bool airborne = false;
     if (target.Is_Foot() && !target.Parachute && (type.EMPThreshold < 0 || target.Fetch_RTTI() == RTTI_AIRCRAFT)) {
@@ -229,7 +252,11 @@ bool Apply(TechnoClass& target, WarheadTypeClass const& wh, TechnoClass* source,
         target.Take_Damage(damage, 0, Rule->C4Warhead ? Rule->C4Warhead : &wh, source, true, false, attacker);
         return true;
     }
-    if (!current) Disable(target, source);
+    if (!current) {
+        Disable(target, source);
+        if (wh.Malicious) Announce(target);
+        if (Notify(target, source, true)) return true;
+    }
     if (!current || wh.HasEMPSparkles) {
         Sparkles(target, wh.HasEMPSparkles ? wh.EMPSparkles :
             type.HasEMPSparkles ? type.EMPSparkles : Rule->EMPulseSparkles);

@@ -9,6 +9,7 @@
 #include "infantry.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_hijack.h"
+#include "game/ares_operator.h"
 #endif
 #include "_bench.h"
 #include "_keyboar.h"
@@ -72,6 +73,9 @@
 #include "vox.h"
 #include "warhead.h"
 #include "weapon.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "bomb.h"
+#endif
 #include "bench.hh"
 #include "cast.h"
 
@@ -165,6 +169,9 @@ InfantryClass::InfantryClass(InfantryTypeClass const * type, HouseClass * house)
 	Fear(FEAR_NONE),
 	unknown_6E0(0),
 	ShouldDeploy(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	TakeVehicleMode(false),
+#endif
 	unknown_int_6E8(2)
 {
 	Create_ID();
@@ -247,6 +254,11 @@ InfantryClass::~InfantryClass(void)
 // FUNCTION: GAMEMD 0x00517FA0
 ResultType InfantryClass::Take_Damage(int & damage, int distance, WarheadTypeClass const * warhead, TechnoClass * source, bool forced, bool no_crew, HouseClass * house)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (warhead && !forced && IsDeployed()) {
+		damage = warhead->Deployed_Damage(damage);
+	} else
+#endif
 	if (IsProne && damage > 0 && !forced
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		&& warhead && !warhead->Uses_Relative_Damage()
@@ -259,7 +271,12 @@ ResultType InfantryClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto *customDeath = warhead && !Class->NotHuman ? warhead->InfDeathAnim : nullptr;
+	if (HeightAGL > 0 && (customDeath ? customDeath->Makes_Infantry() : warhead && warhead->InfantryDeath == 9)) {
+#else
 	if (warhead != NULL && warhead->InfantryDeath == 9 && HeightAGL > 0) {
+#endif
 		damage = 0;
 	}
 
@@ -291,10 +308,22 @@ ResultType InfantryClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 		Kill_Cargo(source);
 
 		bool delthis = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		HouseClass *killer = source && source->House ? source->House : house;
+		auto deathAnim = [&](AnimTypeClass const *type, HouseClass *invoker = nullptr, bool remap = false) {
+			auto *anim = type ? new AnimClass(type, PositionCoord) : nullptr;
+			if (anim) anim->Set_Infantry_Owner(killer, House, invoker, remap);
+			return anim;
+		};
+#endif
 		if (forced && Class->IsCyborg) {
 			delthis = true;
 			if (IsToExplode) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				deathAnim(Rule->InfantryExplode);
+#else
 				new AnimClass(Rule->InfantryExplode, PositionCoord);
+#endif
 			}
 		}
 
@@ -303,13 +332,26 @@ ResultType InfantryClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 			new AnimClass(Rule->SplashList[0], PositionCoord + Coord(0,0,3));
 			delthis = true;
 		} else if (Class->IsCyborg && IsProne) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			deathAnim(Rule->InfantryExplode);
+#else
 			new AnimClass(Rule->InfantryExplode, PositionCoord);
+#endif
 			delthis = true;
 		} else if (Class->JumpJet) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			deathAnim(Rule->InfantryExplode);
+#else
 			new AnimClass(Rule->InfantryExplode, PositionCoord);
+#endif
 			delthis = true;
 		} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			int infdeath = warhead ? warhead->InfantryDeath : 0;
+			if (customDeath) infdeath = customDeath->Makes_Infantry() ? 9 : 11;
+#else
 			int infdeath = warhead->InfantryDeath;
+#endif
 
 			if (Doing == 0x21) {
 				if (infdeath == 8) {
@@ -326,12 +368,20 @@ ResultType InfantryClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 				infdeath = 5;
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!customDeath && Class->DeathAnims.Count() > 0) {
+#else
 			if (Class->DeathAnims.Count() > 0) {
+#endif
 				if (infdeath < 0 || infdeath >= Class->DeathAnims.Count() || Class->DeathAnims[infdeath] == NULL) {
 					infdeath = 0;
 				}
 				if (Class->DeathAnims[infdeath] != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					deathAnim(Class->DeathAnims[infdeath], House, true);
+#else
 					new AnimClass(Class->DeathAnims[infdeath], PositionCoord);
+#endif
 				}
 				delthis = true;
 			} else if (Class->NotHuman) {
@@ -359,41 +409,71 @@ ResultType InfantryClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 						break;
 
 					case 3:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						deathAnim(Rule->InfantryExplode);
+#else
 						new AnimClass(Rule->InfantryExplode, PositionCoord);
+#endif
 						delthis = true;
 						break;
 
 					case 4:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						deathAnim(Rule->FlamingInfantry);
+#else
 						new AnimClass(Rule->FlamingInfantry, PositionCoord);
+#endif
 						delthis = true;
 						break;
 
 					case 5:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						deathAnim(AnimTypes.Count() > 1 ? AnimTypes[1] : nullptr);
+#else
 						new AnimClass(AnimTypes[1], PositionCoord);
+#endif
 						delthis = true;
 						break;
 
 					case 6:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						deathAnim(Rule->InfantryHeadPop);
+#else
 						new AnimClass(Rule->InfantryHeadPop, PositionCoord);
+#endif
 						delthis = true;
 						break;
 
 					case 7:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						deathAnim(Rule->InfantryNuked);
+#else
 						new AnimClass(Rule->InfantryNuked, PositionCoord);
+#endif
 						delthis = true;
 						break;
 
 					case 8: {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						deathAnim(Rule->InfantryVirus, killer);
+#else
 						AnimClass * anim = new AnimClass(Rule->InfantryVirus, PositionCoord);
 						if (source != NULL) {
 							anim->FUN_00424CA0(source->House);
 						} else if (house != NULL) {
 							anim->FUN_00424CA0(house);
 						}
+#endif
 						delthis = true;
 						break;
 					}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					case 11:
+						if (customDeath) deathAnim(customDeath, killer, true);
+						delthis = true;
+						break;
+#endif
 					case 9: {
 						Clear_Occupy_Bit(PositionCoord);
 						CellClass * cellptr = &Map[Center_Coord().As_Cell()];
@@ -408,6 +488,11 @@ ResultType InfantryClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 							break;
 						}
 						Set_Occupy_Bit(PositionCoord);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (auto *anim = deathAnim(customDeath ? customDeath : Rule->InfantryMutate, killer, true)) {
+							anim->Set_Occupy_Bit(anim->PositionCoord);
+						}
+#else
 						AnimClass * anim = new AnimClass(Rule->InfantryMutate, PositionCoord);
 						if (source != NULL) {
 							anim->FUN_00424CA0(source->House);
@@ -417,12 +502,17 @@ ResultType InfantryClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 							anim->LightConvert = ColorSchemes[house->Scheme]->Converter;
 						}
 						anim->Set_Occupy_Bit(anim->PositionCoord);
+#endif
 						delthis = true;
 						break;
 					}
 
 					case 10:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						deathAnim(Rule->InfantryBrute);
+#else
 						new AnimClass(Rule->InfantryBrute, PositionCoord);
+#endif
 						delthis = true;
 						break;
 				}
@@ -2299,7 +2389,11 @@ ActionType InfantryClass::What_Action(ObjectClass const * object, bool disallow_
 		return(action);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->IsEngineer && House->Is_Player_Control() && object->AttachedBomb != NULL && object->BombVisible && object->AttachedBomb->Detachable()) {
+#else
 	if (Class->IsEngineer && House->Is_Player_Control() && object->AttachedBomb != NULL && object->BombVisible) {
+#endif
 		return(ACTION_DISARM_BOMB);
 	}
 
@@ -3069,6 +3163,15 @@ bool InfantryClass::Edge_Of_World_AI(void)
 bool InfantryClass::Theft_AI(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (TakeVehicleMode) {
+		if (Get_Mission() != MISSION_CAPTURE && MissionQueue != MISSION_CAPTURE) {
+			TakeVehicleMode = false;
+		} else if (!NavCom || !NavCom->Is_Techno() ||
+			AresHijack::Query(*this, *static_cast<TechnoClass *>(NavCom)) == AresHijack::Action::None) {
+			AresOperator::TakeVehicle(*this);
+			return false;
+		}
+	}
 	if (Class->IsVehicleThief || Class->CanDrive) {
 		if (!NavCom || Get_Mission() != MISSION_CAPTURE) return false;
 		if (NavCom->Fetch_RTTI() != RTTI_UNIT && NavCom->Fetch_RTTI() != RTTI_AIRCRAFT) return false;
@@ -3407,7 +3510,11 @@ deployed:
 			return(Class->DoControls[0x1f].Count);
 		}
 		if (Class->DeployFire) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Class->ImmuneToRadiation || Has_Ability(ABILITY_RAD_IMMUNE)) {
+#else
 			if (Class->ImmuneToRadiation) {
+#endif
 				RadSiteClass * site = Map[Get_Cell()].Get_Rad_Site();
 				WeaponTypeClass * weapon = Get_Class_Weapon_Data(1)->Weapon;
 				int level = weapon->RadLevel / 3;
@@ -3439,7 +3546,11 @@ deployed:
 				return(-1);
 			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Class->ImmuneToRadiation && !Has_Ability(ABILITY_RAD_IMMUNE)) {
+#else
 		if (!Class->ImmuneToRadiation) {
+#endif
 			return(Deploy_Or_Stop());
 		}
 	}
@@ -3655,6 +3766,9 @@ void InfantryClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsStoked);
 	crc(IsProne);
 	crc(IsZoneCheat);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(TakeVehicleMode);
+#endif
 	crc(WasSelected);
 }
 

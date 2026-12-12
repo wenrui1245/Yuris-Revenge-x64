@@ -10,6 +10,13 @@
 #include "game/start_roster.h"
 #include "game/building_index.h"
 #include "game/ares_emp.h"
+#include "game/ares_operator.h"
+#include "game/ares_sensors.h"
+#include "weapon.h"
+#include "temporal.h"
+#include "bomb.h"
+#include "bomblist.h"
+#include "tevent.h"
 #include "game/ares_conversion.h"
 #include "game/ares_hijack.h"
 #include "game/ares_status.h"
@@ -26,6 +33,11 @@
 #include "factory.h"
 #include "globals.h"
 #include "house.h"
+#include "bullet.h"
+#include "bullettype.h"
+#include "map.h"
+#include "_map.h"
+#include "cell.h"
 #include "houstype.h"
 #include "infatype.h"
 #include "rules.h"
@@ -856,10 +868,15 @@ static void CountriesChecks()
 #include "armor_check.inc"
 #include "relative_check.inc"
 #include "cloak_check.inc"
+#include "parasite_check.inc"
+#include "sensor_check.inc"
+#include "effect_check.inc"
 #include "area_damage_check.inc"
 #include "conversion_check.inc"
 #include "emp_check.inc"
 #include "hijack_check.inc"
+#include "operator_check.inc"
+#include "attachment_check.inc"
 
 int main()
 {
@@ -985,6 +1002,8 @@ int main()
     HijackerAudit(owner, country);
     Check(registrations() == initial, "hijacker limit test releases all object registrations");
     HijackCheck(owner, country);
+    OperatorCheck(owner, country);
+    AttachmentChecks(owner);
     CounterReads();
     PreviewChanges();
     SidebarChanges(owner, country);
@@ -1002,6 +1021,9 @@ int main()
     Check_Armor_Types();
     RelativeChecks(rules);
     CloakChecks(rules);
+    ParasiteChecks(rules);
+    SensorChecks();
+    EffectChecks();
     AreaChecks(rules);
     EMPChecks(rules);
     CheckTypeConversion(owner);

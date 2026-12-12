@@ -7,6 +7,7 @@
 #include "game/gpu_sprite_coverage.h"
 #include "game/gpu_sidebar_hud.h"
 #include "display/game_display.h"
+#include "display/gpu_path_trace.h"
 #include "display/dx11_presenter.h"
 #include "spotlight_brighten.h"
 #include "blitblit.h"
@@ -743,11 +744,12 @@ void Replay(const PendingDraw& pending)
     if (copyPixels) copy->Unlock();
 }
 
-void Replay_Selected()
+void Replay_Selected(std::size_t selected, const char* reason)
 {
+    const auto count = batch.pending.size();
     // Materialize predecessors before a selected draw when they share depth or color.
-    // The reverse walk also discovers transitive dependencies before replay.
-    for (std::size_t i = batch.pending.size(); i-- > 0;) {
+    // Only partial reads need dependency discovery. Stop when all are selected.
+    for (std::size_t i = count; selected < count && i-- > 0;) {
         const auto& pending = batch.pending[i];
         if (!pending.replay) continue;
         const auto area = Coverage_On(pending, pending.dest);
@@ -759,17 +761,21 @@ void Replay_Selected()
                 Overlaps(area, Coverage_On(dependency, pending.dest)) ||
                 (pending.copy && Overlaps(copyArea, Coverage_On(dependency, pending.copy)))) {
                 dependency.replay = true;
+                if (++selected == count) break;
             }
         }
     }
     for (const auto& pending : batch.pending) {
         if (pending.replay) Replay(pending);
     }
-    std::erase_if(batch.pending, [](const PendingDraw& pending) { return pending.replay; });
+    if (selected == count) batch.pending.clear();
+    else std::erase_if(batch.pending, [](const PendingDraw& pending) { return pending.replay; });
+    Trace_Gpu_Path("replay_selected", reason, selected);
 }
 
-void Replay_Published(unsigned short* pixels, int pitch)
+void Replay_Published(unsigned short* pixels, int pitch, const char* reason = "explicit")
 {
+    Trace_Gpu_Path("replay_published", reason, published.commands.size());
     published.shroud.Replay(published.alpha, published.width);
     auto* bytes = reinterpret_cast<unsigned char*>(published.bytes.data());
     for (const auto& command : published.commands) {
@@ -894,7 +900,7 @@ void Materialize_Published(const Surface* surface, const Coverage<Row>* region)
 
     const SpriteLockScope suppress(surface);
     if (auto* pixels = static_cast<unsigned short*>(surface->Lock())) {
-        Replay_Published(pixels, surface->Stride() / 2);
+        Replay_Published(pixels, surface->Stride() / 2, region ? "region" : "unbounded");
         surface->Unlock();
         published.commands.clear();
         published.voxels.clear();
@@ -915,15 +921,15 @@ void Materialize(const Surface* surface, const Coverage<Row>* region)
     }
     if (sidebarPips && surface == sidebarPips->target && Hits_Hud(region, sidebarPips->bounds))
         Materialize_Sidebar_Source();
-    bool replay = false;
+    std::size_t selected = 0;
     for (auto& pending : batch.pending) {
         const auto area = Coverage_On(pending, surface);
         if (area.bounds.width > 0 && (!region || Overlaps(*region, area))) {
             pending.replay = true;
-            replay = true;
+            ++selected;
         }
     }
-    if (replay) Replay_Selected();
+    if (selected) Replay_Selected(selected, region ? "region" : "unbounded");
 }
 
 void Materialize(const Surface* surface, const Rect* region)
@@ -1360,7 +1366,10 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
         auto world = std::span(published.commands);
         if (sidebarCopy.target == dest && !sidebarCopy.pending)
             world = world.first((std::min)(published.hudStart, world.size()));
-        if (!std::ranges::all_of(world, [&](const auto& command) {
+        // Publication clips all world commands to worldCopy. Only a smaller
+        // replacement (or a separate HUD) needs individual containment checks.
+        const bool replacesWorld = world.size() <= published.hudStart && Contains(destRect, published.worldCopy);
+        if (!replacesWorld && !std::ranges::all_of(world, [&](const auto& command) {
                 return Contains(destRect, Bounds(command));
             })) {
             Materialize(dest, nullptr);
@@ -1372,6 +1381,12 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
         Materialize(source, &sourceRect);
         return;
     }
+    // A packed one-to-one replacement contains every source command,
+    // including a warp sampling across a row boundary and masked lines.
+    if (sourceRect.X == 0 && sourceRect.Y == 0 && destRect.X == 0 && destRect.Y == 0 &&
+        sourceRect.Width == source->Get_Width() && sourceRect.Height == source->Get_Height() &&
+        sourceRect.Width == dest->Get_Width() && dest->Stride() == 2 * sourceRect.Width) return;
+    std::size_t selected = 0;
     for (auto& pending : batch.pending) {
         const Rect area = Bounds_On(pending, source);
         if (pending.command.mode == SceneRasterMode::MaskedLine && dest != VisibleSurface &&
@@ -1384,8 +1399,9 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
         } else if (!Contains(sourceRect, area) && Overlaps(Coverage_On(pending, source), Rect_Coverage(sourceRect))) {
             pending.replay = true;
         }
+        selected += pending.replay;
     }
-    Replay_Selected();
+    if (selected) Replay_Selected(selected, "partial_copy");
 }
 
 SpriteCopyScope::~SpriteCopyScope()
@@ -1528,6 +1544,7 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
         result = presenter.Redraw();
     }
     published.uploaded = SUCCEEDED(result);
+    Trace_Gpu_Path("scene", changed ? "submit" : "redraw", count, area, result);
     if (file) {
         QueryPerformanceCounter(&end);
         QueryPerformanceFrequency(&frequency);
@@ -1559,7 +1576,7 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
     auto* surface = published.surface;
     const SpriteLockScope suppress(surface);
     if (auto* pixels = static_cast<unsigned short*>(surface->Lock())) {
-        Replay_Published(pixels, surface->Stride() / 2);
+        Replay_Published(pixels, surface->Stride() / 2, "submit_failed");
         for (unsigned y = 0; y < frame.height; ++y) {
             std::copy_n(pixels + y * (surface->Stride() / 2), frame.width,
                 published.fallback.data() + static_cast<std::size_t>(y) * frame.width);
@@ -2181,6 +2198,7 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
 
 void Flush_Sprite_Batch()
 {
+    if (!batch.pending.empty()) Trace_Gpu_Path("replay_flush", "explicit", batch.pending.size());
     for (auto& pending : batch.pending) Replay(pending);
     batch.pending.clear();
 }

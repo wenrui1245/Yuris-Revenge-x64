@@ -211,6 +211,35 @@ bool Check_Access(Surface& target)
     return Check(immediate && !PrimitiveBatchScope::Covers(&target), "ordinary lock deferred a line");
 }
 
+bool Check_Replay_Selection(DSurface& target, DSurface& visible)
+{
+    Clear_Batch();
+    batch.frameActive = false;
+    if (!target.Fill_Rect(Area, Background)) return false;
+    batch.frameActive = true;
+    if (!target.Fill_Rect({5, 2, 3, 1}, 1) || !target.Fill_Rect({7, 2, 3, 1}, 2) ||
+        !target.Fill_Rect({9, 2, 3, 1}, 3) || !target.Fill_Rect({16, 2, 1, 1}, 4)) return false;
+    // Only the last span straddles the copy. Its chained predecessors must replay.
+    const Rect crop(10, 0, 10, 4);
+    {
+        SpriteCopyScope copy(&visible, crop, &target, crop);
+        if (!Check(batch.pending.size() == 1 && copy.Copy_Visible_Base(), "partial copy missed dependencies"))
+            return false;
+        copy.Commit();
+    }
+    if (published.commands.size() != 1 || visible.Get_Pixel({10, 2}) != 3 ||
+        published.commands.size() != 1 || target.Get_Pixel({5, 2}) != 1 || target.Get_Pixel({7, 2}) != 2)
+        return false;
+    {
+        SpriteCopyScope copy(&visible, Area, &target, Area);
+        if (!Check(published.commands.size() == 1 && batch.pending.size() == 1 && copy.Copy_Visible_Base(),
+                "full replacement replayed the old or new scene")) return false;
+        copy.Commit();
+    }
+    if (visible.Get_Pixel({16, 2}) != 4 || !published.commands.empty()) return false;
+    return target.Get_Pixel({16, 2}) == 4 && batch.pending.empty();
+}
+
 bool Check_Local_Blit(DSurface& target)
 {
     Clear_Batch();
@@ -579,7 +608,8 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     LogicalSurface = CompositeSurface = target.get();
     VisibleSurface = visible.get();
     const bool ok = Compare_Frame(device, context, *target, *visible) && Check_Access(*target) &&
-        Check_Local_Blit(*target) && Compare_Masked(device, context, *target, *visible) &&
+        Check_Local_Blit(*target) && Check_Replay_Selection(*target, *visible) &&
+        Compare_Masked(device, context, *target, *visible) &&
         Check_Effects(*target) && Check_Panned_Alpha(*target) && Check_Masked_Copies(*target, *reference) &&
         Sweep(*target, *reference) && Check_Ellipses(*target, *reference);
     batch.frameActive = false;

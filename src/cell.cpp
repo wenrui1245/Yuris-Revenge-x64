@@ -534,11 +534,28 @@ static inline CellClass const & LAT_Neighbor(CellClass const & cell, FacingType 
 }
 
 // FUNCTION: GAMEMD 0x0047C620
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool CellClass::Is_Clear_To_Build(SpeedType speed, BuildingTypeClass *what, HouseClass *who, TechnoClass const *ignore) const
+#else
 bool CellClass::Is_Clear_To_Build(SpeedType speed, BuildingTypeClass *what, HouseClass *who) const
+#endif
 {
 	if (ScenarioInit) {
 		return true;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    // Cursor checks exclude only the deploying unit. Never remove it from the
+    // cell chain or change synchronized occupation/reservation bits.
+    auto occupancy = Flag.Composite;
+    auto cell_object = [&]() -> ObjectClass * {
+        auto *object = Cell_Object(Point2D(0, 0), false);
+        if (!ignore || ignore->RTTI != RTTI_UNIT || object != ignore) return object;
+        if (ignore->Occupies_Cells() && !ignore->IsOnBridge && ignore->PositionCell == CellID)
+            occupancy &= ~0x20u; // local copy of this vehicle's ground occupancy
+        auto *other = Cell_Techno(Point2D(0, 0), false, ignore);
+        return other ? static_cast<ObjectClass *>(other) : Cell_Terrain();
+    };
+#endif
 
 	if (what != 0) {
 		if (what->IsLaserFence) {
@@ -546,7 +563,11 @@ bool CellClass::Is_Clear_To_Build(SpeedType speed, BuildingTypeClass *what, Hous
 				return false;
 			}
 		} else if (what->IsLaserFencePost || what->IsGate) {
-			ObjectClass *obj = Cell_Object(Point2D(0, 0), false);
+			#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            ObjectClass *obj = cell_object();
+#else
+            ObjectClass *obj = Cell_Object(Point2D(0, 0), false);
+#endif
 			if (obj != 0) {
 				if (obj->RTTI != 6) {
 					return false;
@@ -555,15 +576,27 @@ bool CellClass::Is_Clear_To_Build(SpeedType speed, BuildingTypeClass *what, Hous
 					return false;
 				}
 			}
-			if ((Flag.Composite & 0x3F) != 0) {
+			#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            if ((occupancy & 0x3F) != 0) {
+#else
+            if ((Flag.Composite & 0x3F) != 0) {
+#endif
 				return false;
 			}
 		} else {
 			if (what->ToTile == 0) {
-				if (Cell_Object(Point2D(0, 0), false) != 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                if (cell_object() != nullptr) {
+#else
+                if (Cell_Object(Point2D(0, 0), false) != 0) {
+#endif
 					return false;
 				}
-				if ((Flag.Composite & 0x3F) != 0) {
+				#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            if ((occupancy & 0x3F) != 0) {
+#else
+            if ((Flag.Composite & 0x3F) != 0) {
+#endif
 					return false;
 				}
 			} else {

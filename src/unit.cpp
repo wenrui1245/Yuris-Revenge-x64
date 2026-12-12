@@ -3860,6 +3860,12 @@ ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_forc
 					cell = Adjacent_Cell(cell, FACING_NW);
 				}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                if (!Class->DeploysInto->IsCanPlaceAnywhere &&
+                    !Class->DeploysInto->Legal_Placement_Except(cell, nullptr, this)) {
+                    action = ACTION_NO_DEPLOY;
+                }
+#else
 				((UnitClass *)this)->Mark(MARK_UP);
 				Locomotion->Mark_All_Occupation_Bits(MARK_UP);
 				if (!Class->DeploysInto->Legal_Placement(cell)) {
@@ -3867,6 +3873,7 @@ ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_forc
 				}
 				Locomotion->Mark_All_Occupation_Bits(MARK_DOWN);
 				((UnitClass *)this)->Mark(MARK_DOWN);
+#endif
 			} else if (!Class->IsSimpleDeployer) {
 				if (Class->MaxPassengers > 0 && BunkerLinkedItem == NULL) {
 					if (Cargo.How_Many() == 0) {

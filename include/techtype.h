@@ -673,6 +673,9 @@ class TechnoTypeClass : public ObjectTypeClass
 		virtual void Compute_CRC(CRCEngine & crc) const override;
 		bool Is_Two_Shooter(void) const;
 		virtual bool Legal_Placement(Cell const & pos, HouseClass * house) const;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool Legal_Placement_Except(Cell const &pos, HouseClass *house, TechnoClass const *ignore) const;
+#endif
 		virtual int Raw_Cost(void) const;
 		int Max_Passengers(void) const {return(MaxPassengers);}
 		virtual int Repair_Cost(void) const;

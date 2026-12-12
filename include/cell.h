@@ -260,7 +260,11 @@ class CellClass : public AbstractClass
 		UnitClass * Cell_Unit(bool bridge=false) const;
 		bool Goodie_Check(FootClass * object);
 		bool TryAssignJumpjet(FootClass * foot);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool Is_Clear_To_Build(SpeedType loco = SPEED_TRACK, BuildingTypeClass * what = NULL, HouseClass * who = NULL, TechnoClass const *ignore = nullptr) const;
+#else
 		bool Is_Clear_To_Build(SpeedType loco = SPEED_TRACK, BuildingTypeClass * what = NULL, HouseClass * who = NULL) const;
+#endif
 		bool Is_Clear_To_Move(SpeedType loco, bool ignoreinfantry, bool ignorevehicles, int zone=-1, MZoneType check=MZONE_NORMAL, int cell_height=-1, bool checkbridge=true) const;
 		bool Is_Spot_Free(int spot_index, bool bridge=false) const;
 		void Cell_Color(RGBClass & lowcolor, RGBClass & highcolor) const;

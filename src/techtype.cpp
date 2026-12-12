@@ -1498,6 +1498,13 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 // FUNCTION: GAMEMD 0x00716150
 bool TechnoTypeClass::Legal_Placement(Cell const & pos, HouseClass * house) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    return Legal_Placement_Except(pos, house, nullptr);
+}
+
+bool TechnoTypeClass::Legal_Placement_Except(Cell const &pos, HouseClass *house, TechnoClass const *ignore) const
+{
+#endif
 	if (pos == CELL_NONE) return(0);
 
 	Cell const * offset = Occupy_List(true);
@@ -1519,7 +1526,11 @@ bool TechnoTypeClass::Legal_Placement(Cell const & pos, HouseClass * house) cons
 				continue;
 			}
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!Map[cell].Is_Clear_To_Build(bptr->Speed, bptr, house, ignore)) {
+#else
 			if (!Map[cell].Is_Clear_To_Build(bptr->Speed, bptr, house)) {
+#endif
 				any_blocked = true;
 			} else {
 				any_clear = true;

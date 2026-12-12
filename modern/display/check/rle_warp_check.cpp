@@ -444,23 +444,24 @@ struct Fixture {
     }
 
     bool Mutable_Header(ID3D11Device& device, ID3D11DeviceContext& context, const RLEBlitter& blitter,
-        bool sameRow, bool blocked)
+        bool sameRow, bool blocked, bool interior = false)
     {
         // The first pixel can halve its own or the second row's length
         // (20 -> 10). A blocked store leaves the original jump in place.
         const int header = sameRow ? 0 : 20;
-        const Rect size(0, 0, 1, sameRow ? 2 : 3);
-        const Rect dest(header / 2, 0, size.Width, size.Height);
+        const Rect size(0, 0, interior ? 2 : 1, sameRow ? 2 : 3);
+        const Rect dest(header / 2 - int(interior), 0, size.Width, size.Height);
         RleFramePixels expected{}, actual{};
         for (bool capture : {false, true}) {
             if (!Reset(false, Height) || !depth.Fill(0xffff)) return false;
             auto* data = static_cast<unsigned char*>(target->Lock());
             if (!data) return false;
             std::memcpy(data, encoded.data(), sizeof(encoded));
+            if (interior) data[3] = 2; // The second opaque pixel owns the next header.
             data[header + 22] = 0;
-            data[header + 23] = 1;
+            data[header + 23] = static_cast<unsigned char>(size.Width);
             target->Unlock();
-            if (blocked) depth.Set(depth.Get_Buffer_Offset(dest.Top_Left()), 1, 0);
+            if (blocked) depth.Set(depth.Get_Buffer_Offset({header / 2, 0}), 1, 0);
             batch.frameActive = capture;
             const SpriteBatchScope scope(target.get());
             if (!RLE_Blit(*target, Screen, dest, *target, size, size, blitter,
@@ -472,21 +473,154 @@ struct Fixture {
                 continue;
             }
             if (!Publish_Shared(1) || !published.commands.front().Ordered_RLE()) return false;
-            auto& last = published.rows.back();
-            const auto choice = last.firstColumn;
-            if (!choice) return false;
-            last.firstColumn = 0;
+            // Force the original 20-byte jump throughout the stream.
+            const auto live = published.rows;
+            unsigned jump = 0;
+            for (auto& row : published.rows) {
+                if (!row.firstColumn) continue;
+                row.rleOffset += jump + 2;
+                row.firstColumn = row.pixelCount = 0;
+                jump += 20;
+            }
+            if (jump != 40) return false;
             if (!Readback(device, context, actual) ||
                 !Require((expected == actual) == blocked, "fixed jump control failed")) return false;
-            last.firstColumn = choice + 1;
-            if (!Require(!Readback(device, context, actual), "unaligned RLE choice accepted")) return false;
-            last.firstColumn = choice;
-            auto& address = published.bytes[choice / 4];
-            const auto saved = address;
-            address = unsigned(size.Height - 1) * target->Stride();
+            published.rows = live;
+            auto& first = published.rows[sameRow ? 0 : 1];
+            ++first.rleOffset;
+            if (!Require(!Readback(device, context, actual), "unaligned RLE stream accepted")) return false;
+            --first.rleOffset;
+            first.pixelCount = SpriteRasterCommand::AliasOrigin + unsigned(size.Height - 1) * target->Stride();
             if (!Require(!Readback(device, context, actual), "forward RLE header accepted")) return false;
-            address = saved;
+            first = live[sameRow ? 0 : 1];
+            --published.rows.back().firstColumn;
+            if (!Require(!Readback(device, context, actual), "inconsistent RLE stream accepted")) return false;
+            published.rows = live;
             if (!Check_Shared(device, context, expected)) return false;
+        }
+        return true;
+    }
+
+    bool Header_Chain(ID3D11Device& device, ID3D11DeviceContext& context, const RLEBlitter& blitter,
+        bool blocked, bool pan = false)
+    {
+        // A passing first store changes 320 to 160. The intervening row
+        // skips all 64 columns and jumps 480, rejoining the original walk.
+        // Blocking just row 511 flips which path crosses the dispatch cut.
+        constexpr int columns = 64, rows = 516;
+        static_assert(2 * columns * 512 == SpriteRasterCommand::OrderedByteLimit);
+        const Rect shape(0, 0, columns, rows);
+        std::unique_ptr<DSurface> other;
+        if (pan) {
+            other.reset(DSurface::Create_Memory_Surface(Width, Height));
+            if (!other) return false;
+            TileSurface = target.get();
+            CompositeSurface = other.get();
+        }
+        const auto copy = [](Surface* to, Surface* from) {
+            SpriteCopyScope scope(to, Screen, from, Screen);
+            if (!to->Blit_From(Screen, *from, Screen)) return false;
+            scope.Commit();
+            return true;
+        };
+        auto expected = std::make_unique<RleFramePixels>();
+        auto actual = std::make_unique<RleFramePixels>();
+        for (bool capture : {false, true}) {
+            if (!Reset(false, Height) || !depth.Fill(0xffff)) return false;
+            auto* data = static_cast<unsigned char*>(target->Lock());
+            if (!data) return false;
+            for (int y = 0; y < rows; ++y) {
+                auto* line = data + y * 2 * Width;
+                std::memset(line, 1, 2 * Width);
+                line[0] = 64;
+                line[1] = 1;
+                line[Width] = 224;
+                line[Width + 1] = 1;
+                line[Width + 2] = 0;
+                line[Width + 3] = columns;
+            }
+            if (pan && capture) {
+                // The uncovered part keeps its original backing colors.
+                std::memmove(expected->data(), expected->data() + Width * 512,
+                    Width * (Height - 512) * sizeof(unsigned));
+                for (int i = Width * (Height - 512); i < Width * Height; ++i)
+                    (*expected)[i] = 0xffff0000u | reinterpret_cast<unsigned short*>(data)[i];
+            }
+            target->Unlock();
+            depth.Set(depth.Get_Buffer_Offset({0, 0}), 1, 0);
+            if (blocked) depth.Set(depth.Get_Buffer_Offset({0, 511}), 1, 0);
+            batch.frameActive = capture;
+            const SpriteBatchScope scope(target.get());
+            if (!RLE_Blit(*target, Screen, shape, *target, shape, shape, blitter,
+                    IncomingDepth - depth.Get_Scroll_Delta(0), ZGRAD_GROUND, 1000, 0, target.get(), {0, 0})
+                || target->Is_Locked() || batch.capturing) return false;
+            if (!capture) {
+                if (!Read_CPU(*target, *expected)
+                    || !Require(((*expected)[512 * Width] >> 16 == 0xffff) != blocked,
+                        "header chain did not take both paths")) return false;
+                continue;
+            }
+            if (!Require(batch.pending.size() == 1 && batch.pending.front().command.Ordered_RLE(),
+                    "second mutable RLE jump fell back")) return false;
+            if (pan) {
+                const Rect from(0, 512, Width, Height - 512);
+                if (!copy(CompositeSurface, TileSurface) || !copy(VisibleSurface, CompositeSurface)
+                    || Begin_Terrain_Frame(Screen, false) || !Pan_Terrain_Frame(from - Point2D(0, 512), from)
+                    || batch.pending.size() != 1 || !batch.pending.front().command.Cropped_RLE()) return false;
+                depth.Pan(0, 512, 0xffff);
+                alpha.Pan(0, 512, 127);
+                CompositeSurface = target.get();
+                TileSurface = other.get();
+                if (!copy(CompositeSurface, TileSurface) || !copy(VisibleSurface, CompositeSurface)
+                    || published.commands.size() != 1) return false;
+            } else if (!Publish_Shared(1)) return false;
+            if (!Readback(device, context, *actual, pan) || !Compare(*expected, *actual)
+                || !Read_CPU(*visible, *actual, true) || !Compare(*expected, *actual)
+                || !Read_CPU(*target, *actual) || !Compare(*expected, *actual)
+                || (pan && (!Read_CPU(*other, *actual) || !Compare(*expected, *actual)))) return false;
+            TileSurface = nullptr;
+        }
+        return true;
+    }
+
+    bool Odd_Headers(ID3D11Device& device, ID3D11DeviceContext& context, const RLEBlitter& shadow, bool invalid)
+    {
+        // Each odd header straddles two darkened pixels. Either, both, or
+        // neither store can pass Z, so 640 can also become 576, 384 or 320.
+        // The actual walk is 0 -> 9 -> 329 -> 649 -> 969.
+        const Rect shape(0, 0, 2, 5), dest(4, 0, 2, 5);
+        RleFramePixels expected{}, actual{};
+        for (bool capture : {false, true}) {
+            if (!Reset(false, Height) || !depth.Fill(0xffff)) return false;
+            auto* data = static_cast<unsigned char*>(target->Lock());
+            if (!data) return false;
+            const auto header = [&](unsigned at, unsigned length) {
+                data[at] = static_cast<unsigned char>(length);
+                data[at + 1] = static_cast<unsigned char>(length >> 8);
+                data[at + 2] = 2;
+                data[at + 3] = 1;
+            };
+            header(0, 9);
+            for (unsigned at : {9u, 329u, 649u}) header(at, 640);
+            for (unsigned at : {393u, 397u, 401u, 585u, 589u, 593u, 713u, 717u, 905u, 909u,
+                     977u, 985u, 1033u, 1037u, 1225u, 1229u, 1289u, 1293u}) header(at, 4);
+            header(969, invalid ? 0xffffu : 16u);
+            data[971] = 0;
+            data[972] = 2;
+            target->Unlock();
+            batch.frameActive = capture;
+            const SpriteBatchScope scope(target.get());
+            if (RLE_Blit(*target, Screen, dest, *target, shape, shape, shadow,
+                    IncomingDepth - depth.Get_Scroll_Delta(0), ZGRAD_GROUND, 1000, 0, &signedDepth, {0, 0}) == invalid
+                || target->Is_Locked() || signedDepth.Is_Locked() || batch.capturing) return false;
+            if (!capture) {
+                if (!Read_CPU(*target, expected) || (expected[3 * Width + 4] >> 16) == 0xffff
+                    || (expected[4 * Width + 4] >> 16) != 0xffff) return false;
+            } else if (invalid) {
+                if (!batch.pending.empty() || !batch.rows.empty() || !batch.bytes.empty()
+                    || !Read_CPU(*target, actual) || !Compare(expected, actual)) return false;
+            } else if (!Require(Publish_Shared(1), "odd header stream was replayed") || !published.commands.front().Ordered_RLE()
+                || !Check_Shared(device, context, expected)) return false;
         }
         return true;
     }
@@ -923,6 +1057,21 @@ int main(int argc, char** argv)
         if (!Require(pan.Pan_Depth_Stream(*device.Get(), *context.Get(), neighbors),
                 neighbors ? "overlapping ordered pan failed" : "large ordered pan failed")) return 1;
     }
+    {
+        Fixture<520> chain;
+        RLEBlitTransDarkenZReadWrite<unsigned short> halve(HalfMask);
+        std::array<unsigned short, 512> palette{};
+        palette.fill(160);
+        RLEBlitTransXlatAlphaZReadWrite<unsigned short> replace(palette.data(), 2);
+        std::array<unsigned short, 256> black{};
+        RLEBlitTransLucent50ZReadWrite<unsigned short> blend(black.data(), HalfMask);
+        for (bool blocked : {false, true}) {
+            if (!Require(chain.Header_Chain(*device.Get(), *context.Get(), halve, blocked)
+                    && chain.Header_Chain(*device.Get(), *context.Get(), replace, blocked)
+                    && chain.Header_Chain(*device.Get(), *context.Get(), blend, blocked, true),
+                    "chained RLE header writes failed")) return 1;
+        }
+    }
     Fixture<> fixture;
     std::array<unsigned short, 512> palette;
     for (unsigned i = 0; i < 256; ++i) {
@@ -995,6 +1144,15 @@ int main(int argc, char** argv)
         }
     }
     if (!Require(fixture.Invalid_Jump(shadow), "mutable RLE header rollback failed")) return 1;
+    lengths.fill(10);
+    for (bool blocked : {false, true}) {
+        if (!Require(fixture.Mutable_Header(*device.Get(), *context.Get(), replaceLength, false, blocked, true),
+                "interior palette header failed")) return 1;
+    }
+    for (bool invalid : {false, true}) {
+        if (!Require(fixture.Odd_Headers(*device.Get(), *context.Get(), shadow, invalid),
+                "odd RLE header chain or rollback failed")) return 1;
+    }
     if (!Require(fixture.Changed_Run(*device.Get(), *context.Get()), "mutable RLE run failed")) return 1;
     for (const RLEBlitter* test : std::array<const RLEBlitter*, 4>{&body, &shadow, &blend25, &write50}) {
         Fixture<> pan;
@@ -1025,7 +1183,8 @@ int main(int argc, char** argv)
         }
     }
     std::printf("PASS: six RLE Warp and four unlit blends, native GPU, both replays, signed terrain pans, "
-        "shared top skip, ordered aliases across dispatches, stale-input controls, live headers and rollback, bounds, "
+        "shared top skip, ordered aliases across dispatches, stale-input controls, chained and odd headers, "
+        "cropped cursor carry, rollback, bounds, "
         "lock failures, cropped phases, ordered four-edge pans and 65664 hidden pixels with overlapping draws "
         "(%s, debug %s).\n",
         argv[1], debug ? "on" : "unavailable");

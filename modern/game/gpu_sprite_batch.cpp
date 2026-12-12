@@ -1012,7 +1012,7 @@ void Decode_Row(const SpriteRasterCommand& command, const SpriteRasterRow& row,
 
 template<class Pixel, class DrawPixel>
 void Decode_Ordered_Row(const SpriteRasterCommand& command, const SpriteRasterRow& row,
-    const unsigned char* bytes, int y, Pixel pixel, DrawPixel drawPixel)
+    const unsigned char* bytes, int y, unsigned& cursor, Pixel pixel, DrawPixel drawPixel)
 {
     // The published copy can have a different pitch and origin. Only
     // bytes inside the original write rectangle can depend on this draw.
@@ -1025,16 +1025,11 @@ void Decode_Ordered_Row(const SpriteRasterCommand& command, const SpriteRasterRo
         return bytes + offset + i;
     };
     auto data = row;
-    if (command.mode <= SceneRasterMode::ShadowSprite && data.firstColumn) {
-        OrderedRleChoice choice;
-        std::memcpy(&choice, bytes + data.firstColumn, sizeof(choice));
-        const int line = int(choice.header / command.voxelX);
-        const int x = int(choice.header % command.voxelX) / 2;
-        const auto* header = pixel(x, line);
-        if ((header[0] | (unsigned(header[1]) << 8)) != choice.length) {
-            data.rleOffset = choice.offset;
-            data.pixelCount = choice.origin;
-        }
+    const bool stream = !Is_Warp(command.mode) && row.firstColumn;
+    if (stream) {
+        if (cursor > row.firstColumn || row.firstColumn - cursor < 2 + row.rleSize) return;
+        data.rleOffset += cursor + 2;
+        data.pixelCount += cursor + 2;
         data.firstColumn = 0;
     }
     Decode_RLE(command, data, [&](unsigned i) { return *sample(data.pixelCount, data.rleOffset, i); },
@@ -1043,18 +1038,25 @@ void Decode_Ordered_Row(const SpriteRasterCommand& command, const SpriteRasterRo
                 sample(command.voxelY + y * (command.voxelX / 2), row.depthOffset, i);
             drawPixel(x, index, z ? row.baseZ - static_cast<signed char>(*z) : row.baseZ, z);
         });
+    if (stream && y + 1 < command.height) {
+        // A row can overwrite its own length. Both bytes must be sampled
+        // after its last store, including across unaligned word boundaries.
+        const unsigned low = *sample(row.pixelCount, row.rleOffset, cursor);
+        const unsigned high = *sample(row.pixelCount, row.rleOffset, cursor + 1);
+        cursor += low | (high << 8);
+    }
 }
 
 template<class DrawPixel>
 void Decode_Scene_Row(const SpriteRasterCommand& command, const SpriteRasterRow& row,
     const unsigned char* bytes, const std::uint8_t* voxelRow, int y, unsigned short* dest, int pitch,
-    DrawPixel drawPixel)
+    unsigned& cursor, DrawPixel drawPixel)
 {
     if (!command.Ordered_RLE()) {
         Decode_Row(command, row, bytes, voxelRow, drawPixel);
         return;
     }
-    Decode_Ordered_Row(command, row, bytes, y,
+    Decode_Ordered_Row(command, row, bytes, y, cursor,
         [&](int x, int line) { return reinterpret_cast<const unsigned char*>(dest + (line - y) * pitch + x); },
         drawPixel);
 }
@@ -1284,9 +1286,10 @@ static void Replay_Cropped_RLE(const SpriteRasterCommand& cmd, unsigned short* p
         }
         return reinterpret_cast<const unsigned char*>(pixels + (y - crop.top) * pitch + (x - crop.left));
     };
+    unsigned cursor = 0;
     for (int y = 0; y < walk.height; ++y) {
         const auto& row = rows[cmd.firstRow + y];
-        Decode_Ordered_Row(walk, row, reinterpret_cast<const unsigned char*>(words.data()), y, pixel,
+        Decode_Ordered_Row(walk, row, reinterpret_cast<const unsigned char*>(words.data()), y, cursor, pixel,
             [&](unsigned x, unsigned index, int incoming, const unsigned char* sample) {
                 if (!crop.Visible(x, y, cmd.width)) {
                     // Each destination is visited once. Its initial color
@@ -1415,6 +1418,7 @@ void Replay(const PendingDraw& pending)
     const bool readsAlpha = command.mode != SceneRasterMode::ShadowSprite && !command.Unlit();
     VoxelPixels voxelPixels;
     const auto* voxel = Replay_Voxel(pending.voxel.get(), voxelPixels);
+    unsigned cursor = 0;
     for (int y = 0; y < command.height; ++y) {
         auto* dest = pending.destPixels + (pending.pitch / 2) * y;
         auto* depth = pending.depth ? Depth_Row(pending.depth, pending.depthStride, y) : nullptr;
@@ -1422,7 +1426,7 @@ void Replay(const PendingDraw& pending)
         const auto* voxelRow = voxel ? voxel + Dx11VoxelRaster::Width * y : nullptr;
         const auto& row = batch.rows[command.firstRow + y];
         const unsigned distance = warp ? row.firstColumn : 0;
-        Decode_Scene_Row(command, row, bytes, voxelRow, y, dest, pending.pitch / 2,
+        Decode_Scene_Row(command, row, bytes, voxelRow, y, dest, pending.pitch / 2, cursor,
             [&](int x, unsigned index, int incoming, const unsigned char* sample = nullptr) {
             auto* z = depth ? Blit_Wrap_Z_Buffer(depth + x) : nullptr;
             if (z && !Passes_Depth(command.mode, incoming, *z)) return;
@@ -1535,6 +1539,7 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
         VoxelPixels voxelPixels;
         const auto* voxel = command.voxelSlot == SpriteRasterCommand::NoVoxel ? nullptr
             : Replay_Voxel(published.voxels[command.voxelSlot].get(), voxelPixels);
+        unsigned cursor = 0;
         for (int y = 0; y < command.height; ++y) {
             const auto row = static_cast<std::size_t>(command.y + y);
             const auto offset = row * published.width + command.x;
@@ -1546,7 +1551,7 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
             }
             const auto* voxelRow = voxel ? voxel + Dx11VoxelRaster::Width * y : nullptr;
             const unsigned distance = warp ? data.firstColumn : 0;
-            Decode_Scene_Row(command, data, bytes, voxelRow, y, dest, pitch,
+            Decode_Scene_Row(command, data, bytes, voxelRow, y, dest, pitch, cursor,
                 [&](int x, unsigned index, int z, const unsigned char* sample = nullptr) {
                 auto& depth = published.depth[offset + x];
                 if ((!Is_Terrain(command.mode) || Has_Terrain_Depth(command.mode)) &&
@@ -3819,76 +3824,179 @@ static bool Hits_RLE_Write(std::ptrdiff_t start, unsigned bytes, int row, const 
     return x < width || x + bytes > draw.pitch;
 }
 
-// Keep two cursors until they meet when an aligned store can produce
-// only one other length. The GPU still decides whether it writes.
-// A second independent fork would multiply work, so leave it to Blit.
-struct SharedRleWalk {
-    const unsigned char* alternate = nullptr;
-    OrderedRleChoice choice{};
+// Once a header is writable the next row no longer has a fixed address.
+// Check every distinct reachable header before accepting the asynchronous
+// draw. The two common outcomes need just two comparisons. Wider forks
+// deduplicate the extra addresses with one bit per possible byte and clear
+// those bits during consumption. No path tree or repeated row scan.
+struct RleHeaders {
+    std::vector<unsigned> offsets;
+    std::vector<std::uint64_t> bits;
 
-    bool Capture(const SpriteDraw& draw, const unsigned char* source, std::size_t available,
-        std::size_t capacity, int row, unsigned length, unsigned& span, unsigned& origin, unsigned& branch)
+    void Add(unsigned offset)
     {
-        const auto* target = reinterpret_cast<const unsigned char*>(draw.destPixels);
-        const auto start = source - target;
-        const auto offset = std::size_t(source - draw.encoded);
-        const auto limit = 2 * (std::size_t(draw.leadSkip) + draw.width);
-        const bool last = row + 1 == draw.height;
-        const bool jump = Hits_RLE_Write(start, 2, row, draw);
-        if (length > capacity - offset || (!last && length > available - offset)) return false;
-        if (alternate == source) alternate = nullptr;
-        const bool live = Hits_RLE_Write(start + 2, span, row, draw);
-        if (live || alternate || length > available - offset) {
-            // Blit consumes tokens independently of the next-row jump.
-            // One nonempty SHP run costs at most two bytes per pixel.
-            if (limit > available - offset - 2 || limit > SpriteRasterCommand::OrderedByteLimit) return false;
-            span = alternate || length > available - offset ? unsigned(limit) : (std::max)(span, unsigned(limit));
-            if (live || alternate) origin = SpriteRasterCommand::AliasOrigin + unsigned(start + 2);
+        if (!offsets.empty() && offsets[0] == offset) return;
+        if (offsets.size() >= 2) {
+            if (offsets[1] == offset) return;
+            const unsigned word = offset / 64;
+            const auto bit = 1ull << (offset % 64);
+            if (word >= bits.size()) bits.resize(word + 1);
+            if (bits[word] & bit) return;
+            bits[word] |= bit;
         }
-        if (alternate) {
-            const auto at = std::size_t(alternate - draw.encoded);
-            if (jump || at + 2 + span > available || Hits_RLE_Write(alternate - target, 2, row, draw)) return false;
-            const unsigned other = alternate[0] | (unsigned(alternate[1]) << 8);
-            if (other < 3 || other > capacity - at || (!last && other > available - at)) return false;
-            choice.offset = Store_Bytes(alternate + 2, span);
-            choice.origin = SpriteRasterCommand::AliasOrigin + unsigned(alternate + 2 - target);
-            branch = Store_Bytes(&choice, sizeof(choice));
-            alternate += other;
-        } else if (jump && (!last || start < std::ptrdiff_t(row) * draw.pitch)) {
-            // fits() checks the incoming word before Blit. The jump reads
-            // it again after Blit. Validate both possible paths up front.
-            if (start & 1) return false;
-            unsigned changed;
-            if (draw.mode == SceneRasterMode::ShadowSprite) {
-                changed = (length >> 1) & draw.tint;
-            } else if (draw.mode == SceneRasterMode::LitSprite && start % draw.pitch == 0
-                && !draw.leadSkip && !Shroud_Deferred()) {
-                // Only a known first index can supply a palette word without
-                // decoding pixels or predicting a prior store or depth test.
-                const int writer = int(start / draw.pitch);
-                unsigned index = source[2];
-                if (writer != row) {
-                    const auto& prior = batch.rows[batch.rows.size() - row + writer];
-                    if (prior.pixelCount) return false;
-                    index = reinterpret_cast<const unsigned char*>(batch.bytes.data())[prior.rleOffset];
-                }
-                if (!index) return false;
-                const auto alpha = *Alpha_Row(draw.alpha, draw.alphaStride, writer);
-                if (alpha >= 256) return false;
-                const unsigned entry = draw.shadeTable[alpha] | index;
-                if (entry >= unsigned(draw.paletteSize)) return false;
-                changed = draw.palette[entry] | draw.tint;
-            } else return false;
-            if (changed < 3 || changed > capacity - offset) return false;
-            if (!last && changed != length) {
-                if (changed > available - offset) return false;
-                choice = {unsigned(start), length};
-                alternate = source + changed;
-            }
-        }
-        return true;
+        offsets.push_back(offset);
     }
 };
+
+// Bound validation independently of path count and capture only the used
+// prefix of the resolved input, once. The GPU follows exactly one cursor.
+// Failure leaves Blit responsible for its synchronous partial-write result.
+static unsigned Capture_RLE_Headers(const SpriteDraw& draw, const unsigned char* source,
+    std::size_t available, std::size_t capacity, int first, unsigned limit)
+{
+    if (Is_Warp(draw.mode)) return 0;
+    const auto* target = reinterpret_cast<const unsigned char*>(draw.destPixels);
+    const auto start = source - target;
+    const auto bound = (std::min)(available, std::size_t(OrderedRleCrop::StreamWords) * 4);
+    const bool shadow = draw.mode == SceneRasterMode::ShadowSprite;
+    constexpr unsigned unknown = 256;
+    std::vector<unsigned short> indices;
+    if (!shadow) indices.reserve(draw.height - first);
+    RleHeaders current, next;
+    current.Add(0);
+    unsigned extent = 0, budget = SpriteRasterCommand::OrderedByteLimit;
+    for (int row = first; row < draw.height; ++row) {
+        const bool last = row + 1 == draw.height;
+        unsigned common = unknown;
+        for (const unsigned at : current.offsets) {
+            if (at / 64 < current.bits.size()) current.bits[at / 64] &= ~(1ull << (at % 64));
+            if (!budget || std::size_t(at) + 2 + limit > bound) return 0;
+            --budget;
+            extent = (std::max)(extent, at + 2 + limit);
+            const unsigned length = source[at] | (unsigned(source[at + 1]) << 8);
+            if (length < 3) return 0;
+            const auto address = start + at;
+            const auto enqueue = [&](unsigned jump) {
+                // fits() checks an earlier writer's result before Blit.
+                // A same-row replacement is only a displacement afterwards.
+                if (!jump || (jump < 3 && address < std::ptrdiff_t(row) * draw.pitch)
+                    || jump > capacity - at) return false;
+                if (!last) {
+                    if (std::size_t(at) + jump + 2 + limit > bound) return false;
+                    next.Add(at + jump);
+                }
+                return true;
+            };
+            if (!enqueue(length)) return 0;
+            // Only a literal first index can prove a palette result without
+            // decoding the row. Record agreement at joins for later writers.
+            const unsigned index = shadow || draw.leadSkip ||
+                (row && Hits_RLE_Write(address + 2, 1, row - 1, draw)) ? unknown : source[at + 2];
+            if (at == current.offsets.front()) common = index;
+            else if (common != index) common = unknown;
+            if (!Hits_RLE_Write(address, 2, row, draw)
+                || (last && address >= std::ptrdiff_t(row) * draw.pitch)) continue;
+
+            if (address & 1) {
+                if (!shadow) return 0;
+                // An odd word straddles two independent 565 stores. Each
+                // byte can be retained or darkened by its own depth test.
+                unsigned both = length;
+                for (unsigned n = 0; n != 2; ++n) {
+                    const auto byte = address + n;
+                    if (!Hits_RLE_Write(byte, 1, row, draw)) continue;
+                    const auto aligned = byte & ~std::ptrdiff_t(1);
+                    const auto* p = target + aligned;
+                    // An odd header may start in the high byte of the
+                    // preceding packed pixel, still in the resolved prefix.
+                    if (p + 2 > source + available) return 0;
+                    const unsigned color = ((p[0] | (unsigned(p[1]) << 8)) >> 1) & draw.tint;
+                    const unsigned mask = 255u << (8 * n);
+                    const unsigned part = (color >> (8 * (byte & 1)) & 255u) << (8 * n);
+                    if (!enqueue((length & ~mask) | part)) return 0;
+                    both = (both & ~mask) | part;
+                }
+                if (!enqueue(both)) return 0;
+                continue;
+            }
+            if (shadow) {
+                if (!enqueue((length >> 1) & draw.tint)) return 0;
+                continue;
+            }
+            const int writer = int(address / draw.pitch);
+            const int column = int(address % draw.pitch) / 2;
+            unsigned literal = unknown;
+            if (!column && !draw.leadSkip) {
+                if (writer < first) {
+                    const auto& prior = batch.rows[batch.rows.size() - first + writer];
+                    if (!prior.pixelCount)
+                        literal = reinterpret_cast<const unsigned char*>(batch.bytes.data())[prior.rleOffset];
+                } else literal = writer == row ? index : indices[writer - first];
+            }
+            if (!literal) continue;
+            unsigned shade = 0;
+            if (!draw.unlitBlend) {
+                if (Shroud_Deferred()) return 0;
+                const auto alpha = *Blit_Wrap_A_Buffer(Alpha_Row(draw.alpha, draw.alphaStride, writer) + column);
+                if (alpha >= 256) return 0;
+                shade = draw.shadeTable[alpha];
+            }
+            const auto check = [&](unsigned value) {
+                const unsigned entry = shade | value;
+                if (entry >= unsigned(draw.paletteSize)) return false;
+                const unsigned color = draw.palette[entry];
+                if (!Is_Blend(draw.mode)) return enqueue(color | draw.tint);
+                const unsigned shift = draw.mode == SceneRasterMode::Blend50 ? 1 : 2;
+                const unsigned src = (color >> shift) & draw.tint, dst = (length >> shift) & draw.tint;
+                return enqueue((src + dst + (draw.mode == SceneRasterMode::Blend25 ? 2 * src :
+                    draw.mode == SceneRasterMode::Blend75 ? 2 * dst : 0)) & 65535u);
+            };
+            if (literal != unknown) {
+                if (!check(literal)) return 0;
+            } else {
+                // An interior index would require simulating earlier runs
+                // and Z tests. Prove all opaque palette outcomes instead,
+                // charging the same finite budget as reachable headers.
+                if (budget < 255) return 0;
+                budget -= 255;
+                for (unsigned value = 1; value < 256; ++value)
+                    if (!check(value)) return 0;
+            }
+        }
+        if (!shadow) indices.push_back(static_cast<unsigned short>(common));
+        current.offsets.clear();
+        std::swap(current, next);
+    }
+    return extent;
+}
+
+static bool Capture_Shared_Row(const SpriteDraw& draw, const unsigned char* source, int row,
+    std::size_t available, std::size_t capacity, SpriteRasterRow& data, SpriteRasterRow& stream)
+{
+    const auto start = source - reinterpret_cast<const unsigned char*>(draw.destPixels);
+    const auto length = data.rleSize + 2;
+    if (length > capacity || (row + 1 < draw.height && length > available)) return false;
+    // A nonempty SHP run costs at most two bytes per source pixel.
+    const auto limit = 2 * (std::size_t(draw.leadSkip) + draw.width);
+    if (Hits_RLE_Write(start, 2, row, draw)
+        && (row + 1 < draw.height || start < std::ptrdiff_t(row) * draw.pitch)) {
+        if (limit > SpriteRasterCommand::OrderedByteLimit) return false;
+        data.firstColumn = Capture_RLE_Headers(draw, source, available, capacity, row, unsigned(limit));
+        if (!data.firstColumn) return false;
+        data.rleOffset = Store_Bytes(source, data.firstColumn);
+        data.rleSize = unsigned(limit);
+        data.pixelCount = SpriteRasterCommand::AliasOrigin + unsigned(start);
+        stream = data;
+        return true;
+    }
+    const bool live = Hits_RLE_Write(start + 2, data.rleSize, row, draw);
+    if (live || length > available) {
+        if (limit > available - 2 || limit > SpriteRasterCommand::OrderedByteLimit) return false;
+        data.rleSize = unsigned(limit);
+        if (live) data.pixelCount = SpriteRasterCommand::AliasOrigin + unsigned(start + 2);
+    }
+    return true;
+}
 
 template<bool shared>
 static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sharedDepth, std::size_t capacity = 0)
@@ -3899,7 +4007,7 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
         auto* source = draw.encoded;
         const bool sharedSource = available != 0;
         const auto* target = reinterpret_cast<const unsigned char*>(draw.destPixels);
-        SharedRleWalk walk;
+        SpriteRasterRow stream{};
         unsigned depthOrigin = 0;
         bool ordered = false;
         int baseZ = draw.baseZ;
@@ -3913,20 +4021,27 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
                 Advance_Row_Depth(draw, baseZ, zFraction);
                 continue;
             }
-            if constexpr (shared) {
-                if (sharedSource && std::size_t(source - draw.encoded) + 2 > available) return false;
-            }
-            const unsigned length = source[0] | (static_cast<unsigned>(source[1]) << 8);
-            if (length < 3) return false;
-            unsigned tokenOrigin = 0;
-            unsigned span = length - 2;
-            unsigned phase = warp ? draw.warpOffset ^ (3u * (row & 1)) : 0u;
-            if constexpr (shared) {
-                if (sharedSource) {
-                    if (!walk.Capture(draw, source, available, capacity, row, length, span, tokenOrigin, phase))
-                        return false;
-                    ordered |= tokenOrigin != 0;
+            auto data = stream;
+            if (!stream.firstColumn) {
+                const auto offset = std::size_t(source - draw.encoded);
+                if constexpr (shared) {
+                    if (sharedSource && offset + 2 > available) return false;
                 }
+                const unsigned length = source[0] | (unsigned(source[1]) << 8);
+                if (length < 3) return false;
+                data.rleSize = length - 2;
+                data.firstColumn = warp ? draw.warpOffset ^ (3u * (row & 1)) : 0u;
+                if constexpr (shared) {
+                    if (sharedSource) {
+                        if (!Capture_Shared_Row(draw, source, row, available - offset, capacity - offset,
+                                data, stream)) return false;
+                        ordered |= data.pixelCount != 0;
+                    }
+                }
+                if (!stream.firstColumn) data.rleOffset = Store_Bytes(source + 2, data.rleSize);
+                source += length;
+            }
+            if constexpr (shared) {
                 if (sharedDepth && !depthOrigin) {
                     const auto start = reinterpret_cast<const unsigned char*>(draw.zShape) - target;
                     if (Hits_RLE_Write(start + std::ptrdiff_t(row) * draw.zStride, draw.width, row, draw)) {
@@ -3935,11 +4050,11 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
                     }
                 }
             }
-            const auto encodedOffset = Store_Bytes(source + 2, span);
-            const auto depthOffset = draw.zShape ? Store_Bytes(draw.zShape + row * draw.zStride, draw.width)
-                                                : SpriteRasterRow::FlatDepth;
-            batch.rows.push_back({encodedOffset, span, depthOffset, baseZ, draw.leadSkip, phase, tokenOrigin});
-            source += length;
+            data.depthOffset = draw.zShape ? Store_Bytes(draw.zShape + row * draw.zStride, draw.width)
+                                          : SpriteRasterRow::FlatDepth;
+            data.baseZ = baseZ;
+            data.leadSkip = draw.leadSkip;
+            batch.rows.push_back(data);
             if (!draw.zShape) Advance_Row_Depth(draw, baseZ, zFraction);
         }
         unsigned shade = 0;
@@ -3974,6 +4089,13 @@ bool Try_Queue_Sprite(const SpriteDraw& draw)
 bool Try_Queue_Shared_RLE(const SpriteDraw& draw, std::size_t available, bool sharedDepth, std::size_t capacity)
 {
     constexpr int maxSide = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+    // Standard rows fit in the resolved prefix. A padded or redirected
+    // stream can safely extend past it on an already materialized world
+    // surface. Never resolve another command or copy a whole surface here.
+    if (available && available < capacity && batch.pending.empty() && !batch.base.deferred
+        && (draw.dest == TileSurface || draw.dest == CompositeSurface) && draw.dest != VisibleSurface
+        && draw.dest != SidebarSurface && draw.dest != radarSource.surface
+        && (!sidebarPips || draw.dest != sidebarPips->target)) available = capacity;
     return draw.mode != SceneRasterMode::IndexedSprite && draw.pitch > 0 && draw.pitch <= 2 * maxSide
         && draw.height <= maxSide && (available || sharedDepth)
         && (!sharedDepth || (draw.zShape && draw.zStride * 2LL == draw.pitch))

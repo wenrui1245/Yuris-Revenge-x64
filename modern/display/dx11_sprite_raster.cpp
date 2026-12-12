@@ -586,19 +586,20 @@ void OrderedRLE() {
         cmd.voxelX = crop.x;
         edge = uint4(crop.yzw, offset + 16u);
     }
+    const uint endRow = uint(cmd.height) + edge.z;
+    const uint resume = edge.z * edge.x + uint(cmd.height) * (edge.x - uint(cmd.width));
+    uint cursor = 0u;
+    [branch] if (threadOrigin.x != 0u && cmd.mode < Warp25Mode) {
+        if (rows[cmd.firstRow + threadOrigin.x - 1u].firstColumn != 0u)
+            cursor = warpSnapshot[resume];
+    }
     for (uint y = threadOrigin.x; y < threadOrigin.y; ++y) {
         Row data = rows[cmd.firstRow + y];
-        if (cmd.mode <= ShadowMode && data.firstColumn != 0u) {
-            uint4 choice = spriteBytes.Load4(data.firstColumn);
-            bool hidden;
-            uint at = OrderedAddress(cmd, origin, edge, (choice.x % cmd.voxelX) / 2u, choice.x / cmd.voxelX, hidden);
-            uint word;
-            [branch] if (hidden) word = warpSnapshot[at];
-            else word = colorDepth[at];
-            if ((word & 65535u) != choice.y) {
-                data.rleOffset = choice.z;
-                data.pixelCount = choice.w;
-            }
+        const bool liveHeader = cmd.mode < Warp25Mode && data.firstColumn != 0u;
+        if (liveHeader) {
+            if (cursor > data.firstColumn || data.firstColumn - cursor < data.rleSize + 2u) return;
+            data.rleOffset += cursor + 2u;
+            data.pixelCount += cursor + 2u;
             data.firstColumn = 0u;
         }
         const uint tokens = data.pixelCount - 0x80000000u;
@@ -635,6 +636,13 @@ void OrderedRLE() {
             }
             x += run;
             sampleIndex += run;
+        }
+        if (liveHeader && y + 1u < endRow) {
+            uint low = OrderedByte(cmd, origin, edge, tokens - 2u, data.rleOffset - 2u);
+            uint high = OrderedByte(cmd, origin, edge, tokens - 1u, data.rleOffset - 1u);
+            cursor += low | (high << 8u);
+            // A split carries one word beyond any discarded pixel slots.
+            if (y + 1u == threadOrigin.y) warpSnapshot[resume] = cursor;
         }
     }
 }
@@ -1206,7 +1214,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
     const auto byteCount = input.bytes.size_bytes();
     for (const auto& command : input.commands) {
         const bool ordered = command.Ordered_RLE();
-        unsigned walkWidth = command.width, walkHeight = command.height, pitch = command.voxelX;
+        unsigned walkWidth = command.width, walkHeight = command.height, pitch = command.voxelX, hidden = 0;
         if (ordered) {
             constexpr unsigned maxSide = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
             if (command.Cropped_RLE()) {
@@ -1217,7 +1225,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
                 std::memcpy(&crop, input.bytes.data() + first, sizeof(crop));
                 if (crop.width > maxSide || crop.left > crop.width || walkWidth > crop.width - crop.left
                     || crop.top > maxSide || walkHeight > maxSide - crop.top) return false;
-                const auto hidden = crop.Hidden(command);
+                hidden = crop.Hidden(command);
                 if (!hidden || hidden > (OrderedRleCrop::StreamWords - 4) / 2
                     || 2 * hidden > input.bytes.size() - first - 4)
                     return false;
@@ -1367,6 +1375,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
             continue;
         }
         const auto commandRows = input.rows.subspan(command.firstRow, walkHeight);
+        const SpriteRasterRow* live = nullptr;
         unsigned remaining = SpriteRasterCommand::OrderedByteLimit;
         auto warpRowEnd = static_cast<std::size_t>(command.y) * input.width + command.x + command.width;
         for (const auto& row : commandRows) {
@@ -1389,20 +1398,24 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
                 if (row.rleSize > SpriteRasterCommand::OrderedByteLimit
                     || (command.voxelY && row.depthOffset == SpriteRasterRow::FlatDepth)
                     || (row.depthOffset != SpriteRasterRow::FlatDepth && row.baseZ != command.baseZ)) return false;
-                if (!warp && row.firstColumn) {
-                    if (command.mode > SceneRasterMode::ShadowSprite || (row.firstColumn & 3u)
-                        || row.firstColumn >= byteCount || sizeof(OrderedRleChoice) > byteCount - row.firstColumn)
-                        return false;
-                    OrderedRleChoice choice;
-                    std::memcpy(&choice, input.bytes.data() + row.firstColumn / 4, sizeof(choice));
-                    if ((choice.header & 1) || choice.header / pitch >= UINT(&row - commandRows.data())
-                        || choice.header % pitch >= 2u * walkWidth
-                        || choice.length < 3 || choice.length > 65535
-                        || choice.offset >= byteCount || row.rleSize > byteCount - choice.offset) return false;
+                if (live) {
+                    if (row.rleOffset != live->rleOffset || row.firstColumn != live->firstColumn
+                        || row.pixelCount != live->pixelCount || row.rleSize != live->rleSize
+                        || row.leadSkip != live->leadSkip) return false;
+                } else if (!warp && row.firstColumn) {
+                    const auto header = row.pixelCount - SpriteRasterCommand::AliasOrigin;
+                    const auto written = [&](unsigned byte) {
+                        return byte / pitch <= UINT(&row - commandRows.data()) && byte % pitch < 2 * walkWidth;
+                    };
+                    if ((row.rleOffset & 3u) || row.firstColumn > byteCount - row.rleOffset
+                        || row.firstColumn > OrderedRleCrop::StreamWords * 4 || row.firstColumn < row.rleSize + 2
+                        || (walkHeight > 1 && !written(header) && !written(header + 1))) return false;
+                    live = &row;
                 }
                 // Only overflowing commands need storage. Record cuts in this
                 // validation pass instead of scanning the row stream again.
                 if (row.rleSize > remaining) {
+                    if (live) warpPixels = (std::max)(warpPixels, hidden + 1);
                     try {
                         breaks.push_back({UINT(&command - input.commands.data()), UINT(&row - commandRows.data())});
                     } catch (const std::bad_alloc&) {
@@ -1923,6 +1936,8 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
             if (command.Ordered_RLE()) {
                 constants.commandBegin = i;
                 UINT rows = command.height;
+                const bool carry = cut != breaks.end() && cut->command == i && !Is_Warp(command.mode)
+                    && input.rows[command.firstRow + rows - 1].firstColumn;
                 if (command.Cropped_RLE()) {
                     OrderedRleCrop crop;
                     std::memcpy(&crop, input.bytes.data() + command.Crop_Word(), sizeof(crop));
@@ -1935,6 +1950,8 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
                     context.CSSetUnorderedAccessViews(1, 1, batch.warpOutput.GetAddressOf(), nullptr);
                     context.CSSetShader(batch.warpShader.Get(), nullptr, 0);
                     context.Dispatch(RoundUpGroups(constants.threadOrigin[1], GroupWidth * GroupHeight), 1, 1);
+                } else if (carry) {
+                    context.CSSetUnorderedAccessViews(1, 1, batch.warpOutput.GetAddressOf(), nullptr);
                 }
                 context.CSSetShader(batch.orderedRleShader.Get(), nullptr, 0);
                 for (UINT y = 0; y < rows;) {
@@ -1944,7 +1961,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
                     context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
                     context.Dispatch(1, 1, 1);
                 }
-                if (command.Cropped_RLE()) context.CSSetUnorderedAccessViews(1, 1, &nullUav, nullptr);
+                if (command.Cropped_RLE() || carry) context.CSSetUnorderedAccessViews(1, 1, &nullUav, nullptr);
                 context.CSSetShader(batch.shader.Get(), nullptr, 0);
                 first = i + 1;
                 continue;

@@ -997,10 +997,14 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		}
 		ArtINI.Get_String(GraphicName, "Palette", "", PaletteFile, sizeof(PaletteFile));
 		Load_Palette();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+
+#else
 		if (Palette_Scheme_Count() > 1) {
 			FUN_004068E0("You have violated the limit of having only one extra building palette.\n");
 			Exit_Process(-1);
 		}
+#endif
 		TurretOffset = ArtINI.Get_Int(GraphicName, "TurretOffset", TurretOffset);
 		Rotation = ArtINI.Get_Int(GraphicName, "RotCount", Rotation);
 		IsRemappable = ArtINI.Get_Bool(GraphicName, "Remapable", IsRemappable);

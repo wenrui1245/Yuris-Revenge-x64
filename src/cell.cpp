@@ -1575,7 +1575,12 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 			Draw_Shape(*LogicalSurface, *TerrainDrawer, tibshape, OverlayData, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_GROUND, NORMAL_LIGHT);
 		}
 	} else if (otype->IsWall) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto *owner = Owner >= 0 && Owner < Houses.Count() ? Houses[Owner] : nullptr;
+		Draw_Shape(*LogicalSurface, *ColorSchemes[owner ? owner->Scheme : 0]->Converter, shape, OverlayData, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_90DEG, Brightness);
+#else
 		Draw_Shape(*LogicalSurface, *ColorSchemes[PlayerPtr->Scheme]->Converter, shape, OverlayData, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_90DEG, Brightness);
+#endif
 	} else if (otype->HeapID == OVERLAY_VEINS) {
 		if (Ramp != RAMP_NONE) {
 			Draw_Shape(*LogicalSurface, *TerrainDrawer, shape, OverlayData, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_GROUND, TileBrightness, 0, SlopeZShapes[Ramp - 1], 0, Point2D(30, -2));

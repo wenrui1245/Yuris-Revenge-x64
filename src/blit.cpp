@@ -220,7 +220,11 @@ bool RLE_Blit(Surface & dest, Rect const & destrect, Surface const & source, Rec
 // FUNCTION: GAMEMD 0x00437A10
 bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surface const & source, Rect const & scliprect, Rect const & ssrect, RLEBlitter const & blitter, int zdepth, ZGradientType zgrad, int alpha, int, Surface * zshape, Point2D zpoint, unsigned short tint)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	static char _temp_buf[65536] = {}; // SHP frame dimensions are 16-bit.
+#else
 	static char _temp_buf[256];
+#endif
 
 #ifdef YR_MODERN_BUILD
 	RasterBufferAddress zbuffer_offset = 0;

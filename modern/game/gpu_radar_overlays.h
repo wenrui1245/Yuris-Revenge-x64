@@ -17,6 +17,7 @@ struct RadarOverlays {
     std::vector<SpriteRasterCommand> commands;
     std::vector<SpriteRasterRow> rows;
     std::vector<unsigned> bytes;
+    std::vector<unsigned short> palettes;
 
     void Clear()
     {
@@ -24,6 +25,35 @@ struct RadarOverlays {
         commands.clear();
         rows.clear();
         bytes.clear();
+        palettes.clear();
+    }
+
+    bool Append_Shape(const HudShapeDraw& draw)
+    {
+        const auto firstRow = static_cast<unsigned>(rows.size());
+        const auto firstWord = bytes.size(), firstColor = palettes.size();
+        const auto store = [&](const unsigned char* data, unsigned size) {
+            const auto offset = static_cast<unsigned>(bytes.size()) * 4u;
+            bytes.resize(bytes.size() + (size + 3) / 4);
+            std::memcpy(reinterpret_cast<unsigned char*>(bytes.data()) + offset, data, size);
+            return offset;
+        };
+        try {
+            if (draw.palette && Append_Hud_Shape_Rows(draw, store, [&](auto row) { rows.push_back(row); })) {
+                // Consecutive beacons of one player share a converter. Compare
+                // the actual table so changes made in place are also captured.
+                if (!firstColor || std::memcmp(draw.palette, palettes.data() + firstColor - 256, 512))
+                    palettes.insert(palettes.end(), draw.palette, draw.palette + 256);
+                commands.push_back(Hud_Shape_Command(draw, firstRow, 0, static_cast<unsigned>(palettes.size()) - 256));
+                bounds = Hud_Union(bounds, draw.dest);
+                return true;
+            }
+        } catch (const std::bad_alloc&) {
+        }
+        bytes.resize(firstWord);
+        rows.resize(firstRow);
+        palettes.resize(firstColor);
+        return false;
     }
 
     bool Append_Line(Point2D start, Point2D end, const RGBClass& from, const RGBClass& to,
@@ -58,7 +88,7 @@ struct RadarOverlays {
                 step = -step;
             }
         }
-        bounds = bounds.Is_Valid() ? Union(bounds, rect) : rect;
+        bounds = Hud_Union(bounds, rect);
         return true;
     }
 
@@ -82,17 +112,26 @@ struct RadarOverlays {
     void Replay(unsigned short* dest, int pitch) const;
 
     void Publish(const Point2D& shift, std::vector<SpriteRasterCommand>& outCommands,
-        std::vector<SpriteRasterRow>& outRows, std::vector<unsigned>& outBytes) const
+        std::vector<SpriteRasterRow>& outRows, std::vector<unsigned>& outBytes, std::vector<unsigned>& tables) const
     {
-        // Only the current visible edges are relocated, once per publication.
+        // Only visible edges and SHP rows are relocated, once per publication.
         const auto first = static_cast<unsigned>(outRows.size());
         const auto offset = static_cast<unsigned>(outBytes.size()) * 4u;
+        const auto shade = static_cast<unsigned>(tables.size());
+        if (!palettes.empty()) {
+            tables.resize(shade + 256, 0);
+            tables.insert(tables.end(), palettes.begin(), palettes.end());
+        }
         outBytes.insert(outBytes.end(), bytes.begin(), bytes.end());
         for (auto row : rows) {
             row.rleOffset += offset;
             outRows.push_back(row);
         }
         for (auto command : commands) {
+            if (command.mode != SceneRasterMode::RadarAlarm) {
+                command.shadeOffset = shade;
+                command.paletteOffset += shade + 256;
+            }
             command.firstRow += first;
             command.x += shift.X;
             command.y += shift.Y;
@@ -113,6 +152,8 @@ public:
     void Restore();
     static bool Line(Surface& surface, Point2D start, Point2D end, const RGBClass& from, const RGBClass& to,
         float& step, float& phase);
+    static bool Beacon(Surface& surface, ConvertClass& convert, const ShapeSet* shape, int frame,
+        const Point2D& position, const Rect& bounds);
     static std::shared_ptr<const RadarOverlays> Snapshot(const Surface& surface);
 private:
     Surface* target;

@@ -7,11 +7,23 @@
 #include "msanim.h"
 #include "xsurface.h"
 
+#include <algorithm>
 #include <optional>
 
 class ShapeButtonClass;
 
 namespace YR::Display {
+
+// The legacy Union includes a spare pixel on growing edges. HUD copies use
+// half-open extents, including the very last row/column of the surface.
+inline Rect Hud_Union(Rect a, Rect b)
+{
+    if (!a.Is_Valid()) return b;
+    if (!b.Is_Valid()) return a;
+    const int x = (std::min)(a.X, b.X), y = (std::min)(a.Y, b.Y);
+    return {x, y, (std::max)(a.X + a.Width, b.X + b.Width) - x,
+        (std::max)(a.Y + a.Height, b.Y + b.Height) - y};
+}
 
 struct HudShapeDraw {
     Rect dest;

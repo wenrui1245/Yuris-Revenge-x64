@@ -74,6 +74,10 @@ bool Check_Radar_Map(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Spr
     }
     auto alert = make(area.Width, area.Height);
     if (!alert) return false;
+    PaletteClass houseA(RGBClass(0, 0, 0)), houseB(RGBClass(0, 0, 0));
+    houseA[1] = houseA[2] = houseA[3] = RGBClass(241, 64, 122);
+    houseB[1] = houseB[2] = houseB[3] = RGBClass(132, 244, 25);
+    ConvertClass red(houseA, houseA, *image), green(houseB, houseB, *image);
     const auto draw = [&](const Rect& camera, const Rect& dirty, bool newDevice = false, int alarm = 0) {
         RadarOverlayScope effects(image.get());
         for (int y = 0; y < area.Height; ++y) {
@@ -103,6 +107,15 @@ bool Check_Radar_Map(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Spr
                     expectedStep, expectedPhase);
                 if (!RadarOverlayScope::Line(*image, vertices[i-1], vertices[i], from, to, step, phase) ||
                     step != expectedStep || phase != expectedPhase) return false;
+            }
+            if (alarm != 2) {
+                Shape raw(false), rle(true);
+                const auto beacon = [&](ConvertClass& ui, const Shape& shape, Point2D at) {
+                    Draw_Shape(*alert, ui, shape.Get(), 0, at, local, ShapeFlags_Type(0x600));
+                    return RadarOverlayScope::Beacon(*image, ui, shape.Get(), 0, at, local);
+                };
+                if (!beacon(red, rle, {1, 1}) || !beacon(red, raw, {17, 40}) ||
+                    !beacon(green, rle, {19, 40}) || !beacon(red, raw, {area.Width - 1, area.Height - 1})) return false;
             }
             if (!expectedSide->Blit_From(area, *alert, local)) return false;
         }
@@ -173,7 +186,7 @@ bool Check_Radar_Map(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Spr
     VisibleSurface = nullptr;
     DepthBuffer = nullptr;
     AlphaBuffer = nullptr;
-    std::printf("%s radar %dx%d -> %dx%d, RGB565, fog, shroud, house/flash, patch, scroll, alarms, cold upload, replay.\n",
+    std::printf("%s radar %dx%d -> %dx%d, RGB565, fog, shroud, house/flash, patch, scroll, alarms, beacons, cold upload, replay.\n",
         ok ? "PASS" : "FAIL", columns, rows, area.Width, area.Height);
     return ok;
 }

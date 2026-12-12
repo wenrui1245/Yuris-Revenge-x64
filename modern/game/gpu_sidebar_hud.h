@@ -16,17 +16,6 @@
 
 namespace YR::Display {
 
-// The legacy Union includes a spare pixel on growing edges. HUD copies use
-// half-open extents, including the very last row/column of the surface.
-inline Rect Hud_Union(Rect a, Rect b)
-{
-    if (!a.Is_Valid()) return b;
-    if (!b.Is_Valid()) return a;
-    const int x = (std::min)(a.X, b.X), y = (std::min)(a.Y, b.Y);
-    return {x, y, (std::max)(a.X + a.Width, b.X + b.Width) - x,
-        (std::max)(a.Y + a.Height, b.Y + b.Height) - y};
-}
-
 // Source pixels and palette can be discarded or changed as soon as Draw_It returns.
 // Camera movement can keep this snapshot without copying its SHP data.
 struct SidebarHudShapes {
@@ -235,7 +224,7 @@ struct SidebarHudPass {
         if (map.Is_Valid()) {
             outCommands.push_back({map.X + shift.X, map.Y + shift.Y, map.Width, map.Height,
                 row, 0, 0, 0, 0, SceneRasterMode::Radar, 0});
-            if (overlays) overlays->Publish(shift + map.Top_Left(), outCommands, outRows, outBytes);
+            if (overlays) overlays->Publish(shift + map.Top_Left(), outCommands, outRows, outBytes, tables);
         }
         View_Edges([&](const Rect& edge) {
             outCommands.push_back({edge.X + shift.X, edge.Y + shift.Y, edge.Width, edge.Height,

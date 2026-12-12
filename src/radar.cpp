@@ -2045,8 +2045,6 @@ void RadarClass::Render_Radar(void)
 
 #if defined(YR_X64_DX11)
 		YR::Display::RadarOverlayScope effects(RadarSurface);
-		if (effects.Active() && BeaconManager.AllocatedCount &&
-			::Frame % BeaconManager.RadarBeaconAnimPeriod < BeaconManager.RadarBeaconFrameCount) effects.Restore();
 #endif
 		RadarEventClass::Draw_Events();
 		BeaconManager.DrawRadar(RadarSurface, RadarSurface->Get_Rect());

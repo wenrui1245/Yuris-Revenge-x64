@@ -10,7 +10,15 @@ void RadarOverlays::Replay(unsigned short* dest, int pitch) const
     for (const auto& command : commands) {
         auto* at = dest + command.y * pitch + command.x;
         const auto& row = rows[command.firstRow];
-        Replay_Line(command, bytes.data() + row.rleOffset / 4, at, pitch);
+        if (command.mode == SceneRasterMode::RadarAlarm) {
+            Replay_Line(command, bytes.data() + row.rleOffset / 4, at, pitch);
+            continue;
+        }
+        const auto* palette = palettes.data() + command.paletteOffset;
+        for (int y = 0; y < command.height; ++y) {
+            Decode_Row(command, rows[command.firstRow + y], reinterpret_cast<const unsigned char*>(bytes.data()),
+                nullptr, [&](int x, unsigned index, int) { at[y * pitch + x] = palette[index]; });
+        }
     }
 }
 
@@ -65,6 +73,21 @@ bool RadarOverlayScope::Line(Surface& surface, Point2D start, Point2D end, const
     if (!Clip_Line_To_Rect(start, end, surface.Get_Rect())) return true;
     if (std::isfinite(step) && std::isfinite(phase) && scope->Prepare() &&
         scope->draws->Append_Line(start, end, from, to, step, phase)) return true;
+    scope->Restore();
+    return false;
+}
+
+bool RadarOverlayScope::Beacon(Surface& surface, ConvertClass& convert, const ShapeSet* shape, int frame,
+    const Point2D& position, const Rect& bounds)
+{
+    auto* scope = radarScope;
+    if (!scope || scope->target != &surface) return false;
+    const auto draw = Describe_Hud_Shape(surface, convert, shape, frame, position, bounds,
+        ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL));
+    if (draw && scope->Prepare() && scope->draws->Append_Shape(*draw)) {
+        convert.Set_Remap(nullptr);
+        return true;
+    }
     scope->Restore();
     return false;
 }

@@ -11,7 +11,18 @@ from collections import defaultdict, Counter
 DECLARATION = re.compile(r"^\s*\[([^\]\n]+)\]\s*([A-Za-z0-9_.$~<>:%\-#]+)\s*=")
 LITERAL = re.compile(r'"([^"\n]{1,120})"')
 # Keep these scoped to the documentation page. Other sections use e.g. Message.Lost.
+# Placeholder examples and explicitly out-of-scope entries remain visible in the CSV.
+EXAMPLES = {
+    ("new/additionalarmortypesandverses", "paper"): "ArmorTypes",
+    ("new/additionalarmortypesandverses", "flakimmunetofrost"): "ArmorTypes",
+    ("new/prerequisites", "navalyard"): "GenericPrerequisites",
+    ("new/evatypes", "cabal"): "EVATypes",
+}
 GENERATED = [
+    ("new/survivors", r"Survivor\.Side#", "src/techtype.cpp", "Survivor.Side%d"),
+    ("ui-features/userinterfacecolors", r"Color\.X\.Text", "modern/game/ares_ui_colors.h", '"Color.List.Text"'),
+    ("ui-features/userinterfacecolors", r"Color\.X\.Selection", "modern/game/ares_ui_colors.h", '"Color.List.Selection"'),
+    ("ui-features/userinterfacecolors", r"Color\.X\.Disabled", "modern/game/ares_ui_colors.h", '"Color.List.Disabled"'),
     ("new/superweapons/", r"(Message|EVA)\.(Detected|Ready|Launch|Activate|Activated|Abort|InsufficientFunds|CannotFire|Impatient|SelectTarget)", "modern/game/ares_sw.cpp", "Message.%s"),
     ("new/superweapons/types/paradrop", r"ParaDrop\.Count", "modern/game/ares_delivery.cpp", '"ParaDrop."'),
     ("new/buildings/urbancombattrenches", r"Rubble\.(Destroyed|Intact)\.(Remove|Strength|Anim|Owner)", "modern/game/ares_defence.cpp", '"Rubble.Destroyed"'),
@@ -63,7 +74,7 @@ def mod_counts(root):
                 continue
             key, _, value = line.partition("=")
             if value.strip():
-                if section == "$include":
+                if section in {"$include", "#include"}:
                     pending.append(root / value.strip())
                 else:
                     counts[key.strip().lower()] += 1
@@ -112,6 +123,11 @@ def main():
                         hits = [loc for prefix, regex, loc in generated
                                 if page.startswith(prefix) and re.fullmatch(regex, key, re.I)]
                         status = "动态组合" if hits else "待核查"
+                    example = EXAMPLES.get((page, key.lower()))
+                    if example:
+                        status, hits = "示例键名", [example]
+                    elif page == "ui-features/graphicssurfacedrawing" and key == "DirectX.Force":
+                        status, hits = "不移植", []
                     coverage[status].add(key.lower())
                     table.writerow((page, number, section, key, status, " | ".join(hits[:4]),
                                     counts[key.lower()] if args.mod else ""))

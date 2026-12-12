@@ -311,6 +311,61 @@ VS 2026 v145 x64 RelWithDebInfo 构建。37 项 CTest、850 条原生断言和�
 
 从本轮提交内容隔离构建 VS 2026 v145 x64 RelWithDebInfo，启用 FFmpeg。存档布局 0x6400001A，拒绝 0x64000019 和其他旧格式。37 项 CTest、935 条原生断言和固定种子 AI 检查通过。无图形夹具用记录闪烁请求替代实际绘制，验证倒计时与反馈时长。尚需按下节实机核查战役槽位和提示、遭遇战复选框、国别声音、两栖换图、军衔与鼠标、战中存读档、同图性能及双客户端逐帧同步。
 
+### 3.8 配置组合、单位行为和资源界面核查
+
+按本地 Ares 3.0p1 的“其他方面的功能增强”和“用户界面特性”逐页核对。下表的“已接入”表示已找到相应运行路径，仍需在实际游戏中检查画面、交互和联机效果。“部分”列出尚未证实或缺失的行为。
+
+| 其他方面的功能增强 | 结论与入口 |
+| --- | --- |
+| += 快速注册 | 已接入。src/ini.cpp 为每项分配独立键，继承后追加、二次合并都保留顺序。 |
+| 可拆分的规则文件 | 已接入。src/ccini.cpp 的 Load_Includes 先读主文件，按深度优先处理子文件。后读的同名键覆盖前值。src/init.cpp、rules.cpp、skirmish.cpp 接入规则、美术、界面配置。 |
+| 继承 | 已接入。src/ini.cpp 遇到 `[Child] : [Parent]` 时复制此前已读的父节，再应用子节内容。允许多级继承。后定义或后来修改的父节不会回填。 |
+| CSF 功能增强 | 已接入。game/ares_csf.h、src/uicmnds2.cpp 处理 stringtable00 至 99、语言过滤、NOSTR: 和 20000 项限制。 |
+| 标签长度 | 部分。include/ini.h 的行缓冲和 CCINI 中阵营、建筑类型列表按 512 字节处理，需给终止符留空间。仍要逐个核对有私有缓冲的列表调用。 |
+| MIX 载入规则 | 已接入。src/startup.cpp 先挂载扩展包，再挂载 LANGMD.MIX，同名文件先挂载者优先。 |
+| 分散音频文件 | 已接入。src/wpaudio/audbag.cpp 可从游戏目录和 MIX 读取独立 WAV。 |
+| Mouse.sha 鼠标指针 | 未实现压缩帧。src/wwmous.cpp 仍跳过 HasCompression 帧，3.0p1 的 mousesha 页也标为未成功实现。 |
+| 可避免的内部错误 | 已接入。src/isotype.cpp 使用 Medians 缺省值 71。 |
+| 新增 BAG 文件 | 已接入。src/wpaudio/audbag.cpp 允许 audio01 至 99 间断编号和覆盖，检查过两种 IDX、坏索引及重开。 |
+| 电影列表 | 已接入。game/ares_movies.h、src/options.cpp 和 movies.cpp 读取 MOVIEMD 的 Movies，按片目保存 UnlockedMovies，空表回退。 |
+| 一次多订单 | 已接入。src/sidebar.cpp 在非建筑生产和恢复生产时处理 Shift 左键的五份订单，沿用同步生产事件和工厂上限。 |
+
+| 用户界面特性 | 结论与入口 |
+| --- | --- |
+| 一键跑路 | 已接入。src/init.cpp 处理 QuickExit。 |
+| 位图截图 | 已接入。game/ares_screenshot.h 和 src/init.cpp 生成带时间的 BMP，测试覆盖行距、像素掩码、填充和同名冲突。 |
+| 单人遭遇战 | 已接入。src/skirmish.cpp 去除两人及同队限制，保留模式和起始点约束。 |
+| 分辨率 | 已接入。src/options.cpp 允许高分辨率，mainopt 的上限为 4096×4096。 |
+| 载入屏幕 | 部分。src/ldprgmgr.cpp 空文本不压暗背景，原生程序不伪造注入版本信息。 |
+| 战役列表 | 已接入。src/campaign.cpp 支持摘要、调试过滤和行数，最少 3 行，显示摘要时最多 14 行，否则 18 行。 |
+| 战役载入界面 | 已接入。src/scenario.cpp 在进度界面前读取 MISSIONMD.INI 的 LoadScreenText.Color，src/progress.cpp 处理阵营回退，保留 LoadingTheme。 |
+| 随机地图生成器 | 部分。src/mapgen.cpp 和 game/ares_rmg.h 读取 Urban 的建筑、载具和步兵列表，本地遭遇战可选，默认关闭。群岛、沙漠、桥梁与预览尚待实机比对。 |
+| 自定义菜单 | 已接入。game/ares_ui.cpp 和 src/init.cpp 处理九项菜单动作。 |
+| 命令行参数 | 部分。src/init.cpp 有 -CD 等入口，尚未确认 -NOLOGO、-LOG、-LOG-CSF、-STRICT、-AI-CONTROL 和 -AFFINITY:N 的完整行为。 |
+| 自定义战役按钮 | 已接入。src/campaign.cpp 和 init.cpp 按最多四个图片槽处理战役、图像、色盘、副标题和提示。第三、四槽不再强制转为列表。 |
+| 可定制的玩家颜色 | 未接入。src/gdlgsupp.cpp 仍用八个颜色和观察者，缺少 Colors 的 SlotX 配置。 |
+| 用户界面颜色 | 已接入。game/ares_ui_colors.h 和 src/ownrdraw.cpp 处理控件及观察者颜色，DX11 和回退路径共用编辑框文字色。禁用按钮默认色见迁移指南。 |
+| 图形 / 曲面的绘制 | 按项目要求排除 Ares 的 DirectX.Force。独立的 DX11 工作不计入此项。 |
+| 内部错误与调试 | 部分。src/facing.cpp 有 except.txt，game/frame_trace_capture.cpp 提供逐帧诊断，尚未覆盖 Ares 全部转储与日志选项。 |
+| 键盘命令（热键） | 部分。尚缺 DebugKeysEnabled、地图快照、类型和 AI 基地计划导出、AI 接管及建筑电力切换等操作。 |
+| MOD 信息 | 未接入。VersionInfo 的 Name 和 Version 仍需接入日志和存档元数据，不能用引擎布局版本代替。 |
+| 发布说明 | 已接入。src/uicmnds2.cpp 和 gscreen.cpp 从附加字符串表取 TXT_RELEASE_NOTE，左下角黑底红字，清空或卸载时失效。 |
+
+#### 配置与运行成本
+
+- 只有加载时需要依次消费各条配置。包含文件用栈保持顺序，按游戏目录解析相对路径，沿用 CCFileClass 查找。忽略绝对路径、含 `..` 的路径和缺失文件，已见路径按斜线和 ASCII 大小写归一后去重。每个继承声明只复制对应父节的键值。相较运行时沿父链查找，这会增加子节存储，但能保留声明当时的值。追加时用节内索引跳过已占用的生成键。
+- 附加 CSF 和 BAG 允许编号断档，启动时分别探测 100 和 99 个文件名。目录枚举无法覆盖 MIX。合并后按名称索引或二分查找，音频索引按样本记录来源。电影列表在载入时建索引，打开列表时才按顺序列出。控件色和发布文字不在绘制时重新解析。截图仅在请求时按行处理目标图像。
+- 生成随机地图时按登记类型抽样，局部扩展最多十次，每次限 100 到 2000 格，复用局部标记，避免反复清理全图。建筑范围圈、框选、敌方维修标志、声音、力场持续时间、科技建筑归属与消息走各自事件。低电力损耗仅在 DamageDelay 到期时倒序访问本方建筑，逐栋判定阈值和伤害，避免再维护一份受损建筑表。
+- 幸存者按 INI 层查询已注册阵营的 Survivor.Side#，按实际配置建表。死亡只处理自身乘员和货舱一次，由 SurvivorsDone 防重。经验、EVA.Lost、箱子、矿石和粒子沿用现有事件，经验追溯直接关系及相关控制节点。连锁矿石最多检查八邻格，货物最多四槽。气体只在伤害周期检查局部半径并按指针去重，烟雾和火花类型在读取配置时预筛。
+- 弹道散布、分裂、自定义导弹、烟迹、空袭、坠落、吊运和潜地在对应状态更新。分裂发生时按手册查两格内地面、桥面及空中空间索引，至多 29 个格位，前 16 个候选内联保存，交换移除，缺额在 7×7 内补点。空爆仅在爆开时按覆盖区生成子弹，不能省略实际需要生成的对象。
+- 手动命令限制、被动索敌、碾压、吸电、平民关系、破坏者、飞碟激光和战区美术沿用现有命令、目标、格子和供电处理。多阶段武器最多六级，FakeOf 在加载时解析。帧诊断和重绘、光照、寻路、生产优化另见 [性能记录](PERFORMANCE.md)。本轮没有同场景帧率对照。
+
+#### 验收与待核查项
+
+VS 2026 v145 x64 RelWithDebInfo 构建通过，合并 DX11 至 6024f412 后通过 42 项 CTest、1055 条原生检查及固定种子 AI 检查。布局更新到 `0x6400001B`，拒绝 1A 和其他旧档。用曙光之战散装配置只读加载到规则 5963 节、美术 3699 节，核对 PUMACGunE、CGBLOC02 取值。正式回归使用独立夹具检查子节覆盖、跨文件继承、列表追加、末行、嵌套顺序和循环引用。实机交互、同场景性能、存读档及双客户端逐帧同步仍待验收。
+
+复跑 3.7.5 的核查脚本。237 页中的 811 个键名有 757 个同名字符串、38 个动态组合入口、4 个示例、1 个明确排除项及 11 个待核查项。待核查的是 TogglePowerAllowed、TogglePowerDelay、TunnelTypes 下的 MaxSize、WeaponTurretIndexX、WeaponUINameX、PoweredBy、RadarJamRadius、SlotX.DisplayColor、SlotX.ColorScheme、SlotX.Tooltip、DebugKeysEnabled。命中名称不保证功能完整，命令、文件装载和界面交互仍以运行路径与实测为准。
+
 ### 4. 连续验收
 
 - 每个子系统交付时运行 v145 x64 构建和回归测试。影响同步的提交用固定种子跑两端逐帧对照。

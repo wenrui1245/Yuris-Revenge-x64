@@ -38,9 +38,62 @@
 #include "game/unit_voxel_projection.h"
 #include "game/voxel_shadow.h"
 
+#include <cstddef>
+#include <memory>
+
 extern const char Keys[];
 extern "C" unsigned char VoxelPaletteTranslateTable[MAX_PALETTE_LOOKUP_ENTRIES][VOXEL_PALETTE_SIZE];
 extern void Init_Voxel_Matrices();
+
+namespace YR::Display {
+struct UnitVoxelPoseCacheCheck {
+    // Real, distinct objects with the same primary address hash. Only this
+    // fixture probes candidate addresses (once, at most 1025 per type).
+    // Construct just the pair, without allocating an array of VXL objects.
+    template<class T> struct Pair {
+        static constexpr unsigned buckets = 1u << UnitVoxelPoseCache::IndexBits;
+        alignas(T) std::byte storage[buckets * alignof(T) + sizeof(T)];
+        T* a{};
+        T* b{};
+
+        bool Create()
+        {
+            std::array<unsigned short, buckets> first{};
+            for (unsigned i = 0; i <= buckets; ++i) {
+                auto* p = storage + i * alignof(T);
+                auto& seen = first[UnitVoxelPoseCache::Index(p)];
+                if (!seen) {
+                    seen = static_cast<unsigned short>(i + 1);
+                    continue;
+                }
+                auto* q = storage + (seen - 1) * alignof(T);
+                if (p - q < static_cast<std::ptrdiff_t>(sizeof(T))) continue;
+                a = std::construct_at(reinterpret_cast<T*>(q));
+                b = std::construct_at(reinterpret_cast<T*>(p));
+                return true;
+            }
+            return false;
+        }
+
+        ~Pair()
+        {
+            if (b) std::destroy_at(b);
+            if (a) std::destroy_at(a);
+        }
+    };
+
+    static int Next_Collision(const VoxelIndexClass& index, int key)
+    {
+        // Fixture only. ASLR changes the primary bucket. Find the next real
+        // key in that bucket, with the same 16-bit bound as the original test.
+        const auto bucket = UnitVoxelPoseCache::Index(&index, key);
+        while (++key < 65536) {
+            if (UnitVoxelPoseCache::Index(&index, key) == bucket) return key;
+        }
+        return -1;
+    }
+};
+} // namespace YR::Display
 
 namespace {
 using namespace YR::Display;
@@ -155,6 +208,43 @@ bool Compare_GPU(ID3D11Device& device, ID3D11DeviceContext& context,
 }
 
 enum class Bands { Normal, Both, Ground, Vertical };
+bool Check_Secondary_Bindings(const MotionLibrary& motion)
+{
+    UnitVoxelPoseCacheCheck::Pair<VoxelIndexClass> index;
+    UnitVoxelPoseCacheCheck::Pair<VoxelLibrary> model;
+    if (!index.Create() || !model.Create()) return false;
+    const Point2D anchor(128, 128);
+    const auto matrix = Get_Isometric_View_Matrix();
+    const auto reserve = [&](VoxelIndexClass& owner, VoxelLibrary& voxel, int key) {
+        UnitVoxelProjection part(false);
+        return Begin_Voxel_Part(voxel, motion, 0, matrix)
+            && part.Add_Prepared(voxel, anchor, Rect(0, 0, 256, 256), &matrix)
+            && part.Reserve_Last(voxel, owner, key, anchor);
+    };
+    const auto second = [&](int key) { return UnitVoxelPoses.Find_Direct(*index.b, key, model.b); };
+    CCFileClass first("HTNK.VXL"), other("HTNK.VXL");
+    UnitVoxelPoses.Invalidate();
+    if (!model.a->Read_File(first, 0) || !model.b->Read_File(other, 0)
+        || !reserve(*index.a, *model.a, 0) || !reserve(*index.b, *model.b, 0)) return false;
+    const auto* saved = second(0);
+    if (!saved || !UnitVoxelPoses.Find_Direct(*index.a, 0, model.a)) return false;
+    index.a->Clear();
+    model.a->Clear();
+    if (second(0) != saved || UnitVoxelPoses.Find_Direct(*index.a, 0, model.a)
+        || reserve(*index.b, *model.b, 0)) return false;
+    // Rebind the same owner, then the same model, in the now vacant primary.
+    // Equal per-slot serials must never bring the stale secondary back.
+    index.b->Clear();
+    if (second(0) || !reserve(*index.b, *model.b, 1) || !second(1) || second(0)) return false;
+    CCFileClass replacement("HTNK.VXL");
+    if (!model.b->Read_File(replacement, 0) || second(1)
+        || !reserve(*index.b, *model.b, 2) || !second(2) || second(1)) return false;
+    UnitVoxelPoses.Drop_Direct(*index.b, 2);
+    if (second(2) || !reserve(*index.b, *model.b, 2)) return false;
+    UnitVoxelPoses.Invalidate();
+    return !second(2);
+}
+
 enum class CacheStart { Current, Cold, AuxiliaryMiss, ShadowMiss };
 
 bool Check_Bands(const Vehicle& unit, Bands bands)
@@ -672,15 +762,44 @@ bool Check_World_Model(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
                 || !Check_Submission(device, context, raster, blank, firstExpected, 1)) return false;
         }
         if (start == Start::Collision) {
-            // Search only in the test, since pointer hashing varies with ASLR.
-            int other = 1;
-            while (other < 65536 && UnitVoxelPoses.Can_Remember_Direct(cache, other, *model.VoxLib)) ++other;
-            if (other == 65536) return false;
+            const int other = UnitVoxelPoseCacheCheck::Next_Collision(cache, key);
+            const int full = UnitVoxelPoseCacheCheck::Next_Collision(cache, other);
+            if (other < 0 || full < 0 || !UnitVoxelPoses.Can_Remember_Direct(cache, other, *model.VoxLib))
+                return false;
+            const auto* original = UnitVoxelPoses.Find_Direct(cache, key, model.VoxLib);
+            Pixels tiltedExpected;
+            LogicalSurface->Fill_Rect(Area, Background);
+            draw(-1, 1, tilted, point, clip, light, tint);
+            if (!Read(*LogicalSurface, tiltedExpected) || tiltedExpected == blank) return false;
+            LogicalSurface->Fill_Rect(Area, Background);
             batch.frameActive = true;
             draw(other, 1, tilted, point, clip, light, tint);
+            const auto* second = UnitVoxelPoses.Find_Direct(cache, other, model.VoxLib);
+            if (!second || second == original || cache.Count() || batch.pending.size() != 1
+                || !batch.pending.front().voxel || UnitVoxelPoses.Can_Remember_Direct(cache, full, *model.VoxLib)
+                || !Check_Submission(device, context, raster, blank, tiltedExpected, 1)) return false;
+            // A third key must still take the real RLE path. Neither of the
+            // two earlier draws has backing pixels that can be discarded.
+            LogicalSurface->Fill_Rect(Area, Background);
+            batch.frameActive = true;
+            draw(full, 1, tilted, point, clip, light, tint);
             batch.frameActive = false;
-            if (!cache[other] || !batch.pending.empty() || !UnitVoxelPoses.Find_Direct(cache, key, model.VoxLib))
-                return false;
+            Pixels fallback;
+            if (!cache[full] || UnitVoxelPoses.Find_Direct(cache, full, model.VoxLib)
+                || !batch.pending.empty() || !Read(*LogicalSurface, fallback)
+                || fallback != tiltedExpected || UnitVoxelPoses.Find_Direct(cache, key, model.VoxLib) != original
+                || UnitVoxelPoses.Find_Direct(cache, other, model.VoxLib) != second) return false;
+            // The cached blitter uses the unclipped entry bottom for depth.
+            // Compare like for like using the third key's real cached image.
+            LogicalSurface->Fill_Rect(Area, Background);
+            draw(full, 0, first, point, clip, light, tint);
+            if (!Read(*LogicalSurface, tiltedExpected) || tiltedExpected == blank) return false;
+            Release_Sprite_Device();
+            LogicalSurface->Fill_Rect(Area, Background);
+            batch.frameActive = true;
+            draw(other, 0, first, point, clip, light, tint);
+            if (cache[other] || batch.pending.size() != 1 || !batch.pending.front().voxel
+                || !Check_Submission(device, context, raster, blank, tiltedExpected, 1)) return false;
         }
         if (recover) {
             // Disable capture or request a nonstandard blitter between same-key
@@ -902,6 +1021,11 @@ int main(int argc, char** argv)
     HouseClass owner(country);
     owner.Scheme = ColorSchemes.Count() - 1;
     PlayerPtr = &owner;
+    if (!Check_Secondary_Bindings(*type.Voxel.MotLib)) {
+        std::fputs("Secondary model or index binding lost its first pose or survived reuse\n", stderr);
+        return 1;
+    }
+    std::printf("PASS %s: direct reservations, secondary index and model bindings, reset and reuse.\n", argv[1]);
     if (!Check_Shadow_Z_State(owner)) {
         std::fputs("UseBuffer shadow miss leaked Z state across a cached body or blocked the next VXL draw\n", stderr);
         return 1;
@@ -1153,6 +1277,6 @@ int main(int argc, char** argv)
     }
     std::puts("PASS synthetic 64-layer VXL/HVA vehicle, mixed normal types, cold, hot, animated and UseBuffer.");
     if (!Check_World_Voxels(*device.Get(), *context.Get(), raster, owner)) return 1;
-    std::printf("PASS %s: aircraft and building VXL, cold/direct/RLE, offscreen first pose, collision, fallback, clipping, tint and RGB565/Z.\n", argv[1]);
+    std::printf("PASS %s: aircraft and building VXL, cold/direct/RLE, offscreen first pose, secondary hit, RLE exhaustion, clipping, tint and RGB565/Z.\n", argv[1]);
     return 0;
 }

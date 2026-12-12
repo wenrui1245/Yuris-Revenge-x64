@@ -247,6 +247,10 @@ HRESULT Dx11Presenter::Draw_Then_Present(const std::function<HRESULT()>& draw)
     }
     if (!ready) return S_FALSE;
     if (!state || state->swapChain.Get() != swapChain.Get()) return E_UNEXPECTED;
+    // The device can be lost during the draw or source unlock. Present
+    // still reports a loss that occurs after this check.
+    const HRESULT reason = state->device->GetDeviceRemovedReason();
+    if (FAILED(reason)) return reason;
     return swapChain->Present(1, 0);
 }
 
@@ -256,8 +260,8 @@ HRESULT Dx11Presenter::Redraw()
     if (state->minimized) return S_FALSE;
     if (!state->target) return DXGI_ERROR_INVALID_CALL;
     // A retained scene may be redrawn without any prior device operation.
-    // Avoid queuing work on a removed device for Reset to flush. A loss
-    // during the draw is still reported by Present after the source unlock.
+    // Avoid queuing work on a removed device for Reset to flush.
+    // Draw_Then_Present checks again after the source is unlocked.
     if (deferredPresent) {
         *deferredPresent = false;
         const HRESULT reason = state->device->GetDeviceRemovedReason();

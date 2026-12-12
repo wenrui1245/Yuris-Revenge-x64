@@ -103,8 +103,8 @@ bool CheckedSubmit(YR::Display::Dx11Presenter& presenter, YR::Display::Rgb565Fra
 #undef D3D11CreateDevice
 
 namespace {
-// Observe the exact production draw and swap-chain results without replacing
-// either HRESULT. A non-empty logical size alone does not guarantee S_OK.
+// Observe the draw callback and the entire Draw_Then_Present call.
+// The latter can report device loss before the swap chain's Present.
 struct ObservedPresenter final : YR::Display::Dx11Presenter {
     unsigned attempts = 0;
     HRESULT firstDraw{}, firstResult{}, lastResult{};

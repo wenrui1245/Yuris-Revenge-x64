@@ -3321,7 +3321,7 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 		&& static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()
 		&& WS_Top_Window() == dialog && IsWindowVisible(dialog) && !Is_Web_Browser_Visible();
 	int replayUntil = -1;
-	if (gpuSlide) {
+	if (gpuSlide && !YR::Display::Menu_Backdrop_Ready(dialog)) {
 		// Previously presented pixels can belong to the outgoing menu. Only
 		// the original strip under the moving rows is needed for index zero.
 		if (from.X < 0 || from.Y < 0 || from.Width <= 0 || from.Height <= 0
@@ -3359,6 +3359,7 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 			// Recover accumulated transparent rows in the software surface.
 			// Do not replay presentation, audio, timing or notifications.
 			YR::Display::Remove_Game_Menu_Item(slideItem);
+			YR::Display::Fail_Menu_Backdrop(dialog);
 			gpuSlide = false;
 			replayUntil = step;
 			step = 0;
@@ -5956,7 +5957,7 @@ static HWND Menu_Paint_Dialog(HWND control, bool pauseSlider = false)
 	if (!YR::Display::Game_Menu_Enabled() || !GameInFocus || (ScenarioActive && !pauseSlider) || !VisibleSurface
 		|| !static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()) return nullptr;
 	HWND dialog = GetParent(control);
-	if (!dialog || dialog != WS_Top_Window() || !IsWindowEnabled(dialog)
+	if (!dialog || dialog != WS_Top_Window() || (!IsWindowEnabled(dialog) && !YR::Display::Menu_Backdrop_Ready(dialog))
 		|| !IsWindowVisible(control) || Is_Web_Browser_Visible()) return nullptr;
 	return dialog;
 }
@@ -5981,6 +5982,7 @@ static bool Try_Menu_Paint(HWND window, HWND dialog, Surface *surface, Paint dra
 		}
 	}
 	Remove_Game_Menu_Item(window);
+	if (window != dialog && plane == MenuPlane::Control) Fail_Menu_Backdrop(dialog);
 	return false;
 }
 
@@ -6583,11 +6585,17 @@ LRESULT CALLBACK OwnerDraw::DefaultHandler(HWND window, UINT message, WPARAM wpa
 					screen_rect = whole_rect;
 					screen_rect.X += offset_x;
 					screen_rect.Y += offset_y;
-					VisibleSurface->Lock();
-					AlternateSurface->Lock();
-					VisibleSurface->Blit_From(screen_rect, *AlternateSurface, whole_rect, false, true);
-					AlternateSurface->Unlock();
-					VisibleSurface->Unlock();
+#if defined(YR_X64_DX11)
+					if (!YR::Display::Menu_Backdrop_Ready(WS_Top_Window())) {
+#endif
+						VisibleSurface->Lock();
+						AlternateSurface->Lock();
+						VisibleSurface->Blit_From(screen_rect, *AlternateSurface, whole_rect, false, true);
+						AlternateSurface->Unlock();
+						VisibleSurface->Unlock();
+#if defined(YR_X64_DX11)
+					}
+#endif
 
 					ArrayList<HWND> children;
 					EnumChildWindows(window, (WNDENUMPROC)ODAddWindowToList, (LPARAM)&children);
@@ -6608,11 +6616,17 @@ LRESULT CALLBACK OwnerDraw::DefaultHandler(HWND window, UINT message, WPARAM wpa
 						FUN_0072AA10(&rect2, -1, -1);
 						FUN_0072AA10(&screen_rect, -1, -1);
 					}
-					VisibleSurface->Lock();
-					AlternateSurface->Lock();
-					VisibleSurface->Blit_From(screen_rect, *AlternateSurface, rect2, false, true);
-					AlternateSurface->Unlock();
-					VisibleSurface->Unlock();
+#if defined(YR_X64_DX11)
+					if (!YR::Display::Menu_Backdrop_Ready(WS_Top_Window())) {
+#endif
+						VisibleSurface->Lock();
+						AlternateSurface->Lock();
+						VisibleSurface->Blit_From(screen_rect, *AlternateSurface, rect2, false, true);
+						AlternateSurface->Unlock();
+						VisibleSurface->Unlock();
+#if defined(YR_X64_DX11)
+					}
+#endif
 				}
 			}
 
@@ -10807,6 +10821,41 @@ ConvertClass * FUN_0072AFF0(void);
 ConvertClass * FUN_0072B010(void);
 ConvertClass * FUN_0072B030(void);
 
+#if defined(YR_X64_DX11)
+extern SHPStruct *DAT_00B0FA74, *DAT_00B0FA38, *DAT_00B0FAE8, *DAT_00B0FA54;
+extern Rect *DAT_00B0FC24, *DAT_00B0FC2C;
+ConvertClass *FUN_0072E2A0(void);
+
+static bool Try_Main_Menu_Backdrop(HWND window, const OwnerDraw::WinData &data, const Rect &area)
+{
+	using namespace YR::Display;
+	if (data.DialogID != IDD_MAIN_MENU || data.LayoutBand != 1 || data.HasTopPanelAnimation
+		|| data.HasButtonAnimation || data.HasMainScreenAnimation || !Game_Menu_Enabled()
+		|| !GameInFocus || ScenarioActive || !VisibleSurface || !AlternateSurface || Session.FUN_0069BBE0()
+		|| !static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()
+		|| !FUN_0072E260() || window != WS_Top_Window() || !IsWindowVisible(window) || Is_Web_Browser_Visible()
+		|| area.X || area.Y || area.Width != VideoModeWidth || area.Height != VideoModeHeight) return false;
+	// Never cover a software movie with an opaque retained menu. Its first
+	// successful YUV upload invalidates the parent to enable this path.
+	const auto *movie = Find_Data(GetDlgItem(window, 0x71a));
+	if (movie && movie->StaticMovieHandle && !Menu_Movie_Ready(window)) return false;
+	// Draw mode changes toggle the empty slot artwork independently of
+	// WM_WINDOWPOSCHANGED. Retain the bit only while this layer exists.
+	static bool emptyRows;
+	if (Menu_Backdrop_Ready(window) && emptyRows == (data.Unknown_0D4 != 0)) return true;
+	emptyRows = data.Unknown_0D4 != 0;
+	const bool compact = VideoModeWidth == 640;
+	const MenuBackdrop art{FUN_0072E280(), FUN_0072E2A0(), OwnerDraw::GetSmallButtonAnimConvert(),
+		data.StaticShapeDrawer, DAT_00B0FAF8, DAT_00B0FA74, OwnerDraw::SmallButtonAnimShape,
+		DAT_00B0FA38, compact ? DAT_00B0FAE8 : DAT_00B0FA54,
+		compact ? data.DialogBackground : data.DialogBackgroundEx, *DAT_00B0FC20, *DAT_00B0FC24,
+		*DAT_00B0FC10, *DAT_00B0FC28, *DAT_00B0FC2C, *DAT_00B0FC1C, DAT_00B0FA20, data.Unknown_0D4 != 0};
+	return Try_Menu_Paint(window, window, AlternateSurface, [&](MenuPaint &paint) {
+		art.Build(paint, {area.Width, area.Height});
+	}, MenuPlane::Backdrop);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00621E90
 void __fastcall OwnerDraw::Paint(HWND window)
 {
@@ -10830,6 +10879,10 @@ void __fastcall OwnerDraw::Paint(HWND window)
 	}
 
 	if (entry->paintDisabled == 0) {
+#if defined(YR_X64_DX11)
+		if (Try_Main_Menu_Backdrop(window, *entry, rFull)) return;
+		if (YR::Display::Menu_Backdrop_Ready(window)) YR::Display::Remove_Game_Menu_Item(window);
+#endif
 		Surface * surf = entry->cachedSurface;
 		if (!surf) {
 			surf = new BSurface(rcClient.right, rcClient.bottom, 2);
@@ -12768,6 +12821,11 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 			surf->Blit_From(dst_rect, *AlternateSurface, src_rect);
 		}
 		Get_Display_Rect(window, &text_rect);
+#if defined(YR_X64_DX11)
+		if (data->StaticFillBackground && YR::Display::Menu_Backdrop_Ready(GetParent(window))) {
+			YR::Display::Fail_Menu_Backdrop(GetParent(window));
+		}
+#endif
 		if (data->StaticFillBackground) {
 			Rect rect(text_rect.left, text_rect.top, text_rect.right - text_rect.left, text_rect.bottom - text_rect.top);
 			AlternateSurface->Fill_Rect(rect, DSurface::Build_Hicolor_Pixel(GetRValue(data->StaticFillColor), (unsigned char)(data->StaticFillColor >> 8), GetBValue(data->StaticFillColor)));
@@ -12850,6 +12908,11 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 					RECT crect;
 					GetClientRect(window, &crect);
 					Rect src_rect(crect.left, crect.top, crect.right - crect.left, crect.bottom - crect.top);
+#if defined(YR_X64_DX11)
+					const HWND menu = GetParent(window);
+					if (pcx && YR::Display::Menu_Backdrop_Ready(menu)) YR::Display::Fail_Menu_Backdrop(menu);
+					if (!YR::Display::Menu_Backdrop_Ready(menu))
+#endif
 					AlternateSurface->Blit_From(dst_rect, *data->cachedSurface, src_rect);
 					if (pcx) {
 						Surface *image = data->image;
@@ -12906,8 +12969,9 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 							int frame = data->StaticCurrentFrame;
 #if defined(YR_X64_DX11)
 							if (!drawer || !Try_Draw_Menu_Decoration(window, *shapes, *drawer, frame, point, dst_rect)) {
+								YR::Display::Fail_Menu_Backdrop(menu);
 								YR::Display::Remove_Game_Menu_Item(window);
-								Draw_Shape(*AlternateSurface, *drawer, (ShapeSet const *)shapes, frame, point, bounds, SHAPE_WIN_REL);
+								if (drawer) Draw_Shape(*AlternateSurface, *drawer, (ShapeSet const *)shapes, frame, point, bounds, SHAPE_WIN_REL);
 							}
 #else
 							Draw_Shape(*AlternateSurface, *drawer, (ShapeSet const *)shapes, frame, point, bounds, SHAPE_WIN_REL);

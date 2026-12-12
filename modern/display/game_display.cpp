@@ -67,6 +67,7 @@ struct GameDisplay {
     HRESULT lastCursorFailure = S_OK;
     unsigned tracedMenuItems = 0;
     SIZE menuBase{};
+    HWND fallbackDialog{};
     bool presented = false;
     bool gpuMenu = false;
 
@@ -193,6 +194,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                     const HWND menu = Active_Game_Menu(occlusion);
                     if (menu && game.presenter.Get_Device(device, renderContext)) {
                         auto& movie = game.movie;
+                        menuDrawn = game.menu.Draw_Backdrop(*renderContext, menu, client, logical, occlusion);
                         if (menu == movie.dialog && IsWindowVisible(movie.control)
                             && movie.layer.Draw(*renderContext, client, logical, occlusion) && !movie.traced) {
                             Trace_Startup("DX11 menu movie", S_OK);
@@ -211,7 +213,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                             game.tracedPanels |= drawn;
                         }
                         if (menu == game.menu.Owner()) {
-                            menuDrawn = game.menu.Draw(*renderContext, menu, client, logical, occlusion);
+                            menuDrawn |= game.menu.Draw(*renderContext, menu, client, logical, occlusion);
                         }
                     }
                 }
@@ -249,6 +251,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
         game.page = {};
         game.panels = {};
         game.menuBase = {};
+        game.fallbackDialog = nullptr;
         game.menu = {};
         result = Initialize_Presenter(game.presenter, window);
         if (result == S_OK && menu && IsWindowVisible(menu)) {
@@ -281,6 +284,9 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
     }
     if ((menuDrawn & MenuPaintDrawn) && !(game.tracedMenuItems & MenuPaintDrawn)) {
         Trace_Startup("DX11 menu controls", result);
+    }
+    if ((menuDrawn & MenuBackdropDrawn) && !(game.tracedMenuItems & MenuBackdropDrawn)) {
+        Trace_Startup("DX11 main menu backdrop", result);
     }
     game.tracedMenuItems |= menuDrawn;
     if (!game.presented && result == S_OK) {
@@ -489,11 +495,13 @@ bool Try_Upload_Menu_Movie(BinkInfo* movie, int x, int y)
     if (control && IsWindowVisible(control) && LegacyBink::Frame_Planes(movie, frame)
         && display.presenter.Get_Device(device, context)
         && layer.layer.Upload(*device, *context, frame, {x, y})) {
+        if (layer.dialog != dialog && !display.menu.Has_Backdrop(dialog)) InvalidateRect(dialog, nullptr, FALSE);
         layer.dialog = dialog;
         layer.control = control;
         Request_Cursor_Present();
         return true;
     }
+    if (layer.dialog && display.menu.Has_Backdrop(layer.dialog)) Fail_Menu_Backdrop(layer.dialog);
     layer.dialog = nullptr;
     return false;
 }
@@ -552,11 +560,30 @@ bool Set_Menu_Decoration(HWND dialog, HWND control, RECT area, const std::uint8_
         && display.menu.Set_Decoration(*context, dialog, control, area, indices, palette);
 }
 
+bool Menu_Backdrop_Ready(HWND dialog) noexcept
+{
+    return display.menu.Has_Backdrop(dialog);
+}
+
+bool Menu_Movie_Ready(HWND dialog) noexcept
+{
+    return dialog && display.movie.dialog == dialog;
+}
+
+void Fail_Menu_Backdrop(HWND dialog) noexcept
+{
+    if (!dialog || !display.menu.Has_Backdrop(dialog)) return;
+    display.fallbackDialog = dialog;
+    display.menu.Remove(dialog);
+    RedrawWindow(dialog, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
 bool Set_Menu_Paint(HWND dialog, HWND window, const MenuPaint& paint, MenuPlane plane)
 {
     ID3D11Device* device;
     ID3D11DeviceContext* context;
-    if (!display.gpuMenu || !display.presenter.Get_Device(device, context)
+    if (!display.gpuMenu || (plane == MenuPlane::Backdrop && dialog == display.fallbackDialog)
+        || !display.presenter.Get_Device(device, context)
         || !display.menu.Set_Paint(*context, dialog, window, paint, plane)) return false;
     Request_Cursor_Present();
     return true;
@@ -564,6 +591,7 @@ bool Set_Menu_Paint(HWND dialog, HWND window, const MenuPaint& paint, MenuPlane 
 
 void Remove_Game_Menu_Item(HWND window) noexcept
 {
+    if (window == display.fallbackDialog) display.fallbackDialog = nullptr;
     if (!display.gpuMenu) return;
     const bool panel = display.panels.Remove(window);
     if (display.menu.Remove(window) || panel) Request_Cursor_Present();
@@ -651,6 +679,7 @@ void Stop_Game_Display() noexcept
     display.lastCursorFailure = S_OK;
     display.tracedMenuItems = 0;
     display.menuBase = {};
+    display.fallbackDialog = nullptr;
     display.presented = false;
     display.gpuMenu = false;
     framePending.store(false, std::memory_order_relaxed);

@@ -4,6 +4,7 @@
 #include "ccfile.h"
 #include "draw.h"
 #include "game/menu_shapes.h"
+#include "_surface.h"
 #include "cd.h"
 #include "dsurface.h"
 #include "ini.h"
@@ -16,6 +17,21 @@
 #include <string>
 
 extern const char Keys[];
+extern int VideoModeWidth, VideoModeHeight, DAT_00B0FA20;
+extern bool DAT_00B0FBE0;
+extern SHPStruct *DAT_00B0FAF8, *DAT_00B0FA74, *DAT_00B0FA38, *DAT_00B0FAE8, *DAT_00B0FA54;
+extern SHPStruct *DAT_00B0FB50, *DAT_00B0FA04;
+extern Rect *DAT_00B0FC20, *DAT_00B0FC24, *DAT_00B0FC10, *DAT_00B0FC28, *DAT_00B0FC2C, *DAT_00B0FC1C;
+void Load_Interface_Shapes();
+void Load_Interface_Palettes();
+void __fastcall Layout_Interface_Art(int, int);
+void Free_Interface_Rects();
+void FUN_0072EF60();
+void FUN_0072F140();
+ConvertClass* FUN_0072E280();
+ConvertClass* FUN_0072E2A0();
+void __fastcall FUN_0072E450(Surface*, const Rect*, bool);
+void __fastcall FUN_0072E730(Surface*, const Rect*, ConvertClass*, SHPStruct*, SHPStruct*);
 extern bool GameInFocus;
 void __fastcall FUN_00623880(Surface*, Rect*, wchar_t*, int, BitFont*, unsigned, int*, int, int, int, int);
 void ODInitMasks();
@@ -25,6 +41,8 @@ void __fastcall ODDrawBevelDarken(const Rect&, Surface&, int, int);
 void ODDrawEdgeGlows(Surface&, const Rect&, BOOL, int, int, int, int, int);
 void ODDrawArrowBitmap(Surface*, const Rect&, BOOL, BOOL, bool);
 namespace OwnerDraw {
+extern SHPStruct* SmallButtonAnimShape;
+ConvertClass* GetSmallButtonAnimConvert();
 extern int DefaultBorderColor;
 extern int ScrollButtonBevelAlpha;
 int __fastcall PrintTextFixedLength(unsigned, BitFont*, const Rect&, const wchar_t*, int, int, int, Surface*, int);
@@ -437,6 +455,52 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
     Check(layer.Remove(volume) && !layer.Has_Items(), "remove menu paint");
     std::printf("PASS text and edit software comparison, GAME.FNT Chinese indices %u %u\n",
         f.SymbolTable[0x4e2d], f.SymbolTable[0x6587]);
+    // Load the same neutral MIX art as Load_Interface_Art without creating
+    // another set of archives. Call the original layout and both CPU passes.
+    const auto oldWidth = VideoModeWidth, oldHeight = VideoModeHeight;
+    auto* oldSurface = AlternateSurface;
+    AlternateSurface = reference.get();
+    Load_Interface_Shapes();
+    Load_Interface_Palettes();
+    DAT_00B0FBE0 = true;
+    for (SIZE size : {SIZE{640, 480}, SIZE{800, 600}, SIZE{1024, 768}}) {
+        VideoModeWidth = size.cx;
+        VideoModeHeight = size.cy;
+        Layout_Interface_Art(size.cx, size.cy);
+        std::unique_ptr<DSurface> screen(DSurface::Create_Memory_Surface(size.cx, size.cy));
+        const Rect area(0, 0, size.cx, size.cy);
+        const bool compact = size.cx == 640;
+        base.assign(size.cx * size.cy, BaseColor);
+        Check(screen && SUCCEEDED(frame.Upload(device, context, {base.data(), unsigned(size.cx), unsigned(size.cy),
+            unsigned(size.cx * 2)})), "menu base upload");
+        for (bool empty : {false, true}) {
+            const MenuBackdrop art{FUN_0072E280(), FUN_0072E2A0(), OwnerDraw::GetSmallButtonAnimConvert(),
+                FUN_0072E280(), DAT_00B0FAF8, DAT_00B0FA74, OwnerDraw::SmallButtonAnimShape, DAT_00B0FA38,
+                compact ? DAT_00B0FAE8 : DAT_00B0FA54, compact ? DAT_00B0FB50 : DAT_00B0FA04,
+                *DAT_00B0FC20, *DAT_00B0FC24, *DAT_00B0FC10, *DAT_00B0FC28, *DAT_00B0FC2C, *DAT_00B0FC1C,
+                DAT_00B0FA20, empty};
+            paint.Reset();
+            art.Build(paint, size);
+            Check(layer.Set_Paint(context, settings, settings, paint, MenuPlane::Backdrop), "menu backdrop");
+            Check(screen->Fill(0), "clear background");
+            FUN_0072E450(screen.get(), &area, !empty);
+            FUN_0072E730(screen.get(), &area, FUN_0072E280(), DAT_00B0FB50, DAT_00B0FA04);
+            const auto* pixels = static_cast<const std::uint16_t*>(screen->Lock());
+            const int stride = screen->Stride() / 2;
+            ComparePixels(device, context, frame, layer, size, empty ? SIZE{1333, 735} : size, settings,
+                empty ? covered : clear, MenuBackdropDrawn, [&](POINT p) { return pixels[p.y * stride + p.x]; });
+            screen->Unlock();
+        }
+        Check(layer.Remove(settings) && !layer.Has_Backdrop(settings), "release main backdrop");
+        Free_Interface_Rects();
+    }
+    FUN_0072EF60();
+    FUN_0072F140();
+    DAT_00B0FBE0 = false;
+    VideoModeWidth = oldWidth;
+    VideoModeHeight = oldHeight;
+    AlternateSurface = oldSurface;
+    std::puts("PASS main menu backdrop, original 640, 800 and centered 1024 layouts");
     BitText::Instance = nullptr;
     std::puts("PASS original settings resources and software renderer, 26 track states");
 }

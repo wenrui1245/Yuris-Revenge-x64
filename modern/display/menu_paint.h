@@ -8,7 +8,7 @@
 
 namespace YR::Display {
 
-enum class MenuPlane : unsigned { Control, Drop, Tooltip };
+enum class MenuPlane : unsigned { Control, Drop, Tooltip, Backdrop };
 
 // One ordered list per WM_PAINT. Rectangles are half-open in logical pixels.
 // Keep FNT rows packed, including any padding. No font or surface pointers
@@ -127,6 +127,10 @@ struct MenuCapture {
 };
 
 inline constexpr unsigned MenuPaintDrawn = 1u << 12;
+inline constexpr unsigned MenuBackdropDrawn = 1u << 13;
+bool Menu_Backdrop_Ready(HWND dialog) noexcept;
+bool Menu_Movie_Ready(HWND dialog) noexcept;
+void Fail_Menu_Backdrop(HWND dialog) noexcept;
 bool Set_Menu_Paint(HWND dialog, HWND window, const MenuPaint& paint, MenuPlane plane);
 
 } // namespace YR::Display

@@ -79,6 +79,38 @@ inline void Menu_Shape(MenuPaint& paint, const SHPStruct* shape, ConvertClass* d
     art.Draw(paint, at, clip);
 }
 
+struct MenuBackdrop {
+    ConvertClass *shell, *side, *button, *screen;
+    const SHPStruct *top, *panel, *empty, *foot, *lower, *main;
+    Rect title, panelRow, buttonRow, bottom, strip, background;
+    int rows;
+    bool emptyRows;
+
+    void Build(MenuPaint& paint, SIZE size) const
+    {
+        if (rows <= 0 || rows > 32) {
+            paint.failed = true;
+            return;
+        }
+        const RECT clip{0, 0, size.cx > 800 ? 800 + (size.cx - 800) / 2 : size.cx,
+            size.cy > 600 ? 600 + (size.cy - 600) / 2 : size.cy};
+        paint.Fill({0, 0, size.cx, size.cy}, 0);
+        Menu_Shape(paint, top, shell, 0, title.Top_Left(), clip);
+        auto repeat = [&](const SHPStruct* image, ConvertClass* drawer, int index, const Rect& row) {
+            MenuShapeFrame frame;
+            frame.Load(paint, image, drawer, index);
+            // The source is shared, but every row has a distinct target.
+            // Rebuild only on dialog creation, layout or device changes.
+            for (int i = 0; i < rows; ++i) frame.Draw(paint, {row.X, row.Y + i * row.Height}, clip);
+        };
+        repeat(panel, side, 0, panelRow);
+        if (emptyRows) repeat(empty, button, 10, buttonRow);
+        Menu_Shape(paint, foot, shell, 0, bottom.Top_Left(), clip);
+        Menu_Shape(paint, lower, shell, 0, strip.Top_Left(), clip);
+        Menu_Shape(paint, main, screen, 0, background.Top_Left(), clip);
+    }
+};
+
 // The main menu slides only the button rows. Partly transparent phases
 // accumulate, including the lead-in steps which are never presented. Each
 // distinct SHP frame is decoded once for this transition. Keep at most one

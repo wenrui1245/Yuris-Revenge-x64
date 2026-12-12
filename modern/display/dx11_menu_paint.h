@@ -29,7 +29,7 @@ class Dx11MenuPaint {
     static_assert(sizeof(Geometry) == 64);
 
     std::unordered_map<HWND, Batch> batches;
-    Chain controls[3]{};
+    Chain controls[4]{};
     Ptr<ID3D11VertexShader> vertex;
     Ptr<ID3D11PixelShader> pixel;
     Ptr<ID3D11Buffer> geometry;
@@ -63,10 +63,11 @@ class Dx11MenuPaint {
 
 public:
     bool Empty() const noexcept { return batches.empty(); }
+    bool Has_Backdrop() const noexcept { return controls[3].head != nullptr; }
     void Clear() noexcept
     {
         batches.clear();
-        controls[0] = controls[1] = controls[2] = {};
+        controls[0] = controls[1] = controls[2] = controls[3] = {};
     }
 
     bool Remove(HWND window) noexcept
@@ -80,7 +81,7 @@ public:
 
     bool Set(ID3D11DeviceContext& context, HWND window, const MenuPaint& paint, MenuPlane plane)
     {
-        if (!window || paint.failed || unsigned(plane) > 2 || paint.quads.size() > MenuPaint::MaxQuads
+        if (!window || paint.failed || unsigned(plane) > 3 || paint.quads.size() > MenuPaint::MaxQuads
             || paint.bytes.size() > MenuPaint::MaxBytes) return false;
         if (paint.quads.empty()) {
             Remove(window);
@@ -133,9 +134,10 @@ public:
         return true;
     }
 
-    unsigned Draw(ID3D11DeviceContext& context, SIZE logical, RECT viewport, const RECT (&cover)[2]) const
+    unsigned Draw(ID3D11DeviceContext& context, SIZE logical, RECT viewport, const RECT (&cover)[2],
+        bool backdrop = false) const
     {
-        if (Empty()) return 0;
+        if (backdrop ? !Has_Backdrop() : (!controls[0].head && !controls[1].head && !controls[2].head)) return 0;
         Ptr<ID3D11VertexShader> restore;
         context.VSGetShader(restore.GetAddressOf(), nullptr, nullptr);
         context.VSSetShader(vertex.Get(), nullptr, 0);
@@ -149,7 +151,7 @@ public:
         // each paint to combine the draws would also require a full UI walk.
         auto draw = [&](unsigned plane) {
             if (!controls[plane].head) return;
-            g.plane = plane;
+            g.plane = backdrop ? 0 : plane;
             context.UpdateSubresource(geometry.Get(), 0, nullptr, &g, 0, 0);
             for (auto* b = controls[plane].head; b; b = b->next) {
                 context.VSSetShaderResources(0, 1, b->view.GetAddressOf());
@@ -157,9 +159,12 @@ public:
                 context.DrawInstanced(6, b->count, 0, 0);
             }
         };
-        draw(0);
-        draw(1);
-        draw(2);
+        if (backdrop) draw(3);
+        else {
+            draw(0);
+            draw(1);
+            draw(2);
+        }
         ID3D11ShaderResourceView* noView{};
         ID3D11Buffer* noBuffer{};
         context.VSSetShaderResources(0, 1, &noView);
@@ -167,7 +172,7 @@ public:
         context.VSSetConstantBuffers(0, 1, &noBuffer);
         context.PSSetConstantBuffers(0, 1, &noBuffer);
         context.VSSetShader(restore.Get(), nullptr, 0);
-        return MenuPaintDrawn;
+        return backdrop ? MenuBackdropDrawn : MenuPaintDrawn;
     }
 
 private:

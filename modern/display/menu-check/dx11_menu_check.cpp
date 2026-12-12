@@ -79,7 +79,8 @@ void ComparePixels(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Frame
     ComPtr<ID3D11Texture2D> readback;
     Check(SUCCEEDED(device.CreateTexture2D(&desc, nullptr, readback.GetAddressOf())), "create readback");
     Check(frame.Draw(context, *view.Get(), desc.Width, desc.Height), "draw base");
-    Check(layer.Draw(context, menu, client, logical, occlusion) == mask, "draw layer");
+    const unsigned backdrop = layer.Draw_Backdrop(context, menu, client, logical, occlusion);
+    Check((backdrop | layer.Draw(context, menu, client, logical, occlusion)) == mask, "draw layer");
     context.OMSetRenderTargets(0, nullptr, nullptr);
     context.CopyResource(readback.Get(), target.Get());
     D3D11_MAPPED_SUBRESOURCE mapped{};

@@ -751,6 +751,10 @@ void Tactical::Render_Buildings(Rect const & xpanrect, Rect const & ypanrect, bo
 // FUNCTION: GAMEMD 0x006D3AC0
 void Tactical::Render_Terrain(Rect const & xpanrect, Rect const & ypanrect, bool fullredraw)
 {
+#if defined(YR_X64_DX11)
+	// Static terrain objects draw into the tile layer before tile shadows and buildings.
+	YR::Display::SpriteBatchScope sprites(TileSurface);
+#endif
 	if (CellRedrawCount > 0) {
 		for (int i = 0; i < CellRedrawCount; i++) {
 			Coord coord = Coord_Whole(Coord(CellRedraw[i]->Fetch_CellID()));
@@ -2478,6 +2482,9 @@ void Tactical::Draw_Objects(bool forced)
 								continue;
 							}
 							obj->IsVisible = true;
+#if defined(YR_X64_DX11)
+							YR::Display::SpriteBatchScope sprites(LogicalSurface);
+#endif
 							obj->Render(TacticalRect, forced, false);
 						}
 					}

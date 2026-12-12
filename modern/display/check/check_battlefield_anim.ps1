@@ -4,7 +4,9 @@ param(
     [Parameter(Mandatory)][string]$BuildDirectory,
     [Parameter(Mandatory)][string]$OutputDirectory,
     # An object snapshot can use link metadata from an equivalent x64 configuration.
-    [string]$LinkMetadataDirectory = $BuildDirectory
+    [string]$LinkMetadataDirectory = $BuildDirectory,
+    [ValidateSet('battlefield_anim_check', 'terrain_sprite_check')]
+    [string]$Fixture = 'battlefield_anim_check'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,11 +21,11 @@ $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/D
     '/DYR_MODERN_BUILD', '/DYR_X64_DX11', '/DNO_BLOWFISH_DLL', '/D_CRT_SECURE_NO_WARNINGS',
     '/D_CRT_NONSTDC_NO_WARNINGS', '/Zc:strictStrings-',
     "/I$build/legacy-headers", "/I$build/legacy-headers/vqalib", "/I$repo/modern")
-$fixture = Join-Path $output 'battlefield_anim_check.obj'
+$fixtureObject = Join-Path $output "$Fixture.obj"
 $tactical = Join-Path $output 'tactical.obj'
 $blit = Join-Path $output 'blit.obj'
-& cl.exe @flags "/Fo$fixture" (Join-Path $PSScriptRoot 'battlefield_anim_check.cpp')
-if ($LASTEXITCODE) { throw 'Battlefield animation fixture compilation failed.' }
+& cl.exe @flags "/Fo$fixtureObject" (Join-Path $PSScriptRoot "$Fixture.cpp")
+if ($LASTEXITCODE) { throw "$Fixture compilation failed." }
 & cl.exe @flags "/Fo$tactical" "$repo/src/tactical.cpp"
 if ($LASTEXITCODE) { throw 'Production tactical compilation failed.' }
 & cl.exe @flags "/Fo$blit" "$repo/src/blit.cpp"
@@ -39,16 +41,16 @@ $inputs = foreach ($object in $objects) {
 }
 . (Join-Path $repo 'modern/game/x64_regression_dependencies.ps1')
 $dependencies = Get-X64RegressionDependencies (Resolve-Path -LiteralPath $LinkMetadataDirectory).Path
-$exe = Join-Path $output 'battlefield_anim_check.exe'
+$exe = Join-Path $output "$Fixture.exe"
 $response = Join-Path $output 'link.rsp'
 $arguments = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO',
-    ('/OUT:"' + $exe + '"'), ('"' + $fixture + '"'), ('"' + $tactical + '"'), ('"' + $blit + '"')) +
+    ('/OUT:"' + $exe + '"'), ('"' + $fixtureObject + '"'), ('"' + $tactical + '"'), ('"' + $blit + '"')) +
     $inputs + @('"' + "$build/Release/yr_modern_core.lib" + '"') + $dependencies.Libraries
 [IO.File]::WriteAllLines($response, $arguments, [Text.Encoding]::Unicode)
 & link.exe "@$response"
-if ($LASTEXITCODE) { throw 'Battlefield animation fixture link failed.' }
+if ($LASTEXITCODE) { throw "$Fixture link failed." }
 foreach ($device in 'warp', 'hardware') {
     Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory @($device)
     if ($device -eq 'hardware' -and $LASTEXITCODE -eq 77) { continue }
-    if ($LASTEXITCODE) { throw "Battlefield animation regression failed on $device (exit $LASTEXITCODE)." }
+    if ($LASTEXITCODE) { throw "$Fixture failed on $device (exit $LASTEXITCODE)." }
 }

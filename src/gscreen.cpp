@@ -80,6 +80,7 @@ static void Draw_Release_Note(const wchar_t *text)
 #include "bench.hh"
 #if defined(YR_X64_DX11)
 #include "game/gpu_sprite_batch.h"
+#include "game/gpu_chrono.h"
 #include "globals.h"
 #endif
 
@@ -234,8 +235,9 @@ void GScreenClass::Render(void)
 {
 #if defined(YR_X64_DX11)
 	const bool drawTactical = !FUN_0053BAE0();
-	YR::Display::SpriteFrameScope frame(GameActive && ScenarioActive && TacticalActive
-		&& !DAT_00A9FA94 && drawTactical);
+	// The nested chrono capture draws the new world without presenting it.
+	// Transition frames still need the ordered scene queue for later UI draws.
+	YR::Display::SpriteFrameScope frame(GameActive && ScenarioActive && TacticalActive);
 #endif
 	Surface * oldpage = LogicalSurface;
 	LogicalSurface = CompositeSurface;
@@ -259,6 +261,10 @@ void GScreenClass::Render(void)
 		TacticalMap->Render(CompositeSurface, redraw, DRAW_PASS_BACKGROUND);
 		Draw_It(complete);
 		TacticalMap->Render(CompositeSurface, redraw, DRAW_PASS_FOREGROUND);
+#if defined(YR_X64_DX11)
+	} else {
+		YR::Display::Draw_Chrono(*CompositeSurface, TacticalRect);
+#endif
 	}
 
 	if (SidebarClass::IsToEraseSidebarMouse && !Debug_Map) {

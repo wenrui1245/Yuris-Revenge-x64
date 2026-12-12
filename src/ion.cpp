@@ -50,6 +50,10 @@
 #include "cast.h"
 #include "lightstorm.h"
 #include "chronoscreen.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_chrono.h"
+extern int DAT_007F5BFC;
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "super.h"
 #include "suprtype.h"
@@ -201,6 +205,9 @@ int Frames(AnimClass const *anim)
 #endif
 void IonStormClass::Init(void)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::Reset_Chrono();
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	AresPowers::StormIndex = AresPowers::DominatorIndex = AresPowers::FlashIndex = -1;
 	AresPowers::DominatorDelay = 0;
@@ -316,6 +323,12 @@ HRESULT IonStormClass::Save(IStream * stream)
 // FUNCTION: GAMEMD 0x00539AE0
 HRESULT IonStormClass::Load(IStream * stream)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::Reset_Chrono();
+	delete DAT_00A9FA9C;
+	DAT_00A9FA9C = nullptr;
+	DAT_00A9FAB0 = DAT_00A9FA98 = 0;
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	int powers[4];
 	ULONG size = 0;
@@ -1149,6 +1162,9 @@ void FUN_0053B560(void)
 		}
 		break;
 	case 2:
+#if defined(YR_X64_DX11)
+		if (!YR::Display::Set_Chrono_White())
+#endif
 		CompositeSurface->Fill_Rect(TacticalRect, TacticalRect, DSurface::Build_Hicolor_Pixel(255, 255, 255));
 		DAT_00A9FA98--;
 		if (DAT_00A9FA98 == 1) {
@@ -1162,8 +1178,21 @@ void FUN_0053B560(void)
 			DAT_00A9FAB0 = 0;
 			DAT_00A9FA94 = true;
 			Map.Render();
+#if defined(YR_X64_DX11)
+			const bool frozen = YR::Display::Freeze_Chrono(*CompositeSurface, DAT_007F5BFC);
+			if (!frozen) {
+				YR::Display::Flush_Sprite_Batch();
+				YR::Display::Reset_Chrono();
+			} else {
+				// The last hold tick is still white. Phase 3 starts next tick.
+				YR::Display::Set_Chrono_White();
+			}
+#endif
 			DAT_00A9FA94 = false;
 			CompositeSurface = DAT_00A9FAAC;
+#if defined(YR_X64_DX11)
+			if (!frozen) CompositeSurface->Fill_Rect(TacticalRect, TacticalRect, 0xffff);
+#endif
 			DAT_00A9FA98 = DAT_00A9FAA8;
 			DAT_00A9FAB0 = 3;
 			FUN_007518C0(true);
@@ -1185,6 +1214,9 @@ void FUN_0053B560(void)
 				Unlock_Scenario_Input();
 			}
 			DAT_00A9FAB0 = 0;
+#if defined(YR_X64_DX11)
+			if (!YR::Display::Restore_Chrono(*CompositeSurface))
+#endif
 			CompositeSurface->Blit_From(*DAT_00A9FA9C, false, true);
 			FUN_0053BB80();
 			Map.Flag_To_Redraw(GS_REDRAW_ALL);
@@ -1206,6 +1238,9 @@ void __fastcall FUN_0053B780(DSurface * surface)
 	int height = surface->Get_Height();
 	int pad = (surface->Stride() - width * 2) / 2;
 	height -= DAT_007F5BFC;
+#if defined(YR_X64_DX11)
+	if (YR::Display::Try_Queue_White_Blend(*surface, height, DAT_00A9FA98 * 255 / DAT_00A9FAA8)) return;
+#endif
 	void * buffer = surface->Lock(Point2D(0, 0));
 	unsigned short alpha = DAT_00A9FA98 * 255 / DAT_00A9FAA8;
 	switch (DSurface::Get_Primary_Color_Mode()) {
@@ -1301,6 +1336,10 @@ void FUN_0053BAF0(void)
 		DAT_00A9FA9C = NULL;
 	}
 	DAT_00A9FA9C = new DSurface(CompositeSurface->Get_Width(), CompositeSurface->Get_Height(), true, false);
+#if defined(YR_X64_DX11)
+	YR::Display::Reset_Chrono();
+	if (!YR::Display::Freeze_Chrono(*CompositeSurface, DAT_007F5BFC))
+#endif
 	DAT_00A9FA9C->Blit_From(*CompositeSurface, false, true);
 	DAT_00A9FAA0 = 0;
 	DAT_00A9FAA4 = 0;
@@ -1309,6 +1348,9 @@ void FUN_0053BAF0(void)
 // FUNCTION: GAMEMD 0x0053BB80
 void FUN_0053BB80(void)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::Reset_Chrono();
+#endif
 	if (DAT_00A9FA9C != NULL) {
 		delete DAT_00A9FA9C;
 	}
@@ -1326,10 +1368,23 @@ void __fastcall FUN_0053BBA0(bool forward)
 	int bytes_per_pixel = DAT_00A9FA9C->Bytes_Per_Pixel();
 	int source_stride = DAT_00A9FA9C->Stride() / bytes_per_pixel;
 	int dest_pad = (CompositeSurface->Stride() - width * bytes_per_pixel) / bytes_per_pixel;
+#if defined(YR_X64_DX11)
+	// Retain the accumulated binary32 rounding at each step. A triangular
+	// closed form changes table indices at pixel boundaries.
+	DAT_00A9FAA4 = DAT_00A9FAA0 = 0.0f;
+	const int step = forward ? DAT_00A9FA98 : DAT_00A9FAA8 - DAT_00A9FA98;
+	for (int i = 0; i < step; ++i) {
+		DAT_00A9FAA4 += 0.002;
+		DAT_00A9FAA0 += DAT_00A9FAA4;
+	}
+	const unsigned short alpha = static_cast<unsigned short>(step * 255LL / DAT_00A9FAA8);
+	if (YR::Display::Set_Chrono_Rotation(DAT_00A9FAA0, alpha)) return;
+#endif
 	unsigned short * dest = (unsigned short *)CompositeSurface->Lock(Point2D(0, 0));
 	unsigned short const * source = (unsigned short const *)DAT_00A9FA9C->Lock(Point2D(0, 0));
 
 	if (dest != NULL && source != NULL) {
+#if !defined(YR_X64_DX11)
 		DAT_00A9FAA4 = 0.0f;
 		DAT_00A9FAA0 = 0.0f;
 		int step;
@@ -1343,6 +1398,7 @@ void __fastcall FUN_0053BBA0(bool forward)
 			DAT_00A9FAA0 += DAT_00A9FAA4;
 		}
 		unsigned short alpha = step * 255 / DAT_00A9FAA8;
+#endif
 
 		switch (DSurface::Get_Primary_Color_Mode()) {
 		case COLORMODE_565:

@@ -15,6 +15,9 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <bit>
+#include <cmath>
+#include <xmmintrin.h>
 #include <array>
 #include <cstdio>
 #include <cstring>
@@ -497,17 +500,19 @@ int CheckPublication(Device& owner)
     scene.color[(h - 1) * scene.stride + w - 1] = 0x1234;
     return check("packed RGB565 mismatch on last pixel", {2});
 }
+#include "dx11_chrono_game_check.inc"
 #endif
 
 #include "dx11_wave_check.inc"
 #include "dx11_ripple_check.inc"
+#include "dx11_chrono_check.inc"
 
 int CheckPlanes(Device& owner, D3D_DRIVER_TYPE driver)
 {
     Set_Native_Scene_Plane_Checks(CountUpload, AllowAllocation);
-    if (CheckWave(owner) || CheckRipple(owner)) return 1;
+    if (CheckWave(owner) || CheckRipple(owner) || CheckChrono(owner)) return 1;
 #ifdef YR_MODERN_BUILD
-    if (CheckPublication(owner)) return 1;
+    if (CheckPublication(owner) || CheckChronoGame(owner, driver)) return 1;
 #endif
     if (CheckDepthClear(owner) || CheckColorClear(owner) || CheckTerrainExtra(owner) || CheckAlphaSwitch(owner)) return 1;
     Dx11SpriteRaster raster;

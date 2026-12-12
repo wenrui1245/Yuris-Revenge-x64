@@ -2,6 +2,7 @@
 #include "always.h"
 #include "game/gpu_sprite_batch.h"
 #include "game/gpu_scene_effects.h"
+#include "game/gpu_chrono.h"
 #include "polygon.h"
 #include "game/gpu_shroud.h"
 
@@ -36,6 +37,7 @@
 #include <vector>
 
 extern HANDLE DAT_00B78168;
+extern "C" float sin_tab[];
 
 namespace YR::Display {
 namespace {
@@ -138,7 +140,9 @@ struct SpriteTables {
     std::vector<unsigned short> values;
 };
 
+struct FrozenScene;
 struct Batch {
+    std::shared_ptr<FrozenScene> chrono;
     const Surface* surface = nullptr;
     const Surface* terrainSurface = nullptr;
     bool frameActive = false;
@@ -156,6 +160,7 @@ struct Batch {
 };
 
 struct PublishedScene {
+    std::shared_ptr<FrozenScene> chrono;
     Surface* surface = nullptr;
     unsigned width = 0;
     unsigned height = 0;
@@ -351,6 +356,7 @@ bool Overlaps(const Coverage<FirstRow>& first, const Coverage<SecondRow>& second
 
 void Clear_Batch()
 {
+    batch.chrono.reset();
     batch.pending.clear();
     batch.rows.clear();
     batch.bytes.clear();
@@ -753,6 +759,8 @@ unsigned short Resolve_Color(const SpriteRasterCommand& command, const std::vect
     return static_cast<unsigned short>(color | command.tint);
 }
 
+#include "game/gpu_chrono_replay.inc"
+
 void Replay(const PendingDraw& pending)
 {
     const auto& command = pending.command;
@@ -781,6 +789,18 @@ void Replay(const PendingDraw& pending)
         Shroud_Read(Bounds(command));
     }
     auto* copy = pending.copy;
+    if (Is_Transition(command.mode)) {
+        const SpriteLockScope suppress(pending.dest, copy);
+        const auto paint = [&](Surface& target, Point2D at) {
+            if (auto* pixels = static_cast<unsigned short*>(target.Lock(at))) {
+                Replay_Transition(command, batch.chrono.get(), pixels, target.Stride() / 2);
+                target.Unlock();
+            }
+        };
+        paint(*pending.dest, {command.x, command.y});
+        if (copy) paint(*copy, {pending.copyX, pending.copyY});
+        return;
+    }
     if (Is_Scene_Effect(command.mode)) {
         const SpriteLockScope suppress(pending.dest, copy);
         auto* dest = static_cast<unsigned short*>(pending.dest->Lock({command.x, command.y}));
@@ -873,12 +893,16 @@ void Replay_Selected(std::size_t selected, const char* reason)
     Trace_Gpu_Path("replay_selected", reason, selected);
 }
 
-void Replay_Published(unsigned short* pixels, int pitch, const char* reason = "explicit")
+void Replay_Published(unsigned short* pixels, int pitch, const char* reason, PublishedScene& published)
 {
     Trace_Gpu_Path("replay_published", reason, published.commands.size());
     published.shroud.Replay(published.alpha, published.width);
     auto* bytes = reinterpret_cast<unsigned char*>(published.bytes.data());
     for (const auto& command : published.commands) {
+        if (Is_Transition(command.mode)) {
+            Replay_Transition(command, published.chrono.get(), pixels + command.y * pitch + command.x, pitch);
+            continue;
+        }
         if (Is_Scene_Effect(command.mode)) {
             Replay_Scene_Effect(command, published.rows, published.bytes, pixels + command.y * pitch + command.x,
                 pitch, [&](int x, int y) { return published.depth[(command.y + y) * published.width + command.x + x]; });
@@ -1113,6 +1137,7 @@ void Materialize_Published(const Surface* surface, const Coverage<Row>* region)
     const SpriteLockScope suppress(surface);
     if (auto* pixels = static_cast<unsigned short*>(surface->Lock())) {
         Replay_Published(pixels, surface->Stride() / 2, region ? "region" : "unbounded");
+        published.chrono.reset();
         surface->Unlock();
         // Published commands include the HUD. Retire this placement once,
         // or a subsequent lock would blend transparent overlays twice.
@@ -1204,11 +1229,13 @@ int Clear_Depth_Rows(RasterBufferAddress first, const Rect& planes)
     return static_cast<int>(clear / planes.Width);
 }
 
-void Publish(Surface* dest, const Rect& destRect, const Surface* source, const Rect& sourceRect, bool trackedColor)
+void Publish(Surface* dest, const Rect& destRect, const Surface* source, const Rect& sourceRect, bool trackedColor,
+    PublishedScene& published)
 {
     const bool retained = published.surface == dest && !published.commands.empty() &&
         published.width == static_cast<unsigned>(dest->Get_Width()) &&
         published.height == static_cast<unsigned>(dest->Get_Height());
+    published.chrono.reset();
     published.commands.clear();
     published.voxels.clear();
     published.projections.clear();
@@ -1324,6 +1351,10 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         }
         // Queued effect lines require a verified direct mapping for all accessed planes.
         if (Is_Depth_Line(command.mode)) continue;
+        if (Is_Transition(command.mode)) {
+            if (command.mode == SceneRasterMode::Chrono) published.chrono = batch.chrono;
+            continue;
+        }
         // Scene effects read the mapped depth without owning or modifying alpha.
         if (Is_Scene_Effect(command.mode)) continue;
         // Masked lines use the mapped scene alpha directly and never own a Z span.
@@ -1365,6 +1396,9 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
 }
 
 } // namespace
+
+static bool Can_Queue_Primitive(const Surface* dest);
+#include "game/gpu_chrono.inc"
 
 bool Shroud_Frame_Ready() noexcept
 {
@@ -1778,9 +1812,10 @@ void SpriteCopyScope::Commit()
     if (!tracksCopies) return;
     if (dest == VisibleSurface) {
         try {
-            Publish(dest, destRect, source, sourceRect, trackedColor);
+            Publish(dest, destRect, source, sourceRect, trackedColor, published);
             return;
         } catch (const std::bad_alloc&) {
+            published.chrono.reset();
             published.commands.clear();
             published.voxels.clear();
             published.projections.clear();
@@ -1844,7 +1879,8 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
             {frame.pixels, frame.pitch, published.depth,
                 mask ? std::span<const unsigned short>{} : std::span<const unsigned short>(published.alpha), changes, mask,
                 published.depthContent, published.World_Rect()},
-            published.commands.size() > published.hudStart ? sidebarCopy.Radar() : nullptr};
+            published.commands.size() > published.hudStart ? sidebarCopy.Radar() : nullptr,
+            published.chrono ? published.chrono->Resolve(presenter) : ChronoView{}};
         result = presenter.Submit_Sprite_Scene(input);
         if (result == S_OK) changes = {0, revision};
     } else {
@@ -1884,6 +1920,7 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
     const SpriteLockScope suppress(surface);
     if (auto* pixels = static_cast<unsigned short*>(surface->Lock())) {
         Replay_Published(pixels, surface->Stride() / 2, "submit_failed");
+        published.chrono.reset();
         for (unsigned y = 0; y < frame.height; ++y) {
             std::copy_n(pixels + y * (surface->Stride() / 2), frame.width,
                 published.fallback.data() + static_cast<std::size_t>(y) * frame.width);
@@ -1909,6 +1946,7 @@ void Forget_Sprite_Surface(const Surface* surface)
     if (guard && sidebarCopy.pass && sidebarCopy.pass->target == surface) Materialize_Sidebar_Copy();
     if (guard && published.surface == surface) {
         published.surface = nullptr;
+        published.chrono.reset();
         published.shroud.Reset();
         published.commands.clear();
         published.voxels.clear();

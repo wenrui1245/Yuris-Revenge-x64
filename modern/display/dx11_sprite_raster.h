@@ -53,8 +53,10 @@ enum class SceneRasterMode : unsigned {
     HudShade = 23, // Owner-draw black backdrop. Tint = 255 - alpha, one empty row.
     Wave = 0x400, // Ordered scene samples, read-only depth.
     Ripple = 0x401, // Mirrored ion-blast displacement mask.
+    Chrono = 0x402, // Rotation samples a frozen scene, never the prior transition frame.
     Radar = 0x403, // Retained terrain and visibility/house data, no scene depth access.
     RadarAlarm = 0x404, // One clipped gradient edge, endpoints in shadeOffset/paletteOffset.
+    WhiteBlend = 0x405, // In-place channel-wise fade toward white.
 };
 
 constexpr bool Is_Blend(SceneRasterMode mode)
@@ -170,6 +172,12 @@ struct NativeScenePlanes {
     ScenePlaneRect world{};
 };
 
+struct ChronoView {
+    ID3D11ShaderResourceView* source{}; // Packed color/depth, top down at the source width.
+    std::span<const float> sine; // The engine's immutable 10240-entry table, uploaded once per device.
+    unsigned width{}, height{};
+};
+
 struct SpriteRasterInput {
     unsigned width;
     unsigned height;
@@ -182,6 +190,7 @@ struct SpriteRasterInput {
     std::span<const VoxelProjectionInput> voxels{};
     NativeScenePlanes planes{}; // Alternative to packed pixels and 32-bit alpha.
     const RadarMap* radar{}; // Borrowed from the immutable sidebar placement.
+    ChronoView chrono{};
 };
 
 class Dx11SpriteRaster {

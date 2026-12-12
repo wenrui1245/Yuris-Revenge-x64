@@ -31,15 +31,34 @@ bool Read(Surface& source, Pixels& out)
     return true;
 }
 
-bool Render(ID3D11Device& device, ID3D11DeviceContext& context, Surface& visible, const Pixels& expected)
+bool Render(ID3D11Device& device, ID3D11DeviceContext& context, Surface& visible, const Pixels& expected,
+    const Pixels* expectedAlpha = nullptr, int top = 0)
 {
     SpriteLockScope inspect(&visible);
     const auto* pixels = visible.Lock();
     if (!pixels) return false;
     Dx11SpriteRaster raster;
+    auto* mask = published.shroud.Source();
     const SpriteRasterInput input{Width, Height, {}, {}, published.commands, published.rows,
         published.bytes, published.tables, {},
-        {pixels, static_cast<std::size_t>(visible.Stride()), published.depth, published.alpha}};
+        {pixels, static_cast<std::size_t>(visible.Stride()), published.depth,
+            mask ? std::span<const unsigned short>{} : published.alpha, {}, mask}};
+    if (input.commands.front().mode == SceneRasterMode::MaskedLine) {
+        auto bad = input;
+        auto command = input.commands.front();
+        auto slope = input.rows[command.firstRow];
+        command.firstRow = 0;
+        bad.commands = {&command, 1};
+        bad.rows = {&slope, 1};
+        command.depthWrite = 1;
+        bool rejected = !raster.Render(device, context, bad);
+        command.depthWrite = 0;
+        slope.pixelCount = 0;
+        if (!Check(rejected && !raster.Render(device, context, bad), "accepted invalid masked line")) {
+            visible.Unlock();
+            return false;
+        }
+    }
     auto* view = raster.Render(device, context, input);
     visible.Unlock();
     if (!Check(view != nullptr, "DX11 rejected the primitive commands")) return false;
@@ -61,9 +80,11 @@ bool Render(ID3D11Device& device, ID3D11DeviceContext& context, Surface& visible
     bool ok = true;
     for (std::size_t i = 0; i < expected.size(); ++i) {
         const auto pixel = static_cast<const unsigned*>(mapped.pData)[i];
-        if (pixel == (Z << 16 | expected[i]) && published.alpha[i] == 0) continue;
+        const unsigned depth = i / Width < top ? 0xffff : Z;
+        if (pixel == (depth << 16 | expected[i]) && (mask || published.alpha[i] ==
+            (expectedAlpha ? (*expectedAlpha)[i] : 0))) continue;
         std::fprintf(stderr, "bad RGB565/Z/alpha at %zu,%zu: %08x vs %04x/%04x\n",
-            i % Width, i / Width, pixel, expected[i], Z);
+            i % Width, i / Width, pixel, expected[i], depth);
         ok = false;
         break;
     }
@@ -173,16 +194,139 @@ bool Check_Access(Surface& target)
     auto* held = static_cast<unsigned short*>(target.Lock());
     if (!held) return false;
     const bool immediate = batch.pending.empty() && held[Width + 3] == 0 &&
-        target.Draw_Line({0, 0}, {10, 10}, 0xffe0) && held[0] == 0xffe0 && batch.pending.empty();
+        target.Draw_Line({0, 0}, {10, 10}, 0xffe0) && held[0] == 0xffe0 &&
+        target.Draw_Masked_Line({0, 0}, {10, 10}, 0x07e0, true) && held[0] == 0x07e0 && batch.pending.empty();
     {
         PrimitiveBatchScope primitives(&target);
         if (!target.Lock()) return false;
         if (!Check(target.Draw_Rect({0, 0, 2, 2}, Ink) && held[0] == Ink && batch.pending.empty(),
             "nested borrowed pointer did not see the rectangle")) return false;
+        bool pattern[16] = {true};
+        if (!Check(target.Draw_Masked_Dashed_Line({0, 0}, {0, 0}, 0, pattern, 0, true) == 1 &&
+            !held[0] && batch.pending.empty(), "nested borrowed pointer missed a masked dash")) return false;
         target.Unlock();
     }
     target.Unlock();
     return Check(immediate && !PrimitiveBatchScope::Covers(&target), "ordinary lock deferred a line");
+}
+
+bool Draw_Masked(Surface& target)
+{
+    bool pattern[16] = {true, true, false, true, false, true, false, false, true, false, true, true, true};
+    int phase = target.Draw_Masked_Dashed_Line({0, 6}, {287, 6}, Ink, pattern, 0, false);
+    if (phase != 16) return false;
+    phase = target.Draw_Masked_Dashed_Line({287, 7}, {0, 7}, 0xf800, pattern, phase, true);
+    if (phase != -1) return false;
+    // Selected paths carry phase into the next segment, including across a reversal.
+    phase = target.Draw_Masked_Dashed_Line({205, 138}, {205, 8}, 0x07e0, pattern, phase, true);
+    phase = target.Draw_Masked_Dashed_Line({205, 8}, {270, 134}, 0xffe0, pattern, phase, false);
+    phase = target.Draw_Masked_Dashed_Line({270, 134}, {8, 44}, 0xaaaa, pattern, phase, true);
+    target.Draw_Masked_Dashed_Line({8, 44}, {4, 137}, 0x3333, pattern, phase, false);
+    std::fill_n(pattern, 16, false);
+    return target.Draw_Masked_Dashed_Line({0, 10}, {255, 10}, 0, pattern, 3, true) == 3
+        && !target.Draw_Masked_Line({-4, 5}, {-1, 10}, Ink, true)
+        && target.Draw_Masked_Line({-10, 12}, {300, 85}, 0x12345, true)
+        && target.Draw_Masked_Line({287, 143}, {287, 4}, 0x07e0, false)
+        && target.Draw_Masked_Line({57, 119}, {33, 71}, 0xffe0, true)
+        && target.Draw_Masked_Line({121, 131}, {183, 7}, 0x001f, false)
+        && target.Draw_Masked_Line({180, 92}, {215, 127}, 0xabcd, true)
+        && target.Draw_Masked_Line({0, 5}, {12, 4}, Ink, false)
+        && target.Draw_Masked_Line({0, 4}, {0, 4}, 0xffff, true)
+        && target.Draw_Masked_Line({15, 139}, {275, 139}, Ink, true)
+        && target.Draw_Masked_Line({15, 139}, {275, 139}, 0x001f, false);
+}
+
+bool Compare_Masked(ID3D11Device& device, ID3D11DeviceContext& context, Surface& target, Surface& visible)
+{
+    constexpr int top = 4;
+    const Rect view(0, top, Width, Height - top);
+    struct {
+        SHPFile shape{};
+        unsigned char pixels[Width * (Height - top)]{};
+    } mask;
+    mask.shape.Count = 1;
+    auto& frame = mask.shape.Frames[0];
+    frame.Width = mask.shape.Width = Width;
+    frame.Height = mask.shape.Height = Height - top;
+    frame.Offset = static_cast<int>(reinterpret_cast<char*>(mask.pixels) - reinterpret_cast<char*>(&mask));
+    constexpr unsigned char values[] = {0, 1, 0, 255, 0xfe, 0, 64, 0};
+    for (int y = 0; y < view.Height; ++y)
+        for (int x = 0; x < Width; ++x) mask.pixels[y * Width + x] = values[(x + 3 * y) & 7];
+
+    Pixels expected, actual, alpha, blank;
+    blank.fill(Background);
+    alpha.fill(127);
+    ABuffer ring(view);
+    auto* saved = AlphaBuffer;
+    AlphaBuffer = &ring;
+    ring.Pan(-5, -1, 127);
+    const auto compare = [&](bool deferred) {
+        Clear_Batch();
+        batch.frameActive = false;
+        if (!target.Fill_Rect(Area, Background) || !ring.Fill(127)) return false;
+        const auto stamp = [&] { Raster::DrawShroudFrame(ring, mask.shape, 0, view.Top_Left(), view, top); };
+        stamp();
+        if (!deferred) *reinterpret_cast<unsigned short*>(ring.Get_Buffer_Offset({17, 139 - top})) = 0xffff;
+        if (!Draw_Masked(target) || !Read(target, expected) || expected[top * Width] != 0xffff) return false;
+        for (int y = top; y < Height; ++y) {
+            auto* row = reinterpret_cast<unsigned short*>(ring.Get_Buffer_Offset({0, y - top}));
+            for (int x = 0; x < Width; ++x) alpha[y * Width + x] = *Blit_Wrap_A_Buffer(row + x);
+        }
+        if (!target.Fill_Rect(Area, Background)) return false;
+        batch.frameActive = true;
+        if (deferred) {
+            if (!ring.Fill(127)) return false;
+            auto capture = Capture_Shroud(&ring, view);
+            if (!capture) return false;
+            stamp();
+        }
+        {
+            SpriteLockScope borrow(&target);
+            if (!target.Lock()) return false;
+        }
+        {
+            PrimitiveBatchScope primitives(&target);
+            if (!Draw_Masked(target)) return false;
+        }
+        target.Unlock();
+        const auto count = batch.pending.size();
+        if (!Check(count > 15 && batch.rows.size() == 15 && batch.bytes.empty() && batch.tables.empty(),
+            "masked lines need one slope per nonempty line and no pixel masks")) return false;
+        for (const auto& draw : batch.pending) {
+            if (!Check(draw.command.mode == SceneRasterMode::MaskedLine && !draw.command.depthWrite &&
+                !draw.depth && !draw.alpha, "masked line borrowed scene planes or used a different mode")) return false;
+        }
+        {
+            SpriteLockScope inspect(&target);
+            if (!Read(target, actual) || !Check(actual == blank, "masked lines modified CPU base")) return false;
+            SpriteCopyScope copy(&visible, Area, &target, Area);
+            if (!copy.Copy_Visible_Base()) return false;
+            copy.Commit();
+        }
+        if (!Check(published.commands.size() == count && bool(published.shroud.Source()) == deferred,
+                "masked line publication lost commands or deferred shroud")
+            || !Render(device, context, visible, expected, &alpha, top)) return false;
+        if (deferred && !Check(Shroud_Deferred() &&
+            *reinterpret_cast<unsigned short*>(Shroud_Offset(ring, {0, 0}, 1, 1, true)) == 127,
+            "drawing the line materialized the shroud")) return false;
+        if (deferred) {
+            Dx11Presenter unavailable;
+            Rgb565FrameView fallback{blank.data(), Width, Height, Width * sizeof(unsigned short)};
+            long result = S_OK;
+            if (!Check(!Try_Present_Sprites(unavailable, fallback, true, result) && FAILED(result) &&
+                fallback.pixels == published.fallback.data() && published.commands.empty() &&
+                !std::memcmp(fallback.pixels, expected.data(), sizeof(expected)), "masked presentation fallback mismatch"))
+                return false;
+        }
+        if (!Read(visible, actual) || !Check(actual == expected, "published masked replay mismatch")) return false;
+        Flush_Sprite_Batch();
+        return Read(target, actual) && Check(actual == expected, "pending masked replay mismatch");
+    };
+    const bool ok = compare(false) && compare(true);
+    Clear_Batch();
+    Shroud_Reset(ring, false);
+    AlphaBuffer = saved;
+    return ok;
 }
 
 bool Check_Effects(DSurface& target)
@@ -298,12 +442,52 @@ bool Check_Panned_Alpha(Surface& target)
     return true;
 }
 
+bool Check_Masked_Copies(Surface& target, Surface& other)
+{
+    Clear_Batch();
+    batch.frameActive = false;
+    if (!target.Fill_Rect(Area, Background) || !other.Fill_Rect(Area, Background) || !AlphaBuffer->Fill(0)) return false;
+    *reinterpret_cast<unsigned short*>(AlphaBuffer->Get_Buffer_Offset({7, 9})) = 1;
+    batch.frameActive = true;
+    if (!target.Draw_Masked_Line({0, 9}, {35, 9}, Ink, true) ||
+        !target.Draw_Masked_Line({160, 79}, {255, 93}, 0xffff, true) || batch.pending.size() != 4) return false;
+    const Rect source(0, 8, 36, 3), shifted(81, 24, 36, 3);
+    const auto copy = [&](const Rect& dest) {
+        SpriteCopyScope pass(&other, dest, &target, source);
+        if (!other.Blit_From(dest, target, source)) return false;
+        pass.Commit();
+        return true;
+    };
+    // Intermediate shifted copies cannot use alpha at the new coordinates.
+    // Same-position copies can stay deferred until the destination is read.
+    Pixels pixels;
+    if (!copy(shifted) || batch.pending.size() != 3 || !Read(other, pixels) ||
+        !Check(pixels[25 * Width + 87] == Ink && pixels[25 * Width + 88] == Background,
+            "shifted copy did not use source alpha")) return false;
+    if (!target.Draw_Masked_Line({0, 9}, {35, 9}, 0xf800, false) ||
+        !copy(source) || batch.pending.size() != 4 || !Read(other, pixels) ||
+        !Check(batch.pending.size() == 3 && pixels[9 * Width + 6] == Ink && pixels[9 * Width + 7] == 0xf800,
+            "masked copy replay lost color or replayed a distant block")) return false;
+    // The diagonal ends at x=254. Accessing the omitted endpoint must keep all blocks pending.
+    {
+        SpriteAccessScope endpoint(&target, Rect(255, 93, 1, 1));
+        if (batch.pending.size() != 3) return false;
+    }
+    {
+        SpriteAccessScope start(&target, Rect(160, 79, 1, 1));
+        if (batch.pending.size() != 2) return false;
+    }
+    Flush_Sprite_Batch();
+    return true;
+}
+
 bool Sweep(Surface& target, Surface& reference)
 {
     // Cover all slopes through two block boundaries, including ties, both signs
     // and reversed endpoints. The non-composite surface runs the original loops.
     Pixels expected, actual;
     bool pattern[16] = {true, false, true, true, false, false, true, false, true, true, false, true};
+    if (!AlphaBuffer->Fill(0)) return false;
     for (int dx = 0; dx <= 66; ++dx) {
         for (int dy = -66; dy <= 66; ++dy) {
             const Point2D a(1, 67), b(1 + dx, 67 + dy);
@@ -328,6 +512,20 @@ bool Sweep(Surface& target, Surface& reference)
                 std::fprintf(stderr, "dash mask or phase mismatch at dx=%d dy=%d\n", dx, dy);
                 return false;
             }
+            Clear_Batch();
+            if (!reference.Draw_Masked_Line(start, end, 0x07e0, true) ||
+                !target.Draw_Masked_Line(start, end, 0x07e0, true) || batch.pending.empty() ||
+                batch.pending.size() > 3 || batch.rows.size() != 1 || !batch.bytes.empty() ||
+                !Read(reference, expected) || !Read(target, actual) || expected != actual) {
+                std::fprintf(stderr, "masked solid mismatch at dx=%d dy=%d\n", dx, dy);
+                return false;
+            }
+            const int masked = reference.Draw_Masked_Dashed_Line(end, start, Ink, pattern, next, true);
+            if (target.Draw_Masked_Dashed_Line(end, start, Ink, pattern, next, true) != masked ||
+                !Read(reference, expected) || !Read(target, actual) || expected != actual) {
+                std::fprintf(stderr, "masked dash or phase mismatch at dx=%d dy=%d\n", dx, dy);
+                return false;
+            }
         }
     }
     return true;
@@ -348,7 +546,8 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     LogicalSurface = CompositeSurface = target.get();
     VisibleSurface = visible.get();
     const bool ok = Compare_Frame(device, context, *target, *visible) && Check_Access(*target) &&
-        Check_Effects(*target) && Check_Panned_Alpha(*target) &&
+        Compare_Masked(device, context, *target, *visible) &&
+        Check_Effects(*target) && Check_Panned_Alpha(*target) && Check_Masked_Copies(*target, *reference) &&
         Sweep(*target, *reference) && Check_Ellipses(*target, *reference);
     batch.frameActive = false;
     Clear_Batch();
@@ -375,6 +574,7 @@ int main(int argc, char** argv)
         nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf()))
         || device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) return warp ? 1 : 77;
     if (!Run(*device.Get(), *context.Get())) return 1;
-    std::printf("PASS %s: lines, rectangles, RGB565/Z, replay, locks, effects, 8911 solid/dashed slopes and 4761 ellipses.\n", argv[1]);
+    std::printf("PASS %s: lines, rectangles, RGB565/Z, shroud, replay, locks, copies, effects, "
+        "8911 masked and unmasked solid/dashed slopes and 4761 ellipses.\n", argv[1]);
     return 0;
 }

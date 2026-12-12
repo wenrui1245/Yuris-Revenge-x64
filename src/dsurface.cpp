@@ -3055,6 +3055,17 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 		pattern_step = -1;
 	}
 
+#if defined(YR_X64_DX11)
+	if ((!LockCount || (LockCount == 1 && YR::Display::PrimitiveBatchScope::Covers(this))) &&
+		YR::Display::Try_Queue_Masked_Line(*this, start, end, static_cast<unsigned short>(color),
+			draw_on_zero_alpha, pattern, offset, pattern_step)) {
+		const int dx = end.X - start.X;
+		const int dy = abs(end.Y - start.Y);
+		const int steps = (std::max)(dx, dy) + (!dx || !dy);
+		// The last increment is not normalized until the next segment.
+		return ((offset + (steps - 1) * pattern_step) & 15) + pattern_step;
+	}
+#endif
 	Point2D point = start;
 	point.Y -= AlphaBuffer->Get_Bounds().Y;
 #if defined(YR_X64_DX11)
@@ -3363,6 +3374,11 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 			swap(start, end);
 		}
 
+#if defined(YR_X64_DX11)
+		if ((!LockCount || (LockCount == 1 && YR::Display::PrimitiveBatchScope::Covers(this))) &&
+			YR::Display::Try_Queue_Masked_Line(*this, start, end, static_cast<unsigned short>(color),
+				draw_on_zero_alpha)) return true;
+#endif
 		Point2D point = start;
 		point.Y -= AlphaBuffer->Get_Bounds().Y;
 #if defined(YR_X64_DX11)

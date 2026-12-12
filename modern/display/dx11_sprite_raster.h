@@ -37,6 +37,7 @@ enum class SceneRasterMode : unsigned {
     Warp25Unlit = 18,
     Warp50Unlit = 19,
     Warp75Unlit = 20,
+    MaskedLine = 21, // RGB565 line gated by zero/nonzero scene alpha, no Z test or write.
 };
 
 constexpr bool Is_Blend(SceneRasterMode mode)
@@ -98,6 +99,15 @@ struct SpriteRasterRow {
     int leadSkip = 0; // Source pixels clipped from the left, or first glyph bit within a byte.
     unsigned firstColumn = 0; // TMP span start, or the forward sample distance for Warp.
     unsigned pixelCount = 0;
+};
+
+// MaskedLine shares one slope row across all blocks (firstColumn = minor,
+// pixelCount = major). The command's unused shadeOffset, paletteOffset and
+// baseZ carry the 16 dash bits, flags and initial Bresenham remainder.
+struct MaskedLineFlags {
+    static constexpr unsigned Steep = 1;
+    static constexpr unsigned Up = 2;
+    static constexpr unsigned OnZero = 4;
 };
 
 struct ScenePlaneRect {

@@ -999,7 +999,7 @@ bool Replay_Sidebar_Hud(const SidebarHudPass& pass, const Surface& surface, cons
     if (pass.gradients)
         pass.gradients->Replay(pixels, int(pitch), pass.bounds.Top_Left() - pass.radarOrigin);
     if (pass.view.Is_Valid()) {
-        // Software access or frame cancellation needs only the outline, never its interior.
+        // Paint both outlines last, in the same order as the software path.
         pass.View_Edges([&](const Rect& edge) {
             auto* start = pixels + (edge.Y - pass.bounds.Y) * pitch + (edge.X - pass.bounds.X);
             for (int y = 0; y < edge.Height; ++y) std::fill_n(start + y * pitch, edge.Width, pass.ink);
@@ -1521,14 +1521,9 @@ bool Try_Queue_Radar_Map(Surface& target, const Surface& radar, const Rect& area
         Materialize_Sidebar_Source();
         if (sidebarPips) return false;
     }
-    auto previous = std::exchange(sidebarPips, std::nullopt);
-    target.Draw_Rect(frame, color);
-    auto& pass = sidebarPips.emplace();
-    pass.target = &target;
-    if (previous) {
-        pass.shapes = std::move(previous->shapes);
-        pass.panels = std::move(previous->panels);
-    }
+    if (!sidebarPips) sidebarPips.emplace().target = &target;
+    auto& pass = *sidebarPips;
+    pass.gradients.reset();
     pass.map = area;
     pass.overlays = RadarOverlayScope::Snapshot(radar);
     pass.radar = map;
@@ -1604,7 +1599,8 @@ static bool Covers_Sidebar_Update(const Rect& destRect, const Rect& sourceRect)
     // both positions. Retained SHPs must be the very same immutable snapshot.
     const auto& prior = sidebarCopy.pass;
     if (prior && (prior->map.Is_Valid() || sidebarPips->map.Is_Valid())) {
-        if (sidebarPips->map != prior->map) return false;
+        if (sidebarPips->map != prior->map ||
+            (sidebarPips->ink != prior->ink && !Contains(sourceRect, sidebarPips->Radar_Bounds()))) return false;
         if (prior->overlays != sidebarPips->overlays) {
             const auto origin = sidebarPips->map.Top_Left();
             if ((prior->overlays && !Contains(sourceRect, prior->overlays->bounds + origin)) ||

@@ -177,7 +177,7 @@ struct SidebarHudPass {
 
     Rect Radar_Bounds() const
     {
-        if (map.Is_Valid()) return map;
+        if (map.Is_Valid()) return Rect(map.X - 1, map.Y - 1, map.Width + 2, map.Height + 2);
         return gradients ? Hud_Union(view, gradients->bounds + radarOrigin) : view;
     }
     void Update_Bounds()
@@ -206,14 +206,21 @@ struct SidebarHudPass {
 
     // Match Draw_Rect's inclusive endpoints without submitting duplicate corners.
     template<class Paint>
+    static void Edges(const Rect& rect, Paint paint)
+    {
+        paint(Rect(rect.X, rect.Y, rect.Width, 1));
+        if (rect.Height > 1) paint(Rect(rect.Bottom_Left(), rect.Width, 1));
+        if (rect.Height > 2) {
+            paint(Rect(rect.X, rect.Y + 1, 1, rect.Height - 2));
+            if (rect.Width > 1) paint(Rect(rect.X + rect.Width - 1, rect.Y + 1, 1, rect.Height - 2));
+        }
+    }
+
+    template<class Paint>
     void View_Edges(Paint paint) const
     {
-        paint(Rect(view.X, view.Y, view.Width, 1));
-        if (view.Height > 1) paint(Rect(view.Bottom_Left(), view.Width, 1));
-        if (view.Height > 2) {
-            paint(Rect(view.X, view.Y + 1, 1, view.Height - 2));
-            if (view.Width > 1) paint(Rect(view.X + view.Width - 1, view.Y + 1, 1, view.Height - 2));
-        }
+        Edges(view, paint);
+        if (map.Is_Valid()) Edges(Radar_Bounds(), paint);
     }
 
     void Publish(const Point2D& shift, std::vector<SpriteRasterCommand>& outCommands,

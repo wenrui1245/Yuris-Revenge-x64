@@ -124,7 +124,11 @@ bool Check_Radar_Map(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Spr
         if (!reference->Blit_From(side, *expectedSide, bounds) || !Read(*reference, expected)) return false;
         if (!Try_Queue_Radar_Map(*sidebar, *image, area, dirty, camera, border) ||
             !Blit_Sidebar_Hud(*visible, dirty + side.Top_Left(), *sidebar, dirty) ||
-            !sidebarCopy.pending || !sidebarCopy.Radar()) return false;
+            !sidebarCopy.pending || !sidebarCopy.Radar()) {
+            std::fprintf(stderr, "radar copy not deferred, dirty %d %d %dx%d, alarm %d\n",
+                dirty.X, dirty.Y, dirty.Width, dirty.Height, alarm);
+            return false;
+        }
         {
             SpriteCopyScope copy(visible.get(), screenWorld, world.get(), worldBounds);
             if (!visible->Blit_From(screenWorld, *world, worldBounds, false, true)) return false;
@@ -137,7 +141,12 @@ bool Check_Radar_Map(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Spr
             return false;
         SpriteLockScope lock(visible.get(), sidebar.get());
         if (image->Get_Pixel({3, 4}) != 0xbad || sidebar->Get_Pixel(area.Top_Left()) != Sidebar ||
-            visible->Get_Pixel(area.Top_Left() + side.Top_Left()) != Sidebar) return false;
+            sidebar->Get_Pixel(frame.Top_Left()) != Sidebar ||
+            visible->Get_Pixel(frame.Bottom_Right() + side.Top_Left()) != Sidebar ||
+            visible->Get_Pixel(area.Top_Left() + side.Top_Left()) != Sidebar) {
+            std::fprintf(stderr, "prepainted radar or frame, alarm %d\n", alarm);
+            return false;
+        }
         const auto* pixels = visible->Lock();
         if (!pixels) return false;
         for (unsigned i = 0; i < expected.size(); ++i)
@@ -173,8 +182,10 @@ bool Check_Radar_Map(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Spr
         Hide_Sidebar_Hud();
         std::vector<unsigned> replay(w * h);
         ok = ok && !sidebarPips && !sidebarCopy.pass && Read(*visible, replay);
-        for (unsigned i = 0; ok && i < expected.size(); ++i)
+        for (unsigned i = 0; ok && i < expected.size(); ++i) {
             ok = (replay[i] & 65535u) == (expected[i] & 65535u);
+            if (!ok) std::fprintf(stderr, "radar replay mismatch %u %u\n", i%w, i/w);
+        }
     }
     Hide_Sidebar_Hud();
     radarCapture.Reset();

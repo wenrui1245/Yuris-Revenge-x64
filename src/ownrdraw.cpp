@@ -10877,18 +10877,25 @@ static bool Try_Menu_Backdrop(HWND window, const OwnerDraw::WinData &data, const
 {
 	using namespace YR::Display;
 	const bool score = data.DialogID == 0x108;
-	if ((!score && data.DialogID != IDD_MAIN_MENU) || data.LayoutBand != 1 || data.HasTopPanelAnimation
-		|| data.HasButtonAnimation || data.HasMainScreenAnimation || !Menu_Backdrop_Available(window)
+	const bool coop = data.DialogID == 0xbc6;
+	if ((!score && !coop && data.DialogID != IDD_MAIN_MENU) || data.LayoutBand != 1
+		|| data.HasTopPanelAnimation != coop || data.HasButtonAnimation != coop
+		|| data.HasMainScreenAnimation || !Menu_Backdrop_Available(window)
 		|| !GameInFocus || ScenarioActive || !VisibleSurface || !AlternateSurface || Session.FUN_0069BBE0()
 		|| !static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()
 		|| !FUN_0072E260() || window != WS_Top_Window() || !IsWindowVisible(window) || Is_Web_Browser_Visible()
 		|| area.X || area.Y || area.Width != VideoModeWidth || area.Height != VideoModeHeight) return false;
+	// The first paint supplies the base for the software opening slide.
+	// Wait for its final invalidation and relinquish the layer before closing.
+	if ((score || coop) && ((data.HasOpenAnimation && data.animState < 2)
+		|| data.HasFadeAnimation || !IsWindowEnabled(window))) return false;
+	if (coop && !DAT_00B0FC14) return false;
 	RECT shade{};
 	if (score) {
 		Rect box;
-		if (!IsWindowEnabled(window) || !Get_MP_Score_Shade(window, box)) return false;
+		if (!Get_MP_Score_Shade(window, box)) return false;
 		shade = Menu_Rect(box);
-	} else {
+	} else if (!coop) {
 		// Never cover a software movie with an opaque retained menu. Its first
 		// successful YUV upload invalidates the parent to enable this path.
 		const auto *movie = Find_Data(GetDlgItem(window, 0x71a));
@@ -10912,7 +10919,8 @@ static bool Try_Menu_Backdrop(HWND window, const OwnerDraw::WinData &data, const
 		compact ? data.DialogBackground : data.DialogBackgroundEx, *DAT_00B0FC20, *DAT_00B0FC24,
 		*DAT_00B0FC10, *DAT_00B0FC28, *DAT_00B0FC2C, *DAT_00B0FC1C, DAT_00B0FA20, data.Unknown_0D4 != 0};
 	return Try_Menu_Paint(window, window, AlternateSurface, [&](MenuPaint &paint) {
-		art.Build(paint, {area.Width, area.Height}, shade);
+		if (coop) art.Build_Coop(paint, {area.Width, area.Height}, DAT_00B0F9DC, DAT_00B0FC14->Top_Left());
+		else art.Build(paint, {area.Width, area.Height}, shade);
 	}, MenuPlane::Backdrop);
 }
 #endif

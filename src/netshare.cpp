@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_X64_DX11)
 #include "display/game_page.h"
+#include "display/menu_paint.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/dialog_data.h"
@@ -1837,12 +1838,16 @@ static inline void Save_Scenario_Name(void)
 bool Paint_Scenario_Preview_Control(HWND control)
 {
 #if defined(YR_X64_DX11)
-	// 258 paints in Skirmish_Mode_Dialog. Its transparent 1128 must validate
-	// that paint without entering the empty static-text cleanup. A skipped,
-	// moved or hidden child has already lost its panel in StaticHandler.
-	if (WS_Top_Window_ID() == 258 && GetDlgCtrlID(control) == IDC_PREVIEW_FRAME) {
+	// Skirmish and co-op paint the map in the parent. A transparent 1128
+	// must validate that paint without clearing its panel as empty text.
+	const int type = WS_Top_Window_ID();
+	if ((type == 258 || type == 0xbc6) && GetDlgCtrlID(control) == IDC_PREVIEW_FRAME) {
 		const HWND parent = GetParent(control);
-		return parent == WS_Top_Window() && YR::Display::Has_Parent_Preview(parent, control, MultiplayerMapPreview);
+		if (parent != WS_Top_Window()) return false;
+		if (YR::Display::Has_Parent_Preview(parent, control, MultiplayerMapPreview)) return true;
+		// A software preview must not be hidden beneath the opaque shell.
+		if (type == 0xbc6 && MultiplayerMapPreview) YR::Display::Fail_Menu_Backdrop(parent);
+		return false;
 	}
 #endif
 	if (!DAT_00AC0D40 || GetParent(control) != DAT_00AC0D40 || !MultiplayerMapPreview) return false;

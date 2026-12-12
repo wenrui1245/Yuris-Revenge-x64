@@ -16,7 +16,8 @@ struct MenuShapeFrame {
     unsigned palette{}, indices{};
     bool ready{};
 
-    void Load(MenuPaint& paint, const SHPStruct* shape, ConvertClass* drawer, int frame)
+    void Load(MenuPaint& paint, const SHPStruct* shape, ConvertClass* drawer, int frame,
+        bool clipTrailingSkip = false)
     {
         if (paint.failed) return;
         if (!shape || !drawer || drawer->Bytes_Per_Pixel() != 2 || !drawer->Get_Translate_Table()) {
@@ -51,7 +52,7 @@ struct MenuShapeFrame {
         }
         if (shape->HasCompression(frame)) {
             paint.bytes.resize(indices + length);
-            if (!Decode_Menu_Shp_Rows(data, bounds.Width, bounds.Height, paint.bytes.data() + indices)) {
+            if (!Decode_Menu_Shp_Rows(data, bounds.Width, bounds.Height, paint.bytes.data() + indices, clipTrailingSkip)) {
                 paint.failed = true;
                 return;
             }
@@ -85,6 +86,19 @@ struct MenuBackdrop {
     Rect title, panelRow, buttonRow, bottom, strip, background;
     int rows;
     bool emptyRows;
+
+    // After the co-op slide the two extra shell pieces use fixed frames
+    // and the full window clip, just like FUN_0072E8C0 and FUN_0072E860.
+    void Build_Coop(MenuPaint& paint, SIZE size, const SHPStruct* rail, Point2D at) const
+    {
+        Build(paint, size);
+        const RECT clip{0, 0, size.cx, size.cy};
+        Menu_Shape(paint, top, shell, 1, title.Top_Left(), clip);
+        // SDMPBTN.SHP pads its last transparent run past the frame edge.
+        MenuShapeFrame panelArt;
+        panelArt.Load(paint, rail, shell, 0, true);
+        panelArt.Draw(paint, at, clip);
+    }
 
     void Build(MenuPaint& paint, SIZE size, RECT scoreShade = {}) const
     {

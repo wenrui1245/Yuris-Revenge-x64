@@ -165,12 +165,16 @@ enum class PanelSlot : unsigned {
     MapProgress = Campaign3 // Map generation and campaign selection have different owners.
 };
 
-// The co-op dialog uses host and ready icons in place of the result bars.
+// The co-op dialog uses host, ready and two flags in place of result bars.
 // Both dialogs can reuse these slots because changing owner retires the set.
 inline constexpr PanelSlot Score_Pcx_Slot(int dialog, int id)
 {
     constexpr unsigned first = unsigned(PanelSlot::ScoreBar);
-    if (dialog == 0xbc6 && (id == 0x6d2 || id == 0x6d3)) return PanelSlot(first + id - 0x6d2);
+    if (dialog == 0xbc6) {
+        if (id == 0x6d2 || id == 0x6d3) return PanelSlot(first + id - 0x6d2);
+        if (id == 0x6da || id == 0x6db) return PanelSlot(first + 2 + id - 0x6da);
+        return PanelSlot::Count;
+    }
     if (dialog != 0x108 || id < 0x78f || id > 0x798) return PanelSlot::Count;
     // Two headers precede the eight player bars in paint order.
     const int index = id == 0x78f ? 2 : id < 0x792 ? id - 0x790 : id - 0x78f;

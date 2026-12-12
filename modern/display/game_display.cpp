@@ -159,7 +159,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                 }
                 result = game.presenter.Submit_Page(*game.page.View(), logical);
                 if (result == S_OK && !game.pageTraced) {
-                    Trace_Startup("DX11 loading page", S_OK);
+                    Trace_Startup(gamePage.type == PageType::Startup ? "DX11 startup page" : "DX11 loading page", S_OK);
                     game.pageTraced = true;
                 }
             } else if (screen.active && !changed && screen.backdrop.cx == logical.cx && screen.backdrop.cy == logical.cy) {

@@ -192,7 +192,7 @@ bool Show_Game_Panel();
 bool Has_Parent_Preview(HWND dialog, HWND control, const void* source) noexcept;
 void Remove_Game_Preview(const void* source) noexcept;
 
-enum class PageType { Loading };
+enum class PageType { Loading, Startup };
 struct GamePage {
     PageType type{};
     SIZE size{};

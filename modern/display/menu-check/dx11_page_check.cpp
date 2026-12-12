@@ -310,6 +310,26 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
     layer.Reset_Page();
     Check(!layer.View() && !layer.Render(device, gpu, page), "close");
     std::puts("PASS loading artwork, GAME.FNT, dim, preview, progress, fallback and device resources");
+
+    auto logo = Load("GLSLMD.SHP");
+    auto* gls = reinterpret_cast<SHPStruct*>(logo.data());
+    const Point2D position((800 - gls->Get_Width()) / 2, (600 - gls->Get_Height()) / 2);
+    GamePage splash;
+    splash.type = PageType::Startup;
+    splash.size = page.size;
+    Check(layer.Begin(device, splash.size), "startup page");
+    original.Fill(0);
+    Draw_Shape(original, drawer, (ShapeSet*)gls, 0, position, screen);
+    print(original);
+    Page_Box(splash.background, screen, 0);
+    Check(Page_Shape(splash.background, drawer, gls, position, screen), "startup art");
+    {
+        PageCapture capture(&scratch, &splash.background);
+        print(scratch);
+    }
+    Compare(device, gpu, layer, splash, original);
+    layer.Reset_Page();
+    std::puts("PASS GLSLMD.SHP centered startup page and text");
 }
 } // namespace
 

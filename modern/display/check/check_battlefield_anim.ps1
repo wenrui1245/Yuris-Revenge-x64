@@ -26,6 +26,20 @@ $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/D
 $fixtureObject = Join-Path $output "$Fixture.obj"
 $tactical = Join-Path $output 'tactical.obj'
 $blit = Join-Path $output 'blit.obj'
+$replaced = @('tactical.obj', 'blit.obj', 'gpu_sprite_batch.obj')
+$extra = @()
+if ($Fixture -eq 'game_shroud_check') {
+    # The offscreen build measures bytes uploaded to the actual mask atlas.
+    $flags += '/DYR_DX11_SHROUD_CHECK'
+    foreach ($file in 'game/gpu_shroud', 'display/dx11_shroud_mask', 'display/dx11_sprite_raster') {
+        $name = [IO.Path]::GetFileName($file) + '.obj'
+        $objectPath = Join-Path $output $name
+        & cl.exe @flags "/Fo$objectPath" "$repo/modern/$file.cpp"
+        if ($LASTEXITCODE) { throw "$file compilation failed." }
+        $replaced += $name
+        $extra += '"' + $objectPath + '"'
+    }
+}
 & cl.exe @flags "/Fo$fixtureObject" (Join-Path $PSScriptRoot "$Fixture.cpp")
 if ($LASTEXITCODE) { throw "$Fixture compilation failed." }
 & cl.exe @flags "/Fo$tactical" "$repo/src/tactical.cpp"
@@ -48,7 +62,7 @@ if ($Fixture -eq 'primitive_line_check') {
 $objects = Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj'
 $inputs = foreach ($object in $objects) {
     if ($Fixture -eq 'primitive_line_check' -and $object.Name -in 'dx11_sprite_raster.obj', 'dsurface.obj', 'xsurface.obj') { continue }
-    if ($object.Name -notin 'tactical.obj', 'blit.obj', 'gpu_sprite_batch.obj') {
+    if ($object.Name -notin $replaced) {
         '"' + $object.FullName + '"'
     }
 }
@@ -58,7 +72,7 @@ $exe = Join-Path $output "$Fixture.exe"
 $response = Join-Path $output 'link.rsp'
 $arguments = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO',
     ('/OUT:"' + $exe + '"'), ('"' + $fixtureObject + '"'), ('"' + $tactical + '"'), ('"' + $blit + '"')) +
-    $primitiveObjects + $inputs + @('"' + "$build/Release/yr_modern_core.lib" + '"') + $dependencies.Libraries
+    $extra + $primitiveObjects + $inputs + @('"' + "$build/Release/yr_modern_core.lib" + '"') + $dependencies.Libraries
 [IO.File]::WriteAllLines($response, $arguments, [Text.Encoding]::Unicode)
 & link.exe "@$response"
 if ($LASTEXITCODE) { throw "$Fixture link failed." }

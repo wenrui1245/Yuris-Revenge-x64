@@ -69,6 +69,9 @@ struct Output {
 struct ShroudImage {
     Rect bounds;
     std::shared_ptr<const ShroudImage> previous;
+    // A CPU recovery checkpoint breaks the history chain. Recognize a still
+    // resident immediate predecessor without keeping that retired chain alive.
+    std::weak_ptr<const ShroudImage> checkpointParent;
     Point2D pan{0, 0};
     unsigned first = 0, batches = 1, count = 0, bytes = 0;
     std::vector<unsigned char> seed;
@@ -146,10 +149,12 @@ struct Capture final : Raster::ShroudMaskTarget {
     {
         if (!start) return true;
         auto previous = fresh ? nullptr : image;
+        std::weak_ptr<const ShroudImage> checkpointParent;
         if (previous && (previous->batches >= MaxBatches || previous->count >= MaxStamps ||
             previous->bytes >= MaxPixels)) {
             Materialize();
             if (!pending) return false;
+            checkpointParent = previous;
             previous.reset();
             fresh = seed = true;
         }
@@ -166,6 +171,7 @@ struct Capture final : Raster::ShroudMaskTarget {
             image = std::make_shared<ShroudImage>();
         }
         image->previous = previous;
+        image->checkpointParent = std::move(checkpointParent);
         image->pan = {0, 0};
         image->bounds = pending->Get_Bounds();
         // Sprite and terrain planes address screen X directly, even for a
@@ -536,7 +542,8 @@ ID3D11ShaderResourceView* PublishedShroud::Resolve(ID3D11Device& device, ID3D11D
         return mask->View();
     }
     const auto& b = image->bounds;
-    bool reuse = rendered && image->previous == rendered;
+    const bool checkpoint = rendered && !image->previous && image->checkpointParent.lock() == rendered;
+    bool reuse = checkpoint || (rendered && image->previous == rendered);
     if (reuse && (image->pan.X || image->pan.Y)) {
         // A cropped scene has no pixels just outside its window. Rebuild the
         // visible subset from the retained commands in that case.
@@ -547,6 +554,10 @@ ID3D11ShaderResourceView* PublishedShroud::Resolve(ID3D11Device& device, ID3D11D
     if (!reuse) mask->Fill();
     const ShroudImage* batch = nullptr;
     auto draw = [&](const ShroudStamp& stamp, const ShroudImage& current) {
+        // The CPU seed remains authoritative for replay and device recovery.
+        // After a successful GPU move the overlap already contains that seed.
+        if (reuse && checkpoint && stamp.op == ShroudOp::Copy && stamp.pixels.data() == current.seed.data())
+            return true;
         // Distinct batches may contain different bytes in the same atlas slot.
         if (batch && batch != &current && FAILED(mask->Apply())) return false;
         batch = &current;

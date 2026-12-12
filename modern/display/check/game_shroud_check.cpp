@@ -16,6 +16,12 @@
 
 #include <algorithm>
 
+#ifdef YR_DX11_SHROUD_CHECK
+namespace YR::Display {
+extern thread_local std::size_t shroudUploadBytes;
+}
+#endif
+
 namespace {
 using namespace YR::Display;
 using Microsoft::WRL::ComPtr;
@@ -526,7 +532,25 @@ bool Check_History(ID3D11Device& device, ID3D11DeviceContext& context)
         if (i == 0 || i == 127 || i == 128 || i >= 255) {
             const auto expected = Expected_Plane(reference);
             CHECK(Publish_Plane(Scene, Scene, true));
+#ifdef YR_DX11_SHROUD_CHECK
+            shroudUploadBytes = 0;
+#endif
             CHECK(Compare_GPU(raster, device, context, expected, ++revision));
+#ifdef YR_DX11_SHROUD_CHECK
+            if (i == 128 || i == 256) {
+                // Cover and fog only. A replacement device must take the
+                // immutable CPU seed as well, without a read from the old GPU.
+                CHECK(shroudUploadBytes == 2 * MaskWidth * MaskHeight);
+                ComPtr<ID3D11Device> replacement;
+                ComPtr<ID3D11DeviceContext> replacementContext;
+                CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr,
+                    0, D3D11_SDK_VERSION, &replacement, nullptr, &replacementContext)));
+                shroudUploadBytes = 0;
+                CHECK(Compare_GPU(raster, *replacement.Get(), *replacementContext.Get(), expected, revision));
+                CHECK(shroudUploadBytes == 3 * MaskWidth * MaskHeight);
+                CHECK(Compare_GPU(raster, device, context, expected, revision));
+            }
+#endif
             CHECK(Check_Replay(expected, false));
         }
     }

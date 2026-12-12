@@ -25,6 +25,10 @@ struct VoxelProjectionInput {
     // A vehicle uses one scene slot, with parts in painter's order.
     std::span<const VoxelProjectionPart> parts{};
     std::span<const std::uint8_t> indexTranslation{};
+    // Optional ground-gradient prefix of the clipped vehicle. The remaining
+    // rows keep their bottom-anchored 90-degree gradient in the same draw.
+    int groundRows{};
+    int groundZAdjust{};
 };
 
 struct VoxelProjectionPart {

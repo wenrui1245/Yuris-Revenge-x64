@@ -2433,19 +2433,26 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 					break;
 				}
 			}
-			const auto input = projection.View(static_cast<const unsigned char*>(EightBitDrawer->Get_Translate_Table()));
-			if (ready && input.parts.size() > 1 && projection.Bounds().Is_Valid()
-				&& (projection.Bounds().Height <= 16 || !Unit_Voxel_Bridge_Fudge(*this))) {
+			auto input = projection.View(static_cast<const unsigned char*>(EightBitDrawer->Get_Translate_Table()));
+			if (ready && input.parts.size() > 1 && projection.Bounds().Is_Valid()) {
 				const Rect dirty = projection.Bounds();
 				Rect source = dirty;
 				Rect dest(dirty.X + xdrawpoint.X - 128, dirty.Y + xdrawpoint.Y - 128, dirty.Width, dirty.Height);
 				if (XSurface::Clip_Software_Copy(dest, rect, old_surface->Get_Rect(), source, cliprect, cliprect)) {
 					if (Map[Center_Coord().As_Cell()].Is_Shrouded()) tint = 0;
 					auto* converter = ColorSchemes[House->Scheme]->Converter;
+					const int z = Get_Z_Adjust();
+					const bool split = dirty.Height > 16 && Unit_Voxel_Bridge_Fudge(*this);
+					if (split) {
+						// The seam is 16 rows above the original bottom, even
+						// when the clip removes part or all of either band.
+						input.groundRows = std::clamp(dirty.Y + dirty.Height - 16 - source.Y, 0, source.Height);
+						input.groundZAdjust = z - 5;
+					}
 					projected = Try_Queue_Voxel_Blit(*old_surface, rect, dest.Top_Left(), source + cliprect.Top_Left(),
 						input,
 						converter->Blitter_From_Flags(ShapeFlags_Type(SHAPE_ALPHA | SHAPE_ZGRAD)),
-						Get_Z_Adjust(), Get_Z_Gradient(), brightness, tint);
+						z, split ? ZGRAD_90DEG : Get_Z_Gradient(), brightness, tint);
 					if (projected) UnitCompositeDirtyRect = dirty;
 				}
 			}

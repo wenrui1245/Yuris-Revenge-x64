@@ -1666,6 +1666,7 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
     constexpr std::size_t maxRawBytesPerBatch = 32 * 1024 * 1024;
     if (draw.zShape || draw.mode != SceneRasterMode::LitSprite || draw.depthWrite || draw.leadSkip ||
         draw.width != sourceBounds.Width || draw.height != sourceBounds.Height ||
+        projection.groundRows < 0 || projection.groundRows > draw.height ||
         !Contains(atlas, sourceBounds) || !Can_Queue(draw) || !Is_Valid_Voxel_Projection(projection)) return false;
 
     // Count only live pending draws so software materialization immediately frees capacity.
@@ -1684,7 +1685,18 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
         auto voxel = std::make_shared<const OwnedVoxelProjection>(projection, sourceBounds, newRawBytes);
         int baseZ = draw.baseZ;
         int zFraction = draw.zFraction;
-        for (int y = 0; y < draw.height; ++y) {
+        if (projection.groundRows) {
+            // ZGRAD_GROUND starts at the first visible row and descends by one.
+            // Advance the bottom-anchored ZGRAD_90DEG in parallel so its phase
+            // at the seam matches a separate blit of just the lower band.
+            const int top = draw.y - DepthBuffer->Get_Bounds().Y;
+            const int groundZ = static_cast<unsigned short>(DepthBuffer->Get_Scroll_Delta(top)) + projection.groundZAdjust;
+            for (int y = 0; y < projection.groundRows; ++y) {
+                batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth, groundZ - y});
+                Advance_Row_Depth(draw, baseZ, zFraction);
+            }
+        }
+        for (int y = projection.groundRows; y < draw.height; ++y) {
             batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth, baseZ});
             Advance_Row_Depth(draw, baseZ, zFraction);
         }

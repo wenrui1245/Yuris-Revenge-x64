@@ -7,6 +7,8 @@
 #include "_map.h"
 #include "_rules.h"
 #include "bsurface.h"
+#include "building.h"
+#include "builtype.h"
 #include "ccfile.h"
 #include "cd.h"
 #include "cell.h"
@@ -146,9 +148,37 @@ bool Compare_GPU(ID3D11Device& device, ID3D11DeviceContext& context,
     return equal;
 }
 
+enum class Bands { Normal, Both, Ground, Vertical };
+
+bool Check_Bands(const Vehicle& unit, Bands bands)
+{
+    const auto& body = batch.pending.front();
+    const auto& cmd = body.command;
+    const int ground = body.voxel->projection.groundRows;
+    if (bands == Bands::Normal) return ground == 0;
+    if ((bands == Bands::Both && (ground <= 0 || ground >= cmd.height))
+        || (bands == Bands::Ground && ground != cmd.height)
+        || (bands == Bands::Vertical && ground != 0)) {
+        std::fprintf(stderr, "Unexpected split: ground=%d, height=%d\n", ground, cmd.height);
+        return false;
+    }
+    const int y0 = cmd.y - DepthBuffer->Get_Bounds().Y;
+    const int top = static_cast<unsigned short>(DepthBuffer->Get_Scroll_Delta(y0)) + unit.Get_Z_Adjust() - 5;
+    const int bottom = static_cast<unsigned short>(DepthBuffer->Get_Scroll_Delta(y0 + cmd.height - 1)) + unit.Get_Z_Adjust();
+    for (int y = 0; y < cmd.height; ++y) {
+        const int expected = y < ground ? top - y : bottom / 3 * 3 - (cmd.height - 1 - y) / 3;
+        const int actual = batch.rows[cmd.firstRow + y].baseZ;
+        if (actual != expected) {
+            std::fprintf(stderr, "Row %d depth mismatch: %d vs %d\n", y, actual, expected);
+            return false;
+        }
+    }
+    return true;
+}
+
 bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
     Vehicle& unit, DirType facing, const Point2D& point, const Rect& clip, Pixels& expected, bool withShadow = false,
-    const DirType* hotBarrelPitch = nullptr, BarrelPixels* barrelPixels = nullptr)
+    const DirType* hotBarrelPitch = nullptr, BarrelPixels* barrelPixels = nullptr, Bands bands = Bands::Normal)
 {
     unit.SecondaryFacing.Set(facing);
     const auto draw = [&] { unit.Unit_Draw_Voxel(point, clip, 1200, 0); };
@@ -156,7 +186,9 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
         LogicalSurface->Fill_Rect(Area, Background);
         for (int y = 0; y < Height; ++y) {
             for (int x = 0; x < Width; ++x) {
-                const unsigned short z = x % 5 == 0 ? 0 : 0xffff;
+                // Probe both sides of the ground depth test as well as fully occluded/visible pixels.
+                const unsigned short z = x % 5 == 0 ? 0 : bands == Bands::Normal || x % 5 == 1 ? 0xffff
+                    : DepthBuffer->Get_Scroll_Delta(y) + unit.Get_Z_Adjust() - 5 + x % 3 - 1;
                 DepthBuffer->Set(DepthBuffer->Get_Buffer_Offset({x, y}), 1, z);
                 AlphaBuffer->Set(AlphaBuffer->Get_Buffer_Offset({x, y}), 1, x % 2 ? 127 : 255);
             }
@@ -164,7 +196,7 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
     };
 
     batch.frameActive = false;
-    if (withShadow) {
+    if (withShadow && unit.Class->ShadowVoxelIndex.Count() == 0) {
         // The first draw builds the contour-dependent shadow with the indexed
         // body path. Its cache entry then allows a projection on the next draw.
         fill();
@@ -211,6 +243,7 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
         std::fputs("The vehicle entry point failed to queue the three parts and expected shadow\n", stderr);
         return false;
     }
+    if (!Check_Bands(unit, bands)) return false;
     if (hotBarrelPitch) {
         const auto& parts = batch.pending.front().voxel->projection.parts;
         const auto& barrel = parts[Is_Barrel_Ahead(unit.SecondaryFacing) ? 2 : 1].layer;
@@ -379,24 +412,37 @@ int main(int argc, char** argv)
         Clear_Batch();
         return ok;
     };
-    // The same type only needs the split while actually under a bridge.
+    // A single projection must cover both depth bands, including clips
+    // that leave only one side of the original seam visible.
     auto& cell = Map[grizzly.Get_Cell()];
     cell.IsUnderBridge = true;
-    const bool bridgeSplit = draw_cached_frame([&] {
-        const auto projected = std::ranges::count_if(batch.pending, [](const auto& draw) { return bool(draw.voxel); });
-        const auto indexed = std::ranges::count_if(batch.pending, [](const auto& draw) {
-            return draw.command.mode == SceneRasterMode::IndexedSprite;
-        });
-        if (projected == 0 && indexed == 2) return true;
-        std::fprintf(stderr, "Bridge check: under=%d, fudge=%d, column=%d, projected=%td, indexed=%td\n",
-            bool(cell.IsUnderBridge), grizzly.Is_Z_Fudge_Bridge(), grizzly.Get_Z_Fudge_Column(), projected, indexed);
+    Pixels splitPose;
+    const auto checkSplit = [&](Point2D point, Rect clip, Bands bands) {
+        if (Run_Pose(*device.Get(), *context.Get(), raster, grizzly, north, point, clip, splitPose,
+                !grizzlyType.NoShadow, nullptr, nullptr, bands)) return true;
+        std::fprintf(stderr, "Failed split pose at %d,%d in %d,%d %dx%d\n", point.X, point.Y,
+            clip.X, clip.Y, clip.Width, clip.Height);
         return false;
-    });
+    };
+    if (!checkSplit({43, 38}, Area, Bands::Both)) return 1;
+    const int seam = UnitCompositeDirtyRect.Y + UnitCompositeDirtyRect.Height - 16 - 128;
+    grizzlyType.NoShadow = true;
+    if (!checkSplit({13, 38}, {3, 4, 80, 38 + seam + 8}, Bands::Both)
+        || !checkSplit({43, 38}, {0, 0, Width, 38 + seam}, Bands::Ground)
+        || !checkSplit({43, -seam}, Area, Bands::Vertical)) return 1;
     cell.IsUnderBridge = false;
-    if (!bridgeSplit) {
-        std::fputs("The bridge's two depth gradients did not retain the indexed path\n", stderr);
-        return 1;
-    }
+    BuildingTypeClass factoryType("DX11FACTORY");
+    factoryType.IsWeaponsFactory = true;
+    BuildingClass factory;
+    factory.Class = &factoryType;
+    grizzly.RadioLinks[0] = &factory;
+    grizzly.NavCom = &cell;
+    if (!checkSplit({43, 38}, Area, Bands::Both)) return 1;
+    grizzly.NavCom = nullptr;
+    if (!checkSplit({43, 38}, Area, Bands::Normal)) return 1;
+    grizzly.Radio_Off();
+    grizzlyType.NoShadow = false;
+    std::printf("PASS %s: bridge and factory exit, cropped depth bands, one VXL draw, RGB565/Z and replays.\n", argv[1]);
     // Change the packed bytes in the same VoxelLibrary. Its live RLE entry
     // still represents the earlier asset, so it must now take the CPU path.
     CCFileClass replacement("HTNKBARL.VXL");

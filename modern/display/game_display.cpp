@@ -393,6 +393,7 @@ void Register_Vqa_Movie(VQHandle* movie) noexcept
 
 void Unregister_Vqa_Movie(VQHandle* movie) noexcept
 {
+    Forget_Vqa_Backdrop(movie);
     if (movie && movie == display.radar.vqa) display.radar.Close_Vqa();
     if (!movie || movie != display.fullscreen.vqa) return;
     display.fullscreen = {};
@@ -713,6 +714,7 @@ void Stop_Game_Display() noexcept
     display.movie = {};
     display.fullscreen = {};
     display.radar = {};
+    Forget_Vqa_Backdrop(nullptr);
     Close_Game_Page();
     display.page = {};
     display.panels = {};

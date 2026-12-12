@@ -39,6 +39,7 @@ bool Try_Upload_Vqa_Movie(VQHandle* movie, const VqaPlane& frame,
     int x, int y, int width, int height, int canvasWidth, int canvasHeight,
     int sourceX, int sourceY, MovieSubtitles* subtitles);
 bool Repaint_Vqa_Frame(VQHandle* movie);
+void Forget_Vqa_Backdrop(VQHandle* movie) noexcept;
 
 // Sidebar coordinates until the corresponding sidebar copy succeeds.
 bool Try_Upload_Radar_Movie(BinkInfo* movie, int x, int y);

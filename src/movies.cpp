@@ -128,9 +128,15 @@ static void Movie_Blit_Radar_Vqa()
 	}
 }
 
+void YR::Display::Forget_Vqa_Backdrop(VQHandle* movie) noexcept
+{
+	if (!movie || vqaBackdrop.owner == movie) vqaBackdrop = {};
+}
+
 bool YR::Display::Repaint_Vqa_Frame(VQHandle* movie)
 {
 	if (!movie || !movie->VQA || !VisibleSurface || !HiddenSurface) return false;
+	if (vqaBackdrop.owner == movie && VisibleSurface->Is_Locked()) return false;
 	VqaPlane frame{};
 	const auto& source = movie->InitialRect;
 	const auto& dest = movie->StretchRect;
@@ -145,6 +151,7 @@ bool YR::Display::Repaint_Vqa_Frame(VQHandle* movie)
 	// A locked primary does not prevent uploading the independent decoder
 	// buffer. A failed submission must leave the palette dirty for retry.
 	movie->VQA->Movie_Palette_Uploaded();
+	if (!vqaBackdrop.Restore(movie)) return false;
 	Movie_Request_Redraw(VisibleSurface);
 	return true;
 }

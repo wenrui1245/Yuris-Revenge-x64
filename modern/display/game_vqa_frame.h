@@ -40,14 +40,51 @@ inline bool Copy_Vqa_Pixels(Surface& target, const Rect& src, const VqaPlane& fr
     return target.Unlock();
 }
 
+// Only the exceptional software path needs a backdrop. Capture the clipped
+// RGB565 region once when fallback starts. Restoring from the previous movie
+// frame instead leaves expired captions and newly transparent pixels behind.
+struct KeyedVqaBackdrop {
+    VQHandle* owner{};
+    Surface* target{};
+    Rect area{0, 0, 0, 0};
+    std::unique_ptr<unsigned short[]> pixels;
+
+    bool Restore(VQHandle* movie)
+    {
+        if (owner != movie) return true;
+        if (target == VisibleSurface && Intersect(area, target->Get_Rect()) == area) {
+            if (target->Is_Locked()) return false;
+            auto* out = static_cast<unsigned char*>(target->Lock(area.Top_Left()));
+            if (!out) return false;
+            const int pitch = target->Stride();
+            // One row copy per clipped line only on return to GPU or a move.
+            for (int y = 0; y < area.Height; ++y)
+                memcpy(out + y * pitch, pixels.get() + y * area.Width, area.Width * 2);
+            if (!target->Unlock()) return false;
+        }
+        *this = {};
+        return true;
+    }
+};
+
+inline KeyedVqaBackdrop vqaBackdrop;
+
 // A transparent RGB565 blit would also discard opaque black. Only on
 // software fallback visit the clipped destination once, testing the original
-// index before colour conversion. No extra mask or full-screen copy.
+// index before colour conversion.
 inline bool Copy_Keyed_Vqa(VQHandle& movie, const VqaPlane& frame)
 {
     const auto& dest = movie.StretchRect;
     const Rect clip = Intersect(dest, VisibleSurface->Get_Rect());
+    auto& base = vqaBackdrop;
+    if (base.owner != &movie || base.target != VisibleSurface) base = {};
+    if (base.owner && clip != base.area && !base.Restore(&movie)) return false;
     if (!clip.Is_Valid()) return true;
+    const bool capture = !base.owner;
+    if (capture) {
+        base.pixels.reset(new (std::nothrow) unsigned short[std::size_t(clip.Width) * clip.Height]);
+        if (!base.pixels) return false;
+    }
     auto* subs = movie.Subtitles;
     auto* canvas = subs && subs->mSubTitles && !subs->Callback && subs->CaptionRect.Is_Valid()
         ? subs->SubSurface : nullptr;
@@ -67,15 +104,20 @@ inline bool Copy_Keyed_Vqa(VQHandle& movie, const VqaPlane& frame)
         const int v = int((clip.Y + y - dest.Y) * 1LL * frame.height / dest.Height);
         const auto* row = frame.pixels + v * frame.pitch;
         auto* pixels = reinterpret_cast<unsigned short*>(output + y * pitch);
+        auto* background = base.pixels.get() + y * clip.Width;
+        if (capture) memcpy(background, pixels, clip.Width * 2);
         const auto* ink = text && v >= textY + glyphs.Y && v < textY + glyphs.Y + glyphs.Height
             ? reinterpret_cast<const unsigned short*>(text + (v - textY) * textPitch) : nullptr;
         for (int x = 0; x < clip.Width; ++x) {
             const int u = int((clip.X + x - dest.X) * 1LL * frame.width / dest.Width);
             if (ink && u >= textX + glyphs.X && u < textX + glyphs.X + glyphs.Width && ink[u - textX])
                 pixels[x] = ink[u - textX];
-            else if (row[u]) pixels[x] = Vqa_RGB565(frame.palette + 3 * row[u]);
+            else pixels[x] = row[u] ? Vqa_RGB565(frame.palette + 3 * row[u]) : background[x];
         }
     }
+    base.owner = &movie;
+    base.target = VisibleSurface;
+    base.area = clip;
     if (canvas) canvas->Unlock();
     if (!VisibleSurface->Unlock()) return false;
     Movie_Request_Redraw(VisibleSurface);

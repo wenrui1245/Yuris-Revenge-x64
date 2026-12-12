@@ -178,7 +178,7 @@ void Check_Vqa_Playback(Dx11Driver driver)
                 const auto x = p.x - dest.X, y = p.y - dest.Y;
                 if (x < 0 || y < 0 || x >= dest.Width || y >= dest.Height) return Base;
                 const int u = x * 8 / dest.Width, v = y * 4 / dest.Height;
-                if (v == 3 && (u == 3 || u == 4)) return 0xffff;
+                if (subs.CaptionRect.Is_Valid() && v == 3 && (u == 3 || u == 4)) return 0xffff;
                 if (mode == 4) return 0xf800;
                 if (mode == 1) return u < 4 ? 0xf800 : frame ? 31 : 0x07c0;
                 if (transparent && frame < 2 && u < 4) return Base;
@@ -199,8 +199,16 @@ void Check_Vqa_Playback(Dx11Driver driver)
                 display.fullscreen.enabled = false;
                 Check(Repaint_Vqa_Frame(movie.get()) && !display.fullscreen.active, "VQA fallback");
                 Compare_Pixels(Logical, Base, false, expected);
+                if (transparent && frame == 1) {
+                    subs.CaptionRect = Rect(0, 0, 0, 0);
+                    Check(Repaint_Vqa_Frame(movie.get()), "second keyed fallback with expired caption");
+                    Compare_Pixels(Logical, Base, false, expected);
+                }
                 display.fullscreen.enabled = true;
-                Check(VisibleSurface->Fill(Base), "reset fallback backdrop");
+                if (transparent) {
+                    Check(Repaint_Vqa_Frame(movie.get()) && display.fullscreen.active, "resume keyed GPU");
+                    Compare_Pixels(Logical, Base, true, expected);
+                }
             }
         }
         Movie_Destroy(movie.get());

@@ -4,6 +4,7 @@
 #include "../../spotlight_brighten.h"
 #include <dxgi1_6.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstring>
@@ -16,6 +17,7 @@
 #endif
 
 namespace YR::Display {
+void Set_Batch_Buffer_Check(HRESULT (*allocate)(UINT) noexcept) noexcept;
 void Set_Scene_Upload_Check(void (*observer)(bool alpha, unsigned bytes) noexcept) noexcept;
 }
 
@@ -462,6 +464,27 @@ int Check_Scene_Increment(ID3D11Device& device, ID3D11DeviceContext& context, bo
     expected[primary] = packed(100, 0xf800);
     expected[secondary] = packed(150, 0xf800);
     if (check("initial", planeBytes, planeBytes) || check("unchanged", 0, 0)) return 1;
+
+    // Reject only the spare capacity for the first growth, then both attempts
+    // for the next one. The smaller valid scene must survive the failed resize.
+    std::array<unsigned, 770> grown{};
+    std::copy(tables.begin(), tables.end(), grown.begin());
+    static unsigned attempts;
+    attempts = 0;
+    Set_Batch_Buffer_Check([](UINT bytes) noexcept -> HRESULT {
+        ++attempts;
+        return bytes > 769 * sizeof(unsigned) ? E_OUTOFMEMORY : S_OK;
+    });
+    input.tables = std::span(grown).first(769);
+    if (check("exact-size retry", 0, 0) || attempts != 2) return Fail("Retry without spare capacity");
+    input.tables = grown;
+    if (raster.Render(device, context, input) || attempts != 4) return Fail("Reject exhausted table allocation");
+    Set_Batch_Buffer_Check(nullptr);
+    input.tables = tables;
+    if (check("after resource exhaustion", 0, 0)) return 1;
+    input.tables = grown;
+    if (check("memory available again", 0, 0)) return 1;
+    input.tables = tables;
 
     // Remove the second sprite and let a farther sprite replace the nearer first one.
     input.commands = std::span(commands).first(1);

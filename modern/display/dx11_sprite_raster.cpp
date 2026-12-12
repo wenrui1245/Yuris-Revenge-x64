@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dx11_sprite_raster.h"
 #include "dx11_effect_line.h"
+#include "gpu_path_trace.h"
 #include "dx11_scene_effects.h"
 #include "dx11_scene_effect_shader.h"
 #include "dx11_chrono_shader.h"
@@ -569,7 +570,34 @@ UINT NextCapacity(UINT available, UINT required, UINT maximum)
 // The offscreen check observes actual uploads and can fail a texture allocation.
 thread_local void (*nativeSceneUploadCheck)(unsigned bytes) noexcept = nullptr;
 thread_local bool (*nativeSceneAllocationCheck)() noexcept = nullptr;
+thread_local HRESULT (*bufferAllocationCheck)(UINT bytes) noexcept = nullptr;
 #endif
+
+// Optional growth must never be the reason a valid scene falls back.
+// Preserve the previous buffer until both the allocation and its views succeed.
+bool Create_Batch_Buffer(ID3D11Device& device, D3D11_BUFFER_DESC& desc, UINT required, UINT& capacity,
+    ComPtr<ID3D11Buffer>& buffer)
+{
+    const auto allocate = [&]() {
+#ifndef YR_MODERN_BUILD
+        if (bufferAllocationCheck) {
+            const HRESULT injected = bufferAllocationCheck(desc.ByteWidth);
+            if (FAILED(injected)) return injected;
+        }
+#endif
+        return device.CreateBuffer(&desc, nullptr, buffer.ReleaseAndGetAddressOf());
+    };
+    HRESULT result = allocate();
+    if (result == E_OUTOFMEMORY && required < capacity) {
+        desc.ByteWidth = (desc.ByteWidth / capacity) * required;
+        capacity = required;
+        result = allocate();
+        Trace_Gpu_Path("resource", "exact_size", 0, 0, result);
+    } else if (FAILED(result)) {
+        Trace_Gpu_Path("resource", "buffer_failed", 0, 0, result);
+    }
+    return SUCCEEDED(result);
+}
 
 bool IsValidSceneRect(const ScenePlaneRect& rect, UINT width, UINT height)
 {
@@ -735,7 +763,7 @@ struct InputBuffer {
     {
         if (elements <= capacity) return true;
 
-        const UINT newCapacity = NextCapacity(capacity, elements,
+        UINT newCapacity = NextCapacity(capacity, elements,
             (std::numeric_limits<UINT>::max)() / stride);
         D3D11_BUFFER_DESC bufferDesc{};
         bufferDesc.ByteWidth = newCapacity * stride;
@@ -745,7 +773,7 @@ struct InputBuffer {
                                   : D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
         bufferDesc.StructureByteStride = raw ? 0 : stride;
         ComPtr<ID3D11Buffer> next;
-        if (FAILED(device.CreateBuffer(&bufferDesc, nullptr, next.GetAddressOf()))) return false;
+        if (!Create_Batch_Buffer(device, bufferDesc, elements, newCapacity, next)) return false;
 
         D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc{};
         viewDesc.Format = raw ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_UNKNOWN;
@@ -1167,6 +1195,11 @@ bool CreateSpriteShader(ID3D11Device& device, const char* entry, ID3D11ComputeSh
 } // namespace
 
 #ifndef YR_MODERN_BUILD
+void Set_Batch_Buffer_Check(HRESULT (*allocate)(UINT) noexcept) noexcept
+{
+    bufferAllocationCheck = allocate;
+}
+
 void Set_Scene_Upload_Check(void (*observer)(bool alpha, unsigned bytes) noexcept) noexcept
 {
     sceneUploadCheck = observer;
@@ -1256,7 +1289,7 @@ struct Dx11SpriteRaster::State {
         if (!warpShader && !CreateSpriteShader(*device.Get(), "CaptureWarp", warpShader.GetAddressOf())) return false;
 
         D3D11_BUFFER_DESC desc{};
-        const UINT capacity = NextCapacity(warpCapacity, pixels,
+        UINT capacity = NextCapacity(warpCapacity, pixels,
             (std::numeric_limits<UINT>::max)() / sizeof(unsigned));
         desc.ByteWidth = capacity * sizeof(unsigned);
         desc.Usage = D3D11_USAGE_DEFAULT;
@@ -1265,15 +1298,14 @@ struct Dx11SpriteRaster::State {
         desc.StructureByteStride = sizeof(unsigned);
         D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};
         uav.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-        uav.Buffer.NumElements = capacity;
         D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
         srv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-        srv.Buffer.NumElements = capacity;
         ComPtr<ID3D11Buffer> snapshot;
         ComPtr<ID3D11UnorderedAccessView> output;
         ComPtr<ID3D11ShaderResourceView> input;
-        if (FAILED(device->CreateBuffer(&desc, nullptr, &snapshot))
-            || FAILED(device->CreateUnorderedAccessView(snapshot.Get(), &uav, &output))
+        if (!Create_Batch_Buffer(*device.Get(), desc, pixels, capacity, snapshot)) return false;
+        uav.Buffer.NumElements = srv.Buffer.NumElements = capacity;
+        if (FAILED(device->CreateUnorderedAccessView(snapshot.Get(), &uav, &output))
             || FAILED(device->CreateShaderResourceView(snapshot.Get(), &srv, &input))) return false;
         warpOutput = std::move(output);
         warpInput = std::move(input);
@@ -1285,7 +1317,7 @@ struct Dx11SpriteRaster::State {
     {
         if (elements <= colorCapacity) return true;
 
-        const UINT capacity = NextCapacity(colorCapacity, elements,
+        UINT capacity = NextCapacity(colorCapacity, elements,
             (std::numeric_limits<UINT>::max)() / sizeof(unsigned));
         D3D11_BUFFER_DESC desc{};
         desc.ByteWidth = capacity * sizeof(unsigned);
@@ -1295,7 +1327,7 @@ struct Dx11SpriteRaster::State {
         desc.StructureByteStride = sizeof(unsigned);
 
         ComPtr<ID3D11Buffer> nextColor;
-        if (FAILED(device->CreateBuffer(&desc, nullptr, nextColor.GetAddressOf()))) return false;
+        if (!Create_Batch_Buffer(*device.Get(), desc, elements, capacity, nextColor)) return false;
 
         D3D11_UNORDERED_ACCESS_VIEW_DESC view{};
         view.Format = DXGI_FORMAT_UNKNOWN;

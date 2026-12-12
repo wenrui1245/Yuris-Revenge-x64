@@ -14,6 +14,9 @@ extern float DAT_007E2AC8;
 #include "techtype.h"
 #include "house.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <vector>
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/building_index.h"
 #endif
 #include "_logic.h"
@@ -1437,8 +1440,17 @@ void HouseClass::AI()
 				}
 			}
 			if (Power_Fraction() < 1.0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				bool hasYard = false;
+				for (int yard = 0; yard < Rule->BuildConst.Count(); ++yard) {
+					auto type = Rule->BuildConst[yard];
+					if (type && ABQuantity.Peek(type->HeapID) > 0) { hasYard = true; break; }
+				}
+				if (hasYard) {
+#else
 				if (ABQuantity.Value(Rule->BuildConst[0]->HeapID) > 0 || ABQuantity.Value(Rule->BuildConst[1]->HeapID) > 0 ||
 				    ABQuantity.Value(Rule->BuildConst[2]->HeapID) > 0) {
+#endif
 					if (!DAT_00A8F040) {
 						VoxClass::Play("EVA_LowPower", -1, -1);
 						Session.Messages.Add_Message(
@@ -1470,16 +1482,30 @@ void HouseClass::AI()
 	if (Session.Type != 0 && !IsDefeated && Frame > 0 && !Class->IsMultiplayPassive) {
 		bool defeated = false;
 		if (Session.Options.ShortGame) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (CurBuildings <= 0) {
+				defeated = true;
+				for (int base = 0; base < Rule->BaseUnit.Count(); ++base) {
+					auto type = Rule->BaseUnit[base];
+					if (type && UQuantity.Peek(type->HeapID) > 0) { defeated = false; break; }
+				}
+			}
+#else
 			int units = UQuantity.Value(Rule->BaseUnit[1]->HeapID) + UQuantity.Value(Rule->BaseUnit[0]->HeapID) +
 			            UQuantity.Value(Rule->BaseUnit[2]->HeapID);
 			if (CurBuildings <= 0 && units <= 0)
 				defeated = true;
+#endif
 		} else {
 			int units = CurBuildings;
 			units += AUQuantity.Total();
 			units += AIQuantity.Total();
 			units += AAQuantity.Total();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Rule->BuildRefinery.Count() > 2 && Rule->BuildRefinery[2])
+#else
 			if (Rule->BuildRefinery[2])
+#endif
 				units += ABQuantity.Value(Rule->BuildRefinery[2]->HeapID);
 			if (units == 0)
 				defeated = true;
@@ -3694,12 +3720,20 @@ int HouseClass::AI_Unit(void)
 	}
 
 	int i;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Scratch space is reused by the single-threaded AI decision phase.
+	static std::vector<int> counter, value;
+	const int typeCount = UnitTypes.Count();
+	counter.assign(typeCount, 0);
+	value.assign(typeCount, INT_MAX);
+#else
 	int counter[100];
 	int value[ARRAY_SIZE(counter)];
 	memset(counter, 0x00, sizeof(counter));
 	for (i = 0; i < ARRAY_SIZE(value); i++) {
 		value[i] = 0x7FFFFFFF;
 	}
+#endif
 
 	for (i = 0; i < Teams.Count(); i++) {
 		TeamClass * tptr = Teams[i];
@@ -3737,7 +3771,12 @@ int HouseClass::AI_Unit(void)
 	int bestcount = 0;
 	UnitType lasttype = UNIT_NONE;
 	int lastval = 0x7FFFFFFF;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	static std::vector<UnitType> bestlist;
+	if (bestlist.size() < static_cast<size_t>(typeCount)) bestlist.resize(typeCount);
+#else
 	UnitType bestlist[ARRAY_SIZE(counter)];
+#endif
 	for (UnitType type = UnitType(0); type < UnitTypes.Count(); type++) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (counter[type] > 0 && Can_Produce_Team_Member(*this, UnitTypes[type]) && UnitTypes[type]->Cost_Of(this) <= Available_Money()) {
@@ -3778,12 +3817,20 @@ int HouseClass::AI_Infantry(void)
 	if (BuildInfantry != INFANTRY_NONE) return(TICKS_PER_SECOND);
 
 	int i;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Scratch space is reused by the single-threaded AI decision phase.
+	static std::vector<int> counter, value;
+	const int typeCount = InfantryTypes.Count();
+	counter.assign(typeCount, 0);
+	value.assign(typeCount, INT_MAX);
+#else
 	int counter[100];
 	int value[ARRAY_SIZE(counter)];
 	memset(counter, 0x00, sizeof(counter));
 	for (i = 0; i < ARRAY_SIZE(value); i++) {
 		value[i] = 0x7FFFFFFF;
 	}
+#endif
 
 	for (i = 0; i < Teams.Count(); i++) {
 		TeamClass * tptr = Teams[i];
@@ -3821,7 +3868,12 @@ int HouseClass::AI_Infantry(void)
 	int bestcount = 0;
 	InfantryType lasttype = INFANTRY_NONE;
 	int lastval = 0x7FFFFFFF;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	static std::vector<InfantryType> bestlist;
+	if (bestlist.size() < static_cast<size_t>(typeCount)) bestlist.resize(typeCount);
+#else
 	InfantryType bestlist[ARRAY_SIZE(counter)];
+#endif
 	for (InfantryType type = InfantryType(0); type < InfantryTypes.Count(); type++) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (counter[type] > 0 && Can_Produce_Team_Member(*this, InfantryTypes[type]) && InfantryTypes[type]->Cost_Of(this) <= Available_Money()) {
@@ -3862,12 +3914,20 @@ int HouseClass::AI_Aircraft(void)
 	if (BuildAircraft != AIRCRAFT_NONE) return(TICKS_PER_SECOND);
 
 	int i;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Scratch space is reused by the single-threaded AI decision phase.
+	static std::vector<int> counter, value;
+	const int typeCount = AircraftTypes.Count();
+	counter.assign(typeCount, 0);
+	value.assign(typeCount, INT_MAX);
+#else
 	int counter[100];
 	int value[ARRAY_SIZE(counter)];
 	memset(counter, 0x00, sizeof(counter));
 	for (i = 0; i < ARRAY_SIZE(value); i++) {
 		value[i] = 0x7FFFFFFF;
 	}
+#endif
 
 	for (i = 0; i < Teams.Count(); i++) {
 		TeamClass * tptr = Teams[i];
@@ -3905,7 +3965,12 @@ int HouseClass::AI_Aircraft(void)
 	int bestcount = 0;
 	AircraftType lasttype = AIRCRAFT_NONE;
 	int lastval = 0x7FFFFFFF;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	static std::vector<AircraftType> bestlist;
+	if (bestlist.size() < static_cast<size_t>(typeCount)) bestlist.resize(typeCount);
+#else
 	AircraftType bestlist[ARRAY_SIZE(counter)];
+#endif
 	for (AircraftType type = AircraftType(0); type < AircraftTypes.Count(); type++) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (counter[type] > 0 && Can_Produce_Team_Member(*this, AircraftTypes[type]) && AircraftTypes[type]->Cost_Of(this) <= Available_Money()) {

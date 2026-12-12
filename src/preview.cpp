@@ -74,10 +74,16 @@ MapPreviewClass::MapPreviewClass(void) :
 }
 
 #include "filesystem.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_page_art.h"
+#endif
 
 // FUNCTION: GAMEMD 0x006406F0
 MapPreviewClass::~MapPreviewClass(void)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::Remove_Game_Preview(this);
+#endif
 	if (SurfacePtr != NULL) {
 		delete SurfacePtr;
 		SurfacePtr = NULL;
@@ -96,9 +102,6 @@ static inline int Min_Ref(int a, int b) { return (b < a) ? b : a; }
 #include "house.h"
 #include "lightcon.h"
 #include "overtype.h"
-#if defined(YR_X64_DX11)
-#include "game/gpu_page_art.h"
-#endif
 
 extern int DAT_007F5BE4;
 extern int WideScreenThreshold;
@@ -109,6 +112,9 @@ void MapPreviewClass::Blit_Preview(HWND window)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!AlternateSurface || !GetDlgItem(window, IDC_PREVIEW_FRAME)) return;
 	if (!SurfacePtr) {
+#if defined(YR_X64_DX11)
+		YR::Display::Remove_Game_Menu_Item(GetDlgItem(window, IDC_PREVIEW_FRAME));
+#endif
 		RECT bounds;
 		Get_Display_Rect(GetDlgItem(window, IDC_PREVIEW_FRAME), &bounds);
 		AlternateSurface->Fill_Rect(Rect(bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top), 0);
@@ -130,8 +136,27 @@ void MapPreviewClass::Blit_Preview(HWND window)
 		destrect.Y = framerect.Y + framerect.Height / 2 - (scale * srcrect.Height) / 2000;
 		destrect.Width = (scale * srcrect.Width) / 1000;
 		destrect.Height = (scale * srcrect.Height) / 1000;
+#if defined(YR_X64_DX11)
+		using namespace YR::Display;
+		const auto control = GetDlgItem(window, IDC_PREVIEW_FRAME);
+		// Starting positions on a map edge can spill outside the image.
+		// Reserve transparent margins so the original marker and number survive.
+		RECT panel = winrect;
+		InflateRect(&panel, 32, 32);
+		auto* page = Begin_Game_Panel(window, control, PanelSlot::Preview, panel, this);
+		PageCapture capture(AlternateSurface, page);
+		if (page) {
+			Page_Box(*page, framerect, 0);
+			if (!Page_Bitmap(*page, destrect, *SurfacePtr)) page = capture.list = nullptr;
+		}
+		if (!page) {
+			Remove_Game_Menu_Item(control);
+#endif
 		AlternateSurface->Fill_Rect(framerect, 0);
 		AlternateSurface->Blit_From(destrect, *SurfacePtr, SurfacePtr->Get_Rect(), false, false);
+#if defined(YR_X64_DX11)
+		}
+#endif
 
 		bool allocated = false;
 		static ShapeSet * button = Load_Shape_File("STARTBUT.SHP", allocated);
@@ -147,6 +172,14 @@ void MapPreviewClass::Blit_Preview(HWND window)
 				int x = ((Scen->StartingPoints[i].X - Scen->StartX) * 1000 / Scen->Width) * destrect.Width / 1000 + destrect.X;
 				int y = ((Scen->StartingPoints[i].Y - Scen->StartY) * 1000 / Scen->Height) * destrect.Height / 1000 + destrect.Y;
 				if (button != NULL) {
+#if defined(YR_X64_DX11)
+					if (page && !Page_Shape(*page, *convert, reinterpret_cast<SHPStruct*>(button),
+							Point2D(x - 9, y - 6), AlternateSurface->Get_Rect())) {
+						Replay_Page(*AlternateSurface, *page);
+						page = capture.list = nullptr;
+					}
+					if (!page)
+#endif
 					Draw_Shape(*AlternateSurface, *convert, button, 0, Point2D(x - 9, y - 6), AlternateSurface->Get_Rect(), (ShapeFlags_Type)0x400);
 				}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -160,6 +193,9 @@ void MapPreviewClass::Blit_Preview(HWND window)
 #endif
 			}
 		}
+#if defined(YR_X64_DX11)
+		if (page && !Show_Game_Panel()) Replay_Page(*AlternateSurface, *page);
+#endif
 	}
 }
 

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #define INCLUDE_COM
 #include "always.h"
-#include "display/dx11_page.h"
+#include "display/dx11_page_panels.h"
+#include "display/dx11_frame_renderer.h"
 #include "bitfont.h"
 #include "ccfile.h"
 #include "cd.h"
@@ -97,6 +98,80 @@ void Compare(ID3D11Device& device, ID3D11DeviceContext& gpu, Dx11Page& layer,
     gpu.Unmap(staging.Get(), 0);
 }
 
+void Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& drawer)
+{
+    const HWND dialog = reinterpret_cast<HWND>(1), preview = reinterpret_cast<HWND>(2);
+    const HWND campaign = reinterpret_cast<HWND>(3);
+    Dx11PagePanels panels;
+    constexpr SIZE logical{800, 600}, client{1251, 793};
+    constexpr RECT cover[2]{{90, 110, 131, 172}, {507, 326, 529, 400}};
+    DSurface expected(800, 600, true), map(19, 23, true);
+    expected.Fill(0x3926);
+    map.Fill(0x2356);
+    map.Put_Pixel({0, 0}, 0xdead);
+    const Rect dest(424, 300, 181, 132);
+    auto* list = panels.Begin(dialog, preview, PanelSlot::Preview, {420, 298, 637, 441}, &map);
+    Check(list && Page_Bitmap(*list, dest, map) && panels.Commit(device, gpu), "preview image");
+    expected.Blit_From(dest, map, map.Get_Rect(), false, false);
+    auto icon = Load("FSALG.SHP");
+    auto* shape = reinterpret_cast<SHPStruct*>(icon.data());
+    const Point2D origin(65, 70);
+    const Rect clip(65, 70, 348, 136);
+    list = panels.Begin(dialog, campaign, PanelSlot::Campaign0, {65, 70, 413, 206}, nullptr);
+    Check(shape->Get_Count() > 1, "campaign animation frames");
+    Check(list && Page_Shape(*list, drawer, shape, origin, clip), "campaign recording");
+    Check(panels.Commit(device, gpu), "campaign commit");
+    Draw_Shape(expected, drawer, (ShapeSet*)shape, 0, {0, 0}, clip, SHAPE_WIN_REL);
+    std::printf("FSALG.SHP %dx%d, frame %dx%d\n", shape->Get_Width(), shape->Get_Height(),
+        shape->GetFrameBounds(0).Width, shape->GetFrameBounds(0).Height);
+    Dx11FrameRenderer frame;
+    const std::vector<unsigned short> base(800 * 600, 0x3926);
+    Check(SUCCEEDED(frame.Initialize(device)) && SUCCEEDED(frame.Upload(device, gpu, {base.data(), 800, 600, 1600})),
+        "panel frame");
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = client.cx;
+    desc.Height = client.cy;
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> target, staging;
+    ComPtr<ID3D11RenderTargetView> view;
+    Check(SUCCEEDED(device.CreateTexture2D(&desc, nullptr, target.GetAddressOf()))
+        && SUCCEEDED(device.CreateRenderTargetView(target.Get(), nullptr, view.GetAddressOf())), "target");
+    Check(frame.Draw(gpu, *view.Get(), client.cx, client.cy)
+        && !panels.Draw(gpu, preview, client, logical, cover)
+        && panels.Draw(gpu, dialog, client, logical, cover) == 3, "panel owner");
+    desc.BindFlags = 0;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    Check(SUCCEEDED(device.CreateTexture2D(&desc, nullptr, staging.GetAddressOf())), "panel staging");
+    gpu.OMSetRenderTargets(0, nullptr, nullptr);
+    gpu.CopyResource(staging.Get(), target.Get());
+    D3D11_MAPPED_SUBRESOURCE out{};
+    Check(SUCCEEDED(gpu.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &out)), "panel readback");
+    const auto* src = static_cast<const unsigned short*>(expected.Lock());
+    const auto vp = WindowPresentation::Fit_Viewport(client, logical);
+    for (int y = 0; y < client.cy; ++y) {
+        const auto* row = reinterpret_cast<const unsigned*>(static_cast<const unsigned char*>(out.pData) + out.RowPitch * y);
+        for (int x = 0; x < client.cx; ++x) {
+            auto p = WindowPresentation::Map_Viewport_Point(vp, logical, {x, y});
+            unsigned c = !p.inside ? 0 : PtInRect(cover, p.logical) || PtInRect(cover + 1, p.logical)
+                ? 0x3926 : src[p.logical.y * 800 + p.logical.x];
+            unsigned r = c >> 11, g = (c >> 5) & 63, b = c & 31;
+            unsigned rgba = 0xff000000 | ((b << 3 | b >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (r << 3 | r >> 2);
+            if (row[x] != rgba) {
+                std::fprintf(stderr, "panel %d,%d GPU %08x expected %08x\n", x, y, row[x], rgba);
+                std::exit(3);
+            }
+        }
+    }
+    expected.Unlock();
+    gpu.Unmap(staging.Get(), 0);
+    Check(!panels.Remove_Preview(&expected) && panels.Remove_Preview(&map)
+        && panels.Remove(campaign) && !panels.Owner(), "preview teardown");
+    std::puts("PASS campaign, preview, panel scaling, dropdown and tooltip, removal");
+}
+
 void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir)
 {
     CD::Override_Swap(true);
@@ -105,7 +180,10 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
     ini.Load(keys);
     const auto key = ini.Get_PKey(true);
     MixFileClass langmd((dir + "/LANGMD.MIX").c_str(), &key), language((dir + "/LANGUAGE.MIX").c_str(), &key);
+    MixFileClass expansion((dir + "/EXPANDMD01.MIX").c_str(), &key);
     MixFileClass md((dir + "/RA2MD.MIX").c_str(), &key), base((dir + "/RA2.MIX").c_str(), &key);
+    MixFileClass ntrl("NTRLMD.MIX", &key), neutral("NEUTRAL.MIX", &key);
+    MixFileClass iso("ISOGENMD.MIX", &key), isobase("ISOGEN.MIX", &key);
     MixFileClass cachemd("CACHEMD.MIX", &key), cache("CACHE.MIX", &key);
     MixFileClass localmd("LOCALMD.MIX", &key), local("LOCAL.MIX", &key);
     MixFileClass conqmd("CONQMD.MIX", &key), conq("CONQUER.MIX", &key);
@@ -126,6 +204,7 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
     for (auto& c : palette) c <<= 2;
     PaletteClass pal(palette.data());
     ConvertClass drawer(pal, pal, original);
+    Panels(device, gpu, drawer);
     auto back = Load("LS800USTATES.SHP");
     auto bar = Load("PROGBARM.SHP");
     auto* art = reinterpret_cast<SHPStruct*>(back.data());

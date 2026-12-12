@@ -5,7 +5,7 @@
 #include "dx11_menu_layer.h"
 #include "dx11_movie_layer.h"
 #include "dx11_radar_movie.h"
-#include "dx11_page.h"
+#include "dx11_page_panels.h"
 #include "game_movie.h"
 #include "window_presentation.h"
 #include "game/gpu_sprite_batch.h"
@@ -58,6 +58,8 @@ struct GameDisplay {
     FullscreenMovie fullscreen;
     Dx11RadarMovie radar;
     Dx11Page page;
+    Dx11PagePanels panels;
+    unsigned tracedPanels{};
     bool pageTraced = false;
     HWND window = nullptr;
     HRESULT lastFailure = S_OK;
@@ -69,7 +71,7 @@ struct GameDisplay {
     bool Show_Menu() const noexcept
     {
         // Ownership spans seeks and software frames as well as GPU draws.
-        return !fullscreen.owner && (movie.dialog || menu.Has_Items());
+        return !fullscreen.owner && (movie.dialog || menu.Has_Items() || panels.Owner());
     }
 };
 
@@ -184,6 +186,13 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                             Trace_Startup("DX11 menu movie", S_OK);
                             movie.traced = true;
                         }
+                        if (menu == game.panels.Owner()) {
+                            const unsigned drawn = game.panels.Draw(*renderContext, menu, client, logical, occlusion);
+                            if (drawn & ~game.tracedPanels) {
+                                Trace_Startup((drawn & ~game.tracedPanels & 1u) ? "DX11 map preview" : "DX11 campaign icon", S_OK);
+                                game.tracedPanels |= drawn;
+                            }
+                        }
                         if (menu == game.menu.Owner()) {
                             menuDrawn = game.menu.Draw(*renderContext, menu, client, logical, occlusion);
                         }
@@ -214,12 +223,14 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
     if (game.window != window) return {};
     if (result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET) {
         Trace_Startup("DX11 device reset requested", result);
-        const HWND menu = game.movie.dialog ? game.movie.dialog : game.menu.Owner();
+        const HWND menu = game.movie.dialog ? game.movie.dialog :
+            (game.panels.Owner() ? game.panels.Owner() : game.menu.Owner());
         game.movie.layer = {};
         game.movie.dialog = nullptr;
         game.fullscreen.Release_Device();
         game.radar.Release_Device();
         game.page = {};
+        game.panels = {};
         game.menu = {};
         result = Initialize_Presenter(game.presenter, window);
         if (result == S_OK && menu && IsWindowVisible(menu)) {
@@ -475,7 +486,31 @@ bool Set_Menu_Paint(HWND dialog, HWND window, const MenuPaint& paint, MenuPlane 
 
 void Remove_Game_Menu_Item(HWND window) noexcept
 {
-    if (display.gpuMenu && display.menu.Remove(window)) Request_Cursor_Present();
+    if (!display.gpuMenu) return;
+    const bool panel = display.panels.Remove(window);
+    if (display.menu.Remove(window) || panel) Request_Cursor_Present();
+}
+
+PageCommands* Begin_Game_Panel(HWND dialog, HWND control, PanelSlot slot, RECT area, const void* source)
+{
+    if (!display.gpuMenu || !IsWindowVisible(control) || !IsWindowEnabled(dialog)) return nullptr;
+    RECT cover[2]{};
+    if (Active_Game_Menu(cover) != dialog) return nullptr;
+    return display.panels.Begin(dialog, control, slot, area, source);
+}
+
+bool Show_Game_Panel()
+{
+    ID3D11Device* device;
+    ID3D11DeviceContext* gpu;
+    if (!display.presenter.Get_Device(device, gpu) || !display.panels.Commit(*device, *gpu)) return false;
+    Request_Cursor_Present();
+    return true;
+}
+
+void Remove_Game_Preview(const void* source) noexcept
+{
+    if (display.panels.Remove_Preview(source)) Request_Cursor_Present();
 }
 
 bool Get_Game_D3D11_Device(ID3D11Device*& device, ID3D11DeviceContext*& context) noexcept
@@ -525,6 +560,8 @@ void Stop_Game_Display() noexcept
     display.radar = {};
     Close_Game_Page();
     display.page = {};
+    display.panels = {};
+    display.tracedPanels = 0;
     display.presenter.Reset();
     display.window = nullptr;
     display.lastFailure = S_OK;

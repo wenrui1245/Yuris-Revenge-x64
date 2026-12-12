@@ -8,6 +8,7 @@
 #include "display/game_display.h"
 #include "display/game_menu.h"
 #include "display/menu_paint.h"
+#include "game/gpu_page_art.h"
 #include "convert.h"
 #include "resource_ids.h"
 #endif
@@ -12454,6 +12455,24 @@ done:
 static bool Try_Draw_Menu_Decoration(HWND control, const SHPStruct &shape, ConvertClass &drawer,
 	int frame, Point2D origin, const Rect &controlBounds)
 {
+	if (YR::Display::Game_Menu_Enabled() && WS_Top_Window_ID() == 0x94) {
+		using namespace YR::Display;
+		const int index = AresUI::CampaignIcon::Slot(GetDlgCtrlID(control));
+		const HWND owner = index >= 0 ? Menu_Paint_Dialog(control) : nullptr;
+		if (!owner) return false;
+		const auto slot = PanelSlot(unsigned(PanelSlot::Campaign0) + index);
+		const RECT bounds{controlBounds.X, controlBounds.Y, controlBounds.X + controlBounds.Width,
+			controlBounds.Y + controlBounds.Height};
+		// Custom campaign art can extend outside its control. Leave that case
+		// to the original renderer so adjacent controls keep their paint order.
+		const auto source = shape.GetFrameBounds(frame);
+		if (origin.X + source.X < bounds.left || origin.Y + source.Y < bounds.top
+			|| origin.X + source.X + source.Width > bounds.right
+			|| origin.Y + source.Y + source.Height > bounds.bottom) return false;
+		auto* page = Begin_Game_Panel(owner, control, slot, bounds);
+		return page && Page_Shape(*page, drawer, const_cast<SHPStruct*>(&shape), origin, controlBounds, frame)
+			&& Show_Game_Panel();
+	}
 	constexpr int sidebarDecoration = 0x71c;
 	if (!YR::Display::Game_Menu_Enabled() || GetDlgCtrlID(control) != sidebarDecoration) return false;
 	const HWND dialog = Menu_Paint_Dialog(control);

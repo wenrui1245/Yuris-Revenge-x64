@@ -62,11 +62,15 @@ class Dx11Page {
     };
 
 public:
-    bool Begin(ID3D11Device& device, SIZE logical)
+    bool Begin(ID3D11Device& device, SIZE logical, const Dx11Page* shared = nullptr)
     {
         Reset_Page();
         if (logical.cx <= 0 || logical.cy <= 0 || logical.cx > 8192 || logical.cy > 8192
             || device.GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) return false;
+        if (shared && shared->shader) {
+            shader = shared->shader;
+            constants = shared->constants;
+        }
         if (!shader) {
             ComPtr<ID3DBlob> code;
             D3D11_BUFFER_DESC desc{};
@@ -81,6 +85,22 @@ public:
         if (!background.Create(device, logical.cx * logical.cy)) return false;
         size = logical;
         return true;
+    }
+
+    bool Panel(ID3D11Device& device, ID3D11DeviceContext& context, SIZE logical,
+        const PageCommands& commands, Dx11Page& shared)
+    {
+        if (size.cx != logical.cx || size.cy != logical.cy || !background.target) {
+            if (!Begin(device, logical, &shared)) return false;
+            shared.shader = shader;
+            shared.constants = constants;
+        }
+        // Preserve transparency with a value outside RGB565, including for
+        // solid black artwork. No menu background copy is required.
+        constexpr UINT clear[4]{65536, 65536, 65536, 65536};
+        context.ClearUnorderedAccessViewUint(background.target.Get(), clear);
+        built = Draw(context, device, background, commands);
+        return built;
     }
 
     void Reset_Page()

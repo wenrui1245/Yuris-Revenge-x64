@@ -23,9 +23,11 @@ struct PageCommands {
     std::vector<Op> ops;
     std::vector<unsigned> storage;
     std::vector<Run> runs;
+    POINT origin{};
 
     void Clear()
     {
+        origin = {};
         ops.clear();
         storage.clear();
         runs.clear();
@@ -57,7 +59,7 @@ struct PageCommands {
         if (!indices || !colors || w > 8192 || h > 8192) return false;
         const unsigned offset = Store(rle ? nullptr : indices, w * h);
         if (rle && !Decode_Menu_Shp_Rows(indices, w, h,
-            reinterpret_cast<unsigned char*>(storage.data()) + offset)) return false;
+            reinterpret_cast<unsigned char*>(storage.data()) + offset, true)) return false;
         Push({x + dx, y + dy, width - dx, height - dy, Indexed, 0, offset + dy * w + dx,
             unsigned(w), 0, 0, Store(colors, 512)});
         return true;
@@ -68,7 +70,9 @@ struct PageCommands {
     void Replay(void* pixels, unsigned pitch, int width, int height) const
     {
         const auto* base = reinterpret_cast<const unsigned char*>(storage.data());
-        for (const auto& op : ops) {
+        for (auto op : ops) {
+            op.x += origin.x;
+            op.y += origin.y;
             const int right = (std::min)(op.w, width - op.x);
             const int bottom = (std::min)(op.h, height - op.y);
             for (int y = (std::max)(0, -op.y); y < bottom; ++y) {
@@ -120,6 +124,8 @@ private:
 
     void Push(Op op)
     {
+        op.x -= origin.x;
+        op.y -= origin.y;
         // Adjacent nonoverlapping letters share one dispatch. A new line,
         // overstrike or non-text command starts a new ordered run.
         if (op.kind == Glyph && !ops.empty() && ops.back().kind == Glyph && ops.back().y == op.y
@@ -150,6 +156,14 @@ struct PageCapture {
         return current && current->surface == target ? current->list : nullptr;
     }
 };
+
+enum class PanelSlot : unsigned { Preview, Campaign0, Campaign1, Campaign2, Campaign3, Count };
+
+// Held for a synchronous paint only. Source identity is used to retire a
+// preview when a new selection replaces it before the next window paint.
+PageCommands* Begin_Game_Panel(HWND dialog, HWND control, PanelSlot slot, RECT area, const void* source = nullptr);
+bool Show_Game_Panel();
+void Remove_Game_Preview(const void* source) noexcept;
 
 enum class PageType { Loading };
 struct GamePage {

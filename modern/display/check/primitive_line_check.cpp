@@ -566,6 +566,23 @@ bool Check_Antialias(ID3D11Device& device, ID3D11DeviceContext& context, DSurfac
     });
 }
 
+bool Check_Trail(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& target, Surface& visible)
+{
+    RGBClass ink(255, 169, 79);
+    const auto trail = [&](Point2D a, Point2D b, int fade, int za, int zb) {
+        return target.Draw_Trail_Line({3, 4, 271, 133}, a, b, ink, fade, za, zb);
+    };
+    return Compare_Depth_Lines(device, context, target, visible, SceneRasterMode::TrailLine, [&] {
+        return !trail({8, 8}, {10, 10}, 7, 0, 0)
+            && trail({-8, 5}, {279, 120}, 255, -2, 7)
+            && trail({279, 120}, {-8, 5}, 8, 7, -2)
+            && trail({15, 108}, {143, 20}, 149, -300, 37)
+            && trail({103, 116}, {103, 2}, 71, -8, -53)
+            && trail({11, 70}, {17, 103}, 256, -74, -201)
+            && trail({68, 4}, {15, 127}, 153, -54, -32);
+    });
+}
+
 bool Check_Ellipses(Surface& target, Surface& reference)
 {
     Pixels expected, actual;
@@ -725,6 +742,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
         Compare_Masked(device, context, *target, *visible) &&
         Check_Effects(*target) && Check_Glow(device, context, *target, *visible) &&
         Check_Shaded(device, context, *target, *visible) && Check_Antialias(device, context, *target, *visible) &&
+        Check_Trail(device, context, *target, *visible) &&
         Check_Panned_Alpha(*target) && Check_Masked_Copies(*target, *reference) &&
         Sweep(*target, *reference) && Check_Ellipses(*target, *reference);
     batch.frameActive = false;

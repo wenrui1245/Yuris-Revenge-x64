@@ -2242,7 +2242,7 @@ bool Try_Queue_Masked_Line(Surface& dest, const Point2D& start, const Point2D& e
 
 bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& end, int clipY,
     int startDepth, int endDepth, bool writeDepth, SceneRasterMode mode, unsigned tint,
-    unsigned channels, float intensity)
+    unsigned parameter, float intensity)
 {
     if (!Is_Depth_Line(mode) || !Can_Queue_Primitive(&dest) || start.X > end.X ||
         DSurface::RedLeft != 3 || DSurface::RedRight != 11 || DSurface::GreenLeft != 2 ||
@@ -2255,7 +2255,7 @@ bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& en
     const bool aa = mode == SceneRasterMode::DepthAntialiasLine;
     Rect bounds(start.X, up ? end.Y : start.Y, dx + 1, dy + 1);
     if (aa) {
-        if (ab.X || (!dx && !dy) || channels > 7 || !(intensity >= 0.0f && intensity <= 1.0f)) return false;
+        if (ab.X || (!dx && !dy) || parameter > 7 || !(intensity >= 0.0f && intensity <= 1.0f)) return false;
         if (dx <= dy) ++bounds.Width;
         else {
             ++bounds.Height;
@@ -2284,10 +2284,11 @@ bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& en
     BatchAppend append;
     const auto pendingBefore = batch.pending.size();
     try {
-        batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth, dz, int(steps), unsigned(dx), unsigned(dy)});
+        const unsigned fade = mode == SceneRasterMode::TrailLine ? parameter : SpriteRasterRow::FlatDepth;
+        batch.rows.push_back({0, 0, fade, dz, int(steps), unsigned(dx), unsigned(dy)});
         if (aa) {
             const SpriteRasterCommand c{bounds.X, bounds.Y, bounds.Width, bounds.Height, append.firstRow,
-                intensity == 0 ? 0 : std::bit_cast<unsigned>(intensity), (channels << 1) | unsigned(up),
+                intensity == 0 ? 0 : std::bit_cast<unsigned>(intensity), (parameter << 1) | unsigned(up),
                 z0, tint, mode, unsigned(writeDepth)};
             batch.pending.push_back({c, &dest, nullptr, 0, depth, zb.Width, alpha, ab.Width});
             append.committed = true;

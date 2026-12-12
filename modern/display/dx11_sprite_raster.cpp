@@ -307,7 +307,8 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
             }
             continue;
         }
-        const bool depthLine = command.mode == DepthGlowLineMode || command.mode == DepthShadedLineMode;
+        const bool depthLine = command.mode == DepthGlowLineMode || command.mode == DepthShadedLineMode ||
+            command.mode == TrailLineMode;
         if (command.mode == MaskedLineMode || command.mode == ParametricLineMode ||
             command.mode == MidpointEllipseMode || depthLine) {
             if (depthLine) DrawDepthLine(command, row, firstX, end, scanline);
@@ -479,6 +480,7 @@ static_assert(static_cast<unsigned>(SceneRasterMode::ParametricLine) == 0x300);
 static_assert(static_cast<unsigned>(SceneRasterMode::MidpointEllipse) == 0x301);
 static_assert(static_cast<unsigned>(SceneRasterMode::DepthGlowLine) == 0x302);
 static_assert(static_cast<unsigned>(SceneRasterMode::DepthShadedLine) == 0x303);
+static_assert(static_cast<unsigned>(SceneRasterMode::TrailLine) == 0x305);
 static_assert(static_cast<unsigned>(SceneRasterMode::Radar) == 0x403);
 static_assert(MaskedLineFlags::Steep == 1 && MaskedLineFlags::Up == 2 && MaskedLineFlags::OnZero == 4);
 static_assert(sizeof(SpriteRasterRow) == 28);

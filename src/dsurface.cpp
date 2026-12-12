@@ -2404,6 +2404,10 @@ bool DSurface::Draw_Trail_Line(Rect const & cliprect, Point2D & startpoint, Poin
 
 	Bytes_Per_Pixel();
 #if defined(YR_X64_DX11)
+	if (alpha <= 256 && (!LockCount || (LockCount == 1 && YR::Display::PrimitiveBatchScope::Covers(this))) &&
+		YR::Display::Try_Queue_Depth_Line(*this, start, end, rect.Y, zstart, zend, false,
+			YR::Display::SceneRasterMode::TrailLine, (color.Get_Red() << 16) | (color.Get_Green() << 8) |
+			color.Get_Blue(), alpha)) return true;
 	const Rect affected = Effect_Line_Bounds(start, end);
 	YR::Display::SpriteAccessScope access(this, affected);
 #endif

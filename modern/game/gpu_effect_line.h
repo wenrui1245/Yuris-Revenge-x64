@@ -88,6 +88,17 @@ void Replay_Depth_Line(const SpriteRasterCommand& c, const SpriteRasterRow& slop
             const auto glow = [&](int channel) { return (std::min)(255, channel + ((int(c.tint) * channel) >> 8)); };
             pixel = static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(
                 glow(rgb.Get_Red()), glow(rgb.Get_Green()), glow(rgb.Get_Blue())));
+        } else if (c.mode == SceneRasterMode::TrailLine) {
+            const int v = alphaAt(x, row);
+            if (!v) continue;
+            const auto rgb = DSurface::Deconstruct_Hicolor_Pixel(pixel);
+            const int fade = slope.depthOffset;
+            const auto blend = [&](int old, int shift) {
+                const int ink = (c.tint >> shift) & 255u;
+                return (((old * (256 - fade)) >> 8) + ((ink * fade) >> 8)) * v >> 7;
+            };
+            pixel = static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(
+                blend(rgb.Get_Red(), 16), blend(rgb.Get_Green(), 8), blend(rgb.Get_Blue(), 0)));
         } else {
             const int v = alphaAt(x, row);
             if (!v) continue;

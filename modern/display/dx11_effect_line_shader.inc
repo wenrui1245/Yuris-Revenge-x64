@@ -2,6 +2,7 @@
 R"(
 static const uint DepthGlowLineMode = 0x302u;
 static const uint DepthShadedLineMode = 0x303u;
+static const uint TrailLineMode = 0x305u;
 
 int3 ExpandLine565(uint pixel) {
     return int3((pixel >> 8) & 248u, (pixel >> 3) & 252u, (pixel << 3) & 248u);
@@ -44,7 +45,15 @@ void DrawDepthLine(Command c, uint row, uint firstX, uint end, uint scanline) {
         } else {
             const int v = int(SceneAlpha(offset));
             if (!v) continue;
-            color = v == 127 ? c.tint : PackLine565((ExpandLine565(c.tint) * v) >> 7);
+            if (c.mode == TrailLineMode) {
+                const int fade = int(slope.depthOffset);
+                const int3 ink = int3((c.tint >> 16) & 255u, (c.tint >> 8) & 255u, c.tint & 255u);
+                // Truncate both terms separately, then apply shroud brightness.
+                const int3 rgb = ((ExpandLine565(packed) * (256 - fade)) >> 8) + ((ink * fade) >> 8);
+                color = PackLine565((rgb * v) >> 7);
+            } else {
+                color = v == 127 ? c.tint : PackLine565((ExpandLine565(c.tint) * v) >> 7);
+            }
         }
         colorDepth[offset] = (c.depthWrite ? z << 16 : packed & 0xffff0000u) | color;
     }

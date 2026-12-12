@@ -622,6 +622,9 @@ bool XSurface::Fill_Rect(Rect const & cliprect, Rect const & fillrect, int color
 		} else {
 #ifdef YR_MODERN_BUILD
 			Raster::FillHicolorRows(buffer, pitch, width, height, static_cast<std::uint16_t>(color));
+#if defined(YR_X64_DX11)
+			if (crect == Get_Rect()) YR::Display::Note_Terrain_Clear(*this, static_cast<unsigned short>(color));
+#endif
 #else
 			switch ((unsigned int)buffer & 3) {
 				case 0: {

@@ -225,6 +225,21 @@ ScenePlaneRect Color_Box(const Rect& r)
     return {unsigned(r.X), unsigned(r.Y), unsigned(r.X + r.Width), unsigned(r.Y + r.Height)};
 }
 
+// Allocate_Surfaces clears the two game-thread surfaces separately before
+// the first terrain stream exists. Keep only the latest physical clear per
+// role until the first copy. GPU commands leave both backing stores alone.
+struct TerrainClear {
+    const Surface* surface{};
+    unsigned short color{};
+    ScenePlaneRect edits{};
+
+    void Damage(const Surface* target, const Rect& area)
+    {
+        if (surface && surface == target) edits.Include(Color_Box(Intersect(area, target->Get_Rect())));
+    }
+};
+thread_local TerrainClear tileClear, compositeClear;
+
 // The swapped surfaces agree only inside the tactical view. Visit at most
 // four disjoint border strips, without combining them into a full-frame box.
 template<class Visit>
@@ -716,6 +731,8 @@ bool Overlaps(const Coverage<FirstRow>& first, const Coverage<SecondRow>& second
 
 void Damage_Terrain_Base(const Surface* surface, const Rect& rect)
 {
+    tileClear.Damage(surface, rect);
+    compositeClear.Damage(surface, rect);
     batch.visible.Damage(surface, rect);
     auto& base = batch.base;
     if (!base.Tracks(surface)) return;
@@ -2496,6 +2513,8 @@ SpriteAccessScope::SpriteAccessScope(Surface* dest, const Rect& destRect,
         if (batch.base.deferred && (batch.base.Tracks(dest) || batch.base.Tracks(source)))
             batch.base.deferred.Restore();
         if (dest == VisibleSurface || source == VisibleSurface) published.Restore_Color();
+        tileClear.Damage(dest, destRect);
+        compositeClear.Damage(dest, destRect);
         batch.visible.Damage(dest, destRect);
         return;
     }
@@ -2731,6 +2750,13 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
 SpriteCopyScope::~SpriteCopyScope()
 {
     copyScope = parent;
+}
+
+void Note_Terrain_Clear(const Surface& surface, unsigned short color) noexcept
+{
+    if (batch.frameActive) return;
+    if (&surface == TileSurface) tileClear = {&surface, color};
+    if (&surface == CompositeSurface) compositeClear = {&surface, color};
 }
 
 void Set_Scene_Pan(int dx, int dy) noexcept
@@ -3097,6 +3123,17 @@ static bool Copy_Visible_Rows(Surface* dest, const Rect& destRect, const Surface
 bool SpriteCopyScope::Copy_Terrain_Base()
 {
     auto& base = batch.base;
+    if (!batch.reusingTerrain && tracksCopies && source == TileSurface && dest == CompositeSurface &&
+        sourceRect == destRect && tileClear.surface == source && compositeClear.surface == dest &&
+        tileClear.color == compositeClear.color && !base.deferred &&
+        typeid(*source) == typeid(DSurface) && typeid(*dest) == typeid(DSurface) &&
+        !source->Is_Direct_Draw() && !dest->Is_Direct_Draw() && !source->Is_Locked() && !dest->Is_Locked() &&
+        source->Can_Lock() && dest->Can_Lock() && !pixelBorrows.Exposed(source) && !pixelBorrows.Exposed(dest)) {
+        auto damage = tileClear.edits;
+        damage.Include(compositeClear.edits);
+        const auto restore = Intersect(sourceRect, Color_Rect(damage));
+        return !restore.Is_Valid() || dest->Blit_From(restore, *source, restore);
+    }
     if (!tracksCopies || !batch.reusingTerrain || source != base.tile || dest != base.composite ||
         source != TileSurface || dest != CompositeSurface ||
         sourceRect != destRect || sourceRect != batch.terrain.view ||
@@ -3226,8 +3263,10 @@ void SpriteCopyScope::Commit()
         !dest->Is_Direct_Draw() && !source->Is_Direct_Draw() && DepthBuffer && AlphaBuffer &&
         dest->Bytes_Per_Pixel() == 2 && source->Bytes_Per_Pixel() == 2 &&
         Contains(DepthBuffer->Get_Bounds(), sourceRect) && Contains(AlphaBuffer->Get_Bounds(), sourceRect);
-    if (background) batch.terrain.Save(batch, source, dest, sourceRect);
-    else Damage_Terrain_Base(dest, destRect);
+    if (background) {
+        tileClear = compositeClear = {};
+        batch.terrain.Save(batch, source, dest, sourceRect);
+    } else Damage_Terrain_Base(dest, destRect);
     const bool expired = background && !batch.terrain.tile;
     for (auto& pending : batch.pending) {
         if (pending.dest != source || !Contains(sourceRect, Bounds(pending.command))) {
@@ -3420,6 +3459,8 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
 
 void Forget_Sprite_Surface(const Surface* surface)
 {
+    if (tileClear.surface == surface) tileClear = {};
+    if (compositeClear.surface == surface) compositeClear = {};
     pixelBorrows.Forget(surface);
     if (!Scene_Enabled()) return;
     if (surface == batch.visible.source || surface == VisibleSurface) batch.visible.source = nullptr;

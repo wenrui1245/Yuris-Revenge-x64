@@ -193,6 +193,87 @@ bool Compare_GPU(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceCon
 
 enum class Pass { Full, Dirty, CellRedraw, Pan, Multi, Overhang, Overlap, Shroud, Original };
 
+bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    const Rect view(0, 16, 632, 568);
+    DSurface tile(632, 600), composite(632, 600), visible(800, 600);
+    ZBuffer depth(view);
+    ABuffer alpha(view);
+    CompositeSurface = &composite;
+    TileSurface = &tile;
+    VisibleSurface = &visible;
+    DepthBuffer = &depth;
+    AlphaBuffer = &alpha;
+    const Point2D point(631, 583);
+    const auto start = [&](bool editDest = false) {
+        batch.frameActive = false;
+        Clear_Batch();
+        CHECK(composite.Fill(0) && tile.Fill(0));
+        if (editDest) CHECK(composite.Put_Pixel(point, 0x1234));
+        batch.frameActive = true;
+        CHECK(Begin_Terrain_Frame(view, true) && depth.Fill(0xffff) && alpha.Fill(127));
+        return true;
+    };
+    const auto draw = [&](unsigned expected, unsigned short pixel) {
+        SurfaceWork work;
+        surfaceWork = &work;
+        {
+            SpriteCopyScope copy(&composite, view, &tile, view);
+            const bool ok = copy.Copy_Terrain_Base() || composite.Blit_From(view, tile, view);
+            surfaceWork = nullptr;
+            CHECK(ok);
+            copy.Commit();
+        }
+        std::printf("Initial 632x568: %zu copied, %zu compared.\n", work.blit.pixels, work.visibleCopy.pixels);
+        CHECK(work.blit.pixels == expected && !work.visibleCopy.pixels && batch.terrain.tile == &tile);
+        CHECK(composite.Get_Pixel(point) == pixel);
+        return true;
+    };
+    CHECK(start() && visible.Fill(0x4321));
+    {
+        TerrainBatchScope terrain(&tile);
+        TerrainCaptureGuard capture(tile, true);
+        auto* pixels = static_cast<unsigned short*>(tile.Lock(view.Top_Left()));
+        CHECK(pixels && capture);
+        const unsigned char indices[]{1, 0, 2, 2, 1, 2};
+        const unsigned short shades[256]{}, palette[256]{0, 0xf800, 0x07e0};
+        const TerrainDraw cmd{&tile, pixels, tile.Stride(), indices, nullptr, nullptr, 0,
+            reinterpret_cast<unsigned short*>(Shroud_Offset(alpha, {0, 0}, 3, 2, true)),
+            view.Width, 0, shades, palette, 256};
+        CHECK(Try_Queue_Terrain_Extra(cmd, {0, view.Y, 3, 2}, 3) && tile.Unlock());
+    }
+    CHECK(draw(0, 0));
+    const Rect world(0, 0, 632, 600);
+    {
+        SpriteCopyScope copy(&visible, world, &composite, world);
+        CHECK(copy.Copy_Visible_Base());
+        copy.Commit();
+    }
+    std::vector<unsigned> expected(800 * 600, 0xffff4321u);
+    for (int y = 0; y < world.Height; ++y) std::fill_n(expected.data() + y * 800, world.Width, 0xffff0000u);
+    const unsigned colors[]{0xfffff800u, 0xffff0000u, 0xffff07e0u, 0xffff07e0u, 0xfffff800u, 0xffff07e0u};
+    std::copy_n(colors, 3, &expected[16 * 800]);
+    std::copy_n(colors + 3, 3, &expected[17 * 800]);
+    Dx11SpriteRaster raster;
+    CHECK(published.terrain == 1 && Compare_GPU(raster, device, context, expected, true));
+    Release_Sprite_Device();
+    Dx11SpriteRaster rebuilt;
+    CHECK(Compare_GPU(rebuilt, device, context, expected, true));
+    CHECK(visible.Get_Pixel({1, 17}) == 0xf800 && composite.Get_Pixel({2, 16}) == 0x07e0);
+    CHECK(start() && tile.Put_Pixel(point, 0x07e0) && draw(1, 0x07e0));
+    CHECK(start(true) && draw(1, 0));
+    auto* alias = static_cast<unsigned short*>(tile.Lock(point));
+    CHECK(alias && tile.Unlock() && start());
+    *alias = 0xabcd;
+    CHECK(draw(view.Width * view.Height, *alias));
+    Clear_Batch();
+    batch.frameActive = false;
+    TileSurface = VisibleSurface = CompositeSurface = nullptr;
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+    return true;
+}
+
 // Same 632 x 568 software transfer as the 800 x 600 tactical pass, then a
 // misaligned subview of an odd-stride surface. No device or presenter mocks.
 bool Check_Background_Blit(int width, const Rect& area)
@@ -1505,7 +1586,7 @@ int main(int argc, char** argv)
     RulesClass rules;
     Rule = &rules;
     Tactical tactical;
-    if (!Check_Dense_Window(*device.Get(), *context.Get()) ||
+    if (!Check_Initial_Background(*device.Get(), *context.Get()) || !Check_Dense_Window(*device.Get(), *context.Get()) ||
         !Check_Background_Blit(800, {0, 16, 632, 568}) ||
         !Check_Background_Blit(641, {3, 16, 632, 568})) return 1;
     std::puts("PASS 632x568 pan: one probe, solid 0/0, odd stride sparse 1/6 visible pixels, redraw and escaped pointers.");

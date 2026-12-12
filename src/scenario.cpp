@@ -2975,6 +2975,9 @@ bool ScenarioClass::ReadStartPoints(CCINIClass const & ini)
 	Width = ini.Get_Int(SECTION, "Width", Width);
 	Height = ini.Get_Int(SECTION, "Height", Height);
 	NumberStartingPoints = ini.Get_Int(SECTION, "NumberStartingPoints", NumberStartingPoints);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (NumberStartingPoints > static_cast<int>(ARRAY_SIZE(StartingPoints))) NumberStartingPoints = 0;
+#endif
 	NumCoopHumanStartSpots = ini.Get_Int(SECTION, "NumCoopHumanStartSpots", NumCoopHumanStartSpots);
 	for (int i = 0; i < NumberStartingPoints; i++) {
 		sprintf(buffer, "Waypoint%d", i + 1);

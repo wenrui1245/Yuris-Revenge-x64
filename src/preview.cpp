@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <vector>
+#endif
 #include "preview.h"
 #include "_map.h"
 #include "_surface.h"
@@ -100,7 +103,17 @@ extern int WideScreenThreshold;
 // FUNCTION: GAMEMD 0x00640710
 void MapPreviewClass::Blit_Preview(HWND window)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!AlternateSurface || !GetDlgItem(window, IDC_PREVIEW_FRAME)) return;
+	if (!SurfacePtr) {
+		RECT bounds;
+		Get_Display_Rect(GetDlgItem(window, IDC_PREVIEW_FRAME), &bounds);
+		AlternateSurface->Fill_Rect(Rect(bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top), 0);
+		return;
+	}
+#else
 	ValidateRect(window, NULL);
+#endif
 
 	if (SurfacePtr != NULL) {
 		RECT winrect;
@@ -122,7 +135,11 @@ void MapPreviewClass::Blit_Preview(HWND window)
 		ConvertClass * convert = FUN_0072E280();
 		ColorScheme * scheme = Fetch_Scheme_By_Name("Yellow", 1);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Scen->Width > 0 && Scen->Height > 0 && Scen->NumberStartingPoints > 0 && Scen->NumberStartingPoints <= 8) {
+#else
 		if (Scen->NumberStartingPoints > 0 && Scen->NumberStartingPoints <= 8) {
+#endif
 			for (int i = 0; i < Scen->NumberStartingPoints; i++) {
 				int x = ((Scen->StartingPoints[i].X - Scen->StartX) * 1000 / Scen->Width) * destrect.Width / 1000 + destrect.X;
 				int y = ((Scen->StartingPoints[i].Y - Scen->StartY) * 1000 / Scen->Height) * destrect.Height / 1000 + destrect.Y;
@@ -484,6 +501,40 @@ bool MapPreviewClass::Read_INI(CCINIClass const & ini)
 		SurfacePtr = NULL;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const Rect rect = ini.Get_Rect(PREVIEW, "Size", Rect(0, 0, 0, 0));
+	const int entries = ini.Entry_Count(PREVIEWPACK);
+	if (rect.Width <= 0 || rect.Height <= 0 || rect.Width > 4096 || rect.Height > 4096 ||
+		entries <= 0 || entries > 524288) return false;
+
+	// Get_UUBlock decodes at most 127 encoded bytes per line. Never use
+	// the active menu render target as scratch space during selection.
+	std::vector<unsigned char> bytes(static_cast<size_t>(entries) * 128);
+	const int length = ini.Get_UUBlock(PREVIEWPACK, bytes.data(), static_cast<int>(bytes.size()));
+	if (length <= 0 || length > static_cast<int>(bytes.size())) return false;
+	BufferStraw input(bytes.data(), length);
+	LZOStraw unpack(LZOStraw::DECOMPRESS);
+	unpack.Get_From(&input);
+	auto *image = new DSurface(rect.Width, rect.Height, true);
+	if (!image->Lock()) {
+		delete image;
+		return false;
+	}
+	for (int y = 0; y < rect.Height; ++y) {
+		for (int x = 0; x < rect.Width; ++x) {
+			unsigned char rgb[3];
+			if (unpack.Get(rgb, sizeof(rgb)) != sizeof(rgb)) {
+				image->Unlock();
+				delete image;
+				return false;
+			}
+			image->Put_Pixel(Point2D(x, y), DSurface::Build_Hicolor_Pixel(rgb[0], rgb[1], rgb[2]));
+		}
+	}
+	image->Unlock();
+	SurfacePtr = image;
+	return true;
+#else
 	Rect rect = ini.Get_Rect(PREVIEW, "Size", Map.LocalRect);
 
 	SurfacePtr = new DSurface(rect.Width, rect.Height, true);
@@ -520,6 +571,7 @@ bool MapPreviewClass::Read_INI(CCINIClass const & ini)
 		AlternateSurface->Unlock();
 	}
 	return(true);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00641DB0
@@ -556,6 +608,10 @@ bool MapPreviewClass::Read_INI_Preview(char const * filename)
 		fullini.Reset();
 		Scen->ReadStartPoints(fullini);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// PreviewPack may follow [Map]. The full INI is already in memory.
+		return Read_INI(fullini);
+#else
 		int percent_load = 0;
 		char * buffer = NULL;
 
@@ -587,6 +643,7 @@ bool MapPreviewClass::Read_INI_Preview(char const * filename)
 			}
 		}
 		delete [] buffer;
+#endif
 	}
 	return(false);
 }

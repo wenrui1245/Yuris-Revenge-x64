@@ -244,6 +244,9 @@ namespace OwnerDraw {
 #include "voc.h"
 #include "vox.h"
 #include "windlg.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool Paint_Scenario_Preview_Control(HWND control);
+#endif
 #include "bitfont.h"
 #include "geometry.h"
 #include <commctrl.h>
@@ -11968,6 +11971,12 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 			ValidateRect(window, NULL);
 			break;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (GetDlgCtrlID(window) == 0x468 && ::Paint_Scenario_Preview_Control(window)) {
+			ValidateRect(window, NULL);
+			break;
+		}
+#endif
 		if (data->StaticMovieHandle != NULL) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			// A dialog repaint restores its background to AlternateSurface.

@@ -86,7 +86,7 @@ struct MenuBackdrop {
     int rows;
     bool emptyRows;
 
-    void Build(MenuPaint& paint, SIZE size) const
+    void Build(MenuPaint& paint, SIZE size, RECT scoreShade = {}) const
     {
         if (rows <= 0 || rows > 32) {
             paint.failed = true;
@@ -108,6 +108,11 @@ struct MenuBackdrop {
         Menu_Shape(paint, foot, shell, 0, bottom.Top_Left(), clip);
         Menu_Shape(paint, lower, shell, 0, strip.Top_Left(), clip);
         Menu_Shape(paint, main, screen, 0, background.Top_Left(), clip);
+        if (!IsRectEmpty(&scoreShade)) {
+            // Dim the shell below the keyed bars and the typewriter text.
+            paint.dim = scoreShade;
+            paint.alpha = 0x9f;
+        }
     }
 };
 

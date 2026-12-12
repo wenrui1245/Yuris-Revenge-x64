@@ -21,6 +21,11 @@ extern int VideoModeWidth, VideoModeHeight, DAT_00B0FA20;
 extern bool DAT_00B0FBE0;
 extern SHPStruct *DAT_00B0FAF8, *DAT_00B0FA74, *DAT_00B0FA38, *DAT_00B0FAE8, *DAT_00B0FA54;
 extern SHPStruct *DAT_00B0FB50, *DAT_00B0FA04;
+extern SHPStruct* DAT_00B0FB1C;
+void __fastcall FUN_0072D730(int);
+void FUN_0072D780();
+ConvertClass* FUN_0072D820();
+void __fastcall FUN_0072EAD0(Surface*, const Rect*);
 extern Rect *DAT_00B0FC20, *DAT_00B0FC24, *DAT_00B0FC10, *DAT_00B0FC28, *DAT_00B0FC2C, *DAT_00B0FC1C;
 void Load_Interface_Shapes();
 void Load_Interface_Palettes();
@@ -557,6 +562,28 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
             screen->Unlock();
         }
         Check(layer.Remove(settings) && !layer.Has_Backdrop(settings), "release main backdrop");
+        FUN_0072D730(0);
+        Check(DAT_00B0FB1C && FUN_0072D820(), "score image and palette");
+        const MenuBackdrop score{FUN_0072E280(), FUN_0072E2A0(), OwnerDraw::GetSmallButtonAnimConvert(),
+            FUN_0072D820(), DAT_00B0FAF8, DAT_00B0FA74, OwnerDraw::SmallButtonAnimShape, DAT_00B0FA38,
+            compact ? DAT_00B0FAE8 : DAT_00B0FA54, DAT_00B0FB1C,
+            *DAT_00B0FC20, *DAT_00B0FC24, *DAT_00B0FC10, *DAT_00B0FC28, *DAT_00B0FC2C, *DAT_00B0FC1C,
+            DAT_00B0FA20, true};
+        Rect dim(DAT_00B0FC1C->X + 25, DAT_00B0FC1C->Y + 70, compact ? 365 : 480, 241);
+        paint.Reset();
+        score.Build(paint, size, Menu_Rect(dim));
+        Check(layer.Set_Paint(context, settings, settings, paint, MenuPlane::Backdrop), "score backdrop");
+        Check(screen->Fill(0), "clear score reference");
+        FUN_0072EAD0(screen.get(), &area);
+        ODFillRectTrans(&dim, screen.get(), 0, 0x9f);
+        FUN_0072D780();
+        const auto* pixels = static_cast<const std::uint16_t*>(screen->Lock());
+        const int stride = screen->Stride() / 2;
+        ComparePixels(device, context, frame, layer, size, {1251, 793}, settings, clear, MenuBackdropDrawn,
+            [&](POINT p) { return pixels[p.y * stride + p.x]; });
+        screen->Unlock();
+        Check(layer.Remove(settings) && !layer.Has_Backdrop(settings), "release score backdrop");
+        std::printf("PASS multiplayer score artwork and dimming at %ld x %ld\n", size.cx, size.cy);
         Free_Interface_Rects();
     }
     FUN_0072EF60();

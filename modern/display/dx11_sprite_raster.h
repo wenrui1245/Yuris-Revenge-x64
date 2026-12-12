@@ -187,6 +187,9 @@ struct NativeScenePlanes {
     // pixels are authoritative, including writes made after publication.
     ScenePlaneRect world{};
     TerrainStreamPrefix terrain{};
+    // RGB565 already drawn in the previous completed output. A retained
+    // command bar never substitutes for this frame's depth or lighting.
+    ScenePlaneRect keepColor{};
 };
 
 struct ChronoView {

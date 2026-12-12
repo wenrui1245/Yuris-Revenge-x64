@@ -99,6 +99,7 @@ cbuffer Batch : register(b0) {
     uint2 threadOrigin;
     uint initializeScene;
     uint voxelBase;
+    uint4 keepColor;
 };
 
 StructuredBuffer<uint> alphas : register(t0);
@@ -313,7 +314,13 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
         for (uint column = firstX; column < lastX; ++column) {
             int3 pos = int3(column, thread.y, 0);
             uint depth = (nativePlanes & 2u) ? 65535u : baseDepth.Load(pos);
-            colorDepth[scanline + column] = baseColor.Load(pos) | (depth << 16);
+            uint color;
+            [branch] if (thread.y >= keepColor.y && thread.y < keepColor.w &&
+                    column >= keepColor.x && column < keepColor.z)
+                color = colorDepth[scanline + column] & 65535u;
+            else
+                color = baseColor.Load(pos);
+            colorDepth[scanline + column] = color | (depth << 16);
         }
     }
     const uint2 bin = bins[(thread.y / 8u) * binsX + thread.x];
@@ -519,6 +526,7 @@ struct BatchConstants {
     unsigned threadOrigin[2];
     unsigned initializeScene;
     unsigned voxelBase;
+    ScenePlaneRect keepColor;
 };
 
 static_assert(sizeof(unsigned) == 4 && sizeof(int) == 4);
@@ -562,7 +570,7 @@ static_assert(static_cast<unsigned>(SceneRasterMode::Radar) == 0x403);
 static_assert(static_cast<unsigned>(SceneRasterMode::RadarAlarm) == 0x404);
 static_assert(MaskedLineFlags::Steep == 1 && MaskedLineFlags::Up == 2 && MaskedLineFlags::OnZero == 4);
 static_assert(sizeof(SpriteRasterRow) == 28);
-static_assert(sizeof(BatchConstants) == 48);
+static_assert(sizeof(BatchConstants) == 64);
 
 UINT RoundUpGroups(UINT count, UINT groupSize)
 {
@@ -1032,6 +1040,8 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
     const auto count = std::size_t(input.width) * input.height;
     const auto& planes = input.planes;
     const auto& stream = planes.terrain;
+    if (!IsValidSceneRect(planes.keepColor, input.width, input.height) ||
+        (planes.keepColor.Area() && (!planes.color || !planes.changes.previousRevision))) return false;
     if (stream.rows > input.rows.size() || stream.words > input.bytes.size() || stream.tables > input.tables.size() ||
         (stream.id && !planes.color)) return false;
     if (planes.color) {
@@ -1072,6 +1082,9 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
             || static_cast<unsigned>(command.y) >= input.height
             || static_cast<unsigned>(command.width) > input.width - command.x
             || static_cast<unsigned>(command.height) > input.height - command.y) return false;
+        const auto& kept = planes.keepColor;
+        if (unsigned(command.y) < kept.bottom && unsigned(command.y + command.height) > kept.top &&
+            unsigned(command.x) < kept.right && unsigned(command.x + command.width) > kept.left) return false;
         if (command.mode == SceneRasterMode::Chrono || command.mode == SceneRasterMode::WhiteBlend) {
             if (command.firstRow >= input.rows.size() || command.tint > 255 || command.depthWrite ||
                 command.voxelSlot != SpriteRasterCommand::NoVoxel) return false;
@@ -1298,6 +1311,7 @@ struct Dx11SpriteRaster::State {
     bool farDepth = false;
     bool neutralAlpha = false;
     bool externalAlpha = false;
+    std::uint64_t completedRevision = 0;
     std::uint64_t nativeSceneRevision = 0;
     InputBuffer commands;
     TerrainInput rows;
@@ -1598,6 +1612,12 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
         state = std::move(next);
     }
     auto& batch = *state;
+    // A failed dispatch may already have modified the output. The revision
+    // of the uploaded input planes is not evidence of a completed render.
+    if (input.planes.keepColor.Area() &&
+        (batch.completedRevision != input.planes.changes.previousRevision ||
+            !batch.baseColor.Matches(input.width, input.height))) return nullptr;
+    batch.completedRevision = 0;
     const auto initial = NextProjections(input.voxels, 0);
     if (hasAA && !batch.antialiasShader &&
         !CreateSpriteShader(device, "RasterAntialias", batch.antialiasShader.GetAddressOf())) return nullptr;
@@ -1639,7 +1659,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
         RoundUpGroups(input.width, PixelsPerThread), static_cast<UINT>(input.bytes.size_bytes()),
         static_cast<UINT>(input.tables.size()),
         input.planes.color ? 1u | (batch.farDepth ? 2u : 0u) | (batch.neutralAlpha ? 4u : 0u) : 0u, 0, 0, {},
-        input.planes.color ? 1u : 0u, 0};
+        input.planes.color ? 1u : 0u, 0, input.planes.keepColor};
 
     ID3D11ShaderResourceView* views[] = {
         input.alpha.empty() ? nullptr : batch.alpha.srv.Get(), batch.commands.srv.Get(), batch.rows.srv.Get(),
@@ -1755,7 +1775,9 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
     context.CSSetConstantBuffers(0, 1, &nullBuffer);
     context.CSSetShader(nullptr, nullptr, 0);
 
-    return complete && SUCCEEDED(device.GetDeviceRemovedReason()) ? batch.sceneView.Get() : nullptr;
+    if (!complete || FAILED(device.GetDeviceRemovedReason())) return nullptr;
+    if (input.planes.color) batch.completedRevision = input.planes.changes.revision;
+    return batch.sceneView.Get();
 }
 
 } // namespace YR::Display

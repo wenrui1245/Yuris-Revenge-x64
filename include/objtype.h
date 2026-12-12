@@ -35,6 +35,9 @@ class ObjectTypeClass : public AbstractTypeClass
 		VoxelDataStruct Voxel;
 		VoxelDataStruct AuxVoxel;
 		VoxelDataStruct AuxVoxel2;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		VoxelDataStruct SpawnAltVoxel;
+#endif
 
 		VoxelDataStruct ChargerTurrets[18];
 		VoxelDataStruct ChargerBarrels[18];
@@ -76,6 +79,9 @@ class ObjectTypeClass : public AbstractTypeClass
 		VoxelIndexClass AuxVoxelIndex;
 		VoxelIndexClass ShadowVoxelIndex;
 		VoxelIndexClass AuxVoxel2Index;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		VoxelIndexClass SpawnAltIndex;
+#endif
 
 		ObjectTypeClass(NoInitClass const & x);
 		ObjectTypeClass(char const * ininame = NULL);
@@ -124,6 +130,9 @@ class ObjectTypeClass : public AbstractTypeClass
 			AuxVoxelIndex.Clear();
 			ShadowVoxelIndex.Clear();
 			AuxVoxel2Index.Clear();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			SpawnAltIndex.Clear();
+#endif
 		}
 
 		static void const * SelectShapes;

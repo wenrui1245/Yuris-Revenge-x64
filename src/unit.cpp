@@ -2021,12 +2021,22 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	Matrix3D main_matrix;
 
 	UnitTypeClass * drawclass = Class;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!IsClearlyVisibleTo(PlayerPtr) && GetDisguise(true)) {
+		if (GetDisguise(true)->Fetch_RTTI() != RTTI_UNITTYPE) return;
+		drawclass = static_cast<UnitTypeClass *>(GetDisguise(true));
+	} else if (Deployed && Class->UnloadingClass != NULL) {
+		drawclass = Class->UnloadingClass;
+	}
+	if (!drawclass->Voxel.MotLib || drawclass->Voxel.MotLib->Get_Frame_Count() <= 0) return;
+#else
 	if (!IsClearlyVisibleTo(PlayerPtr)) {
 		drawclass = (UnitTypeClass *)GetDisguise(true);
 	}
 	if (Deployed && Class->UnloadingClass != NULL) {
 		drawclass = Class->UnloadingClass;
 	}
+#endif
 
 	int frame = TotalFramesWalked % drawclass->Voxel.MotLib->Get_Frame_Count();
 	int turretframe = 0;
@@ -2061,9 +2071,16 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	Rect rect = cliprect;
 	UnitCompositeDirtyRect = RECT_NONE;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (drawclass == Class && Class->NoSpawnAlt && SpawnManager && drawclass->SpawnAltVoxel.VoxLib &&
+		drawclass->SpawnAltVoxel.MotLib && SpawnManager->CountDockedSpawns() == 0) {
+		const int altFrame = TotalFramesWalked % drawclass->SpawnAltVoxel.MotLib->Get_Frame_Count();
+		Draw_A_VXL(drawclass->SpawnAltVoxel, altFrame, key, &drawclass->SpawnAltIndex, rect, drawpoint, Get_Isometric_View_Matrix() * main_matrix, brightness, ShapeFlags_Type(0x2800), 0);
+#else
 	if (Class->NoSpawnAlt && SpawnManager->CountDockedSpawns() == 0) {
 		key |= 0x10000;
 		Draw_A_VXL(drawclass->AuxVoxel, frame, key, &drawclass->VoxelIndex, rect, drawpoint, Get_Isometric_View_Matrix() * main_matrix, brightness, ShapeFlags_Type(0x2800), 0);
+#endif
 	} else {
 		Draw_A_VXL(drawclass->Voxel, frame, key, &drawclass->VoxelIndex, rect, drawpoint, Get_Isometric_View_Matrix() * main_matrix, brightness, ShapeFlags_Type(0x2800), 0);
 	}
@@ -2274,6 +2291,14 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 {
 	VoxelDataStruct * voxl;
 	ShapeSet const * shapefile = (ShapeSet const *)Get_Image_Data();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!shapefile || shapefile->Get_Count() <= 0) return;
+	// A terrain disguise is already the final SHP. Never composite the real turret over it.
+	if (!IsClearlyVisibleTo(PlayerPtr) && GetDisguise(true) && GetDisguise(true) != Class) {
+		Draw_Object(shapefile, 0, xdrawpoint, xcliprect, DIR_N, 256, 0, Get_Z_Gradient(), false, brightness, 0, NULL, 0, Point2D(0, 0), SHAPE_NORMAL);
+		return;
+	}
+#endif
 	bool barrel_above_turret = true;
 	int shapenum;
 
@@ -2307,7 +2332,14 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 			drawpoint.Y -= 14;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Class->NoShadow && DrawShapeShadows && shapenum >= 0 && shapenum < shapefile->Get_Count() / 2) {
+			if (Class->JumpJet) drawpoint.Y += TacticalMap->Z_Lepton_To_Pixel(Get_Height_AGL());
+			Draw_Shape(*LogicalSurface, *NormalDrawer, shapefile, shapenum + shapefile->Get_Count() / 2, drawpoint, xcliprect, ShapeFlags_Type(SHAPE_DARKEN | SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZGRAD), NULL, Get_Z_Adjust() - 2);
+		}
+#else
 		Draw_Shape(*LogicalSurface, *NormalDrawer, shapefile, shapenum + shapefile->Get_Count() / 2, drawpoint, xcliprect, ShapeFlags_Type(SHAPE_DARKEN | SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZGRAD), NULL, Get_Z_Adjust() - 2);
+#endif
 
 		Surface * old_surface = LogicalSurface;
 		LogicalSurface = EightBitSurface;
@@ -2453,6 +2485,17 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			}
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ObjectTypeClass const *drawclass = Class;
+		if (!IsClearlyVisibleTo(PlayerPtr) && GetDisguise(true)) {
+			drawclass = GetDisguise(true);
+		} else if (Deployed && Class->UnloadingClass) {
+			drawclass = Class->UnloadingClass;
+		}
+
+		if (CurrentTube == TUBE_NONE) {
+			if (drawclass->Fetch_RTTI() == RTTI_UNITTYPE && drawclass->IsVoxel) {
+#else
 		UnitTypeClass * drawclass = Class;
 		if (!IsClearlyVisibleTo(PlayerPtr)) {
 			drawclass = (UnitTypeClass *)GetDisguise(true);
@@ -2463,6 +2506,7 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 
 		if (CurrentTube == TUBE_NONE) {
 			if (drawclass->IsVoxel) {
+#endif
 				if (drawclass->Voxel.VoxLib != NULL) {
 					((UnitClass *)this)->Unit_Draw_Voxel(adjusted_point, cliprect, brightness, 0);
 				}

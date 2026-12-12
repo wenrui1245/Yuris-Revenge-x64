@@ -6173,6 +6173,12 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 				if (((UnitClass *)this)->Class->SmallVisceroid || ((UnitClass *)this)->Class->LargeVisceroid) {
 					shadow = false;
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (static_cast<UnitClass const *>(this)->Class->JumpJet && HeightAGL > 0) {
+					zadjust -= TacticalMap->Z_Lepton_To_Pixel(Get_Height());
+					break;
+				}
+#endif
 				// A unit takes the infantry height adjustment as well.
 
 			case RTTI_INFANTRY:
@@ -6253,6 +6259,10 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 				Draw_Shape(*LogicalSurface, *converter, shapefile, shapenum, drawpoint, rect, ShapeFlags_Type(flags|SHAPE_CENTER|SHAPE_WIN_REL), NULL, zadjust - 2, zgrad, brightness, tint, zshapefile, zshapenum, zoff);
 				if (shadow) {
 					zadjust = -2 - TacticalMap->Z_Lepton_To_Pixel(Get_Height());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (RTTI == RTTI_UNIT && static_cast<UnitClass const *>(this)->Class->JumpJet)
+						drawpoint.Y += TacticalMap->Z_Lepton_To_Pixel(Get_Height_AGL());
+#endif
 					if (IsInTransport) {
 						drawpoint.Y -= 14;
 					}
@@ -6264,6 +6274,10 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 				Draw_Shape(*LogicalSurface, *converter, shapefile, shapenum, drawpoint, rect, ShapeFlags_Type(flags|SHAPE_CENTER|SHAPE_WIN_REL), NULL, zadjust - 2, zgrad, brightness, tint, zshapefile, zshapenum, zoff);
 				if (shadow) {
 					zadjust = -2 - TacticalMap->Z_Lepton_To_Pixel(Get_Height());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (RTTI == RTTI_UNIT && static_cast<UnitClass const *>(this)->Class->JumpJet)
+						drawpoint.Y += TacticalMap->Z_Lepton_To_Pixel(Get_Height_AGL());
+#endif
 					flags = ShapeFlags_Type(flags & ~SHAPE_TRANSLUCENT75);
 					if (IsInTransport) {
 						drawpoint.Y -= 14;

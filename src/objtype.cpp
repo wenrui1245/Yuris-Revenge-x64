@@ -424,6 +424,12 @@ bool ObjectTypeClass::Fetch_Charger_Barrel(char const * graphic, int index)
 // FUNCTION: GAMEMD 0x005F8080
 void ObjectTypeClass::Free_Voxels(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	delete SpawnAltVoxel.VoxLib;
+	delete SpawnAltVoxel.MotLib;
+	SpawnAltVoxel.VoxLib = nullptr;
+	SpawnAltVoxel.MotLib = nullptr;
+#endif
 	for (int index = 0; index < 18; index++) {
 		if (ChargerTurrets[index].VoxLib != NULL) {
 			delete ChargerTurrets[index].VoxLib;
@@ -477,6 +483,35 @@ void ObjectTypeClass::Fetch_Voxel_Image(void)
 	TechnoTypeClass * ttype = (TechnoTypeClass *)this;
 	UnitTypeClass * utype = (UnitTypeClass *)this;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// The optional WO pair is independent of TUR/BARL, including multi-turret units.
+	if (RTTI == RTTI_UNITTYPE && NoSpawnAlt) {
+		SpawnAltIndex.Clear();
+		delete SpawnAltVoxel.VoxLib;
+		delete SpawnAltVoxel.MotLib;
+		SpawnAltVoxel.VoxLib = nullptr;
+		SpawnAltVoxel.MotLib = nullptr;
+		sprintf(buffer, "%sWO", (const char *)GraphicName);
+		_makepath(name, nullptr, nullptr, buffer, ".VXL");
+		CCFileClass model(name);
+		_makepath(name, nullptr, nullptr, buffer, ".HVA");
+		CCFileClass motion(name);
+		if (model.Is_Available() && motion.Is_Available()) {
+			VoxelDataStruct pair;
+			pair.VoxLib = new VoxelLibrary(model);
+			if (!pair.VoxLib->Load_Failed()) {
+				pair.MotLib = new MotionLibrary(motion);
+				if (!pair.MotLib->Load_Failed() && pair.MotLib->Get_Frame_Count() > 0) {
+					pair.MotLib->Scale(pair.VoxLib->Get_Layer_Info(0, 0).Scale);
+					SpawnAltVoxel.VoxLib = pair.VoxLib;
+					SpawnAltVoxel.MotLib = pair.MotLib;
+					pair.VoxLib = nullptr;
+					pair.MotLib = nullptr;
+				}
+			}
+		}
+	}
+#endif
 	if (RTTI == RTTI_UNITTYPE && !ttype->IsTurretEquipped) {
 		if (strcmp((const char *)IniName, "APC") == 0) {
 		sprintf(buffer, "%sW", (const char *)GraphicName);
@@ -503,6 +538,9 @@ void ObjectTypeClass::Fetch_Voxel_Image(void)
 		}
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+
+#else
 		if (NoSpawnAlt) {
 			sprintf(buffer, "%sWO", (const char *)GraphicName);
 			_makepath(name, 0, 0, buffer, ".VXL");
@@ -527,6 +565,7 @@ void ObjectTypeClass::Fetch_Voxel_Image(void)
 				}
 			}
 		}
+#endif
 	} else if (RTTI == RTTI_UNITTYPE && ttype->HasMultipleTurrets() && !ttype->IsGattling) {
 		int count = ttype->TurretCount;
 		for (int i = 0; i < count; i++) {
@@ -852,6 +891,9 @@ HRESULT STDMETHODCALLTYPE ObjectTypeClass::Load(IStream * stream)
 		new (&AuxVoxelIndex) VoxelIndexClass;
 		new (&ShadowVoxelIndex) VoxelIndexClass;
 		new (&AuxVoxel2Index) VoxelIndexClass;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		new (&SpawnAltIndex) VoxelIndexClass;
+#endif
 
 		Voxel.VoxLib = NULL;
 		Voxel.MotLib = NULL;

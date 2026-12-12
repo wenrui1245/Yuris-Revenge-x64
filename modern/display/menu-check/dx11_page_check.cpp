@@ -27,9 +27,18 @@
 extern const char Keys[];
 void ODInitMasks();
 void __fastcall ODFillRectTrans(Rect*, Surface*, unsigned short, int);
+extern bool GameInFocus;
+extern int DAT_00AC48C8;
+int ODColorToHiColor(COLORREF);
 namespace OwnerDraw {
+extern int BevelLightColor, BevelShadowColor, PrimaryTextColor, DisabledTextColor, DisabledOverlayAlpha;
+extern int ScrollButtonBevelAlpha, DefaultBorderColor;
+int __fastcall PrintTextFixedLength(unsigned, BitFont*, const Rect&, const wchar_t*, int, int, int, Surface*, int);
+void DrawBeveledBorder(Surface&, const Rect&, int, int);
 int __fastcall DrawWideText(Surface*, const wchar_t*, LTRBStruct*, BitFont*, unsigned, int, int, int, int, int);
 }
+
+#include "game/menu_controls.h"
 
 namespace {
 using namespace YR::Display;
@@ -172,6 +181,87 @@ void Check_Pause_Bands()
     Check(IsRectEmpty(&reordered.lower), "reordered custom delete controls");
 }
 
+void Pause_Edit(ID3D11Device& device, ID3D11DeviceContext& gpu, Dx11PausePanels& pause, HWND owner,
+    Surface& cache, Surface& original, const PauseRegion& region, ConvertClass& drawer, SHPStruct* bg)
+{
+    const auto edit = reinterpret_cast<HWND>(135);
+    const RECT field{126, 395, 513, 432}, outer = Pause_Field_Frame(field), none[2]{};
+    const auto content = Pause_Rect(field);
+    const auto light = unsigned(OwnerDraw::BevelLightColor), shadow = unsigned(OwnerDraw::BevelShadowColor);
+    const auto middle = (light & shadow) + (((light ^ shadow) & 0xfefefe) >> 1);
+    auto* frame = pause.Begin_Edit_Frame(owner, edit, outer, field);
+    Check(frame && frame->storage.size() * 4 < 15000, "only the edit index patch and palette");
+    Record_Pause_Frame(*frame, field, 159, ODColorToHiColor(light), ODColorToHiColor(shadow), ODColorToHiColor(middle));
+    Check(pause.Commit(device, gpu) && pause.Edit_Ready(owner, edit, outer)
+        && !pause.Edit_Ready(owner, edit, field), "description frame and position");
+    DSurface backing(800, 600, true), expected(800, 600, true), cpu(800, 600, true);
+    backing.Blit_From(original);
+    backing.Fill_Rect(content, 0);
+    Pause_Patch(backing, drawer, bg, {}, {}, field);
+    cpu.Blit_From(cache);
+    cpu.Fill_Rect(Pause_Rect(outer), 0x821a);
+    Rect shade = content;
+    ODFillRectTrans(&shade, &backing, 0, 159);
+    OwnerDraw::DrawBeveledBorder(backing, content, 2, -1);
+    const bool focused = GameInFocus;
+    GameInFocus = true;
+    int scroll = 0;
+    MenuPaint paint;
+    auto input = [&](wchar_t* text, int caret, bool focus, bool blink, MenuComposition ime) {
+        expected.Blit_From(backing);
+        auto draw = [&](Surface& target, int& start) {
+            Rect rect(content.X + 2, content.Y, content.Width - 2, content.Height);
+            DAT_00AC48C8 = blink;
+            Draw_Menu_Edit_Run(&target, &rect, text, caret, BitFont::Instance, OwnerDraw::PrimaryTextColor,
+                &start, focus, 0, 0, 0, ime);
+        };
+        int reference = scroll;
+        draw(expected, reference);
+        paint.Reset();
+        {
+            MenuCapture capture(paint, &cpu);
+            draw(cpu, scroll);
+        }
+        auto* output = pause.Begin_Control(owner, edit, PanelSlot::PauseEdit, outer);
+        Check(scroll == reference && output && Record_Pause_Input(*output, paint, outer)
+            && pause.Commit(device, gpu), "edit text, scroll and caret");
+        if (blink) {
+            pause.Release_Device();
+            Check(pause.Recreate(device, gpu), "rebuild edit frame and input");
+        }
+        Compare_Panels(device, gpu, expected, static_cast<const unsigned short*>(cpu.Lock()), none,
+            [&](SIZE client, SIZE logical) { return pause.Draw(gpu, owner, client, logical, none) != 0; });
+        cpu.Unlock();
+    };
+    wchar_t longName[] = L"Save mission 03 - a long description that needs to scroll past the visible input field";
+    wchar_t shortName[] = L"Mission 04";
+    wchar_t empty[] = L"";
+    input(longName, int(wcslen(longName)), true, false, {});
+    Check(scroll > 0, "horizontal edit scroll");
+    input(shortName, 3, true, true, {L"\u4e2d\u6587", 2, 1, 1});
+    input(shortName, 3, true, false, {L"\u4e2d\u6587", 2, 1, 1});
+    Check(scroll == 0, "selection replaces scrolled edit");
+    const RECT popup{153, 380, 565, 429}, cover[2]{popup, {}};
+    const auto r = Pause_Rect(popup);
+    DSurface local(r.Width, r.Height, true), composed(800, 600, true);
+    local.Blit_From(local.Get_Rect(), cpu, r, false, true);
+    Pause_Modal_Base(local, drawer, bg, region, popup);
+    pause.Replay_Controls(local.Lock(), local.Stride(), popup);
+    local.Unlock();
+    composed.Blit_From(cpu);
+    composed.Blit_From(r, local, local.Get_Rect(), false, true);
+    Compare_Panels(device, gpu, expected, static_cast<const unsigned short*>(composed.Lock()), none,
+        [&](SIZE client, SIZE logical) { return pause.Draw(gpu, owner, client, logical, cover) != 0; });
+    composed.Unlock();
+    input(shortName, 3, false, false, {});
+    input(empty, 0, true, false, {});
+    input(empty, 0, false, false, {});
+    GameInFocus = focused;
+    Check(pause.Remove(edit) && !pause.Remove(edit) && !pause.Edit_Ready(owner, edit, outer)
+        && pause.Owner() == owner, "remove both edit layers without losing the dialog");
+    std::puts("PASS save description indexed frame, bevel, focus, selection replacement, IME, blink, partial popup and clear");
+}
+
 void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, SHPStruct* bg, SHPStruct* msg)
 {
     Check(Pause_Dialog(IDD_OPT_CTRL_SP) && Pause_Dialog(IDD_OPT_CTRL_MP) && Pause_Dialog(IDD_MISSION_ABORT)
@@ -255,6 +345,8 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, SHPStruct* bg,
             });
         base.Unlock();
     };
+    compare(expected, cache, false);
+    Pause_Edit(device, gpu, pause, parent, cache, expected, region, drawer, bg);
     compare(expected, cache, false);
     const Rect bounds = Pause_Rect(confirmation.bounds);
     DSurface under(451, 326, true), composed(800, 600, true), reference(800, 600, true);

@@ -53,6 +53,18 @@ public:
         return Begin(dialog, control, slot, rect, nullptr);
     }
 
+    PageCommands* Begin_Edit_Frame(HWND dialog, HWND control, RECT outer, RECT field) requires Retained
+    {
+        auto* list = Begin_Control(dialog, control, PanelSlot::PauseEditFrame, outer);
+        return list && list->Pause_Patch_From(lists[0], field) ? list : nullptr;
+    }
+
+    bool Edit_Ready(HWND dialog, HWND control, RECT outer) const requires Retained
+    {
+        constexpr auto i = unsigned(PanelSlot::PauseEditFrame);
+        return owner == dialog && (visible & (1ull << i)) && items[i].control == control && EqualRect(&items[i].rect, &outer);
+    }
+
     void Replay_Controls(void* pixels, unsigned pitch, RECT area) const requires Retained
     {
         // Only a modal capture needs CPU pixels. Skip the art (bit zero)
@@ -97,16 +109,19 @@ public:
         }
         // Only visible handles can require a repaint on hide, move or
         // destruction. This avoids a second HWND map on the paint path.
+        bool removed = false;
         for (auto bits = visible; bits; bits &= bits - 1) {
             const unsigned slot = std::countr_zero(bits);
             if (items[slot].control == window) {
                 items[slot] = {};
                 if constexpr (Retained) lists[slot] = {};
                 visible &= ~(1ull << slot);
-                return true;
+                if constexpr (!Retained) return true;
+                // An edit owns both an immutable frame and a changing text layer.
+                removed = true;
             }
         }
-        return false;
+        return removed;
     }
 
     bool Has_Preview(HWND dialog, HWND control, const void* source) const noexcept

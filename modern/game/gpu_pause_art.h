@@ -2,6 +2,7 @@
 #pragma once
 
 #include "game/gpu_page_art.h"
+#include "display/menu_paint.h"
 #include "draw.h"
 #include "resource_ids.h"
 #include "windlg.h"
@@ -34,6 +35,53 @@ inline PanelSlot Pause_Label_Slot(int type, int id)
 }
 
 void Bind_Pause_Labels(HWND dialog, int type);
+
+inline RECT Pause_Field_Frame(RECT rect)
+{
+    InflateRect(&rect, 2, 2);
+    return rect;
+}
+
+// CopyDimmedBackground uses OD_Blend_Color(pixel, 0, alpha). Reuse the
+// page's RGB565 shade, then match both bevels and their two averaged corners.
+inline void Record_Pause_Frame(PageCommands& list, RECT field, unsigned alpha,
+    unsigned light, unsigned shadow, unsigned middle)
+{
+    const auto w = field.right - field.left, h = field.bottom - field.top;
+    list.Box(field.left, field.top, w, h, alpha, PageCommands::Shade);
+    auto edge = [&](int i, unsigned first, unsigned last) {
+        const int x = field.left - i, y = field.top - i;
+        const int r = field.right + i - 1, b = field.bottom + i - 1;
+        list.Box(x, y, r - x, 1, first);
+        list.Box(x, y + 1, 1, b - y - 1, first);
+        list.Box(r, y + 1, 1, b - y, last);
+        list.Box(x + 1, b, r - x - 1, 1, last);
+        list.Box(r, y, 1, 1, middle);
+        list.Box(x, b, 1, 1, middle);
+    };
+    edge(2, light, shadow);
+    edge(1, shadow, light);
+}
+
+// Draw_Menu_Edit_Run records the IME spans and the final two-pixel caret
+// in a MenuPaint. Keep the same order when moving them into the pause panel.
+inline bool Record_Pause_Input(PageCommands& list, const MenuPaint& paint, RECT outer)
+{
+    if (paint.failed) return false;
+    // Once per edit paint, one operation per visible character or caret.
+    // No scan of the save list or bitmap of the control.
+    for (const auto& op : paint.quads) {
+        const auto& r = op.rect;
+        if (r.left < outer.left || r.top < outer.top || r.right > outer.right || r.bottom > outer.bottom) return false;
+        if (op.mode == 1)
+            list.Letter(r.left, r.top, r.right - r.left, r.bottom - r.top, paint.bytes.data() + op.offset,
+                op.pitch, op.first, op.color);
+        else if (!op.mode)
+            list.Box(r.left, r.top, r.right - r.left, r.bottom - r.top, op.color);
+        else return false;
+    }
+    return true;
+}
 
 inline void Add_Pause_Control(PauseControls& bounds, int id, RECT rect)
 {

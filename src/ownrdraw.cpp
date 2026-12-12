@@ -10947,6 +10947,83 @@ static LRESULT CALLBACK Pause_Label_Handler(HWND window, UINT message, WPARAM wp
 	return OwnerDraw::StaticHandler(window, message, wparam, lparam);
 }
 
+static YR::Display::MenuComposition Read_Menu_Composition(bool focused);
+
+static LRESULT CALLBACK Pause_Edit_Handler(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	using namespace YR::Display;
+	if (message == WM_PAINT) {
+		const HWND dialog = GetParent(window);
+		auto* data = Find_Data(window);
+		RECT field{};
+		if (data && data->editText && data->Font && AlternateSurface && !MenuCapture::current
+			&& Get_Display_Rect(window, &field)) {
+			++field.right;
+			++field.bottom;
+			const RECT outer = Pause_Field_Frame(field);
+			if (Pause_Edit_Ready(dialog, window, outer)) {
+				const auto ime = Read_Menu_Composition(data->hasFocus != 0);
+				int scroll = data->scrollStart;
+				auto text = Pause_Rect(field);
+				text.X += 2;
+				text.Width -= 2;
+				MenuCommands.Reset();
+				DAT_00AC48C8 = data->caretBlink;
+				{
+					MenuCapture capture(MenuCommands, AlternateSurface);
+					Draw_Menu_Edit_Run(AlternateSurface, &text, data->editText->get(), data->caretIndex, data->Font,
+						OD_CONTROL_COLOR(Edit, OwnerDraw::PrimaryTextColor), &scroll, data->hasFocus,
+						(data->styleFlags & ES_PASSWORD) != 0, 0, 0, ime);
+				}
+				auto* list = Begin_Pause_Control(dialog, window, PanelSlot::PauseEdit, outer, false);
+				if (list && Record_Pause_Input(*list, MenuCommands, outer) && Show_Pause_Art(false)) {
+					data->scrollStart = scroll;
+					ValidateRect(window, nullptr);
+					return 0;
+				}
+			}
+		}
+		Remove_Game_Menu_Item(window);
+	}
+	// Preserve native focus handoff, selection, IME, input limits and timers.
+	return OwnerDraw::NewEditHandler(window, message, wparam, lparam);
+}
+
+static void Bind_Pause_Edit(HWND dialog)
+{
+	using namespace YR::Display;
+	HWND edit = GetDlgItem(dialog, IDC_MISSION_SAVE_DESC);
+	WNDPROC* handler = nullptr;
+	if (!edit || !OwnerDraw::SubclassProcs.getPointer(edit, &handler)
+		|| (*handler != OwnerDraw::NewEditHandler && *handler != Pause_Edit_Handler)) return;
+	auto* data = Find_Data(edit);
+	RECT field{};
+	PauseRegion region{};
+	if (data && Get_Display_Rect(edit, &field) && !IsRectEmpty(&field)
+		&& (GetWindowLong(edit, GWL_STYLE) & WS_VISIBLE) && Pause_Underlay(region)) {
+		++field.right;
+		++field.bottom;
+		const RECT outer = Pause_Field_Frame(field);
+		const auto lower = Pause_Bands(region.controls).lower;
+		RECT clipped{};
+		// Only the stock separate description band can own this backing.
+		if (IntersectRect(&clipped, &lower, &outer) && EqualRect(&clipped, &outer)) {
+			if (auto* list = Begin_Pause_Edit_Frame(dialog, edit, outer, field)) {
+				const unsigned light = OwnerDraw::BevelLightColor, shadow = OwnerDraw::BevelShadowColor;
+				const unsigned middle = (light & shadow) + (((light ^ shadow) & 0xfefefe) >> 1);
+				Record_Pause_Frame(*list, field, static_cast<unsigned char>(data->alpha),
+					ODColorToHiColor(light), ODColorToHiColor(shadow), ODColorToHiColor(middle));
+				if (Show_Pause_Art(false)) {
+					if (data->cachedSurface) On_WM_NCDESTROY(edit);
+					*handler = Pause_Edit_Handler;
+					return;
+				}
+			}
+		}
+	}
+	Remove_Game_Menu_Item(edit);
+}
+
 void YR::Display::Bind_Pause_Labels(HWND dialog, int type)
 {
 	// Use the existing control table, which is retired by ODRemoveFromDict.
@@ -10968,6 +11045,7 @@ void YR::Display::Bind_Pause_Labels(HWND dialog, int type)
 	if (Confirmation_Dialog(type)) {
 		bind(IDC_MSGBOX_TEXT);
 	} else if (Pause_Dialog(type)) {
+		if (type == IDD_MISSION_SAVE) Bind_Pause_Edit(dialog);
 		bind(1685);
 		if (type == IDD_MISSION_ABORT) bind(-1);
 		else {

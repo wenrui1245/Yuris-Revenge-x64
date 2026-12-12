@@ -65,6 +65,27 @@ struct PageCommands {
         return true;
     }
 
+    // Copy only a control's source indices from the already decoded pause art.
+    // The original background is black followed by the indexed playfield.
+    bool Pause_Patch_From(const PageCommands& art, RECT field)
+    {
+        if (this == &art || art.ops.size() < 2 || art.ops[0].kind != Fill || art.ops[1].kind != Indexed
+            || IsRectEmpty(&field)) return false;
+        const auto& op = art.ops[1];
+        const int x = field.left - art.origin.x - op.x, y = field.top - art.origin.y - op.y;
+        const int w = field.right - field.left, h = field.bottom - field.top;
+        if (x < 0 || y < 0 || x + w > op.w || y + h > op.h) return false;
+        const auto* bytes = reinterpret_cast<const unsigned char*>(art.storage.data());
+        const unsigned offset = Store(nullptr, w * h);
+        auto* indices = reinterpret_cast<unsigned char*>(storage.data()) + offset;
+        // Only on parent paint. Cropped SHP rows have a larger source pitch.
+        for (int row = 0; row < h; ++row)
+            std::memcpy(indices + row * w, bytes + op.offset + (y + row) * op.pitch + x, w);
+        Box(field.left, field.top, w, h, 0);
+        Push({field.left, field.top, w, h, Indexed, 0, offset, unsigned(w), 0, 0, Store(bytes + op.palette, 512)});
+        return true;
+    }
+
     // Emergency materialization only. Replays the same ordered commands
     // after a resource failure, never reading GPU memory or old MIX data.
     void Replay(void* pixels, unsigned pitch, int width, int height, POINT target = {}) const
@@ -165,7 +186,7 @@ enum class PanelSlot : unsigned {
     ScoreAnimation, ScoreDecoration, ScoreBar, ScoreText = ScoreBar + 10, Count = ScoreText + 47,
     MapProgress = Campaign3, // Map generation and campaign selection have different owners.
     // Separate pause and confirmation sets. Slot zero is always the original art.
-    PauseArt = 0, PauseCaption, PauseTitle, PauseHelp, PauseCount
+    PauseArt = 0, PauseCaption, PauseTitle, PauseHelp, PauseEditFrame, PauseEdit, PauseCount
 };
 
 // The co-op dialog uses host, ready and two flags in place of result bars.
@@ -250,6 +271,8 @@ PageCommands* Begin_Pause_Art(HWND window, const PauseRegion& region, bool popup
 bool Show_Pause_Art(bool popup);
 PageCommands* Begin_Pause_Control(HWND dialog, HWND control, PanelSlot slot, RECT rect, bool popup);
 void Restore_Pause_Controls(void* pixels, unsigned pitch, RECT area);
+PageCommands* Begin_Pause_Edit_Frame(HWND dialog, HWND control, RECT outer, RECT field);
+bool Pause_Edit_Ready(HWND dialog, HWND control, RECT outer);
 bool Pause_Underlay(PauseRegion& region);
 void Clear_Pause_Art(HWND window, bool popup);
 

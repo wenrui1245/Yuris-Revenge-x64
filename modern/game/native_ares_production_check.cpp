@@ -79,6 +79,10 @@
 #include <objidl.h>
 #include <vector>
 
+#include "light.h"
+#include "tracker.h"
+#include "phobos_astar_check.inc"
+#include "phobos_wave_check.inc"
 namespace {
 int failures = 0;
 void Check(bool result, const char* name)
@@ -882,6 +886,8 @@ static void CountriesChecks()
 }
 
 #include "ares_ini_check.inc"
+#include "phobos_tiberium_check.inc"
+#include "phobos_light_save_check.inc"
 #include "requirements_check.inc"
 #include "factories_check.inc"
 #include "income_check.inc"
@@ -922,10 +928,14 @@ int main()
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     RulesClass rules;
     Rule = &rules;
+    YR::Tests::AStarCapacity::Run(Check);
+    YR::Tests::WaveBounds::Run(Check);
     IniCompositionCheck();
     rules.MaximumQueuedObjects = 20;
     ScenarioClass scenario;
     Scen = &scenario;
+    PhobosTiberiumChecks();
+    PhobosLightSaveChecks();
     HouseTypeClass country("LIMITCOUNTRY");
     ParallelQueues(rules, country);
     const auto registrations = [] {

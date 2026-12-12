@@ -7,6 +7,7 @@ Alpha and depth buffers. The Win32 preset is for standalone comparison
 tests. Game-port changes target x64.
 
 See the [performance plan and frame-time diagnostics](PERFORMANCE.md) for x64 hot paths, coverage and limitations.
+The [Phobos fixes plan](PHOBOS-FIXES.md) tracks corrections and optimizations to existing YR and Ares behavior.
 
 Use Visual Studio 2026 with the Desktop development with C++ workload,
 MSVC v145, a Windows SDK, and CMake 4.2 or newer. The default header

@@ -43,6 +43,25 @@ inline void Menu_Bevel(MenuPaint& paint, RECT outer, unsigned gapLeft = 0, unsig
         ODColorToHiColor(middle), gapLeft, gapRight);
 }
 
+inline void Menu_Tooltip(MenuPaint& paint, const Rect& bounds, unsigned color, const wchar_t* text, Surface* surface)
+{
+    if (bounds.Width < 8 || bounds.Height < 4) {
+        paint.failed = true;
+        return;
+    }
+    const RECT r = Menu_Rect(bounds);
+    const unsigned dark = (color >> 1) & 0x7befu;
+    paint.Fill(r, dark);
+    paint.Fill({r.left + 8, r.top + 4, r.right, r.bottom}, color);
+    OwnerDraw::PrintTextFixedLength(OwnerDraw::PrimaryTextColor, nullptr, bounds, text, int(wcslen(text)),
+        1, 1, surface, 0);
+    const unsigned border = ODColorToHiColor(OwnerDraw::DefaultBorderColor);
+    paint.Fill({r.left, r.top, r.right, r.top + 1}, border);
+    paint.Fill({r.left, r.bottom - 1, r.right, r.bottom}, border);
+    paint.Fill({r.left, r.top + 1, r.left + 1, r.bottom - 1}, border);
+    paint.Fill({r.right - 1, r.top + 1, r.right, r.bottom - 1}, border);
+}
+
 inline void Menu_Button(MenuPaint& paint, RECT rect, Surface* background, Surface* custom,
     const wchar_t* text, BitFont* font, Surface* target, bool pressed, bool disabled, bool radio)
 {

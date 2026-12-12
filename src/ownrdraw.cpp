@@ -5694,6 +5694,12 @@ union ODColorBits {
 // _$E119
 OwnerDraw::Tooltip ODTooltip;
 
+#if defined(YR_X64_DX11)
+static bool MenuTooltipActive;
+static HWND Menu_Tooltip_Item() { return reinterpret_cast<HWND>(&ODTooltip); }
+static bool Try_Menu_Tooltip();
+#endif
+
 // FUNCTION: GAMEMD 0x006107E0
 OwnerDraw::Tooltip::Tooltip(void)
 {
@@ -5733,6 +5739,17 @@ bool OwnerDraw::DrawTooltip(bool save_background)
 		return false;
 	}
 
+#if defined(YR_X64_DX11)
+	if (!ODTooltip.background) {
+		if (Try_Menu_Tooltip()) {
+			MenuTooltipActive = true;
+			ODTooltip.isHidden = false;
+			return true;
+		}
+		MenuTooltipActive = false;
+		save_background = true;
+	}
+#endif
 	if (save_background) {
 		if (ODTooltip.background != NULL) {
 			delete ODTooltip.background;
@@ -5786,6 +5803,14 @@ bool OwnerDraw::RestoreTooltipBackground(void)
 		return false;
 	}
 
+#if defined(YR_X64_DX11)
+	if (MenuTooltipActive) {
+		YR::Display::Remove_Game_Menu_Item(Menu_Tooltip_Item());
+		MenuTooltipActive = false;
+		ODTooltip.isHidden = true;
+		return true;
+	}
+#endif
 	if (ODTooltip.background == NULL) {
 		return false;
 	}
@@ -5854,7 +5879,7 @@ HWND YR::Display::Active_Game_Menu(RECT (&occlusion)[2]) noexcept
 	if (OwnerDraw::ComboDropActiveDropHwnd) {
 		Get_Display_Rect(OwnerDraw::ComboDropActiveDropHwnd, &occlusion[0]);
 	}
-	if (ODTooltip.isActive && !ODTooltip.isHidden) {
+	if (ODTooltip.isActive && !ODTooltip.isHidden && !MenuTooltipActive) {
 		const Rect &bounds = ODTooltip.bounds;
 		occlusion[1] = {bounds.X, bounds.Y, bounds.X + bounds.Width, bounds.Y + bounds.Height};
 	}
@@ -6599,6 +6624,20 @@ extern RGBClass DAT_00B0FA94;
 
 #if defined(YR_X64_DX11)
 #include "game/menu_controls.h"
+
+static bool Try_Menu_Tooltip()
+{
+	HWND dialog = WS_Top_Window();
+	if (!YR::Display::Game_Menu_Enabled() || !dialog || !GameInFocus || ScenarioActive || !VisibleSurface
+		|| !IsWindowEnabled(dialog) || !IsWindowVisible(dialog) || Is_Web_Browser_Visible()
+		|| !static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()) return false;
+	const int color = OwnerDraw::TooltipBackgroundColor;
+	const int pixel = color == -1 ? 0xffff : DSurface::Build_Hicolor_Pixel(GetRValue(color),
+		GetGValue(color), GetBValue(color));
+	return Try_Menu_Paint(Menu_Tooltip_Item(), dialog, VisibleSurface, [&](YR::Display::MenuPaint &paint) {
+		YR::Display::Menu_Tooltip(paint, ODTooltip.bounds, pixel, ODTooltip.text, VisibleSurface);
+	}, YR::Display::MenuPlane::Tooltip);
+}
 
 static bool Try_Menu_Button(HWND window, OwnerDraw::WinData &data, RECT rect, int state, LONG style, bool radio)
 {

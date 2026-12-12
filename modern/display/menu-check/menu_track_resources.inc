@@ -18,7 +18,10 @@ void __fastcall FUN_00623880(Surface*, Rect*, wchar_t*, int, BitFont*, unsigned,
 void ODInitMasks();
 int ODColorToHiColor(COLORREF color);
 void __fastcall ODFillRectTrans(Rect*, Surface*, unsigned short, int);
+void __fastcall ODDrawBevelDarken(const Rect&, Surface&, int, int);
 namespace OwnerDraw {
+extern int DefaultBorderColor;
+int __fastcall PrintTextFixedLength(unsigned, BitFont*, const Rect&, const wchar_t*, int, int, int, Surface*, int);
 extern int BevelLightColor, BevelShadowColor, PrimaryTextColor, DisabledTextColor, DisabledOverlayAlpha;
 void DrawBeveledBorder(Surface&, const Rect&, int, int);
 int __fastcall DrawWideText(Surface*, const wchar_t*, LTRBStruct*, BitFont*, unsigned, int, int, int, int, int);
@@ -253,6 +256,27 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
         else OwnerDraw::DrawBeveledBorder(*reference, Rect(10, 5, 207, 44), 2, -1);
     }, true);
     std::puts("PASS original checkbox, button, radio and bevel software comparison");
+    const HWND tip = reinterpret_cast<HWND>(78);
+    constexpr RECT tooltipCover[2]{{10, 12, 65, 36}, {125, 5, 182, 27}};
+    paint.Reset();
+    const Rect bounds(6, 3, 214, 51);
+    Check(reference->Fill(BaseColor), "tooltip base");
+    {
+        MenuCapture capture(paint, reference.get());
+        Menu_Tooltip(paint, bounds, 0xe75b, L"Tooltip \u4e2d\u6587", reference.get());
+    }
+    Check(layer.Set_Paint(context, settings, tip, paint, MenuPlane::Tooltip), "tooltip upload");
+    Check(reference->Fill_Rect(bounds, 0xe75b), "tooltip fill");
+    ODDrawBevelDarken(bounds, *reference, 8, 4);
+    OwnerDraw::PrintTextFixedLength(OwnerDraw::PrimaryTextColor, nullptr, bounds, L"Tooltip \u4e2d\u6587",
+        10, 1, 1, reference.get(), 0);
+    OwnerDraw::DrawBeveledBorder(*reference, Rect(7, 4, 212, 49), 1, -1);
+    const auto* tipPixels = static_cast<const std::uint16_t*>(reference->Lock());
+    ComparePixels(device, context, frame, layer, logical, {481, 113}, settings, tooltipCover, MenuPaintDrawn,
+        [&](POINT p) { return tipPixels[p.y * reference->Stride() / 2 + p.x]; }, MenuPlane::Tooltip);
+    reference->Unlock();
+    Check(layer.Remove(tip) && layer.Has_Items(), "hide tooltip and retain controls");
+    std::puts("PASS tooltip bevel, Chinese caption and popup order");
     GameInFocus = previousFocus;
     Check(layer.Remove(volume) && !layer.Has_Items(), "remove menu paint");
     std::printf("PASS text and edit software comparison, GAME.FNT Chinese indices %u %u\n",

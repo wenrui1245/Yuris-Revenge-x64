@@ -61,7 +61,7 @@ bool Contains(RECT rect, POINT point)
 template<typename Pixel>
 void ComparePixels(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRenderer& frame,
     const Dx11MenuLayer& layer, SIZE logical, SIZE client, HWND menu, const RECT (&occlusion)[2],
-    unsigned mask, Pixel pixel)
+    unsigned mask, Pixel pixel, MenuPlane top = MenuPlane::Control)
 {
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = client.cx;
@@ -93,7 +93,8 @@ void ComparePixels(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Frame
             const auto mappedPoint = WindowPresentation::Map_Viewport_Point(viewport, logical, {x, y});
             std::uint16_t expected = mappedPoint.inside ? BaseColor : 0;
             const POINT p = mappedPoint.logical;
-            if (mappedPoint.inside && !Contains(occlusion[0], p) && !Contains(occlusion[1], p)) {
+            if (mappedPoint.inside && (top != MenuPlane::Control || !Contains(occlusion[0], p))
+                && (top == MenuPlane::Tooltip || !Contains(occlusion[1], p))) {
                 expected = pixel(p);
             }
             if (row[x] != Rgba(expected)) {

@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_ui.h"
+#endif
 
 extern int WestwoodOnline_GameID;
 #include "audattr.h"
@@ -419,7 +422,17 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 
 	DebugString("Reading scenario: %s\n", name);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const char* loadingSong = "LOADING";
+	if (Session.Type != GAME_NORMAL && Session.Players.Count() && Session.Players[0]) {
+		int country = Session.Players[0]->Get_Country();
+		if (country >= 0 && country < HouseTypes.Count() && HouseTypes[country])
+			loadingSong = AresUI::Song(AresUI::ForSide(HouseTypes[country]->Side).loading, loadingSong);
+	}
+	Theme.Play_Song(Theme.From_Name(loadingSong));
+#else
 	Theme.Play_Song(Theme.From_Name("LOADING"));
+#endif
 
 	if (!Read_Scenario(name)) {
 		Show_Mouse();
@@ -1132,7 +1145,11 @@ bool Net2Init_Network(void);
 namespace CopyProtection { bool CheckProtectedData(void); }
 #endif
 void Disconnect_Gracefully(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+class MPScoreScreen { public: MPScoreScreen(void); void Present(bool won); };
+#else
 class MPScoreScreen { public: MPScoreScreen(void); void Present(void); };
+#endif
 class STLScoreScreen { public: STLScoreScreen(void); void Present(void); };
 
 // FUNCTION: GAMEMD 0x00685670
@@ -1187,11 +1204,19 @@ void Do_Win(void)
 					Darken_Surface(NULL, true);
 				} else {
 					Session.GameName[0] = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					MPScoreScreen().Present(true);
+#else
 					MPScoreScreen().Present();
+#endif
 				}
 			} else {
 				Session.GameName[0] = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				MPScoreScreen().Present(true);
+#else
 				MPScoreScreen().Present();
+#endif
 			}
 
 			if (Session.MPGameMode != NULL) {
@@ -1413,11 +1438,19 @@ void Do_Lose(void)
 					Darken_Surface(NULL, true);
 				} else {
 					Session.GameName[0] = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					MPScoreScreen().Present(false);
+#else
 					MPScoreScreen().Present();
+#endif
 				}
 			} else {
 				Session.GameName[0] = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				MPScoreScreen().Present(false);
+#else
 				MPScoreScreen().Present();
+#endif
 			}
 
 			if (Session.MPGameMode != NULL) {

@@ -267,6 +267,9 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	CameoAllocated(false),
 	AltCameoFilename(DAT_00889F64),
 	AltCameoData(NULL),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Icon{},
+#endif
 	AltCameoAllocated(false),
 	Rotation(0),
 	ROT(0),
@@ -694,6 +697,16 @@ void const * TechnoTypeClass::Get_Cameo_Data(void) const
 	return(CameoData);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool TechnoTypeClass::Use_Alternate_Icon() const
+{
+	if (!IsTrainable || !PlayerPtr) return false;
+	const auto type = Fetch_RTTI();
+	return (PlayerPtr->BarracksInfiltrated && type == RTTI_INFANTRYTYPE)
+		|| (PlayerPtr->WarFactoryInfiltrated && !Naval &&
+			(type == RTTI_UNITTYPE || (type == RTTI_BUILDINGTYPE && UndeploysInto)));
+}
+#endif
 // FUNCTION: GAMEMD 0x007120D0
 int TechnoTypeClass::Repair_Cost(void) const
 {
@@ -1254,6 +1267,9 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		DisableShadowCache = ArtINI.Get_Bool(GraphicName, "DisableShadowCache", DisableShadowCache);
 		char cameo[32];
 		ArtINI.Get_String(GraphicName, "Cameo", "", cameo, sizeof(GraphicName));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Icon.Read(ArtINI, GraphicName, false);
+#endif
 		if (strlen(cameo)) {
 			strcpy(CameoFilename, cameo);
 			_makepath(filename, NULL, NULL, CameoFilename, ".SHP");

@@ -2305,7 +2305,11 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 			} else if (Techno_Type_Class()->Underwater && Techno_Type_Class()->Organic && Techno_Type_Class()->IsSelfHealing) {
 				crange = Techno_Type_Class()->ThreatRange / CELL_LEPTON;
 			} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				crange = (std::max)(Weapon_Range(0), Weapon_Range(1)) / CELL_LEPTON;
+#else
 				crange = MAX(Weapon_Range(0), Weapon_Range(1)) / CELL_LEPTON;
+#endif
 			}
 			crange = crange + Techno_Type_Class()->AirRangeBonus / CELL_LEPTON + 1;
 		}
@@ -7441,7 +7445,11 @@ int TechnoClass::Threat_Range(int control) const
 
 	int range = TClass->ThreatRange;
 	if (range == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		range = (std::max)(Weapon_Range(0), Weapon_Range(1));
+#else
 		range = MAX(Weapon_Range(0), Weapon_Range(1));
+#endif
 	}
 
 	range *= 2;
@@ -9632,7 +9640,9 @@ void TechnoClass::Update_Radar_Position(bool force_update)
 	if (LastSensorContact != detected) {
 		LastSensorContact = detected;
 		if (detected != DETECTED_NONE && Techno_Type_Class()->SensorWarn) {
-			VoxClass::Play(detected == DETECTED_CLOAKED ? "EVA_CloakedUnitDetected" : "EVA_SubterraneanUnitDetected");
+			if (PlayerPtr && PlayerPtr->Allow_Sensor_Announcement(detected == DETECTED_CLOAKED)) {
+				VoxClass::Play(detected == DETECTED_CLOAKED ? "EVA_CloakedUnitDetected" : "EVA_SubterraneanUnitDetected");
+			}
 			RadarEventClass::Create(RADAREVENT_ENEMY_SENSED, Get_Coord().As_Cell());
 		}
 	}

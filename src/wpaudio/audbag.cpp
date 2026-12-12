@@ -8,10 +8,54 @@
 #include <windows.h>
 #include <string.h>
 #include <stdlib.h>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <map>
+#include <string>
+#include <vector>
+
+// ID slots are allocated on sound registration and never reorder the sorted IDX.
+struct LooseAudioTable {
+	struct Sample {
+		int id;
+		AudioIDXEntry entry;
+	};
+	struct Less {
+		bool operator()(std::string const& a, std::string const& b) const {
+			return _stricmp(a.c_str(), b.c_str()) < 0;
+		}
+	};
+	using Table = std::map<std::string, Sample, Less>;
+	Table names;
+	std::vector<Table::value_type *> slots;
+
+	int Register(char const *name, int base)
+	{
+		if (!name[0] || strlen(name) > MAX_PATH - 5 || strpbrk(name, "\\/:")) return -1;
+		std::string key(name);
+		auto found = names.find(key);
+		if (found != names.end()) return found->second.id;
+		if (slots.size() >= static_cast<size_t>(INT_MAX - base)) return -1;
+		const std::string path = key + ".wav";
+		if (!CCFileClass(path.c_str()).Is_Available(0)) return -1;
+		const int id = base + static_cast<int>(slots.size());
+		auto pos = names.emplace(key, Sample{id, {}}).first;
+		strncpy_s(pos->second.entry.Name, name, _TRUNCATE);
+		slots.push_back(&*pos);
+		return id;
+	}
+};
+#endif
 
 // FUNCTION: GAMEMD 0x004011B0
 AudioIDXEntry * __fastcall AudioIDXData::GetEntry(int index)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (index < 0) return nullptr;
+	if (index >= SampleCount) {
+		const auto slot = static_cast<size_t>(index - SampleCount);
+		return Loose && slot < Loose->slots.size() ? &Loose->slots[slot]->second.entry : nullptr;
+	}
+#endif
 	return &Samples[index];
 }
 
@@ -39,7 +83,11 @@ AudioIDXData * __fastcall AudioIDXData::Create(char const * filename, char const
 	CCFileClass idxFile(name);
 
 	if (!idxFile.Is_Available(0)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		return idx; // A loose-only sound set needs no empty BAG/IDX pair.
+#else
 		goto fail;
+#endif
 	}
 
 	if ((ext = strrchr(name, '.'))) {
@@ -60,6 +108,9 @@ AudioIDXData * __fastcall AudioIDXData::Create(char const * filename, char const
 		goto fail;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (header.Count < 0 || header.Count > INT_MAX / int(sizeof(AudioIDXEntry))) goto fail;
+#endif
 	idx->SampleCount = header.Count;
 
 	if (idx->SampleCount > 0) {
@@ -128,15 +179,34 @@ void AudioIDXData::Destroy(void)
 		delete ExternalFile;
 	}
 	if (Samples) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		delete[] Samples;
+#else
 		delete Samples;
+#endif
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	delete Loose;
+#endif
 	delete this;
 }
 
 // FUNCTION: GAMEMD 0x004015C0
 int __fastcall AudioIDXData::FindSampleIndex(char const * name)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!name) return -1;
+	auto *found = SampleCount ? static_cast<AudioIDXEntry *>(bsearch(name, Samples, SampleCount, sizeof(AudioIDXEntry),
+		[](void const *key, void const *entry) {
+			return _stricmp(static_cast<char const *>(key), static_cast<AudioIDXEntry const *>(entry)->Name);
+		})) : nullptr;
+	if (!found) {
+		if (!Loose) Loose = new LooseAudioTable;
+		return Loose->Register(name, SampleCount);
+	}
+#else
 	AudioIDXEntry * found = (AudioIDXEntry *)bsearch(name, Samples, SampleCount, sizeof(AudioIDXEntry), (int (__cdecl *)(void const *, void const *))stricmp);
+#endif
 
 	if (found) {
 		return (unsigned)((char *)found - (char *)Samples) / sizeof(AudioIDXEntry);
@@ -147,6 +217,9 @@ int __fastcall AudioIDXData::FindSampleIndex(char const * name)
 // FUNCTION: GAMEMD 0x00401600
 char const * __fastcall AudioIDXData::GetSampleName(int index)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (index >= SampleCount && GetEntry(index)) return Loose->slots[index - SampleCount]->first.c_str();
+#endif
 	if (index < 0 || index >= SampleCount) {
 		return "Invalid";
 	}
@@ -156,6 +229,12 @@ char const * __fastcall AudioIDXData::GetSampleName(int index)
 // FUNCTION: GAMEMD 0x00401620
 int __fastcall AudioIDXData::GetSampleSize(int index)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (index >= SampleCount) {
+		const auto *entry = GetEntry(index);
+		return entry ? entry->Size : 0;
+	}
+#endif
 	if (index < 0 || index >= SampleCount) {
 		return 0;
 	}
@@ -165,7 +244,12 @@ int __fastcall AudioIDXData::GetSampleSize(int index)
 // FUNCTION: GAMEMD 0x00401640
 AudioFormat * __fastcall AudioIDXData::GetSampleInformation(int index, AudioFormat * format)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto *entry = GetEntry(index);
+	if (!entry) { return nullptr; }
+#else
 	AudioIDXEntry * entry = &Samples[index];
+#endif
 
 	format->Flags = mAUDIO_FORMAT_PCM;
 	format->Rate = entry->SampleRate;
@@ -185,7 +269,12 @@ AudioFormat * __fastcall AudioIDXData::GetSampleInformation(int index, AudioForm
 // FUNCTION: GAMEMD 0x004016B0
 void __fastcall AudioIDXData::SetSampleInformation(int index, AudioFormat * format)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto *entry = GetEntry(index);
+	if (!entry) { return; }
+#else
 	AudioIDXEntry * entry = &Samples[index];
+#endif
 
 	entry->SampleRate = format->Rate;
 	entry->Flags = 0;
@@ -201,13 +290,38 @@ void __fastcall AudioIDXData::SetSampleInformation(int index, AudioFormat * form
 // FUNCTION: GAMEMD 0x004016F0
 int __fastcall AudioIDXData::OpenSample(int index)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto *entry = GetEntry(index);
+	if (!entry) { ClearCurrentSample(); return 0; }
+#else
 	AudioIDXEntry * entry = &Samples[index];
+#endif
 	int ok = 1;
 	AudioFormat format;
 	int size;
 
 	ClearCurrentSample();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (index >= SampleCount) {
+		const std::string path = Loose->slots[index - SampleCount]->first + ".wav";
+		auto *wave = new CCFileClass(path.c_str());
+		AudioFormatInit(&format);
+		if (!wave->Is_Available(0) || !wave->Open(FileClass::READ) ||
+			!AudioFormatReadWaveFile(wave, &format, &size) || size <= 0) {
+			delete wave;
+			return 0;
+		}
+		entry->Size = size;
+		entry->SampleRate = format.Rate;
+		entry->Flags = (format.Channels == 2 ? 1 : 0) | (format.SampleWidth == 2 ? 4 : 0) |
+			(format.Compression == AUDIO_COMPRESS_IMA_ADPCM ? 8 : 0);
+		entry->ChunkSize = format.BlockSize;
+		CurrentSampleFile = ExternalFile = wave;
+		CurrentSampleSize = size;
+		return 1;
+	}
+#endif
 	CurrentSampleFile = (RawFileClass *)BagFile;
 	CurrentSampleSize = entry->Size;
 
@@ -275,6 +389,9 @@ int __fastcall AudioIDXData::ReadSample(void * buffer, int bytes)
 // FUNCTION: GAMEMD 0x00401910
 void AudioIDXData::ClearCurrentSample(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CurrentSampleSize = 0;
+#endif
 	CurrentSampleFile = 0;
 	if (ExternalFile) {
 		delete ExternalFile;

@@ -6,6 +6,8 @@
 #define INCLUDE_COM
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_ui.h"
+#include "scheme.h"
 #include "game/ares_triggers.h"
 #endif
 #include "globals.h"
@@ -899,6 +901,14 @@ bool TActionClass::TAction_TEXT_TRIGGER(HouseClass * , ObjectClass * , TriggerCl
 	char * label = Text[0] ? Text : NULL;
 	int side = Scen->PlayerSideIndex;
 	int scheme = Session.Color_Index_To_Scheme(side == 0 ? 2 : (side == 1 ? 1 : 5));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto& ui = AresUI::ForSide(side);
+	if (side > 2) scheme = Session.Color_Index_To_Scheme(2);
+	if (ui.message[0]) {
+		int custom = Fetch_Scheme_Index_By_Name(ui.message);
+		if (custom >= 0) scheme = custom;
+	}
+#endif
 	if (label != NULL) {
 		Session.Messages.Add_Message(NULL, 0, StringTable::LoadString(label, NULL, "D:\\ra2mdpost\\TAction.CPP", 1766), scheme, TextPrintType(0x4046), int(Rule->MessageDelay * TICKS_PER_MINUTE), false);
 	}

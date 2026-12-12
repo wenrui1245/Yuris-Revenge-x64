@@ -155,6 +155,57 @@ void __fastcall AudioFrameDeinit(AudioFrame * frame)
 // FUNCTION: GAMEMD 0x00408610
 int __fastcall AudioFormatReadWaveFile(FileClass * file, AudioFormat * format, int * bytes)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!file || !format || !bytes) return 0;
+	*bytes = 0;
+	RiffHeader header{};
+	const int size = file->Size();
+	if (size < 12 || file->Seek(0, 0) != 0 || file->Read(&header, 12) != 12 ||
+		header.form != 0x46464952 || header.type != 0x45564157 ||
+		header.length < 4 || header.length > unsigned(size - 8)) return 0;
+
+	// Unknown chunks (including metadata) are legal. Walk each header once,
+	// skipping padded payloads, never allocating an untrusted chunk length.
+	unsigned remaining = header.length - 4;
+	WaveFormat wave{};
+	bool haveFormat = false;
+	while (remaining >= 8) {
+		RiffChunk chunk{};
+		if (file->Read(&chunk, 8) != 8) return 0;
+		remaining -= 8;
+		if (chunk.length > remaining) return 0;
+		if (chunk.type == 0x61746164) {
+			if (!haveFormat || !chunk.length) return 0;
+			const bool ima = wave.wFormatTag == 0x11;
+			if (!wave.nChannels || wave.nChannels > 2 || !wave.nSamplesPerSec ||
+				wave.nSamplesPerSec > INT_MAX / 4) return 0;
+			if (ima) {
+				if (wave.wBitsPerSample != 4 || wave.nBlockAlign < 4 * wave.nChannels) return 0;
+			} else if (wave.wFormatTag != 1 || (wave.wBitsPerSample != 8 && wave.wBitsPerSample != 16)) {
+				return 0;
+			}
+			format->Flags = mAUDIO_FORMAT_PCM;
+			format->Channels = wave.nChannels;
+			format->Rate = wave.nSamplesPerSec;
+			format->Compression = ima ? AUDIO_COMPRESS_IMA_ADPCM : AUDIO_COMPRESS_NONE;
+			format->SampleWidth = ima ? 2 : wave.wBitsPerSample / 8;
+			format->BlockSize = ima ? wave.nBlockAlign : 0;
+			AudioFormatUpdate(format);
+			*bytes = static_cast<int>(chunk.length);
+			return 1;
+		}
+		unsigned skip = chunk.length + (chunk.length & 1u);
+		if (skip > remaining) return 0;
+		remaining -= skip;
+		if (chunk.type == 0x20746d66) {
+			if (chunk.length < 16 || file->Read(&wave, 16) != 16) return 0;
+			skip -= 16;
+			haveFormat = true;
+		}
+		if (skip && file->Seek(int(skip), 1) != int(header.length + 8 - remaining)) return 0;
+	}
+	return 0;
+#else
 	RiffHeader rh;
 	RiffChunk chunk;
 	WaveFormat * wformat = NULL;
@@ -234,4 +285,5 @@ done:
 		free(wformat);
 	}
 	return result;
+#endif
 }

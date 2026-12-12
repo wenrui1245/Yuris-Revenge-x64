@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_ui.h"
+#endif
 #include "geometry.h"
 #include "tactical.h"
 #include "_alpha.h"
@@ -1256,16 +1259,17 @@ void Tactical::Draw_Screen_Text(wchar_t const * text)
 	}
 
 	int frame = EndGameGraphicsFrame;
-	if (frame != -1 && FileSystem::GRFXTXT_Convert && FileSystem::GRFXTXT_SHP && FileSystem::GRFXTXT_SHP->Get_Count() > frame) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		auto *shape = FileSystem::GRFXTXT_SHP;
-		if (frame >= 0 && shape->GetFrameBounds(frame).Is_Valid() && shape->GetPixels(frame)) {
+	if (frame >= 0 && AresUI::BannerColors()) {
+		auto *shape = AresUI::Banner();
+		if (shape && frame < shape->Get_Count() && shape->GetFrameBounds(frame).Is_Valid() && shape->GetPixels(frame)) {
 			Point2D point(TacticalRect.X + (TacticalRect.Width - shape->Get_Width()) / 2,
 				TacticalRect.Y + (TacticalRect.Height - shape->Get_Height()) / 2);
-			Draw_Shape(*CompositeSurface, *FileSystem::GRFXTXT_Convert, (ShapeSet const *)shape, frame, point, TacticalRect);
+			Draw_Shape(*CompositeSurface, *AresUI::BannerColors(), (ShapeSet const *)shape, frame, point, TacticalRect);
 			return;
 		}
 #else
+	if (frame != -1 && FileSystem::GRFXTXT_Convert && FileSystem::GRFXTXT_SHP && FileSystem::GRFXTXT_SHP->Get_Count() > frame) {
 		Point2D point((TacticalRect.Width - FileSystem::GRFXTXT_SHP->Get_Width()) / 2, (TacticalRect.Height - FileSystem::GRFXTXT_SHP->Get_Height()) / 2);
 		Draw_Shape(*CompositeSurface, *FileSystem::GRFXTXT_Convert, (ShapeSet const *)FileSystem::GRFXTXT_SHP, frame, point, TacticalRect);
 		return;

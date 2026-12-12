@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_ui.h"
+#endif
 #include "ftimer.h"
 #include "geometry.h"
 #include "building.h"
@@ -153,8 +156,21 @@ inline RTTIType BuildingClass::Fetch_RTTI(void) const
 	return(RTTI_BUILDING);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "stringtable.h"
+#undef LoadString
+#endif
 inline wchar_t const * BuildingClass::Full_Name(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->EnemyUIName[0] && House && PlayerPtr && PlayerPtr->Class && !Session.MultiplayerObserver
+		&& PlayerPtr != House && !House->Is_Ally(PlayerPtr)) {
+		const unsigned id = static_cast<unsigned>(PlayerPtr->Class->House);
+		if (id >= 32 || !(SpiedBy & (1u << id))) {
+			if (auto label = StringTable::LoadString(Class->EnemyUIName, nullptr, __FILE__, __LINE__)) return label;
+		}
+	}
+#endif
 	return(Class->UIName);
 }
 

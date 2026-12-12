@@ -5,6 +5,9 @@
 #pragma once
 
 #include "objtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_ui.h"
+#endif
 
 #include "anim.hh"
 #include "layer.hh"
@@ -83,6 +86,9 @@ class AnimTypeClass : public ObjectTypeClass
 		bool Tiled;
 		bool ShouldUseCellDrawer;
 		bool UseNormalLight;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AresUI::Name CustomPalette;
+#endif
 		bool DemandLoad;
 		bool FreeLoad;
 		bool IsAnimatedTiberium;

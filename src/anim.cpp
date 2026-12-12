@@ -542,6 +542,9 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 				}
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Type->CustomPalette[0]) convert = AresUI::Palette(Type->CustomPalette, convert);
+#endif
 			if (HasExtras) {
 				Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum, point + Point2D(0, Type->YDrawOffset + TacticalMap->Z_Lepton_To_Pixel(height)), cliprect, ShapeFlags_Type(SHAPE_ZGRAD | SHAPE_WIN_REL | SHAPE_CENTER | SHAPE_DARKEN), 0, Type->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, 1000, 0, 0, 0, Point2D(0, 0));
 			}
@@ -586,8 +589,15 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 				Point2D drawpoint = origin - Point2D(0, frameheight / 2);
 				bool done = false;
 				int height_offset = ZAdjust + Type->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 50;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				auto* tiledDrawer = AresUI::Palette(Type->CustomPalette, AnimDrawer);
+#endif
 				while (!done) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					Draw_Shape(*LogicalSurface, *tiledDrawer, shapefile, shapenum, Point2D(origin.X, drawpoint.Y + Type->YDrawOffset), TacticalRect, ShapeFlags_Type(flags | SHAPE_ZGRAD), 0, height_offset, ZGRAD_90DEG, brightness, tint, 0, 0, Point2D(0, 0));
+#else
 					Draw_Shape(*LogicalSurface, *AnimDrawer, shapefile, shapenum, Point2D(origin.X, drawpoint.Y + Type->YDrawOffset), TacticalRect, ShapeFlags_Type(flags | SHAPE_ZGRAD), 0, height_offset, ZGRAD_90DEG, brightness, tint, 0, 0, Point2D(0, 0));
+#endif
 					if (drawpoint.Y < 0) {
 						done = true;
 					}

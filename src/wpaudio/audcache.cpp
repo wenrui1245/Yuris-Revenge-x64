@@ -154,6 +154,9 @@ AudioCacheItem * __fastcall AudioCacheLoadItem(AudioCache * cache, int id)
 			cache->bag->ClearCurrentSample();
 			return item;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		cache->bag->ClearCurrentSample();
+#endif
 		AudioCacheItemFree(item);
 	}
 	return 0;

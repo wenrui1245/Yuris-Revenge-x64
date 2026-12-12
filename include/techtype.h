@@ -7,6 +7,9 @@
 #include "_weapon.h"
 #include "objtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_ui.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_factories.h"
 #include "game/ares_defence.h"
 #include "game/ares_payload.h"
@@ -353,6 +356,10 @@ class TechnoTypeClass : public ObjectTypeClass
 		bool CameoAllocated;
 		TStringID<24> AltCameoFilename;
 		const void * AltCameoData;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AresUI::Cameo Icon;
+		bool Use_Alternate_Icon() const;
+#endif
 		bool AltCameoAllocated;
 
 		int Rotation;

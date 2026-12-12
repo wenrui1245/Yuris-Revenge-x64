@@ -5,6 +5,9 @@
 #pragma once
 
 #include "abstype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_ui.h"
+#endif
 #include "typelist.h"
 
 #include "house.hh"
@@ -78,6 +81,9 @@ class HouseTypeClass : public AbstractTypeClass
 		bool GivesBounty;
 		signed char CanBeDriven; // -1 inherits MultiplayPassive, including later map overrides
 		char MenuStatus[64], FlagFile[128];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AresUI::Country UI;
+#endif
 		static int Pick_Country(bool ai);
 		static int Menu_Countries(HouseTypeClass *(&items)[16]);
 		// One bit per building type, indexed by the same registry IDs as house quantities.

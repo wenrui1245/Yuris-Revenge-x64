@@ -6,6 +6,9 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "dialog_data.h"
+#include "game/ares_ui.h"
+#include "theme.h"
+#include <stdio.h>
 #endif
 #include "rect.h"
 #include "geometry.h"
@@ -79,7 +82,11 @@ class MPScoreScreen
 {
 	public:
 		MPScoreScreen(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void Present(bool won);
+#else
 		void Present(void);
+#endif
 };
 
 // FUNCTION: GAMEMD 0x005C9700
@@ -92,7 +99,11 @@ MPScoreScreen::MPScoreScreen(void)
 }
 
 // FUNCTION: GAMEMD 0x005C9720
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void MPScoreScreen::Present(bool won)
+#else
 void MPScoreScreen::Present(void)
+#endif
 {
 	FUN_0072D730(Scen->PlayerSideIndex);
 	Rect rect(0, 0, VideoModeWidth, VideoModeHeight);
@@ -101,6 +112,11 @@ void MPScoreScreen::Present(void)
 	Update_Visible_Surface(true, HiddenSurface, nullptr);
 #else
 	Update_Visible_Surface(true, HiddenSurface, false);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// The main loop clears PlayerWins/PlayerLoses before presenting the score.
+	const auto& ui = AresUI::Current();
+	Theme.Play_Song(Theme.From_Name(AresUI::Song(won ? ui.win : ui.lose, "SCORE")));
 #endif
 	FUN_0060D380(0x108, FUN_005C9B10, false);
 	FUN_0072EAD0(HiddenSurface, &rect);
@@ -279,7 +295,9 @@ int CALLBACK FUN_005C9B10(HWND window, UINT message, WPARAM wparam, LPARAM lpara
 #endif
 	switch (message) {
 		case 0x497:
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			Theme.Play_Song(Theme.From_Name("SCORE"));
+#endif
 			if (Session.Type == GAME_INTERNET) {
 				swprintf(text, StringTable::LoadString("TXT_GAME", NULL, "D:\\ra2mdpost\\MPScore.cpp", 0x174), WestwoodOnline_GameID);
 			} else {
@@ -409,6 +427,18 @@ char * DAT_00844B98 = "mpyscrnlbar10.pcx";
 // FUNCTION: GAMEMD 0x005CA110
 Surface * __fastcall FUN_005CA110(int index)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (index < 0 || index >= 10) return nullptr;
+	AresUI::Name filename{};
+	if (AresUI::Current().Bar(index, filename)) {
+		auto* bar = AresUI::Picture(filename);
+		if (bar && bar->Get_Width() == 440 && bar->Get_Height() == 36) return bar;
+	}
+	const int side = Scen->PlayerSideIndex;
+	const char* prefix = side == 0 ? "mpa" : side == 1 ? "mps" : "mpy";
+	sprintf_s(filename, "%sscrnlbar%02d.pcx", prefix, index + 1);
+	return SurfaceCache.GetSurface(filename);
+#else
 	if (Scen->PlayerSideIndex == 0) {
 		if (index == 0) {
 			return SurfaceCache.GetSurface(DAT_00844B24, NULL);
@@ -504,4 +534,5 @@ Surface * __fastcall FUN_005CA110(int index)
 		}
 	}
 	return NULL;
+#endif
 }

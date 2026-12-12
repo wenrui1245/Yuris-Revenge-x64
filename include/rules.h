@@ -84,6 +84,9 @@ class RulesClass
 
 		bool Special_Weapons(CCINIClass & ini);
 		bool Audio_Visual_Rules(CCINIClass const & ini);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void Read_Sensor_Delays(CCINIClass const & ini);
+#endif
 		bool Crate_Rules(CCINIClass const & ini);
 		bool Radiation(CCINIClass const & ini);
 		bool Elevation_Model(CCINIClass const & ini);
@@ -817,6 +820,10 @@ class RulesClass
 		double EMPulseTime;
 		double IonCannonTime;
 		double SpeakDelay;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int StealthSpeakFrames;
+		int SubterraneanSpeakFrames;
+#endif
 		double DamageDelay;
 		int Gravity;
 		LEPTON LeptonsPerSightIncrease;

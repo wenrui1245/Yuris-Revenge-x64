@@ -210,6 +210,9 @@ class BuildingTypeClass : public TechnoTypeClass
 		bool IsBibbed;
 
 		bool IsWall;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AresUI::Name EnemyUIName;
+#endif
 
 		bool IsCaptureable;
 

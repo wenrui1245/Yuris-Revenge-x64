@@ -738,6 +738,9 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		void Clobber_All(void);
 
 		void MPlayer_Defeated(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool Allow_Sensor_Announcement(bool cloaked);
+#endif
 
 		friend class MapEditClass;
 
@@ -760,6 +763,10 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		CDTimerClass<FrameTimerClass> SpeakPowerDelay;
 		CDTimerClass<FrameTimerClass> SpeakMoneyDelay;
 		CDTimerClass<FrameTimerClass> SpeakMaxedDelay;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		CDTimerClass<FrameTimerClass> SpeakStealthDelay;
+		CDTimerClass<FrameTimerClass> SpeakSubterraneanDelay;
+#endif
 
 		struct BuildChoiceClass {
 			UrgencyType	Urgency;

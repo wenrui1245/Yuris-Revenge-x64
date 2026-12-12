@@ -10,6 +10,7 @@
 #include "swizzle.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "persiststream.h"
+#include "game/ares_layer.h"
 #endif
 
 // SYNTHETIC: GAMEMD 0x005517A0 SYMBOL
@@ -53,6 +54,9 @@ bool LayerClass::Submit(ObjectClass const * object, bool sort)
 // FUNCTION: GAMEMD 0x00551A30
 void LayerClass::Sort(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AresLayer::Reorder(Vector, ActiveCount);
+#else
 	for (int index = 0; index < Count()-1; index++) {
 		ObjectClass *o1 = (*this)[index+1];
 		ObjectClass *o2 = (*this)[index];
@@ -63,6 +67,7 @@ void LayerClass::Sort(void)
 			(*this)[index] = o1;
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00551A90
@@ -78,6 +83,9 @@ int LayerClass::Sorted_Add(ObjectClass const * const object)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AresLayer::Insert(Vector, ActiveCount, const_cast<ObjectClass*>(object));
+#else
 	int index;
 	for (index = 0; index < ActiveCount; index++) {
 		if ((*(*this)[index]) > (*object)) {
@@ -89,6 +97,7 @@ int LayerClass::Sorted_Add(ObjectClass const * const object)
 		(*this)[i+1] = (*this)[i];
 	}
 	(*this)[index] = (ObjectClass *)object;
+#endif
 	ActiveCount++;
 	return(true);
 }

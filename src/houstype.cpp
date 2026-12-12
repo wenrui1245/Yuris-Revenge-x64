@@ -106,6 +106,9 @@ HouseTypeClass::HouseTypeClass(char const * ininame) :
 	AIRandomWeight = -1;
 	GivesBounty = true;
 	CanBeDriven = -1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	UI = {};
+#endif
 	MenuStatus[0] = FlagFile[0] = 0;
 	Drop.Aircraft = nullptr;
 	Drop.Animation = nullptr;
@@ -226,6 +229,9 @@ bool HouseTypeClass::Read_INI(CCINIClass & ini)
 			ini.Get_String(Name(), "MenuText.Status", "", MenuStatus, sizeof(MenuStatus));
 		if (ini.Is_Present(Name(), "File.Flag"))
 			ini.Get_String(Name(), "File.Flag", "", FlagFile, sizeof(FlagFile));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		UI.Read(ini, Name());
+#endif
 		StartWithConstructionYard = ini.Get_Bool(Name(), "StartInMultiplayer.WithConst", StartWithConstructionYard);
 		if (ini.Is_Present(Name(), "StartInMultiplayer.Types")) {
 			AresDrop::ReadUnits(ini, Name(), "StartInMultiplayer.Types", StartingUnits);

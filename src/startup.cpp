@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_ui.h"
+#endif
 #include "rect.h"
 #include "geometry.h"
 #if defined(YR_X64_DX11)
@@ -1270,6 +1273,9 @@ void __cdecl Prog_End(void)
 		delete FileSystem::GRFXTXT_SHP;
 		FileSystem::GRFXTXT_SHP = NULL;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AresUI::ResetAssets();
+#endif
 	if (FileSystem::GRFXTXT_Convert != NULL) {
 		delete FileSystem::GRFXTXT_Convert;
 		FileSystem::GRFXTXT_Convert = NULL;

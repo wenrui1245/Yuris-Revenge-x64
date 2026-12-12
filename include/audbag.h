@@ -8,6 +8,9 @@
 
 class RawFileClass;
 class CCFileClass;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+struct LooseAudioTable;
+#endif
 
 struct AudioIDXEntry
 {
@@ -32,6 +35,9 @@ class AudioIDXData
 		RawFileClass * CurrentSampleFile;
 		int CurrentSampleSize;
 		unsigned Reserved;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		LooseAudioTable * Loose;
+#endif
 
 		static AudioIDXData * Instance;
 		static AudioIDXData * __fastcall Create(char const * filename, char const * path);

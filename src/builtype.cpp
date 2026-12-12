@@ -268,6 +268,9 @@ BuildingTypeClass::BuildingTypeClass(char const * ininame) :
 	RefinerySmokeFrames(25),
 	IsBibbed(false),
 	IsWall(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	EnemyUIName{},
+#endif
 	IsCaptureable(false),
 	IsPowered(false),
 	PoweredSpecial(false),
@@ -1180,6 +1183,10 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 			}
 		}
 		IsWall = ini.Get_Bool(IniName, "Wall", IsWall);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (ini.Is_Present(IniName, "EnemyUIName"))
+			ini.Get_String(IniName, "EnemyUIName", "", EnemyUIName, sizeof(EnemyUIName));
+#endif
 		IsWeeder = ini.Get_Bool(IniName, "Weeder", IsWeeder);
 		IsHelipad = ini.Get_Bool(IniName, "Helipad", IsHelipad);
 		OrePurifier = ini.Get_Bool(IniName, "OrePurifier", OrePurifier);

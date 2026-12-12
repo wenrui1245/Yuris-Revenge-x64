@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_ui.h"
+#endif
 #include "rect.h"
 #include "geometry.h"
 #include <math.h>
@@ -242,7 +245,11 @@ void PowerClass::Draw_It(bool complete)
 			IsToRedraw = false;
 			SidebarClass::IsToBlitSidebar = true;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			int side = AresUI::Style(Scen->PlayerSideIndex);
+#else
 			int side = Scen->PlayerSideIndex;
+#endif
 			int x;
 			if (side == 0) {
 				x = 5;
@@ -463,7 +470,11 @@ void PowerClass::Reposition_Sidebar(void)
 		tt.ID = GADGET_POWER;
 		tt.Text = TXT_NONE;
 		int x = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (AresUI::Style(Scen->PlayerSideIndex) == 0) {
+#else
 		if (Scen->PlayerSideIndex == 0) {
+#endif
 			x = 5;
 		}
 		tt.Region.X = SidebarRect.X + x;

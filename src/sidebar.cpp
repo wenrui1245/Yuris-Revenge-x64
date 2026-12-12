@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_ui.h"
+#endif
 #include "ftimer.h"
 #include "rect.h"
 #include "geometry.h"
@@ -224,7 +227,11 @@ int DAT_00B0B500;
 // FUNCTION: GAMEMD 0x006A5090
 void SidebarClass::FUN_006A5090(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int side = AresUI::Style(Scen->PlayerSideIndex);
+#else
 	int side = Scen->PlayerSideIndex;
+#endif
 
 	if (side == 0) {
 		int y = SidebarRect.Y;
@@ -830,7 +837,11 @@ bool SidebarClass::Scroll(bool up, int column)
 
 static inline int Max_Visible_Cameos(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int side = AresUI::Style(Scen->PlayerSideIndex);
+#else
 	int side = Scen->PlayerSideIndex;
+#endif
 	int reserved;
 	if (side == 0) {
 		reserved = 0x1a;
@@ -1909,6 +1920,10 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 					bool redraw = complete;
 					int stage = 0;
 					ShapeSet const * shapefile = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					const AresUI::Cameo* icon = nullptr;
+					bool alternate = false;
+#endif
 					FactoryClass * factory = NULL;
 					wchar_t const * state = NULL;
 					int index = (row + TopIndex) * columns + col;
@@ -1941,7 +1956,11 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 								} else if (obj->Who_Can_Build_Me(true, true, true, PlayerPtr) == NULL) {
 									isbusy = true;
 								} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+									TechnoTypeClass const * type = obj;
+#else
 									TechnoTypeClass const * type = Fetch_Techno_Type(Buildables[index].BuildableType, Buildables[index].BuildableID);
+#endif
 									production = PlayerPtr->Can_Build(type, false, false) == -1;
 									bool limited = PlayerPtr->FUN_0050B370(type);
 									if (production || limited) {
@@ -1950,6 +1969,8 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 								}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								icon = &obj->Icon;
+								alternate = Buildables[index].InitialVeteran || (icon->veteran[0] && obj->Use_Alternate_Icon());
 								shapefile = static_cast<ShapeSet const *>(Buildables[index].InitialVeteran && obj->AltCameoData
 									? obj->AltCameoData : obj->Get_Cameo_Data());
 #else
@@ -2004,6 +2025,9 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 							SuperWeaponType spc = SuperWeaponType(Buildables[index].BuildableID);
 							name = SuperWeaponTypes[spc]->UIName;
 							shapefile = Get_Special_Cameo(spc);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							icon = &SuperWeaponTypes[spc]->Icon;
+#endif
 
 							production = true;
 							completed = PlayerPtr->SuperWeapon[spc]->ShouldDrawProgress() == false;
@@ -2027,9 +2051,21 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 						continue;
 					}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					Surface* image = icon && alternate ? AresUI::Picture(icon->veteran) : nullptr;
+					if (icon && (!image || image->Get_Width() != 60 || image->Get_Height() != 48))
+						image = AresUI::Picture(icon->pcx);
+					if (image && image->Get_Width() == 60 && image->Get_Height() == 48) {
+						SidebarSurface->Blit_From(Rect(x, y, 60, 48), *image, image->Get_Rect(), false, true);
+					} else if (shapefile) {
+						auto drawer = icon ? AresUI::Palette(icon->palette, CameoDrawer) : CameoDrawer;
+						Draw_Shape(*SidebarSurface, *drawer, shapefile, 0, Point2D(x, y), rect, SHAPE_WIN_REL);
+					}
+#else
 					if (shapefile != NULL) {
 						Draw_Shape(*SidebarSurface, *CameoDrawer, shapefile, 0, Point2D(x, y), rect, SHAPE_WIN_REL);
 					}
+#endif
 
 					if (hover) {
 						Rect box(x, y, 60, 48);
@@ -2137,6 +2173,24 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 								logo = (ShapeSet const *)DAT_00B0B498;
 								break;
 						}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						const auto& ui = house->Class->UI;
+						const char* file = ui.observer;
+						const char* ext = strrchr(file, '.');
+						if (ext && !_stricmp(ext, ".shp")) {
+							if (auto shp = AresUI::Shape(file)) {
+								logo = static_cast<const ShapeSet*>(shp);
+							}
+						} else if (ext && !_stricmp(ext, ".pcx")) {
+							if (auto picture = AresUI::Picture(file)) {
+								auto area = picture->Get_Rect();
+								if (area.Width <= 121 && area.Height <= 96) {
+									SidebarSurface->Blit_From(Rect(x + 0, y + 0, area.Width, area.Height), *picture, area, true, true);
+									logo = nullptr;
+								}
+							}
+						}
+#endif
 						if (logo != NULL) {
 							Rect rect(0, 0, x + logo->Get_Width(), y + logo->Get_Height());
 							Draw_Shape(*SidebarSurface, *DAT_0087F6D0, logo, 0, Point2D(x, y), rect, SHAPE_WIN_REL);
@@ -2160,6 +2214,25 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 							case -3: flag = (ShapeSet const *)DAT_00B0B4A0; break;
 							case 9: flag = (ShapeSet const *)DAT_00B0B4C8; break;
 						}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						const auto& ui = house->Class->UI;
+						const char* file = ui.flag;
+						const char* ext = strrchr(file, '.');
+						if (ext && !_stricmp(ext, ".shp")) {
+							if (auto shp = AresUI::Shape(file)) {
+								flag = static_cast<const ShapeSet*>(shp);
+								country = ui.altFlag ? 9 : 0;
+							}
+						} else if (ext && !_stricmp(ext, ".pcx")) {
+							if (auto picture = AresUI::Picture(file)) {
+								auto area = picture->Get_Rect();
+								if (area.Width <= 51 && area.Height <= 26) {
+									SidebarSurface->Blit_From(Rect(x + 70, y + 70, area.Width, area.Height), *picture, area, true, true);
+									flag = nullptr;
+								}
+							}
+						}
+#endif
 						if (flag != NULL) {
 							if (country == 9) {
 								ConvertClass * drawer = FUN_0072F4D0();
@@ -2959,7 +3032,11 @@ char const * SidebarClass::Help_Text(int id)
 // FUNCTION: GAMEMD 0x006AC3E0
 int SidebarClass::Max_Visible(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int side = AresUI::Style(Scen->PlayerSideIndex);
+#else
 	int side = Scen->PlayerSideIndex;
+#endif
 	int reserved;
 	if (side == 0) {
 		reserved = 0x1a;
@@ -2974,7 +3051,11 @@ int SidebarClass::Max_Visible(void)
 // FUNCTION: GAMEMD 0x006AC430
 int SidebarClass::GetVisibleCameoCount(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int side = AresUI::Style(Scen->PlayerSideIndex);
+#else
 	int side = Scen->PlayerSideIndex;
+#endif
 	int reserved;
 	if (side == 0) {
 		reserved = 0x1a;
@@ -3185,7 +3266,11 @@ void SidebarClass::FUN_006A5130(bool full)
 		SidebarRect.Height = bounds.Y + DAT_007F5BFC + bounds.Height - 158;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int side = AresUI::Style(Scen->PlayerSideIndex);
+#else
 	int side = Scen->PlayerSideIndex;
+#endif
 	DAT_00B0B500 = 50;
 	DAT_00B0B504 = Max_Visible() * 50;
 	if (side == 0) {

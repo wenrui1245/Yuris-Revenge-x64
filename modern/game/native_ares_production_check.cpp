@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "always.h"
+#include "audbag.h"
+#include "msanim.h"
+#include "game/ares_ui.h"
 #include "geometry.h"
 #include "preview.h"
 #include "tooltip.h"
@@ -896,6 +899,9 @@ static void CountriesChecks()
 #include "hijack_check.inc"
 #include "operator_check.inc"
 #include "attachment_check.inc"
+#include "layer_check.inc"
+#include "light_check.inc"
+#include "ui_check.inc"
 #include "foundation_check.inc"
 #include "firestorm_check.inc"
 #include "prism_check.inc"
@@ -1031,6 +1037,9 @@ int main()
     HijackCheck(owner, country);
     OperatorCheck(owner, country);
     AttachmentChecks(owner);
+    LayerChecks();
+    SensorDelayChecks();
+    InterfaceChecks();
     CounterReads();
     PreviewChanges();
     SidebarChanges(owner, country);

@@ -5,6 +5,9 @@
 #pragma once
 
 #include "abstype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_ui.h"
+#endif
 
 #include "action.hh"
 #include "overlay.hh"
@@ -67,6 +70,9 @@ class SuperWeaponTypeClass : public AbstractTypeClass
 #endif
 		SuperWeaponType Type;
 		ShapeSet const * CameoData;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AresUI::Cameo Icon;
+#endif
 		ActionType Action;
 		int SpecialSound;
 		int StartSound;

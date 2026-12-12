@@ -105,6 +105,9 @@ BulletTypeClass::BulletTypeClass(char const * name) :
 	AnimRate(0),
 	Flat(false)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CustomPalette[0] = 0;
+#endif
 	Create_ID();
 
 	IsSentient = true;
@@ -192,6 +195,10 @@ bool BulletTypeClass::Read_INI(CCINIClass & ini)
 		AnimRate = ArtINI.Get_Int(Graphic_Name(), "AnimRate", AnimRate);
 
 		IsAnimPalette = ArtINI.Get_Bool(Graphic_Name(), "AnimPalette", IsAnimPalette);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (ArtINI.Is_Present(Graphic_Name(), "CustomPalette"))
+			ArtINI.Get_String(Graphic_Name(), "CustomPalette", "", CustomPalette, sizeof(CustomPalette));
+#endif
 
 		if (!IsInvisible) {
 			Fetch_Normal_Image();

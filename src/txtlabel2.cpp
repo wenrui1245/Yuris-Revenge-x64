@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_ui.h"
+#endif
 #include "rect.h"
 #include "geometry.h"
 #include "rgb.h"
@@ -643,6 +646,10 @@ void FUN_0072B870(void);
 // FUNCTION: GAMEMD 0x0072B530
 void __fastcall FUN_0072B530(int country)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A second match can change country without changing observer mode.
+	if (!Game::ObserverMode && DAT_00B0FB98) FUN_0072B870();
+#endif
 	if (DAT_00B0FD68 == 1 && Game::ObserverMode) {
 		FUN_0072B870();
 	}
@@ -660,8 +667,15 @@ zero:
 		FUN_0072ADE0(DAT_00844BC4, &DAT_00B0FB94, &DAT_00B0FB98);
 		DAT_00B0FD68 = 2;
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (auto pal = AresUI::Asset(AresUI::ForCountry(country).palette, nullptr, true)) {
+			FUN_0072ADE0(pal, &DAT_00B0FB94, &DAT_00B0FB98);
+		} else if (country <= 0 || country > 9) {
+			FUN_0072ADE0(DAT_00844C0C, &DAT_00B0FB94, &DAT_00B0FB98);
+#else
 		if (country == 0) {
 			FUN_0072ADE0(DAT_00844C0C, &DAT_00B0FB94, &DAT_00B0FB98);
+#endif
 		} else if (country == 1) {
 			FUN_0072ADE0(DAT_00844C1C, &DAT_00B0FB94, &DAT_00B0FB98);
 		} else if (country == 2) {
@@ -2019,11 +2033,18 @@ char const * DAT_00844C9C = "SYCRAMD.SHP";
 
 void __fastcall FUN_0072D460(int index);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void __fastcall FUN_0072D610(int index);
+#endif
+
 // FUNCTION: GAMEMD 0x0072D300
 void __fastcall FUN_0072D300(int index)
 {
 	if (!DAT_00B0FBAC) {
 		FUN_0072D460(index);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		FUN_0072D610(index);
+#else
 		char const * name;
 		if (index == 0) {
 			name = DAT_00844BC8;
@@ -2034,6 +2055,7 @@ void __fastcall FUN_0072D300(int index)
 			}
 		}
 		FUN_0072ADE0(name, &DAT_00B0FBA4, &DAT_00B0FBA8);
+#endif
 		DAT_00B0FBAC = true;
 	}
 }
@@ -2072,6 +2094,22 @@ ConvertClass * FUN_0072D450(void)
 // FUNCTION: GAMEMD 0x0072D460
 void __fastcall FUN_0072D460(int index)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto& ui = AresUI::ForSide(index);
+	const bool compactScreen = VideoModeWidth == 640;
+	const char* background = index == 0 ? (compactScreen ? DAT_00844C58 : DAT_00844C5C) :
+		index == 1 ? (compactScreen ? DAT_00844C70 : DAT_00844C74) : (compactScreen ? DAT_00844C88 : DAT_00844C8C);
+	const char* transition = index == 0 ? (compactScreen ? DAT_00844C60 : DAT_00844C64) :
+		index == 1 ? (compactScreen ? DAT_00844C78 : DAT_00844C7C) : (compactScreen ? DAT_00844C90 : DAT_00844C94);
+	const char* animation = index == 0 ? (compactScreen ? DAT_00844C68 : DAT_00844C6C) :
+		index == 1 ? (compactScreen ? DAT_00844C80 : DAT_00844C84) : (compactScreen ? DAT_00844C98 : DAT_00844C9C);
+	DAT_00B0FB34 = static_cast<SHPStruct*>(FileSystem::LoadWholeFileEx(
+		AresUI::Asset(ui.campaign, background), DAT_00B0FC70));
+	DAT_00B0FB00 = static_cast<SHPStruct*>(FileSystem::LoadWholeFileEx(
+		AresUI::Asset(ui.transition, transition), DAT_00B0FC71));
+	DAT_00B0FB30 = static_cast<SHPStruct*>(FileSystem::LoadWholeFileEx(
+		AresUI::Asset(ui.animation, animation), DAT_00B0FC72));
+#else
 	if (index == 0) {
 		if (VideoModeWidth == 0x280) {
 			DAT_00B0FB34 = (SHPStruct *)FileSystem::LoadWholeFileEx(DAT_00844C58, DAT_00B0FC70);
@@ -2103,16 +2141,23 @@ void __fastcall FUN_0072D460(int index)
 			DAT_00B0FB30 = (SHPStruct *)FileSystem::LoadWholeFileEx(DAT_00844C9C, DAT_00B0FC72);
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0072D610
 void __fastcall FUN_0072D610(int index)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const char* fallback = index == 0 ? DAT_00844BC8 : index == 1 ? DAT_00844BCC : DAT_00844BD0;
+	FUN_0072ADE0(AresUI::Asset(AresUI::ForSide(index).campaignPal, fallback, true),
+		&DAT_00B0FBA4, &DAT_00B0FBA8);
+#else
 	if (index == 0) {
 		FUN_0072ADE0(DAT_00844BC8, &DAT_00B0FBA4, &DAT_00B0FBA8);
 	} else {
 		FUN_0072ADE0((index == 1) ? DAT_00844BCC : DAT_00844BD0, &DAT_00B0FBA4, &DAT_00B0FBA8);
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0072D650
@@ -2171,16 +2216,24 @@ char const * DAT_00844CB4 = "MPYSCRNL.SHP";
 
 void __fastcall FUN_0072D830(int index);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void __fastcall FUN_0072D8D0(int index);
+#endif
+
 // FUNCTION: GAMEMD 0x0072D730
 void __fastcall FUN_0072D730(int index)
 {
 	if (!DAT_00B0FBB8) {
 		FUN_0072D830(index);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		FUN_0072D8D0(index);
+#else
 		FUN_0072ADE0(
 			index == 0 ? DAT_00844BD4
 					   : index == 1 ? DAT_00844BD8 : DAT_00844BDC,
 			&DAT_00B0FBB0,
 			&DAT_00B0FBB4);
+#endif
 		DAT_00B0FBB8 = true;
 	}
 }
@@ -2219,6 +2272,13 @@ ConvertClass * FUN_0072D820(void)
 // FUNCTION: GAMEMD 0x0072D830
 void __fastcall FUN_0072D830(int index)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool compactScreen = VideoModeWidth == 640;
+	const char* background = index == 0 ? (compactScreen ? DAT_00844CA0 : DAT_00844CA4) :
+		index == 1 ? (compactScreen ? DAT_00844CA8 : DAT_00844CAC) : (compactScreen ? DAT_00844CB0 : DAT_00844CB4);
+	DAT_00B0FB1C = static_cast<SHPStruct*>(FileSystem::LoadWholeFileEx(
+		AresUI::Asset(AresUI::ForSide(index).multiplayer, background), DAT_00B0FC7D));
+#else
 	if (index == 0) {
 		if (VideoModeWidth == 0x280) {
 			DAT_00B0FB1C = (SHPStruct *)FileSystem::LoadWholeFileEx(
@@ -2250,6 +2310,7 @@ void __fastcall FUN_0072D830(int index)
 			return;
 		}
 	}
+#endif
 }
 
 SHPStruct * DAT_00B0FB48;
@@ -2284,11 +2345,17 @@ ConvertClass * DAT_00B0FCC4;
 // FUNCTION: GAMEMD 0x0072D8D0
 void __fastcall FUN_0072D8D0(int index)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const char* fallback = index == 0 ? DAT_00844BD4 : index == 1 ? DAT_00844BD8 : DAT_00844BDC;
+	FUN_0072ADE0(AresUI::Asset(AresUI::ForSide(index).multiplayerPal, fallback, true),
+		&DAT_00B0FBB0, &DAT_00B0FBB4);
+#else
 	if (index == 0) {
 		FUN_0072ADE0(DAT_00844BD4, &DAT_00B0FBB0, &DAT_00B0FBB4);
 	} else {
 		FUN_0072ADE0((index == 1) ? DAT_00844BD8 : DAT_00844BDC, &DAT_00B0FBB0, &DAT_00B0FBB4);
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0072D910
@@ -3010,6 +3077,14 @@ bool FUN_0072F430(void)
 // FUNCTION: GAMEMD 0x0072F440
 void __fastcall FUN_0072F440(int index)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto& ui = AresUI::ForSide(index);
+	if (ui.hasColor) {
+		DAT_00B0FA1C = RGBClass(ui.red, ui.green, ui.blue);
+		return;
+	}
+	if (index > 2) index = 0;
+#endif
 	if (index == 0) {
 		DAT_00B0FA1C = DAT_00B0F9D8;
 	} else if (index == 1) {
@@ -3209,7 +3284,11 @@ void __fastcall FUN_0072F540(Surface * surface, Rect const * area, bool flag)
 // FUNCTION: GAMEMD 0x0072FA10
 void FUN_0072FA10(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (AresUI::Yuri(Scen->PlayerSideIndex)) {
+#else
 	if (Scen->PlayerSideIndex == 2) {
+#endif
 		RadarAnimShape = (SHPStruct *)FileSystem::LoadWholeFileEx(DAT_00844D48, DAT_00B0FCA5);
 		DAT_00B0FAC8 = (SHPStruct *)FileSystem::LoadWholeFileEx(DAT_00844D3C, DAT_00B0FCA1);
 		DAT_00B0FAD4 = (SHPStruct *)FileSystem::LoadWholeFileEx(DAT_00844D40, DAT_00B0FCA0);
@@ -3237,7 +3316,11 @@ void FUN_0072FA10(void)
 // FUNCTION: GAMEMD 0x0072FBC0
 void FUN_0072FBC0(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (AresUI::Yuri(Scen->PlayerSideIndex)) {
+#else
 	if (Scen->PlayerSideIndex == 2) {
+#endif
 		FUN_0072ADE0(DAT_00844BF8, &DAT_00B0FBEC, &DAT_00B0FBF0);
 		FUN_0072ADE0(DAT_00844BFC, &DAT_00B0FBF4, &DAT_00B0FBF8);
 	} else {

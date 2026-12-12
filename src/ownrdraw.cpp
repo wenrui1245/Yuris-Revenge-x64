@@ -18,6 +18,7 @@
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "dialog_data.h"
+#include "game/ares_ui.h"
 #include "dialog_paint_budget.h"
 #include "display/trackbar_layout.h"
 #include "window_data.h"
@@ -10495,7 +10496,11 @@ void __fastcall OwnerDraw::Paint(HWND window)
 			dst.Y = 0;
 			surf->Blit_From(dst, *AlternateSurface, rFull, false, true);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const void* shape;
+#else
 			SHPStruct * shape;
+#endif
 			ConvertClass * palette;
 			if (Session.FUN_0069BBE0()) {
 				int theme = Scen->PlayerSideIndex;
@@ -10509,6 +10514,18 @@ void __fastcall OwnerDraw::Paint(HWND window)
 					shape = DAT_00B0FC8C;
 					palette = FUN_0072B010();
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// A custom background and palette must be available as a pair.
+				const auto& ui = AresUI::ForSide(theme);
+				if (ui.dialog[0] && ui.dialogPal[0]) {
+					if (auto* image = AresUI::Shape(ui.dialog)) {
+						if (auto* colors = AresUI::Palette(ui.dialogPal, nullptr)) {
+							shape = image;
+							palette = colors;
+						}
+					}
+				}
+#endif
 			} else {
 				shape = DAT_00B0FC80;
 				palette = FUN_0072B030();

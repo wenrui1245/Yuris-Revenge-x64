@@ -4155,6 +4155,13 @@ void MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 		}
 	}
 	if (RMGCallback) RMGCallback();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Keep the initial frame (also primes Clear_Icon's visual pattern) and
+	// the final 95% frame for callers that use the preview immediately.
+	// Local progress already repaints via Set_Progress_Percent. Avoid two
+	// extra map scans per intermediate frame without changing guest updates.
+	const bool live_preview = full_init && Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH;
+#endif
 	Load_Settings();
 	DebugString("RMG: Seeding water\n");
 	if (SeedData.MapType == 3 || SeedData.MapType == 4) {
@@ -4165,7 +4172,11 @@ void MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 	Vary_Water_Tiles();
 	Update_Progress(55);
 	if (RMGCallback) RMGCallback();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (live_preview) {
+#else
 	if (full_init) {
+#endif
 		RandomMapGen.MapPreview->Create_Preview();
 		SendMessage(dialog, WM_PAINT, 0, 0);
 		if (Session.Type == GAME_INTERNET && Session.WOLWelcomeChoice == 3) {
@@ -4175,7 +4186,11 @@ void MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 	if (RMGCallback) RMGCallback();
 	Update_Progress(60);
 	if (RMGCallback) RMGCallback();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (live_preview) {
+#else
 	if (full_init) {
+#endif
 		RandomMapGen.MapPreview->Create_Preview();
 		SendMessage(dialog, WM_PAINT, 0, 0);
 		if (Session.Type == GAME_INTERNET && Session.WOLWelcomeChoice == 3) {
@@ -4191,7 +4206,11 @@ void MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 	Make_Regions();
 	Update_Progress(70);
 	if (RMGCallback) RMGCallback();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (live_preview) {
+#else
 	if (full_init) {
+#endif
 		RandomMapGen.MapPreview->Create_Preview();
 		SendMessage(dialog, WM_PAINT, 0, 0);
 		if (Session.Type == GAME_INTERNET && Session.WOLWelcomeChoice == 3) {
@@ -4239,7 +4258,11 @@ void MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 	}
 	Update_Progress(80);
 	if (RMGCallback) RMGCallback();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (live_preview) {
+#else
 	if (full_init) {
+#endif
 		RandomMapGen.MapPreview->Create_Preview();
 		SendMessage(dialog, WM_PAINT, 0, 0);
 		if (Session.Type == GAME_INTERNET && Session.WOLWelcomeChoice == 3) {
@@ -4249,7 +4272,11 @@ void MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 	if (RMGCallback) RMGCallback();
 	Update_Progress(85);
 	if (RMGCallback) RMGCallback();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (live_preview) {
+#else
 	if (full_init) {
+#endif
 		RandomMapGen.MapPreview->Create_Preview();
 		SendMessage(dialog, WM_PAINT, 0, 0);
 		if (Session.Type == GAME_INTERNET && Session.WOLWelcomeChoice == 3) {
@@ -4267,7 +4294,11 @@ void MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 	Generate_Hills();
 	Update_Progress(90);
 	if (RMGCallback) RMGCallback();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (live_preview) {
+#else
 	if (full_init) {
+#endif
 		RandomMapGen.MapPreview->Create_Preview();
 		SendMessage(dialog, WM_PAINT, 0, 0);
 		if (Session.Type == GAME_INTERNET && Session.WOLWelcomeChoice == 3) {

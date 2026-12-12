@@ -185,6 +185,10 @@ HouseClass::HouseClass(NoInitClass const & x) :
 	SpeakPowerDelay(x),
 	SpeakMoneyDelay(x),
 	SpeakMaxedDelay(x),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	SpeakStealthDelay(x),
+	SpeakSubterraneanDelay(x),
+#endif
 	IniName(x),
 	UINameString(x)
 {
@@ -406,6 +410,10 @@ HouseClass::HouseClass(HouseTypeClass const * type) :
 	SpeakPowerDelay(1),
 	SpeakMoneyDelay(1),
 	SpeakMaxedDelay(1),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	SpeakStealthDelay(0),
+	SpeakSubterraneanDelay(0),
+#endif
 	AIGeneral(NULL),
 	IniName(),
 	UINameString(),
@@ -516,6 +524,17 @@ HouseClass::HouseClass(HouseTypeClass const * type) :
 	unknown->Release();
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool HouseClass::Allow_Sensor_Announcement(bool cloaked)
+{
+	const int delay = cloaked ? Rule->StealthSpeakFrames : Rule->SubterraneanSpeakFrames;
+	if (!delay) return true;
+	auto &timer = cloaked ? SpeakStealthDelay : SpeakSubterraneanDelay;
+	if (timer.Value() > 0) return false;
+	timer = CDTimerClass<FrameTimerClass>(delay);
+	return true;
+}
+#endif
 // FUNCTION: GAMEMD 0x004F6540
 bool HouseClass::Can_Make_Money(void)
 {

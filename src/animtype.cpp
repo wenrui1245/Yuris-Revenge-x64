@@ -140,6 +140,9 @@ AnimTypeClass::AnimTypeClass(char const * ininame) :
 	PsiWarning(false),
 	ShouldFogRemove(true)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CustomPalette[0] = 0;
+#endif
 	Create_ID();
 	IsSentient = true;
 	IsStealthy = true;
@@ -408,6 +411,10 @@ bool AnimTypeClass::Read_INI(CCINIClass & ini)
 		Tiled = ini.Get_Bool(Name(), "Tiled", Tiled);
 		ShouldUseCellDrawer = ini.Get_Bool(Name(), "ShouldUseCellDrawer", ShouldUseCellDrawer);
 		UseNormalLight = ini.Get_Bool(Name(), "UseNormalLight", UseNormalLight);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (ini.Is_Present(Name(), "CustomPalette"))
+			ini.Get_String(Name(), "CustomPalette", "", CustomPalette, sizeof(CustomPalette));
+#endif
 
 		char particle[32];
 		if (ini.Get_String(Name(), "SpawnsParticle", NULL, particle, sizeof(particle))) {

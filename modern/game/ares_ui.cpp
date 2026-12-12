@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 Yuri's Revenge x64 contributors
+
+#include "always.h"
+#include "geometry.h"
+#include "ares_ui.h"
+#include "globals.h"
+#include "side.h"
+#include "houstype.h"
+#include "scenario.h"
+#include "ccini.h"
+#include "ccfile.h"
+#include "theme.h"
+#include "_surface.h"
+#include "_palette.h"
+#include "palette.h"
+#include "_theater.h"
+#include "convert.h"
+#include "dsurface.h"
+#include "pcx.h"
+#include <vector>
+#include <algorithm>
+#include "filesystem.h"
+#include "msanim.h"
+#include <map>
+#include <memory>
+#include <string>
+
+namespace AresUI {
+namespace {
+struct Reader {
+	const CCINIClass& ini;
+	const char* section;
+	void operator()(const char* key, Name& value) const {
+		if (ini.Is_Present(section, key))
+			ini.Get_String(section, key, "", value, sizeof value);
+	}
+	void Switch(const char* key, int& state) const {
+		if (ini.Is_Present(section, key))
+			state = ini.Get_Bool(section, key, state > 0) ? 1 : -1;
+	}
+};
+}
+
+void Side::Read(const CCINIClass& ini, const char* section)
+{
+	Reader get{ini, section};
+	int value = ini.Get_Int(section, "Sidebar.MixFileIndex", mix);
+	if (value >= 1 && value <= 99) mix = value;
+	get.Switch("Sidebar.YuriFileNames", yuri);
+	get.Switch("Sidebar.GDIPositions", gdi);
+	if (ini.Is_Present(section, "ToolTipColor")) {
+		Name text{};
+		get("ToolTipColor", text);
+		int r, g, b;
+		char extra;
+		if (sscanf(text, " %d , %d , %d %c", &r, &g, &b, &extra) == 3 &&
+			unsigned(r) <= 255 && unsigned(g) <= 255 && unsigned(b) <= 255) {
+			red = static_cast<unsigned char>(r);
+			green = static_cast<unsigned char>(g);
+			blue = static_cast<unsigned char>(b);
+			hasColor = true;
+		}
+	}
+	get("MessageTextColor", message);
+	get("LoadingTheme", loading);
+	get("DialogBackground.Image", dialog);
+	get("DialogBackground.Palette", dialogPal);
+	get("GraphicalText.Image", banner);
+	get("GraphicalText.Palette", bannerPal);
+	get("CampaignScore.Background", campaign);
+	get("CampaignScore.Transition", transition);
+	get("CampaignScore.Animation", animation);
+	get("CampaignScore.Palette", campaignPal);
+	get("CampaignScore.UnderParTheme", under);
+	get("CampaignScore.OverParTheme", over);
+	get("MultiplayerScore.Background", multiplayer);
+	get("MultiplayerScore.Palette", multiplayerPal);
+	get("MultiplayerScore.Bars", bars);
+	get("MultiplayerScore.WinTheme", win);
+	get("MultiplayerScore.LoseTheme", lose);
+}
+
+bool Side::Bar(int index, Name& output) const
+{
+	if (!bars[0] || index < 0 || index >= 10) return false;
+	strcpy_s(output, bars);
+	if (char* digits = strstr(output, "~~")) {
+		digits[0] = char('0' + (index + 1) / 10);
+		digits[1] = char('0' + (index + 1) % 10);
+	}
+	return true;
+}
+
+void Country::Read(const CCINIClass& ini, const char* section)
+{
+	Reader get{ini, section};
+	get("File.LoadScreen", screen);
+	get("File.LoadScreenPAL", palette);
+	get("LoadScreenText.Name", title);
+	get("LoadScreenText.SpecialName", special);
+	get("LoadScreenText.Brief", brief);
+	get("LoadScreenText.Color", color);
+	get("File.ObserverBackground", observer);
+	get("File.ObserverFlag", flag);
+	altFlag = ini.Get_Bool(section, "File.ObserverFlagAltPalette", altFlag);
+}
+
+void Cameo::Read(const CCINIClass& ini, const char* section, bool special)
+{
+	Reader get{ini, section};
+	get(special ? "SidebarPalette" : "CameoPalette", palette);
+	get(special ? "SidebarPCX" : "CameoPCX", pcx);
+	if (!special) get("AltCameoPCX", veteran);
+}
+
+const Side& ForSide(int id)
+{
+	static const Side empty{};
+	return id >= 0 && id < Sides.Count() && Sides[id] ? Sides[id]->UI : empty;
+}
+
+const Country& ForCountry(int id)
+{
+	static const Country empty{};
+	return id >= 0 && id < HouseTypes.Count() && HouseTypes[id] ? HouseTypes[id]->UI : empty;
+}
+
+const Side& Current() { return ForSide(Scen ? Scen->PlayerSideIndex : -1); }
+
+bool Yuri(int id)
+{
+	int setting = ForSide(id).yuri;
+	return setting ? setting > 0 : id == 2;
+}
+
+int Style(int id)
+{
+	int gdi = ForSide(id).gdi;
+	return (gdi ? gdi > 0 : id == 0) ? 0 : Yuri(id) ? 2 : 1;
+}
+
+const char* Asset(const char* custom, const char* fallback, bool palette)
+{
+	if (!custom || !*custom) return fallback;
+	const char* ext = strrchr(custom, '.');
+	if (!ext || _stricmp(ext, palette ? ".pal" : ".shp")) return fallback;
+	CCFileClass file(custom);
+	return file.Is_Available() && file.Size() >= (palette ? 768 : 8) ? custom : fallback;
+}
+
+const char* Song(const char* custom, const char* fallback)
+{
+	return custom && *custom && Theme.From_Name(custom) != THEME_NONE ? custom : fallback;
+}
+
+// Lifetimes match the current theater. Cache failed lookups as well so missing
+// mod assets never cause file probes in subsequent frames.
+namespace {
+template<class T> using Cache = std::map<std::string, T, std::less<>>;
+struct Colors {
+	PaletteClass colors;
+	std::unique_ptr<ConvertClass> drawer;
+};
+Cache<Colors> palettes;
+Cache<std::unique_ptr<Surface>> pictures;
+Cache<const void*> shapes;
+std::unique_ptr<SHPStruct> banner;
+ConvertClass* bannerColors = nullptr;
+}
+
+void ResetAssets()
+{
+	banner.reset();
+	bannerColors = nullptr;
+	palettes.clear();
+	pictures.clear();
+	shapes.clear();
+}
+
+// Bootstrap only has the stock banner. Side archives and overrides become
+// available later, both when entering a match and when restoring a save.
+void PrepareSide(int id)
+{
+	ResetAssets();
+	const auto& ui = ForSide(id);
+	if (auto name = Asset(ui.banner, nullptr)) {
+		CCFileClass file(name);
+		banner.reset(Load_Endgame_Shape(file));
+	}
+	bannerColors = Palette(ui.bannerPal, nullptr);
+}
+
+SHPStruct* Banner() { return banner ? banner.get() : FileSystem::GRFXTXT_SHP; }
+ConvertClass* BannerColors() { return bannerColors ? bannerColors : FileSystem::GRFXTXT_Convert; }
+
+ConvertClass* Palette(const char* name, ConvertClass* fallback)
+{
+	if (!name || !*name) return fallback;
+	auto it = palettes.find(name);
+	if (it == palettes.end()) {
+		auto& entry = palettes.try_emplace(name).first->second;
+		Name path{};
+		strcpy_s(path, name);
+		if (auto token = strstr(path, "~~~")) {
+			if (!Scen || Scen->Theater < 0 || Scen->Theater >= THEATER_COUNT) return fallback;
+			memcpy(token, Theaters[Scen->Theater].Suffix, 3);
+		}
+		if (!Asset(path, nullptr, true)) return fallback;
+		CCFileClass file(path);
+		unsigned char rgb[768];
+		if (!VisibleSurface || !file.Is_Available() || file.Read(rgb, sizeof rgb) != sizeof rgb) return fallback;
+		for (int i = 0; i < 256; ++i)
+			entry.colors[i] = RGBClass(rgb[3*i] << 2, rgb[3*i+1] << 2, rgb[3*i+2] << 2);
+		entry.drawer = std::make_unique<ConvertClass>(entry.colors, GamePalette, *VisibleSurface, 0x35, false);
+		return entry.drawer.get();
+	}
+	return it->second.drawer ? it->second.drawer.get() : fallback;
+}
+
+// These little indexed UI images can be shared by multiple menus. Own their
+// pixels independently of the menu cache, which deletes entries on replacement.
+// Decode once, stopping at scanline boundaries including odd-width PCX padding.
+static std::unique_ptr<Surface> ReadPicture(const char* name)
+{
+	const char* ext = strrchr(name, '.');
+	if (!ext || _stricmp(ext, ".pcx")) return {};
+	CCFileClass file(name);
+	if (!file.Is_Available() || !file.Open(FileClass::READ)) return {};
+	const int size = file.Size();
+	PCX_HEADER hdr{};
+	constexpr int trailer = 1 + 256 * 3;
+	if (size <= int(sizeof hdr) + trailer || size > 1024 * 1024 ||
+		file.Read(&hdr, sizeof hdr) != sizeof hdr || hdr.id != 10 || hdr.version != 5 ||
+		hdr.encoding != 1 || hdr.pixelsize != 8 || hdr.color_planes != 1) return {};
+	const int width = hdr.width - hdr.x + 1, height = hdr.height - hdr.y + 1;
+	if (width < 1 || width > 440 || height < 1 || height > 96 ||
+		hdr.byte_per_line < width || hdr.byte_per_line > 1024) return {};
+	std::vector<unsigned char> bytes(size - sizeof hdr);
+	if (file.Read(bytes.data(), int(bytes.size())) != int(bytes.size())) return {};
+	const auto end = bytes.size() - trailer;
+	if (bytes[end] != 12) return {};
+	unsigned short colors[256];
+	for (int i = 0; i < 256; ++i) {
+		const auto rgb = bytes.data() + end + 1 + 3*i;
+		colors[i] = static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(rgb[0], rgb[1], rgb[2]));
+	}
+	auto image = std::make_unique<BSurface>(width, height, 2);
+	size_t pos = 0;
+	for (int y = 0; y < height; ++y) {
+		auto row = static_cast<unsigned short*>(image->Lock(Point2D(0, y)));
+		if (!row) return {};
+		int x = 0;
+		while (x < hdr.byte_per_line && pos < end) {
+			unsigned char pixel = bytes[pos++];
+			int count = 1;
+			if ((pixel & 0xc0) == 0xc0) {
+				count = pixel & 63;
+				if (!count || count > hdr.byte_per_line - x || pos == end) break;
+				pixel = bytes[pos++];
+			}
+			if (x < width) std::fill_n(row + x, (std::min)(count, width - x), colors[pixel]);
+			x += count;
+		}
+		image->Unlock();
+		if (x != hdr.byte_per_line) return {};
+	}
+	return image;
+}
+
+Surface* Picture(const char* name)
+{
+	if (!name || !*name) return nullptr;
+	auto found = pictures.find(name);
+	if (found != pictures.end()) return found->second.get();
+	return pictures.emplace(name, ReadPicture(name)).first->second.get();
+}
+
+const void* Shape(const char* name)
+{
+	if (!name || !*name) return nullptr;
+	auto found = shapes.find(name);
+	if (found != shapes.end()) return found->second;
+	return shapes.emplace(name, Asset(name, nullptr) ? FileSystem::LoadFile(name, false) : nullptr).first->second;
+}
+}

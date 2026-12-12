@@ -5,6 +5,9 @@
 #pragma once
 
 #include "abstype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_ui.h"
+#endif
 #include "typelist.h"
 
 #include "side.hh"
@@ -50,6 +53,7 @@ class SideClass : public AbstractTypeClass
 		Personnel Crew, Engineer, Technician, DefaultDisguise;
 		int SurvivorDivisor;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AresUI::Side UI;
 		int HunterSeeker;
 #endif
 		TypeList<BuildingTypeClass const *> BaseDefenses;

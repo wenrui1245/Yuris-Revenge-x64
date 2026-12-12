@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_ui.h"
+#endif
 #include "rect.h"
 #include "geometry.h"
 #include "progress.h"
@@ -194,6 +197,12 @@ ColorScheme * ProgressScreenClass::Loading_Scheme(void) const
 		return Fetch_Scheme_By_Name("LightGrey");
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Session.Players.Count() && Session.Players[0]) {
+		const auto& ui = AresUI::ForCountry(Session.Players[0]->Get_Country());
+		if (ui.color[0]) {
+			if (auto scheme = Fetch_Scheme_By_Name(ui.color)) return scheme;
+		}
+	}
 	return Side_Scheme();
 #else
 	if (Side == 0) {

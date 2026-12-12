@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_ui.h"
+#endif
 #include "init.h"
 #include "firewall.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -4508,13 +4511,23 @@ class ScreenCaptureCommandClass : public CommandClass
 				}
 			
 				Rect dest_rect(upper_left.x, upper_left.y, win_rect.right + 1, win_rect.bottom + 1);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const auto hiddenBounds = HiddenSurface->Get_Rect();
+				dest_rect.Width = MIN(dest_rect.Width, hiddenBounds.Width);
+				dest_rect.Height = MIN(dest_rect.Height, hiddenBounds.Height);
+#else
 				dest_rect.Width = MIN(dest_rect.Width, HiddenSurface->Get_Width());
 				dest_rect.Height = MIN(dest_rect.Height, HiddenSurface->Get_Height());
+#endif
 			
 				Hide_Mouse();
 			
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				HiddenSurface->Blit_From(hiddenBounds, *VisibleSurface, dest_rect);
+#else
 				HiddenSurface->Blit_From(Rect(0, 0, HiddenSurface->Get_Width(), HiddenSurface->Get_Height()),
 					*VisibleSurface, dest_rect);
+#endif
 			
 				Show_Mouse();
 			
@@ -4923,6 +4936,9 @@ void Delete_All_Objects(void)
 {
 	ScenarioInit++;
 	ObjectsToDelete.Reset_Active();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AresUI::ResetAssets();
+#endif
 	ObjectsToDelete.Clear();
 	SHPUnloadAll();
 	while (TargetTracker.Count()) {
@@ -5230,6 +5246,7 @@ bool __fastcall Prep_For_Side(int side)
 	char name[64];
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int uiSide = side;
 	if (side >= 0 && side < Sides.Count()) {
 		const auto *config = Sides[side];
 		Set_EVA_Index(*config->EVATag ? EVA_Index(config->EVATag) :
@@ -5242,6 +5259,9 @@ bool __fastcall Prep_For_Side(int side)
 		side = 1;
 	}
 	int disk = side;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (const int mix = AresUI::ForSide(uiSide).mix) disk = mix - 1;
+#endif
 	if (side == -1) {
 		int cd = DiskSwap::Get_Disk_ID(CDFileClass::Get_CD_Drive(), 0x3C);
 		if (cd != 0 && cd != 1) {
@@ -5278,7 +5298,11 @@ bool __fastcall Prep_For_Side(int side)
 	if (CCFileClass(name).Is_Available()) {
 		DAT_00884E70 = new MFCD(name, &FastKey);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DAT_00884E70) DAT_00884E70->Cache();
+#else
 	DAT_00884E70->Cache();
+#endif
 
 	sprintf(name, "SIDEC%02d.MIX", disk + 1);
 	FUN_004068E0("     Initilizing %s\n", name);
@@ -5289,11 +5313,19 @@ bool __fastcall Prep_For_Side(int side)
 			return(false);
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!DAT_00884E74 && !DAT_00884E70) return false;
+#else
 	if (DAT_00884E74 == NULL) {
 		FUN_004068E0("     FAILED!\n");
 		return(false);
 	}
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DAT_00884E74) DAT_00884E74->Cache();
+#else
 	DAT_00884E74->Cache();
+#endif
 
 	sprintf(name, "SIDENC%02d.MIX", disk + 1);
 	FUN_004068E0("     Initilizing %s\n", name);
@@ -5302,7 +5334,12 @@ bool __fastcall Prep_For_Side(int side)
 	}
 
 	FUN_0072F350();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FUN_0072F440(uiSide < 0 ? disk : uiSide);
+	AresUI::PrepareSide(uiSide < 0 ? disk : uiSide);
+#else
 	FUN_0072F440(disk);
+#endif
 
 	CCFileClass uimd("UIMD.INI");
 	if (UIMDINI.Load(uimd, false, false)) {

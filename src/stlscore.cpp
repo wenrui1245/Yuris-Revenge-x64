@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "dialog_data.h"
+#include "game/ares_ui.h"
 #endif
 #include "house.h"
 #include "geometry.h"
@@ -214,7 +215,13 @@ int CALLBACK Score_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM 
 		item = GetDlgItem(window, 0x72b);
 		PostMessage(item, 0x4d7, 0, (LPARAM)window);
 		FUN_006C8FA0(window, 0x6f6, total);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto& ui = AresUI::Current();
+		// Use the same minute boundary as the displayed par message.
+		Theme.Play_Song(Theme.From_Name(AresUI::Song(elapsed / 60 <= par / 60 ? ui.under : ui.over, "SCORE")));
+#else
 		Theme.Play_Song(Theme.From_Name("SCORE"));
+#endif
 		return 0;
 	}
 	case 0x4d8:

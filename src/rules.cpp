@@ -8,6 +8,8 @@
 #include "rules.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ore.h"
+#include <climits>
+#include <cmath>
 #endif
 #include "_palette.h"
 #include "_rules.h"
@@ -779,6 +781,10 @@ RulesClass::RulesClass(void) :
 	EMPulseTime(5.0),
 	IonCannonTime(10.0),
 	SpeakDelay(2.0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	StealthSpeakFrames(0),
+	SubterraneanSpeakFrames(0),
+#endif
 	DamageDelay(1.0),
 	Gravity(3),
 	LeptonsPerSightIncrease(50),
@@ -1111,6 +1117,19 @@ bool RulesClass::Special_Weapons(CCINIClass & ini)
 }
 
 static char const * AUDIOVISUAL = "AudioVisual";
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void RulesClass::Read_Sensor_Delays(CCINIClass const & ini)
+{
+	auto frames = [&](char const *key, int previous) {
+		if (!ini.Is_Present(AUDIOVISUAL, key)) return previous;
+		const double ticks = ini.Get_Float(AUDIOVISUAL, key, 0.0) * TICKS_PER_MINUTE;
+		if (!std::isfinite(ticks) || ticks <= 0.0) return 0;
+		return ticks >= INT_MAX ? INT_MAX : int(ticks + 0.5);
+	};
+	StealthSpeakFrames = frames("StealthSpeakDelay", StealthSpeakFrames);
+	SubterraneanSpeakFrames = frames("SubterraneanSpeakDelay", SubterraneanSpeakFrames);
+}
+#endif
 
 // FUNCTION: GAMEMD 0x006691E0
 bool RulesClass::Audio_Visual_Rules(CCINIClass const & ini)
@@ -1409,6 +1428,9 @@ bool RulesClass::Audio_Visual_Rules(CCINIClass const & ini)
 		AmbientLightChangeStep = ambient_change_step;
 		double speak_delay = ini.Get_Float(AUDIOVISUAL, "SpeakDelay", SpeakDelay);
 		SpeakDelay = speak_delay;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Read_Sensor_Delays(ini);
+#endif
 		double timer_warning = ini.Get_Float(AUDIOVISUAL, "TimerWarning", TimerWarning);
 		TimerWarning = timer_warning;
 		ExtraUnitLight = (int)(NORMAL_LIGHT * ini.Get_Float(AUDIOVISUAL, "ExtraUnitLight", ExtraUnitLight / NORMAL_LIGHT));

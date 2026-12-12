@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_ui.h"
+#endif
 #include "_surface.h"
 #include "rect.h"
 #include "geometry.h"
@@ -249,7 +252,11 @@ void TabClass::Init_For_House(void)
 
 	Rect r = *DAT_00B0FC68;
 	DAT_00B0CC2C = DAT_00B0FC6C->X - DAT_00B0CB54 * r.Width;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int side = AresUI::Style(Scen->PlayerSideIndex);
+#else
 	int side = Scen->PlayerSideIndex;
+#endif
 	int yoff;
 	if (side == 0) {
 		yoff = 0;

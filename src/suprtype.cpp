@@ -127,6 +127,9 @@ SuperWeaponTypeClass::SuperWeaponTypeClass(char const * ininame) :
 	Range(0),
 	LineMultiplier(0)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Icon = {};
+#endif
 	Create_ID();
 	HeapID = (SuperWeaponType)SuperWeaponTypes.Count();
 	SuperWeaponTypes.Add(this);
@@ -267,6 +270,9 @@ bool SuperWeaponTypeClass::Read_INI(CCINIClass & ini)
 	if (BASECLASS::Read_INI(ini)) {
 		Weapon = TGet_Class(ini, IniName, "WeaponType", Weapon);
 		Action = ini.Get_ActionType(IniName, "Action", Action);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Icon.Read(ini, IniName, true);
+#endif
 		IsPowered = ini.Get_Bool(IniName, "IsPowered", IsPowered);
 		DisableableFromShell = ini.Get_Bool(IniName, "DisableableFromShell", DisableableFromShell);
 		FlashSidebarTabFrames = ini.Get_Int(IniName, "FlashSidebarTabFrames", FlashSidebarTabFrames);

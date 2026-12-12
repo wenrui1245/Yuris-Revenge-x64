@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_ui.h"
+#endif
 #include "rect.h"
 #include "geometry.h"
 
@@ -552,14 +555,24 @@ void LoadProgressMgr::Draw(void)
 		}
 		return;
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int country = Session.Players[0]->Get_Country();
+		const auto& ui = AresUI::ForCountry(country);
+		AresUI::Name name{};
+#else
 		int country = Session.Players[0]->Get_Country();
 		char name[32];
+#endif
 		ConvertClass * drawer;
 		bool found = false;
 		if (Session.MPGameMode != NULL && Session.MPGameMode->vt_entry_08()) {
 			CoopCampEntry * entry = NULL;
 			DAT_0089F518.FUN_0049E400(Session.ScenarioFileName, &entry);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (entry && entry->Text48.length() && entry->Text44.length() && entry->Text44.length() < sizeof(name)) {
+#else
 			if (entry->Text48.length() != 0 && entry->Text44.length() != 0) {
+#endif
 				FUN_0072B820(entry->Text48.get());
 				drawer = FUN_0072B520();
 				strcpy(name, entry->Text44.get());
@@ -576,14 +589,21 @@ void LoadProgressMgr::Draw(void)
 			if (Is_Observer()) {
 				sprintf(name, DAT_008297CC, suffix);
 			} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (auto screen = AresUI::Asset(ui.screen, nullptr)) strcpy_s(name, screen);
+				else Loading_Filename(name, country >= 0 && country <= 9 ? country : 0, suffix);
+#else
 				Loading_Filename(name, country, suffix);
+#endif
 			}
 			drawer = FUN_0072B500();
 		}
 		LoadScreenSHP = (SHPStruct *)FileSystem::LoadWholeFileEx(name, LoadScreenSHP_loaded);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		CCINIClass ini;
 		CCFileClass file(Session.ScenarioFileName);
 		ini.Load(file, true, false);
+#endif
 		MapPreviewClass * preview = new MapPreviewClass;
 		if (Scen->IsRandom) {
 			preview->Read_PCX_Preview("RandMap.img");
@@ -601,6 +621,10 @@ void LoadProgressMgr::Draw(void)
 		delete preview;
 
 		wchar_t const * country_name = Country_Name(country);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Is_Observer() && ui.title[0]) country_name = StringTable::LoadString(ui.title, nullptr, __FILE__, __LINE__);
+		if (!country_name) country_name = L"";
+#endif
 		Rect name_rect;
 		if (VideoModeWidth == DAT_007F5BE0) {
 			name_rect.Set(0x181, 0x1b4, 200, 20);
@@ -615,7 +639,12 @@ void LoadProgressMgr::Draw(void)
 
 		if (!Is_Observer()) {
 			wchar_t unit_name[128];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			auto special = ui.special[0] ? StringTable::LoadString(ui.special, nullptr, __FILE__, __LINE__) : Country_Unit_Name(country);
+			wcsncpy_s(unit_name, special ? special : L"", _TRUNCATE);
+#else
 			wcscpy(unit_name, Country_Unit_Name(country));
+#endif
 			Upper_Case(unit_name);
 			Rect unit_rect;
 			if (VideoModeWidth == DAT_007F5BE0) {
@@ -629,6 +658,10 @@ void LoadProgressMgr::Draw(void)
 			FUN_00554280(unit_name, ProgressSurface, &box, black, 0);
 
 			wchar_t const * brief = Country_Brief(country);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (ui.brief[0]) brief = StringTable::LoadString(ui.brief, nullptr, __FILE__, __LINE__);
+			if (!brief) brief = L"";
+#endif
 			if (Session.MPGameMode != NULL && Session.MPGameMode->vt_entry_08()) {
 				box = Coop_Brief_Rect();
 			} else {

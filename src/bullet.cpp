@@ -790,6 +790,9 @@ void BulletClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 				drawer = ColorSchemes[PlayerPtr->Scheme]->Converter;
 			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Class->CustomPalette[0]) drawer = AresUI::Palette(Class->CustomPalette, drawer);
+#endif
 		Draw_Shape(*LogicalSurface, *drawer, shapeptr, shapenum, point, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZGRAD), 0, -30 - TacticalMap->Z_Lepton_To_Pixel(Height));
 	}
 }

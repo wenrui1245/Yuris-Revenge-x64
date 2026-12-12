@@ -63,6 +63,9 @@ SideClass::SideClass(char const * ininame) :
 #endif
 {
 	Create_ID();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	UI = {};
+#endif
 	Sides.Add(this);
 }
 
@@ -194,6 +197,9 @@ void SideClass::Read_Defaults(CCINIClass const &ini)
 {
 	if (!ini.Is_Present(Name())) return;
 	Drop.Read(ini, Name());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	UI.Read(ini, Name());
+#endif
 	if (ini.Is_Present(Name(), "EVA.Tag")) ini.Get_String(Name(), "EVA.Tag", "", EVATag, sizeof(EVATag));
 	if (ini.Is_Present(Name(), "HunterSeeker")) {
 		char name[128];

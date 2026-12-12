@@ -5,6 +5,8 @@
 #include "dsurface.h"
 #include <bit>
 
+int __fastcall Brighten_Hicolor_Pixel(RGBClass const* rgb, int red, int green, int blue);
+
 namespace YR::Display {
 
 inline unsigned short Antialias_Color(unsigned short before, const SpriteRasterCommand& c, int cov, int weight)
@@ -88,6 +90,12 @@ void Replay_Depth_Line(const SpriteRasterCommand& c, const SpriteRasterRow& slop
             const auto glow = [&](int channel) { return (std::min)(255, channel + ((int(c.tint) * channel) >> 8)); };
             pixel = static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(
                 glow(rgb.Get_Red()), glow(rgb.Get_Green()), glow(rgb.Get_Blue())));
+        } else if (c.mode == SceneRasterMode::RgbMultiplyingLine) {
+            const int v = alphaAt(0, row);
+            const auto rgb = DSurface::Deconstruct_Hicolor_Pixel(pixel);
+            pixel = static_cast<unsigned short>(Brighten_Hicolor_Pixel(&rgb,
+                (int(c.tint >> 16) * v) >> 7, (int(c.tint & 65535u) * v) >> 7,
+                (int(slope.depthOffset) * v) >> 7));
         } else if (c.mode == SceneRasterMode::TrailLine) {
             const int v = alphaAt(x, row);
             if (!v) continue;

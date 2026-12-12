@@ -40,6 +40,7 @@ enum class SceneRasterMode : unsigned {
     Warp25Unlit = 18,
     Warp50Unlit = 19,
     Warp75Unlit = 20,
+    RgbMultiplyingLine = 0x306,
     TrailLine = 0x305,
     DepthAntialiasLine = 0x304,
     DepthShadedLine = 0x303,

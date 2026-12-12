@@ -2116,6 +2116,9 @@ bool DSurface::DrawRGBMultiplyingLine(Rect const & cliprect, Point2D const & sta
 
 	Bytes_Per_Pixel();
 #if defined(YR_X64_DX11)
+	if (unsigned(r | g | b) <= 32767 && (!LockCount || (LockCount == 1 && YR::Display::PrimitiveBatchScope::Covers(this))) &&
+		YR::Display::Try_Queue_Depth_Line(*this, start, end, clipped_rect.Y, zstart, zend, false,
+			YR::Display::SceneRasterMode::RgbMultiplyingLine, (unsigned(r) << 16) | g, b)) return true;
 	const Rect affected = Effect_Line_Bounds(start, end);
 	YR::Display::SpriteAccessScope access(this, affected);
 #endif

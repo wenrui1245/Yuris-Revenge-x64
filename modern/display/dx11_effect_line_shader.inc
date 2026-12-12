@@ -3,6 +3,7 @@ R"(
 static const uint DepthGlowLineMode = 0x302u;
 static const uint DepthShadedLineMode = 0x303u;
 static const uint TrailLineMode = 0x305u;
+static const uint RgbMultiplyingLineMode = 0x306u;
 
 int3 ExpandLine565(uint pixel) {
     return int3((pixel >> 8) & 248u, (pixel >> 3) & 252u, (pixel << 3) & 248u);
@@ -42,6 +43,14 @@ void DrawDepthLine(Command c, uint row, uint firstX, uint end, uint scanline) {
         if (c.mode == DepthGlowLineMode) {
             const int3 rgb = ExpandLine565(packed);
             color = PackLine565(min(255, rgb + ((asint(c.tint) * rgb) >> 8)));
+        } else if (c.mode == RgbMultiplyingLineMode) {
+            const int alpha = int(SceneAlpha(scanline + uint(c.x) - x0));
+            const int3 ink = int3(c.tint >> 16, c.tint & 65535u, slope.depthOffset);
+            const int3 rgb = ExpandLine565(packed) + ((ink * alpha) >> 7);
+            const int3 full = int3(rgb >= 255);
+            const int3 excess = max(rgb - 255, 0);
+            const int spill = (excess.r + excess.g + excess.b) >> int(full.r + full.g + full.b == 1);
+            color = PackLine565(min(255, rgb + spill));
         } else {
             const int v = int(SceneAlpha(offset));
             if (!v) continue;

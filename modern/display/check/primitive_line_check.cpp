@@ -583,6 +583,19 @@ bool Check_Trail(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& t
     });
 }
 
+bool Check_Multiply(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& target, Surface& visible)
+{
+    RGBClass one(253, 40, 19), two(253, 251, 22), three(255, 220, 247);
+    return Compare_Depth_Lines(device, context, target, visible, SceneRasterMode::RgbMultiplyingLine, [&] {
+        return !target.DrawRGBMultiplyingLine(Area, {3, 16}, {123, 16}, one, 0.01f, 0, 0)
+            && target.DrawRGBMultiplyingLine(Area, {3, 16}, {275, 16}, one, 1.0f, 0, 0)
+            && target.DrawRGBMultiplyingLine(Area, {273, 67}, {6, 40}, two, 0.9f, 3, 5)
+            && target.DrawRGBMultiplyingLine(Area, {47, 89}, {132, 29}, three, 0.65f, -38, 273)
+            && target.DrawRGBMultiplyingLine(Area, {91, 132}, {91, 9}, one, 1.15f, 40, -15)
+            && target.DrawRGBMultiplyingLine({7, 6, 240, 120}, {167, 140}, {108, -5}, two, 0.71f, -30, 17);
+    });
+}
+
 bool Check_Ellipses(Surface& target, Surface& reference)
 {
     Pixels expected, actual;
@@ -742,7 +755,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
         Compare_Masked(device, context, *target, *visible) &&
         Check_Effects(*target) && Check_Glow(device, context, *target, *visible) &&
         Check_Shaded(device, context, *target, *visible) && Check_Antialias(device, context, *target, *visible) &&
-        Check_Trail(device, context, *target, *visible) &&
+        Check_Trail(device, context, *target, *visible) && Check_Multiply(device, context, *target, *visible) &&
         Check_Panned_Alpha(*target) && Check_Masked_Copies(*target, *reference) &&
         Sweep(*target, *reference) && Check_Ellipses(*target, *reference);
     batch.frameActive = false;

@@ -9,7 +9,8 @@ namespace YR::Display {
 constexpr bool Is_Depth_Line(SceneRasterMode mode)
 {
     return mode == SceneRasterMode::DepthGlowLine || mode == SceneRasterMode::DepthShadedLine ||
-        mode == SceneRasterMode::DepthAntialiasLine || mode == SceneRasterMode::TrailLine;
+        mode == SceneRasterMode::DepthAntialiasLine || mode == SceneRasterMode::TrailLine ||
+        mode == SceneRasterMode::RgbMultiplyingLine;
 }
 
 // One row per line stores (dx, |dy|, dz, steps) in firstColumn, pixelCount,
@@ -18,6 +19,14 @@ constexpr bool Is_Depth_Line(SceneRasterMode mode)
 inline unsigned Line_Level(unsigned step, unsigned delta, unsigned steps)
 {
     return (step * delta + (steps - 1u) / 2u) / steps;
+}
+
+// RGB multiplication advances alpha vertically only, from the first
+// column of the clipped line even on a later block.
+inline unsigned Line_Alpha_Back(const SpriteRasterCommand& c, const SpriteRasterRow& row)
+{
+    return c.mode == SceneRasterMode::RgbMultiplyingLine
+        ? Line_Level(c.shadeOffset & 65535u, row.firstColumn, row.leadSkip) : 0;
 }
 
 inline bool Valid_Depth_Line(const SpriteRasterCommand& c, const SpriteRasterRow& row)
@@ -41,6 +50,9 @@ inline bool Valid_Depth_Line(const SpriteRasterCommand& c, const SpriteRasterRow
     if (c.mode == SceneRasterMode::DepthShadedLine && c.tint > 65535) return false;
     if (c.mode == SceneRasterMode::TrailLine &&
         (c.depthWrite || c.tint > 0xffffff || row.depthOffset < 8 || row.depthOffset > 256)) return false;
+    if (c.mode == SceneRasterMode::RgbMultiplyingLine &&
+        (c.depthWrite || (c.tint & 0x80008000u) || row.depthOffset > 32767 ||
+            Line_Alpha_Back(c, row) > unsigned(c.x))) return false;
     const auto extent = [&](unsigned delta) {
         return int(Line_Level(past - 1, delta, d) - Line_Level(first, delta, d) + 1);
     };

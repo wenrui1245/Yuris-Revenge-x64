@@ -742,7 +742,10 @@ void Replay(const PendingDraw& pending)
 {
     const auto& command = pending.command;
     if (Is_Depth_Line(command.mode)) {
-        if (pending.alpha) Shroud_Read(Bounds(command));
+        if (command.mode == SceneRasterMode::RgbMultiplyingLine) {
+            const int back = Line_Alpha_Back(command, batch.rows[command.firstRow]);
+            Shroud_Read(Rect(command.x - back, command.y, 1, command.height));
+        } else if (pending.alpha) Shroud_Read(Bounds(command));
         const SpriteLockScope suppress(pending.dest, pending.copy);
         auto* pixels = static_cast<unsigned short*>(pending.dest->Lock({command.x, command.y}));
         auto* copy = pending.copy ? static_cast<unsigned short*>(pending.copy->Lock({pending.copyX, pending.copyY})) : nullptr;
@@ -872,9 +875,10 @@ void Replay_Published(unsigned short* pixels, int pitch, const char* reason = "e
         }
         if (Is_Depth_Line(command.mode)) {
             const auto offset = command.y * published.width + command.x;
+            const auto alphaOrigin = offset - Line_Alpha_Back(command, published.rows[command.firstRow]);
             Replay_Depth_Line(command, published.rows[command.firstRow], pixels + command.y * pitch + command.x, pitch,
                 [&](int x, int y) -> unsigned short& { return published.depth[offset + y * published.width + x]; },
-                [&](int x, int y) { return published.alpha[offset + y * published.width + x]; });
+                [&](int x, int y) { return published.alpha[alphaOrigin + y * published.width + x]; });
             continue;
         }
         if (Is_Integer_Primitive(command.mode)) {
@@ -1653,7 +1657,11 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
     std::size_t selected = 0;
     for (auto& pending : batch.pending) {
         const Rect area = Bounds_On(pending, source);
-        if ((pending.command.mode == SceneRasterMode::MaskedLine || Is_Depth_Line(pending.command.mode)) &&
+        if (pending.command.mode == SceneRasterMode::RgbMultiplyingLine && area.Is_Overlapping(sourceRect) &&
+            area.X - int(Line_Alpha_Back(pending.command, batch.rows[pending.command.firstRow])) < sourceRect.X) {
+            // The copy would lose the line's fixed alpha column.
+            pending.replay = true;
+        } else if ((pending.command.mode == SceneRasterMode::MaskedLine || Is_Depth_Line(pending.command.mode)) &&
             dest != VisibleSurface &&
             (destRect.X != sourceRect.X || destRect.Y != sourceRect.Y) && area.Is_Overlapping(sourceRect)) {
             // Only the final visible copy translates the scene planes with the color.
@@ -2284,8 +2292,9 @@ bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& en
     BatchAppend append;
     const auto pendingBefore = batch.pending.size();
     try {
-        const unsigned fade = mode == SceneRasterMode::TrailLine ? parameter : SpriteRasterRow::FlatDepth;
-        batch.rows.push_back({0, 0, fade, dz, int(steps), unsigned(dx), unsigned(dy)});
+        const bool multiply = mode == SceneRasterMode::RgbMultiplyingLine;
+        const unsigned extra = (mode == SceneRasterMode::TrailLine || multiply) ? parameter : SpriteRasterRow::FlatDepth;
+        batch.rows.push_back({0, 0, extra, dz, int(steps), unsigned(dx), unsigned(dy)});
         if (aa) {
             const SpriteRasterCommand c{bounds.X, bounds.Y, bounds.Width, bounds.Height, append.firstRow,
                 intensity == 0 ? 0 : std::bit_cast<unsigned>(intensity), (parameter << 1) | unsigned(up),
@@ -2305,7 +2314,7 @@ bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& en
             const SpriteRasterCommand c{start.X + x0, y, x1 - x0 + 1, y1 - y0 + 1, append.firstRow,
                 first | (past << 16), unsigned(up), z0, tint, mode, unsigned(writeDepth)};
             auto* z = Blit_Wrap_Z_Buffer(Depth_Row(depth, zb.Width, y - bounds.Y) + x0);
-            auto* a = lit ? Blit_Wrap_A_Buffer(Alpha_Row(alpha, ab.Width, y - bounds.Y) + x0) : nullptr;
+            auto* a = lit ? Blit_Wrap_A_Buffer(Alpha_Row(alpha, ab.Width, y - bounds.Y) + (multiply ? 0 : x0)) : nullptr;
             batch.pending.push_back({c, &dest, nullptr, 0, z, zb.Width, a, ab.Width});
         }
         append.committed = true;

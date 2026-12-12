@@ -19,12 +19,25 @@ enum class SceneRasterMode : unsigned {
     TerrainDepth = 3,
     Spotlight = 4,
     Voxel = 5,
+    TerrainExtra = 6,
+    TerrainExtraDepth = 7,
 };
+
+constexpr bool Is_Terrain_Extra(SceneRasterMode mode)
+{
+    return mode == SceneRasterMode::TerrainExtra || mode == SceneRasterMode::TerrainExtraDepth;
+}
+
+constexpr bool Has_Terrain_Depth(SceneRasterMode mode)
+{
+    return mode == SceneRasterMode::TerrainDepth || mode == SceneRasterMode::TerrainExtraDepth;
+}
 
 constexpr bool Is_Terrain(SceneRasterMode mode)
 {
-    return mode == SceneRasterMode::Terrain || mode == SceneRasterMode::TerrainDepth;
+    return mode == SceneRasterMode::Terrain || mode == SceneRasterMode::TerrainDepth || Is_Terrain_Extra(mode);
 }
+
 struct SpriteRasterCommand {
     static constexpr unsigned NoVoxel = 0xffffffffu;
 

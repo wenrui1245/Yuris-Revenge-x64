@@ -48,6 +48,8 @@ static const uint TerrainMode = 2u;
 static const uint TerrainDepthMode = 3u;
 static const uint SpotlightMode = 4u;
 static const uint VoxelMode = 5u;
+static const uint TerrainExtraMode = 6u;
+static const uint TerrainExtraDepthMode = 7u;
 
 struct Row {
     uint rleOffset;
@@ -138,21 +140,23 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
             continue;
         }
 
-        if (command.mode == TerrainMode || command.mode == TerrainDepthMode) {
+        const bool isTerrainExtra = command.mode == TerrainExtraMode || command.mode == TerrainExtraDepthMode;
+        const bool writesTerrainZ = command.mode == TerrainDepthMode || command.mode == TerrainExtraDepthMode;
+        if (command.mode == TerrainMode || writesTerrainZ || isTerrainExtra) {
             const uint left = x + data.firstColumn;
             const uint right = min(left + data.pixelCount, lastX);
             for (uint column = max(firstX, left); column < right; ++column) {
+                const uint pixel = column - left;
+                const uint index = ReadByte(data.rleOffset + pixel);
+                if (isTerrainExtra && index == 0u) continue;
                 const uint offset = scanline + column;
                 const uint alpha = alphas[offset];
                 if (alpha >= 256u) return;
-                const uint pixel = column - left;
-                const uint index = ReadByte(data.rleOffset + pixel);
                 const uint tableIndex = index | tables[command.shadeOffset + alpha];
                 if (tableIndex >= tableCount - command.paletteOffset) return;
-                const bool writesZ = command.mode == TerrainDepthMode;
-                const uint depth = writesZ ? ReadByte(data.depthOffset + pixel) : 0u;
+                const uint depth = writesTerrainZ ? ReadByte(data.depthOffset + pixel) : 0u;
                 colorDepth[offset] = Terrain_Apply_Pixel(colorDepth[offset],
-                    tables[command.paletteOffset + tableIndex], uint(command.baseZ), depth, writesZ);
+                    tables[command.paletteOffset + tableIndex], uint(command.baseZ), depth, writesTerrainZ);
             }
             continue;
         }
@@ -231,6 +235,8 @@ static_assert(static_cast<unsigned>(SceneRasterMode::Terrain) == 2);
 static_assert(static_cast<unsigned>(SceneRasterMode::TerrainDepth) == 3);
 static_assert(static_cast<unsigned>(SceneRasterMode::Spotlight) == 4);
 static_assert(static_cast<unsigned>(SceneRasterMode::Voxel) == 5);
+static_assert(static_cast<unsigned>(SceneRasterMode::TerrainExtra) == 6);
+static_assert(static_cast<unsigned>(SceneRasterMode::TerrainExtraDepth) == 7);
 static_assert(sizeof(SpriteRasterRow) == 28);
 static_assert(sizeof(BatchConstants) == 32);
 
@@ -412,7 +418,8 @@ bool IsValid(const SpriteRasterInput& input)
             || static_cast<unsigned>(command.height) > input.height - command.y
             || command.firstRow >= input.rows.size()
             || static_cast<unsigned>(command.height) > input.rows.size() - command.firstRow
-            || command.mode > SceneRasterMode::Voxel || command.depthWrite > 1) return false;
+            || command.mode > SceneRasterMode::TerrainExtraDepth || command.depthWrite > 1) return false;
+        if (Is_Terrain(command.mode) && ((command.depthWrite != 0) != Has_Terrain_Depth(command.mode))) return false;
         const bool isSpotlight = command.mode == SceneRasterMode::Spotlight;
         if (isSpotlight && command.depthWrite != 0) return false;
         if ((command.mode == SceneRasterMode::LitSprite || Is_Terrain(command.mode)
@@ -436,7 +443,7 @@ bool IsValid(const SpriteRasterInput& input)
                 if (row.firstColumn >= static_cast<unsigned>(command.width)
                     || row.pixelCount > static_cast<unsigned>(command.width) - row.firstColumn
                     || row.rleOffset >= byteCount || row.pixelCount > byteCount - row.rleOffset
-                    || (command.mode == SceneRasterMode::TerrainDepth && (row.depthOffset >= byteCount
+                    || (Has_Terrain_Depth(command.mode) && (row.depthOffset >= byteCount
                         || row.pixelCount > byteCount - row.depthOffset))) return false;
                 continue;
             }

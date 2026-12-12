@@ -1625,6 +1625,22 @@ void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, 
 					}
 				}
 
+#if defined(YR_X64_DX11)
+				const bool ordinary = !fill && !depth_only && !fog &&
+					set->Width == ISO_DRAW_WIDTH && set->Height == ISO_DRAW_HEIGHT + 1;
+				YR::Display::TerrainCaptureGuard capture(surface, ordinary);
+				const auto terrain_draw = [&](const unsigned char* indices, const unsigned char* z_shape) {
+					const Point2D origin(lock_x, lock_y - TacticalRect.Y);
+					return YR::Display::TerrainDraw{
+						&surface, IsoDrawData.DestPtr, surface.Stride(), indices, z_shape,
+						z_shape ? reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset(origin)) : nullptr,
+						z_shape ? static_cast<int>(DepthBuffer->Get_Buffer_Width()) : 0,
+						reinterpret_cast<unsigned short*>(AlphaBuffer->Get_Buffer_Offset(origin)),
+						static_cast<int>(AlphaBuffer->Get_Buffer_Width()),
+						z_shape ? static_cast<unsigned short>(IsoDrawData.BaseDepth) : 0,
+						IsoDrawData.LightRemap, IsoDrawData.PixelTranslate, drawer->IntensityLevels * 256};
+				};
+#endif
 				bool skip_extra = false;
 				if (!clipped_out) {
 					if (IsoDrawData.ClipLeft > ISO_DRAW_WIDTH-1) {
@@ -1642,9 +1658,6 @@ void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, 
 #if defined(YR_X64_DX11)
 					const auto diamond = YR::Display::Prepare_Terrain_Diamond(x, y,
 						{cliprect.X, cliprect.Y, cliprect.Width, cliprect.Height});
-					const bool ordinary = !record->IsHasExtraData && !fill && !depth_only && !fog &&
-						set->Width == ISO_DRAW_WIDTH && set->Height == ISO_DRAW_HEIGHT + 1;
-					YR::Display::TerrainCaptureGuard capture(surface, ordinary);
 					{
 						// Defer materialization until the queue result and actual CPU spans are known.
 						const YR::Display::SpriteLockScope lock(&surface);
@@ -1655,7 +1668,15 @@ void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, 
 #endif
 					if (IsoDrawData.DestPtr == NULL) {
 						skip_extra = true;
-					} else {
+					}
+#if defined(YR_X64_DX11)
+					else if (capture && YR::Display::Try_Queue_Terrain(terrain_draw(
+						reinterpret_cast<const unsigned char*>(record + 1),
+						use_z ? reinterpret_cast<const unsigned char*>(record) + record->ZDataOffset : nullptr), diamond)) {
+						surface.Unlock();
+					}
+#endif
+					else {
 
 						if (!record->IsHasZData) {
 							use_z = 0;
@@ -1681,17 +1702,6 @@ void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, 
 						IsoDrawData.DepthBase = IsoDrawData.SrcDepth;
 
 #if defined(YR_X64_DX11)
-						if (capture && YR::Display::Try_Queue_Terrain({
-							&surface, IsoDrawData.DestPtr, static_cast<int>(IsoDrawData.SurfacePitch),
-							diamond, IsoDrawData.SrcPixel, use_z ? IsoDrawData.SrcDepth : nullptr,
-							use_z ? IsoDrawData.DepthPtr : nullptr, use_z ? static_cast<int>(IsoDrawData.DepthWidth) : 0,
-							IsoDrawData.AlphaPtr, static_cast<int>(IsoDrawData.AlphaWidth),
-							use_z ? static_cast<unsigned short>(IsoDrawData.BaseDepth) : 0,
-							IsoDrawData.LightRemap, IsoDrawData.PixelTranslate, drawer->IntensityLevels * 256})) {
-							surface.Unlock();
-							AlphaLightingRemapInit.Deinit(aremap);
-							return;
-						}
 						const YR::Display::TerrainAccessScope cpuAccess(&surface, diamond);
 #endif
 
@@ -2110,12 +2120,29 @@ void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, 
 
 #if defined(YR_X64_DX11)
 							const Rect extraRect(lock_x, lock_y, IsoDrawData.SpanWidth, IsoDrawData.SpanHeight);
-							const YR::Display::SpriteAccessScope cpuAccess(&surface, extraRect);
-#endif
+							{
+								const YR::Display::SpriteLockScope lock(&surface);
+								IsoDrawData.DestPtr = (unsigned short *)surface.Lock(Point2D(lock_x, lock_y));
+							}
+#else
 							IsoDrawData.DestPtr = (unsigned short *)surface.Lock(Point2D(lock_x, lock_y));
+#endif
 							if (IsoDrawData.DestPtr != NULL) {
 								IsoDrawData.SrcPixel = (unsigned char const *)record + record->ExtraOffset + IsoDrawData.ClipLeft;
 								IsoDrawData.SrcPixel = IsoDrawData.ClipTop * record->ExtraWidth + IsoDrawData.SrcPixel;
+#if defined(YR_X64_DX11)
+								const auto* extra_z = use_z
+									? reinterpret_cast<const unsigned char*>(record) + record->ExtraZOffset +
+										IsoDrawData.ClipTop * record->ExtraWidth + IsoDrawData.ClipLeft
+									: nullptr;
+								if (capture && YR::Display::Try_Queue_Terrain_Extra(
+									terrain_draw(IsoDrawData.SrcPixel, extra_z), extraRect, record->ExtraWidth)) {
+									surface.Unlock();
+									AlphaLightingRemapInit.Deinit(aremap);
+									return;
+								}
+								const YR::Display::SpriteAccessScope cpuAccess(&surface, extraRect);
+#endif
 								if (use_z) {
 									IsoDrawData.SrcDepth = (unsigned char const *)record + record->ExtraZOffset + IsoDrawData.ClipLeft;
 									IsoDrawData.SrcDepth = IsoDrawData.ClipTop * record->ExtraWidth + IsoDrawData.SrcDepth;

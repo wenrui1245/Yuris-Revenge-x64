@@ -62,7 +62,7 @@ void Check_Terrain_Coverage()
         "diamonds with intersecting spans materialize in dependency order");
 }
 
-void Check_Gpu_Terrain_Diamond(const TerrainDiamondCheck& input, bool hardware)
+void Check_Gpu_Terrain_Tile(const TerrainTileCheck& input, bool hardware)
 {
     const D3D_FEATURE_LEVEL requested = D3D_FEATURE_LEVEL_11_0;
     const auto driver = hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP;
@@ -76,31 +76,52 @@ void Check_Gpu_Terrain_Diamond(const TerrainDiamondCheck& input, bool hardware)
     }
     Require(created, "Create headless DX11 device");
 
-    const auto byteCount = input.indices.size() + input.depth.size();
+    const auto byteCount = input.indices.size() + input.depth.size() +
+        input.extraIndices.size() + input.extraDepth.size();
     std::vector<unsigned> bytes((byteCount + sizeof(unsigned) - 1) / sizeof(unsigned));
     auto* packed = reinterpret_cast<unsigned char*>(bytes.data());
-    std::memcpy(packed, input.indices.data(), input.indices.size());
-    if (!input.depth.empty()) {
-        std::memcpy(packed + input.indices.size(), input.depth.data(), input.depth.size());
-    }
+    unsigned nextByte = 0;
+    const auto pack = [&](std::span<const unsigned char> source) {
+        const auto offset = nextByte;
+        if (!source.empty()) std::memcpy(packed + offset, source.data(), source.size());
+        nextByte += static_cast<unsigned>(source.size());
+        return offset;
+    };
+    const auto indices = pack(input.indices);
+    const auto depth = pack(input.depth);
+    const auto extraIndices = pack(input.extraIndices);
+    const auto extraDepth = pack(input.extraDepth);
 
     std::vector<unsigned> tables(input.lightRemap.begin(), input.lightRemap.end());
     std::vector<SpriteRasterCommand> commands;
     std::vector<SpriteRasterRow> rows;
     for (const auto& draw : input.draws) {
-        const auto& diamond = draw.diamond;
-        const auto bounds = diamond.bounds;
-        const auto firstRow = static_cast<unsigned>(rows.size());
         const auto paletteOffset = static_cast<unsigned>(tables.size());
-        const auto mode = input.depth.empty() ? SceneRasterMode::Terrain : SceneRasterMode::TerrainDepth;
-        commands.push_back({bounds.x, bounds.y, bounds.width, bounds.height, firstRow,
-            0, paletteOffset, static_cast<int>(input.baseZ), 0, mode});
         tables.insert(tables.end(), draw.palette.begin(), draw.palette.end());
-        for (int y = 0; y < bounds.height; ++y) {
-            const auto row = diamond.rows[y];
-            const auto depthOffset = input.depth.empty()
-                ? SpriteRasterRow::FlatDepth : static_cast<unsigned>(input.indices.size()) + row.sourceOffset;
-            rows.push_back({row.sourceOffset, row.pixelCount, depthOffset, 0, 0, row.firstColumn, row.pixelCount});
+        const auto emit = [&](TerrainRect bounds, SceneRasterMode mode, bool hasDepth) {
+            commands.push_back({bounds.x, bounds.y, bounds.width, bounds.height, static_cast<unsigned>(rows.size()),
+                0, paletteOffset, static_cast<int>(input.baseZ), 0, mode, hasDepth ? 1u : 0u});
+        };
+        const auto& diamond = draw.diamond;
+        if (diamond.bounds.height > 0) {
+            const bool hasDepth = !input.depth.empty();
+            emit(diamond.bounds, hasDepth ? SceneRasterMode::TerrainDepth : SceneRasterMode::Terrain, hasDepth);
+            for (int y = 0; y < diamond.bounds.height; ++y) {
+                const auto row = diamond.rows[y];
+                const auto depthOffset = hasDepth ? depth + row.sourceOffset : SpriteRasterRow::FlatDepth;
+                rows.push_back({indices + row.sourceOffset, row.pixelCount, depthOffset, 0, 0,
+                    row.firstColumn, row.pixelCount});
+            }
+        }
+        if (draw.extra.height > 0) {
+            const bool hasDepth = !input.extraDepth.empty();
+            emit(draw.extra, hasDepth ? SceneRasterMode::TerrainExtraDepth : SceneRasterMode::TerrainExtra, hasDepth);
+            const auto width = static_cast<unsigned>(draw.extra.width);
+            for (int y = 0; y < draw.extra.height; ++y) {
+                const auto sourceOffset = draw.extraSourceOffset + y * input.extraStride;
+                const auto depthOffset = hasDepth ? extraDepth + sourceOffset : SpriteRasterRow::FlatDepth;
+                rows.push_back({extraIndices + sourceOffset, width, depthOffset, 0, 0, 0, width});
+            }
         }
     }
 

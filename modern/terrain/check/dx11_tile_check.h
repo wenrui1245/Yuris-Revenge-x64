@@ -6,18 +6,23 @@
 
 namespace YR::Display {
 
-struct TerrainDiamondDraw {
+struct TerrainTileDraw {
     TerrainDiamond diamond;
+    TerrainRect extra;
+    unsigned extraSourceOffset;
     std::span<const unsigned short> palette;
 };
 
-struct TerrainDiamondCheck {
-    std::span<const TerrainDiamondDraw> draws;
+struct TerrainTileCheck {
+    std::span<const TerrainTileDraw> draws;
     unsigned width;
     unsigned height;
     unsigned baseZ;
     std::span<const unsigned char> indices;
     std::span<const unsigned char> depth;
+    std::span<const unsigned char> extraIndices;
+    std::span<const unsigned char> extraDepth;
+    unsigned extraStride;
     std::span<const unsigned short> lightRemap;
     std::span<const unsigned> alpha;
     std::span<const unsigned> before;
@@ -25,6 +30,6 @@ struct TerrainDiamondCheck {
 };
 
 void Check_Terrain_Coverage();
-void Check_Gpu_Terrain_Diamond(const TerrainDiamondCheck& input, bool hardware);
+void Check_Gpu_Terrain_Tile(const TerrainTileCheck& input, bool hardware);
 
 } // namespace YR::Display

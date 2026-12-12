@@ -339,10 +339,12 @@ void Decode_Row(const SpriteRasterCommand& command, const SpriteRasterRow& row,
 {
     if (Is_Terrain(command.mode)) {
         if (!row.pixelCount) return;
-        const auto* depth = command.mode == SceneRasterMode::TerrainDepth ? bytes + row.depthOffset : nullptr;
+        const auto* depth = Has_Terrain_Depth(command.mode) ? bytes + row.depthOffset : nullptr;
         for (unsigned column = 0; column < row.pixelCount; ++column) {
+            const unsigned index = bytes[row.rleOffset + column];
+            if (Is_Terrain_Extra(command.mode) && !index) continue;
             const auto incoming = static_cast<unsigned short>(command.baseZ + (depth ? depth[column] : 0));
-            drawPixel(row.firstColumn + column, bytes[row.rleOffset + column], incoming);
+            drawPixel(row.firstColumn + column, index, incoming);
         }
         return;
     }
@@ -404,7 +406,7 @@ void Replay_Spotlight(Surface& surface, const Rect& bounds, unsigned firstRow)
 
 bool Passes_Depth(SceneRasterMode mode, int incoming, unsigned short previous)
 {
-    return mode == SceneRasterMode::TerrainDepth ? incoming <= previous : incoming < previous;
+    return Has_Terrain_Depth(mode) ? incoming <= previous : incoming < previous;
 }
 
 unsigned short Resolve_Color(const SpriteRasterCommand& command, const std::vector<unsigned>& tables,
@@ -498,7 +500,8 @@ void Replay_Published(unsigned short* pixels, int pitch)
             const auto* voxelRow = voxel ? voxel + Dx11VoxelRaster::Width * y : nullptr;
             Decode_Row(command, data, bytes, voxelRow, [&](int x, unsigned index, int z) {
                 auto& packed = published.pixels[offset + x];
-                if (command.mode != SceneRasterMode::Terrain && !Passes_Depth(command.mode, z, packed >> 16)) return;
+                if ((!Is_Terrain(command.mode) || Has_Terrain_Depth(command.mode)) &&
+                    !Passes_Depth(command.mode, z, packed >> 16)) return;
                 dest[x] = Resolve_Color(command, published.tables, index, published.alpha[offset + x], dest[x]);
                 if (command.depthWrite) packed = static_cast<unsigned>(z) << 16;
             });
@@ -912,60 +915,72 @@ bool Is_Sprite_Capture_Active(const Surface* surface)
     return batch.surface && batch.surface == surface && !batch.capturing;
 }
 
-bool Try_Queue_Terrain(const TerrainDraw& draw)
+static bool Queue_Terrain(const TerrainDraw& draw, const Rect& area, const TerrainDiamond* diamond,
+    int imageStride)
 {
     if (!batch.capturingTerrain || draw.dest != batch.terrainSurface || !draw.destPixels || !draw.indices ||
         !draw.alpha || !draw.shadeTable || !draw.palette || draw.paletteSize < 256 ||
         draw.dest->Bytes_Per_Pixel() != sizeof(unsigned short) || draw.pitch < 2 * draw.dest->Get_Width()) return false;
 
-    const auto& bounds = draw.diamond.bounds;
-    const Rect area(bounds.x, bounds.y, bounds.width, bounds.height);
     const auto& aBounds = AlphaBuffer->Get_Bounds();
     const auto& zBounds = DepthBuffer->Get_Bounds();
     // Both the tile's per-row pointers and the scene upload must address the same ring pixels.
-    if (bounds.height > TerrainDiamondRows || !Contains(draw.dest->Get_Rect(), area) ||
+    if (!Contains(draw.dest->Get_Rect(), area) ||
         !Contains({0, aBounds.Y, aBounds.Width, aBounds.Height}, area) ||
         !Contains({0, zBounds.Y, zBounds.Width, zBounds.Height}, area) ||
         draw.alphaStride != aBounds.Width ||
         reinterpret_cast<RasterBufferAddress>(draw.alpha) !=
-            AlphaBuffer->Get_Buffer_Offset({bounds.x, bounds.y - aBounds.Y})) return false;
+            AlphaBuffer->Get_Buffer_Offset({area.X, area.Y - aBounds.Y})) return false;
     if (draw.zShape && (!draw.depth || draw.depthStride != zBounds.Width ||
         reinterpret_cast<RasterBufferAddress>(draw.depth) !=
-            DepthBuffer->Get_Buffer_Offset({bounds.x, bounds.y - zBounds.Y}))) return false;
+            DepthBuffer->Get_Buffer_Offset({area.X, area.Y - zBounds.Y}))) return false;
+
+    const auto rowAt = [&](int y) -> TerrainDiamondRow {
+        return diamond ? diamond->rows[y] : TerrainDiamondRow{0, static_cast<unsigned>(area.Width), 0};
+    };
 
     bool hasPixels = false;
-    for (int y = 0; y < bounds.height; ++y) {
-        const auto& row = draw.diamond.rows[y];
+    for (int y = 0; y < area.Height; ++y) {
+        const auto row = rowAt(y);
         if (!row.pixelCount) continue;
-        if (row.firstColumn >= static_cast<unsigned>(bounds.width) ||
-            row.pixelCount > static_cast<unsigned>(bounds.width) - row.firstColumn ||
-            row.sourceOffset >= TerrainDiamondBytes || row.pixelCount > TerrainDiamondBytes - row.sourceOffset) {
+        if (diamond && (row.firstColumn >= static_cast<unsigned>(area.Width) ||
+            row.pixelCount > static_cast<unsigned>(area.Width) - row.firstColumn ||
+            row.sourceOffset >= TerrainDiamondBytes || row.pixelCount > TerrainDiamondBytes - row.sourceOffset)) {
             return false;
         }
-        hasPixels = true;
         auto* alpha = Alpha_Row(draw.alpha, draw.alphaStride, y);
+        const auto* pixels = draw.indices + static_cast<std::size_t>(y) * imageStride;
         for (unsigned x = row.firstColumn; x < row.firstColumn + row.pixelCount; ++x) {
+            if (!diamond && !pixels[x]) continue;
+            hasPixels = true;
             const unsigned a = *Blit_Wrap_A_Buffer(alpha + x);
             if (a >= 256 || (draw.shadeTable[a] | 255) >= draw.paletteSize) return false;
         }
     }
-    if (!hasPixels) return false;
+    if (!hasPixels) return !diamond;
 
     BatchAppend append;
     try {
-        const unsigned indices = Store_Bytes(draw.indices, TerrainDiamondBytes);
-        const unsigned zShape = draw.zShape ? Store_Bytes(draw.zShape, TerrainDiamondBytes) : 0;
-        for (int y = 0; y < bounds.height; ++y) {
-            const auto& row = draw.diamond.rows[y];
-            const unsigned depth = draw.zShape ? zShape + row.sourceOffset : SpriteRasterRow::FlatDepth;
-            batch.rows.push_back({indices + row.sourceOffset, row.pixelCount, depth, draw.baseZ, 0,
+        const unsigned diamondIndices = diamond ? Store_Bytes(draw.indices, TerrainDiamondBytes) : 0;
+        const unsigned diamondDepth = diamond && draw.zShape ? Store_Bytes(draw.zShape, TerrainDiamondBytes) : 0;
+        for (int y = 0; y < area.Height; ++y) {
+            const auto row = rowAt(y);
+            const auto rowOffset = static_cast<std::size_t>(y) * imageStride;
+            const auto indices = diamond ? diamondIndices + row.sourceOffset
+                : Store_Bytes(draw.indices + rowOffset, row.pixelCount);
+            unsigned depth = SpriteRasterRow::FlatDepth;
+            if (draw.zShape) {
+                depth = diamond ? diamondDepth + row.sourceOffset : Store_Bytes(draw.zShape + rowOffset, row.pixelCount);
+            }
+            batch.rows.push_back({indices, row.pixelCount, depth, draw.baseZ, 0,
                 row.firstColumn, row.pixelCount});
         }
         const unsigned shade = Store_Table(draw.shadeTable, 256);
         const unsigned palette = Store_Table(draw.palette, draw.paletteSize);
-        const SpriteRasterCommand command{bounds.x, bounds.y, bounds.width, bounds.height,
-            append.firstRow, shade, palette, draw.baseZ, 0,
-            draw.zShape ? SceneRasterMode::TerrainDepth : SceneRasterMode::Terrain, draw.zShape ? 1u : 0u};
+        const auto mode = diamond ? (draw.zShape ? SceneRasterMode::TerrainDepth : SceneRasterMode::Terrain)
+            : (draw.zShape ? SceneRasterMode::TerrainExtraDepth : SceneRasterMode::TerrainExtra);
+        const SpriteRasterCommand command{area.X, area.Y, area.Width, area.Height,
+            append.firstRow, shade, palette, draw.baseZ, 0, mode, draw.zShape ? 1u : 0u};
         batch.pending.push_back({command, draw.dest, draw.destPixels, draw.pitch,
             draw.zShape ? draw.depth : nullptr, draw.depthStride, draw.alpha, draw.alphaStride});
         append.committed = true;
@@ -973,6 +988,18 @@ bool Try_Queue_Terrain(const TerrainDraw& draw)
     } catch (const std::bad_alloc&) {
         return false;
     }
+}
+
+bool Try_Queue_Terrain(const TerrainDraw& draw, const TerrainDiamond& diamond)
+{
+    const auto& bounds = diamond.bounds;
+    return bounds.height <= TerrainDiamondRows &&
+        Queue_Terrain(draw, {bounds.x, bounds.y, bounds.width, bounds.height}, &diamond, 0);
+}
+
+bool Try_Queue_Terrain_Extra(const TerrainDraw& draw, const Rect& bounds, int imageStride)
+{
+    return imageStride >= bounds.Width && Queue_Terrain(draw, bounds, nullptr, imageStride);
 }
 
 bool Try_Queue_Sprite(const SpriteDraw& draw)

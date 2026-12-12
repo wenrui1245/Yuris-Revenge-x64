@@ -141,7 +141,6 @@ struct TerrainDraw {
     Surface* dest;
     unsigned short* destPixels;
     int pitch;
-    const TerrainDiamond& diamond;
     const unsigned char* indices;
     const unsigned char* zShape;
     unsigned short* depth;
@@ -154,7 +153,8 @@ struct TerrainDraw {
     int paletteSize;
 };
 
-bool Try_Queue_Terrain(const TerrainDraw& draw);
+bool Try_Queue_Terrain(const TerrainDraw& draw, const TerrainDiamond& diamond);
+bool Try_Queue_Terrain_Extra(const TerrainDraw& draw, const Rect& bounds, int imageStride);
 
 struct SpriteDraw {
     Surface* dest;

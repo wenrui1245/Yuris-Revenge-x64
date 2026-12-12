@@ -65,6 +65,11 @@ AbstractTypeClass::AbstractTypeClass(char const * ininame) :
 #endif
 		IniName = TStringID<24>(pstr);
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (std::strlen(ininame) > 24) {
+			MessageBoxA(nullptr, ininame, "Type ID exceeds 24 characters", MB_OK | MB_ICONWARNING);
+		}
+#endif
 		IniName = TStringID<24>(ininame);
 	}
 	GivenName = TStringID<48>(IniName);

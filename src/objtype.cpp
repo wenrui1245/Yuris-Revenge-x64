@@ -230,19 +230,39 @@ void ObjectTypeClass::One_Time(void)
 void FUN_005F77F0(void)
 {
 	if (DAT_00AC1488) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		delete [] static_cast<char const *>(ObjectTypeClass::SelectShapes);
+		ObjectTypeClass::SelectShapes = nullptr;
+#else
 		delete [] (SHPReference *)ObjectTypeClass::SelectShapes;
+#endif
 		DAT_00AC1488 = false;
 	}
 	if (DAT_00AC1489) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		delete [] static_cast<char const *>(ObjectTypeClass::PipShapes);
+		ObjectTypeClass::PipShapes = nullptr;
+#else
 		delete [] (SHPReference *)ObjectTypeClass::PipShapes;
+#endif
 		DAT_00AC1489 = false;
 	}
 	if (DAT_00AC148A) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		delete [] static_cast<char const *>(ObjectTypeClass::Pip2Shapes);
+		ObjectTypeClass::Pip2Shapes = nullptr;
+#else
 		delete [] (SHPReference *)ObjectTypeClass::Pip2Shapes;
+#endif
 		DAT_00AC148A = false;
 	}
 	if (DAT_00AC148B) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		delete [] static_cast<char const *>(ObjectTypeClass::TalkBubbleShapes);
+		ObjectTypeClass::TalkBubbleShapes = nullptr;
+#else
 		delete [] (SHPReference *)ObjectTypeClass::TalkBubbleShapes;
+#endif
 		DAT_00AC148B = false;
 	}
 }

@@ -8,6 +8,7 @@
 #include <span>
 
 #include "dx11_voxel_raster.h"
+#include "scene_plane_damage.h"
 
 struct ID3D11Device;
 struct ID3D11DeviceContext;
@@ -111,13 +112,6 @@ struct MaskedLineFlags {
     static constexpr unsigned OnZero = 4;
 };
 
-struct ScenePlaneRect {
-    unsigned left{};
-    unsigned top{};
-    unsigned right{};
-    unsigned bottom{};
-};
-
 struct NativeSceneChanges {
     // A nonzero revision identifies immutable plane contents across submissions to
     // one raster, including source changes. Zero uploads all three planes.
@@ -126,7 +120,7 @@ struct NativeSceneChanges {
     // Half-open scene rectangles covering every change since previousRevision.
     // An empty rectangle means the plane is unchanged. Zero previousRevision
     // requests a full upload for a new revision.
-    ScenePlaneRect color;
+    ScenePlaneDamage color;
     ScenePlaneRect depth;
     ScenePlaneRect alpha;
 };

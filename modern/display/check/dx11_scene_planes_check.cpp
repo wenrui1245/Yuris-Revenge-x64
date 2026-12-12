@@ -168,6 +168,10 @@ int CheckRender(Dx11SpriteRaster& raster, Device& owner, const Scene& scene,
     auto* view = raster.Render(*owner.device.Get(), *owner.context.Get(), input);
     if (!view) return Fail(stage, "render failed");
     if (uploadCount != expected.size() || !std::equal(expected.begin(), expected.end(), uploads.begin())) {
+        std::fprintf(stderr, "%s: %u uploads, first sizes", stage, uploadCount);
+        for (unsigned i = 0; i < (std::min)(uploadCount, unsigned(uploads.size())); ++i)
+            std::fprintf(stderr, " %u", uploads[i]);
+        std::fputc('\n', stderr);
         return Fail(stage, "unexpected plane upload counts or byte sizes");
     }
     return CheckPixels(owner, *view, scene, stage);
@@ -351,6 +355,8 @@ int CheckPublication(Device& owner)
             copy.Commit();
         }
         if (published.commands.size() != 1) return Fail(stage, "publish command");
+        Clear_Batch();
+        batch.frameActive = false;
         for (int y = 0; y < h; ++y) {
             for (int x = 0; x < w; ++x) {
                 scene.depth[y * w + x] = y ? *reinterpret_cast<unsigned short*>(z.Get_Buffer_Offset({x, y - 1})) : 0xffff;
@@ -372,6 +378,16 @@ int CheckPublication(Device& owner)
     };
     const auto full = scene.PlaneBytes();
     if (check("publish clear ring", {full, full}) || check("reuse clear ring", {})) return 1;
+    const auto paint = [&](int x, int y, unsigned short value) {
+        scene.color[y * scene.stride + x] = value;
+        return source->Put_Pixel({x, y}, value);
+    };
+    if (!paint(0, 0, 0x1414) || !paint(w - 1, 0, 0x2577) || !paint(w - 1, h - 1, 0x2828))
+        return Fail("sparse RGB565", "write corners");
+    if (check("nonuniform RGB565 corners including two on one row", {2, 2, 2})) return 1;
+    if (!paint(0, h - 1, 0x1717) || check("skip RGB565 submission", {}, false) ||
+        !paint(w - 1, 0, 0xd6b5) || check("retain disjoint edits across missed RGB565 submission", {2, 2}) ||
+        check("static nonuniform RGB565", {})) return 1;
     z.Pan(-3, 0, 0xffff);
     z.Pan(0, -1, 0xffff);
     if (Clear_Depth_Rows(z.Get_Buffer_Offset({0, 0}), ring) != ring.Height)

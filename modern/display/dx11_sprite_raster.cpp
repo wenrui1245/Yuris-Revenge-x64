@@ -1058,7 +1058,12 @@ struct Dx11SpriteRaster::State {
             && changes.previousRevision == nativeSceneRevision;
         const ScenePlaneRect full{0, 0, input.width, input.height};
         const UINT stride = input.width * sizeof(unsigned short);
-        baseColor.RestoreColor(context, clearContext.Get(), planes, incremental ? changes.color : full);
+        const auto& color = changes.color;
+        if (!incremental || !color.patches || !color.patches->SubmitSparse(color, [&](ScenePlaneRect box) {
+                baseColor.Upload(context, planes.color, static_cast<UINT>(planes.pitch), box);
+            })) {
+            baseColor.RestoreColor(context, clearContext.Get(), planes, incremental ? ScenePlaneRect(color) : full);
+        }
         auto depth = incremental ? changes.depth : full;
         if (baseDepth.target && planes.depthContent) {
             const auto content = *planes.depthContent;

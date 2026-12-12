@@ -28,6 +28,7 @@
 #include <cstring>
 #include <memory>
 #include <new>
+#include <type_traits>
 #include <vector>
 
 extern HANDLE DAT_00B78168;
@@ -155,6 +156,7 @@ struct PublishedScene {
     unsigned height = 0;
     bool uploaded = false;
     NativeSceneChanges changes{};
+    ScenePlanePatches colorPatches;
     ScenePlaneRect depthContent{};
     PublishedShroud shroud;
     Rect mapped{0, 0, 0, 0};
@@ -225,8 +227,9 @@ void Extend_Damage(ScenePlaneRect& dirty, unsigned left, unsigned top, unsigned 
 // This replaces an existing CPU copy, never an additional pass over the frame.
 // Legacy clients can change arbitrary spans through borrowed pixel pointers.
 // Equal rows need neither a write nor a transfer. Trim changed rows in cache lines.
+template<class Damage>
 void Replace_Span(unsigned short* dest, const unsigned short* src, unsigned count,
-    unsigned x, unsigned y, ScenePlaneRect& dirty)
+    unsigned x, unsigned y, Damage& dirty, ScenePlanePatches* patches = nullptr)
 {
     if (!count || !std::memcmp(dest, src, count * sizeof(*dest))) return;
     constexpr unsigned block = 64 / sizeof(*dest);
@@ -235,8 +238,31 @@ void Replace_Span(unsigned short* dest, const unsigned short* src, unsigned coun
     while (count - left >= block && !std::memcmp(dest + count - block, src + count - block, sizeof(*dest) * block)) count -= block;
     while (dest[left] == src[left]) ++left;
     while (dest[count - 1] == src[count - 1]) --count;
-    std::memcpy(dest + left, src + left, (count - left) * sizeof(*dest));
-    Extend_Damage(dirty, x + left, y, x + count, y + 1);
+    const auto replace = [&](unsigned end) {
+        std::memcpy(dest + left, src + left, (end - left) * sizeof(*dest));
+        if constexpr (std::is_same_v<Damage, ScenePlaneDamage>) {
+            patches->Add(dirty, {x + left, y, x + end, y + 1});
+        } else {
+            Extend_Damage(dirty, x + left, y, x + end, y + 1);
+        }
+    };
+    if constexpr (std::is_same_v<Damage, ScenePlaneDamage>) {
+        // A row can have two distant CPU edits. Inspect only the interior
+        // that would otherwise be copied, skipping equal cache lines in bulk.
+        for (unsigned i = left + 1; count - i >= block; ) {
+            if (std::memcmp(dest + i, src + i, block * sizeof(*dest))) {
+                i += block;
+                continue;
+            }
+            unsigned end = i;
+            while (dest[end - 1] == src[end - 1]) --end;
+            replace(end);
+            i += block;
+            left = static_cast<unsigned>(std::mismatch(src + i, src + count, dest + i).first - src);
+            i = left + 1;
+        }
+    }
+    replace(count);
 }
 
 bool Acquire_Mouse_Mutex(void*& mutex, DWORD timeout)
@@ -866,7 +892,8 @@ void Materialize_Sidebar_Copy()
 {
     if (!sidebarCopy.pass || !Replay_Sidebar_Hud(*sidebarCopy.pass, *sidebarCopy.target, sidebarCopy.shift)) return;
     const auto bounds = sidebarCopy.Bounds();
-    Extend_Damage(published.changes.color, bounds.X, bounds.Y, bounds.X + bounds.Width, bounds.Y + bounds.Height);
+    published.colorPatches.Add(published.changes.color, {unsigned(bounds.X), unsigned(bounds.Y),
+        unsigned(bounds.X + bounds.Width), unsigned(bounds.Y + bounds.Height)});
     sidebarCopy = {};
     Trim_Published_Hud();
 }
@@ -882,7 +909,8 @@ void Materialize_Published(const Surface* surface, const Coverage<Row>* region)
         if (r.x >= 0 && r.y >= 0 && r.width > 0 && r.height > 0 &&
             unsigned(r.x) + unsigned(r.width) <= published.width &&
             unsigned(r.y) + unsigned(r.height) <= published.height) {
-            Extend_Damage(published.changes.color, r.x, r.y, r.x + r.width, r.y + r.height);
+            published.colorPatches.Add(published.changes.color, {unsigned(r.x), unsigned(r.y),
+                unsigned(r.x + r.width), unsigned(r.y + r.height)});
         } else {
             published.changes.color = {0, 0, published.width, published.height};
         }
@@ -1027,6 +1055,7 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
     ScenePlaneRect depthDamage{};
     RasterBufferAddress mappedZ = 0;
     if (!retained) changes = {};
+    if (!retained) published.colorPatches.SetSize(width, height);
     if (!trackedColor || !retained) changes.color = {0, 0, width, height};
     if (!retained || published.outsideMapping || !planes.Is_Valid() ||
         published.mapped.X != mapped.X || published.mapped.Y != mapped.Y ||
@@ -1434,7 +1463,7 @@ static bool Copy_Visible_Rows(Surface* dest, const Rect& destRect, const Surface
                 x = static_cast<int>(packed ? equal % destRect.Width : equal);
             }
             Replace_Span(out + y * toPitch + x, in + y * fromPitch + x, destRect.Width - x,
-                destRect.X + x, destRect.Y + y, published.changes.color);
+                destRect.X + x, destRect.Y + y, published.changes.color, &published.colorPatches);
         }
         source->Unlock();
     }
@@ -1462,6 +1491,7 @@ bool Try_Copy_Sidebar_Base(Surface& dest, const Rect& destRect, const Surface& s
     // entire destination. Only this opaque copy can replace that conservative
     // invalidation with the actual changed spans. Retain earlier damage.
     const auto prior = published.changes.color;
+    published.changes.color.patches = nullptr; // Keep existing buckets intact during conservative invalidation.
     SpriteAccessScope access(&dest, destRect, &source, &sourceRect);
     published.changes.color = prior;
     return Copy_Visible_Rows(&dest, destRect, &source, sourceRect);

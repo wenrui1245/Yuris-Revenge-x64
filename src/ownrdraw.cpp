@@ -7779,7 +7779,7 @@ LRESULT CALLBACK OwnerDraw::CheckBoxButtonHandler(HWND window, UINT message, WPA
 					RECT clip = trect;
 					clip.left += 26;
 					DrawWideText(AlternateSurface, data->text, (LTRBStruct *)&clip, data->Font,
-						disabled ? DisabledTextColor : PrimaryTextColor, 4, 12, 0, 0, 0);
+						YR::Display::Menu_Checkbox_Color(disabled), 4, 12, 0, 0, 0);
 				}
 			})) {
 				ValidateRect(window, NULL);
@@ -9284,7 +9284,7 @@ static bool Try_Draw_Menu_Track(HWND control, const OwnerDraw::WinData &data, co
 	if (showNumbers) {
 		if (number < 0 || number > 10 || !data.Font || !Prepare_Menu_Number_Art(dialog, *data.Font)) return false;
 		track.number = number;
-		track.textColor = ODColorToHiColor(disabledAlpha >= 0 ? OwnerDraw::DisabledTextColor : OwnerDraw::PrimaryTextColor) & 0xffff;
+		track.textColor = ODColorToHiColor(YR::Display::Menu_Slider_Color(disabledAlpha >= 0)) & 0xffff;
 		track.lineHeight = data.Font->field_1C;
 		track.spacing = data.Font->State_2C;
 	}

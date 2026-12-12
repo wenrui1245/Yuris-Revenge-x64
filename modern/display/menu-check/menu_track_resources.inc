@@ -126,7 +126,33 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
         logical.cx * sizeof(std::uint16_t)})), "original frame");
     const unsigned light = OwnerDraw::BevelLightColor, shadow = OwnerDraw::BevelShadowColor;
     const unsigned mid = (light & shadow) + (((light ^ shadow) & 0xfefefe) >> 1);
+    const auto savedColors = AresUI::DialogColors;
+    const AresUI::ControlColors defaults;
+    INIClass custom;
+    custom.Put_String("UISettings", "Color.Text", "12,34,56");
+    custom.Put_String("UISettings", "Color.Disabled", "102,103,104");
+    auto& colors = AresUI::DialogColors;
+    colors.Read(custom);
+    Check(Menu_Checkbox_Color(false) == RGB(12,34,56) && Menu_Checkbox_Color(true) == RGB(102,103,104)
+        && Menu_Slider_Color(false) == RGB(12,34,56) && Menu_Slider_Color(true) == RGB(102,103,104)
+        && Menu_Button_Color(false, true) == RGB(12,34,56) && Menu_Button_Color(true, true) == RGB(12,34,56),
+        "inherit UISettings colors and preserve missing Button.Disabled");
+    custom.Put_String("UISettings", "Color.Slider.Text", "40,224,136");
+    custom.Put_String("UISettings", "Color.Slider.Disabled", "240,104,32");
+    custom.Put_String("UISettings", "Color.Checkbox.Text", "12,160,240");
+    custom.Put_String("UISettings", "Color.Checkbox.Disabled", "184,92,240");
+    custom.Put_String("UISettings", "Color.Button.Text", "56,208,88");
+    custom.Put_String("UISettings", "Color.Button.Disabled", "0,0,0");
+    custom.Put_String("UISettings", "Color.Radio.Text", "248,80,24");
+    AresUI::ControlColors overrides;
+    overrides.Read(custom);
+    Check(overrides.Button == RGB(56,208,88) && overrides.ButtonDisabled == 0
+        && overrides.Radio == RGB(248,80,24) && overrides.Slider == RGB(40,224,136)
+        && overrides.SliderDisabled == RGB(240,104,32) && overrides.Checkbox == RGB(12,160,240)
+        && overrides.CheckboxDisabled == RGB(184,92,240), "distinct custom UISettings colors");
+    // Exercise both palettes on the existing size and state matrix.
     for (SIZE size : {SIZE{128, 22}, SIZE{263, 21}}) {
+        colors = size.cx == 128 ? defaults : overrides;
         const int w = size.cx, h = size.cy;
         // Switch OD_TRACKNUMBERS at both ends without replacing the control.
         for (int value = -1; value <= 11; ++value) {
@@ -134,10 +160,10 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
             const TrackBarLayout layout(w, numbered);
             const int offset = 1 + layout.ThumbOffset(numbered ? value : (value < 0 ? 0 : 6), numbered ? 10 : 6);
             const int disabled = value % 2 ? OwnerDraw::DisabledOverlayAlpha : -1;
-            const unsigned color = disabled >= 0 ? OwnerDraw::DisabledTextColor : OwnerDraw::PrimaryTextColor;
+            const unsigned color = disabled >= 0 ? colors.SliderDisabled : colors.Slider;
             const MenuTrack track{size, offset, 64, unsigned(ODColorToHiColor(light)), unsigned(ODColorToHiColor(shadow)),
                 unsigned(ODColorToHiColor(mid)), 12, numbered ? value : -1,
-                unsigned(ODColorToHiColor(color)), font->field_1C, font->State_2C};
+                unsigned(ODColorToHiColor(Menu_Slider_Color(disabled >= 0))), font->field_1C, font->State_2C};
             Check(layer.Set_Track(context, settings, volume, MenuItem::Music, {x, y}, track, disabled,
                 value == -1 ? base.data() : nullptr, logical.cx * 2), "original track");
 
@@ -237,6 +263,7 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
     std::puts("PASS IME composition snapshot, cursor positions, clipping and blink");
     for (const char* name : {"cce_i.pcx", "cue_i.pcx", "cce_il.pcx", "cce_ir.pcx"}) {
         auto* box = image(name);
+        colors = std::strcmp(name, "cce_i.pcx") == 0 ? defaults : overrides;
         for (int alpha : {-1, OwnerDraw::DisabledOverlayAlpha}) {
             comparePaint([&] {
                 Rect rect(9, 6, 18, 18);
@@ -247,11 +274,13 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
                 }
                 LTRBStruct clip{35, 6, 232, 24};
                 OwnerDraw::DrawWideText(reference.get(), L"Enable \u4e2d\u6587", &clip, font,
-                    alpha < 0 ? OwnerDraw::PrimaryTextColor : OwnerDraw::DisabledTextColor, 4, 12, 0, 0, 0);
+                    MenuCapture::current ? Menu_Checkbox_Color(alpha >= 0)
+                        : (alpha < 0 ? colors.Checkbox : colors.CheckboxDisabled), 4, 12, 0, 0, 0);
             }, alpha >= 0);
         }
     }
     for (int h : {24, 30}) {
+        colors = h == 24 ? defaults : overrides;
         for (bool down : {false, true}) {
             auto piece = [&](const char* label) {
                 char name[32];
@@ -282,8 +311,9 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
                     Check(reference->Blit_From(Rect(width + 1, top, 10, rh), *r, Rect(0, 0, 10, rh)), "button right");
                     LTRBStruct clip{11 + (down ? 2 : 0), top + (down ? 5 : 1), 9 + width,
                         top + l->Get_Height() - (radio ? 2 : 0)};
-                    OwnerDraw::DrawWideText(reference.get(), L"Test \u4e2d\u6587", &clip, font,
-                        OwnerDraw::PrimaryTextColor, 5, 12, 0, 0, 0);
+                    const int ink = radio ? colors.Radio :
+                        (disabled && colors.ButtonDisabled >= 0 ? colors.ButtonDisabled : colors.Button);
+                    OwnerDraw::DrawWideText(reference.get(), L"Test \u4e2d\u6587", &clip, font, ink, 5, 12, 0, 0, 0);
                     if (disabled) ODFillRectTrans(&area, reference.get(), 0, 128);
                 }, radio != down);
             }
@@ -293,7 +323,9 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
         if (MenuCapture::current) Menu_Bevel(paint, {8, 3, 219, 51});
         else OwnerDraw::DrawBeveledBorder(*reference, Rect(10, 5, 207, 44), 2, -1);
     }, true);
+    colors = savedColors;
     std::puts("PASS original checkbox, button, radio and bevel software comparison");
+    std::puts("PASS default, inherited and custom checkbox, slider, radio and button colors");
     auto* icon = image("cue_i.pcx");
     std::unique_ptr<DSurface> parent(DSurface::Create_Memory_Surface(257, 64));
     Check(parent && parent->Fill(0xca93), "list background");

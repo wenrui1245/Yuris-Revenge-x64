@@ -2,6 +2,7 @@
 #pragma once
 
 #include "display/menu_paint.h"
+#include "game/ares_ui_colors.h"
 #include "surface.h"
 #include "srfcache.h"
 
@@ -122,6 +123,27 @@ inline void Menu_Tooltip(MenuPaint& paint, const Rect& bounds, unsigned color, c
     paint.Fill({r.right - 1, r.top + 1, r.right, r.bottom - 1}, border);
 }
 
+// Keep COLORREF until the same conversion used by the software painter.
+// Disabled radio text keeps its own color under the whole-button tint.
+inline int Menu_Checkbox_Color(bool disabled) noexcept
+{
+    const auto& colors = AresUI::DialogColors;
+    return disabled ? colors.CheckboxDisabled : colors.Checkbox;
+}
+
+inline int Menu_Slider_Color(bool disabled) noexcept
+{
+    const auto& colors = AresUI::DialogColors;
+    return disabled ? colors.SliderDisabled : colors.Slider;
+}
+
+inline int Menu_Button_Color(bool radio, bool disabled) noexcept
+{
+    const auto& colors = AresUI::DialogColors;
+    if (radio) return colors.Radio;
+    return disabled && colors.ButtonDisabled >= 0 ? colors.ButtonDisabled : colors.Button;
+}
+
 inline void Menu_Button(MenuPaint& paint, RECT rect, Surface* background, Surface* custom,
     const wchar_t* text, BitFont* font, Surface* target, bool pressed, bool disabled, bool radio)
 {
@@ -166,7 +188,7 @@ inline void Menu_Button(MenuPaint& paint, RECT rect, Surface* background, Surfac
     if (text && font) {
         LTRBStruct clip{int(rect.left) + (pressed ? 2 : 0), int(y) + (pressed ? 5 : 1),
             int(rect.right) - 2, int(y) + left->Get_Height() - (radio ? 2 : 0)};
-        OwnerDraw::DrawWideText(target, text, &clip, font, OwnerDraw::PrimaryTextColor, 5, 12, 0, 0, 0);
+        OwnerDraw::DrawWideText(target, text, &clip, font, Menu_Button_Color(radio, disabled), 5, 12, 0, 0, 0);
     }
 }
 

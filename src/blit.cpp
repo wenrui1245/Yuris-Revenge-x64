@@ -509,8 +509,17 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 			if (capture && zshape->Bytes_Per_Pixel() == 1 && zshape->Stride() == zshapew) {
 				const int shapeX = zpoint.X + leftmargin;
 				const int shapeY = zpoint.Y + topmargin;
-				gpuShapeFits = shapeX >= 0 && shapeY >= 0 && srect.Width <= zrect.Width - shapeX
-					&& MIN(srect.Height, drect.Height) <= zrect.Height - shapeY;
+				if (shapeY >= 0 && MIN(srect.Height, drect.Height) <= zrect.Height - shapeY) {
+					if (shapeX >= 0) {
+						gpuShapeFits = srect.Width <= zrect.Width - shapeX;
+					} else {
+						// Draw_Shape can clip the SHP but leave its Z origin to the
+						// left. A packed BSurface lock then starts in the previous
+						// row. Keep that exact byte address and the original pitch.
+						gpuShapeFits = shapeY > 0 && shapeX >= -zshapew && srect.Width <= zshapew
+							&& typeid(*zshape) == typeid(BSurface);
+					}
+				}
 			}
 #endif
 		} else {

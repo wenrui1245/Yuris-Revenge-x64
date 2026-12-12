@@ -160,7 +160,7 @@ bool Register(FoggedObjectClass& snapshot, RTTIType kind)
 }
 
 bool Run(ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical, CellClass& cell,
-    FoggedObjectClass& snapshot, bool dirty)
+    FoggedObjectClass& snapshot, bool dirty, bool shifted = false)
 {
     tactical.TacPixelX = -16;
     tactical.TacPixelY = snapshot.RTTI == RTTI_BUILDING ? -10 : 5;
@@ -205,6 +205,14 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical,
                 body.x != (dirty ? 14 : 12) || body.y != (dirty ? 9 : 8)) return false;
             if (snapshot.RTTI == RTTI_BUILDING &&
                 batch.rows[body.firstRow].depthOffset == SpriteRasterRow::FlatDepth) return false;
+            if (shifted) {
+                const auto* bytes = reinterpret_cast<const signed char*>(batch.bytes.data());
+                const auto* first = bytes + batch.rows[body.firstRow].depthOffset;
+                if (body.width != 4 || body.height != 3 || first[0] != 127 || first[3] != -128) {
+                    std::fprintf(stderr, "Incorrect row transition in the shifted building depth map.\n");
+                    return false;
+                }
+            }
             if (attachment && (batch.pending[2].command.mode != SceneRasterMode::LitSprite ||
                 batch.pending[2].command.depthWrite)) return false;
         }
@@ -220,7 +228,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical,
         if (pass == 0) cpu = result;
         else if (result != cpu) return false;
     }
-    const auto body = cpu[10 * Width + 16];
+    const auto body = cpu[10 * Width + (shifted ? 12 : 16)];
     const auto shadow = cpu[10 * Width + 18];
     if (!(body & (attachment ? 0x07e0u : 0xf800u)) || (body >> 16) == 0xffffu ||
         (shadow & 0xffffu) != ((Background >> 1) & 0x7bef) || (shadow >> 16) == 0xffffu) {
@@ -316,6 +324,17 @@ int main(int argc, char** argv)
             && snapshot.Records.Add({&building}) && check(snapshot)
             && snapshot.Records.Add({&animation, 0, 0, -24}) && check(snapshot);
     }
+    {
+        // Draw_Shape clips the frame while its signed depth origin remains
+        // (-1,1). The first opaque pixel reads the last byte of row zero.
+        building.ZShapePointMove = Point2D(3 - 144, 3 - 172);
+        zShape.samples[8] = 127;
+        zShape.samples[11] = -128;
+        FoggedObjectClass snapshot;
+        snapshot.House = &owner;
+        ok = ok && Register(snapshot, RTTI_BUILDING) && snapshot.Records.Add({&building})
+            && Run(*device.Get(), *context.Get(), tactical, cell, snapshot, false, true);
+    }
     MainWindow = nullptr;
     batch.frameActive = false;
     Clear_Batch();
@@ -329,6 +348,6 @@ int main(int argc, char** argv)
     DepthBuffer = nullptr;
     AlphaBuffer = nullptr;
     if (!ok) return 1;
-    std::printf("PASS: Fog snapshots preserve cell data, masks, clipping, RGB565 and Z on %s and replay.\n", argv[1]);
+    std::printf("PASS: Fog snapshots preserve cell data, masks, shifted depth clips, RGB565 and Z on %s and replay.\n", argv[1]);
     return 0;
 }

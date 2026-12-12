@@ -170,11 +170,19 @@ inline constexpr PanelSlot Score_Text_Slot(int dialog, int id)
 {
     constexpr unsigned first = unsigned(PanelSlot::ScoreText);
     if (dialog == 0x108 || dialog == 0xbc6) {
-        if (id >= 0x411 && id <= 0x420) return PanelSlot(first + id - 0x411);
-        if (id >= 0x6a3 && id <= 0x6ba) return PanelSlot(first + 16 + id - 0x6a3);
+        if (dialog == 0xbc6) {
+            // The co-op intermission has two players and a status column.
+            // IDs 0x411 and 0x412 are player combo boxes on this dialog.
+            if (id >= 0x781 && id <= 0x78a) return PanelSlot(first + id - 0x781);
+            if (id == 0x5c8) return PanelSlot(first + 10);
+            if (id == 0x70a || id == 0x70b) return PanelSlot(first + 11 + id - 0x70a);
+        } else {
+            if (id >= 0x411 && id <= 0x420) return PanelSlot(first + id - 0x411);
+            if (id >= 0x6a3 && id <= 0x6ba) return PanelSlot(first + 16 + id - 0x6a3);
+            if (id == 0x6d2) return PanelSlot(first + 45);
+        }
         if (id >= 0x69d && id <= 0x6a0) return PanelSlot(first + 40 + id - 0x69d);
         if (id == 0x78b) return PanelSlot(first + 44);
-        if (id == 0x6d2) return PanelSlot(first + 45);
         if (id == 0x3ea) return PanelSlot(first + 46);
     } else if (dialog == 0x103) {
         if (id >= 0x6ef && id <= 0x6f6) return PanelSlot(first + id - 0x6ef);

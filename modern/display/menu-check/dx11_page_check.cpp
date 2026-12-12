@@ -270,7 +270,20 @@ void Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& drawer
     });
     Check(!panels.Remove_Preview(&expected) && panels.Remove_Preview(&map)
         && panels.Remove(campaign) && panels.Remove(label) && panels.Remove(dialog) && !panels.Owner(), "preview teardown");
-    std::puts("PASS score animation, PCX key, typewriter and score cells");
+    // Dialog 3014 has 10 player cells, 3 status controls, 5 headings and elapsed time.
+    constexpr int coopIds[]{1921, 1922, 1923, 1924, 1925, 1926, 1927, 1928, 1929, 1930,
+        1480, 1802, 1803, 1693, 1694, 1695, 1696, 1931, 1002};
+    std::uint64_t used = 0;
+    for (int id : coopIds) {
+        const auto slot = Score_Text_Slot(3014, id);
+        Check(slot >= PanelSlot::ScoreText && slot < PanelSlot::Count && !(used & (1ull << unsigned(slot))),
+            "unique intermission score slot");
+        used |= 1ull << unsigned(slot);
+    }
+    Check(Score_Text_Slot(3014, 1041) == PanelSlot::Count && Score_Text_Slot(3014, 1042) == PanelSlot::Count
+        && Score_Text_Slot(3014, 1128) == PanelSlot::Count && Score_Text_Slot(264, 1041) != PanelSlot::Count,
+        "co-op controls never claim player score slots");
+    std::puts("PASS score animation, PCX key, typewriter and score cells including co-op");
     std::puts("PASS campaign, preview, panel scaling, dropdown and tooltip, removal");
 
     const auto selectMap = reinterpret_cast<HWND>(107), skirmish = reinterpret_cast<HWND>(258);

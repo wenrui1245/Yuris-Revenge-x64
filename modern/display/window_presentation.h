@@ -5,8 +5,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <mutex>
-#include <vector>
 
 namespace WindowPresentation {
 
@@ -17,11 +17,70 @@ struct FrameView {
     std::size_t pitch{};
 };
 
+using FrameConsumer = std::function<void(const FrameView&)>;
+// A source invokes the consumer synchronously at most once, with a read-only
+// top-down RGB565 view. It releases the view and its locks before returning.
+using FrameSource = std::function<bool(const FrameConsumer&)>;
+
+class FrameMutex {
+public:
+    explicit FrameMutex(HANDLE mutex, DWORD timeout = 0) : mutex_(mutex)
+    {
+        // The mutex is absent until mouse polling starts.
+        if (mutex_) {
+            const DWORD result = WaitForSingleObject(mutex_, timeout);
+            acquired_ = result == WAIT_OBJECT_0 || result == WAIT_ABANDONED;
+        }
+    }
+
+    ~FrameMutex()
+    {
+        if (mutex_ && acquired_) ReleaseMutex(mutex_);
+    }
+
+    FrameMutex(const FrameMutex&) = delete;
+    FrameMutex& operator=(const FrameMutex&) = delete;
+    explicit operator bool() const { return acquired_; }
+
+private:
+    const HANDLE mutex_;
+    bool acquired_{true};
+};
+
+template<class Surface, class Region>
+bool Read_Surface_Frame(const Surface& surface, const Region& unchanged, const FrameConsumer& consume)
+{
+    if (surface.Is_Locked()) return false;
+    const auto* pixels = static_cast<const std::uint16_t*>(surface.Lock());
+    if (!pixels) return false;
+
+    bool unlocked = false;
+    {
+        struct UnlockScope {
+            const Surface& surface;
+            const Region& unchanged;
+            bool& unlocked;
+            ~UnlockScope() { unlocked = surface.Unlock_Region(&unchanged); }
+        } unlock{surface, unchanged, unlocked};
+
+        const int width = surface.Get_Width();
+        const int height = surface.Get_Height();
+        const int pitch = surface.Stride();
+        if (width <= 0 || height <= 0 || pitch <= 0
+            || surface.Bytes_Per_Pixel() != sizeof(*pixels)
+            || pitch % alignof(std::uint16_t) != 0
+            || static_cast<std::size_t>(pitch) < static_cast<std::size_t>(width) * sizeof(*pixels)) return false;
+
+        consume({pixels, width, height, static_cast<std::size_t>(pitch)});
+    }
+    return unlocked;
+}
+
 class Host {
 public:
-    // The HWND's thread attaches/detaches the callback. The frame is top-down RGB565
-    // and its pixels remain valid only for the duration of a synchronous Present call.
-    using Present = bool (*)(void* context, HWND window, const RECT& viewport, const FrameView& frame);
+    // The HWND's thread attaches/detaches the callback. It returns the logical
+    // size of a successfully presented frame, or an empty size on failure.
+    using Present = SIZE (*)(void* context, HWND window, SIZE client, const FrameSource& source);
 
     bool Attach(HWND window, SIZE logical, Present present, void* context)
     {
@@ -30,7 +89,7 @@ public:
         {
             const std::lock_guard lock(mutex_);
             if (endpoint_.window) return false;
-            endpoint_ = {window, logical, present, context};
+            endpoint_ = {window, logical, present, context, ++attachment_};
         }
         InvalidateRect(window, nullptr, FALSE);
         return true;
@@ -90,8 +149,7 @@ public:
         return true;
     }
 
-    template<class Capture>
-    bool On_Paint(HWND window, const Capture& capture)
+    bool On_Paint(HWND window, const FrameSource& source)
     {
         const auto endpoint = Read_Endpoint(window);
         if (!endpoint.window || GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId()) return false;
@@ -103,15 +161,10 @@ public:
         if (!GetClientRect(window, &client) || IsRectEmpty(&client)) return true;
 
         const PaintScope paint(painting_);
-        const FrameView frame = capture(pixels_);
-        if (!frame.pixels || frame.width <= 0 || frame.height <= 0
-            || frame.pitch < static_cast<std::size_t>(frame.width) * sizeof(*frame.pixels)) return true;
-
-        const SIZE logical{frame.width, frame.height};
-        const RECT viewport = Fit_Viewport({client.right, client.bottom}, logical);
-        if (endpoint.present(endpoint.context, window, viewport, frame)) {
+        const SIZE logical = endpoint.present(endpoint.context, window, {client.right, client.bottom}, source);
+        if (logical.cx > 0 && logical.cy > 0) {
             const std::lock_guard lock(mutex_);
-            if (endpoint_.window == window) endpoint_.logical = logical;
+            if (endpoint_.attachment == endpoint.attachment) endpoint_.logical = logical;
         }
         return true;
     }
@@ -122,6 +175,7 @@ private:
         SIZE logical{};
         Present present{};
         void* context{};
+        std::uint64_t attachment{};
     };
 
     class PaintScope {
@@ -147,7 +201,7 @@ private:
 
     mutable std::mutex mutex_;
     Endpoint endpoint_;
-    std::vector<std::uint16_t> pixels_;
+    std::uint64_t attachment_{};
     bool painting_{};
 };
 

@@ -15,15 +15,15 @@ class DSurface;
 class BSurface;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-#include <cstdint>
-#include <vector>
+void Set_Mouse_Focus(bool focused);
+bool Stop_Mouse_Polling(void);
+#if defined(YR_X64_DX11)
+#include <functional>
 
 namespace WindowPresentation { struct FrameView; }
 
-WindowPresentation::FrameView Copy_Window_Frame(DSurface& surface, std::vector<std::uint16_t>& pixels);
-void Set_Mouse_Focus(bool focused);
-bool Stop_Mouse_Polling(void);
-#if !defined(YR_X64_DX11)
+bool Read_Window_Frame(const std::function<void(const WindowPresentation::FrameView&)>& consume);
+#else
 void Paint_Window_Surface(DSurface &surface, HDC target, RECT const &area);
 #endif
 

@@ -24,36 +24,47 @@ constexpr UINT_PTR presentTimer = 0xD311;
 GameDisplay display;
 std::atomic<bool> framePending = false;
 
-bool Present_Game_Frame(void* context, HWND window, const RECT&, const WindowPresentation::FrameView& frame)
+SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPresentation::FrameSource& source)
 {
     auto& game = *static_cast<GameDisplay*>(context);
-    RECT client{};
-    if (!GetClientRect(window, &client) || IsRectEmpty(&client)) return false;
+    SIZE logical{};
+    const auto draw = [&]() -> HRESULT {
+        logical = {};
+        HRESULT result = S_FALSE;
+        const bool read = source([&](const WindowPresentation::FrameView& frame) {
+            Rgb565FrameView rgb565{frame.pixels, static_cast<std::uint32_t>(frame.width),
+                static_cast<std::uint32_t>(frame.height), frame.pitch};
+            logical = {frame.width, frame.height};
+            if (!Try_Present_Sprites(game.presenter, rgb565, result)) {
+                result = game.presenter.Submit(rgb565);
+            }
+        });
+        return read ? result : S_FALSE;
+    };
 
-    Rgb565FrameView source{frame.pixels, static_cast<std::uint32_t>(frame.width),
-        static_cast<std::uint32_t>(frame.height), frame.pitch};
-    HRESULT result = game.presenter.Resize(client.right, client.bottom);
-    if (SUCCEEDED(result) && !Try_Present_Sprites(game.presenter, source, result)) {
-        result = game.presenter.Submit(source);
-    }
+    // Resizing, swap-chain Present and device recovery run without either
+    // source lock. Recovery takes a fresh view for its second upload.
+    HRESULT result = game.presenter.Resize(client.cx, client.cy);
+    if (result == S_OK) result = game.presenter.Draw_Then_Present(draw);
+    if (game.window != window) return {};
     if (result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET) {
         Trace_Startup("DX11 device reset requested", result);
         result = game.presenter.Initialize(window);
-        if (SUCCEEDED(result) && !Try_Present_Sprites(game.presenter, source, result)) {
-            result = game.presenter.Submit(source);
-        }
+        if (result == S_OK) result = game.presenter.Draw_Then_Present(draw);
+        if (game.window != window) return {};
     }
     if (FAILED(result)) {
         if (result != game.lastFailure) Trace_Startup("DX11 present failed", result);
         game.lastFailure = result;
-        return false;
+        return {};
     }
+    if (result == S_FALSE) return {};
     game.lastFailure = S_OK;
     if (!game.presented && result == S_OK) {
         Trace_Startup("DX11 first present", result);
         game.presented = true;
     }
-    return true;
+    return logical;
 }
 
 } // namespace

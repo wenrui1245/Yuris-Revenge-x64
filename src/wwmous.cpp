@@ -24,9 +24,7 @@
 #include "display/window_presentation.h"
 #include <atomic>
 #include <chrono>
-#include <cstring>
 #include <mutex>
-#include <new>
 #endif
 
 // SYNTHETIC: GAMEMD 0x007B84B0 SYMBOL
@@ -94,67 +92,44 @@ void Paint_Window_Surface(DSurface &surface, HDC target, RECT const &area)
 #else
 bool Replace_Window_Surface(DSurface *surface)
 {
-	const HANDLE mutex = DAT_00B78168;
-	const DWORD wait = mutex ? WaitForSingleObject(mutex, 10000) : WAIT_OBJECT_0;
-	if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) return false;
+	Surface *old_surface;
+	{
+		const WindowPresentation::FrameMutex mouse(DAT_00B78168, 10000);
+		if (!mouse) return false;
 
-	Surface *old_surface = VisibleSurface;
-	VisibleSurface = surface;
-#if defined(YR_X64_DX11)
-	YR::Display::Forget_Sprite_Surface(old_surface);
-#endif
-	surface->Set_As_Window_Surface();
-	if (_Mouse) {
-		_Mouse->Surface = surface;
-		_Mouse->Rect1 = RECT_NONE;
-		_Mouse->Rect2 = RECT_NONE;
-		_Mouse->Rect3 = RECT_NONE;
-		_Mouse->Calc_Confining_Rect();
+		old_surface = VisibleSurface;
+		// The HWND thread can reacquire the mouse mutex during a nested message.
+		if (old_surface && old_surface->Is_Locked()) return false;
+		VisibleSurface = surface;
+		YR::Display::Forget_Sprite_Surface(old_surface);
+		surface->Set_As_Window_Surface();
+		if (_Mouse) {
+			_Mouse->Surface = surface;
+			_Mouse->Rect1 = RECT_NONE;
+			_Mouse->Rect2 = RECT_NONE;
+			_Mouse->Rect3 = RECT_NONE;
+			_Mouse->Calc_Confining_Rect();
+		}
 	}
-
-	if (mutex) ReleaseMutex(mutex);
 	delete old_surface;
 	return true;
 }
-#endif
 
-WindowPresentation::FrameView Copy_Window_Frame(DSurface& surface, std::vector<std::uint16_t>& pixels)
+bool Read_Window_Frame(const WindowPresentation::FrameConsumer& consume)
 {
-	const int width = surface.Get_Width();
-	const int height = surface.Get_Height();
-	if (width <= 0 || height <= 0) return {};
+	const WindowPresentation::FrameMutex mouse(DAT_00B78168);
+	if (!mouse) return false;
 
-	const auto row_bytes = static_cast<std::size_t>(width) * sizeof(std::uint16_t);
-	const auto count = static_cast<std::size_t>(width) * height;
-	if (count > pixels.max_size()) return {};
-	try {
-		pixels.resize(count);
-	} catch (const std::bad_alloc&) {
-		return {};
-	}
+	const auto* surface = static_cast<const DSurface*>(VisibleSurface);
+	if (!surface || !surface->Uses_Window_Presentation() || surface->Is_Direct_Draw()) return false;
 
-	const HANDLE mutex = DAT_00B78168;
-	const DWORD wait = mutex ? WaitForSingleObject(mutex, 100) : WAIT_OBJECT_0;
-	if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) return {};
-
-	WindowPresentation::FrameView frame{};
-	if (const auto* data = static_cast<const char*>(surface.Lock())) {
-		const int pitch = surface.Stride();
-		if (surface.Bytes_Per_Pixel() == sizeof(std::uint16_t)
-			&& pitch > 0 && static_cast<std::size_t>(pitch) >= row_bytes) {
-			for (int y = 0; y < height; ++y) {
-				std::memcpy(pixels.data() + static_cast<std::size_t>(y) * width,
-					data + static_cast<std::size_t>(y) * pitch, row_bytes);
-			}
-			frame = {pixels.data(), width, height, row_bytes};
-		}
-		// A read-only unlock must not invalidate the window being painted.
-		const Rect unchanged(0, 0, 0, 0);
-		if (!surface.Unlock_Region(&unchanged)) frame = {};
-	}
-	if (mutex) ReleaseMutex(mutex);
-	return frame;
+	// The sprite presenter needs the uncomposited base pixels. Its fallback
+	// may materialize the scene while this same mouse mutex is held.
+	const YR::Display::SpriteLockScope base_layer(surface);
+	const Rect unchanged(0, 0, 0, 0);
+	return WindowPresentation::Read_Surface_Frame(*surface, unchanged, consume);
 }
+#endif
 
 static void Poll_Mouse_Once(void *)
 {

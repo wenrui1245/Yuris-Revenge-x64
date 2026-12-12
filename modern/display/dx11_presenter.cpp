@@ -167,6 +167,27 @@ bool Dx11Presenter::Retains_Sprite_Scene() const noexcept
     return state && state->scene;
 }
 
+HRESULT Dx11Presenter::Draw_Then_Present(const std::function<HRESULT()>& draw)
+{
+    if (!state || deferredPresent) return E_UNEXPECTED;
+
+    const auto swapChain = state->swapChain;
+    bool ready = false;
+    {
+        struct DeferPresent {
+            bool*& pending;
+            ~DeferPresent() { pending = nullptr; }
+        } defer{deferredPresent};
+        deferredPresent = &ready;
+
+        const HRESULT result = draw();
+        if (result != S_OK) return result;
+    }
+    if (!ready) return S_FALSE;
+    if (!state || state->swapChain.Get() != swapChain.Get()) return E_UNEXPECTED;
+    return swapChain->Present(1, 0);
+}
+
 HRESULT Dx11Presenter::Redraw()
 {
     if (!state) return E_UNEXPECTED;
@@ -180,6 +201,11 @@ HRESULT Dx11Presenter::Redraw()
     } else if (!state->renderer.Draw(*state->context.Get(), *state->target.Get(),
                    state->bufferWidth, state->bufferHeight)) {
         return S_FALSE;
+    }
+    if (deferredPresent) {
+        const HRESULT result = state->device->GetDeviceRemovedReason();
+        *deferredPresent = SUCCEEDED(result);
+        return result;
     }
     return state->swapChain->Present(1, 0);
 }

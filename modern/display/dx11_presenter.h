@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 
 struct ID3D11Device;
@@ -45,6 +46,9 @@ public:
     HRESULT Submit(Rgb565FrameView frame);
     HRESULT Submit_Sprite_Scene(const SpriteRasterInput& scene);
     bool Retains_Sprite_Scene() const noexcept;
+    // Submit/Redraw inside draw issue rendering commands. The swap-chain
+    // Present runs after draw returns S_OK and has released its source.
+    HRESULT Draw_Then_Present(const std::function<HRESULT()>& draw);
     // S_FALSE indicates a suspended window or no uploaded frame.
     HRESULT Redraw();
     bool Get_Device(ID3D11Device*& device, ID3D11DeviceContext*& context) const noexcept;
@@ -53,6 +57,7 @@ public:
 private:
     struct State;
     std::unique_ptr<State> state;
+    bool* deferredPresent = nullptr;
 };
 
 } // namespace YR::Display

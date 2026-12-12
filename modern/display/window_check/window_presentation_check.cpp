@@ -1,14 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "../dx11_presenter.h"
 #include "../window_presentation.h"
 
 #include <cstdio>
+#include <latch>
+#include <memory>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 
 using WindowPresentation::Fit_Viewport;
+using WindowPresentation::FrameConsumer;
+using WindowPresentation::FrameMutex;
+using WindowPresentation::FrameSource;
 using WindowPresentation::FrameView;
 using WindowPresentation::Host;
 using WindowPresentation::MappedPoint;
+using YR::Display::Dx11Driver;
+using YR::Display::Dx11Presenter;
 
 namespace {
 
@@ -22,30 +31,112 @@ bool Is_Rect(RECT actual, LONG left, LONG top, LONG right, LONG bottom)
     return actual.left == left && actual.top == top && actual.right == right && actual.bottom == bottom;
 }
 
+struct BackingSurface {
+    void Set_Frame(SIZE size, int padding, std::uint16_t first)
+    {
+        width = size.cx;
+        height = size.cy;
+        pitch = (width + padding) * sizeof(std::uint16_t);
+        pixels.assign(static_cast<std::size_t>(width + padding) * height, 0xdead);
+        pixels.front() = first;
+        pixels[static_cast<std::size_t>(width + padding) * (height - 1) + width - 1] = 0x07e0;
+    }
+
+    bool Is_Locked() const { return locked; }
+    int Get_Width() const { return width; }
+    int Get_Height() const { return height; }
+    int Bytes_Per_Pixel() const { return bytes_per_pixel; }
+    int Stride() const { return pitch; }
+
+    const void* Lock() const
+    {
+        ++lock_attempts;
+        if (!can_lock) return nullptr;
+        locked = true;
+        return pixels.data();
+    }
+
+    bool Unlock_Region(const RECT* unchanged) const
+    {
+        locked = false;
+        read_only_unlock = unchanged && IsRectEmpty(unchanged);
+        ++unlocks;
+        return can_unlock;
+    }
+
+    std::vector<std::uint16_t> pixels;
+    int width{};
+    int height{};
+    int pitch{};
+    int bytes_per_pixel{2};
+    bool can_lock{true};
+    bool can_unlock{true};
+    mutable bool locked{};
+    mutable bool read_only_unlock{};
+    mutable unsigned lock_attempts{};
+    mutable unsigned unlocks{};
+};
+
+struct Interrupt_Paint {};
+
+bool Mouse_Can_Lock(HANDLE mouse)
+{
+    bool acquired = false;
+    std::thread worker([&] { acquired = bool(FrameMutex(mouse)); });
+    worker.join();
+    return acquired;
+}
+
 struct Fixture {
+    bool Read(const FrameConsumer& consume)
+    {
+        ++captures;
+        const FrameMutex lock(mouse);
+        return lock && WindowPresentation::Read_Surface_Frame(surface, RECT{}, consume);
+    }
+
     Host host;
+    BackingSurface surface;
     HWND window{};
+    HANDLE mouse{};
     unsigned captures{};
     unsigned presents{};
-    bool frame_ready{true};
     bool presented{true};
-    SIZE logical{320, 200};
+    bool interrupt{};
+    bool reattach{};
     RECT viewport{};
 };
 
-bool Present(void* context, HWND window, const RECT& viewport, const FrameView& frame)
+SIZE Present(void* context, HWND window, SIZE client, const FrameSource& source)
 {
     auto& fixture = *static_cast<Fixture*>(context);
     Require(window == fixture.window, "present uses the attached HWND");
-    Require(!GetUpdateRect(window, nullptr, FALSE), "consume WM_PAINT before Present");
-    Require(frame.width == fixture.logical.cx && frame.height == fixture.logical.cy
-        && frame.pitch == static_cast<size_t>(frame.width) * sizeof(*frame.pixels)
-        && frame.pixels[0] == 0xf800 && frame.pixels[frame.width * frame.height - 1] == 0x07e0,
-        "present receives the complete RGB565 frame");
-    fixture.viewport = viewport;
+    Require(!GetUpdateRect(window, nullptr, FALSE), "consume WM_PAINT before drawing");
+    SIZE logical{};
+    if (!source([&](const FrameView& frame) {
+        const auto& surface = fixture.surface;
+        Require(surface.locked && !Mouse_Can_Lock(fixture.mouse), "upload excludes the mouse worker");
+        const std::size_t stride = frame.pitch / sizeof(*frame.pixels);
+        Require(frame.pixels == surface.pixels.data() && frame.width == surface.width
+            && frame.height == surface.height && frame.pitch == static_cast<std::size_t>(surface.pitch)
+            && frame.pixels[0] == surface.pixels.front()
+            && frame.pixels[stride * (frame.height - 1) + frame.width - 1] == 0x07e0,
+            "draw borrows the original RGB565 rows at the original pitch");
+        logical = {frame.width, frame.height};
+        SendMessageW(window, WM_PAINT, 0, 0);
+        if (fixture.interrupt) throw Interrupt_Paint{};
+    })) return {};
+
+    Require(!fixture.surface.locked && fixture.surface.read_only_unlock && Mouse_Can_Lock(fixture.mouse),
+        "display phase can run with the surface and mouse released");
+    fixture.viewport = Fit_Viewport(client, logical);
     ++fixture.presents;
-    SendMessageW(window, WM_PAINT, 0, 0);  // Simulate a reentrant window call during Present.
-    return fixture.presented;
+    SendMessageW(window, WM_PAINT, 0, 0);
+    if (fixture.reattach) {
+        fixture.host.Detach(window);
+        Require(fixture.host.Attach(window, {160, 100}, Present, &fixture), "reattach during display");
+    }
+    return fixture.presented ? logical : SIZE{};
 }
 
 LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
@@ -58,15 +149,8 @@ LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
     if (fixture) {
         if (message == WM_SIZE) fixture->host.On_Size(window, wparam);
         if (message == WM_DESTROY) fixture->host.Detach(window);
-        if (message == WM_PAINT && fixture->host.On_Paint(window, [&](auto& pixels) {
-            ++fixture->captures;
-            if (!fixture->frame_ready) return FrameView{};
-            const auto size = fixture->logical;
-            pixels.assign(static_cast<size_t>(size.cx) * size.cy, 0);
-            pixels.front() = 0xf800;
-            pixels.back() = 0x07e0;
-            return FrameView{pixels.data(), size.cx, size.cy, static_cast<size_t>(size.cx) * sizeof(pixels[0])};
-        })) return 0;
+        if (message == WM_PAINT && fixture->host.On_Paint(window,
+                [&](const FrameConsumer& consume) { return fixture->Read(consume); })) return 0;
     }
     return DefWindowProcW(window, message, wparam, lparam);
 }
@@ -81,6 +165,52 @@ void Check_Viewport()
     Require(IsRectEmpty(&empty), "no viewport for empty client");
 }
 
+void Check_Dx11(HWND window, Fixture& fixture)
+{
+    Dx11Presenter presenter;
+    Require(presenter.Initialize(window, Dx11Driver::WarpOnly) == S_OK, "initialize WARP on the off-screen window");
+    const auto draw = [&]() -> HRESULT {
+        HRESULT result = E_FAIL;
+        const bool read = fixture.Read([&](const FrameView& frame) {
+            result = presenter.Submit({frame.pixels, static_cast<unsigned>(frame.width),
+                static_cast<unsigned>(frame.height), frame.pitch});
+        });
+        Require(!fixture.surface.locked && Mouse_Can_Lock(fixture.mouse), "release the borrow before the DXGI call");
+        return read ? result : S_FALSE;
+    };
+
+    Require(presenter.Draw_Then_Present([] { return S_OK; }) == S_FALSE, "skip DXGI without a draw");
+    Require(presenter.Draw_Then_Present([&] {
+        Require(presenter.Draw_Then_Present(draw) == E_UNEXPECTED, "reject nested DXGI staging");
+        return draw() == S_OK ? E_ABORT : E_FAIL;
+    }) == E_ABORT, "cancel the staged draw on failure");
+    try {
+        presenter.Draw_Then_Present([&]() -> HRESULT {
+            Require(draw() == S_OK, "stage a draw before unwinding");
+            throw Interrupt_Paint{};
+        });
+        Require(false, "propagate draw exception");
+    } catch (const Interrupt_Paint&) {
+    }
+
+    for (const int padding : {0, 5}) {
+        fixture.surface.Set_Frame({3, 2}, padding, 0x001f);
+        const HRESULT result = presenter.Draw_Then_Present(draw);
+        Require(SUCCEEDED(result) && result != S_FALSE, "submit a borrowed frame to WARP");
+    }
+    Require(presenter.Resize(0, 0) == S_FALSE && presenter.Draw_Then_Present(draw) == S_FALSE,
+        "skip an unavailable swap-chain target");
+    Require(presenter.Resize(640, 480) == S_OK, "restore the swap-chain target");
+    const HRESULT redraw = presenter.Draw_Then_Present([&] { return presenter.Redraw(); });
+    Require(SUCCEEDED(redraw) && redraw != S_FALSE, "present the retained frame after resize");
+
+    presenter.Reset();
+    Require(presenter.Draw_Then_Present(draw) == E_UNEXPECTED, "reject a draw after reset");
+    Require(presenter.Initialize(window, Dx11Driver::WarpOnly) == S_OK, "reinitialize WARP on the same HWND");
+    const HRESULT restored = presenter.Draw_Then_Present(draw);
+    Require(SUCCEEDED(restored) && restored != S_FALSE, "submit a fresh view after reset");
+}
+
 void Check_Window()
 {
     constexpr wchar_t class_name[] = L"YRWindowPresentationCheck";
@@ -91,16 +221,18 @@ void Check_Window()
     wc.lpszClassName = class_name;
     Require(RegisterClassW(&wc) != 0, "register window class");
 
-    const auto thread = GetCurrentThreadId();
-    const auto original_desktop = GetThreadDesktop(thread);
-    const auto desktop = CreateDesktopW(L"YRWindowPresentationCheck", nullptr, nullptr, 0, GENERIC_ALL, nullptr);
-    Require(desktop != nullptr && SetThreadDesktop(desktop), "create and attach a private desktop");
-
+    const std::unique_ptr<void, decltype(&CloseHandle)> mouse(CreateMutexW(nullptr, FALSE, nullptr), CloseHandle);
+    Require(mouse != nullptr, "create the frame's mouse mutex");
     Fixture fixture;
-    fixture.window = CreateWindowExW(0, class_name, L"", WS_POPUP | WS_VISIBLE, 0, 0, 800, 480,
-        nullptr, nullptr, instance, &fixture);
+    fixture.mouse = mouse.get();
+    fixture.surface.Set_Frame({320, 200}, 0, 0xf800);
+    // A visible window is needed for update-region checks. Keep it outside
+    // the virtual screen and out of the taskbar without activating it.
+    const int beyond_screen = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 1;
+    fixture.window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, class_name, L"",
+        WS_POPUP | WS_VISIBLE, beyond_screen, 0, 800, 480, nullptr, nullptr, instance, &fixture);
     const auto window = fixture.window;
-    Require(window != nullptr, "create hidden window");
+    Require(window != nullptr, "create off-screen window");
     SendMessageW(window, WM_PAINT, 0, 0);
     Require(fixture.captures == 0, "unattached window does not capture");
 
@@ -133,19 +265,69 @@ void Check_Window()
     SendMessageW(window, WM_SIZE, SIZE_MINIMIZED, 0);
     Require(!GetUpdateRect(window, nullptr, FALSE), "minimizing does not schedule a redraw");
     Require(SetWindowPos(window, nullptr, 0, 0, 640, 480, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE),
-        "resize hidden window");
+        "resize off-screen window");
     SendMessageW(window, WM_SIZE, SIZE_RESTORED, MAKELPARAM(640, 480));
     Require(GetUpdateRect(window, nullptr, FALSE), "restoring schedules a redraw");
+    fixture.surface.Set_Frame({320, 200}, 7, 0x001f);
     SendMessageW(window, WM_PAINT, 0, 0);
     Require(fixture.presents == 2 && Is_Rect(fixture.viewport, 0, 40, 640, 440), "present uses resized viewport");
 
-    fixture.frame_ready = false;
+    auto& surface = fixture.surface;
+    surface.can_lock = false;
     InvalidateRect(window, nullptr, FALSE);
+    const auto original_unlocks = surface.unlocks;
     SendMessageW(window, WM_PAINT, 0, 0);
-    Require(fixture.presents == 2 && !GetUpdateRect(window, nullptr, FALSE), "missing source paints once without Present");
-    fixture.frame_ready = true;
+    Require(fixture.presents == 2 && !GetUpdateRect(window, nullptr, FALSE)
+        && surface.unlocks == original_unlocks && Mouse_Can_Lock(fixture.mouse),
+        "failed source lock skips display and releases the mouse");
+    surface.can_lock = true;
 
-    fixture.logical = {640, 480};
+    const auto current_pitch = surface.pitch;
+    for (const int invalid_pitch : {0, 1, surface.width * 2 - 2, surface.width * 2 + 1}) {
+        surface.pitch = invalid_pitch;
+        SendMessageW(window, WM_PAINT, 0, 0);
+    }
+    surface.pitch = current_pitch;
+    surface.bytes_per_pixel = 4;
+    SendMessageW(window, WM_PAINT, 0, 0);
+    surface.bytes_per_pixel = 2;
+    Require(fixture.presents == 2 && surface.unlocks == original_unlocks + 5 && !surface.locked,
+        "invalid layouts are rejected and unlocked");
+
+    surface.locked = true;
+    const auto old_attempts = surface.lock_attempts;
+    SendMessageW(window, WM_PAINT, 0, 0);
+    Require(fixture.presents == 2 && surface.lock_attempts == old_attempts, "skip a surface with an active writer");
+    surface.locked = false;
+
+    std::latch held{1}, release{1};
+    std::thread polling([&] {
+        const FrameMutex lock(fixture.mouse, INFINITE);
+        held.count_down();
+        release.wait();
+    });
+    held.wait();
+    SendMessageW(window, WM_PAINT, 0, 0);
+    release.count_down();
+    polling.join();
+    Require(fixture.presents == 2 && surface.lock_attempts == old_attempts, "contended paint skips borrowing");
+
+    surface.can_unlock = false;
+    SendMessageW(window, WM_PAINT, 0, 0);
+    Require(fixture.presents == 2 && Mouse_Can_Lock(fixture.mouse), "failed source unlock skips DXGI");
+    surface.can_unlock = true;
+
+    fixture.interrupt = true;
+    try {
+        fixture.host.On_Paint(window, [&](const FrameConsumer& consume) { return fixture.Read(consume); });
+        Require(false, "propagate paint exception outside the window procedure");
+    } catch (const Interrupt_Paint&) {
+    }
+    fixture.interrupt = false;
+    Require(!surface.locked && Mouse_Can_Lock(fixture.mouse) && fixture.presents == 2,
+        "an exception releases the source and the mouse");
+
+    surface.Set_Frame({640, 480}, 4, 0xffff);
     fixture.presented = false;
     SendMessageW(window, WM_PAINT, 0, 0);
     Require(fixture.host.Map_Client_Point(window, {639, 439}, mapped) && mapped.logical.x == 319,
@@ -155,9 +337,16 @@ void Check_Window()
     Require(fixture.host.Map_Client_Point(window, {639, 479}, mapped) && mapped.logical.x == 639 && mapped.logical.y == 479,
         "the next frame updates the logical dimensions");
 
+    fixture.reattach = true;
+    SendMessageW(window, WM_PAINT, 0, 0);
+    fixture.reattach = false;
+    Require(fixture.host.Map_Client_Point(window, {639, 439}, mapped) && mapped.logical.x == 159,
+        "an in-flight frame cannot change the replacement attachment's dimensions");
+    Check_Dx11(window, fixture);
+
     SendMessageW(window, WM_CLOSE, 0, 0);
     Require(!IsWindow(window) && !fixture.host.Is_Attached(window), "normal close destroys the window and detaches");
-    Require(SetThreadDesktop(original_desktop) && CloseDesktop(desktop), "close private desktop");
+    Require(UnregisterClassW(class_name, instance), "unregister window class");
 }
 
 } // namespace
@@ -168,7 +357,7 @@ int main()
     try {
         Check_Viewport();
         Check_Window();
-        std::puts("Window presentation, viewport mapping, redraw and detachment passed.");
+        std::puts("Borrowed window frames, mouse exclusion, deferred DXGI presentation and viewport mapping passed.");
     } catch (const std::exception& failure) {
         std::fprintf(stderr, "%s\n", failure.what());
         return 1;

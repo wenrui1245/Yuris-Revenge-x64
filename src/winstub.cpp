@@ -298,26 +298,11 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #if defined(YR_X64_DX11)
-			const YR::Display::SpritePresentScope spritePresent(VisibleSurface);
-#endif
-			if (WindowPresentation::GameWindow.On_Paint(hwnd, [&](auto& pixels) {
-#if defined(YR_X64_DX11)
-				if (!spritePresent) {
-					YR::Display::Request_Game_Present();
-					return WindowPresentation::FrameView{};
-				}
-#endif
-				if (!VisibleSurface) return WindowPresentation::FrameView{};
-#if defined(YR_X64_DX11)
-				const YR::Display::SpriteLockScope baseLayer(VisibleSurface);
-#endif
-				const auto frame = Copy_Window_Frame(*static_cast<DSurface*>(VisibleSurface), pixels);
-#if defined(YR_X64_DX11)
-				if (!frame.pixels) YR::Display::Request_Game_Present();
-#endif
-				return frame;
+			if (WindowPresentation::GameWindow.On_Paint(hwnd, [](const WindowPresentation::FrameConsumer& consume) {
+				if (Read_Window_Frame(consume)) return true;
+				YR::Display::Request_Game_Present();
+				return false;
 			})) return 0;
-#if defined(YR_X64_DX11)
 			if (hwnd == MainWindow) {
 				ValidateRect(hwnd, nullptr);
 				return 0;

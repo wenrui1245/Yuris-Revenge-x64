@@ -77,6 +77,7 @@ class Hits {
     };
     struct Bucket {
         int first = -1;
+        bool receivedPulse = false;
         std::vector<Candidate> heap;
     };
     static constexpr int Inline = 12;
@@ -87,6 +88,16 @@ class Hits {
 public:
     int Count() const { return count; }
     Hit& operator[](int i) { return i < Inline ? local[i] : extra[i - Inline]; }
+    // Called only for EMP warheads, after range and footprint filtering.
+    // Reuse the cap table when available, including for multi-cell structures.
+    bool FirstPulse(ObjectClass* target, int limit) {
+        if (limit == 1) return true;
+        if (!limits) limits.emplace();
+        auto& flag = (*limits)[target].receivedPulse;
+        if (flag) return false;
+        flag = true;
+        return true;
+    }
     void Add(ObjectClass* target, int distance, int limit) {
         if (!limit) return;
         if (limit > 0) {

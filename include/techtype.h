@@ -9,6 +9,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_factories.h"
 #include "game/ares_payload.h"
+#include "game/ares_conversion.h"
 #endif
 #include "typelist.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -236,8 +237,21 @@ class TechnoTypeClass : public ObjectTypeClass
 			int Cost;
 		} BuildTime;
 		AnimTypeClass const *ParachuteAnim;
+		AnimTypeClass const *EMPSparkles;
+		double EMPModifier;
+		int EMPThreshold;
+		signed char ImmuneToEMP;
+		bool HasEMPSparkles;
 		AresFactories::Product ProductionRules;
 		AresPayload::Manifest InitialPayload;
+		AresFactories::Mask Operators;
+		int HijackerEnterSound, HijackerLeaveSound, HijackerKillPilots;
+		bool HijackerAllowed, HijackerOneTime, HijackerBreakMindControl;
+		bool CanDrive, CanBeDriven, AnyOperator;
+		AresConversion Conversion;
+		int TurretROT, DeployDir;
+		int Turret_Rate() const { return TurretROT < 0 ? ROT : TurretROT; }
+		int Deploy_Direction(int fallback) const { return DeployDir < 0 ? fallback : DeployDir * 32; }
 		struct HarvestSettings {
 			int LongScan, ShortScan, ScanCorrection, TooFarDistance, KickDelay;
 			int Long(int fallback) const { return LongScan >= 0 ? LongScan : fallback; }
@@ -386,6 +400,11 @@ class TechnoTypeClass : public ObjectTypeClass
 		bool IsMoveToShroud;
 
 		bool IsTrainable;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool PromotePassengers, ProtectedDriver;
+		double DriverMinHealth;
+		int PromotionSounds[2], PromotionVoices[2], PromotionFlash[2];
+#endif
 
 		bool IsDamageSparks;
 

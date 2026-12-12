@@ -105,6 +105,7 @@ HouseTypeClass::HouseTypeClass(char const * ininame) :
 	RandomWeight = 1;
 	AIRandomWeight = -1;
 	GivesBounty = true;
+	CanBeDriven = -1;
 	MenuStatus[0] = FlagFile[0] = 0;
 	Drop.Aircraft = nullptr;
 	Drop.Animation = nullptr;
@@ -185,6 +186,10 @@ bool HouseTypeClass::Read_INI(CCINIClass & ini)
 
 		IsMultiplay = ini.Get_Bool(Name(), "Multiplay", IsMultiplay);
 		IsMultiplayPassive = ini.Get_Bool(Name(), "MultiplayPassive", IsMultiplayPassive);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (ini.Is_Present(Name(), "CanBeDriven"))
+			CanBeDriven = ini.Get_Bool(Name(), "CanBeDriven", IsMultiplayPassive);
+#endif
 		IsWallOwner = ini.Get_Bool(Name(), "WallOwner", IsWallOwner);
 		IsSmartAI = ini.Get_Bool(Name(), "SmartAI", IsSmartAI);
 
@@ -294,6 +299,7 @@ void HouseTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(RandomWeight);
 	crc(AIRandomWeight);
 	crc(GivesBounty);
+	crc(int(CanBeDriven));
 	crc(HasStartingUnits);
 	crc(StartWithConstructionYard);
 	for (int i = 0; i < StartingUnits.Count(); ++i) {

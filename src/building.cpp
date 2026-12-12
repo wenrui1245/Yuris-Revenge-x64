@@ -10,6 +10,7 @@
 #include "building.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/building_index.h"
+#include "game/ares_emp.h"
 #endif
 #include "_convert.h"
 #include "_keyboar.h"
@@ -3213,6 +3214,9 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 // FUNCTION: GAMEMD 0x004456D0
 void BuildingClass::Update_Buildables(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (EMPLockRemaining) return;
+#endif
 	if (House == PlayerPtr && !IsInLimbo && IsDiscoveredByPlayer && IsOn) {
 		switch (Class->ToBuild) {
 			StructType i;
@@ -4670,10 +4674,16 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 						Cell cell = PositionCell + list[Scen->RandomNumber(0, num_cells - 1)];
 						Coord position = Coord(cell) + Coord(0, 36, 0);
 						position = Map[position].Closest_Free_Spot(position, false, false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						// Classify before Tracking_Active_Add so removal uses the same rule.
+						if (infantry->Class->IsNominal) infantry->IsTechnician = true;
+#endif
 						if (position == COORD_NONE || !infantry->Unlimbo(position, DIR_N)) {
 							delete infantry;
 						} else {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 							if (infantry->Class->IsNominal) infantry->IsTechnician = true;
+#endif
 							--ScenarioInit;
 							infantry->Scatter(COORD_NONE, true, false);
 							++ScenarioInit;
@@ -4753,6 +4763,10 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 						unit->Group = Group;
 						unit->Veterancy = Veterancy;
 						if (Class->IsArtillary) unit->BarrelPitch.Set(Class->StartPitch);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (EMPLockRemaining) AresEMP::Transfer(*this, *unit);
+						else
+#endif
 						if (archive != NULL) {
 							unit->Assign_Destination(archive, true);
 							unit->QueueMission(MISSION_MOVE, false);
@@ -6013,6 +6027,9 @@ int BuildingClass::Do_MISSION_OPEN(void)
 // FUNCTION: GAMEMD 0x0044E7B0
 int BuildingClass::Power_Output(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (EMPLockRemaining) return 0;
+#endif
 	int power = Class->Power;
 	if (!IsBeingWarpedOut()) {
 		if (HasExtraPowerBonus) {
@@ -6303,9 +6320,13 @@ Cell BuildingClass::Find_Exit_Cell(TechnoClass * techno, Cell preferred) const
 // FUNCTION: GAMEMD 0x0044F5C0
 bool BuildingClass::Can_Player_Move(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (EMPLockRemaining && !Class->UndeploysInto) return false;
+#else
 	if ((int)EMPLockRemaining > 0) {
 		return(false);
 	}
+#endif
 	if (Is_Move_Override()) {
 		return(true);
 	}
@@ -6606,6 +6627,9 @@ Coord BuildingClass::Target_Coord(void) const
 // FUNCTION: GAMEMD 0x004500F0
 void BuildingClass::Factory_AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (EMPLockRemaining) return;
+#endif
 	if (Factory != NULL && Factory->Has_Completed() && PlacementDelay == 0) {
 		TechnoClass * product = Factory->Get_Object();
 
@@ -7407,6 +7431,9 @@ void BuildingClass::Turn_Off(void)
 // FUNCTION: GAMEMD 0x00452410
 void BuildingClass::Power_On(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (EMPLockRemaining) return;
+#endif
 	IsPoweredOn = true;
 	if (LightSource != NULL) {
 		LightSource->Enable();

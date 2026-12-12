@@ -9,6 +9,11 @@
 #include "side.h"
 #include "game/start_roster.h"
 #include "game/building_index.h"
+#include "game/ares_emp.h"
+#include "game/ares_conversion.h"
+#include "game/ares_hijack.h"
+#include "game/ares_status.h"
+#include "aircraft.h"
 #include "animtype.h"
 #include "infantry.h"
 #include "lzopipe.h"
@@ -849,6 +854,9 @@ static void CountriesChecks()
 #include "relative_check.inc"
 #include "cloak_check.inc"
 #include "area_damage_check.inc"
+#include "conversion_check.inc"
+#include "emp_check.inc"
+#include "hijack_check.inc"
 
 int main()
 {
@@ -966,6 +974,7 @@ int main()
     Check(owner.FUN_0050B370(&padPlane), "spare docks cannot override an explicit zero limit");
     DeploymentLimits(owner, country);
     HijackerAudit(owner, country);
+    HijackCheck(owner, country);
     CounterReads();
     PreviewChanges();
     SidebarChanges(owner, country);
@@ -984,6 +993,8 @@ int main()
     RelativeChecks(rules);
     CloakChecks(rules);
     AreaChecks(rules);
+    EMPChecks(rules);
+    CheckTypeConversion(owner);
     std::printf("production failures=%d\n", failures);
     return failures ? 1 : 0;
 }

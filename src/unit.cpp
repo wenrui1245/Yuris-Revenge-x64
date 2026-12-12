@@ -11,6 +11,7 @@
 #include "unit.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ore.h"
+#include "game/ares_hijack.h"
 #include "bomb.h"
 #endif
 #include "_bench.h"
@@ -157,7 +158,11 @@ UnitClass::UnitClass(UnitTypeClass const * type, HouseClass * house) :
 
 	if (Class != NULL) {
 		PrimaryFacing.Set_ROT(Class->ROT);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		SecondaryFacing.Set_ROT(Class->Turret_Rate());
+#else
 		SecondaryFacing.Set_ROT(Class->ROT);
+#endif
 		if (Class->InitialAmmo == -1) {
 			Ammo = Class->MaxAmmo;
 		} else {
@@ -1081,6 +1086,13 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 		}
 
 		bool make_crew = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int killed = AresHijack::Escape(*this, forced, select);
+		InfantryClass * i = nullptr;
+		// The stock crew path has a single pilot slot, independent of a returning thief.
+		if (!no_crew && !DriverKilled && !killed && Class->IsCrew && Class->MaxPassengers == 0)
+			make_crew = Scen->RandomNumber(0, 0x7FFFFFFE) * (1.0 / 2147483646.0) < Rule->CrewEscape;
+#else
 		bool make_infiltrator = false;
 		InfantryClass * i = NULL;
 
@@ -1101,6 +1113,7 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 		if (make_infiltrator) {
 			i = new InfantryClass(InfantryTypes[EnteredByInfType], House);
 		}
+#endif
 
 		if (make_crew) {
 			InfantryTypeClass const * crew = Crew_Type();
@@ -1580,6 +1593,23 @@ bool UnitClass::Try_To_Deploy(void)
 void UnitClass::Deploy(void)
 {
 	if (Class->IsSimpleDeployer) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Deployed) return;
+		if (Class->DeployToLand && Get_Height_AGL() > 0) {
+			InAir = true;
+			return;
+		}
+		InAir = false;
+		// The attached animation's expiry callback clears DeployAnim. Waiting
+		// for it also handles variable playback rates and skipped frames.
+		if (Deploying && Class->Conversion.Deploy) {
+			if (!DeployAnim) {
+				Deploying = false;
+				Deployed = true;
+			}
+			return;
+		}
+#else
 		if (Get_Height_AGL() > 0 && !Techno_Type_Class()->DeployToLand) {
 			return;
 		}
@@ -1589,6 +1619,7 @@ void UnitClass::Deploy(void)
 		if (!InAir && Get_Height_AGL() > 0) {
 			InAir = true;
 		}
+#endif
 		if (Deploying && DeployAnim != NULL) {
 			if (Animation.Fetch_Stage() >= DeployAnim->Type->End + DeployAnim->Type->Start - 1) {
 				Deployed = true;
@@ -2757,9 +2788,32 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 			}
 		} else {
 			if (Class->IsSimpleDeployer) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!Deployed && !Deploying && !InAir) {
+					if (Class->DeployToLand && !IsOnBridge &&
+						(Class->Locomotor == CLSID_HoverLocomotion || Class->Locomotor == CLSID_JumpjetLocomotion)) {
+						const auto land = Get_Cell_Ptr()->Land_Type();
+						if (land == LAND_WATER || land == LAND_BEACH) {
+							QueueMission(MISSION_GUARD, false);
+							Commence();
+							return 1;
+						}
+					}
+					if (Class->DeployingAnim) {
+						DirType face(static_cast<Dir256>(Class->Deploy_Direction(Rule->DeployDir)));
+						if (PrimaryFacing.Current().As_Dir8() != face.As_Dir8()) {
+							if (!Locomotion->Is_Moving_Now()) Locomotion->Do_Turn((DirStruct &)face);
+							return 1;
+						}
+					}
+				}
+#endif
 				if (Deployed) Undeploy();
 				else Deploy();
 				if (Deploying || Undeploying || InAir) return(1);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (Deployed && Class->Conversion.Deploy) Ares_Convert_Deploy(*this);
+#endif
 				QueueMission(MISSION_GUARD, false);
 				Commence();
 			}
@@ -4102,6 +4156,11 @@ void UnitClass::Overrun_Square(Cell const & cell, bool threaten)
 			bool crushed_unit = false;
 			while (object != NULL) {
 				if (object->IsCrushable(this) && (!House->Is_Ally(object) || Class->IsTrain) && Relative_Distance(object->Center_Coord()) < CELL_LEPTON * 64 && !object->IsFalling) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (object->Fetch_RTTI() == RTTI_INFANTRY && static_cast<InfantryClass *>(object)->NavCom == this &&
+						object->Get_Mission() == MISSION_CAPTURE && AresHijack::Enter(*static_cast<InfantryClass *>(object), *this)) {
+						break;
+#else
 					if (object->Fetch_RTTI() == RTTI_INFANTRY && ((InfantryClass *)object)->Class->IsVehicleThief && ((InfantryClass *)object)->NavCom == this && !Class->IsTrain) {
 						ObjectClass * next = object->Next;
 						IsOwnedByPlayer = ((InfantryClass *)object)->IsOwnedByPlayer;
@@ -4109,6 +4168,7 @@ void UnitClass::Overrun_Square(Cell const & cell, bool threaten)
 						Captured(((InfantryClass *)object)->House, true);
 						object->Delete_Me();
 						object = next;
+#endif
 					} else {
 						ObjectClass * next = object->Next;
 						crushed = true;
@@ -5657,9 +5717,11 @@ bool UnitClass::FUN_00746D10(void) const
 	if (!Class->IsSimpleDeployer) {
 		return(false);
 	}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	if (Get_Height_AGL() > 0 && !((UnitTypeClass const *)Techno_Type_Class())->DeployToLand) {
 		return(false);
 	}
+#endif
 	return(true);
 }
 

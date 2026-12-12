@@ -5124,7 +5124,11 @@ void HouseClass::Tracking_Active_Remove(TechnoClass * techno, bool keeptiberium)
 			} else {
 				TotalOwnedInfantryCost -= techno->Techno_Type_Class()->Cost_Of(this);
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!static_cast<InfantryClass *>(techno)->IsTechnician && !techno->Techno_Type_Class()->DontScore) {
+#else
 			if (!techno->Techno_Type_Class()->DontScore) {
+#endif
 				AIQuantity.Decrement(techno->Techno_Type_Class()->Fetch_Heap_ID());
 			}
 			break;
@@ -5202,6 +5206,9 @@ void HouseClass::Tracking_Active_Add(TechnoClass * techno, bool ownerchange)
 			} else {
 				TotalOwnedAircraftCost += techno->Techno_Type_Class()->Cost_Of(this);
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!techno->Techno_Type_Class()->DontScore)
+#endif
 			AUQuantity.Increment(techno->Techno_Type_Class()->Fetch_Heap_ID());
 			break;
 
@@ -7315,6 +7322,9 @@ void HouseClass::Recalc_Spy_Satellite(void)
 	for (int i = 0; i < count; i++) {
 		BuildingClass * b = Buildings[i];
 		if (b && b->Class->SpySat && !b->IsInLimbo && b->IsDown) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (b->EMPLockRemaining) continue;
+#endif
 			if (Is_Player_Control() && !b->IsDiscoveredByPlayer && Session.Type == GAME_NORMAL) continue;
 			if (b->CurrentMission != MISSION_DECONSTRUCTION && b->MissionQueue != MISSION_DECONSTRUCTION) {
 				if (!b->IsBeingWarpedOut()) {
@@ -8120,6 +8130,9 @@ void HouseClass::Update_Present_Super_Weapons(void)
 
 						if (!b->IsInLimbo && b->IsActive &&
 							b->House->Fetch_ID() == Fetch_ID()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							const bool online = b->IsOn && !b->EMPLockRemaining;
+#endif
 							for (int k = 0; k < 3; k++) {
 								BuildingTypeClass const *upgrade =
 									b->Upgrades[k];
@@ -8130,7 +8143,11 @@ void HouseClass::Update_Present_Super_Weapons(void)
 									present = true;
 
 									if (!enabled) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+										enabled = online;
+#else
 										enabled = b->IsOn;
+#endif
 									}
 								}
 							}
@@ -8143,7 +8160,11 @@ void HouseClass::Update_Present_Super_Weapons(void)
 									break;
 								}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								enabled = online;
+#else
 								enabled = b->IsOn;
+#endif
 							}
 
 							if (enabled && present) {

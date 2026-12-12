@@ -24,6 +24,9 @@
 #include "rules.h"
 #include "tube.h"
 #include "unit.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "unittype.h"
+#endif
 #include "tube.hh"
 
 // SYNTHETIC: GAMEMD 0x00513A10 SYMBOL
@@ -91,6 +94,26 @@ void HoverLocomotionClass::Gravity_AI(void)
 	int clearance = height;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (LinkedTo->TClass->DeployToLand && LinkedTo->Fetch_RTTI() == RTTI_UNIT) {
+		auto *unit = static_cast<UnitClass *>(LinkedTo);
+		if (unit->Class->IsSimpleDeployer && (unit->InAir || unit->Deploying || unit->Deployed)) {
+			if (Is_Moving_Now()) {
+				Stop_Moving();
+				unit->Assign_Destination(nullptr, true);
+			}
+			Bounciness = 0;
+			const bool down = unit->IsDown;
+			unit->IsDown = false;
+			const int descent = Rule->Gravity > 1 ? int(Rule->Gravity) : 1;
+			unit->HeightAGL = height > descent ? height - descent : 0;
+			unit->IsDown = down;
+			if (unit->InAir && height <= descent) {
+				unit->InAir = false;
+				Mark_All_Occupation_Bits(MARK_UP);
+			}
+			return;
+		}
+	}
 	// Only anticipate the already accepted movement segment. A queued path may
 	// point into an impassable cliff even while waiting/stopped beside it.
 	if (Is_Moving_Now() && HeadToCoord != COORD_NONE) {
@@ -380,6 +403,9 @@ CoordStruct STDMETHODCALLTYPE HoverLocomotionClass::Head_To_Coord(void)
 // FUNCTION: GAMEMD 0x00514D90
 void STDMETHODCALLTYPE HoverLocomotionClass::Move_To(CoordStruct to)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (LinkedTo->TClass->DeployToLand && (Coord)to != COORD_NONE) LinkedTo->InAir = false;
+#endif
 	DestinationCoord = to;
 	if (LinkedTo->IsParalyzed()) {
 		return;

@@ -521,6 +521,11 @@ void EventClass::Execute(void)
 		case MEGAMISSION_F:
 		case MEGAMISSION:
 			techno = Data.MegaMission.Whom.As_Techno();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (techno && techno->EMPLockRemaining &&
+				!(techno->Fetch_RTTI() == RTTI_BUILDING && techno->Techno_Type_Class()->UndeploysInto &&
+				  (Data.MegaMission.Mission == MISSION_MOVE || Data.MegaMission.Mission == MISSION_DECONSTRUCTION))) break;
+#endif
 			if (Data.MegaMission.IsPlanningEvent == 1) {
 				Planning_Execute(this);
 				break;

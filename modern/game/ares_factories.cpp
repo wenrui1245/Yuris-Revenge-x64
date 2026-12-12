@@ -90,6 +90,9 @@ void Mask::Detach(int id)
     if (Contains(id)) Words[id / 32] &= ~(1u << (id & 31));
 }
 
+void Mask::DetachType(AbstractClass const &type) { Detach(Key(type)); }
+bool Mask::ContainsType(AbstractClass const &type) const { return Contains(Key(type)); }
+
 void Mask::CRC(CRCEngine &crc) const
 {
     crc(Words.Count());

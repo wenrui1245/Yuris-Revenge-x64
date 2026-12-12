@@ -126,13 +126,19 @@ class WarheadTypeClass : public AbstractTypeClass
 		signed char AffectsOwner;
 		bool AllowZeroDamage, Malicious, PreventScatter, SuppressUnitLost;
 		bool EffectsRequireDamage, EffectsRequireVerses;
+		bool KillDriver, RemoveDriverVeterancy;
+		double DriverChance, DriverBelow;
+		enum class DriverHouse { Special, Neutral, Civilian } DriverOwner;
 		int FlashDuration, SonarDuration, DisableWeaponsDuration;
+		int EMPDuration, EMPCap;
+		AnimTypeClass const *EMPSparkles;
+		bool HasEMPSparkles;
 		int DamageAirThreshold, MaxAffect;
 
 		bool Affects_House(HouseClass const* attacker, HouseClass const* victim) const;
 		bool Affects_Air(int height, bool aboveBridge, bool useBridge) const;
 		bool Has_Hit_Effects() const {
-			return FlashDuration > 0 || SonarDuration > 0 || DisableWeaponsDuration > 0;
+			return KillDriver || FlashDuration > 0 || SonarDuration > 0 || DisableWeaponsDuration > 0;
 		}
 #endif
 		bool Bullets;

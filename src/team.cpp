@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_status.h"
+#endif
 #include "geometry.h"
 #include "cast.h"
 
@@ -475,6 +478,15 @@ void TeamClass::AI(void)
 			INVOKE_YR(0x3E, ENTER_BIO_REACTOR);
 			INVOKE_YR(0x3F, ENTER_BATTLE_BUNKER);
 			INVOKE_YR(0x40, GARRISON_STRUCTURE);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			case (TeamMissionType)66:
+			case (TeamMissionType)68:
+			case (TeamMissionType)69:
+			case (TeamMissionType)70:
+				AresStatus::TeamAction(Member, (int)mission.Mission, mission.Data.Value);
+				IsNextMission = true;
+				break;
+#endif
 		}
 
 	} else {

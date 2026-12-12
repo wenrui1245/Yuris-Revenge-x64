@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_status.h"
+#endif
 class PlanningTokenClass;
 class TechnoClass;
 PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
@@ -12,6 +15,9 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #include "dialog.h"
 #include "geometry.h"
 #include "techno.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_emp.h"
+#endif
 #include "_bench.h"
 #include "_convert.h"
 #include "_keyboar.h"
@@ -173,6 +179,7 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	InAir(false),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	InitialPayloadApplied(false),
+	CrateCloakable(false),
 #endif
 	CurrentWeaponNumber(0),
 	CurrentRanking(-1),
@@ -261,6 +268,9 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	RockingSidewaysPerFrame(0),
 	RockingForwardsPerFrame(0),
 	EnteredByInfType(INFANTRY_NONE),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HijackerHouse(nullptr), HijackerHealth(0), HijackerVeterancy(0),
+#endif
 	Storage(),
 	Door(),
 	BarrelPitch(3),
@@ -272,6 +282,7 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	CountedAsOwned(false),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	BountyAwarded(false),
+	DriverKilled(false),
 #endif
 	IsSinking(false),
 	WasSinkingAlready(false),
@@ -323,6 +334,9 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	unknown_4FC(::Frame),
 	QueueUpToEnter(NULL),
 	EMPLockRemaining(0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	EMPAnim(nullptr), EMPDeactivated(false), EMPWasHarvesting(false),
+#endif
 	FiringRadBeam(NULL),
 	PlanningToken(NULL),
 	Disguise(NULL),
@@ -2542,6 +2556,9 @@ void TechnoClass::AI(void)
 		}
 		FUN_00750D40(PositionCoord, &TurretRotateSoundController);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (CurrentRanking != Veterancy.Remaining_Levels()) AresStatus::Promotion(*this);
+#else
 	if (CurrentRanking != Veterancy.Remaining_Levels()) {
 		if (CurrentRanking != -1) {
 			if (Veterancy.Remaining_Levels() == 0) {
@@ -2557,6 +2574,7 @@ void TechnoClass::AI(void)
 		}
 		CurrentRanking = Veterancy.Remaining_Levels();
 	}
+#endif
 	if (DrainingMe && Techno_Type_Class()->ResourceDestination && Frame % Rule->DrainMoneyFrameDelay == 0) {
 		int amount = Rule->DrainMoneyAmount;
 		if (House->Available_Money() < amount) {
@@ -2658,8 +2676,13 @@ void TechnoClass::AI(void)
 		Assign_Target(NULL);
 	}
 	++MissionAccumulateTime;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!EMPLockRemaining || !EMPDeactivated) MissionClass::AI();
+	if (!EMPLockRemaining && TargetingTimer.Value() == 0) {
+#else
 	MissionClass::AI();
 	if (TargetingTimer.Value() == 0) {
+#endif
 		if (MegaMissionIsAttackMove()) {
 			UpdateAttackMove();
 		} else if (Is_Moving_Guarding_Or_Harvesting()) {
@@ -2670,6 +2693,9 @@ void TechnoClass::AI(void)
 		AttachedBomb->Detonate();
 	}
 	if (SlaveManager) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!EMPLockRemaining)
+#endif
 		SlaveManager->AI();
 	}
 	if (CaptureManager) {
@@ -2713,6 +2739,9 @@ void TechnoClass::AI(void)
 	}
 	Cloaking_AI();
 	if (SpawnManager) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!EMPLockRemaining)
+#endif
 		SpawnManager->AI();
 	}
 
@@ -2813,6 +2842,9 @@ void TechnoClass::AI(void)
 
 	Update_Radar_Position();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (EMPLockRemaining) AresEMP::Tick(*this);
+#else
 	if ((int)EMPLockRemaining > 0) {
 		EMPLockRemaining--;
 		if (EMPLockRemaining == 0) {
@@ -2838,6 +2870,7 @@ void TechnoClass::AI(void)
 			}
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006FB010
@@ -3099,7 +3132,7 @@ void TechnoClass::Cloaking_AI(bool)
 // Ares 3.0p1 new/cloak. Loss of self-cloak can still leave generator coverage.
 bool TechnoClass::Can_Cloak(bool allowGenerator) const
 {
-	const bool active = !Deactivated && (Is_Allowed_To_Recloak() || Has_Ability(ABILITY_CLOAK));
+	const bool active = !DriverKilled && !Deactivated && (Is_Allowed_To_Recloak() || Has_Ability(ABILITY_CLOAK));
 	if (!active && !allowGenerator) return false;
 	const auto * type = Techno_Type_Class();
 	if (!type->CloakAllowed || Parachute || (int)SonarLock > 0 || Is_Immobilized()) return false;
@@ -3359,10 +3392,15 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 	if (weapon->WarheadPtr && weapon->WarheadPtr->IsLocomotor && techno && techno->Techno_Type_Class()->Organic) {
 		return FIRE_ILLEGAL;
 	}
-	if (InOpenToppedTransport) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (weapon->WarheadPtr && weapon->WarheadPtr->Temporal && !TemporalImUsing) return FIRE_ILLEGAL;
+	// Changing type cannot add the special weapon managers created in Init().
+	if (const auto *wh = weapon->WarheadPtr) {
+		if ((wh->Temporal && !TemporalImUsing) || (wh->MindControl && !CaptureManager) ||
+			(wh->Parasite && (!Is_Foot() || !static_cast<FootClass const *>(this)->ParasiteImUsing)))
+			return FIRE_ILLEGAL;
+	}
 #endif
+	if (InOpenToppedTransport) {
 		if (!weapon->FireInTransport) {
 			return FIRE_ILLEGAL;
 		}
@@ -3377,6 +3415,9 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 		return FIRE_ILLEGAL;
 	}
 	if (weapon->Spawner) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!SpawnManager) return FIRE_ILLEGAL;
+#endif
 		if (Is_Z_Fudge_Bridge() || IsParalyzed()) {
 			return FIRE_CANT;
 		}
@@ -3528,7 +3569,7 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 		return FIRE_RANGE;
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if ((int)WeaponLock > 0) return FIRE_REARM;
+	if (DriverKilled || (int)WeaponLock > 0) return FIRE_REARM;
 #endif
 	return FIRE_OK;
 }
@@ -3952,7 +3993,7 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 		return(NULL);
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if ((int)WeaponLock > 0 || (RTTI != RTTI_AIRCRAFT && !weapon->HasAmmo(Ammo))) return nullptr;
+	if (EMPLockRemaining || DriverKilled || (int)WeaponLock > 0 || (RTTI != RTTI_AIRCRAFT && !weapon->HasAmmo(Ammo))) return nullptr;
 #endif
 
 	ObjectClass * object = As_Object(target);
@@ -5167,7 +5208,7 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 			&& !(warhead->PsychicDamage && type->ImmuneToPsionicWeapons)
 			&& !(warhead->Poison && type->ImmuneToPoison)
 			&& !(source && type->IsTypeImmune && type == source->Techno_Type_Class() && House == source->House)) {
-			Apply_Hit_Effects(*warhead, false, negative);
+			Apply_Hit_Effects(*warhead, false, negative, source);
 		}
 		return RESULT_NONE;
 	}
@@ -5276,7 +5317,8 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 	ResultType result = ObjectClass::Take_Damage(damage, distance, warhead, source, forced, no_crew, house);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (warhead && warhead->Has_Hit_Effects() && Strength > 0 && !forced && result != RESULT_ALREADY_DESTROYED) {
-		Apply_Hit_Effects(*warhead, result != RESULT_NONE && damage > 0, negative);
+		Apply_Hit_Effects(*warhead, result != RESULT_NONE && damage > 0, negative, source);
+		if (DriverKilled) return result;
 	}
 #endif
 
@@ -5517,7 +5559,7 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-void TechnoClass::Apply_Hit_Effects(WarheadTypeClass const& wh, bool dealtDamage, bool healing)
+void TechnoClass::Apply_Hit_Effects(WarheadTypeClass const& wh, bool dealtDamage, bool healing, TechnoClass* source)
 {
 	if (wh.EffectsRequireDamage && !dealtDamage && !healing) return;
 	if (wh.EffectsRequireVerses && wh.Versus(Techno_Type_Class()->Armor) <= 0.0) return;
@@ -5527,6 +5569,7 @@ void TechnoClass::Apply_Hit_Effects(WarheadTypeClass const& wh, bool dealtDamage
 	}
 	if (wh.DisableWeaponsDuration > (int)WeaponLock) WeaponLock = wh.DisableWeaponsDuration;
 	if (wh.FlashDuration > 0 && wh.FlashDuration > (int)Flashing.FlashCount) Clicked_As_Target(wh.FlashDuration);
+	if (wh.KillDriver) AresStatus::Neutralize(*this, wh, source);
 }
 #endif
 // FUNCTION: GAMEMD 0x00702D40
@@ -5568,13 +5611,13 @@ void TechnoClass::RegisterDestruction(TechnoClass * destroyer)
 			auto *occupant = seat >= 0 && seat < building->Occupants.Count() ? building->Occupants[seat] : nullptr;
 			if (occupant && occupant->Class->IsTrainable) {
 				occupant->Veterancy.Made_A_Kill(occupant->Class->Cost_Of(House), points);
-				occupant->CurrentRanking = occupant->Veterancy.Remaining_Levels();
+				AresStatus::Promotion(*occupant, true);
 			}
 #else
 				InfantryClass * occupant = building->Occupants[building->FiringOccupantIndex];
 				occupant->Veterancy.Made_A_Kill(occupant->Class->Cost_Of(House), points);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				occupant->CurrentRanking = occupant->Veterancy.Remaining_Levels();
+				AresStatus::Promotion(*occupant, true);
 #endif
 #endif
 			}
@@ -6897,6 +6940,7 @@ void TechnoClass::Detach(AbstractClass const * target, bool all)
 		MindControlledByHouse = NULL;
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (all && target == HijackerHouse) HijackerHouse = nullptr;
 	// Hidden controllers can remain alive and continue controlling the unit.
 	if (all && target == MindControlledBy) {
 		MindControlledBy = NULL;
@@ -6932,6 +6976,9 @@ void TechnoClass::Detach(AbstractClass const * target, bool all)
 		DrainingMe = NULL;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (target == EMPAnim) EMPAnim = nullptr;
+#endif
 	if (target == DrainAnim) {
 		DrainAnim = NULL;
 	}
@@ -8622,6 +8669,9 @@ HRESULT STDMETHODCALLTYPE TechnoClass::Load(IStream * stream)
 		Swizzle_Pointer(&SlaveOwner);
 		Swizzle_Pointer(&MindControlledBy);
 		Swizzle_Pointer(&MindControlledByHouse);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (HijackerHouse) Swizzle_Pointer(&HijackerHouse);
+#endif
 		Swizzle_Pointer(&OriginallyOwnedByHouse);
 		Swizzle_Pointer(&SpawnOwner);
 		Swizzle_Pointer(&Disguise);
@@ -8643,6 +8693,9 @@ HRESULT STDMETHODCALLTYPE TechnoClass::Load(IStream * stream)
 		Swizzle_Pointer(&BehindAnim);
 		Swizzle_Pointer(&MindControlRingAnim);
 		Swizzle_Pointer(&DrainAnim);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&EMPAnim);
+#endif
 		TurretRotateSoundController.Init();
 		IsTurretRotateSoundPlaying = 1;
 		TurretIsRotating = 0;
@@ -8673,10 +8726,18 @@ void TechnoClass::Compute_CRC(CRCEngine & crc) const
 	BASECLASS::Compute_CRC(crc);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(BountyAwarded);
+	crc(DriverKilled);
 #endif
 	crc(Group);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(InitialPayloadApplied);
+	crc(CrateCloakable);
+	crc(int(EnteredByInfType));
+	if (EnteredByInfType != INFANTRY_NONE) {
+		crc(HijackerHouse ? int(HijackerHouse->HeapID) : -1);
+		crc(HijackerHealth);
+		crc(HijackerVeterancy);
+	}
 #endif
 	crc(ArmorBias);
 	crc(FirepowerBias);
@@ -8716,6 +8777,9 @@ void TechnoClass::Compute_CRC(CRCEngine & crc) const
 	}
 	crc(IsALemon);
 	crc((int)EMPLockRemaining);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(EMPDeactivated); crc(EMPWasHarvesting);
+#endif
 	crc((int)UnusedCooldown);
 	crc((int)Unused1);
 	crc(SightIncrease);
@@ -10326,6 +10390,14 @@ bool UnitClass::IsDeactivated(void) const
 // FUNCTION: GAMEMD 0x0070FBE0
 void TechnoClass::Reactivate()
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DriverKilled) return;
+	if (EMPLockRemaining) {
+		// A powered-unit center may return before the EMP expires.
+		if (Deactivated && Techno_Type_Class()->PoweredUnit) EMPDeactivated = true;
+		return;
+	}
+#endif
 	Guard();
 	if (this != NULL && (AbstractFlags & 4)) {
 		((FootClass *)this)->Locomotion->Power_On();
@@ -10511,6 +10583,9 @@ void TechnoClass::AnimPointerExpired(AnimClass * anim)
 	if (anim == BehindAnim) {
 		BehindAnim = NULL;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (anim == EMPAnim) EMPAnim = nullptr;
+#endif
 	if (anim == DrainAnim) {
 		DrainAnim = NULL;
 	}

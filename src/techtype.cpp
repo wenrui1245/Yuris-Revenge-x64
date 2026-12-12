@@ -19,6 +19,7 @@
 #include "animtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_drop.h"
+#include "game/ares_emp.h"
 #endif
 #include "building.h"
 #include "builtype.h"
@@ -192,6 +193,13 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	BuildTime{-1, -1, -1, -1, -1, -1},
 	ParachuteAnim(nullptr),
+	HijackerEnterSound(-1), HijackerLeaveSound(-1), HijackerKillPilots(0),
+	HijackerAllowed(true), HijackerOneTime(false), HijackerBreakMindControl(true),
+	CanDrive(false), CanBeDriven(true), AnyOperator(false),
+	EMPSparkles(nullptr), EMPModifier(1.0), EMPThreshold(-1), ImmuneToEMP(-1), HasEMPSparkles(false),
+	Conversion{},
+	TurretROT(-1),
+	DeployDir(-1),
 	Harvest{-1, -1, -1, -1, -2},
 #endif
 	MindControlRingOffset(140),
@@ -290,6 +298,10 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	IsTypeImmune(false),
 	IsMoveToShroud(true),
 	IsTrainable(true),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	PromotePassengers(false), ProtectedDriver(false), DriverMinHealth(-1.0),
+	PromotionSounds{-2, -2}, PromotionVoices{-2, -2}, PromotionFlash{-1, -1},
+#endif
 	IsDamageSparks(false),
 	IsTargetLaser(false),
 	IsImmuneToVeins(false),
@@ -451,6 +463,7 @@ TechnoTypeClass::TechnoTypeClass(NoInitClass const & x) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ProductionRules(x),
 	InitialPayload(x),
+	Operators(x),
 #endif
 	VeteranAbilities(x),
 	EliteAbilities(x),
@@ -955,7 +968,32 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		ProductionRules.Read(ini, *this);
 		InitialPayload.Read(ini, *this);
+		CanDrive = ini.Get_Bool(IniName, "CanDrive", CanDrive);
+		CanBeDriven = ini.Get_Bool(IniName, "CanBeDriven", CanBeDriven);
+		HijackerAllowed = ini.Get_Bool(IniName, "VehicleThief.Allowed", HijackerAllowed);
+		HijackerOneTime = ini.Get_Bool(IniName, "VehicleThief.OneTime", HijackerOneTime);
+		HijackerBreakMindControl = ini.Get_Bool(IniName, "VehicleThief.BreakMindControl", HijackerBreakMindControl);
+		HijackerKillPilots = ini.Get_Int(IniName, "VehicleThief.KillPilots", HijackerKillPilots);
+		if (ini.Is_Present(IniName, "VehicleThief.EnterSound"))
+			HijackerEnterSound = Read_Sound(ini, IniName, "VehicleThief.EnterSound", -1);
+		if (ini.Is_Present(IniName, "VehicleThief.LeaveSound"))
+			HijackerLeaveSound = Read_Sound(ini, IniName, "VehicleThief.LeaveSound", -1);
+		char op[16];
+		if (ini.Get_String(IniName, "Operator", "", op, sizeof(op))) {
+			AnyOperator = _stricmp(op, "_ANY_") == 0;
+			if (AnyOperator || !_stricmp(op, "none")) Operators.Words.Clear();
+			else Operators.Read(ini, IniName, "Operator", true);
+		}
+		Conversion.Read(ini, *this);
+		TurretROT = ini.Get_Int(IniName, "TurretROT", TurretROT);
+		if (TurretROT < 0 || TurretROT > 127) TurretROT = -1;
+		DeployDir = ini.Get_Int(IniName, "DeployDir", DeployDir);
+		if (DeployDir < 0 || DeployDir > 7) DeployDir = -1;
 		ParachuteAnim = AresDrop::ReadChute(ini, IniName, ParachuteAnim);
+		if (ini.Is_Present(IniName, "ImmuneToEMP")) ImmuneToEMP = ini.Get_Bool(IniName, "ImmuneToEMP", ImmuneToEMP > 0);
+		EMPModifier = ini.Get_Float(IniName, "EMP.Modifier", EMPModifier);
+		EMPThreshold = AresEMP::ReadThreshold(ini, IniName, EMPThreshold);
+		AresEMP::ReadSparkles(ini, IniName, EMPSparkles, HasEMPSparkles);
 		Harvest.LongScan = ini.Get_Int(IniName, "Harvester.LongScan", Harvest.LongScan);
 		Harvest.ShortScan = ini.Get_Int(IniName, "Harvester.ShortScan", Harvest.ShortScan);
 		Harvest.ScanCorrection = ini.Get_Int(IniName, "Harvester.ScanCorrection", Harvest.ScanCorrection);
@@ -1040,6 +1078,17 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		Ownable = ini.Get_Owners(IniName, "Owner", Ownable);
 		AIBasePlanningSide = ini.Get_Int(IniName, "AIBasePlanningSide", AIBasePlanningSide);
 		IsTrainable = ini.Get_Bool(IniName, "Trainable", IsTrainable);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		PromotePassengers = ini.Get_Bool(IniName, "Promote.IncludePassengers", PromotePassengers);
+		ProtectedDriver = ini.Get_Bool(IniName, "ProtectedDriver", ProtectedDriver);
+		DriverMinHealth = ini.Get_Float(IniName, "ProtectedDriver.MinHealth", DriverMinHealth);
+		PromotionSounds[0] = ini.Get_VocType(IniName, "Promote.EliteSound", (VocType)PromotionSounds[0]);
+		PromotionSounds[1] = ini.Get_VocType(IniName, "Promote.VeteranSound", (VocType)PromotionSounds[1]);
+		PromotionVoices[0] = ini.Get_VoxType(IniName, "EVA.ElitePromoted", (VoxType)PromotionVoices[0]);
+		PromotionVoices[1] = ini.Get_VoxType(IniName, "EVA.VeteranPromoted", (VoxType)PromotionVoices[1]);
+		PromotionFlash[0] = ini.Get_Int(IniName, "Promote.EliteFlash", PromotionFlash[0]);
+		PromotionFlash[1] = ini.Get_Int(IniName, "Promote.VeteranFlash", PromotionFlash[1]);
+#endif
 		IsCrew = ini.Get_Bool(IniName, "Crewed", IsCrew);
 		Gunner = ini.Get_Bool(IniName, "Gunner", Gunner);
 		Naval = ini.Get_Bool(IniName, "Naval", Naval);
@@ -1334,6 +1383,7 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Load(IStream * stream)
 	ProductionRules.ClonedAt.Words.Clear();
 	InitialPayload.Types.Clear();
 	InitialPayload.Counts.Clear();
+	Operators.Words.Clear();
 #endif
 	PrerequisiteOverride.Clear();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1347,8 +1397,10 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Load(IStream * stream)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// Discard raw list addresses before any nested read can fail.
 		new (&InitialPayload) AresPayload::Manifest();
+		new (&Operators) AresFactories::Mask();
 		if (FAILED(result = ProductionRules.Load(stream))) return result;
 		if (FAILED(result = InitialPayload.Load(stream))) return result;
+		if (FAILED(result = Operators.Words.Load(stream))) return result;
 #endif
 		Swizzle_Pointer(&DeploysInto);
 		Swizzle_Pointer(&UndeploysInto);
@@ -1364,6 +1416,8 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Load(IStream * stream)
 		Swizzle_Pointer(&DeployingAnim);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Swizzle_Pointer(&ParachuteAnim);
+		Swizzle_Pointer(&EMPSparkles);
+		Conversion.Swizzle();
 #endif
 
 		Dock.Load(stream);
@@ -1460,6 +1514,7 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Save(IStream *stream, BOOL cleardirty
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (FAILED(result = ProductionRules.Save(stream))) return result;
 		if (FAILED(result = InitialPayload.Save(stream))) return result;
+		if (FAILED(result = Operators.Words.Save(stream))) return result;
 #endif
 		Dock.Save(stream);
 		DebrisTypes.Save(stream);
@@ -1531,6 +1586,11 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(CloakStages);
 	crc(CloakAllowed);
+	crc(PromotePassengers); crc(ProtectedDriver); crc(DriverMinHealth);
+	crc(PromotionSounds[0]); crc(PromotionSounds[1]);
+	crc(PromotionVoices[0]); crc(PromotionVoices[1]);
+	crc(PromotionFlash[0]); crc(PromotionFlash[1]);
+	crc(VeteranAbilities[ABILITY_PROTECTED_DRIVER]); crc(EliteAbilities[ABILITY_PROTECTED_DRIVER]);
 	crc(CloakDeployed);
 	crc(CloakPowered);
 	crc(IsCloakStop);
@@ -1585,6 +1645,9 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(Cost);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(ParachuteAnim ? int(ParachuteAnim->HeapID) : -1);
+	crc(EMPSparkles ? int(EMPSparkles->HeapID) : -1);
+	crc(EMPModifier); crc(EMPThreshold); crc(int(ImmuneToEMP)); crc(HasEMPSparkles);
+	crc(VeteranAbilities[ABILITY_EMP_IMMUNE]); crc(EliteAbilities[ABILITY_EMP_IMMUNE]);
 	crc(Harvest.LongScan);
 	crc(Harvest.ShortScan);
 	crc(Harvest.ScanCorrection);
@@ -1602,6 +1665,13 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ProductionRules.CRC(crc);
 	InitialPayload.CRC(crc);
+	Operators.CRC(crc);
+	crc(AnyOperator); crc(CanDrive); crc(CanBeDriven);
+	crc(HijackerAllowed); crc(HijackerOneTime); crc(HijackerBreakMindControl);
+	crc(HijackerKillPilots); crc(HijackerEnterSound); crc(HijackerLeaveSound);
+	Conversion.CRC(crc);
+	crc(TurretROT);
+	crc(DeployDir);
 #endif
 	crc(Prerequisite.Count());
 	crc(PrerequisiteOverride.Count());
@@ -1851,7 +1921,10 @@ void TechnoTypeClass::Detach(AbstractClass const *target, bool all)
 	BASECLASS::Detach(target, all);
 	if (all && target) ProductionRules.Detach(target);
 	if (all && target) InitialPayload.Detach(target);
+	if (all && target && Operators.Any()) Operators.DetachType(*target);
+	if (all && target) Conversion.Detach(target);
 	if (all && target == Requirements.ReversedAs) Requirements.ReversedAs = nullptr;
 	if (all && target == ParachuteAnim) ParachuteAnim = nullptr;
+	if (all && target == EMPSparkles) EMPSparkles = nullptr;
 }
 #endif

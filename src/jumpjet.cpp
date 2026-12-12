@@ -599,9 +599,16 @@ void JumpjetLocomotionClass::Process_Descent(void)
 
 	FootClass * foot = LinkedTo;
 	if (foot != NULL && foot->Fetch_RTTI() == RTTI_UNIT && ((UnitClass *)foot)->Class->IsSimpleDeployer && !LinkedTo->IsAttackedByLocomotor) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (foot->TClass->DeployingAnim) {
+			const DirType face(static_cast<Dir256>(foot->TClass->Deploy_Direction(Rule->DeployDir)));
+			if (Facing.Desired() != face) Facing.Set_Desired(face);
+		}
+#else
 		if (Facing.Current() != DirType((Dir256)Rule->DeployDir)) {
 			Facing.Set_Desired(DirType((Dir256)Rule->DeployDir));
 		}
+#endif
 	}
 
 	FlightLevel = 0;

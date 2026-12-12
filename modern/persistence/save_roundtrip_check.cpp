@@ -296,7 +296,7 @@ void CheckProductionLoad(const SaveFixture &file)
     Swizzler.Here_I_Am(id, &actual);
     Swizzler.Swizzle(&slot);
 
-    Require(Save(file, SaveFormat::Version, 0x64000013U, false, false, savedType) == S_OK,
+    Require(Save(file, SaveFormat::Version, 0x64000014U, false, false, savedType) == S_OK,
         "publish previous layout with an otherwise valid stream");
     Require(!Load_Game(file.name.c_str()) && early.active && !early.paused && !early.finished &&
         early.type == 0 && early.objectReads == 0, "reject previous layout before touching the active game");
@@ -412,7 +412,7 @@ int wmain(int argc, wchar_t **argv)
         Require(Load(file.path, preserved, reads) == S_OK, "aborted save preserves published file");
         CheckGraph(preserved);
         for (auto [version, layout] : {std::pair{1, 178328U}, std::pair{2, 0x64000001U},
-                 std::pair{2, 0x64000013U}, std::pair{3, SaveFormat::Layout}}) {
+                 std::pair{2, 0x64000014U}, std::pair{3, SaveFormat::Layout}}) {
             Require(Save(file, version, layout) == S_OK, "publish incompatible fixture");
             Graph rejected;
             Require(Load(file.path, rejected, reads) == STG_E_OLDFORMAT && reads == 0, "reject incompatible metadata before object reads");

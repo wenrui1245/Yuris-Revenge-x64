@@ -7,6 +7,9 @@
 #include "always.h"
 #include "geometry.h"
 #include "infantry.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_hijack.h"
+#endif
 #include "_bench.h"
 #include "_keyboar.h"
 #include "_convert.h"
@@ -642,6 +645,19 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 	if (why == PCP_END) {
 		BuildingClass * building;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Mission == MISSION_CAPTURE && NavCom && (Class->IsVehicleThief || Class->CanDrive) &&
+			(NavCom->Fetch_RTTI() == RTTI_UNIT || NavCom->Fetch_RTTI() == RTTI_AIRCRAFT)) {
+			auto &target = *static_cast<TechnoClass *>(NavCom);
+			if (target.PositionCell == PositionCell && target.IsOnBridge == IsOnBridge) {
+				if (!AresHijack::Enter(*this, target)) {
+					Assign_Destination(nullptr, true);
+					Scatter(target.Center_Coord(), true, false);
+				}
+				return;
+			}
+		}
+#endif
 		if (Mission == MISSION_CAPTURE && (Class->Assaulter || Class->Occupier) && NavCom != NULL && NavCom->Fetch_RTTI() == RTTI_BUILDING) {
 			building = (BuildingClass *)NavCom;
 			if (building == cellptr->Cell_Building()) {
@@ -1581,7 +1597,12 @@ MoveType InfantryClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir
 				return(MOVE_NO);
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (NavCom == obj && Get_Mission() == MISSION_CAPTURE && obj->Is_Techno() &&
+				AresHijack::Query(*this, *static_cast<TechnoClass *>(obj)) != AresHijack::Action::None) {
+#else
 			if (Class->IsVehicleThief && obj->IsStrange() && NavCom == obj && !obj->Techno_Type_Class()->IsTrain) {
+#endif
 				return(MOVE_OK);
 			}
 
@@ -2341,6 +2362,12 @@ not_engineer_building:
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if ((Class->IsVehicleThief || Class->CanDrive) && House->Is_Player_Control() && !control && object->Is_Techno()) {
+		auto &target = *static_cast<TechnoClass const *>(object);
+		if (AresHijack::Query(*this, target) != AresHijack::Action::None) return ACTION_CAPTURE;
+	}
+#else
 	if (House->Is_Player_Control() && Class->IsVehicleThief && object->IsStrange()) {
 		if (object->Techno_Type_Class()->IsTrain) {
 			return(ACTION_SELECT);
@@ -2352,6 +2379,7 @@ not_engineer_building:
 			return(ACTION_CAPTURE);
 		}
 	}
+#endif
 
 	if (object->Fetch_RTTI() == RTTI_BUILDING && House->Is_Ally(object) && House->Is_Player_Control() && !object->IsBeingWarpedOut() && ((BuildingClass const *)object)->Class->IsHospital && !control) {
 		if (Strength < Class->MaxStrength) {
@@ -3040,6 +3068,21 @@ bool InfantryClass::Edge_Of_World_AI(void)
 // FUNCTION: GAMEMD 0x005202F0
 bool InfantryClass::Theft_AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->IsVehicleThief || Class->CanDrive) {
+		if (!NavCom || Get_Mission() != MISSION_CAPTURE) return false;
+		if (NavCom->Fetch_RTTI() != RTTI_UNIT && NavCom->Fetch_RTTI() != RTTI_AIRCRAFT) return false;
+		auto *target = static_cast<TechnoClass *>(NavCom);
+		if (IsOnBridge == target->IsOnBridge && Center_Coord().Distance_To(target->Center_Coord()) < CELL_LEPTON / 2) {
+			if (AresHijack::Enter(*this, *target)) return true;
+			Assign_Destination(nullptr, true);
+			Scatter(target->Center_Coord(), true, false);
+		} else if (Locomotion != nullptr && target->Distance(Coord(Locomotion->Destination())) > CELL_LEPTON / 2) {
+			Assign_Destination(target);
+		}
+		return false;
+	}
+#endif
 	if (!Class->IsThief) return(false);
 	if (NavCom == NULL) return(false);
 	if (NavCom->Fetch_RTTI() != RTTI_UNIT) return(false);

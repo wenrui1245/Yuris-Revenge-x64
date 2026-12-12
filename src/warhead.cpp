@@ -24,6 +24,7 @@
 #include "vanimtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "house.h"
+#include "game/ares_emp.h"
 #include "scenario.h"
 #include "techno.h"
 #include "techtype.h"
@@ -130,7 +131,9 @@ WarheadTypeClass::WarheadTypeClass(char const * ininame) :
 	AffectsOwner(-1),
 	AllowZeroDamage(false), Malicious(true), PreventScatter(false), SuppressUnitLost(false),
 	EffectsRequireDamage(false), EffectsRequireVerses(true),
+	KillDriver(false), RemoveDriverVeterancy(false), DriverChance(1.0), DriverBelow(1.0), DriverOwner(DriverHouse::Special),
 	FlashDuration(0), SonarDuration(0), DisableWeaponsDuration(0),
+	EMPDuration(0), EMPCap(-1), EMPSparkles(nullptr), HasEMPSparkles(false),
 	DamageAirThreshold(0), MaxAffect(-1),
 #endif
 	Bullets(false),
@@ -279,9 +282,22 @@ bool WarheadTypeClass::Read_INI(CCINIClass & ini)
 		PreventScatter = ini.Get_Bool(Name(), "PreventScatter", PreventScatter);
 		SuppressUnitLost = ini.Get_Bool(Name(), "UnitLost.Suppress", SuppressUnitLost);
 		EffectsRequireDamage = ini.Get_Bool(Name(), "EffectsRequireDamage", EffectsRequireDamage);
+		KillDriver = ini.Get_Bool(Name(), "KillDriver", KillDriver);
+		RemoveDriverVeterancy = ini.Get_Bool(Name(), "KillDriver.RemoveVeterancy", RemoveDriverVeterancy);
+		DriverChance = ini.Get_Float(Name(), "KillDriver.Chance", DriverChance);
+		DriverBelow = ini.Get_Float(Name(), "KillDriver.KillBelowPercent", DriverBelow);
+		char driverOwner[32];
+		if (ini.Get_String(Name(), "KillDriver.Owner", "", driverOwner, sizeof(driverOwner))) {
+			if (!_stricmp(driverOwner, "neutral")) DriverOwner = DriverHouse::Neutral;
+			else if (!_stricmp(driverOwner, "civilian")) DriverOwner = DriverHouse::Civilian;
+			else DriverOwner = DriverHouse::Special;
+		}
 		EffectsRequireVerses = ini.Get_Bool(Name(), "EffectsRequireVerses", EffectsRequireVerses);
 		FlashDuration = ini.Get_Int(Name(), "Flash.Duration", FlashDuration);
 		SonarDuration = ini.Get_Int(Name(), "Sonar.Duration", SonarDuration);
+		EMPDuration = ini.Get_Int(Name(), "EMP.Duration", EMPDuration);
+		EMPCap = ini.Get_Int(Name(), "EMP.Cap", EMPCap);
+		AresEMP::ReadSparkles(ini, Name(), EMPSparkles, HasEMPSparkles);
 		DisableWeaponsDuration = ini.Get_Int(Name(), "DisableWeapons.Duration", DisableWeaponsDuration);
 		DamageAirThreshold = ini.Get_Int(Name(), "DamageAirThreshold", DamageAirThreshold);
 		MaxAffect = ini.Get_Int(Name(), "CellSpread.MaxAffect", MaxAffect);
@@ -378,7 +394,9 @@ void WarheadTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(AffectsAllies); crc(AffectsEnemies); crc((int)AffectsOwner);
 	crc(AllowZeroDamage); crc(Malicious); crc(PreventScatter); crc(SuppressUnitLost);
 	crc(EffectsRequireDamage); crc(EffectsRequireVerses);
+	crc(KillDriver); crc(RemoveDriverVeterancy); crc(DriverChance); crc(DriverBelow); crc((int)DriverOwner);
 	crc(FlashDuration); crc(SonarDuration); crc(DisableWeaponsDuration);
+	crc(EMPDuration); crc(EMPCap); crc(HasEMPSparkles); crc(EMPSparkles ? int(EMPSparkles->HeapID) : -1);
 	crc(DamageAirThreshold); crc(MaxAffect);
 #endif
 	crc(IsWallDestroyer);
@@ -464,6 +482,9 @@ HRESULT STDMETHODCALLTYPE WarheadTypeClass::Load(IStream * stream)
 			Swizzle_Pointer(&DebrisTypes[j]);
 		}
 		Swizzle_Pointer(&Particle);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&EMPSparkles);
+#endif
 
 		result = S_OK;
 	}
@@ -501,6 +522,9 @@ void WarheadTypeClass::Detach(AbstractClass const * target, bool all)
 	if (target == (AbstractClass *)Particle) {
 		Particle = NULL;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (target == EMPSparkles) EMPSparkles = nullptr;
+#endif
 	ExplosionSet.Delete((AnimTypeClass *)target);
 }
 

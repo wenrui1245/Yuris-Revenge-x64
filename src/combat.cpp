@@ -27,6 +27,7 @@
 #include "mouse.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/cell_spread.h"
+#include "game/ares_emp.h"
 #endif
 #include "overtype.h"
 #include "ovrlight.h"
@@ -133,7 +134,7 @@ int __fastcall Explosion_Damage(
 	int i;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!warhead || (!strength && !warhead->AllowZeroDamage) || Scen->Special.IsInert) {
+	if (!warhead || (!strength && !warhead->AllowZeroDamage && !warhead->EMPDuration) || Scen->Special.IsInert) {
 #else
 	if (!strength || Scen->Special.IsInert || warhead == 0) {
 #endif
@@ -239,7 +240,11 @@ int __fastcall Explosion_Damage(
 #endif
 		cptr = &Map[tcell];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if ((strength || warhead->AllowZeroDamage) && cptr->Overlay != -1) {
+#else
 		if (cptr->Overlay != -1) {
+#endif
 			OverlayTypeClass *overlay = OverlayTypes[cptr->Overlay];
 
 			if (overlay->IsChainReaction &&
@@ -350,6 +355,13 @@ int __fastcall Explosion_Damage(
 					object->IsDown &&
 					!object->IsInLimbo &&
 					distance <= range) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (warhead->EMPDuration && object->Is_Techno() && groups.FirstPulse(object, warhead->MaxAffect)) {
+						hit = true;
+						if (AresEMP::Apply(*static_cast<TechnoClass*>(object), *warhead, source, house)) continue;
+					}
+					if (!strength && !warhead->AllowZeroDamage) continue;
+#endif
 					int damage = strength;
 					object->Take_Damage(
 						damage, distance, warhead,
@@ -372,6 +384,9 @@ int __fastcall Explosion_Damage(
 		return 2;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!strength && !warhead->AllowZeroDamage) return hit ? 0 : 1;
+#endif
 	double force =
 		strength * 0.01 < 4.0 ? strength * 0.01 : 4.0;
 

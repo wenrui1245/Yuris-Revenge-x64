@@ -2658,6 +2658,7 @@ crate_money:
 							Distance(Cell_Coord(), obj->Center_Coord()) < Rule->CrateRadius) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						if (!obj->Techno_Type_Class()->CloakAllowed) continue;
+						static_cast<TechnoClass *>(obj)->CrateCloakable = true;
 #endif
 						((TechnoClass *)obj)->IsCloakable = true;
 					}

@@ -2571,6 +2571,8 @@ void FootClass::AI(void)
 		IsIdle = false;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto const &conversion = Techno_Type_Class()->Conversion;
+		if (conversion.Water || conversion.Land) Ares_Convert_Terrain(*this);
 		if ((Rule->TiberiumDamageEnabled || Rule->TiberiumHealEnabled) && !IsInLimbo && AresOre::Tick(*this)) return;
 #endif
 		if (Frame % Rule->RadApplicationDelay == 0 && !Techno_Type_Class()->ImmuneToRadiation && !In_Air() && !IsInLimbo) {

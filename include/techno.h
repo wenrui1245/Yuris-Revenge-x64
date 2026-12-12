@@ -111,6 +111,7 @@ class TechnoClass : public RadioClass
 		bool InAir;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		bool InitialPayloadApplied;
+		bool CrateCloakable;
 #endif
 		int CurrentWeaponNumber;
 		int CurrentRanking;
@@ -160,7 +161,7 @@ class TechnoClass : public RadioClass
 		CDTimerClass<FrameTimerClass> CloakDelay;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		CDTimerClass<FrameTimerClass> SonarLock, WeaponLock;
-		void Apply_Hit_Effects(WarheadTypeClass const& wh, bool dealtDamage, bool healing);
+		void Apply_Hit_Effects(WarheadTypeClass const& wh, bool dealtDamage, bool healing, TechnoClass* source = nullptr);
 #endif
 
 		float WarpFactor;
@@ -226,6 +227,11 @@ class TechnoClass : public RadioClass
 		float RockingForwardsPerFrame;
 
 		InfantryType EnteredByInfType;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		HouseClass *HijackerHouse;
+		int HijackerHealth;
+		float HijackerVeterancy;
+#endif
 
 		StorageClass Storage;
 		unsigned unknown_34C;
@@ -248,6 +254,7 @@ class TechnoClass : public RadioClass
 		bool CountedAsOwned;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		bool BountyAwarded;
+		bool DriverKilled;
 #endif
 
 		bool IsSinking;
@@ -323,6 +330,10 @@ class TechnoClass : public RadioClass
 		unsigned unknown_4FC;
 		TechnoClass * QueueUpToEnter;
 		unsigned EMPLockRemaining;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AnimClass * EMPAnim;
+		bool EMPDeactivated, EMPWasHarvesting;
+#endif
 		unsigned ThreatPosed;
 		bool ShouldLoseTargetNow;
 		RadBeam * FiringRadBeam;

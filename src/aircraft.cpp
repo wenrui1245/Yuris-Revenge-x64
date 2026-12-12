@@ -7,6 +7,9 @@
 #include "always.h"
 #include <math.h>
 #include "aircraft.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_hijack.h"
+#endif
 #include "_map.h"
 #include "_rtti.h"
 #include "_rules.h"
@@ -176,7 +179,11 @@ void AircraftClass::Init(void)
 			Veterancy.Set_Veteran(true);
 		}
 		PrimaryFacing.Set_ROT(Class->ROT);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		SecondaryFacing.Set_ROT(Class->Turret_Rate());
+#else
 		SecondaryFacing.Set_ROT(Class->ROT);
+#endif
 		SecondaryFacing.Set(PrimaryFacing.Current());
 		Set_Height_AGL(Class->GetFlightLevel());
 		Ammo = (Class->InitialAmmo == -1) ? Class->MaxAmmo : Class->InitialAmmo;
@@ -931,11 +938,15 @@ BulletClass * AircraftClass::Fire_At(AbstractClass * target, int which)
 // FUNCTION: GAMEMD 0x004165C0
 ResultType AircraftClass::Take_Damage(int & damage, int distance, WarheadTypeClass const * warhead, TechnoClass * source, bool forced, bool no_crew, HouseClass * source_house)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool select = IsSelected && House->Is_Player_Control();
+#endif
 	ResultType res = BASECLASS::Take_Damage(damage, distance, warhead, source, forced, no_crew, source_house);
 
 	switch (res) {
 		case RESULT_DESTROYED:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			AresHijack::Escape(*this, forced, select);
 			if (!warhead || !warhead->SuppressUnitLost) Death_Announcement(NULL);
 #else
 			Death_Announcement(NULL);

@@ -9,6 +9,7 @@
 #include "game/ares_requirements.h"
 #include "game/ares_bounty.h"
 #include "game/ares_armor.h"
+#include "mission.hh"
 #endif
 #include "face.h"
 #include "rgb.h"
@@ -510,6 +511,9 @@ class RulesClass
 		AnimTypeClass const * LargeFire;
 		InfantryTypeClass const * Paratrooper;
 		int EliteFlashTimer;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int VeteranFlashTimer;
+#endif
 		int ChronoDelay;
 		int ChronoReinfDelay;
 		int ChronoDistanceFactor;
@@ -791,6 +795,7 @@ class RulesClass
 		int MaxDamage;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		bool DamageAirConsiderBridges;
+		MissionType EMPAIRecoverMission;
 #endif
 		int RepairStep;
 		double RepairPercent;

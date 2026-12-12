@@ -282,7 +282,11 @@ BuildingClass * ObjectTypeClass::Who_Can_Build_Me(bool intheory, bool needsnopow
 
 		if (!building->IsInLimbo &&
 			building->Class->ToBuild == RTTI &&
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			(!needsnopower || (building->IsOn && !building->EMPLockRemaining)) &&
+#else
 			(!needsnopower || building->IsOn) &&
+#endif
 			building->Mission != MISSION_DECONSTRUCTION && building->MissionQueue != MISSION_DECONSTRUCTION &&
 			(!legal || building->House->Can_Build(this, true, true) > 0) &&
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

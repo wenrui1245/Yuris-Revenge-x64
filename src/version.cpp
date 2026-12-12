@@ -243,7 +243,13 @@ static const char *AbilityName[ABILITY_COUNT] = {
 	"C4",
 	"TIBERIUM_HEAL",
 	"GUARD_AREA",
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	"CRUSHER",
+	"EMPIMMUNE",
+	"PROTECTED_DRIVER"
+#else
 	"CRUSHER"
+#endif
 };
 
 // FUNCTION: GAMEMD 0x0074FEF0

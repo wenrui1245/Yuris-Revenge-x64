@@ -76,6 +76,7 @@ class HouseTypeClass : public AbstractTypeClass
 		bool HasStartingUnits, StartWithConstructionYard;
 		int ListIndex, RandomWeight, AIRandomWeight;
 		bool GivesBounty;
+		signed char CanBeDriven; // -1 inherits MultiplayPassive, including later map overrides
 		char MenuStatus[64], FlagFile[128];
 		static int Pick_Country(bool ai);
 		static int Menu_Countries(HouseTypeClass *(&items)[16]);

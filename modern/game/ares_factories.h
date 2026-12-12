@@ -21,6 +21,8 @@ struct Mask {
     void Read(CCINIClass const &ini, char const *section, char const *key, bool mixed, bool cloneSource = false);
     void Detach(int id);
     bool Contains(int id) const;
+    void DetachType(AbstractClass const &type);
+    bool ContainsType(AbstractClass const &type) const;
     bool Any() const { return Words.Count() != 0; }
     void CRC(CRCEngine &crc) const;
 };

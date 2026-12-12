@@ -488,6 +488,9 @@ RulesClass::RulesClass(void) :
 	LargeFire(NULL),
 	Paratrooper(NULL),
 	EliteFlashTimer(100),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	VeteranFlashTimer(0),
+#endif
 	ChronoDelay(60),
 	ChronoReinfDelay(60),
 	ChronoDistanceFactor(32),
@@ -760,7 +763,7 @@ RulesClass::RulesClass(void) :
 	MinDamage(1),
 	MaxDamage(1000),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	DamageAirConsiderBridges(false),
+	DamageAirConsiderBridges(false), EMPAIRecoverMission(MISSION_HUNT),
 #endif
 	RepairStep(5),
 	RepairPercent(0.25),
@@ -1090,6 +1093,9 @@ bool RulesClass::Audio_Visual_Rules(CCINIClass const & ini)
 		DetailMinFrameRateMovie = ini.Get_Int(AUDIOVISUAL, "DetailMinFrameRateMovie", DetailMinFrameRateMovie);
 		DetailBufferZoneWidth = ini.Get_Int(AUDIOVISUAL, "DetailBufferZoneWidth", DetailBufferZoneWidth);
 		PoseDir = (Dir256)ini.Get_Int(AUDIOVISUAL, "PoseDir", PoseDir);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!ini.Is_Present("General", "DeployDir"))
+#endif
 		DeployDir = ini.Get_Int(AUDIOVISUAL, "DeployDir", DeployDir >> 5) << 5;
 		DropPodPuff = TGet_Class(ini, AUDIOVISUAL, "DropPodPuff", DropPodPuff);
 		WaypointAnimationSpeed = ini.Get_Int(AUDIOVISUAL, "WaypointAnimationSpeed", WaypointAnimationSpeed);
@@ -1317,6 +1323,9 @@ bool RulesClass::Audio_Visual_Rules(CCINIClass const & ini)
 		Smoke1 = TGet_Class(ini, AUDIOVISUAL, "Smoke", Smoke1);
 		Smoke_ = TGet_Class(ini, AUDIOVISUAL, "Smoke", Smoke_);
 		EliteFlashTimer = ini.Get_Int(AUDIOVISUAL, "EliteFlashTimer", EliteFlashTimer);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		VeteranFlashTimer = ini.Get_Int(AUDIOVISUAL, "VeteranFlashTimer", VeteranFlashTimer);
+#endif
 		SmallFire = TGet_Class(ini, AUDIOVISUAL, "SmallFire", SmallFire);
 		LargeFire = TGet_Class(ini, AUDIOVISUAL, "LargeFire", LargeFire);
 		IsAllyReveal = ini.Get_Bool(AUDIOVISUAL, "AllyReveal", IsAllyReveal);
@@ -1496,6 +1505,13 @@ bool RulesClass::Combat_Damage(CCINIClass const & ini)
 		ExplosionSpread = ini.Get_Float(COMBATDAMAGE, "ExpSpread", ExplosionSpread);
 		SupressRadius = ini.Get_Lepton(COMBATDAMAGE, "FireSupress", SupressRadius);
 		HomingScatter = ini.Get_Lepton(COMBATDAMAGE, "HomingScatter", HomingScatter);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		char recovery[64];
+		if (ini.Get_String(COMBATDAMAGE, "EMPAIRecoverMission", "", recovery, sizeof(recovery))) {
+			auto mission = MissionClass::Mission_From_Name(recovery);
+			if (mission != MISSION_NONE) EMPAIRecoverMission = mission;
+		}
+#endif
 		MaxDamage = ini.Get_Int(COMBATDAMAGE, "MaxDamage", MaxDamage);
 		MinDamage = ini.Get_Int(COMBATDAMAGE, "MinDamage", MinDamage);
 		IsExplosiveHarvester = ini.Get_Bool(COMBATDAMAGE, "TiberiumExplosive", IsExplosiveHarvester);
@@ -1613,6 +1629,8 @@ bool RulesClass::Read_ColorAdd(CCINIClass const & ini)
 bool RulesClass::General(CCINIClass const & ini)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int deployFacing = ini.Get_Int("General", "DeployDir", DeployDir >> 5);
+	if (deployFacing >= 0 && deployFacing < 8) DeployDir = deployFacing * 32;
 	char controls[128];
 	char label[sizeof(SilosNeededMessage)];
 	if (ini.Get_String("General", "Message.SilosNeeded", "", label, sizeof(label)))

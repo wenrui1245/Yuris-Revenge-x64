@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 Yuri's Revenge x64 contributors
+#include "always.h"
+#include "geometry.h"
+#include "ares_status.h"
+#include "ares_hijack.h"
+#include "ares_conversion.h"
+#include "globals.h"
+#include "_rules.h"
+#include "rules.h"
+#include "aircraft.h"
+#include "airctype.h"
+#include "capmgr.h"
+#include "anim.h"
+#include "building.h"
+#include "builtype.h"
+#include "cell.h"
+#include "house.h"
+#include "houstype.h"
+#include "scenario.h"
+#include "side.h"
+#include "slavemgr.h"
+#include "team.h"
+#include "voc.h"
+#include "vox.h"
+#include "warhead.h"
+
+namespace AresStatus {
+void Promotion(TechnoClass &object, bool silent)
+{
+    const int rank = object.Veterancy.Remaining_Levels();
+    const int previous = object.CurrentRanking;
+    if (previous == rank) return;
+    object.CurrentRanking = rank;
+    if (previous < 0) return;
+    auto const *type = object.Techno_Type_Class();
+    if (!type) return;
+    if (type->PromotePassengers) {
+        for (auto *p = object.Cargo.Attached_Object(); p;) {
+            auto *next = p->Next && p->Next->Is_Foot() ? static_cast<FootClass *>(p->Next) : nullptr;
+            if (p->Techno_Type_Class()->IsTrainable) {
+                if (p->CurrentRanking < 0) p->CurrentRanking = p->Veterancy.Remaining_Levels();
+                p->Veterancy = object.Veterancy;
+                Promotion(*p, true);
+            }
+            p = next;
+        }
+    }
+    if (rank >= previous || rank < 0 || rank > 1) return;
+    if (!silent) {
+        const int flash = type->PromotionFlash[rank];
+        object.Flashing.FlashCount = flash >= 0 ? flash : rank ? Rule->VeteranFlashTimer : Rule->EliteFlashTimer;
+        if (object.House && object.House->Is_Player_Control()) {
+            const int sound = type->PromotionSounds[rank] == -2 ?
+                (rank ? Rule->UpgradeVeteranSound : Rule->UpgradeEliteSound) : type->PromotionSounds[rank];
+            if (sound >= 0) VocClass::PlayAt(sound, object.Transporter ? object.Transporter->PositionCoord : object.PositionCoord);
+            const int voice = type->PromotionVoices[rank];
+            if (voice == -2) VoxClass::Play("EVA_UnitPromoted");
+            else if (voice >= 0) VoxClass::PlayIndex(voice);
+        }
+    }
+    Ares_Convert_Promotion(object);
+    // Experience offsets can change the final rank. Do not chain promotions next tick.
+    object.CurrentRanking = object.Veterancy.Remaining_Levels();
+}
+
+static HouseClass *Recipient(WarheadTypeClass::DriverHouse kind)
+{
+    using Kind = WarheadTypeClass::DriverHouse;
+    const int side = kind == Kind::Civilian ? (int)SideClass::From_Name("Civilian") : -1;
+    HouseClass *fallback = nullptr;
+    for (int i = 0; i < Houses.Count(); ++i) {
+        auto *h = Houses[i];
+        if (!h || !h->Class) continue;
+        if (!_stricmp(h->Class->IniName, "Special")) {
+            if (kind == Kind::Special) return h;
+            fallback = h;
+        }
+        if (kind == Kind::Neutral && !_stricmp(h->Class->IniName, "Neutral")) return h;
+        if (kind == Kind::Civilian && side >= 0 && h->Class->Side == side) return h;
+    }
+    return fallback;
+}
+
+static void Evacuate(FootClass &vehicle, TechnoClass *source)
+{
+    const auto &type = *vehicle.Techno_Type_Class();
+    bool driver = AresHijack::RequiresOperator(type);
+    while (vehicle.Cargo.Is_Something_Attached()) {
+        auto *p = vehicle.RemoveFirstPassenger();
+        if (!p) break;
+        p->Transporter = nullptr;
+        if (type.OpenTopped) vehicle.ExitedOpenTopped(p);
+        if (driver && AresHijack::IsOperator(type, *p->Techno_Type_Class())) {
+            driver = false;
+        } else {
+            const bool airborne = vehicle.Get_Height_AGL() > LEVEL_LEPTON_H * 2;
+            p->IsOnBridge = vehicle.IsOnBridge;
+            const auto pos = vehicle.PositionCoord;
+            ++ScenarioInit;
+            const bool released = airborne ? p->Paradrop(pos) : p->Unlimbo(pos, DIR_N);
+            --ScenarioInit;
+            if (released) {
+                if (!p->IsActive) continue;
+                p->Assign_Target(nullptr);
+                if (!airborne) p->Scatter(COORD_NONE, true);
+                p->QueueMission(MISSION_GUARD, true);
+                continue;
+            }
+        }
+        p->RegisterDestruction(source);
+        p->Delete_Me();
+    }
+}
+
+static bool Transfer(TechnoClass &object, WarheadTypeClass const *effect, TechnoClass *source, HouseClass *owner)
+{
+    const auto kind = object.Fetch_RTTI();
+    if ((kind != RTTI_UNIT && kind != RTTI_AIRCRAFT) || !object.House || !object.IsActive ||
+        object.IsInLimbo || object.Strength <= 0 || object.DriverKilled || object.IsSinking ||
+        object.IsCrashing || object.IsBeingWarpedOut() || object.IsIronCurtained()) return false;
+    auto &vehicle = static_cast<FootClass &>(object);
+    const auto *type = object.Techno_Type_Class();
+    if (!type || type->MaxStrength <= 0 || type->Organic || type->Natural || object.Has_Ability(ABILITY_PROTECTED_DRIVER)) return false;
+    if (kind == RTTI_AIRCRAFT && (static_cast<AircraftTypeClass const *>(type)->IsAirportBound || type->Dock.Count())) return false;
+    if (object.IsTethered && kind == RTTI_UNIT) {
+        auto *link = object.FUN_0065AD30(0);
+        if (link && link->Fetch_RTTI() == RTTI_BUILDING && static_cast<BuildingClass *>(link)->Class->IsWeaponsFactory) return false;
+    }
+    const double health = object.Get_Health_Ratio();
+    const double limit = type->DriverMinHealth >= 0 ? type->DriverMinHealth : type->ProtectedDriver ? 0.0 : 1.0;
+    if (health > limit || (effect && (health > effect->DriverBelow || effect->DriverChance <= 0))) return false;
+    if (effect) owner = Recipient(effect->DriverOwner);
+    if (!owner || owner == object.House) return false;
+    if (effect && effect->DriverChance < 1.0 && Scen->RandomNumber(1, 1000000) > effect->DriverChance * 1000000) return false;
+
+    if (object.MindControlledBy && object.MindControlledBy->CaptureManager)
+        object.MindControlledBy->CaptureManager->FreeUnit(&object);
+    if (object.CaptureManager) object.CaptureManager->FreeAll();
+    object.MindControlledBy = nullptr;
+    if (object.MindControlRingAnim) {
+        object.MindControlRingAnim->Delete_Me();
+        object.MindControlRingAnim = nullptr;
+    }
+    object.MindControlledByHouse = nullptr;
+    object.MindControlledByAUnit = false;
+    vehicle.Remove_From_Team();
+    Evacuate(vehicle, source);
+    // Captured would otherwise transfer the linked slaves before releasing them.
+    if (object.SlaveManager) {
+        object.SlaveManager->Killed(source);
+        object.SlaveManager->SetOwner(&object);
+    }
+    if (object.House != owner && !object.Captured(owner, true)) return false;
+    if (!object.IsActive) return false;
+    AresHijack::Clear(object);
+    if (effect && effect->RemoveDriverVeterancy) {
+        object.Veterancy.Experience = 0;
+        object.CurrentRanking = object.Veterancy.Remaining_Levels();
+    }
+    object.DriverKilled = owner->Class->IsMultiplayPassive;
+    if (object.DriverKilled) {
+        if (!object.Deactivated && vehicle.Locomotion != nullptr) object.Deactivate();
+        object.QueueMission(MISSION_HARMLESS, true);
+    }
+    return true;
+}
+
+bool Neutralize(TechnoClass &object, WarheadTypeClass const &effect, TechnoClass *source)
+{
+    return effect.KillDriver && Transfer(object, &effect, source, nullptr);
+}
+
+void TeamAction(FootClass *member, int action, int duration)
+{
+    if ((action == 69 || action == 70) && duration < 0) return;
+    auto *owner = action == 66 && member ? Recipient(WarheadTypeClass::DriverHouse::Special) : nullptr;
+    if (action == 66 && !owner) return;
+    while (member) {
+        auto *next = member->Member; // Losing a driver can detach this member.
+        if (action == 66) Transfer(*member, nullptr, nullptr, owner);
+        else if (action == 68) Ares_Convert_Script(*member);
+        else if (action == 69 || action == 70) {
+            auto &timer = action == 69 ? member->SonarLock : member->WeaponLock;
+            if (!duration || duration > (int)timer) timer = duration;
+            if (action == 69 && duration && (member->Cloak == CLOAKED || member->Cloak == CLOAKING))
+                member->Do_Uncloak();
+        }
+        member = next;
+    }
+}
+}

@@ -255,7 +255,7 @@ FILE* Trace()
         const DWORD length = GetEnvironmentVariableW(L"YR_X64_GPU_SPRITE_TRACE", path, 1024);
         FILE* file = nullptr;
         if (length && length < 1024 && _wfopen_s(&file, path, L"wt") == 0) {
-            std::fputs("mode,draws,pixels,cpu_us,lit,shadow,foreground,foreground_lit,spotlight,terrain,voxel,blend,spark,glyph,indexed\n", file);
+            std::fputs("mode,draws,pixels,cpu_us,lit,shadow,foreground,foreground_lit,spotlight,terrain,voxel,blend,spark,glyph,indexed,solid\n", file);
         }
         return std::unique_ptr<FILE, decltype(&std::fclose)>{file, &std::fclose};
     }();
@@ -400,12 +400,21 @@ void Decode_Row(const SpriteRasterCommand& command, const SpriteRasterRow& row,
 
 bool Is_Color_Mask(SceneRasterMode mode)
 {
-    return mode == SceneRasterMode::Spotlight || mode == SceneRasterMode::GlyphMask;
+    return mode == SceneRasterMode::Spotlight || mode == SceneRasterMode::GlyphMask || mode == SceneRasterMode::Solid;
+}
+
+unsigned Row_Index(const SpriteRasterCommand& command, unsigned y)
+{
+    return command.firstRow + (command.mode == SceneRasterMode::Solid ? 0 : y);
 }
 
 void Replay_Mask_Row(unsigned short* dest, unsigned char* bytes, const SpriteRasterRow& row,
     const SpriteRasterCommand& command)
 {
+    if (command.mode == SceneRasterMode::Solid) {
+        std::fill_n(dest, command.width, static_cast<unsigned short>(command.tint));
+        return;
+    }
     auto* mask = bytes + row.rleOffset;
     if (command.mode == SceneRasterMode::Spotlight) {
         Brighten_Color_565(mask, dest, command.width, command.width * sizeof(*dest), command.width, 1);
@@ -426,7 +435,7 @@ void Replay_Mask(Surface& surface, const Rect& bounds, const SpriteRasterCommand
     auto* bytes = reinterpret_cast<unsigned char*>(batch.bytes.data());
     const int pitch = surface.Stride() / sizeof(*pixels);
     for (int y = 0; y < bounds.Height; ++y) {
-        Replay_Mask_Row(pixels + y * pitch, bytes, batch.rows[command.firstRow + y], command);
+        Replay_Mask_Row(pixels + y * pitch, bytes, batch.rows[Row_Index(command, y)], command);
     }
     surface.Unlock();
 }
@@ -544,7 +553,7 @@ void Replay_Published(unsigned short* pixels, int pitch)
             const auto row = static_cast<std::size_t>(command.y + y);
             const auto offset = row * published.width + command.x;
             auto* dest = pixels + row * pitch + command.x;
-            const auto& data = published.rows[command.firstRow + y];
+            const auto& data = published.rows[Row_Index(command, y)];
             if (Is_Color_Mask(command.mode)) {
                 Replay_Mask_Row(dest, bytes, data, command);
                 continue;
@@ -863,7 +872,7 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
         QueryPerformanceCounter(&end);
         QueryPerformanceFrequency(&frequency);
         const double elapsed = 1000000.0 * (end.QuadPart - start.QuadPart) / frequency.QuadPart;
-        std::size_t lit = 0, shadow = 0, spotlight = 0, blend = 0, spark = 0, glyph = 0, indexed = 0;
+        std::size_t lit = 0, shadow = 0, spotlight = 0, blend = 0, spark = 0, glyph = 0, indexed = 0, solid = 0;
         for (const auto& command : published.commands) {
             lit += command.mode == SceneRasterMode::LitSprite;
             shadow += command.mode == SceneRasterMode::ShadowSprite;
@@ -872,11 +881,12 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
             spark += command.mode == SceneRasterMode::Spark;
             glyph += command.mode == SceneRasterMode::GlyphMask;
             indexed += command.mode == SceneRasterMode::IndexedSprite;
+            solid += command.mode == SceneRasterMode::Solid;
         }
         const char* mode = FAILED(result) ? "cpu" : changed ? "gpu" : "gpu_reuse";
-        std::fprintf(file, "%s,%zu,%zu,%.3f,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu\n", mode, count, area, elapsed,
+        std::fprintf(file, "%s,%zu,%zu,%.3f,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu\n", mode, count, area, elapsed,
             lit, shadow, published.foreground, published.foregroundLit,
-            spotlight, published.terrain, published.voxels.size(), blend, spark, glyph, indexed);
+            spotlight, published.terrain, published.voxels.size(), blend, spark, glyph, indexed, solid);
         std::fflush(file);
     }
     if (SUCCEEDED(result)) return true;
@@ -1108,6 +1118,24 @@ bool Can_Queue_Glyphs(const Surface* dest)
 {
     return batch.frameActive && !batch.capturing && Sprites_Enabled() && dest && dest == CompositeSurface &&
         dest->Bytes_Per_Pixel() == 2 && dest->Can_Lock() && DepthBuffer && AlphaBuffer;
+}
+
+bool Try_Queue_Fill(Surface& dest, const Rect& bounds, unsigned short color)
+{
+    if (!Can_Queue_Glyphs(&dest) || bounds.X < 0 || bounds.Y < 0 || !bounds.Is_Valid() ||
+        bounds.Width > dest.Get_Width() - bounds.X || bounds.Height > dest.Get_Height() - bounds.Y) return false;
+    BatchAppend append;
+    try {
+        // Unlike a glyph, a constant color needs no mask or per-row data.
+        batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth});
+        const SpriteRasterCommand command{bounds.X, bounds.Y, bounds.Width, bounds.Height,
+            append.firstRow, 0, 0, 0, color, SceneRasterMode::Solid, 0};
+        batch.pending.push_back({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
+        append.committed = true;
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+    return true;
 }
 
 bool Try_Queue_Glyph(Surface& dest, int x, int y, int width, int height,

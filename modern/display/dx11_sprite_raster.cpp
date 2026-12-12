@@ -56,6 +56,7 @@ static const uint Blend75Mode = 10u;
 static const uint SparkMode = 11u;
 static const uint GlyphMode = 12u;
 static const uint IndexedMode = 13u;
+static const uint SolidMode = 14u;
 
 struct Row {
     uint rleOffset;
@@ -160,12 +161,13 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
         uint end = min(x + uint(command.width), lastX);
         if (row >= uint(command.height) || x >= lastX || end <= firstX) continue;
 
-        const Row data = rows[command.firstRow + row];
+        const Row data = rows[command.firstRow + (command.mode == SolidMode ? 0u : row)];
         if (data.rleOffset > byteCount || data.rleSize > byteCount - data.rleOffset) return;
 
         // Direct RGB565 effects and text preserve depth. A point owns one
         // column, while the light and glyph supply masks at 8 and 1 bpp.
-        if (command.mode == SpotlightMode || command.mode == SparkMode || command.mode == GlyphMode) {
+        if (command.mode == SpotlightMode || command.mode == SparkMode || command.mode == GlyphMode
+            || command.mode == SolidMode) {
             for (uint column = max(x, firstX); column < end; ++column) {
                 uint offset = scanline + column;
                 uint packed = colorDepth[offset];
@@ -176,6 +178,8 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
                     uint3 rgb = (command.tint >> uint3(16, 8, 0)) & 255u;
                     if (alpha < 127u) rgb = (rgb * alpha) >> 7u;
                     color = ((rgb.x >> 3u) << 11u) | ((rgb.y >> 2u) << 5u) | (rgb.z >> 3u);
+                } else if (command.mode == SolidMode) {
+                    color = command.tint;
                 } else if (command.mode == GlyphMode) {
                     uint bit = uint(data.leadSkip) + (column - x);
                     if ((ReadByte(data.rleOffset + (bit >> 3u)) & (128u >> (bit & 7u))) == 0u) continue;
@@ -298,6 +302,7 @@ static_assert(static_cast<unsigned>(SceneRasterMode::Blend75) == 10);
 static_assert(static_cast<unsigned>(SceneRasterMode::Spark) == 11);
 static_assert(static_cast<unsigned>(SceneRasterMode::GlyphMask) == 12);
 static_assert(static_cast<unsigned>(SceneRasterMode::IndexedSprite) == 13);
+static_assert(static_cast<unsigned>(SceneRasterMode::Solid) == 14);
 static_assert(sizeof(SpriteRasterRow) == 28);
 static_assert(sizeof(BatchConstants) == 32);
 
@@ -510,8 +515,15 @@ bool IsValid(const SpriteRasterInput& input)
             || static_cast<unsigned>(command.width) > input.width - command.x
             || static_cast<unsigned>(command.height) > input.height - command.y
             || command.firstRow >= input.rows.size()
-            || static_cast<unsigned>(command.height) > input.rows.size() - command.firstRow
-            || command.mode > SceneRasterMode::IndexedSprite || command.depthWrite > 1) return false;
+            || (command.mode != SceneRasterMode::Solid &&
+                static_cast<unsigned>(command.height) > input.rows.size() - command.firstRow)
+            || command.mode > SceneRasterMode::Solid || command.depthWrite > 1) return false;
+        if (command.mode == SceneRasterMode::Solid) {
+            const auto& row = input.rows[command.firstRow];
+            if (command.voxelSlot != SpriteRasterCommand::NoVoxel || command.depthWrite ||
+                command.tint > 0xffffu || row.rleOffset || row.rleSize) return false;
+            continue;
+        }
         if (Is_Terrain(command.mode) && ((command.depthWrite != 0) != Has_Terrain_Depth(command.mode))) return false;
         const bool isSpotlight = command.mode == SceneRasterMode::Spotlight;
         const bool isGlyph = command.mode == SceneRasterMode::GlyphMask;

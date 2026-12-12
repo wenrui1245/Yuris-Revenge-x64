@@ -542,6 +542,8 @@ bool XSurface::Fill_Rect(Rect const & cliprect, Rect const & fillrect, int color
 	int pitch = Stride();
 
 #if defined(YR_X64_DX11)
+	// An existing lock promises immediate writes to the caller's pixel pointer.
+	if (!Is_Locked() && YR::Display::Try_Queue_Fill(*this, crect, static_cast<unsigned short>(color))) return true;
 	YR::Display::SpriteAccessScope access(this, crect);
 #endif
 	void * buffer = Lock(crect.Top_Left());

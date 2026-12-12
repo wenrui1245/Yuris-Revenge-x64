@@ -188,6 +188,7 @@ bool Is_Sprite_Capture_Active(const Surface* surface);
 bool Try_Queue_Sprite(const SpriteDraw& draw);
 bool Try_Queue_Spark(Surface& dest, int x, int y, int z, int red, int green, int blue);
 bool Can_Queue_Glyphs(const Surface* dest);
+bool Try_Queue_Fill(Surface& dest, const Rect& bounds, unsigned short color);
 bool Try_Queue_Glyph(Surface& dest, int x, int y, int width, int height,
     const unsigned char* mask, int stride, int firstBit, unsigned short color);
 bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,

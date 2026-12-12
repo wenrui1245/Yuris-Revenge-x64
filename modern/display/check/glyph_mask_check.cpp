@@ -15,6 +15,19 @@ constexpr unsigned short Background = 0x39e7, Ink = 0xf81f, Z = 0x1234;
 const Rect Area(0, 0, Width, Height);
 using Pixels = std::array<unsigned short, Width * Height>;
 
+struct ColorSetup : DSurface {
+    static void Set_RGB565()
+    {
+        RedRight = 11;
+        RedLeft = 3;
+        GreenRight = 5;
+        GreenLeft = 2;
+        BlueRight = 0;
+        BlueLeft = 3;
+        PrimaryColorMode = COLORMODE_565;
+    }
+};
+
 // Only 'X' and space exist. The third byte per row is padding, not part of the image.
 struct Font : BitFont {
     unsigned short symbols[128]{};
@@ -120,8 +133,75 @@ bool Render(ID3D11Device& device, ID3D11DeviceContext& context, Surface& visible
     return ok;
 }
 
+bool Verify_Frame(ID3D11Device& device, ID3D11DeviceContext& context, Surface& target,
+    Surface& visible, const Pixels& expected)
+{
+    Pixels actual{}, blank;
+    blank.fill(Background);
+    const auto count = batch.pending.size();
+    {
+        SpriteLockScope inspect(&target);
+        if (!Read(target, actual) || !Check(actual == blank, "GPU path also painted the CPU surface")) return false;
+        SpriteCopyScope copy(&visible, Area, &target, Area);
+        if (!visible.Blit_From(Area, target, Area)) return false;
+        copy.Commit();
+    }
+    if (!Check(published.commands.size() == count, "copy dropped queued draws")
+        || !Check(Render(device, context, visible, expected), "GPU raster mismatch")) return false;
+    if (!Read(visible, actual) || !Check(expected == actual, "published CPU replay differs")) return false;
+    Flush_Sprite_Batch();
+    if (!Read(target, actual) || !Check(expected == actual, "pending CPU replay differs")) return false;
+    batch.frameActive = false;
+    Clear_Batch();
+    return true;
+}
+
+bool Check_Fills(ID3D11Device& device, ID3D11DeviceContext& context, Font& font, BitText& text,
+    Surface& target, Surface& visible, bool withGlyph)
+{
+    // First frame calls the queue directly, then use the public surface entry
+    // inside a frame containing both glyphs and fills.
+    const auto draw = [&](bool direct) {
+        const auto fill = [&](const Rect& bounds, unsigned short color) {
+            return direct ? Try_Queue_Fill(target, bounds, color) : target.Fill_Rect(bounds, color);
+        };
+        // CPU uses a relative rectangle in a nonzero clip window. The queue
+        // accepts only its absolute, already clipped intersection.
+        const bool clipped = direct ? Try_Queue_Fill(target, Rect(5, 4, 12, 4), 0x001f)
+            : target.Fill_Rect(Rect(5, 4, 12, 6), Rect(-3, -1, 21, 5), 0x001f);
+        if (!clipped) return false;
+        if (withGlyph && text.PrintChar(&font, &target, 'X', 5, 4) != 18) return false;
+        return fill(Rect(11, 4, 4, 2), 0x07e0) && fill(Rect(11, 4, 4, 2), 0)
+            && fill(Rect(11, 4, 1, 1), 0xffe0) && fill(Rect(Width - 1, Height - 1, 1, 1), 0xffff);
+    };
+
+    Pixels expected{};
+    target.Fill_Rect(Area, Background);
+    if (!draw(false) || !Read(target, expected)
+        || !Check(expected[4 * Width + 4] == Background && expected[4 * Width + 5] == (withGlyph ? Ink : 0x001f)
+            && expected[4 * Width + 6] == 0x001f && expected[4 * Width + 11] == 0xffe0
+            && expected[4 * Width + 12] == 0 && expected[8 * Width + 5] == Background
+            && expected.back() == 0xffff, "invalid CPU reference for overlapping fills")) return false;
+    target.Fill_Rect(Area, Background);
+    batch.frameActive = true;
+    for (const Rect& invalid : {Rect(0, 0, 0, 1), Rect(1, 1, 1, 0), Rect(1, 1, -1, 1),
+            Rect(-1, 0, 2, 1), Rect(0, -1, 1, 2), Rect(Width - 1, 0, 2, 1), Rect(0, Height - 1, 1, 2)}) {
+        if (!Check(!Try_Queue_Fill(target, invalid, Ink) && batch.pending.empty(),
+            "empty or out-of-bounds fill entered the queue")) return false;
+    }
+    if (!draw(!withGlyph) || !Check(batch.pending.size() == (withGlyph ? 6u : 5u), "missing fill command")) return false;
+    for (std::size_t i = 0; i < batch.pending.size(); ++i) {
+        const auto& pending = batch.pending[i];
+        const auto mode = withGlyph && i == 1 ? SceneRasterMode::GlyphMask : SceneRasterMode::Solid;
+        if (!Check(pending.command.mode == mode && !pending.command.depthWrite && pending.dest == &target,
+            "wrong fill order or depth mode")) return false;
+    }
+    return Verify_Frame(device, context, target, visible, expected);
+}
+
 bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
 {
+    ColorSetup::Set_RGB565();
     Font font;
     BitText text;
     std::unique_ptr<DSurface> target(DSurface::Create_Memory_Surface(Width, Height));
@@ -151,25 +231,24 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
             || draw.depth || draw.alpha || draw.dest != target.get()) return false;
     }
     font.masks[0][1] ^= 0xff; // queued data must outlive a mutable font
-    {
-        SpriteLockScope inspect(target.get());
-        Pixels blank;
-        blank.fill(Background);
-        if (!Read(*target, actual) || !Check(actual == blank, "GPU path also painted the CPU surface")) return false;
-        SpriteCopyScope copy(visible.get(), Area, target.get(), Area);
-        if (!visible->Blit_From(Area, *target, Area)) return false;
-        copy.Commit();
-    }
-    if (!Check(published.commands.size() == 12, "copy dropped text")
-        || !Check(Render(device, context, *visible, expected), "glyph raster mismatch")) return false;
-    if (!Read(*visible, actual) || !Check(expected == actual, "published CPU replay differs")) return false;
-    Flush_Sprite_Batch();
-    if (!Read(*target, actual) || !Check(expected == actual, "pending CPU replay differs")) return false;
+    if (!Verify_Frame(device, context, *target, *visible, expected)) return false;
     font.masks[0][1] ^= 0xff;
+    if (!Check_Fills(device, context, font, text, *target, *visible, false)
+        || !Check_Fills(device, context, font, text, *target, *visible, true)) return false;
+
+    // A caller holding pixels must see an immediate fill through its existing lock.
+    batch.frameActive = true;
+    const auto* held = static_cast<const unsigned short*>(target->Lock());
+    if (!held) return false;
+    const bool immediate = target->Fill_Rect(Rect(0, 0, 1, 1), Ink) && held[0] == Ink && batch.pending.empty();
+    target->Unlock();
+    batch.frameActive = false;
+    if (!Check(immediate, "a locked surface received a deferred fill")) return false;
 
     // Losing eligibility after borrowing the lock must materialize the earlier
     // overlapping command first. The later color must win at each set bit.
     target->Fill_Rect(Area, Background);
+    batch.frameActive = true;
     font.Lock(target.get());
     font.Blit('X', 2, 1, 0x07e0);
     if (!Check(batch.pending.size() == 1, "first glyph was not deferred")) return false;
@@ -201,6 +280,6 @@ int main(int argc, char** argv)
         nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf()))
         || device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) return warp ? 1 : 77;
     if (!Run(*device.Get(), *context.Get())) return 1;
-    std::printf("PASS %s: BitFont clipping, styles, RGB565/Z, publication, replay and fallback.\n", argv[1]);
+    std::printf("PASS %s: BitFont, solid fills, point coverage, RGB565/Z, publication, replay and fallback.\n", argv[1]);
     return 0;
 }

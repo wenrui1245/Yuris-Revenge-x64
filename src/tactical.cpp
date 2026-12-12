@@ -2018,9 +2018,15 @@ void Tactical::Draw_Sparkles(Rect const & area, Rect const & cliprect)
 									fx->Update(elapsed);
 #if defined(YR_X64_DX11)
 									const Rect sparkle(pixel.X, pixel.Y, 1, 1);
-									YR::Display::SpriteAccessScope access(LogicalSurface, sparkle);
-#endif
+									const auto color = static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(
+										fx->Current[0], fx->Current[1], fx->Current[2]));
+									if (!YR::Display::Try_Queue_Fill(*LogicalSurface, sparkle, color)) {
+										YR::Display::SpriteAccessScope access(LogicalSurface, sparkle);
+										((unsigned short *)((char *)buffer + pixel.Y * pitch))[pixel.X] = color;
+									}
+#else
 									((unsigned short *)((char *)buffer + pixel.Y * pitch))[pixel.X] = DSurface::Build_Hicolor_Pixel(fx->Current[0], fx->Current[1], fx->Current[2]);
+#endif
 								}
 							}
 						}

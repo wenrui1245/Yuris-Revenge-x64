@@ -881,6 +881,7 @@ static void CountriesChecks()
     Check(pick == a.House || pick == b.House || pick == c.House, "large combined country weights stay in range");
 }
 
+#include "ares_ini_check.inc"
 #include "requirements_check.inc"
 #include "factories_check.inc"
 #include "income_check.inc"
@@ -917,6 +918,7 @@ int main()
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     RulesClass rules;
     Rule = &rules;
+    IniCompositionCheck();
     rules.MaximumQueuedObjects = 20;
     ScenarioClass scenario;
     Scen = &scenario;

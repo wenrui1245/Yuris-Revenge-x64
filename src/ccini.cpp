@@ -9,6 +9,11 @@
 #include "ccini.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include <cerrno>
+#include "ccfile.h"
+#include <string>
+#include <unordered_set>
+#include <algorithm>
+#include <vector>
 #include <climits>
 #endif
 #include "_rtti.h"
@@ -134,6 +139,52 @@ static struct
 	{ "6x4", BSIZE_64 },
 	{ "0x0", BSIZE_00 }
 };
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void CCINIClass::Load_Includes(const char *root)
+{
+	// Consume directives before merging the child. Numbered keys restart in every file.
+	std::vector<std::string> pending;
+	auto enqueue = [&](char const *name) {
+		auto section = Find_Section(name);
+		if (!section) return;
+		auto start = pending.size();
+		for (auto e = section->EntryList.First(); e && e->Is_Valid(); e = e->Next())
+			pending.emplace_back(e->Value);
+		std::reverse(pending.begin() + start, pending.end());
+		Clear(name);
+	};
+	auto collect = [&]() {
+		enqueue("$include");
+		enqueue("$Include");
+		enqueue("#Include");
+		enqueue("#include");
+	};
+	collect();
+	if (pending.empty()) return;
+	std::unordered_set<std::string> seen;
+	auto first = [&](std::string path) {
+		for (auto &c : path) {
+			if (c == '/') c = '\\';
+			if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+		}
+		return seen.insert(path).second;
+	};
+	first(root);
+	while (!pending.empty()) {
+		auto path = std::move(pending.back());
+		pending.pop_back();
+		if (path.empty() || path.front() == '/' || path.front() == '\\' ||
+			path.find(':') != std::string::npos || path.find("..") != std::string::npos) continue;
+		// Normalize relative aliases so a file cannot include itself using .\ prefixes.
+		for (auto &c : path) if (c == '/') c = '\\';
+		while (path.starts_with(".\\")) path.erase(0, 2);
+		if (path.empty() || path.front() == '\\' || !first(path)) continue;
+		CCFileClass file(path.c_str());
+		if (file.Is_Available() && Load(file, false, false)) collect();
+	}
+}
+#endif
 
 // FUNCTION: GAMEMD 0x004741F0
 int CCINIClass::Load(FileClass & file, bool withdigest, bool loadcomments)
@@ -1073,7 +1124,11 @@ bool CCINIClass::Put_TechnoType_List(char const * section, char const * entry, T
 // FUNCTION: GAMEMD 0x004767C0
 TypeList<int> CCINIClass::Get_House_List(const char * section, const char * entry, TypeList<int> defvalue) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	char buffer[MAX_LINE_LENGTH];
+#else
 	char buffer[128];
+#endif
 
 	if (Get_String(section, entry, "", buffer, sizeof(buffer))) {
 		TypeList<int> list;
@@ -1266,7 +1321,11 @@ bool CCINIClass::Put_LayerType(char const * section, char const * entry, LayerTy
 // FUNCTION: GAMEMD 0x004770E0
 TypeList<int> CCINIClass::Get_BuildingType_List(CCINIClass const & ini, char const * section, char const * entry, TypeList<int> defvalue)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	char buffer[MAX_LINE_LENGTH];
+#else
 	char buffer[128];
+#endif
 
 	if (ini.Get_String(section, entry, "", buffer, sizeof(buffer))) {
 		TypeList<int> list;

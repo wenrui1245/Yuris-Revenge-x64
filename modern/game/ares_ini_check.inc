@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 Yuri's Revenge x64 contributors
+
+#include "xstraw.h"
+
+static void IniCompositionCheck()
+{
+    CCINIClass parsed;
+    char data[] = "[Parent]\nA=1\nB=2\n[Child] : [Parent]\nA=3\n[BaseTypes]\n+=A\n[Types]:[BaseTypes]\n+=B";
+    BufferStraw input(data, sizeof(data)-1);
+    Check(parsed.Load(input, false) && parsed.Get_Int("Child", "A", 0) == 3 &&
+        parsed.Get_Int("Child", "B", 0) == 2 && parsed.Entry_Count("Types") == 2 &&
+        strcmp(parsed.Get_Entry("Types", 0), parsed.Get_Entry("Types", 1)),
+        "INI inheritance and repeated list keys retain explicit values and final line");
+    char patch[] = "[Sub]:[Child]\nB=4\n[Types]\n+=C\n";
+    BufferStraw more(patch, sizeof(patch)-1);
+    Check(parsed.Load(more, false) && parsed.Get_Int("Sub", "A", 0) == 3 &&
+        parsed.Get_Int("Sub", "B", 0) == 4 && parsed.Entry_Count("Types") == 3 &&
+        !strcmp(parsed.Find_Entry("Types", parsed.Get_Entry("Types", 0))->Value, "A") &&
+        !strcmp(parsed.Find_Entry("Types", parsed.Get_Entry("Types", 2))->Value, "C"),
+        "merging a second INI inherits the loaded parent and appends a third list item");
+    std::string root = "yr-rules-" + std::to_string(GetCurrentProcessId());
+    auto save = [&](const std::string &name, const std::string &content) {
+        auto f = CreateFileA(name.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+            FILE_ATTRIBUTE_TEMPORARY, nullptr);
+        if (f == INVALID_HANDLE_VALUE) return false;
+        DWORD written = 0;
+        bool ok = WriteFile(f, content.data(), DWORD(content.size()), &written, nullptr) && written == content.size();
+        CloseHandle(f);
+        if (!ok) DeleteFileA(name.c_str());
+        return ok;
+    };
+    const auto a = root + "a.ini", b = root + "b.ini", c = root + "c.ini";
+    auto child = save(a, "[Child]\nA=4\n[$Include]\n1="+b);
+    auto nested = save(b, "[Child]\nA=5\nB=6\n[#include]\n1="+a);
+    auto last = save(c, "[Child]\nB=7");
+    if (child && nested && last) {
+        parsed.Put_String("#include", "1", a.c_str());
+        parsed.Put_String("#include", "2", c.c_str());
+        parsed.Load_Includes("rulesmd.ini");
+        Check(parsed.Get_Int("Child","A",0)==5 && parsed.Get_Int("Child","B",0)==7,
+            "nested includes apply depth first, skip cycles and preserve sibling order");
+    } else Check(false, "create INI include fixtures");
+    if (child) DeleteFileA(a.c_str());
+    if (nested) DeleteFileA(b.c_str());
+    if (last) DeleteFileA(c.c_str());
+}

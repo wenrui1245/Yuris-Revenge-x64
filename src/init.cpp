@@ -530,6 +530,9 @@ bool Init_Rules(void)
 			CCFileClass file(name);
 			CCINIClass * rule = new CCINIClass;
 			rule->Load(file, false, false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			rule->Load_Includes(name);
+#endif
 
 			if (stricmp(name, "RULESMD.INI") == 0) {
 				found = true;
@@ -552,6 +555,9 @@ bool Init_Rules(void)
 		CCFileClass file("RULESMD.INI");
 		CCINIClass * rule = new CCINIClass;
 		rule->Load(file, false, false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		rule->Load_Includes("RULESMD.INI");
+#endif
 		Rules.Add_Head(rule);
 	}
 
@@ -565,6 +571,9 @@ bool Init_Rules(void)
 		return false;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ArtINI.Load_Includes("ARTMD.INI");
+#endif
 	if (Rules.Count() == 1) {
 		RuleINI = Rules[0];
 	} else {
@@ -1226,7 +1235,7 @@ static CampaignType Choose_Campaign(void)
 	{
 		CCINIClass settings;
 		CCFileClass ui("UIMD.INI");
-		if (ui.Is_Available()) settings.Load(ui, false, false);
+		if (ui.Is_Available() && settings.Load(ui, false, false)) settings.Load_Includes("UIMD.INI");
 		pick.Selection.Read(settings);
 		DAT_00A8F7B0 = nullptr;
 		DAT_00825C20 = -1;
@@ -1283,7 +1292,7 @@ bool Select_Game(bool )
 	{
 		CCINIClass settings;
 		CCFileClass ui("UIMD.INI");
-		if (ui.Is_Available()) settings.Load(ui, false, false);
+		if (ui.Is_Available() && settings.Load(ui, false, false)) settings.Load_Includes("UIMD.INI");
 		frontEnd.Read(settings);
 	}
 #endif
@@ -5539,6 +5548,9 @@ bool __fastcall Prep_For_Side(int side)
 
 	CCFileClass uimd("UIMD.INI");
 	if (UIMDINI.Load(uimd, false, false)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		UIMDINI.Load_Includes("UIMD.INI");
+#endif
 		Rule->Read_AdvancedCommandBar(UIMDINI, Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH);
 		Map.TabClass::Init_For_House();
 		return(true);

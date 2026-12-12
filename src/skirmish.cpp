@@ -752,8 +752,10 @@ bool Skirmish_Mode_Dialog(std::optional<std::uint32_t> seed)
 	{
 		CCINIClass ui;
 		CCFileClass file("UIMD.INI");
-		if (file.Is_Available() && ui.Load(file, false, false))
+		if (file.Is_Available() && ui.Load(file, false, false)) {
+			ui.Load_Includes("UIMD.INI");
 			context.allowMultiEngineer = ui.Get_Bool("UISettings", "AllowMultiEngineer", false);
+		}
 	}
 	int& result = context.result;
 #else

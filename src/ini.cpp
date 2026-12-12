@@ -75,6 +75,32 @@ int INIClass::Load(FileClass & file, bool keepcomments)
 	return(Load(fs, keepcomments));
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static INIClass::INISection *Parent_Section(INIClass &ini, char *suffix)
+{
+	if (!suffix) return nullptr;
+	auto skip = [](char *p) { return p + strspn(p, " \t"); };
+	auto p = skip(suffix);
+	if (*p != ':') return nullptr;
+	p = skip(p + 1);
+	if (*p != '[') return nullptr;
+	auto end = strpbrk(++p, "];");
+	if (!end || *end != ']') return nullptr;
+	*end = 0;
+	strtrim(p);
+	return *p ? ini.Find_Section(p) : nullptr;
+}
+
+// Key and value share the line buffer. Never grow "+" in place.
+static const char *List_Key(INIClass::INISection *section, char (&key)[16])
+{
+	unsigned n = section ? section->EntryIndex.Count() : 0;
+	do { sprintf_s(key, "+%u", n++); }
+	while (section && section->Find_Entry(key));
+	return key;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00525A60
 int INIClass::Load(Straw & ffile, bool keepcomments)
 {
@@ -145,6 +171,13 @@ int INIClass::Load(Straw & ffile, bool keepcomments)
 				char * ptr = strchr(buffer, ']');
 				if (ptr != NULL) *ptr = '\0';
 				strcpy(section, buffer + 1);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				auto parent = Parent_Section(*this, ptr ? ptr + 1 : nullptr);
+				if (parent && parent != Find_Section(section)) {
+					for (auto e = parent->EntryList.First(); e && e->Is_Valid(); e = e->Next())
+						if (!Put_String(section, e->Entry, e->Value)) return false;
+				}
+#endif
 			}
 
 			while (!end_of_file) {
@@ -165,7 +198,13 @@ int INIClass::Load(Straw & ffile, bool keepcomments)
 				strtrim(divider);
 				if (!strlen(divider)) continue;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				char generated[16];
+				auto key = *buffer == '+' && !buffer[1] ? List_Key(Find_Section(section), generated) : buffer;
+				if (!Put_String(section, key, divider)) {
+#else
 				if (Put_String(section, buffer, divider) == false) {
+#endif
 					return(false);
 				}
 			}
@@ -182,10 +221,16 @@ int INIClass::Load(Straw & ffile, bool keepcomments)
 
 		while (!end_of_file) {
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			INISection *parent = nullptr;
+#endif
 			strtrim(buffer);
 			if (buffer[0] == '[') {
 				char * ptr = strchr(buffer, ']');
 				if (ptr != NULL) *ptr = '\0';
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				parent = Parent_Section(*this, ptr ? ptr + 1 : nullptr);
+#endif
 			} else {
 				buffer[0] = '\0';
 				buffer[1] = '\0';
@@ -208,11 +253,24 @@ int INIClass::Load(Straw & ffile, bool keepcomments)
 
 			currentcomment = NULL;
 			rootcomment = NULL;
-
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Seed first so += in a child appends after the parent's registration keys.
+			if (parent) {
+				for (auto e = parent->EntryList.First(); e && e->Is_Valid(); e = e->Next()) {
+					auto copy = new INIEntry(strdup(e->Entry), strdup(e->Value));
+					secptr->EntryIndex.Add_Index(copy->Index_ID(), copy);
+					secptr->EntryList.Add_Tail(copy);
+				}
+			}
+#endif
 			while (!end_of_file) {
 
 				int len = Read_Line(file, buffer, sizeof(buffer), end_of_file);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (end_of_file && !len) break;
+#else
 				if (end_of_file) break;
+#endif
 				if (Is_A_Section(buffer)) break;
 
 				if (keepcomments) {
@@ -276,7 +334,19 @@ int INIClass::Load(Straw & ffile, bool keepcomments)
 					currentcomment->Comment = NULL;
 				}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				char generated[16];
+				auto key = *buffer == '+' && !buffer[1] ? List_Key(secptr, generated) : buffer;
+				if (parent) {
+					if (auto existing = secptr->Find_Entry(key)) {
+						secptr->EntryIndex.Remove_Index(existing->Index_ID());
+						delete existing;
+					}
+				}
+				INIEntry * entryptr = new INIEntry(strdup(key), strdup(divider), rootcomment, line_comment, comment_col, assign_col, value_col);
+#else
 				INIEntry * entryptr = new INIEntry(strdup(buffer), strdup(divider), rootcomment, line_comment, comment_col, assign_col, value_col);
+#endif
 
 				if (entryptr == NULL) {
 					free(line_comment);

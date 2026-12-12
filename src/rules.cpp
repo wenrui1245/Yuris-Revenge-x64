@@ -3757,6 +3757,9 @@ void RulesClass::Load_Art_INI(void)
 	ArtINI.Clear();
 	CCFileClass art("ARTMD.INI");
 	ArtINI.Load(art, false, false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ArtINI.Load_Includes("ARTMD.INI");
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00679F40

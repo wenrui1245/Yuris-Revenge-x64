@@ -2352,6 +2352,9 @@ void BuildingClass::Init(void)
 	}
 	if (Class != NULL) {
 		EstimatedHealth = Strength = Class->MaxStrength;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		IsCloakable = Class->IsCloakable;
+#endif
 		if (Class->InitialAmmo == -1) {
 			Ammo = Class->MaxAmmo;
 		} else {

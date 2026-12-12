@@ -886,7 +886,11 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 			}
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Mission == MISSION_SABOTAGE && (Class->IsBomber || Has_Ability(ABILITY_C4))) {
+#else
 		if (Mission == MISSION_SABOTAGE && Class->IsBomber) {
+#endif
 			BuildingClass * building = cellptr->Cell_Building();
 			if (building != NULL && building == NavCom) {
 				if (building->Tag) {
@@ -1524,7 +1528,11 @@ MoveType InfantryClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir
 
 			if (!obj->IsBeingWarpedOut() &&
 				(Get_Mission() == MISSION_ENTER || Get_Mission() == MISSION_CAPTURE || Get_Mission() == MISSION_EATEN ||
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				(Get_Mission() == MISSION_SABOTAGE && (Class->IsBomber || Has_Ability(ABILITY_C4))) ||
+#else
 				(Get_Mission() == MISSION_SABOTAGE && Class->IsBomber) ||
+#endif
 				((Get_Mission() == MISSION_GUARD_AREA || Get_Mission() == MISSION_PATROL || Get_Mission() == MISSION_GUARD) && Class->IsEngineer))) {
 				if (obj == NavCom || (&Map[(Coord const &)obj->PositionCoord] == NavCom || obj == TarCom)) {
 					if (!obj->IsIronCurtained()) {
@@ -2008,9 +2016,17 @@ bool InfantryClass::Do_Action(DoType todo, bool force, bool randomize)
 		}
 
 		if (unknown_int_6E8 == 0 && surface == 1) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!Transporter && !InOpenToppedTransport) VocClass::PlayAt(Class->LeaveWaterSound, PositionCoord, NULL);
+#else
 			VocClass::PlayAt(Class->LeaveWaterSound, PositionCoord, NULL);
+#endif
 		} else if (unknown_int_6E8 == 1 && surface == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!Transporter && !InOpenToppedTransport) VocClass::PlayAt(Class->EnterWaterSound, PositionCoord, NULL);
+#else
 			VocClass::PlayAt(Class->EnterWaterSound, PositionCoord, NULL);
+#endif
 		}
 		unknown_int_6E8 = surface;
 	}
@@ -3073,8 +3089,13 @@ void InfantryClass::Firing_AI(void)
 					}
 					break;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				case FIRE_CLOAKED:
+					if (In_Range(TarCom, primary)) Do_Uncloak(false);
+#else
 				case FIRE_CLOAKED:
 					Do_Uncloak(false);
+#endif
 					break;
 
 				case FIRE_OK:

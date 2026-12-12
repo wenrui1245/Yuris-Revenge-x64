@@ -182,7 +182,11 @@ void Detach_This_From_All(AbstractClass const * target, bool all)
 		for (index = 0; index < ObjectPtrTracker.Count(); index++) {
 			ObjectPtrTracker[index]->Detach(target, all);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (all) BombListInstance.PointerGotInvalid((AbstractClass *)target);
+#else
 		BombListInstance.PointerGotInvalid((AbstractClass *)target);
+#endif
 		KamikazeInstance.Remove((AbstractClass *)target);
 		for (index = DiskLasers.Count() - 1; index >= 0; index--) {
 			DiskLasers[index]->PointerGotInvalid((AbstractClass *)target);

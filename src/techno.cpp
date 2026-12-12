@@ -1127,7 +1127,7 @@ void TechnoClass::Draw_Post_Render(Point2D const & point, Rect const & cliprect)
 
 	if (this != NULL && RTTI == RTTI_BUILDING && ((BuildingClass const *)((RTTI == RTTI_BUILDING) ? this : NULL))->IsRepairing
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		&& !IsBeingWarpedOut()
+		&& !IsBeingWarpedOut() && (Cloak != CLOAKED || Session.MultiplayerObserver)
 #endif
 	) {
 		if (!Map[Get_Cell()].Is_Shrouded()) {
@@ -4134,6 +4134,9 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 					}
 				}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (InOpenToppedTransport && Transporter && weapon->DecloakToFire) Transporter->Do_Uncloak();
+#endif
 				Reduce_Ammunition();
 				Mark(MARK_CHANGE);
 
@@ -5151,7 +5154,11 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 				IsTickedOff = true;
 			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (result != RESULT_NONE && damage > 0) Do_Shimmer();
+#else
 		Do_Shimmer();
+#endif
 
 		if (HealthRatio > Rule->ConditionYellow) {
 			if (ParticleSystems[3] != NULL) {
@@ -6483,7 +6490,11 @@ void TechnoClass::Detach(AbstractClass const * target, bool all)
 
 	bool clear_target = true;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (all && target == SpawnOwner) {
+#else
 	if (target == SpawnOwner) {
+#endif
 		SpawnOwner = NULL;
 	}
 	if (target == OriginallyOwnedByHouse) {
@@ -6603,7 +6614,11 @@ void TechnoClass::Detach(AbstractClass const * target, bool all)
 	}
 
 	if (SpawnManager != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (all || target != this) SpawnManager->UnlinkPointer((AbstractClass *)target);
+#else
 		SpawnManager->UnlinkPointer((AbstractClass *)target);
+#endif
 	}
 
 	if (TemporalImUsing != NULL) {

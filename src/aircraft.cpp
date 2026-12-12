@@ -178,6 +178,9 @@ void AircraftClass::Init(void)
 		Set_Height_AGL(Class->GetFlightLevel());
 		Ammo = (Class->InitialAmmo == -1) ? Class->MaxAmmo : Class->InitialAmmo;
 		EstimatedHealth = Strength = Class->MaxStrength;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		IsCloakable = Class->IsCloakable;
+#endif
 	}
 
 	if (House != NULL) {

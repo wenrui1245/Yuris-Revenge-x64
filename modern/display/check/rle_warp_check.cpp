@@ -114,6 +114,79 @@ struct Fixture {
         return capture ? Try_Queue_Fill(*target, area, color) : target->Fill_Rect(area, color);
     }
 
+    bool Shared(ID3D11Device& device, ID3D11DeviceContext& context, const RLEBlitter& blitter,
+        bool self, bool overlap)
+    {
+        // The compressed rows occupy 120 bytes. X=60 is exactly adjacent,
+        // X=59 would overwrite the last two tokens while decoding row zero.
+        const Rect dest = self ? Rect(overlap ? 59 : 60, 0, ShapeWidth, ShapeHeight) : LeftClipped;
+        const Rect clip = self ? Screen : Rect(0, 8, Width, Height - 8);
+        const Point2D zpoint = self ? Point2D(0, 0) : Point2D(1, overlap ? 7 : 0);
+        const Rect edit = self ? Rect(1, 0, 1, 1) : Rect(3, overlap ? 8 : 1, 1, 1);
+        RleFramePixels expected{}, actual{};
+        for (bool capture : {false, true}) {
+            if (!Reset(false, Height) || !depth.Fill(0xffff)) return false;
+            if (self) {
+                void* data = target->Lock();
+                if (!data) return false;
+                std::memcpy(data, encoded.data(), sizeof(encoded));
+                target->Unlock();
+            }
+            batch.frameActive = capture;
+            const SpriteBatchScope scope(target.get());
+            // An unrelated pending write must survive a disjoint capture.
+            // The write to the borrowed input must be observed immediately.
+            if (!Fill({121, 21, 3, 1}, 0x7345, capture)
+                || !Fill(edit, self ? 0x000f : 0x807f, capture)) return false;
+            const auto rows = batch.rows.size();
+            const auto bytes = batch.bytes.size();
+            Surface& from = self ? static_cast<Surface&>(*target) : source;
+            Surface& shape = self ? static_cast<Surface&>(signedDepth) : *target;
+            if (!RLE_Blit(*target, clip, dest, from, Shape, Shape, blitter,
+                IncomingDepth - depth.Get_Scroll_Delta(clip.Y), ZGRAD_GROUND, 1000, 0, &shape, zpoint)
+                || from.Is_Locked() || shape.Is_Locked() || target->Is_Locked()) return false;
+            if (capture && overlap && !Require(batch.pending.empty() && batch.rows.size() == rows &&
+                batch.bytes.size() == bytes, "overlap retained a partial RLE command")) return false;
+            if (capture && !overlap && !Require(batch.pending.size() == 2 &&
+                batch.pending.back().command.mode == SceneRasterMode::Blend50 &&
+                batch.pending.back().command.depthWrite, "shared RLE draw did not stay queued")) return false;
+            if (!overlap && !Fill(edit, 0xe0e0, capture)) return false;
+            if (!capture) {
+                if (!Read_CPU(*target, expected)) return false;
+                continue;
+            }
+            if (!overlap) {
+                {
+                    SpriteCopyScope copy(visible.get(), Screen, target.get(), Screen);
+                    if (!visible->Blit_From(Screen, *target, Screen)) return false;
+                    copy.Commit();
+                }
+                if (published.commands.size() != 3 || !Readback(device, context, actual)
+                    || !Compare(expected, actual) || !Read_CPU(*visible, actual, true)
+                    || !Compare(expected, actual)) return false;
+            }
+            if (!Read_CPU(*target, actual) || !Compare(expected, actual)) return false;
+        }
+        return true;
+    }
+
+    bool Failed_Lock(const RLEBlitter& blitter)
+    {
+        struct Unavailable : BSurface {
+            using BSurface::BSurface;
+            void* Lock(Point2D) const override { return nullptr; }
+        } unavailable(ShapeWidth, ShapeHeight, 1, encoded.data());
+        if (!Reset(false, Height)) return false;
+        batch.frameActive = true;
+        const SpriteBatchScope scope(target.get());
+        const Rect dest(60, 8, ShapeWidth, ShapeHeight);
+        return !RLE_Blit(*target, Screen, dest, unavailable, Shape, Shape, blitter,
+                0, ZGRAD_GROUND, 1000, 0, target.get(), {0, 0})
+            && !RLE_Blit(*target, Screen, dest, *target, Shape, Shape, blitter,
+                0, ZGRAD_GROUND, 1000, 0, &unavailable, {0, 0})
+            && !target->Is_Locked() && !batch.capturing && batch.pending.empty();
+    }
+
     bool Readback(ID3D11Device& device, ID3D11DeviceContext& context, RleFramePixels& result)
     {
         const SpriteLockScope suppress(visible.get());
@@ -224,6 +297,10 @@ struct Fixture {
     {
         const auto* pixels = static_cast<const unsigned short*>(surface.Lock());
         if (!pixels) return false;
+        if (fromPublished && (!published.commands.empty() || published.depth.size() != frame.size())) {
+            surface.Unlock();
+            return Require(false, "published RLE replay incomplete");
+        }
         for (int y = 0; y < Height; ++y) {
             for (int x = 0; x < Width; ++x) {
                 const auto z = fromPublished ? published.depth[y * Width + x]
@@ -334,6 +411,15 @@ int main(int argc, char** argv)
     RLEBlitTransLucent50ZRead<unsigned short> blend50(palette.data(), HalfMask);
     RLEBlitTransLucent75ZRead<unsigned short> blend75(palette.data(), QuarterMask);
     RLEBlitTransLucent50ZReadWrite<unsigned short> write50(palette.data(), HalfMask);
+    for (bool self : {false, true}) {
+        for (bool overlap : {false, true}) {
+            if (!fixture.Shared(*device.Get(), *context.Get(), write50, self, overlap)) {
+                std::fprintf(stderr, "Shared RLE failed, self=%d overlap=%d\n", self, overlap);
+                return 1;
+            }
+        }
+    }
+    if (!Require(fixture.Failed_Lock(write50), "shared RLE lock cleanup failed")) return 1;
     struct Case { SceneRasterMode mode; const RLEBlitter* blitter; bool write = false; };
     const Case cases[]{{SceneRasterMode::Warp25, &lit25}, {SceneRasterMode::Warp50, &lit50},
         {SceneRasterMode::Warp75, &lit75}, {SceneRasterMode::Warp25Unlit, &unlit25},
@@ -379,7 +465,8 @@ int main(int argc, char** argv)
             }
         }
     }
-    std::printf("PASS: six RLE Warp and four unlit blends, native GPU, both replays, signed terrain pans, neighbor write and both cropped phases (%s, debug %s).\n",
+    std::printf("PASS: six RLE Warp and four unlit blends, native GPU, both replays, signed terrain pans, "
+        "shared inputs, overlap rollback, lock failures, neighbor write and both cropped phases (%s, debug %s).\n",
         argv[1], debug ? "on" : "unavailable");
     return 0;
 }

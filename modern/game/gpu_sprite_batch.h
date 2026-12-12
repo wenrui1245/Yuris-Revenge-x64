@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <cstddef>
+
 class Surface;
 class RLEBlitter;
 class Point2D;
@@ -204,6 +206,7 @@ struct SpriteDraw {
 bool Is_Sprite_Capture_Active(const Surface* surface);
 bool Configure_Sprite(SpriteDraw& draw, const RLEBlitter& blitter, int alpha, unsigned short tint);
 bool Try_Queue_Sprite(const SpriteDraw& draw);
+bool Try_Queue_Shared_RLE(const SpriteDraw& draw, std::size_t available);
 bool Try_Queue_Spark(Surface& dest, int x, int y, int z, int red, int green, int blue);
 bool Can_Queue_Glyphs(const Surface* dest);
 // The tactical foreground holds one lock for the pass without borrowing pixels.

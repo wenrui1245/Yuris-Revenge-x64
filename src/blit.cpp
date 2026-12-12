@@ -10,12 +10,14 @@
 #include "bsurface.h"
 #include "rect.h"
 #if defined(YR_X64_DX11)
+#include "dsurface.h"
 #include "rlerle.h"
 #include "display/dx11_sprite_raster.h"
 #include "display/gpu_path_trace.h"
 #include "display/gpu_surface_trace.h"
 #include "game/gpu_sprite_batch.h"
 #include "game/gpu_shroud.h"
+#include <cstdint>
 #include <typeinfo>
 
 static bool Queue_Lit_Blit(Surface& dest, const Rect& clip, const Point2D& point, const Rect& source,
@@ -310,6 +312,40 @@ static bool RLE_Reads_Neighbor_Pixels(RLEBlitter const & blitter)
 		|| mode == typeid(RLEBlitTransLucent75AlphaZReadWarp<unsigned short>);
 }
 
+// Only the packed memory surface guarantees that nested locks name the same
+// storage. Resolve prior writes to the input before copying any RLE or Z bytes.
+static bool Shared_RLE_Input(Surface& dest, Surface const& source, Surface const* zshape,
+	Point2D origin, int width, int height, Point2D zpoint, int left, int top, Rect& input)
+{
+	if (typeid(dest) != typeid(DSurface) || dest.Is_Direct_Draw() || dest.Is_Locked()
+		|| origin.X < 0 || origin.Y < 0 || width > dest.Get_Width() - origin.X
+		|| height > dest.Get_Height() - origin.Y) return false;
+	const int pitch = dest.Stride();
+	if (pitch <= 0 || pitch != 2LL * dest.Get_Width()) return false;
+	if (&source == &dest) {
+		// Lock() starts at byte zero. The queue bounds each variable-size
+		// row by this prefix. A skipped header or second alias needs replay.
+		if (top > 0 || zshape == &dest) return false;
+		input = origin.Y ? Rect(0, 0, dest.Get_Width(), origin.Y) : Rect(0, 0, origin.X, 1);
+		return input.Is_Valid();
+	}
+
+	// Lock uses RGB565 coordinates, then the native blitter steps by one
+	// signed byte per sample and Get_Width() bytes per row, even here.
+	const auto x = std::int64_t(zpoint.X) + left;
+	const auto y = std::int64_t(zpoint.Y) + top;
+	if (x < 0 || x >= dest.Get_Width() || y < 0 || y >= dest.Get_Height()) return false;
+	const auto begin = y * pitch + 2 * x;
+	const auto end = begin + std::int64_t(height - 1) * dest.Get_Width() + width;
+	const auto write = std::int64_t(origin.Y) * pitch + 2 * origin.X;
+	const auto writtenEnd = write + std::int64_t(height - 1) * pitch + 2LL * width;
+	if (end > std::int64_t(dest.Get_Height()) * pitch || (begin < writtenEnd && write < end)) return false;
+	const int last = int((end - 1) / pitch);
+	input = last == y ? Rect(int(x), int(y), int((end - begin + 1) / 2), 1)
+		: Rect(0, int(y), dest.Get_Width(), last - int(y) + 1);
+	return true;
+}
+
 bool Try_Queue_Voxel_Blit(Surface& dest, const Rect& clip, const Point2D& point, const Rect& source,
 	const YR::Display::VoxelProjectionInput& projection, const Blitter* blitter,
 	int zdepth, ZGradientType zgrad, int alpha, unsigned short tint)
@@ -442,15 +478,18 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 	int topmargin = srect.Y - scliprect.Y;
 
 #if defined(YR_X64_DX11)
+	const Point2D origin = dcliprect.Top_Left() + drect.Top_Left();
 	const bool sharedSurface = &source == &dest || zshape == &dest;
-	const bool canCapture = !sharedSurface && DepthBuffer && AlphaBuffer
+	Rect sharedInput;
+	const bool canCapture = DepthBuffer && AlphaBuffer
 		&& (zshape || srect.Width <= static_cast<int>(sizeof(_temp_buf)))
-		&& dest.Bytes_Per_Pixel() == sizeof(unsigned short) && YR::Display::Is_Sprite_Capture_Active(&dest);
+		&& dest.Bytes_Per_Pixel() == sizeof(unsigned short) && YR::Display::Is_Sprite_Capture_Active(&dest)
+		&& (!sharedSurface || Shared_RLE_Input(dest, source, zshape, origin, srect.Width,
+			MIN(srect.Height, drect.Height), zpoint, leftmargin, topmargin, sharedInput));
 	YR::Display::SpriteDraw sprite{};
 	YR::Display::SpriteCaptureGuard capture(dest, canCapture && Configure_Sprite(sprite, blitter, alpha, tint));
 	if (!capture && YR::Display::Is_Sprite_Capture_Active(&dest))
 		YR::Display::Trace_Gpu_Path("rle_cpu", canCapture ? "format" : "surface", 1);
-	const Point2D origin = dcliprect.Top_Left() + drect.Top_Left();
 	Rect destAccess = sharedSurface ? dest.Get_Rect()
 		: Rect(origin.X, origin.Y, srect.Width, MIN(srect.Height, drect.Height));
 	if (!sharedSurface && (capture ? YR::Display::Is_Warp(sprite.mode) : RLE_Reads_Neighbor_Pixels(blitter))) {
@@ -462,8 +501,9 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 			destAccess = dest.Get_Rect();
 		}
 	}
-	YR::Display::SpriteAccessScope cpuAccess(capture ? nullptr : &dest, destAccess);
-	bool gpuShapeFits = false;
+	YR::Display::SpriteAccessScope cpuAccess(capture ? nullptr : &dest, destAccess,
+		capture && sharedSurface ? &dest : nullptr, &sharedInput);
+	bool gpuShapeFits = capture && zshape == &dest;
 #endif
 
 	void * dbuffer = dest.Lock(dcliprect.Top_Left() + drect.Top_Left());
@@ -592,7 +632,10 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 		sprite.zStepNumerator = z_step_numerator;
 		sprite.zWrapIncrement = grad->WrapIncrement;
 		sprite.warpOffset = warp_offset;
-		if (YR::Display::Try_Queue_Sprite(sprite)) {
+		const bool queued = &source == &dest
+			? YR::Display::Try_Queue_Shared_RLE(sprite, std::size_t(sharedInput.Width) * sharedInput.Height * 2)
+			: YR::Display::Try_Queue_Sprite(sprite);
+		if (queued) {
 			if (zshape) zshape->Unlock();
 			dest.Unlock();
 			source.Unlock();

@@ -3124,7 +3124,8 @@ bool Try_Queue_Terrain_Extra(const TerrainDraw& draw, const Rect& bounds, int im
     return queued;
 }
 
-bool Try_Queue_Sprite(const SpriteDraw& draw)
+template<bool shared>
+static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available)
 {
     if (!draw.encoded || !Can_Queue(draw)) return false;
     BatchAppend append;
@@ -3141,8 +3142,17 @@ bool Try_Queue_Sprite(const SpriteDraw& draw)
                 Advance_Row_Depth(draw, baseZ, zFraction);
                 continue;
             }
+            if constexpr (shared) {
+                if (available < 2) return false;
+            }
             const unsigned length = source[0] | (static_cast<unsigned>(source[1]) << 8);
             if (length < 3) return false;
+            if constexpr (shared) {
+                // Never read past the resolved prefix. BatchAppend rolls back
+                // earlier rows before the ordered in-place blit runs.
+                if (length > available) return false;
+                available -= length;
+            }
             const auto encodedOffset = Store_Bytes(source + 2, length - 2);
             const auto depthOffset = draw.zShape ? Store_Bytes(draw.zShape + row * draw.zStride, draw.width)
                                                 : SpriteRasterRow::FlatDepth;
@@ -3167,6 +3177,16 @@ bool Try_Queue_Sprite(const SpriteDraw& draw)
     } catch (const std::bad_alloc&) {
         return false;
     }
+}
+
+bool Try_Queue_Sprite(const SpriteDraw& draw)
+{
+    return Queue_Sprite<false>(draw, 0);
+}
+
+bool Try_Queue_Shared_RLE(const SpriteDraw& draw, std::size_t available)
+{
+    return draw.mode != SceneRasterMode::IndexedSprite && Queue_Sprite<true>(draw, available);
 }
 
 static bool Can_Queue_Primitive(const Surface* dest)

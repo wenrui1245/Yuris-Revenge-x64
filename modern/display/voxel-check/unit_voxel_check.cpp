@@ -39,6 +39,7 @@
 #include "game/voxel_shadow.h"
 
 #include <cstddef>
+#include <float.h>
 #include <memory>
 
 extern const char Keys[];
@@ -548,6 +549,127 @@ bool Check_Clipped_Unit(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
     return true;
 }
 
+bool Check_Truck_Scratch(ID3D11Device& device, ID3D11DeviceContext& context, Vehicle& unit)
+{
+    auto& type = *unit.Class;
+    auto& index = type.VoxelIndex;
+    auto* model = type.Voxel.VoxLib;
+    UseVoxelCache = true;
+    unit.PrimaryFacing.Set(DirType(DIR_N << 8));
+    constexpr int key = 0;
+    const auto draw = [&](bool hidden) {
+        SpriteBatchScope sprites(LogicalSurface);
+        unit.Unit_Draw_Voxel(hidden ? Point2D(-355, 570) : Point2D(43, 38), Area, 1200, 0, &type);
+    };
+    const auto measured = [&](bool hidden) {
+        SurfaceWork work;
+        auto* previous = surfaceWork;
+        surfaceWork = &work;
+        draw(hidden);
+        surfaceWork = previous;
+        return work;
+    };
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    Pixels blank, expected;
+    LogicalSurface->Fill_Rect(Area, Background);
+    if (!Read(*LogicalSurface, blank)) return false;
+    const auto legacy = measured(true);
+    if (!index[key] || index[key]->Width != 51 || index[key]->Height != 45 || legacy.blit.pixels != 51 * 45
+        || legacy.fill.pixels != 51 * 45) return false;
+    draw(false);
+    if (!Read(*LogicalSurface, expected) || expected == blank) return false;
+
+    // Preserve two genuinely occupied candidates for this exact hull key.
+    // Only the test searches keys, since ASLR changes the bucket on each run.
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    const int first = UnitVoxelPoseCacheCheck::Next_Collision(index, key);
+    const int second = UnitVoxelPoseCacheCheck::Next_Collision(index, first);
+    const Point2D anchor(128, 128);
+    UnitVoxelProjection pressure(type.UseBuffer);
+    const auto reserve = [&](int k) { return pressure.Reserve_Last(*model, index, k, anchor); };
+    if (first < 0 || second < 0 || !pressure.Add(type.Voxel, 0, Get_Isometric_View_Matrix(), anchor,
+            EightBitSurface->Get_Rect()) || !reserve(first) || !reserve(second)
+        || UnitVoxelPoses.Can_Remember_Direct(index, key, *model)) return false;
+    const auto* a = UnitVoxelPoses.Find_Direct(index, first, model);
+    const auto* b = UnitVoxelPoses.Find_Direct(index, second, model);
+    LogicalSurface->Fill_Rect(Area, Background);
+    batch.frameActive = true;
+    auto& center = VoxelDrawSystem::Get_Surface_Buffer()[128 * 256 + 128];
+    const auto before = center;
+    center = 0x9b;
+    const auto cold = measured(true);
+    const auto hot = measured(true);
+    const bool untouched = center == 0x9b;
+    center = before;
+    const auto* saved = UnitVoxelPoses.Find_Direct(index, key, model);
+    if (!untouched || !saved || !a || !b || !batch.pending.empty() || index.Count() || type.ShadowVoxelIndex.Count()
+        || cold.blit.calls || cold.fill.calls || hot.blit.calls || hot.fill.calls
+        || UnitCompositeDirtyRect != Rect(103, 99, 51, 45)
+        || UnitVoxelPoses.Find_Direct(index, first, model) != a || UnitVoxelPoses.Find_Direct(index, second, model) != b) {
+        std::fprintf(stderr, "PTRUCK 51x45 conflict: cold blit/fill=%zu/%zu, hot=%zu/%zu, RLE=%d\n",
+            cold.blit.pixels, cold.fill.pixels, hot.blit.pixels, hot.fill.pixels, index.Count());
+        return false;
+    }
+    // Free the primary slot and release the sprite resources. A fresh raster
+    // must reproduce the first pose and shadow without touching the scratch.
+    UnitVoxelPoses.Drop_Direct(index, first);
+    Release_Sprite_Device();
+    Dx11SpriteRaster rebuilt;
+    const auto visible = measured(false);
+    if (visible.blit.calls || visible.fill.calls || UnitVoxelPoses.Find_Direct(index, key, model) != saved
+        || batch.pending.size() != 2 || !batch.pending.front().voxel || !batch.pending.back().voxel
+        || !Check_Submission(device, context, rebuilt, blank, expected, 2)) return false;
+
+    // A later software consumer must still get real RLE bytes and the same
+    // first silhouette. Releasing the sparse key cannot invalidate its input.
+    LogicalSurface->Fill_Rect(Area, Background);
+    draw(false);
+    Pixels actual;
+    if (!index[key] || UnitVoxelPoses.Find_Direct(index, key, model)
+        || !Read(*LogicalSurface, actual) || expected != actual) return false;
+    ObjectTypeClass::Clear_Voxel_Indexes();
+
+    // Rollback, owner clear, model invalidation and full reset must each permit
+    // reuse of the same addresses and keys without reviving an earlier pose.
+    const auto stage = [&] { return reserve(first) && reserve(second) && reserve(key); };
+    const auto find = [&] { return UnitVoxelPoses.Find_Direct(index, key, model); };
+    if (!stage() || !find()) return false;
+    UnitVoxelPoses.Drop_Direct(index, key);
+    if (find() || !reserve(key)) return false;
+    index.Clear();
+    if (find() || !stage()) return false;
+    UnitVoxelPoses.Invalidate_Model(*model);
+    if (find() || !stage()) return false;
+    UnitVoxelPoses.Invalidate();
+    if (find() || !reserve(first) || !reserve(second)) return false;
+
+    // Test only. At most two table capacities of distinct keys can fit.
+    // Force the bounded cache to reject another conflict, then verify that
+    // the real fallback still writes the expected image and reusable RLE.
+    constexpr unsigned capacity = UnitVoxelPoseCacheCheck::Pair<VoxelIndexClass>::buckets;
+    unsigned inserted = 2;
+    for (int k = 1; k <= 2 * int(capacity) + 1; ++k) {
+        if (k == first || k == second) continue;
+        if (!reserve(k)) break;
+        ++inserted;
+    }
+    if (inserted < capacity || inserted > 2 * capacity || reserve(key)) return false;
+    batch.frameActive = true;
+    const auto full = measured(true);
+    batch.frameActive = false;
+    if (!index[key] || find() || full.blit.pixels != 51 * 45 || full.fill.pixels != 51 * 45
+        || !batch.pending.empty()) return false;
+    LogicalSurface->Fill_Rect(Area, Background);
+    draw(false);
+    if (!Read(*LogicalSurface, actual) || expected != actual) return false;
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    if (!stage()) return false;
+    CCFileClass replacement("PTRUCK.VXL");
+    if (!model->Read_File(replacement, 0) || find()) return false;
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    return true;
+}
+
 bool Check_Clipped_Shadow(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, Vehicle& unit)
 {
     // Independently position a real ground shadow inside the viewport.
@@ -964,6 +1086,10 @@ int main(int argc, char** argv)
     if (FAILED(D3D11CreateDevice(nullptr, warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
             &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf()))) return warp ? 1 : 77;
 
+    // Match startup.cpp before constructing the VXL camera and motion matrices.
+    // Round-to-nearest changes the north-facing PTRUCK crop from 51 to 52 pixels.
+    unsigned control;
+    if (_controlfp_s(&control, _RC_CHOP, _MCW_RC)) return 1;
     CD::Override_Swap(true);
     RAMFileClass keys(const_cast<char*>(Keys), static_cast<int>(std::strlen(Keys)));
     INIClass ini;
@@ -1127,6 +1253,11 @@ int main(int argc, char** argv)
         road->IsTurretEquipped = road->NoShadow = false;
         road->Speed = SPEED_WHEEL;
         Vehicle car(*road, owner);
+        if (!std::strcmp(name, "PTRUCK")) {
+            if (!Check_Truck_Scratch(*device.Get(), *context.Get(), car)) return false;
+            car.PrimaryFacing.Set(DirType(DIR_E << 8));
+            std::printf("PASS %s: PTRUCK 51x45, 0 scratch blits/fills, RGB565/Z, rebuild, invalidation, full-cache RLE.\n", argv[1]);
+        }
         return Check_Clipped_Unit(*device.Get(), *context.Get(), raster, car) &&
             Check_Clipped_Shadow(*device.Get(), *context.Get(), raster, car);
     };

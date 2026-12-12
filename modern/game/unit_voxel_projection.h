@@ -7,8 +7,12 @@
 
 #include <algorithm>
 #include <array>
+#include <climits>
 #include <cstdint>
 #include <cstring>
+#include <map>
+#include <memory>
+#include <new>
 
 // Read only the active draw on the game thread, before the next Reset.
 extern VoxelRenderStruct VoxelRenderData[64];
@@ -93,6 +97,68 @@ inline bool Prepare_Unit_Voxel_Part(const VoxelLibrary& model, VoxelProjectionIn
 // remembers a GPU-first draw by its type's index and key. Never insert a
 // placeholder in a legacy index: its readers require actual RLE pixels.
 class UnitVoxelPoseCache {
+    // A clipped unit has no scene command to own its first pose. Allocate only
+    // when a vehicle cannot reserve its original fixed slots. At most 1,024
+    // records share the existing palette and VXL data, with no image copies.
+    // The two ordered indexes cap searches even for deliberate hash collisions.
+    struct CollisionPoses {
+        using Key = std::pair<std::uintptr_t, int>;
+        using Reverse = std::multimap<const VoxelLibrary*, Key>;
+        struct Record {
+            Reverse::iterator model;
+            CachedUnitVoxelPart part;
+            std::array<std::uint8_t, VOXEL_PALETTE_SIZE> normalShades;
+        };
+        using Entries = std::map<Key, Record>;
+        Entries entries;
+        Reverse models;
+
+        static Key Id(const void* owner, int key) { return {reinterpret_cast<std::uintptr_t>(owner), key}; }
+
+        Record* Insert(const VoxelIndexClass& index, int key, const VoxelLibrary& model)
+        {
+            auto [it, inserted] = entries.try_emplace(Id(&index, key));
+            if (!inserted) return nullptr;
+            try {
+                it->second.model = models.emplace(&model, it->first);
+            } catch (const std::bad_alloc&) {
+                entries.erase(it);
+                throw;
+            }
+            return &it->second;
+        }
+
+        void Erase(const void* index, int key)
+        {
+            const auto it = entries.find(Id(index, key));
+            if (it == entries.end()) return;
+            models.erase(it->second.model);
+            entries.erase(it);
+        }
+
+        // On index clear or model unload, visit exactly the affected records
+        // to unlink both indexes and release any shared layer transforms.
+        // A generation alone would strand their capacity until the next game.
+        void Forget_Index(const void* index)
+        {
+            const auto start = Id(index, INT_MIN);
+            auto it = entries.lower_bound(start);
+            while (it != entries.end() && it->first.first == start.first) {
+                models.erase(it->second.model);
+                it = entries.erase(it);
+            }
+        }
+
+        void Forget_Model(const VoxelLibrary& model)
+        {
+            auto [it, end] = models.equal_range(&model);
+            while (it != end) {
+                entries.erase(it->second);
+                it = models.erase(it);
+            }
+        }
+    };
+
 public:
     void Remember(const StaticBufferClass::Entry& entry, const VoxelLibrary& model, const SurfaceRegion& rendered, bool useDepth)
     {
@@ -116,13 +182,21 @@ public:
         return Available(&index, key, model);
     }
 
+    void Drop_Direct(const VoxelIndexClass& index, int key)
+    {
+        Release_Slot(index, key);
+        if (collisions) collisions->Erase(&index, key);
+    }
+
     void Remember_Materialized(const StaticBufferClass::Entry& entry, const VoxelLibrary& model,
         const VoxelIndexClass& index, int key, const CachedUnitVoxelPart& pose, const SurfaceRegion& region)
     {
         // The RLE entry now owns the first pose. Release its direct slot even
         // when the entry address hashes to that very slot.
-        Drop_Direct(index, key);
+        Release_Slot(index, key);
         if (Available(&entry, -1, model)) Store(&entry, -1, model, pose.layer, pose.extra, region);
+        // A sparse pose owns its normal table until the copy is complete.
+        if (collisions) collisions->Erase(&index, key);
     }
 
     void Remember_Direct(const VoxelIndexClass& index, int key, const VoxelLibrary& model,
@@ -134,25 +208,47 @@ public:
 
     const CachedUnitVoxelPart* Find_Direct(const VoxelIndexClass& index, int key, const VoxelLibrary* model)
     {
-        return Lookup(&index, key, model);
+        const auto* pose = Lookup(&index, key, model);
+        if (pose || !collisions) return pose;
+        const auto it = collisions->entries.find(CollisionPoses::Id(&index, key));
+        return it != collisions->entries.end() && it->second.model->first == model ? &it->second.part : nullptr;
+    }
+
+    bool Reserve_Unit(const VoxelIndexClass& index, int key, const VoxelLibrary& model,
+        const VoxelProjectionPart& part, const SurfaceRegion& region)
+    {
+        if (Can_Remember_Direct(index, key, model)) {
+            Remember_Direct(index, key, model, part, region);
+            return true;
+        }
+        const auto& slot = Slot_For(&index, key);
+        if (slot.owner == &index && slot.key == key && Protected(slot)) return false;
+        auto layer = part.layer;
+        Bind_Palette(layer);
+        try {
+            if (!collisions) collisions = std::make_unique<CollisionPoses>();
+            if (collisions->entries.size() >= slots.size()) return false;
+            auto* record = collisions->Insert(index, key, model);
+            if (!record) return false;
+            Save_Pose(*record, layer, part.extra, region);
+            return true;
+        } catch (const std::bad_alloc&) {
+            return false; // Draw all parts through the original path.
+        }
     }
 
     void Invalidate()
     {
         ++generation;
         hasPalette = false;
+        collisions.reset();
     }
 
     void Invalidate_Index(const void* index)
     {
         auto& owner = Owner_Slot(index);
         if (owner.index == index) owner.index = nullptr;
-    }
-
-    void Drop_Direct(const VoxelIndexClass& index, int key)
-    {
-        auto& slot = Slot_For(&index, key);
-        if (slot.owner == &index && slot.key == key) slot.generation = 0;
+        if (collisions) collisions->Forget_Index(index);
     }
 
     void Invalidate_Model(const VoxelLibrary& model)
@@ -161,14 +257,21 @@ public:
         // or affecting the history of any other loaded asset.
         auto& modelSlot = Model_Slot(model);
         if (modelSlot.model == &model) modelSlot.model = nullptr;
+        if (collisions) collisions->Forget_Model(model);
     }
 
 private:
-    // Never evict a live direct pose. With both candidates protected the
-    // caller must materialize a real RLE entry for the new key.
+    void Release_Slot(const VoxelIndexClass& index, int key)
+    {
+        auto& slot = Slot_For(&index, key);
+        if (slot.owner == &index && slot.key == key) slot.generation = 0;
+    }
+
+    // Never evict a live direct pose or create two bindings for one key.
     bool Available(const void* owner, int key, const VoxelLibrary& model)
     {
         if (key != -1) {
+            if (collisions && collisions->entries.contains(CollisionPoses::Id(owner, key))) return false;
             const auto& indexSlot = Owner_Slot(owner);
             if (indexSlot.index != owner && Protected(indexSlot)) return false;
         }
@@ -177,8 +280,7 @@ private:
         return !Protected(Slot_For(owner, key));
     }
 
-    void Store(const void* owner, int key, const VoxelLibrary& model, VoxelProjectionInput layer,
-        const VoxelExtraLayers& extra, const SurfaceRegion& region)
+    void Bind_Palette(VoxelProjectionInput& layer)
     {
         if (layer.lighting) {
             // Normally shared by every lit VXL. Keep the colors used by the
@@ -190,7 +292,12 @@ private:
             }
             layer.palette = palette;
         }
+    }
 
+    void Store(const void* owner, int key, const VoxelLibrary& model, VoxelProjectionInput layer,
+        const VoxelExtraLayers& extra, const SurfaceRegion& region)
+    {
+        Bind_Palette(layer);
         auto& slot = Slot_For(owner, key);
         slot.owner = owner;
         slot.key = key;
@@ -215,6 +322,12 @@ private:
         }
         slot.modelSlot = static_cast<std::uint16_t>(&modelSlot - models.data());
         slot.modelGeneration = modelSlot.generation;
+        Save_Pose(slot, layer, extra, region);
+    }
+
+    static void Save_Pose(auto& slot, VoxelProjectionInput layer,
+        const VoxelExtraLayers& extra, const SurfaceRegion& region)
+    {
         if (layer.lighting) {
             if (layer.normalShades.data() != slot.normalShades.data())
                 std::ranges::copy(layer.normalShades, slot.normalShades.begin());
@@ -320,6 +433,7 @@ private:
     std::array<Slot, 1u << IndexBits> slots{};
     std::array<ModelSlot, 1u << IndexBits> models{};
     std::array<OwnerSlot, 1u << IndexBits> owners{};
+    std::unique_ptr<CollisionPoses> collisions;
     std::array<std::uint8_t, MAX_PALETTE_LOOKUP_ENTRIES * VOXEL_PALETTE_SIZE> palette;
     std::uint64_t generation = 1;
     bool hasPalette = false;
@@ -388,13 +502,12 @@ public:
     // keys before the original blitters see this draw.
     bool Reserve_Last(const VoxelLibrary& model, const VoxelIndexClass& index, int key, const Point2D& anchor)
     {
-        if (!count || !UnitVoxelPoses.Can_Remember_Direct(index, key, model)) return false;
+        if (!count || key == -1) return false;
         const auto& p = parts[count - 1];
         if (!Is_Valid_Voxel_Projection(p.layer)) return false;
         const SurfaceRegion region{Point2D(int(p.destX), int(p.destY)) - anchor,
             Rect(int(p.sourceX), int(p.sourceY), int(p.width), int(p.height))};
-        UnitVoxelPoses.Remember_Direct(index, key, model, p, region);
-        return true;
+        return UnitVoxelPoses.Reserve_Unit(index, key, model, p, region);
     }
 
     // Per-part flag, since cached RLE and first-render parts can be mixed.

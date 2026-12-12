@@ -545,7 +545,7 @@ void Decode_Row(const SpriteRasterCommand& command, const SpriteRasterRow& row,
     }
 
     if (command.mode == SceneRasterMode::IndexedSprite ||
-        (row.pixelCount && (command.mode == SceneRasterMode::ShadowSprite || Is_Blend(command.mode))))
+        (!voxelRow && row.pixelCount && (command.mode == SceneRasterMode::ShadowSprite || Is_Blend(command.mode))))
         voxelRow = bytes + row.rleOffset;
     if (voxelRow) {
         for (int x = 0; x < command.width; ++x) {
@@ -2544,8 +2544,11 @@ bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,
 bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& projection, const Rect& sourceBounds)
 {
     const Rect atlas{0, 0, Dx11VoxelRaster::Width, Dx11VoxelRaster::Height};
+    // Projected blends require the lighting table. Unlit RLE stays on the original blitter.
+    if (draw.unlitBlend) return false;
     unsigned newLayers;
-    if (draw.zShape || draw.mode != SceneRasterMode::LitSprite || draw.depthWrite || draw.leadSkip ||
+    if (draw.zShape || (draw.mode != SceneRasterMode::LitSprite && !Is_Blend(draw.mode)
+        && (!Is_Warp(draw.mode) || Is_Unlit_Warp(draw.mode))) || draw.depthWrite || draw.leadSkip ||
         draw.width != sourceBounds.Width || draw.height != sourceBounds.Height ||
         projection.groundRows < 0 || projection.groundRows > draw.height ||
         !Contains(atlas, sourceBounds) || !Can_Queue(draw) || !Is_Valid_Voxel_Projection(projection, &newLayers)) return false;
@@ -2562,6 +2565,11 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
         voxel->layerCount = newLayers;
         int baseZ = draw.baseZ;
         int zFraction = draw.zFraction;
+        const auto pushRow = [&](int y, int z) {
+            // The parity phase also matches a second blit starting at the bridge seam.
+            const unsigned offset = Is_Warp(draw.mode) ? draw.warpOffset ^ (3u * (y & 1)) : 0u;
+            batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth, z, 0, offset});
+        };
         if (projection.groundRows) {
             // ZGRAD_GROUND starts at the first visible row and descends by one.
             // Advance the bottom-anchored ZGRAD_90DEG in parallel so its phase
@@ -2569,18 +2577,19 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
             const int top = draw.y - DepthBuffer->Get_Bounds().Y;
             const int groundZ = static_cast<unsigned short>(DepthBuffer->Get_Scroll_Delta(top)) + projection.groundZAdjust;
             for (int y = 0; y < projection.groundRows; ++y) {
-                batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth, groundZ - y});
+                pushRow(y, groundZ - y);
                 Advance_Row_Depth(draw, baseZ, zFraction);
             }
         }
         for (int y = projection.groundRows; y < draw.height; ++y) {
-            batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth, baseZ});
+            pushRow(y, baseZ);
             Advance_Row_Depth(draw, baseZ, zFraction);
         }
         const auto shade = Store_Table(draw.shadeTable, 256);
         const auto palette = Store_Table(draw.palette, draw.paletteSize);
         const SpriteRasterCommand command{draw.x, draw.y, draw.width, draw.height,
-            append.firstRow, shade, palette, draw.baseZ, draw.tint, SceneRasterMode::Voxel, 0};
+            append.firstRow, shade, palette, draw.baseZ, draw.tint,
+            draw.mode == SceneRasterMode::LitSprite ? SceneRasterMode::Voxel : draw.mode, 0};
         PendingDraw pending{command, draw.dest, draw.destPixels, draw.pitch,
             draw.depth, draw.depthStride, draw.alpha, draw.alphaStride};
         pending.voxel = std::move(voxel);

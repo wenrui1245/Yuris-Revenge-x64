@@ -14,6 +14,7 @@
 #include "game/gpu_shroud.h"
 #include "game/gpu_sprite_batch.h"
 #include "game/unit_voxel_projection.h"
+#include "game/voxel_blit.h"
 
 namespace YR::Display {
 
@@ -43,62 +44,6 @@ __declspec(noinline) inline StaticBufferClass::Entry* Materialize_World_Voxel(co
         UnitVoxelPoses.Remember_Materialized(*entry, model, cache, key, pose, region);
     }
     return entry;
-}
-
-// RLE_Blit anchors a cached pose to its original bottom, even if the clip
-// removes rows there. The ordinary Bit_Blit path uses the visible bottom.
-inline bool Queue_Cached_World_Voxel(Surface& target, const Rect& area, int bottom, const Rect& source,
-    const VoxelProjectionInput& projection, const RLEBlitter* blitter, int adjust,
-    ZGradientType gradient, int brightness, unsigned short tint)
-{
-    const auto* lit = dynamic_cast<const RLEBlitTransXlatAlphaZRead<unsigned short>*>(blitter);
-    if (!lit || !DepthBuffer || !AlphaBuffer || target.Bytes_Per_Pixel() != 2) return false;
-    const auto& z = DepthBuffer->Get_Bounds();
-    const auto& a = AlphaBuffer->Get_Bounds();
-    if (Intersect(area, Rect(0, z.Y, z.Width, z.Height)) != area
-        || Intersect(area, Rect(0, a.Y, a.Width, a.Height)) != area) return false;
-
-    SpriteCaptureGuard capture(target, true);
-    if (!capture) return false;
-    SpriteDraw draw{};
-    draw.dest = &target;
-    draw.destPixels = static_cast<unsigned short*>(target.Lock(area.Top_Left()));
-    if (!draw.destPixels) return false;
-    draw.pitch = target.Stride();
-    draw.x = area.X;
-    draw.y = area.Y;
-    draw.width = area.Width;
-    draw.height = area.Height;
-    draw.depth = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset({area.X, area.Y - z.Y}));
-    draw.depthStride = DepthBuffer->Get_Buffer_Width();
-    draw.alpha = reinterpret_cast<unsigned short*>(Shroud_Offset(*AlphaBuffer, {area.X, area.Y - a.Y},
-        area.Width, area.Height, true));
-    draw.alphaStride = AlphaBuffer->Get_Buffer_Width();
-    draw.shadeTable = lit->Gpu_Alpha_Table(brightness);
-    draw.palette = lit->Gpu_Palette();
-    draw.paletteSize = lit->Gpu_Palette_Size();
-    draw.tint = tint;
-    const auto& grad = ZGradients[gradient];
-    draw.zStepDenominator = grad.StepDenominator;
-    draw.zStepNumerator = grad.StepNumerator;
-    draw.zWrapIncrement = grad.WrapIncrement;
-    const int anchor = grad.IsTopDown ? area.Y : bottom - 1;
-    draw.baseZ = static_cast<unsigned short>(DepthBuffer->Get_Scroll_Delta(anchor - z.Y)) + adjust;
-    if (grad.IsTopDown) {
-        draw.baseZ = draw.baseZ / grad.LineIncrement * grad.LineIncrement;
-    } else {
-        const int rows = bottom - area.Y;
-        const int ratio = grad.StepNumerator / grad.StepDenominator;
-        draw.baseZ = draw.baseZ / ratio * ratio - rows / ratio;
-        draw.zFraction = grad.StepNumerator - rows % ratio;
-        if (draw.zFraction == grad.StepNumerator) {
-            draw.zFraction = 0;
-            draw.baseZ += grad.WrapIncrement;
-        }
-    }
-    const bool queued = Try_Queue_Voxel(draw, projection, source);
-    target.Unlock();
-    return queued;
 }
 
 inline bool Try_Queue_World_Voxel(const TechnoClass& object, Surface& target, const VoxelDataStruct& model,
@@ -150,15 +95,18 @@ inline bool Try_Queue_World_Voxel(const TechnoClass& object, Surface& target, co
     }
     const auto& projection = part.extra.count ? direct : part.layer;
     if (pose) {
-        return Queue_Cached_World_Voxel(target, dest + clip.Top_Left(), bottom, source, projection,
-            converter->RLEBlitter_From_Flags(flags), object.Get_Z_Adjust(), object.Get_Z_Gradient(), brightness, tint);
+        return Queue_Voxel_Area(target, dest + clip.Top_Left(), bottom, source, projection,
+            converter->RLEBlitter_From_Flags(flags), object.Get_Z_Adjust(), object.Get_Z_Gradient(), brightness, tint,
+            source.Y - region.Bounds.Y);
     }
     if (part.layer.lighting) {
         VoxelDrawSystem::Precalculate_Light(model.VoxLib, 0, 0, matrix, VoxelCameraMatrix, VoxelLightSource, 3.0f);
     }
     if (visible) {
-        if (!Try_Queue_Voxel_Blit(target, clip, dest.Top_Left(), source, projection, converter->Blitter_From_Flags(flags),
-                object.Get_Z_Adjust(), object.Get_Z_Gradient(), brightness, tint)) return false;
+        const auto area = dest + clip.Top_Left();
+        if (!Queue_Voxel_Area(target, area, area.Y + area.Height, source, projection,
+                converter->RLEBlitter_From_Flags(flags), object.Get_Z_Adjust(), object.Get_Z_Gradient(),
+                brightness, tint)) return false;
     } else if (!Is_Valid_Voxel_Projection(projection)) {
         return false;
     }

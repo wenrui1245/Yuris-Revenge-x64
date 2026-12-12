@@ -295,6 +295,8 @@ public:
         return true;
     }
 
+    // Per-part flag, since cached RLE and first-render parts can be mixed.
+    void Remap_Last() { if (count) parts[count - 1].remapIndex = true; }
     const Rect& Bounds() const { return bounds; }
     VoxelProjectionInput View(const unsigned char* translation) const
     {

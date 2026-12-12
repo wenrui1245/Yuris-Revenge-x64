@@ -97,6 +97,7 @@ namespace Unsorted { }
 #if defined(YR_X64_DX11)
 #include "game/gpu_sprite_batch.h"
 #include "game/unit_voxel_projection.h"
+#include "game/voxel_blit.h"
 #include "xsurface.h"
 
 namespace YR::Display {
@@ -2115,6 +2116,22 @@ static bool Unit_Voxel_Bridge_Fudge(const UnitClass& unit)
 }
 #endif
 
+#if defined(YR_X64_DX11)
+static ShapeFlags_Type Unit_Voxel_Flags(const UnitClass& unit, unsigned partFlags)
+{
+	unsigned flags = SHAPE_ALPHA | SHAPE_ZGRAD | partFlags;
+	switch (unit.Visual_Character()) {
+	case VISUAL_INDISTINCT: flags |= SHAPE_TRANSLUCENT25; break;
+	case VISUAL_DARKEN:
+	case VISUAL_SHADOWY: flags |= SHAPE_TRANSLUCENT50; break;
+	case VISUAL_RIPPLE:
+		flags |= SHAPE_PREDATOR | (unit.CloakingDevice.Fetch_Stage() == 0 ? SHAPE_TRANSLUCENT25 : SHAPE_TRANSLUCENT50);
+		break;
+	}
+	return ShapeFlags_Type(flags);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0073B140
 void UnitClass::Unit_Blit_Voxel(Surface * surface, Point2D drawpoint, Rect cliprect, int brightness, WORD tint)
 {
@@ -2248,9 +2265,12 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	const bool useCachedParts = key != -1 && !Class->DisableVoxelCache;
 	const bool canCapture = old_surface && old_surface == CompositeSurface
 		&& YR::Display::Is_Sprite_Capture_Active(old_surface)
-		&& !Class->UseBuffer && !VoxelDrawSystem::EnableZBuffer
-		&& !IsBeingWarpedOut() && !IsWarpingIn() && Visual_Character() == VISUAL_NORMAL
-		&& !(House->Is_Player_Control() && IsDisguised());
+		&& !Class->UseBuffer && !VoxelDrawSystem::EnableZBuffer && Visual_Character() != VISUAL_HIDDEN;
+	unsigned partFlags = 0;
+	if (canCapture) {
+		if (IsBeingWarpedOut() || IsWarpingIn()) partFlags |= SHAPE_TRANSLUCENT50;
+		if (House->Is_Player_Control() && IsDisguised()) partFlags = GetDisguiseFlags(partFlags);
+	}
 
 	const bool plainShadow = Class->BalloonHover || Class->Speed == SPEED_TRACK || Class->Speed == SPEED_WHEEL;
 	const auto shadow_transform = [&](int& shadowKey) {
@@ -2303,7 +2323,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	const auto draw_part = [&](const VoxelDataStruct& voxel, int partFrame, int partKey, VoxelIndexClass* cache,
 		const Rect& partClip, const Point2D& point, const Matrix3D& matrix, int light, ShapeFlags_Type flags, int partTint) {
 		if (canProject) {
-			const auto* entry = !composited && useCachedParts && cache && partKey != -1 ? (*cache)[partKey] : nullptr;
+			const auto* entry = (!composited || partFlags) && useCachedParts && cache && partKey != -1 ? (*cache)[partKey] : nullptr;
 			if (!composited && useCachedParts && !entry) {
 				// A first-use RLE insertion can reset every index, including
 				// the shadow. Preserve the original order and complete the contour.
@@ -2317,6 +2337,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		Draw_A_VXL(voxel, partFrame, partKey, cache, partClip, point, matrix, light, flags, partTint);
 		if (canProject && !useCachedParts && voxel.VoxLib && voxel.MotLib) {
 			canProject = projection.Add_Prepared(*voxel.VoxLib, anchor, cliprect);
+			if (canProject && partFlags) projection.Remap_Last();
 		}
 	};
 #define Draw_A_VXL draw_part
@@ -2495,8 +2516,25 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 					ready = projection.Add(*part.voxel, part.frame, part.matrix, anchor, cliprect);
 				}
 				if (!ready) break;
+				if (partFlags && !part.entry && part.voxel->VoxLib && part.voxel->MotLib) projection.Remap_Last();
 			}
 			auto input = projection.View(static_cast<const unsigned char*>(EightBitDrawer->Get_Translate_Table()));
+			std::array<unsigned char, 512> tables;
+			if (ready && partFlags && (!useCachedParts || composited)) {
+				// Techno_Render_Voxel_Object applies the eight-bit remap on a
+				// cold part only. Resolve the mutable palette once (256 entries)
+				// rather than transforming any model pixels on the CPU.
+				static constexpr auto indices = [] {
+					std::array<unsigned char, 256> values{};
+					for (unsigned i = 0; i < values.size(); ++i) values[i] = static_cast<unsigned char>(i);
+					return values;
+				}();
+				std::memcpy(tables.data(), input.indexTranslation.data(), 256);
+				tables[256] = 0;
+				EightBitDrawer->Blitter_From_Flags(ShapeFlags_Type(partFlags))->BlitForward(
+					tables.data() + 256, indices.data(), 256);
+				input.indexTranslation = tables;
+			}
 			if (ready && !input.parts.empty() && projection.Bounds().Is_Valid()
 				&& (!composited || projection.Bounds() == UnitCompositeDirtyRect)) {
 				const Rect dirty = projection.Bounds();
@@ -2513,9 +2551,10 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 						input.groundRows = std::clamp(dirty.Y + dirty.Height - 16 - source.Y, 0, source.Height);
 						input.groundZAdjust = z - 5;
 					}
-					projected = Try_Queue_Voxel_Blit(*old_surface, rect, dest.Top_Left(), source + cliprect.Top_Left(),
-						input,
-						converter->Blitter_From_Flags(ShapeFlags_Type(SHAPE_ALPHA | SHAPE_ZGRAD)),
+					const auto flags = Unit_Voxel_Flags(*this, partFlags);
+					const auto area = dest + rect.Top_Left();
+					projected = YR::Display::Queue_Voxel_Area(*old_surface, area, area.Y + area.Height,
+						source + cliprect.Top_Left(), input, converter->RLEBlitter_From_Flags(flags),
 						z, split ? ZGRAD_90DEG : Get_Z_Gradient(), brightness, tint);
 					if (projected) UnitCompositeDirtyRect = dirty;
 				}

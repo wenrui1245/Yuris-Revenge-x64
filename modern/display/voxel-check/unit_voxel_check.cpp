@@ -213,13 +213,16 @@ bool Check_Submission(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
 bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
     Vehicle& unit, DirType facing, const Point2D& point, const Rect& clip, Pixels& expected, bool withShadow = false,
     const DirType* hotBarrelPitch = nullptr, BarrelPixels* barrelPixels = nullptr, Bands bands = Bands::Normal,
-    CacheStart start = CacheStart::Current)
+    CacheStart start = CacheStart::Current, SceneRasterMode mode = SceneRasterMode::Voxel)
 {
     const auto initialOffset = unit.SinkingYOffset;
     unit.SecondaryFacing.Set(facing);
     const auto draw = [&] { unit.Unit_Draw_Voxel(point, clip, 1200, 0, unit.Class); };
     const auto fill = [&] {
         LogicalSurface->Fill_Rect(Area, Background);
+        if (Is_Warp(mode)) {
+            for (int x = 1; x < Width; x += 2) LogicalSurface->Fill_Rect({x, 0, 1, Height}, 0x7e0);
+        }
         for (int y = 0; y < Height; ++y) {
             for (int x = 0; x < Width; ++x) {
                 // Probe both sides of the ground depth test as well as fully occluded/visible pixels.
@@ -277,6 +280,7 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
     const auto partsExpected = unit.Class->IsTurretEquipped ? 3u : 1u;
     const auto bodyLayers = unit.Class->Voxel.VoxLib->Get_Layer_Count();
     if (batch.pending.size() != (withShadow ? 2 : 1) || !batch.pending.front().voxel
+        || batch.pending.front().command.mode != mode
         || batch.pending.front().voxel->projection.parts.size() != partsExpected
         || batch.pending.front().voxel->projection.parts.front().extra.count + 1 != bodyLayers
         || batch.pending.front().voxel->layerCount != bodyLayers + partsExpected - 1
@@ -528,6 +532,21 @@ bool Check_World_Model(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
             aircraft ? "aircraft" : "building", layers, batch.pending.size());
         return false;
     }
+    object.BeingWarpedOut = true;
+    if (!aircraft) static_cast<BuildingClass&>(object).Class->DoubleThick = true;
+    if (!check(0, Start::Cold, {44, 38}, Area, 1200, 0x0210)
+        || !check(0, Start::Direct, {45, 37}, Area, 950, 0)) return false;
+    object.BeingWarpedOut = false;
+    object.WarpingOut = true;
+    if (!check(0, Start::Rle, {45, 37}, Area, 950, 0)) return false;
+    object.WarpingOut = false;
+    object.House->IsPlayerControl = true;
+    object.Disguised = true;
+    object.DisguiseCreationFrame = Frame;
+    if (!check(0, Start::Cold, {44, 38}, Area, 1200, 0)
+        || !check(0, Start::Direct, {45, 37}, Area, 950, 0)) return false;
+    object.Disguised = false;
+    object.House->IsPlayerControl = false;
     object.IsSinking = true;
     object.SinkingYOffset = 0;
     if (!check(-1, Start::Cold, {44, 38}, Area, 1200, 0) || object.SinkingYOffset <= 0) return false;
@@ -671,6 +690,39 @@ int main(int argc, char** argv)
     unit.SinkingYOffset = 0;
     std::printf("PASS %s: first sinking offset, clipped waterline, RGB565/Z and replays.\n", argv[1]);
     UseVoxelCache = true;
+    const auto effect = [&](SceneRasterMode mode, CacheStart start) {
+        Pixels result;
+        if (Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area,
+                result, false, nullptr, nullptr, Bands::Normal, start, mode)) return true;
+        std::fprintf(stderr, "Failed vehicle effect %u at cache start %u\n", unsigned(mode), unsigned(start));
+        return false;
+    };
+    unit.BeingWarpedOut = true;
+    if (!effect(SceneRasterMode::Blend50, CacheStart::Cold)
+        || !effect(SceneRasterMode::Blend50, CacheStart::Current)
+        || !effect(SceneRasterMode::Blend50, CacheStart::AuxiliaryMiss)) return 1;
+    unit.BeingWarpedOut = false;
+    owner.IsPlayerControl = true;
+    unit.Disguised = true;
+    unit.DisguiseCreationFrame = Frame;
+    if (!effect(SceneRasterMode::Blend25, CacheStart::Cold)) return 1;
+    unit.WarpingOut = true;
+    if (!effect(SceneRasterMode::Blend75, CacheStart::Current)) return 1;
+    unit.WarpingOut = false;
+    unit.DisguiseCreationFrame = Frame - 4;
+    if (!effect(SceneRasterMode::Blend50, CacheStart::Current)) return 1;
+    unit.Disguised = false;
+    owner.IsPlayerControl = false;
+    unit.Cloak = CLOAKING;
+    unit.IsOwnedByPlayer = false;
+    type.CloakStages = 16;
+    unit.CloakingDevice.Set_Stage(1);
+    if (!effect(SceneRasterMode::Blend25, CacheStart::Current)) return 1;
+    unit.CloakingDevice.Set_Stage(13);
+    if (!effect(SceneRasterMode::Warp50, CacheStart::Current)) return 1;
+    unit.Cloak = UNCLOAKED;
+    unit.CloakingDevice.Set_Stage(0);
+    std::printf("PASS %s: warp in/out, disguise phases, mixed part remaps and cloaking ripple.\n", argv[1]);
     type.DisableVoxelCache = true;
     type.NoShadow = false;
     type.Speed = SPEED_TRACK;

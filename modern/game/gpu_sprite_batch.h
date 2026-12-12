@@ -2,6 +2,7 @@
 #pragma once
 
 class Surface;
+class RLEBlitter;
 class Point2D;
 template<class T> class TRect;
 using Rect = TRect<int>;
@@ -192,6 +193,7 @@ struct SpriteDraw {
 };
 
 bool Is_Sprite_Capture_Active(const Surface* surface);
+bool Configure_Sprite(SpriteDraw& draw, const RLEBlitter& blitter, int alpha, unsigned short tint);
 bool Try_Queue_Sprite(const SpriteDraw& draw);
 bool Try_Queue_Spark(Surface& dest, int x, int y, int z, int red, int green, int blue);
 bool Can_Queue_Glyphs(const Surface* dest);

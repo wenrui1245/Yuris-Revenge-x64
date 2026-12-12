@@ -7250,9 +7250,7 @@ void TechnoClass::Draw_Voxel(VoxelDataStruct const & voxeldata, int frame, int k
 	const bool directWorldVoxel = worldVoxel
 		&& (!entry || pose)
 		&& LogicalSurface && LogicalSurface == CompositeSurface
-		&& negflags == SHAPE_NORMAL && flags == (SHAPE_ZGRAD | SHAPE_ALPHA)
-		&& !IsBeingWarpedOut() && !IsWarpingIn()
-		&& !(House->Is_Player_Control() && IsDisguised())
+		&& negflags == SHAPE_NORMAL
 		&& !Techno_Type_Class()->UseBuffer && !VoxelDrawSystem::EnableZBuffer;
 	if (YR::Display::SpriteBatchScope sprites(directWorldVoxel ? LogicalSurface : nullptr);
 		directWorldVoxel && YR::Display::Is_Sprite_Capture_Active(LogicalSurface)

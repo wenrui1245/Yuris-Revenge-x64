@@ -147,7 +147,7 @@ cbuffer Composite : register(b0) {
     uint4 bounds;
     uint count, slot;
     uint2 padding;
-    uint4 translation[16];
+    uint4 translation[32];
 };
 RWStructuredBuffer<uint> outputImage : register(u0);
 RWStructuredBuffer<uint> layers : register(u1);
@@ -164,7 +164,7 @@ void Compose(uint3 thread : SV_DispatchThreadID) {
         uint2 source = local + part.crop.xy;
         uint at = i * 65536 + source.y * 256 + source.x;
         uint index = layers[at] & 255u;
-        if (index) latest = index;
+        if (index) latest = index + part.dest.z;
         layers[at] = 0;
     }
     if (!latest) return;
@@ -176,14 +176,14 @@ void Compose(uint3 thread : SV_DispatchThreadID) {
 struct CompositeConstants {
     struct Part {
         unsigned sourceX, sourceY, width, height;
-        unsigned destX, destY, padding[2];
+        unsigned destX, destY, translationBase, padding;
     };
     Part parts[Dx11VoxelRaster::MaxParts];
     unsigned left, top, width, height;
     unsigned count, slot, padding[2];
-    std::uint8_t translation[256];
+    std::uint8_t translation[512];
 };
-static_assert(sizeof(CompositeConstants) == 384);
+static_assert(sizeof(CompositeConstants) == 640);
 
 bool IsValidLayer(const VoxelProjectionInput& input)
 {
@@ -224,7 +224,7 @@ bool Is_Valid_Voxel_Projection(const VoxelProjectionInput& input, unsigned* laye
         const auto& part = input.parts.front();
         if (input.parts.size() != 1 || part.sourceX || part.sourceY || part.destX || part.destY
             || part.width != Dx11VoxelRaster::Width || part.height != Dx11VoxelRaster::Height) return false;
-    } else if (input.indexTranslation.size() != 256) return false;
+    } else if (input.indexTranslation.size() != 256 && input.indexTranslation.size() != 512) return false;
     const auto fits = [](unsigned x, unsigned y, unsigned width, unsigned height) {
         return width && height && x < Dx11VoxelRaster::Width && y < Dx11VoxelRaster::Height
             && width <= Dx11VoxelRaster::Width - x && height <= Dx11VoxelRaster::Height - y;
@@ -234,6 +234,7 @@ bool Is_Valid_Voxel_Projection(const VoxelProjectionInput& input, unsigned* laye
         if (!part.layer.parts.empty() || !part.layer.indexTranslation.empty() || !IsValidLayer(part.layer)
             || !fits(part.sourceX, part.sourceY, part.width, part.height)
             || !fits(part.destX, part.destY, part.width, part.height)) return false;
+        if (part.remapIndex && input.indexTranslation.size() != 512) return false;
         if (part.extra.count > VoxelExtraLayers::Max) return false;
         if (part.extra.count) {
             if (part.extra.View().size() != part.extra.count) return false;
@@ -332,7 +333,7 @@ void Replay_Voxel_Projection(const VoxelProjectionInput& input,
             const auto* source = scratch.data() + (part.sourceY + row) * Dx11VoxelRaster::Width + part.sourceX;
             auto* dest = pixels.data() + (part.destY + row) * Dx11VoxelRaster::Width + part.destX;
             for (unsigned x = 0; x < part.width; ++x) {
-                if (source[x]) dest[x] = input.indexTranslation[source[x]];
+                if (source[x]) dest[x] = input.indexTranslation[source[x] + (part.remapIndex ? 256 : 0)];
             }
         }
     }
@@ -591,7 +592,8 @@ struct Dx11VoxelRaster::State {
         unsigned bottom = 0;
         for (const auto& part : input.parts) {
             if (!ProjectLayer(context, part.layer, params.count, part.extra.View(), &part)) return false;
-            params.parts[params.count++] = {part.sourceX, part.sourceY, part.width, part.height, part.destX, part.destY};
+            params.parts[params.count++] = {part.sourceX, part.sourceY, part.width, part.height, part.destX, part.destY,
+                part.remapIndex ? 256u : 0u};
             params.left = (std::min)(params.left, part.destX);
             params.top = (std::min)(params.top, part.destY);
             right = (std::max)(right, part.destX + part.width);
@@ -599,7 +601,7 @@ struct Dx11VoxelRaster::State {
         }
         params.width = right - params.left;
         params.height = bottom - params.top;
-        std::memcpy(params.translation, input.indexTranslation.data(), sizeof(params.translation));
+        std::memcpy(params.translation, input.indexTranslation.data(), input.indexTranslation.size());
 
         ID3D11UnorderedAccessView* targets[]{output.Get(), scratchTarget};
         auto* composeParams = composeConstants.Get();

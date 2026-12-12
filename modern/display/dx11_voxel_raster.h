@@ -101,6 +101,7 @@ struct VoxelProjectionPart {
     unsigned sourceX, sourceY, width, height;
     unsigned destX, destY;
     VoxelExtraLayers extra{};
+    bool remapIndex{}; // Cold translucent parts use the second 256-entry table.
 };
 
 class Dx11VoxelRaster {

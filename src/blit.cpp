@@ -246,7 +246,7 @@ bool Bit_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 }
 
 #if defined(YR_X64_DX11)
-static bool Configure_Sprite(YR::Display::SpriteDraw& draw, RLEBlitter const& blitter, int alpha, unsigned short tint)
+bool YR::Display::Configure_Sprite(SpriteDraw& draw, RLEBlitter const& blitter, int alpha, unsigned short tint)
 {
 	using YR::Display::SceneRasterMode;
 	const auto& type = typeid(blitter);

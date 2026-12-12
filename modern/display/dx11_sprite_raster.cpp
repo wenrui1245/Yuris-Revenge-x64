@@ -422,17 +422,18 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
         }
         const bool rawEffect = data.pixelCount != 0u && (command.mode == ShadowMode ||
             (command.mode >= Blend25Mode && command.mode <= Blend75Mode));
-        if (command.mode == VoxelMode || command.mode == IndexedMode || rawEffect) {
+        const bool projectedVoxel = command.voxelSlot != 0xffffffffu;
+        if (projectedVoxel || command.mode == IndexedMode || rawEffect) {
             for (uint column = max(x, firstX); column < end; ++column) {
                 uint index;
-                if (command.mode != VoxelMode) {
+                if (!projectedVoxel) {
                     index = ReadByte(data.rleOffset + (column - x));
                 } else {
                     uint source = (command.voxelSlot - voxelBase) * 65536u + (command.voxelY + row) * 256u + command.voxelX;
                     index = projected[source + column - x] & 255u;
                 }
                 if (index == 0u) continue;
-                if (!Composite(command, scanline + column, index, data.baseZ, 0u)) return;
+                if (!Composite(command, scanline + column, index, data.baseZ, row * uint(command.width) + column - x)) return;
             }
             continue;
         }
@@ -1056,11 +1057,20 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA)
                 || input.tables.size() - command.shadeOffset < 256)) return false;
         }
         if (warp) warpPixels = (std::max)(warpPixels, static_cast<unsigned>(command.width * command.height));
-        if (command.mode == SceneRasterMode::Voxel) {
+        if (command.mode == SceneRasterMode::Voxel || (command.voxelSlot != SpriteRasterCommand::NoVoxel
+            && !command.Unlit() && (Is_Blend(command.mode) || warp))) {
             if (command.voxelSlot >= input.voxels.size() || command.depthWrite
                 || command.voxelX >= Dx11VoxelRaster::Width || command.voxelY >= Dx11VoxelRaster::Height
                 || static_cast<unsigned>(command.width) > Dx11VoxelRaster::Width - command.voxelX
                 || static_cast<unsigned>(command.height) > Dx11VoxelRaster::Height - command.voxelY) return false;
+            if (warp) {
+                // Validate the sampled address for each projected row before binding the snapshot.
+                auto end = std::size_t(command.y) * input.width + command.x + command.width;
+                for (const auto& row : input.rows.subspan(command.firstRow, command.height)) {
+                    if (row.firstColumn > 3 || end + row.firstColumn > count) return false;
+                    end += input.width;
+                }
+            }
             continue;
         }
         if (command.voxelSlot != SpriteRasterCommand::NoVoxel) return false;

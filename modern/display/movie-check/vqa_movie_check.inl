@@ -11,10 +11,11 @@ void Chunk(Bytes& dest, const char (&tag)[5], const Bytes& payload)
     if (payload.size() & 1) dest.push_back(0);
 }
 
-void Make_Vqa(const char* path, int mode)
+void Make_Vqa(const char* path, int mode, bool transparent = false)
 {
     VQAHeader header{};
     header.Version = VQAHD_VER2;
+    if (transparent) header.Flags |= VQAHDF_TRANS;
     header.ColorMode = static_cast<unsigned char>(mode);
     header.Frames = header.Groupsize = 3;
     header.FPS = 15;
@@ -37,13 +38,14 @@ void Make_Vqa(const char* path, int mode)
         if (!mode && frame != 2) {
             Bytes palette(frame ? 6 : 768);
             if (!frame) palette[254 * 3] = 63;
+            palette[0] = 63;
             palette[frame ? 5 : 4] = 63;
             Chunk(video, "CPL0", palette);
         }
         if (!frame) {
             Bytes book;
             for (int i = 0; i < 16; ++i) {
-                if (!mode) book.push_back(254);
+                if (!mode) book.push_back(transparent ? 0 : 254);
                 else book.insert(book.end(), {0, 0x7c});
             }
             Chunk(video, "CBF0", book);
@@ -141,10 +143,12 @@ void Check_Vqa_Playback(Dx11Driver driver)
     Check(hidden && alternate && alternate->Fill(0x4321), "VQA surfaces");
     HiddenSurface = hidden.get();
     AlternateSurface = alternate.get();
-    for (const int mode : {0, 1, 4}) {
+    for (const int sample : {0, 1, 4, 5}) {
+        const bool transparent = sample == 5;
+        const int mode = transparent ? 0 : sample;
         char path[80];
         std::snprintf(path, sizeof path, "fixture_%lu_%d.vqa", GetCurrentProcessId(), mode);
-        Make_Vqa(path, mode);
+        Make_Vqa(path, mode, transparent);
         const Rect dest(19, -7, 793, 489);
         auto movie = std::unique_ptr<VQHandle>(Movie_Create(path, AlternateSurface, Rect(0, 0, 0, 0), dest, 0, true));
         Check(movie && movie->VQA->Has_Movie_Buffer() && movie->Subtitles, "open buffered VQA");
@@ -174,6 +178,7 @@ void Check_Vqa_Playback(Dx11Driver driver)
                 if (v == 3 && (u == 3 || u == 4)) return 0xffff;
                 if (mode == 4) return 0xf800;
                 if (mode == 1) return u < 4 ? 0xf800 : frame ? 31 : 0x07c0;
+                if (transparent && frame < 2 && u < 4) return Base;
                 return ((u < 4) != (frame == 2)) ? 0xf800 : frame ? 31 : 0x07e0;
             };
             Compare_Pixels(Logical, Base, true, expected);
@@ -187,15 +192,17 @@ void Check_Vqa_Playback(Dx11Driver driver)
                 Compare_Pixels({1193, 661}, Base, true, expected);
                 Movie_Resume(movie.get());
             }
-            if (frame == 2) {
+            if (frame == 2 || (transparent && frame == 1)) {
                 display.fullscreen.enabled = false;
                 Check(Repaint_Vqa_Frame(movie.get()) && !display.fullscreen.active, "VQA fallback");
                 Compare_Pixels(Logical, Base, false, expected);
+                display.fullscreen.enabled = true;
+                Check(VisibleSurface->Fill(Base), "reset fallback backdrop");
             }
         }
         Movie_Destroy(movie.get());
         Check(!display.fullscreen.vqa, "close VQA");
-        if (!mode) {
+        if (!mode && !transparent) {
             Check_Vqa_Radar(path, driver);
             auto blocking = std::unique_ptr<VQHandle>(Movie_Create(path, AlternateSurface,
                 Rect(0, 0, 0, 0), dest, 0, true));

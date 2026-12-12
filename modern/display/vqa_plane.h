@@ -12,6 +12,7 @@ struct VqaPlane {
     int width, height, pitch;
     const unsigned char* palette; // 256 RGB triples, six bits per component
     bool paletteChanged;
+    bool transparent = false; // source index zero, independent of the palette colour
 };
 
 } // namespace YR::Display

@@ -148,11 +148,14 @@ void Check_Vqa(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRend
     using Format = VqaPlane::Format;
     Dx11MovieLayer layer;
     constexpr POINT origin{-61, 93};
+    bool transparent = false;
+    indices[49 * stride + 40] = indices[49 * stride + 41] = 0;
+    palette[3] = palette[4] = palette[5] = 0; // ordinary opaque black
     for (auto format : {Format::Indexed, Format::Indexed, Format::RGB555, Format::RGB565}) {
         const bool indexed = format == Format::Indexed;
         palette[765] ^= 62;
         VqaPlane plane{format, indexed ? indices.data() : reinterpret_cast<unsigned char*>(words.data()),
-            width, height, stride * (indexed ? 1 : 2), palette, true};
+            width, height, stride * (indexed ? 1 : 2), palette, true, transparent};
         Check(layer.Upload_Vqa(device, context, plane, origin, {Width, Height}), "VQA upload");
         plane.pitch = width - 1;
         Check(!layer.Upload_Vqa(device, context, plane, {}, {Width, Height}), "reject VQA pitch");
@@ -168,11 +171,13 @@ void Check_Vqa(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRend
                 else if (format == Format::RGB555) {
                     dest[x] = ((word >> 10 & 31) << 11) | ((word >> 5 & 31) << 6) | (word & 31);
                 } else dest[x] = word;
+                if (indexed && transparent && !indices[i]) dest[x] = Base;
                 if (v == 49 && u > 40 && u < 43) dest[x] = cue[u - 40];
             }
         }
         Compare(device, context, base, layer, &reference, {1365, 769}, origin, Clear);
         Compare(device, context, base, layer, &reference, {517, 481}, origin, Cover);
+        transparent = true;
     }
 }
 

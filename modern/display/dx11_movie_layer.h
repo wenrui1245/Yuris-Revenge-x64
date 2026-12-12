@@ -29,7 +29,8 @@ class Dx11MovieLayer {
         UINT format;
         SIZE source;
         SIZE destination;
-        UINT padding[2];
+        UINT transparent;
+        UINT padding;
         RECT caption;
     };
     static_assert(sizeof(Geometry) == 112);
@@ -48,7 +49,8 @@ cbuffer Geometry : register(b0) {
     uint format;
     uint2 sourceSize;
     uint2 destinationSize;
-    uint2 padding;
+    uint transparent;
+    uint padding;
     int4 caption;
 };
 bool Inside(int2 p, int4 rect) {
@@ -60,6 +62,7 @@ float4 PS(float4 position : SV_POSITION) : SV_TARGET {
     if (Inside(screen, cover[0]) || Inside(screen, cover[1])) discard;
     uint2 p = uint2(screen - topLeft);
     uint color;
+    bool hole = false;
     [branch] if (format == 0u) {
         uint y = luma.Load(int3(p, 0));
         uint u = cb.Load(int3(p / 2u, 0));
@@ -71,6 +74,7 @@ float4 PS(float4 position : SV_POSITION) : SV_TARGET {
         p = (p * sourceSize) / destinationSize;
         color = luma.Load(int3(p, 0));
         [branch] if (format == 1u) {
+            hole = transparent != 0u && color == 0u;
             uint i = color * 3u;
             uint r = cb.Load(int3(i, 0, 0)) & 63u;
             uint g = cb.Load(int3(i + 1u, 0, 0)) & 63u;
@@ -85,8 +89,12 @@ float4 PS(float4 position : SV_POSITION) : SV_TARGET {
     // before it is cropped or scaled to the window.
     [branch] if (Inside(int2(p), caption)) {
         uint ink = subtitle.Load(int3(int2(p) - caption.xy, 0));
-        if (ink != 0u) color = ink;
+        if (ink != 0u) {
+            color = ink;
+            hole = false;
+        }
     }
+    if (hole) discard;
     uint3 rgb = uint3(color >> 11, (color >> 5) & 63u, color & 31u);
     rgb = (rgb << uint3(3, 2, 3)) | (rgb >> uint3(2, 4, 2));
     return float4(float3(rgb) / 255.0f, 1.0f);
@@ -179,6 +187,7 @@ public:
         if (indexed && (!ready || frame.paletteChanged)) {
             context.UpdateSubresource(planes[1].Get(), 0, nullptr, frame.palette, 768, 0);
         }
+        transparent = indexed && frame.transparent;
         destination = target;
         position = origin;
         ready = true;
@@ -232,7 +241,7 @@ public:
         if (left >= right || top >= bottom) return false;
         const D3D11_VIEWPORT area{float(left), float(top), float(right - left), float(bottom - top), 0, 1};
         const Geometry data{logical, {viewport.left, viewport.top}, extent, origin,
-            {cover[0], cover[1]}, UINT(fullRange), format, size, destination, {}, caption};
+            {cover[0], cover[1]}, UINT(fullRange), format, size, destination, UINT(transparent), 0, caption};
         context.UpdateSubresource(geometry.Get(), 0, nullptr, &data, 0, 0);
         ID3D11ShaderResourceView* sources[]{views[0].Get(), views[1].Get(), views[2].Get(), subtitleView.Get()};
         context.PSSetShader(shader.Get(), nullptr, 0);
@@ -263,7 +272,7 @@ private:
     UINT format{};
     POINT position{};
     std::uint64_t serial{};
-    bool ready{}, fullRange{};
+    bool ready{}, fullRange{}, transparent{};
 };
 
 } // namespace YR::Display

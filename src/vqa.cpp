@@ -393,12 +393,14 @@ void VQAClass::Set_Movie_Palette(const void* bytes, long count)
 bool VQAClass::Movie_Plane(YR::Display::VqaPlane& plane) const
 {
 	if (!IsOpen || !Has_Movie_Buffer()) return false;
-	const auto& drawer = reinterpret_cast<const VQAHandleP*>(Handle)->Drawer;
+	const auto& stream = *reinterpret_cast<const VQAHandleP*>(Handle);
+	const auto& drawer = stream.Drawer;
 	using Format = YR::Display::VqaPlane::Format;
 	const auto format = DesiredColorMode == 0 ? Format::Indexed
 		: PrimaryColorMode == -1 ? Format::RGB555 : Format::RGB565;
 	plane = {format, drawer.ImageBuf, Width, Height, drawer.ImageWidth * (DesiredColorMode == 0 ? 1 : 2),
-		reinterpret_cast<const unsigned char*>(Palette), HasPaletteChanged};
+		reinterpret_cast<const unsigned char*>(Palette), HasPaletteChanged,
+		format == Format::Indexed && (stream.Header.Flags & VQAHDF_TRANS) && !(Config.DrawFlags & VQACFGF_NOTRANS)};
 	return plane.pixels != nullptr;
 }
 #endif

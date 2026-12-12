@@ -295,6 +295,100 @@ int Compare_Scene_Increment(ID3D11Device& device, ID3D11DeviceContext& context,
     return code;
 }
 
+int Check_Native_Scene_Planes(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    constexpr unsigned width = 19, height = 11, stride = 22;
+    constexpr unsigned first = width + 15, last = width * height - 1;
+    constexpr auto pack = [](unsigned z, unsigned rgb) { return (z << 16) | rgb; };
+    std::array<unsigned short, stride * height> color;
+    color.fill(0xdead); // Padding must never appear in the scene, even in untouched bins.
+    std::array<unsigned short, width * height> depth{}, alpha{};
+    std::array<unsigned, width * height> pixels{}, packedAlpha{};
+    for (unsigned i = 0; i < pixels.size(); ++i) {
+        const auto rgb = static_cast<unsigned short>(0x8461 + 37 * i);
+        color[i / width * stride + i % width] = rgb;
+        depth[i] = static_cast<unsigned short>(i == first + 1 ? 100 : 0xf000 + i);
+        alpha[i] = i == first + 2 || i == last ? 17 : 0;
+        pixels[i] = pack(depth[i], rgb);
+        packedAlpha[i] = alpha[i];
+    }
+
+    // Two overlapping sprites straddle x=16. The first writes Z, the second is farther away.
+    // The last pixel samples a second palette row without changing its original depth.
+    constexpr std::array commands{
+        SpriteRasterCommand{15, 1, 3, 1, 0, 0, 256, 0, 0},
+        SpriteRasterCommand{15, 1, 3, 1, 1, 0, 256, 0, 0},
+        SpriteRasterCommand{18, 10, 1, 1, 2, 0, 256, 0, 0, SceneRasterMode::LitSprite, 0},
+    };
+    constexpr std::array rows{
+        SpriteRasterRow{0, 3, SpriteRasterRow::FlatDepth, 100},
+        SpriteRasterRow{3, 3, SpriteRasterRow::FlatDepth, 200},
+        SpriteRasterRow{3, 1, SpriteRasterRow::FlatDepth, 200},
+    };
+    constexpr std::array bytes{0x02010101u, 0x00000202u};
+    std::array<unsigned, 768> tables{};
+    tables[17] = 256;
+    tables[257] = 0xf800;
+    tables[258] = 0x07e0;
+    tables[513] = 0x001f;
+    tables[514] = 0xffe0;
+    const SpriteRasterInput packed{width, height, pixels, packedAlpha, commands, rows, bytes, tables};
+    SpriteRasterInput native{width, height, {}, {}, commands, rows, bytes, tables};
+    native.planes = {color.data(), stride * sizeof(unsigned short), depth, alpha};
+    auto original = pixels;
+    original[first] = pack(100, 0xf800);
+    original[first + 2] = pack(100, 0x001f);
+    original[last] = pack(depth[last], 0xffe0);
+
+    Dx11SpriteRaster raster;
+    const auto check = [&](const SpriteRasterInput& input, const auto& expected, const char* stage) {
+        auto* view = raster.Render(device, context, input);
+        if (!view || Compare_Scene_Increment(device, context, *view, input, expected)) return Fail(stage);
+        return 0;
+    };
+    if (check(native, original, "Initial padded native planes")
+        || check(packed, original, "Switch from native to packed")
+        || check(native, original, "Switch back to native")) return 1;
+
+    auto changed = original;
+    // No command touches the lower-left 16x8 bin.
+    color[9 * stride + 5] = 0x1234;
+    changed[9 * width + 5] = pack(depth[9 * width + 5], 0x1234);
+    if (check(native, changed, "Native background color changed")) return 1;
+    depth[first] = 99;
+    depth[first + 1] = 300;
+    changed[first] = pack(99, color[stride + 15]);
+    changed[first + 1] = pack(100, 0xf800);
+    if (check(native, changed, "Native depth changed under overlapping sprites")) return 1;
+    alpha[first + 2] = 0;
+    changed[first + 2] = pack(100, 0xf800);
+    if (check(native, changed, "Native alpha changed")
+        || check(packed, original, "Restore unchanged packed data after native changes")
+        || check(native, changed, "Restore changed native data")) return 1;
+
+    auto invalid = native;
+    invalid.pixels = pixels;
+    if (raster.Render(device, context, invalid)) return Fail("Reject mixed packed and native color");
+    invalid = native;
+    invalid.alpha = packedAlpha;
+    if (raster.Render(device, context, invalid)) return Fail("Reject mixed packed and native alpha");
+    invalid = native;
+    invalid.planes.color = nullptr;
+    if (raster.Render(device, context, invalid)) return Fail("Reject missing native color");
+    invalid = native;
+    invalid.planes.pitch = width * sizeof(unsigned short) - 1;
+    if (raster.Render(device, context, invalid)) return Fail("Reject short native pitch");
+    invalid = native;
+    invalid.planes.depth = native.planes.depth.first(last);
+    if (raster.Render(device, context, invalid)) return Fail("Reject short native depth");
+    invalid = native;
+    invalid.planes.alpha = native.planes.alpha.first(last);
+    if (raster.Render(device, context, invalid)) return Fail("Reject short native alpha");
+    if (check(native, changed, "Recover native scene after invalid inputs")) return 1;
+    std::puts("Native RGB565, depth and alpha match packed rendering across updates and input switches.");
+    return 0;
+}
+
 int Check_Scene_Increment(ID3D11Device& device, ID3D11DeviceContext& context, bool warp)
 {
     constexpr unsigned width = 128;
@@ -675,6 +769,7 @@ int main(int argc, char** argv)
     if (device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0 &&
         (Check_Read_Only_Depth(renderer, *device.Get(), *context.Get())
             || Check_Spotlight(*device.Get(), *context.Get())
+            || Check_Native_Scene_Planes(*device.Get(), *context.Get())
             || Check_Scene_Increment(*device.Get(), *context.Get(), warp))) return 1;
     if (CheckFramePixels(renderer, *device.Get(), *context.Get())
         || (device->GetFeatureLevel() > D3D_FEATURE_LEVEL_10_0 && CheckMinimumFeatureLevel(driver))) return 1;

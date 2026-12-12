@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <cstddef>
 #include <memory>
 #include <span>
 
@@ -77,6 +78,15 @@ struct SpriteRasterRow {
     unsigned pixelCount = 0;
 };
 
+// Borrowed through Render. Color uses byte pitch. Depth and alpha are
+// contiguous 16-bit planes in logical scene coordinates.
+struct NativeScenePlanes {
+    const void* color{};
+    std::size_t pitch{};
+    std::span<const unsigned short> depth;
+    std::span<const unsigned short> alpha;
+};
+
 struct SpriteRasterInput {
     unsigned width;
     unsigned height;
@@ -87,6 +97,7 @@ struct SpriteRasterInput {
     std::span<const unsigned> bytes; // Packed SHP, TMP, depth samples and spotlight masks addressed by byte offset.
     std::span<const unsigned> tables; // Lit sprites and TMP use shade[alpha] and palette[index | shade].
     std::span<const VoxelProjectionInput> voxels{};
+    NativeScenePlanes planes{}; // Alternative to packed pixels and 32-bit alpha.
 };
 
 class Dx11SpriteRaster {

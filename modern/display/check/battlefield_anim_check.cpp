@@ -96,20 +96,15 @@ bool Require(bool passed, const char* message)
 
 bool Render_Queued(ID3D11Device& device, ID3D11DeviceContext& context, Surface& visible, ScenePixels& frame)
 {
-    {
-        SpriteLockScope lock(&visible);
-        const auto* pixels = static_cast<const unsigned short*>(visible.Lock());
-        if (!pixels) return false;
-        for (int y = 0; y < Height; ++y) {
-            for (int x = 0; x < Width; ++x) published.pixels[y * Width + x] |= pixels[y * (visible.Stride() / 2) + x];
-        }
-        visible.Unlock();
-    }
-
+    SpriteLockScope lock(&visible);
+    const auto* pixels = visible.Lock();
+    if (!pixels) return false;
     Dx11SpriteRaster raster;
-    const SpriteRasterInput input{Width, Height, published.pixels, published.alpha, published.commands,
-        published.rows, published.bytes, published.tables};
+    const SpriteRasterInput input{Width, Height, {}, {}, published.commands,
+        published.rows, published.bytes, published.tables, {},
+        {pixels, static_cast<std::size_t>(visible.Stride()), published.depth, published.alpha}};
     auto* scene = raster.Render(device, context, input);
+    visible.Unlock();
     if (!scene) return false;
 
     ComPtr<ID3D11Resource> result;

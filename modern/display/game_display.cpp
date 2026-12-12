@@ -26,6 +26,9 @@ struct GameDisplay {
 constexpr UINT_PTR presentTimer = 0xD311;
 GameDisplay display;
 std::atomic<bool> framePending = false;
+// A paint request can be consumed before a frame can be borrowed (e.g.
+// while minimized). Retain invalidation until the source is actually read.
+std::atomic<bool> baseDirty = true;
 
 HRESULT Initialize_Presenter(Dx11Presenter& presenter, HWND window)
 {
@@ -63,7 +66,8 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
             Rgb565FrameView rgb565{frame.pixels, static_cast<std::uint32_t>(frame.width),
                 static_cast<std::uint32_t>(frame.height), frame.pitch};
             logical = {frame.width, frame.height};
-            if (!Try_Present_Sprites(game.presenter, rgb565, result)) {
+            const bool changed = baseDirty.exchange(false, std::memory_order_relaxed);
+            if (!Try_Present_Sprites(game.presenter, rgb565, changed, result)) {
                 result = game.presenter.Submit(rgb565);
             }
         });
@@ -131,11 +135,13 @@ void Stop_Game_Display() noexcept
     display.lastFailure = S_OK;
     display.presented = false;
     framePending.store(false, std::memory_order_relaxed);
+    baseDirty.store(true, std::memory_order_relaxed);
 }
 
 void Request_Game_Present() noexcept
 {
     // An ongoing stream of cursor updates must not starve child control paints.
+    baseDirty.store(true, std::memory_order_relaxed);
     framePending.store(true, std::memory_order_relaxed);
 }
 

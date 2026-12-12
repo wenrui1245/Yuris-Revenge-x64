@@ -69,7 +69,8 @@ cbuffer Batch : register(b0) {
     uint binsX;
     uint byteCount;
     uint tableCount;
-    uint3 padding;
+    uint nativePlanes;
+    uint2 padding;
 };
 
 StructuredBuffer<uint> alphas : register(t0);
@@ -80,7 +81,15 @@ StructuredBuffer<uint> tables : register(t4);
 StructuredBuffer<uint2> bins : register(t5);
 StructuredBuffer<uint> binIndices : register(t6);
 StructuredBuffer<uint> projected : register(t7);
+Texture2D<uint> baseColor : register(t8);
+Texture2D<uint> baseDepth : register(t9);
+Texture2D<uint> baseAlpha : register(t10);
 RWStructuredBuffer<uint> colorDepth : register(u0);
+
+uint SceneAlpha(uint offset) {
+    if (nativePlanes != 0u) return baseAlpha.Load(int3(offset % width, offset / width, 0));
+    return alphas[offset];
+}
 
 uint ReadByte(uint index) {
     return (spriteBytes.Load(index & ~3u) >> ((index & 3u) * 8u)) & 255u;
@@ -102,7 +111,7 @@ bool Composite(Command command, uint offset, uint index, int z) {
     if (command.mode == ShadowMode) {
         color = ((packed & 65535u) >> 1) & command.tint;
     } else {
-        uint alpha = alphas[offset];
+        uint alpha = SceneAlpha(offset);
         if (alpha >= 256u) return false;
         uint tableIndex = index | tables[command.shadeOffset + alpha];
         if (tableIndex >= tableCount - command.paletteOffset) return false;
@@ -132,6 +141,14 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
 
     uint lastX = min(firstX + 16u, width);
     uint scanline = thread.y * width;
+    // Each thread owns its entire span, even when its command bin is empty.
+    // Restore the new frame under moving sprites before any depth tests.
+    if (nativePlanes != 0u) {
+        for (uint column = firstX; column < lastX; ++column) {
+            int3 pos = int3(column, thread.y, 0);
+            colorDepth[scanline + column] = baseColor.Load(pos) | (baseDepth.Load(pos) << 16);
+        }
+    }
     const uint2 bin = bins[(thread.y / 8u) * binsX + thread.x];
     for (uint i = 0; i < bin.y; ++i) {
         const Command command = commands[binIndices[bin.x + i]];
@@ -164,7 +181,7 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
                 const uint index = ReadByte(data.rleOffset + pixel);
                 if (isTerrainExtra && index == 0u) continue;
                 const uint offset = scanline + column;
-                const uint alpha = alphas[offset];
+                const uint alpha = SceneAlpha(offset);
                 if (alpha >= 256u) return;
                 const uint tableIndex = index | tables[command.shadeOffset + alpha];
                 if (tableIndex >= tableCount - command.paletteOffset) return;
@@ -238,7 +255,8 @@ struct BatchConstants {
     unsigned binsX;
     unsigned byteCount;
     unsigned tableCount;
-    unsigned padding[3];
+    unsigned nativePlanes;
+    unsigned padding[2];
 };
 
 static_assert(sizeof(unsigned) == 4 && sizeof(int) == 4);
@@ -268,6 +286,32 @@ UINT NextCapacity(UINT available, UINT required, UINT maximum)
     const UINT extra = (std::min)(available / 2, maximum - available);
     return (std::max)(available + extra, required);
 }
+
+struct ScenePlane {
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11ShaderResourceView> view;
+    UINT width{}, height{};
+
+    bool Ensure(ID3D11Device& device, UINT w, UINT h)
+    {
+        if (width == w && height == h) return true;
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = w;
+        desc.Height = h;
+        desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+        desc.Format = DXGI_FORMAT_R16_UINT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Texture2D> next;
+        ComPtr<ID3D11ShaderResourceView> srv;
+        if (FAILED(device.CreateTexture2D(&desc, nullptr, &next))
+            || FAILED(device.CreateShaderResourceView(next.Get(), nullptr, &srv))) return false;
+        texture = std::move(next);
+        view = std::move(srv);
+        width = w;
+        height = h;
+        return true;
+    }
+};
 
 struct InputBuffer {
     ComPtr<ID3D11Buffer> buffer;
@@ -420,8 +464,14 @@ bool IsValid(const SpriteRasterInput& input)
         || input.height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) return false;
 
     const auto count = std::size_t(input.width) * input.height;
-    if (input.pixels.size() != count || (!input.alpha.empty() && input.alpha.size() != count)
-        || !FitsBuffer(input.commands) || !FitsBuffer(input.rows)
+    const auto& planes = input.planes;
+    if (planes.color) {
+        if (!input.pixels.empty() || !input.alpha.empty() || planes.depth.size() != count
+            || planes.alpha.size() != count || planes.pitch < input.width * sizeof(unsigned short)
+            || planes.pitch > (std::numeric_limits<UINT>::max)()) return false;
+    } else if (planes.pitch || !planes.depth.empty() || !planes.alpha.empty()
+        || input.pixels.size() != count || (!input.alpha.empty() && input.alpha.size() != count)) return false;
+    if (!FitsBuffer(input.commands) || !FitsBuffer(input.rows)
         || !FitsBuffer(input.bytes) || !FitsBuffer(input.tables)
         || input.commands.empty() || input.rows.empty()
         || input.voxels.size() > Dx11VoxelRaster::MaxLayers) return false;
@@ -440,7 +490,7 @@ bool IsValid(const SpriteRasterInput& input)
         const bool isSpotlight = command.mode == SceneRasterMode::Spotlight;
         if (isSpotlight && command.depthWrite != 0) return false;
         if ((command.mode == SceneRasterMode::LitSprite || Is_Blend(command.mode) || Is_Terrain(command.mode)
-            || command.mode == SceneRasterMode::Voxel) && (input.alpha.empty()
+            || command.mode == SceneRasterMode::Voxel) && ((!planes.color && input.alpha.empty())
             || command.shadeOffset >= input.tables.size()
             || input.tables.size() - command.shadeOffset < 256
             || command.paletteOffset >= input.tables.size()
@@ -492,6 +542,7 @@ struct Dx11SpriteRaster::State {
     ComPtr<ID3D11ComputeShader> shader;
     ComPtr<ID3D11Buffer> constants;
     InputBuffer alpha;
+    ScenePlane baseColor, baseDepth, baseAlpha;
     InputBuffer commands;
     InputBuffer rows;
     InputBuffer bytes;
@@ -570,11 +621,8 @@ struct Dx11SpriteRaster::State {
             return false;
         }
 
-        ComPtr<ID3D11Buffer> nextBase;
-        if (FAILED(device->CreateBuffer(&desc, nullptr, nextBase.GetAddressOf()))) return false;
-
         cachedPixels.clear();
-        sceneBase = std::move(nextBase);
+        sceneBase.Reset();
         colorDepth = std::move(nextColor);
         colorDepthView = std::move(nextView);
         sceneView = std::move(nextScene);
@@ -589,7 +637,7 @@ struct Dx11SpriteRaster::State {
         } catch (const std::bad_alloc&) {
             return false;
         }
-        const auto elements = static_cast<UINT>(input.pixels.size());
+        const auto elements = input.width * input.height;
         if (!EnsureTarget(elements)) return false;
         const auto alphaCapacity = alpha.capacity;
         if (!alpha.Ensure(*device.Get(), static_cast<UINT>(input.alpha.size()), sizeof(unsigned))) return false;
@@ -604,6 +652,22 @@ struct Dx11SpriteRaster::State {
 
     bool RestoreScene(ID3D11DeviceContext& context, const SpriteRasterInput& input)
     {
+        if (input.planes.color) {
+            if (!baseColor.Ensure(*device.Get(), input.width, input.height)
+                || !baseDepth.Ensure(*device.Get(), input.width, input.height)
+                || !baseAlpha.Ensure(*device.Get(), input.width, input.height)) return false;
+            const auto& planes = input.planes;
+            const UINT stride = input.width * sizeof(unsigned short);
+            context.UpdateSubresource(baseColor.texture.Get(), 0, nullptr, planes.color, static_cast<UINT>(planes.pitch), 0);
+            context.UpdateSubresource(baseDepth.texture.Get(), 0, nullptr, planes.depth.data(), stride, 0);
+            context.UpdateSubresource(baseAlpha.texture.Get(), 0, nullptr, planes.alpha.data(), stride, 0);
+            return true;
+        }
+        if (!sceneBase) {
+            D3D11_BUFFER_DESC desc{};
+            colorDepth->GetDesc(&desc);
+            if (FAILED(device->CreateBuffer(&desc, nullptr, &sceneBase))) return false;
+        }
         const bool sameDimensions = sceneWidth == input.width && sceneHeight == input.height;
         const bool validBase = sameDimensions && cachedPixels.size() == input.pixels.size();
         const bool validAlpha = sameDimensions && cachedAlpha.size() == input.alpha.size();
@@ -680,7 +744,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
 
     const BatchConstants constants{input.width, input.height,
         RoundUpGroups(input.width, PixelsPerThread), static_cast<UINT>(input.bytes.size_bytes()),
-        static_cast<UINT>(input.tables.size()), {}};
+        static_cast<UINT>(input.tables.size()), input.planes.color ? 1u : 0u, {}};
     context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
 
     ID3D11ShaderResourceView* views[] = {
@@ -688,6 +752,9 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
         input.bytes.empty() ? nullptr : batch.bytes.srv.Get(),
         input.tables.empty() ? nullptr : batch.tables.srv.Get(),
         batch.bins.srv.Get(), batch.binIndices.srv.Get(), projected,
+        input.planes.color ? batch.baseColor.view.Get() : nullptr,
+        input.planes.color ? batch.baseDepth.view.Get() : nullptr,
+        input.planes.color ? batch.baseAlpha.view.Get() : nullptr,
     };
     context.CSSetShader(batch.shader.Get(), nullptr, 0);
     context.CSSetConstantBuffers(0, 1, batch.constants.GetAddressOf());

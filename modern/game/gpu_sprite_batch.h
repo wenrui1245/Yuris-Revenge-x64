@@ -89,7 +89,7 @@ private:
 class Dx11Presenter;
 struct Rgb565FrameView;
 struct VoxelProjectionInput;
-bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, long& result);
+bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool baseChanged, long& result);
 void Forget_Sprite_Surface(const Surface* surface);
 
 class SpriteBatchScope {

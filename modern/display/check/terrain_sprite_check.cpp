@@ -92,9 +92,14 @@ bool Copy(Surface* dest, Surface* source)
 bool Compare_GPU(ID3D11Device& device, ID3D11DeviceContext& context, const Pixels& cpu)
 {
     Dx11SpriteRaster raster;
-    const SpriteRasterInput input{Width, Height, published.pixels, published.alpha, published.commands,
-        published.rows, published.bytes, published.tables};
+    SpriteLockScope lock(VisibleSurface);
+    const auto* pixels = VisibleSurface->Lock();
+    if (!pixels) return false;
+    const SpriteRasterInput input{Width, Height, {}, {}, published.commands,
+        published.rows, published.bytes, published.tables, {},
+        {pixels, static_cast<std::size_t>(VisibleSurface->Stride()), published.depth, published.alpha}};
     auto* scene = raster.Render(device, context, input);
+    VisibleSurface->Unlock();
     if (!scene) return false;
     // Read back only this off-screen fixture's output to compare all RGB565 and Z values.
     ComPtr<ID3D11Resource> result;
@@ -165,15 +170,6 @@ bool Draw(Tactical& tactical, bool animated, bool capture, bool clipped)
         std::fprintf(stderr, "Unexpected layer, order, depth write or clip origin.\n");
         return false;
     }
-    SpriteLockScope lock(VisibleSurface);
-    const auto* pixels = static_cast<const unsigned short*>(VisibleSurface->Lock());
-    if (!pixels) return false;
-    for (int y = 0; y < Height; ++y) {
-        for (int x = 0; x < Width; ++x) {
-            published.pixels[y * Width + x] |= pixels[y * (VisibleSurface->Stride() / 2) + x];
-        }
-    }
-    VisibleSurface->Unlock();
     return true;
 }
 } // namespace

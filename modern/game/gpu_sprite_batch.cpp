@@ -109,8 +109,8 @@ struct PublishedScene {
     std::vector<SpriteRasterRow> rows;
     std::vector<unsigned> bytes;
     std::vector<unsigned> tables;
-    std::vector<unsigned> pixels;
-    std::vector<unsigned> alpha;
+    std::vector<unsigned short> depth;
+    std::vector<unsigned short> alpha;
     std::vector<unsigned short> fallback;
     std::vector<std::shared_ptr<const OwnedVoxelProjection>> voxels;
 };
@@ -512,11 +512,11 @@ void Replay_Published(unsigned short* pixels, int pitch)
             }
             const auto* voxelRow = voxel ? voxel + Dx11VoxelRaster::Width * y : nullptr;
             Decode_Row(command, data, bytes, voxelRow, [&](int x, unsigned index, int z) {
-                auto& packed = published.pixels[offset + x];
+                auto& depth = published.depth[offset + x];
                 if ((!Is_Terrain(command.mode) || Has_Terrain_Depth(command.mode)) &&
-                    !Passes_Depth(command.mode, z, packed >> 16)) return;
+                    !Passes_Depth(command.mode, z, depth)) return;
                 dest[x] = Resolve_Color(command, published.tables, index, published.alpha[offset + x], dest[x]);
-                if (command.depthWrite) packed = static_cast<unsigned>(z) << 16;
+                if (command.depthWrite) depth = static_cast<unsigned short>(z);
             });
         }
     }
@@ -566,6 +566,21 @@ void Materialize(const Surface* surface, const Rect* region)
     Materialize(surface, region ? &coverage : nullptr);
 }
 
+// A scanline fits within one revolution. The two rings can wrap at
+// different pixels, so copy each one as at most two contiguous spans.
+template<class Buffer>
+void Copy_Plane_Row(unsigned short* out, const Buffer& ring, const unsigned short* row, unsigned width)
+{
+    const auto end = ring.Get_Buffer_End();
+    const auto available = (end - reinterpret_cast<RasterBufferAddress>(row)) / sizeof(*row);
+    const auto first = (std::min)(static_cast<std::size_t>(width), static_cast<std::size_t>(available));
+    std::copy_n(row, first, out);
+    if (first < width) {
+        const auto* start = reinterpret_cast<const unsigned short*>(ring.Wrap_Overflow(end));
+        std::copy_n(start, width - first, out + first);
+    }
+}
+
 void Publish(Surface* dest, const Rect& destRect, const Surface* source, const Rect& sourceRect)
 {
     published.commands.clear();
@@ -584,7 +599,7 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
     published.height = height;
     published.uploaded = false;
     const auto area = static_cast<std::size_t>(width) * height;
-    published.pixels.assign(area, 0xffff0000u);
+    published.depth.assign(area, 0xffffu);
     published.alpha.assign(area, 127);
     published.fallback.resize(area);
 
@@ -605,10 +620,8 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
                 auto* depth = Depth_Row(reinterpret_cast<unsigned short*>(firstZ), zBounds.Width, y);
                 auto* alpha = Alpha_Row(reinterpret_cast<unsigned short*>(firstA), aBounds.Width, y);
                 const auto start = static_cast<std::size_t>(top + y) * width + left;
-                for (int x = 0; x < planes.Width; ++x) {
-                    published.pixels[start + x] = static_cast<unsigned>(*Blit_Wrap_Z_Buffer(depth + x)) << 16;
-                    published.alpha[start + x] = *Blit_Wrap_A_Buffer(alpha + x);
-                }
+                Copy_Plane_Row(published.depth.data() + start, *DepthBuffer, depth, planes.Width);
+                Copy_Plane_Row(published.alpha.data() + start, *AlphaBuffer, alpha, planes.Width);
             }
         }
     }
@@ -643,10 +656,8 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
             auto* depth = Depth_Row(pending.depth, pending.depthStride, y);
             auto* alpha = Alpha_Row(pending.alpha, pending.alphaStride, y);
             const auto start = static_cast<std::size_t>(command.y + y) * width + command.x;
-            for (int x = 0; x < command.width; ++x) {
-                published.pixels[start + x] = static_cast<unsigned>(*Blit_Wrap_Z_Buffer(depth + x)) << 16;
-                published.alpha[start + x] = *Blit_Wrap_A_Buffer(alpha + x);
-            }
+            Copy_Plane_Row(published.depth.data() + start, *DepthBuffer, depth, command.width);
+            Copy_Plane_Row(published.alpha.data() + start, *AlphaBuffer, alpha, command.width);
         }
     }
 }
@@ -782,7 +793,7 @@ SpritePresentScope::~SpritePresentScope()
     if (mutex) ReleaseMutex(mutex);
 }
 
-bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, long& result)
+bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool baseChanged, long& result)
 {
     if (published.commands.empty() || published.surface != VisibleSurface ||
         frame.width != published.width || frame.height != published.height) {
@@ -794,24 +805,16 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, long&
     FILE* file = Trace();
     if (file) QueryPerformanceCounter(&start);
     const auto count = published.commands.size();
-    const auto area = published.pixels.size();
-    bool changed = !published.uploaded || !presenter.Retains_Sprite_Scene();
-    for (unsigned y = 0; y < frame.height; ++y) {
-        const auto* source = reinterpret_cast<const unsigned short*>(
-            static_cast<const char*>(frame.pixels) + y * frame.pitch);
-        auto* row = published.pixels.data() + static_cast<std::size_t>(y) * frame.width;
-        for (unsigned x = 0; x < frame.width; ++x) {
-            changed |= static_cast<unsigned short>(row[x]) != source[x];
-            row[x] = (row[x] & 0xffff0000u) | source[x];
-        }
-    }
+    const auto area = published.depth.size();
+    const bool changed = baseChanged || !published.uploaded || !presenter.Retains_Sprite_Scene();
     if (changed) {
         std::array<VoxelProjectionInput, Dx11VoxelRaster::MaxLayers> projections;
         std::ranges::transform(published.voxels, projections.begin(),
             [](const auto& voxel) { return voxel->projection; });
-        const SpriteRasterInput input{published.width, published.height, published.pixels, published.alpha,
+        const SpriteRasterInput input{published.width, published.height, {}, {},
             published.commands, published.rows, published.bytes, published.tables,
-            {projections.data(), published.voxels.size()}};
+            {projections.data(), published.voxels.size()},
+            {frame.pixels, frame.pitch, published.depth, published.alpha}};
         result = presenter.Submit_Sprite_Scene(input);
     } else {
         result = presenter.Redraw();

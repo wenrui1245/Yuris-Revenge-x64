@@ -8617,9 +8617,13 @@ HRESULT STDMETHODCALLTYPE BuildingClass::Load(IStream * stream)
 			Swizzle_Pointer(&DamageFireAnims[index]);
 		}
 
-		LightSource = NULL;
-	}
-	return(result);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        Swizzle_Pointer(&LightSource);
+#else
+        LightSource = NULL;
+#endif
+    }
+    return(result);
 }
 
 // FUNCTION: GAMEMD 0x00454190

@@ -60,6 +60,8 @@ class SpriteCopyScope {
 public:
     SpriteCopyScope(Surface* dest, const Rect& destRect, const Surface* source, const Rect& sourceRect);
     ~SpriteCopyScope();
+    // For the opaque, unscaled tactical copy only. False requests the original blit.
+    bool Copy_Visible_Base();
     void Commit();
 
 private:
@@ -69,6 +71,7 @@ private:
     const Rect& destRect;
     const Rect& sourceRect;
     bool tracksCopies;
+    bool trackedColor = false;
     const SpriteCopyScope* parent;
     friend class SpriteAccessScope;
 };

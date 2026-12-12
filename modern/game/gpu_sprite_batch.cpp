@@ -103,6 +103,9 @@ struct PublishedScene {
     unsigned width = 0;
     unsigned height = 0;
     bool uploaded = false;
+    NativeSceneChanges changes{};
+    Rect mapped{0, 0, 0, 0};
+    bool outsideMapping = false;
     std::size_t foreground = 0;
     std::size_t foregroundLit = 0;
     std::size_t terrain = 0;
@@ -140,6 +143,34 @@ thread_local const SpriteLockScope* lockScope = nullptr;
 thread_local const SpriteCopyScope* copyScope = nullptr;
 // The window paint and mouse polling paths share this copy under the mouse mutex.
 PublishedScene published;
+
+void Extend_Damage(ScenePlaneRect& dirty, unsigned left, unsigned top, unsigned right, unsigned bottom)
+{
+    if (left >= right || top >= bottom) return;
+    if (dirty.right == 0) {
+        dirty = {left, top, right, bottom};
+        return;
+    }
+    dirty = {(std::min)(left, dirty.left), (std::min)(top, dirty.top),
+        (std::max)(right, dirty.right), (std::max)(bottom, dirty.bottom)};
+}
+
+// This replaces an existing CPU copy, never an additional pass over the frame.
+// Legacy clients can change arbitrary spans through borrowed pixel pointers.
+// Equal rows need neither a write nor a transfer. Trim changed rows in cache lines.
+void Replace_Span(unsigned short* dest, const unsigned short* src, unsigned count,
+    unsigned x, unsigned y, ScenePlaneRect& dirty)
+{
+    if (!count || !std::memcmp(dest, src, count * sizeof(*dest))) return;
+    constexpr unsigned block = 64 / sizeof(*dest);
+    unsigned left = 0;
+    while (count - left >= block && !std::memcmp(dest + left, src + left, sizeof(*dest) * block)) left += block;
+    while (count - left >= block && !std::memcmp(dest + count - block, src + count - block, sizeof(*dest) * block)) count -= block;
+    while (dest[left] == src[left]) ++left;
+    while (dest[count - 1] == src[count - 1]) --count;
+    std::memcpy(dest + left, src + left, (count - left) * sizeof(*dest));
+    Extend_Damage(dirty, x + left, y, x + count, y + 1);
+}
 
 bool Acquire_Mouse_Mutex(void*& mutex, DWORD timeout)
 {
@@ -574,6 +605,18 @@ template<class Row>
 void Materialize_Published(const Surface* surface, const Coverage<Row>* region)
 {
     if (surface != published.surface || published.commands.empty()) return;
+    // Visible writes outside the tactical copy (for example the sidebar) also
+    // belong to the next submitted base, even when they miss all sprite bounds.
+    if (region) {
+        const auto& r = region->bounds;
+        if (r.x >= 0 && r.y >= 0 && r.width > 0 && r.height > 0 &&
+            unsigned(r.x) + unsigned(r.width) <= published.width &&
+            unsigned(r.y) + unsigned(r.height) <= published.height) {
+            Extend_Damage(published.changes.color, r.x, r.y, r.x + r.width, r.y + r.height);
+        } else {
+            published.changes.color = {0, 0, published.width, published.height};
+        }
+    }
     if (region && std::none_of(published.commands.begin(), published.commands.end(), [&](const auto& command) {
             auto coverage = Rect_Coverage(Bounds(command));
             if (Is_Terrain(command.mode)) coverage.rows = published.rows.data() + command.firstRow;
@@ -617,20 +660,25 @@ void Materialize(const Surface* surface, const Rect* region)
 // A scanline fits within one revolution. The two rings can wrap at
 // different pixels, so copy each one as at most two contiguous spans.
 template<class Buffer>
-void Copy_Plane_Row(unsigned short* out, const Buffer& ring, const unsigned short* row, unsigned width)
+void Copy_Plane_Row(unsigned short* out, const Buffer& ring, const unsigned short* row, unsigned width,
+    unsigned x, unsigned y, ScenePlaneRect& dirty)
 {
     const auto end = ring.Get_Buffer_End();
     const auto available = (end - reinterpret_cast<RasterBufferAddress>(row)) / sizeof(*row);
     const auto first = (std::min)(static_cast<std::size_t>(width), static_cast<std::size_t>(available));
-    std::copy_n(row, first, out);
+    Replace_Span(out, row, static_cast<unsigned>(first), x, y, dirty);
     if (first < width) {
         const auto* start = reinterpret_cast<const unsigned short*>(ring.Wrap_Overflow(end));
-        std::copy_n(start, width - first, out + first);
+        Replace_Span(out + first, start, width - static_cast<unsigned>(first),
+            x + static_cast<unsigned>(first), y, dirty);
     }
 }
 
-void Publish(Surface* dest, const Rect& destRect, const Surface* source, const Rect& sourceRect)
+void Publish(Surface* dest, const Rect& destRect, const Surface* source, const Rect& sourceRect, bool trackedColor)
 {
+    const bool retained = published.surface == dest && !published.commands.empty() &&
+        published.width == static_cast<unsigned>(dest->Get_Width()) &&
+        published.height == static_cast<unsigned>(dest->Get_Height());
     published.commands.clear();
     published.voxels.clear();
     published.foreground = 0;
@@ -647,17 +695,29 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
     published.height = height;
     published.uploaded = false;
     const auto area = static_cast<std::size_t>(width) * height;
-    published.depth.assign(area, 0xffffu);
-    published.alpha.assign(area, 127);
     published.fallback.resize(area);
 
-    // Upload the entire visible tactical region, including the software layers
-    // underneath the deferred commands. UI-only pixels use neutral Z/A.
+    // Keep a complete snapshot for replay and device recovery. Only changed
+    // spans are replaced, relative to the last submission (not the last tick).
     const auto& zBounds = DepthBuffer->Get_Bounds();
     const auto& aBounds = AlphaBuffer->Get_Bounds();
     const Rect planes = Intersect(Intersect(sourceRect,
         Rect(0, zBounds.Y, zBounds.Width, zBounds.Height)),
         Rect(0, aBounds.Y, aBounds.Width, aBounds.Height));
+    auto& changes = published.changes;
+    const Rect mapped(planes.X + destRect.X - sourceRect.X, planes.Y + destRect.Y - sourceRect.Y,
+        planes.Width, planes.Height);
+    if (!retained) changes = {};
+    if (!trackedColor || !retained) changes.color = {0, 0, width, height};
+    if (!retained || published.outsideMapping || !planes.Is_Valid() ||
+        published.mapped.X != mapped.X || published.mapped.Y != mapped.Y ||
+        published.mapped.Width != mapped.Width || published.mapped.Height != mapped.Height) {
+        published.depth.assign(area, 0xffffu);
+        published.alpha.assign(area, 127);
+        changes.depth = changes.alpha = {0, 0, width, height};
+    }
+    published.mapped = mapped;
+    published.outsideMapping = false;
     if (planes.Is_Valid()) {
         const int left = planes.X + destRect.X - sourceRect.X;
         const int top = planes.Y + destRect.Y - sourceRect.Y;
@@ -668,9 +728,13 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
                 auto* depth = Depth_Row(reinterpret_cast<unsigned short*>(firstZ), zBounds.Width, y);
                 auto* alpha = Alpha_Row(reinterpret_cast<unsigned short*>(firstA), aBounds.Width, y);
                 const auto start = static_cast<std::size_t>(top + y) * width + left;
-                Copy_Plane_Row(published.depth.data() + start, *DepthBuffer, depth, planes.Width);
-                Copy_Plane_Row(published.alpha.data() + start, *AlphaBuffer, alpha, planes.Width);
+                Copy_Plane_Row(published.depth.data() + start, *DepthBuffer, depth, planes.Width, left, top + y, changes.depth);
+                Copy_Plane_Row(published.alpha.data() + start, *AlphaBuffer, alpha, planes.Width, left, top + y, changes.alpha);
             }
+        } else {
+            std::fill(published.depth.begin(), published.depth.end(), 0xffffu);
+            std::fill(published.alpha.begin(), published.alpha.end(), 127);
+            changes.depth = changes.alpha = {0, 0, width, height};
         }
     }
 
@@ -700,12 +764,15 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
             if (command.mode == SceneRasterMode::LitSprite) ++published.foregroundLit;
         }
         if (Is_Color_Mask(command.mode)) continue;
+        if (!Contains(mapped, Bounds(command))) published.outsideMapping = true;
         for (int y = 0; y < command.height; ++y) {
             auto* depth = Depth_Row(pending.depth, pending.depthStride, y);
             auto* alpha = Alpha_Row(pending.alpha, pending.alphaStride, y);
             const auto start = static_cast<std::size_t>(command.y + y) * width + command.x;
-            Copy_Plane_Row(published.depth.data() + start, *DepthBuffer, depth, command.width);
-            Copy_Plane_Row(published.alpha.data() + start, *AlphaBuffer, alpha, command.width);
+            Copy_Plane_Row(published.depth.data() + start, *DepthBuffer, depth, command.width,
+                command.x, command.y + y, changes.depth);
+            Copy_Plane_Row(published.alpha.data() + start, *AlphaBuffer, alpha, command.width,
+                command.x, command.y + y, changes.alpha);
         }
     }
 }
@@ -806,12 +873,33 @@ SpriteCopyScope::~SpriteCopyScope()
     copyScope = parent;
 }
 
+bool SpriteCopyScope::Copy_Visible_Base()
+{
+    if (!tracksCopies || dest != VisibleSurface || source != CompositeSurface ||
+        dest->Bytes_Per_Pixel() != 2 || source->Bytes_Per_Pixel() != 2 ||
+        dest->Is_Direct_Draw() || source->Is_Direct_Draw()) return false;
+    auto* out = static_cast<unsigned short*>(dest->Lock(destRect.Top_Left()));
+    if (!out) return false;
+    const auto* in = static_cast<const unsigned short*>(source->Lock(sourceRect.Top_Left()));
+    if (in) {
+        const int fromPitch = source->Stride() / 2, toPitch = dest->Stride() / 2;
+        for (int y = 0; y < destRect.Height; ++y) {
+            Replace_Span(out + y * toPitch, in + y * fromPitch, destRect.Width,
+                destRect.X, destRect.Y + y, published.changes.color);
+        }
+        source->Unlock();
+        trackedColor = true;
+    }
+    dest->Unlock();
+    return trackedColor;
+}
+
 void SpriteCopyScope::Commit()
 {
     if (!tracksCopies) return;
     if (dest == VisibleSurface) {
         try {
-            Publish(dest, destRect, source, sourceRect);
+            Publish(dest, destRect, source, sourceRect, trackedColor);
             return;
         } catch (const std::bad_alloc&) {
             published.commands.clear();
@@ -856,14 +944,24 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
     const auto area = published.depth.size();
     const bool changed = baseChanged || !published.uploaded || !presenter.Retains_Sprite_Scene();
     if (changed) {
+        // A missed presentation leaves the accumulated rectangles untouched.
+        // A new scene on a different surface must never reuse a stale revision.
+        static std::uint64_t revision = 0;
+        if (++revision == 0) ++revision;
+        auto& changes = published.changes;
+        changes.revision = revision;
+        if (baseChanged && published.uploaded && !changes.color.right) {
+            changes.color = {0, 0, published.width, published.height};
+        }
         std::array<VoxelProjectionInput, Dx11VoxelRaster::MaxLayers> projections;
         std::ranges::transform(published.voxels, projections.begin(),
             [](const auto& voxel) { return voxel->projection; });
         const SpriteRasterInput input{published.width, published.height, {}, {},
             published.commands, published.rows, published.bytes, published.tables,
             {projections.data(), published.voxels.size()},
-            {frame.pixels, frame.pitch, published.depth, published.alpha}};
+            {frame.pixels, frame.pitch, published.depth, published.alpha, changes}};
         result = presenter.Submit_Sprite_Scene(input);
+        if (result == S_OK) changes = {0, revision};
     } else {
         result = presenter.Redraw();
     }

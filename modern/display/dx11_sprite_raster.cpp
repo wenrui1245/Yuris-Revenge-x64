@@ -318,14 +318,34 @@ UINT NextCapacity(UINT available, UINT required, UINT maximum)
     return (std::max)(available + extra, required);
 }
 
+#ifndef YR_MODERN_BUILD
+// The offscreen check observes actual uploads and can fail a texture allocation.
+thread_local void (*nativeSceneUploadCheck)(unsigned bytes) noexcept = nullptr;
+thread_local bool (*nativeSceneAllocationCheck)() noexcept = nullptr;
+#endif
+
+bool IsValidSceneRect(const ScenePlaneRect& rect, UINT width, UINT height)
+{
+    return rect.left <= rect.right && rect.right <= width
+        && rect.top <= rect.bottom && rect.bottom <= height;
+}
+
 struct ScenePlane {
     ComPtr<ID3D11Texture2D> texture;
     ComPtr<ID3D11ShaderResourceView> view;
     UINT width{}, height{};
 
+    bool Matches(UINT w, UINT h) const
+    {
+        return width == w && height == h;
+    }
+
     bool Ensure(ID3D11Device& device, UINT w, UINT h)
     {
-        if (width == w && height == h) return true;
+        if (Matches(w, h)) return true;
+#ifndef YR_MODERN_BUILD
+        if (nativeSceneAllocationCheck && !nativeSceneAllocationCheck()) return false;
+#endif
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width = w;
         desc.Height = h;
@@ -341,6 +361,21 @@ struct ScenePlane {
         width = w;
         height = h;
         return true;
+    }
+
+    void Upload(ID3D11DeviceContext& context, const void* pixels, UINT pitch, const ScenePlaneRect& rect)
+    {
+        if (rect.left == rect.right || rect.top == rect.bottom) return;
+
+        const auto offset = std::size_t(rect.top) * pitch + std::size_t(rect.left) * sizeof(unsigned short);
+        const auto* source = static_cast<const std::byte*>(pixels) + offset;
+        const D3D11_BOX box{rect.left, rect.top, 0, rect.right, rect.bottom, 1};
+        context.UpdateSubresource(texture.Get(), 0, &box, source, pitch, 0);
+#ifndef YR_MODERN_BUILD
+        if (nativeSceneUploadCheck) {
+            nativeSceneUploadCheck((rect.right - rect.left) * (rect.bottom - rect.top) * sizeof(unsigned short));
+        }
+#endif
     }
 };
 
@@ -500,6 +535,11 @@ bool IsValid(const SpriteRasterInput& input)
         if (!input.pixels.empty() || !input.alpha.empty() || planes.depth.size() != count
             || planes.alpha.size() != count || planes.pitch < input.width * sizeof(unsigned short)
             || planes.pitch > (std::numeric_limits<UINT>::max)()) return false;
+        const auto& changes = planes.changes;
+        if (changes.revision && changes.previousRevision
+            && (!IsValidSceneRect(changes.color, input.width, input.height)
+                || !IsValidSceneRect(changes.depth, input.width, input.height)
+                || !IsValidSceneRect(changes.alpha, input.width, input.height))) return false;
     } else if (planes.pitch || !planes.depth.empty() || !planes.alpha.empty()
         || input.pixels.size() != count || (!input.alpha.empty() && input.alpha.size() != count)) return false;
     if (!FitsBuffer(input.commands) || !FitsBuffer(input.rows)
@@ -583,6 +623,12 @@ void Set_Scene_Upload_Check(void (*observer)(bool alpha, unsigned bytes) noexcep
 {
     sceneUploadCheck = observer;
 }
+
+void Set_Native_Scene_Plane_Checks(void (*upload)(unsigned bytes) noexcept, bool (*allocate)() noexcept) noexcept
+{
+    nativeSceneUploadCheck = upload;
+    nativeSceneAllocationCheck = allocate;
+}
 #endif
 
 struct Dx11SpriteRaster::State {
@@ -591,6 +637,7 @@ struct Dx11SpriteRaster::State {
     ComPtr<ID3D11Buffer> constants;
     InputBuffer alpha;
     ScenePlane baseColor, baseDepth, baseAlpha;
+    std::uint64_t nativeSceneRevision = 0;
     InputBuffer commands;
     InputBuffer rows;
     InputBuffer bytes;
@@ -698,19 +745,35 @@ struct Dx11SpriteRaster::State {
             && binIndices.Ensure(*device.Get(), static_cast<UINT>(cpuBinIndices.size()), sizeof(unsigned));
     }
 
-    bool RestoreScene(ID3D11DeviceContext& context, const SpriteRasterInput& input)
+    bool RestoreNativeScene(ID3D11DeviceContext& context, const SpriteRasterInput& input)
     {
-        if (input.planes.color) {
+        if (!baseColor.Matches(input.width, input.height) || !baseDepth.Matches(input.width, input.height)
+            || !baseAlpha.Matches(input.width, input.height)) {
+            // Invalidate before replacing any member. A failed resize can leave
+            // a mix of texture sizes, and the retry may reuse successful allocations.
+            nativeSceneRevision = 0;
             if (!baseColor.Ensure(*device.Get(), input.width, input.height)
                 || !baseDepth.Ensure(*device.Get(), input.width, input.height)
                 || !baseAlpha.Ensure(*device.Get(), input.width, input.height)) return false;
-            const auto& planes = input.planes;
-            const UINT stride = input.width * sizeof(unsigned short);
-            context.UpdateSubresource(baseColor.texture.Get(), 0, nullptr, planes.color, static_cast<UINT>(planes.pitch), 0);
-            context.UpdateSubresource(baseDepth.texture.Get(), 0, nullptr, planes.depth.data(), stride, 0);
-            context.UpdateSubresource(baseAlpha.texture.Get(), 0, nullptr, planes.alpha.data(), stride, 0);
-            return true;
         }
+        const auto& planes = input.planes;
+        const auto& changes = planes.changes;
+        if (changes.revision && changes.revision == nativeSceneRevision) return true;
+
+        const bool incremental = changes.revision && nativeSceneRevision
+            && changes.previousRevision == nativeSceneRevision;
+        const ScenePlaneRect full{0, 0, input.width, input.height};
+        const UINT stride = input.width * sizeof(unsigned short);
+        baseColor.Upload(context, planes.color, static_cast<UINT>(planes.pitch), incremental ? changes.color : full);
+        baseDepth.Upload(context, planes.depth.data(), stride, incremental ? changes.depth : full);
+        baseAlpha.Upload(context, planes.alpha.data(), stride, incremental ? changes.alpha : full);
+        nativeSceneRevision = changes.revision;
+        return true;
+    }
+
+    bool RestoreScene(ID3D11DeviceContext& context, const SpriteRasterInput& input)
+    {
+        if (input.planes.color) return RestoreNativeScene(context, input);
         if (!sceneBase) {
             D3D11_BUFFER_DESC desc{};
             colorDepth->GetDesc(&desc);
@@ -739,6 +802,7 @@ struct Dx11SpriteRaster::State {
         // independently of changes to the uploaded base, and untouched pixels still need the base.
         const D3D11_BOX box{0, 0, 0, static_cast<UINT>(input.pixels.size_bytes()), 1, 1};
         context.CopySubresourceRegion(colorDepth.Get(), 0, 0, 0, 0, sceneBase.Get(), 0, &box);
+        nativeSceneRevision = 0;
         return true;
     }
 };

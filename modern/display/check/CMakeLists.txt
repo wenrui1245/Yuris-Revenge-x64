@@ -22,6 +22,15 @@ add_test(NAME dx11_warp COMMAND yr_dx11_presenter_check warp)
 add_test(NAME dx11_hardware COMMAND yr_dx11_presenter_check hardware)
 set_tests_properties(dx11_hardware PROPERTIES SKIP_RETURN_CODE 77)
 
+add_executable(yr_dx11_scene_planes_check dx11_scene_planes_check.cpp
+    ../dx11_sprite_raster.cpp ../dx11_voxel_raster.cpp ../../spotlight_brighten.cpp)
+target_compile_features(yr_dx11_scene_planes_check PRIVATE cxx_std_20)
+target_compile_definitions(yr_dx11_scene_planes_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(yr_dx11_scene_planes_check PRIVATE d3d11 dxgi d3dcompiler)
+add_test(NAME dx11_scene_planes_warp COMMAND yr_dx11_scene_planes_check warp)
+add_test(NAME dx11_scene_planes_hardware COMMAND yr_dx11_scene_planes_check hardware)
+set_tests_properties(dx11_scene_planes_hardware PROPERTIES SKIP_RETURN_CODE 77)
+
 add_executable(yr_dx11_cursor_check dx11_cursor_check.cpp ../dx11_frame_renderer.cpp)
 target_compile_features(yr_dx11_cursor_check PRIVATE cxx_std_20)
 target_compile_definitions(yr_dx11_cursor_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)

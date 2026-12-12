@@ -199,6 +199,55 @@ bool Check_Fills(ID3D11Device& device, ID3D11DeviceContext& context, Font& font,
     return Verify_Frame(device, context, target, visible, expected);
 }
 
+bool Check_Changes(Surface& target, Surface& visible, ZBuffer& depth, ABuffer& alpha)
+{
+    auto publish = [&]() {
+        batch.frameActive = true;
+        if (!Try_Queue_Fill(target, Rect(0, 0, 1, 1), Ink)) return false;
+        SpriteCopyScope copy(&visible, Area, &target, Area);
+        if (!copy.Copy_Visible_Base()) return false;
+        copy.Commit();
+        Clear_Batch();
+        batch.frameActive = false;
+        return published.commands.size() == 1;
+    };
+    const auto same = [](ScenePlaneRect a, ScenePlaneRect b) {
+        return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+    };
+    auto& changes = published.changes;
+    const ScenePlaneRect full{0, 0, Width, Height};
+    target.Fill_Rect(Area, Background);
+    if (!publish() || !Check(same(changes.color, full) && same(changes.depth, full) &&
+        same(changes.alpha, full), "first scene missing full input")) return false;
+    // Emulate one successful submission, then omit the next two presentations.
+    changes = {0, 11};
+    if (!publish() || !Check(same(changes.color, {}) && same(changes.depth, {}) &&
+        same(changes.alpha, {}), "static scene requested new plane uploads")) return false;
+    target.Fill_Rect(Rect(7, 9, 1, 1), Ink);
+    *reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset({4, 3})) = 31;
+    *reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({12, 5})) = 17;
+    if (!publish() || !Check(same(changes.color, {7, 9, 8, 10}) && same(changes.depth, {4, 3, 5, 4}) &&
+        same(changes.alpha, {12, 5, 13, 6}), "isolated writes damaged another plane")) return false;
+    target.Fill_Rect(Rect(Width - 1, Height - 1, 1, 1), 1);
+    if (!publish() || !Check(changes.previousRevision == 11 && same(changes.color, {7, 9, Width, Height}) &&
+        same(changes.depth, {4, 3, 5, 4}) && same(changes.alpha, {12, 5, 13, 6}),
+        "skipped presentation lost an earlier update")) return false;
+    changes = {0, 12};
+    visible.Fill_Rect(Rect(8, 11, 1, 1), 123);
+    if (!Check(same(changes.color, {8, 11, 9, 12}) && !published.commands.empty(),
+        "visible write outside the scene was lost")) return false;
+    Pixels actual{};
+    if (!Read(visible, actual) || !Check(actual[0] == Ink && actual[9 * Width + 7] == Ink &&
+        actual[11 * Width + 8] == 123 && actual.back() == 1 && published.commands.empty(),
+        "published replay used a stale base")) return false;
+    depth.Fill(Z);
+    alpha.Fill(0);
+    if (!publish() || !Check(changes.previousRevision == 0 && same(changes.depth, full) &&
+        same(changes.alpha, full), "replay retained invalid plane history")) return false;
+    Forget_Sprite_Surface(&visible);
+    return true;
+}
+
 bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
 {
     ColorSetup::Set_RGB565();
@@ -215,6 +264,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     AlphaBuffer = &alpha;
     LogicalSurface = CompositeSurface = target.get();
     VisibleSurface = visible.get();
+    if (!Check_Changes(*target, *visible, depth, alpha)) return false;
 
     Pixels expected{}, actual{};
     target->Fill_Rect(Area, Background);

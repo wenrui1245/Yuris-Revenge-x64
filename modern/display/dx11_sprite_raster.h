@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <span>
 
@@ -82,13 +83,34 @@ struct SpriteRasterRow {
     unsigned pixelCount = 0;
 };
 
-// Borrowed through Render. Color uses byte pitch. Depth and alpha are
-// contiguous 16-bit planes in logical scene coordinates.
+struct ScenePlaneRect {
+    unsigned left{};
+    unsigned top{};
+    unsigned right{};
+    unsigned bottom{};
+};
+
+struct NativeSceneChanges {
+    // A nonzero revision identifies immutable plane contents across submissions to
+    // one raster, including source changes. Zero uploads all three planes.
+    std::uint64_t revision{};
+    std::uint64_t previousRevision{};
+    // Half-open scene rectangles covering every change since previousRevision.
+    // An empty rectangle means the plane is unchanged. Zero previousRevision
+    // requests a full upload for a new revision.
+    ScenePlaneRect color;
+    ScenePlaneRect depth;
+    ScenePlaneRect alpha;
+};
+
+// Complete snapshots borrowed through Render, also needed on a cache miss.
+// Color uses byte pitch. Depth and alpha are contiguous 16-bit planes.
 struct NativeScenePlanes {
     const void* color{};
     std::size_t pitch{};
     std::span<const unsigned short> depth;
     std::span<const unsigned short> alpha;
+    NativeSceneChanges changes{};
 };
 
 struct SpriteRasterInput {

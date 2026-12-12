@@ -413,7 +413,8 @@ void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *
 #if defined(YR_X64_DX11)
 	if (dest_rect.Width == src_rect.Width && dest_rect.Height == src_rect.Height) {
 		YR::Display::SpriteCopyScope copy(VisibleSurface, dest_rect, surface, src_rect);
-		if (VisibleSurface->Blit_From(dest_rect, *surface, src_rect, false, _dialog_count == 0)) copy.Commit();
+		if (copy.Copy_Visible_Base()
+			|| VisibleSurface->Blit_From(dest_rect, *surface, src_rect, false, _dialog_count == 0)) copy.Commit();
 	} else
 #endif
 	{

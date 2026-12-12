@@ -64,6 +64,7 @@ public:
     ~SpriteCopyScope();
     // For the opaque, unscaled tactical copy only. False requests the original blit.
     bool Copy_Terrain_Base();
+    static bool Can_Reuse_Background(const Surface& dest, const Rect& area, const Surface& source);
     bool Copy_Visible_Base();
     void Commit();
 

@@ -217,7 +217,9 @@ struct TerrainBase {
     ScenePlaneDamage damage;
     ScenePlanePatches patches;
     std::uint64_t probed{};
-    Rect probedView{0, 0, 0, 0};
+    Rect copiedView{0, 0, 0, 0};
+    bool expired{};
+    bool redrawing{};
     bool solid{};
 
     // Compare the RGB565 view on the first clean pan of a retained stream.
@@ -277,7 +279,6 @@ struct TerrainBase {
         const bool borrowed = Borrowed();
         if (probed != history.id || borrowed) {
             probed = history.id;
-            probedView = history.view;
             solid = Uniform(pixels, stride, history.view) && (!borrowed || Matches_Pixels(history.view));
         }
         return solid;
@@ -288,11 +289,16 @@ struct TerrainBase {
         return tile && (surface == tile || surface == composite);
     }
 
-    void Begin(const TerrainHistory& history)
+    // A successful opaque blit still establishes identical backing pixels
+    // when the command stream has reached its retention limit.
+    void Begin(const Surface* source, const Surface* dest, const Rect& area, bool streamExpired)
     {
-        if (tile != history.tile || composite != history.composite || probedView != history.view) solid = false;
-        tile = history.tile;
-        composite = history.composite;
+        if (tile != source || composite != dest || copiedView != area) solid = false;
+        tile = source;
+        composite = dest;
+        copiedView = area;
+        expired = streamExpired;
+        redrawing = false;
         if (!tile) return;
         if (tile->Is_Locked() || composite->Is_Locked()) {
             tile = nullptr;
@@ -624,7 +630,7 @@ void Damage_Terrain_Base(const Surface* surface, const Rect& rect)
     batch.visible.Damage(surface, rect);
     auto& base = batch.base;
     if (!base.Tracks(surface)) return;
-    const auto area = Intersect(rect, batch.terrain.view);
+    const auto area = Intersect(rect, base.copiedView);
     if (area.Is_Valid()) {
         if (surface == base.tile) base.solid = false;
         base.patches.Add(base.damage, {unsigned(area.X), unsigned(area.Y),
@@ -632,10 +638,15 @@ void Damage_Terrain_Base(const Surface* surface, const Rect& rect)
     }
 }
 
-void Clear_Batch()
+void Clear_Batch(bool keepCleanBase = false)
 {
     batch.visible.source = nullptr;
-    batch.base.tile = nullptr;
+    auto& base = batch.base;
+    if (!keepCleanBase || base.damage.right || base.redrawing) {
+        base.tile = nullptr;
+        base.expired = false;
+    }
+    base.redrawing = false;
     batch.terrain = {};
     batch.reusingTerrain = false;
     batch.pan = {0, 0};
@@ -2162,7 +2173,7 @@ SpriteFrameScope::SpriteFrameScope(bool eligible)
         return;
     }
     // The tactical pan pass decides which background commands remain valid.
-    if (!batch.terrain.tile) Clear_Batch();
+    if (!batch.terrain.tile) Clear_Batch(batch.base.expired);
     if (Gpu_Path_Output()) {
         static thread_local SurfaceWork counters;
         counters = {};
@@ -2386,7 +2397,13 @@ bool Begin_Terrain_Frame(const Rect& view, bool full)
     if (!batch.frameActive) return full;
     auto& saved = batch.terrain;
     if (full || !saved.Matches(TileSurface, CompositeSurface, view)) {
-        Clear_Batch();
+        // Discard the entire draw stream. Only the exact, undamaged pair
+        // may survive until this redraw's one-to-one background blit.
+        auto& base = batch.base;
+        Clear_Batch((saved.tile || base.expired) && base.tile == TileSurface &&
+            base.composite == CompositeSurface && base.copiedView == view);
+        base.expired = false;
+        base.redrawing = base.tile != nullptr;
         return true;
     }
     // The previous foreground was transient. Remove its suffix even if some
@@ -2408,8 +2425,25 @@ bool Begin_Terrain_Frame(const Rect& view, bool full)
 void Invalidate_Terrain_Frame() noexcept
 {
     batch.visible.source = nullptr;
-    batch.base.tile = nullptr;
+    // Full redraw clears Z and alpha after Begin_Terrain_Frame. Neither
+    // clear writes RGB565. Outside that pass invalidate both as before.
+    if (!batch.frameActive || !batch.base.redrawing) batch.base.tile = nullptr;
     batch.terrain.tile = nullptr;
+}
+
+bool SpriteCopyScope::Can_Reuse_Background(const Surface& dest, const Rect& area, const Surface& source)
+{
+    const auto& base = batch.base;
+    if (!base.redrawing || base.tile != &source || base.composite != &dest || base.damage.right ||
+        area != base.copiedView || !batch.frameActive || !copyScope || !copyScope->tracksCopies ||
+        copyScope->dest != &dest || copyScope->source != &source ||
+        copyScope->destRect != area || copyScope->sourceRect != area ||
+        dest.Is_Locked() || source.Is_Locked() || typeid(source) != typeid(DSurface) ||
+        typeid(dest) != typeid(DSurface) || !source.Can_Lock() || !dest.Can_Lock()) return false;
+
+    // Only an unbounded Lock can leave a writable alias after Unlock.
+    // Reuse its existing verification path, never scan an unexposed pair.
+    return !base.Borrowed() || base.Matches_Pixels(area);
 }
 
 bool Pan_Terrain_Frame(const Rect& destRect, const Rect& sourceRect)
@@ -2690,6 +2724,7 @@ void SpriteCopyScope::Commit()
         Contains(DepthBuffer->Get_Bounds(), sourceRect) && Contains(AlphaBuffer->Get_Bounds(), sourceRect);
     if (background) batch.terrain.Save(batch, source, dest, sourceRect);
     else Damage_Terrain_Base(dest, destRect);
+    const bool expired = background && !batch.terrain.tile;
     for (auto& pending : batch.pending) {
         if (pending.dest != source || !Contains(sourceRect, Bounds(pending.command))) {
             if (background) batch.terrain.tile = nullptr;
@@ -2700,7 +2735,7 @@ void SpriteCopyScope::Commit()
         pending.copyX = pending.command.x + destRect.X - sourceRect.X;
         pending.copyY = pending.command.y + destRect.Y - sourceRect.Y;
     }
-    if (background) batch.base.Begin(batch.terrain);
+    if (background) batch.base.Begin(expired ? source : batch.terrain.tile, dest, sourceRect, expired);
 }
 
 SpritePresentScope::SpritePresentScope(const Surface* surface)

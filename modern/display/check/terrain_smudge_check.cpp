@@ -188,6 +188,104 @@ bool Compare_GPU(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceCon
 
 enum class Pass { Full, Dirty, CellRedraw, Pan, Multi, Overhang, Overlap, Shroud, Original };
 
+// Same 632 x 568 software transfer as the 800 x 600 tactical pass, then a
+// misaligned subview of an odd-stride surface. No device or presenter mocks.
+bool Check_Background_Blit(int width, const Rect& area)
+{
+    Clear_Batch();
+    batch.frameActive = false;
+    DSurface tile(width, 600), composite(width, 600);
+    ZBuffer depth(area);
+    ABuffer alpha(area);
+    TileSurface = &tile;
+    CompositeSurface = &composite;
+    DepthBuffer = &depth;
+    AlphaBuffer = &alpha;
+    CHECK(tile.Fill(Background) && composite.Fill(0));
+    const auto point = area.Top_Left() + Point2D(1, 2);
+    CHECK(tile.Put_Pixel(point, 0xf800));
+    batch.frameActive = true;
+    const auto begin = [&](bool force = true) {
+        CHECK(Begin_Terrain_Frame(area, force));
+        CHECK(depth.Fill(0xffff) && alpha.Fill(127));
+        return true;
+    };
+    const auto blit = [&](unsigned expected) {
+        SurfaceWork work;
+        surfaceWork = &work;
+        SpriteCopyScope copy(&composite, area, &tile, area);
+        const bool ok = copy.Copy_Terrain_Base() || composite.Blit_From(area, tile, area);
+        if (ok) copy.Commit();
+        surfaceWork = nullptr;
+        if (work.blit.pixels != expected)
+            std::fprintf(stderr, "Redraw expected %u software pixels, got %zu\n", expected, work.blit.pixels);
+        CHECK(ok && work.blit.pixels == expected && work.blit.calls == (expected != 0));
+        return true;
+    };
+    const unsigned full = unsigned(area.Width * area.Height);
+    CHECK(begin() && blit(full));
+    const auto id = batch.terrain.id;
+    CHECK(begin() && blit(0) && batch.terrain.id && batch.terrain.id != id);
+    // Force the real retention budget check with a single new row.
+    CHECK(!Begin_Terrain_Frame(area, false));
+    batch.terrain.extensions = 128;
+    batch.rows.push_back({});
+    CHECK(blit(0) && !batch.terrain.tile && batch.base.expired);
+    Clear_Batch(batch.base.expired); // Same hand-off as the next SpriteFrameScope.
+    CHECK(begin(false) && blit(0));
+    // An ordinary copy has no matching scope. It cannot forward GPU draws.
+    CHECK(begin());
+    SurfaceWork unscoped;
+    surfaceWork = &unscoped;
+    const bool copied = composite.Blit_From(area, tile, area);
+    surfaceWork = nullptr;
+    CHECK(copied && unscoped.blit.pixels == full && blit(full));
+    CHECK(begin() && tile.Put_Pixel(point, 0x07e0) && blit(full));
+    CHECK(composite.Get_Pixel(point) == 0x07e0);
+    CHECK(composite.Put_Pixel(point, 0x55ab) && begin() && blit(full));
+    if (width != 800) {
+        // Only the source is exposed at this point.
+        auto* escaped = static_cast<unsigned short*>(tile.Lock(point));
+        CHECK(escaped && tile.Unlock() && begin() && blit(full));
+        *escaped = 0x3333;
+        CHECK(begin() && blit(full) && composite.Get_Pixel(point) == 0x3333);
+        CHECK(tile.Put_Pixel(point, 0x07e0) && begin() && blit(full));
+    }
+    CHECK(begin());
+    auto* borrowed = static_cast<unsigned short*>(composite.Lock(point));
+    CHECK(borrowed);
+    *borrowed = 0x1234;
+    CHECK(blit(full) && *borrowed == 0x07e0 && composite.Unlock());
+    CHECK(begin() && blit(full) && begin() && blit(0));
+    // A real pointer can outlive Unlock and a later successful blit.
+    // Write through each alias without another Lock notification.
+    CHECK(begin());
+    *borrowed = 0x4321;
+    CHECK(blit(full) && *borrowed == 0x07e0);
+    auto* source = static_cast<unsigned short*>(tile.Lock(point));
+    CHECK(source && tile.Unlock() && begin() && blit(full));
+    CHECK(begin());
+    *source = 0x3456;
+    CHECK(blit(full) && *borrowed == 0x3456);
+    *source = 0x07e0;
+    CHECK(begin() && blit(full) && *borrowed == 0x07e0);
+    CHECK(begin());
+    Release_Sprite_Device();
+    CHECK(blit(full));
+    CHECK(begin());
+    Forget_Sprite_Surface(&tile);
+    CHECK(blit(full));
+    CHECK(begin() && begin() && blit(full)); // Abandoned redraw.
+    CHECK(composite.Get_Pixel(point) == 0x07e0 && composite.Get_Pixel({0, 0}) == 0);
+    batch.frameActive = false;
+    Clear_Batch();
+    Shroud_Reset(alpha, false);
+    TileSurface = CompositeSurface = nullptr;
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+    return true;
+}
+
 struct Fixture {
     ID3D11Device& device;
     ID3D11DeviceContext& context;
@@ -732,6 +830,20 @@ struct Fixture {
         withForeground[10 * Width + 12] = (initial[10 * Width + 12] & 0xffff0000u) | 0x7be0u;
         CHECK(Try_Queue_Fill(*CompositeSurface, {12, 10, 1, 1}, 0x7be0));
         CHECK(publish(withForeground));
+        const auto prior = published.prefix.id;
+        // Full redraw while covered: remove the previous foreground, rebuild
+        // the terrain commands twice, then submit only the newest picture.
+        for (int i = 0; i != 2; ++i) {
+            tactical.Render(CompositeSurface, true, DRAW_PASS_PAN);
+            LogicalSurface = TileSurface;
+            tactical.Render_Tiles(RECT_NONE, RECT_NONE, true);
+            SurfaceWork work;
+            surfaceWork = &work;
+            const bool copied = blit();
+            surfaceWork = nullptr;
+            CHECK(copied && work.blit.calls == 0 && batch.pending.size() == 2);
+        }
+        CHECK(publish(initial) && published.prefix.id != prior);
         const auto stream = published.prefix;
         CHECK(stream.id && stream.rows == rows && stream.words && stream.tables);
         CHECK(!Begin_Terrain_Frame(View, false) && batch.rows.size() == rows && batch.pending.size() == 2);
@@ -954,6 +1066,9 @@ int main(int argc, char** argv)
     RulesClass rules;
     Rule = &rules;
     Tactical tactical;
+    if (!Check_Background_Blit(800, {0, 16, 632, 568}) ||
+        !Check_Background_Blit(641, {3, 16, 632, 568})) return 1;
+    std::puts("PASS 632x568 background blit: redraw, expired history, odd stride and escaped pointers.");
     TacticalRect = TacticalDimensions = View;
     std::unique_ptr<DSurface> tile(DSurface::Create_Memory_Surface(Width, Height));
     std::unique_ptr<DSurface> composite(DSurface::Create_Memory_Surface(Width, Height));

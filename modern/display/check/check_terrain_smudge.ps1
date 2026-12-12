@@ -25,6 +25,7 @@ Push-Location -LiteralPath $out
 try {
     $sources = @("$PSScriptRoot/terrain_smudge_check.cpp", "$repo/src/tactical.cpp", "$repo/src/smudtype.cpp",
         "$repo/src/cell.cpp", "$repo/src/abuffer.cpp", "$repo/src/zbuffer.cpp",
+        "$repo/src/dsurface.cpp", "$repo/src/xsurface.cpp",
         "$engine/modern/display/dx11_sprite_raster.cpp", "$engine/modern/game/gpu_shroud.cpp")
     $localObjects = $sources | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) + '.obj' }
     & cl.exe @flags @sources

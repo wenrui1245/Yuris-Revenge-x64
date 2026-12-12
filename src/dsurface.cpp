@@ -1033,6 +1033,13 @@ bool DSurface::Blit_From(Rect const & dcliprect, Rect const & destrect, Surface 
 	}
 	if (use_xsurface == true) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+		// Only the scoped background transfer also forwards all deferred
+		// draws. An ordinary read, even of identical rows, must replay them.
+		if (this == CompositeSurface && &ssource == TileSurface && MemoryPixels && !trans &&
+			destrect == sourcerect && dcliprect == Get_Rect() && scliprect == ssource.Get_Rect() &&
+			YR::Display::SpriteCopyScope::Can_Reuse_Background(*this, destrect, ssource)) return true;
+#endif
 		return(BASECLASS::Blit_From(dcliprect, destrect, ssource, scliprect, sourcerect, trans, true));
 #else
 		return(BASECLASS::Blit_From(destrect, ssource, sourcerect, trans, true));

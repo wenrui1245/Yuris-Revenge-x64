@@ -105,10 +105,12 @@ void TestMenuTransitions(ID3D11Device& device, ID3D11DeviceContext& context, Dx1
     std::unique_ptr<DSurface> alternate(DSurface::Create_Memory_Surface(size.cx, size.cy));
     std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(size.cx, size.cy));
     Check(expected && alternate && visible, "transition surfaces");
-    const auto upload = [&] {
+    const auto upload = [&](FrameDamage damage) {
+        UINT transferred{};
         const auto* pixels = visible->Lock();
         Check(pixels && SUCCEEDED(frame.Upload(device, context, {pixels, unsigned(size.cx), unsigned(size.cy),
-            unsigned(visible->Stride())})) && visible->Unlock(), "transition base");
+            unsigned(visible->Stride())}, damage, &transferred)) && visible->Unlock(), "transition base");
+        return transferred;
     };
     const RECT caption{row.X - 8, row.Y + 7, row.X + 18, row.Y + 17};
     MenuPaint label;
@@ -143,9 +145,19 @@ void TestMenuTransitions(ID3D11Device& device, ID3D11DeviceContext& context, Dx1
             peak = (std::max)(peak, unsigned(slide.paint.bytes.size()));
             Check(visible->Fill(BaseColor) && alternate->Fill(0x5761) && expected->Fill(0x5761),
                 "different outgoing and incoming dialogs");
+            // First present the outgoing page. Both the incoming seed and the
+            // final software handoff must reuse that texture, including the gap.
+            PendingFrameDamage pending;
+            Check(upload(pending.Take()) == unsigned(size.cx * size.cy), "outgoing transition base");
             const auto copy = [&] {
-                return Copy_Menu_Frame(*visible, *alternate, true, strip, strip,
-                    screen ? &main : nullptr, screen ? &main : nullptr).edges != UINT64_MAX;
+                const auto damage = Copy_Menu_Frame(*visible, *alternate, true, strip, strip,
+                    screen ? &main : nullptr, screen ? &main : nullptr);
+                pending.Merge(damage);
+                const auto transfer = pending.Take();
+                const auto panel = screen ? FrameDamage::Region(Menu_Rect(main)) : FrameDamage{};
+                Check(transfer.edges == FrameDamage::Region(Menu_Rect(strip)).edges && transfer.second == panel.edges,
+                    "transition strip and optional panel published together");
+                return upload(transfer) == unsigned(strip.Width * strip.Height + (screen ? main.Width * main.Height : 0));
             };
             const auto reference = [&](int step) {
                 const auto draw = [&](SHPStruct* image, ConvertClass* colors, int index, Point2D at) {
@@ -212,11 +224,7 @@ void TestMenuTransitions(ID3D11Device& device, ID3D11DeviceContext& context, Dx1
             const auto next = slide.Play(first, end, [&](const MenuPaint& list) {
                 if (!list.bytes.empty()) ++uploads;
                 return submit(list);
-            }, [&] {
-                if (!copy()) return false;
-                upload();
-                return true;
-            }, [&](int current) {
+            }, copy, [&](int current) {
                 while (step <= current) reference(step++);
                 Check(!layer.Has_Backdrop(dialog), "strip is not a full backdrop");
                 const auto* ref = static_cast<const std::uint16_t*>(expected->Lock());
@@ -240,13 +248,13 @@ void TestMenuTransitions(ID3D11Device& device, ID3D11DeviceContext& context, Dx1
             Check(next == end && step == end && uploads == 1, "one upload for the complete slide");
             Check(layer.Remove(item) && layer.Has_Items() && !submit(slide.Step(first, false)), "retire slide only");
             Check(!MenuStripOnly::current, "restore settings visibility");
-            if (mode == 4 && reverse) {
-                ComparePixels(device, context, frame, layer, size, size, dialog, clear, MenuPaintDrawn,
-                    [&](POINT p) -> std::uint16_t {
-                        if (Contains(caption, p)) return 0xABCD;
-                        return Contains(Menu_Rect(strip), p) ? 0x5761 : BaseColor;
-                    });
-            }
+            // Reveal the seed even where opaque animation quads hid it.
+            ComparePixels(device, context, frame, layer, size, size, dialog, clear, MenuPaintDrawn,
+                [&](POINT p) -> std::uint16_t {
+                    if (Contains(caption, p)) return 0xABCD;
+                    return Contains(Menu_Rect(strip), p) || (screen && Contains(Menu_Rect(main), p))
+                        ? 0x5761 : BaseColor;
+                });
             handoff += slide.Finish(*alternate);
             Check(copy(), "transition handoff");
             const auto* ref = static_cast<const std::uint16_t*>(expected->Lock());
@@ -262,13 +270,19 @@ void TestMenuTransitions(ID3D11Device& device, ID3D11DeviceContext& context, Dx1
             }
             expected->Unlock();
             alternate->Unlock();
-            visible->Unlock();
             Check(layer.Remove(control) && !layer.Has_Items(), "release transition caption");
+            // With both overlays retired, verify every transferred RGB565
+            // pixel against the CPU result checked above, including the caption.
+            const int stride = visible->Stride() / 2;
+            ComparePixels(device, context, frame, layer, size, size, dialog, clear, 0,
+                [&](POINT p) { return result[p.y * stride + p.x]; });
+            visible->Unlock();
         }
     }
     Check(handoff < original, "fewer software shape draws");
     Check(visible->Fill(BaseColor), "restore base");
-    upload();
+    upload(FrameDamage::Full());
+    std::printf("PASS partial transition seed and GPU handoff %ldx%ld\n", size.cx, size.cy);
     std::printf("PASS independent slides %ldx%ld, %u frames, Draw_Shape %u -> %u, peak indexed bytes %u\n",
         size.cx, size.cy, shown, original, handoff, peak);
 }

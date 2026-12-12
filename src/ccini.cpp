@@ -652,14 +652,22 @@ ArmorType CCINIClass::Get_ArmorType(char const * section, char const * entry, Ar
 {
 	char buffer[128];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Get_String(section, entry, nullptr, buffer, sizeof(buffer))) return defvalue;
+#else
 	Get_String(section, entry, ArmorName[defvalue], buffer, sizeof(buffer));
+#endif
 	return(Armor_From_Name(buffer));
 }
 
 // FUNCTION: GAMEMD 0x00475440
 bool CCINIClass::Put_ArmorType(char const * section, char const * entry, ArmorType value)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Put_String(section, entry, Armor_Name(value));
+#else
 	return(Put_String(section, entry, ArmorName[value]));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00475460

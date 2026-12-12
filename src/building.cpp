@@ -2390,7 +2390,11 @@ ResultType BuildingClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 
 		if (source != NULL && res != RESULT_NONE) {
 			if (!Class->IsInsignificant && !IsStrange()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!warhead || warhead->Malicious || !Class->UndeploysInto || !Class->ResourceGatherer) House->Attacked(this);
+#else
 				House->Attacked(this);
+#endif
 			}
 			WhoLastHurtMe = source->Owner_HouseClass()->HeapID;
 			if (CurrentMission != MISSION_DECONSTRUCTION &&

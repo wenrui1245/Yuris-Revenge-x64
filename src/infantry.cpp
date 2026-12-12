@@ -244,7 +244,11 @@ InfantryClass::~InfantryClass(void)
 // FUNCTION: GAMEMD 0x00517FA0
 ResultType InfantryClass::Take_Damage(int & damage, int distance, WarheadTypeClass const * warhead, TechnoClass * source, bool forced, bool no_crew, HouseClass * house)
 {
-	if (IsProne && damage > 0 && !forced) {
+	if (IsProne && damage > 0 && !forced
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		&& warhead && !warhead->Uses_Relative_Damage()
+#endif
+	) {
 		damage = (int)(damage * warhead->ProneDamage);
 
 		if (damage < 1) {
@@ -271,7 +275,11 @@ ResultType InfantryClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 			As_Unit(Transporter)->RemoveGunner(this);
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!warhead || !warhead->SuppressUnitLost) Death_Announcement(source);
+#else
 		Death_Announcement(source);
+#endif
 		Stop_Driver();
 		Stun();
 		QueueMission(MISSION_NONE, false);
@@ -439,7 +447,11 @@ ResultType InfantryClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 		}
 
 		if (source != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!warhead || !warhead->PreventScatter) Scatter(source_coord, false, false);
+#else
 			Scatter(source_coord, false, false);
+#endif
 		}
 
 		if (source != NULL && Fear < 100) {

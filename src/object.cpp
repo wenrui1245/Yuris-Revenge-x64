@@ -48,6 +48,8 @@
 #include "voc.h"
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "parasite.h"
+#include "warhead.h"
 #include <cstdint>
 #include <limits>
 #endif
@@ -777,6 +779,27 @@ ResultType ObjectClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 	if (oldstrength > 0 && damage != 0 && (forced || !Class_Of()->IsImmune)) {
 		int maxstrength = Class_Of()->MaxStrength;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const bool relative = !forced && warhead && warhead->Uses_Relative_Damage();
+		if (!forced) {
+			// Technos convert earlier so country and veterancy armor scale the share.
+			if (relative && !Is_Techno()) damage = warhead->Relative_Damage(*this, damage);
+			if (relative && damage < 0) {
+				// Use the normal healing radius, but apply Verses to the magnitude.
+				damage = distance < 8 ? -Modify_Damage(-damage, warhead, Class_Of()->Armor, distance) : 0;
+			} else {
+				damage = Modify_Damage(damage, warhead, Class_Of()->Armor, distance);
+			}
+			if (!damage) return RESULT_NONE;
+		}
+		if (damage < 0 && !relative && RTTI == RTTI_BUILDING && !static_cast<BuildingClass *>(this)->Class->CanC4) {
+			if (!forced && warhead && !warhead->Versus(Class_Of()->Armor)) {
+				damage = 0;
+				return RESULT_NONE;
+			}
+			damage = 1;
+		}
+#else
 		if (!forced) {
 			damage = Modify_Damage(damage, warhead, Class_Of()->Armor, distance);
 		}
@@ -788,19 +811,35 @@ ResultType ObjectClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 			damage = clamped;
 		}
 		if (damage == 0) return(RESULT_NONE);
+#endif
 
 		if (damage < 0) {
 			int oldstrength = Strength;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Strength = damage < Strength - maxstrength ? maxstrength : Strength - damage;
+#else
 			Strength -= damage;
 			if (Strength > maxstrength) {
 				Strength = maxstrength;
 			}
+#endif
 			if (oldstrength != Strength) {
 				Clicked_As_Target(7);
 			}
 			return(RESULT_NONE);
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!forced && warhead && warhead->Culling && damage < oldstrength) {
+			// UpdateSquid already rolled before entering its fallback damage path.
+			const auto *parasite = source && (source->AbstractFlags & 4)
+				? static_cast<FootClass *>(source)->ParasiteImUsing : nullptr;
+			if ((!parasite || parasite->Victim != this || parasite->GrappleState != 4) &&
+				warhead->Should_Cull(*this, source)) {
+				damage = oldstrength;
+			}
+		}
+#endif
 		result = RESULT_LIGHT;
 
 		if (oldstrength > damage) {

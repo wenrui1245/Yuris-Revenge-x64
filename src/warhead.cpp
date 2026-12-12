@@ -22,6 +22,12 @@
 #include "tracker.h"
 #include "vector.h"
 #include "vanimtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "house.h"
+#include "scenario.h"
+#include "techno.h"
+#include "techtype.h"
+#endif
 #include "incdec.h"
 
 // SYNTHETIC: GAMEMD 0x0075CC90 SYMBOL
@@ -108,11 +114,25 @@ WarheadTypeClass::WarheadTypeClass(char const * ininame) :
 	BombDisarm(false),
 	Paralyzes(0),
 	Culling(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	RelativeDamage(false),
+	RelativePercent{},
+	CullingBelowHealth{0, 0, -1},
+	CullingChance{100, 100, 100},
+#endif
 	MakesDisguise(false),
 	NukeMaker(false),
 	Radiation(false),
 	PsychicDamage(false),
 	AffectsAllies(true),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AffectsEnemies(true),
+	AffectsOwner(-1),
+	AllowZeroDamage(false), Malicious(true), PreventScatter(false), SuppressUnitLost(false),
+	EffectsRequireDamage(false), EffectsRequireVerses(true),
+	FlashDuration(0), SonarDuration(0), DisableWeaponsDuration(0),
+	DamageAirThreshold(0), MaxAffect(-1),
+#endif
 	Bullets(false),
 	IsVeinhole(false),
 	ShakeXlo(0),
@@ -134,14 +154,26 @@ WarheadTypeClass::WarheadTypeClass(char const * ininame) :
 
 	for (ArmorType armor = ARMOR_FIRST; armor < ARMOR_COUNT; armor++) {
 		Modifier[armor] = 1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ArmorFlags[armor] = AresArmor::All;
+		ArmorOverrides[armor] = 0;
+#endif
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AresArmor::Read(*this, nullptr);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0075D1B0
 WarheadTypeClass::WarheadTypeClass(NoInitClass const & x) :
 	BASECLASS(x),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	DebrisTypes(),
+	DebrisMaximums()
+#else
 	DebrisTypes(x),
 	DebrisMaximums(x)
+#endif
 {
 }
 
@@ -159,6 +191,11 @@ bool WarheadTypeClass::Read_INI(CCINIClass & ini)
 	ini.Reset();
 	if (ini.Is_Present(Name())) {
 		SpreadFactor = ini.Get_Float(Name(), "CellSpread", SpreadFactor);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Bound range conversions and radiation coordinates even for malformed INI values.
+		if (!(SpreadFactor >= 0)) SpreadFactor = 0;
+		if (SpreadFactor > MAP_CELL_W + MAP_CELL_H / 2) SpreadFactor = MAP_CELL_W + MAP_CELL_H / 2;
+#endif
 		CellInset = ini.Get_Float(Name(), "CellInset", CellInset);
 		PercentAtMax = ini.Get_Float(Name(), "PercentAtMax", PercentAtMax);
 		CausesDelayKill = ini.Get_Bool(Name(), "CausesDelayKill", CausesDelayKill);
@@ -204,6 +241,29 @@ bool WarheadTypeClass::Read_INI(CCINIClass & ini)
 		BombDisarm = ini.Get_Bool(Name(), "BombDisarm", BombDisarm);
 		Paralyzes = ini.Get_Int(Name(), "Paralyzes", Paralyzes);
 		Culling = ini.Get_Bool(Name(), "Culling", Culling);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Ares 3.0p1 new/warheads/{relativedamage,culling}.html use integer percentages.
+		const auto percent = [&](char const * key, int previous, int minimum) {
+			const int value = ini.Get_Int(Name(), key, previous);
+			return static_cast<signed char>(value < minimum ? minimum : value > 100 ? 100 : value);
+		};
+		RelativeDamage = ini.Get_Bool(Name(), "RelativeDamage", RelativeDamage);
+		auto &rel = RelativePercent;
+		rel.Buildings = percent("RelativeDamage.Buildings", rel.Buildings, -100);
+		rel.Aircraft = percent("RelativeDamage.Aircraft", rel.Aircraft, -100);
+		rel.Infantry = percent("RelativeDamage.Infantry", rel.Infantry, -100);
+		rel.Vehicles = percent("RelativeDamage.Vehicles", rel.Vehicles, -100);
+		rel.Terrain = percent("RelativeDamage.Terrain", rel.Terrain, -100);
+		CullingBelowHealth[0] = percent("Culling.RookieBelowHealth", CullingBelowHealth[0], -2);
+		CullingBelowHealth[1] = percent("Culling.VeteranBelowHealth", CullingBelowHealth[1], -2);
+		CullingBelowHealth[2] = percent("Culling.EliteBelowHealth", CullingBelowHealth[2], -2);
+		if (ini.Is_Present(Name(), "Culling.Chance")) {
+			CullingChance[0] = CullingChance[1] = CullingChance[2] = percent("Culling.Chance", 100, 0);
+		}
+		CullingChance[0] = percent("Culling.RookieChance", CullingChance[0], 0);
+		CullingChance[1] = percent("Culling.VeteranChance", CullingChance[1], 0);
+		CullingChance[2] = percent("Culling.EliteChance", CullingChance[2], 0);
+#endif
 		MakesDisguise = ini.Get_Bool(Name(), "MakesDisguise", MakesDisguise);
 		NukeMaker = ini.Get_Bool(Name(), "NukeMaker", NukeMaker);
 
@@ -211,6 +271,21 @@ bool WarheadTypeClass::Read_INI(CCINIClass & ini)
 		Radiation = ini.Get_Bool(Name(), "Radiation", Radiation);
 		PsychicDamage = ini.Get_Bool(Name(), "PsychicDamage", PsychicDamage);
 		AffectsAllies = ini.Get_Bool(Name(), "AffectsAllies", AffectsAllies);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AffectsEnemies = ini.Get_Bool(Name(), "AffectsEnemies", AffectsEnemies);
+		if (ini.Is_Present(Name(), "AffectsOwner")) AffectsOwner = ini.Get_Bool(Name(), "AffectsOwner", AffectsAllies);
+		AllowZeroDamage = ini.Get_Bool(Name(), "AllowZeroDamage", AllowZeroDamage);
+		Malicious = ini.Get_Bool(Name(), "Malicious", Malicious);
+		PreventScatter = ini.Get_Bool(Name(), "PreventScatter", PreventScatter);
+		SuppressUnitLost = ini.Get_Bool(Name(), "UnitLost.Suppress", SuppressUnitLost);
+		EffectsRequireDamage = ini.Get_Bool(Name(), "EffectsRequireDamage", EffectsRequireDamage);
+		EffectsRequireVerses = ini.Get_Bool(Name(), "EffectsRequireVerses", EffectsRequireVerses);
+		FlashDuration = ini.Get_Int(Name(), "Flash.Duration", FlashDuration);
+		SonarDuration = ini.Get_Int(Name(), "Sonar.Duration", SonarDuration);
+		DisableWeaponsDuration = ini.Get_Int(Name(), "DisableWeapons.Duration", DisableWeaponsDuration);
+		DamageAirThreshold = ini.Get_Int(Name(), "DamageAirThreshold", DamageAirThreshold);
+		MaxAffect = ini.Get_Int(Name(), "CellSpread.MaxAffect", MaxAffect);
+#endif
 		Bullets = ini.Get_Bool(Name(), "Bullets", Bullets);
 		IsVeinhole = ini.Get_Bool(Name(), "Veinhole", IsVeinhole);
 
@@ -231,6 +306,9 @@ bool WarheadTypeClass::Read_INI(CCINIClass & ini)
 		DebrisTypes = TGet_TypeList<VoxelAnimTypeClass>(ini, Name(), "DebrisTypes", DebrisTypes);
 		DebrisMaximums = ini.Get_IntList(IniName, "DebrisMaximums", DebrisMaximums);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AresArmor::Read(*this, &ini);
+#else
 		char buffer[128];
 		if (ini.Get_String(Name(), "Verses", "100%%,100%%,100%%,100%%,100%%,100%%,100%%,100%%,100%%,100%%,100%%", buffer, sizeof(buffer))) {
 			char * aval = strtok(buffer, ",");
@@ -240,17 +318,69 @@ bool WarheadTypeClass::Read_INI(CCINIClass & ini)
 			}
 		}
 
+#endif
 		IsOrganic = (Modifier[ARMOR_MEDIUM] == 0 && Modifier[ARMOR_WOOD] == 0);
 
 		return(true);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// New definitions apply even when the map omits this warhead's section.
+	if (ini.Is_Present("ArmorTypes")) AresArmor::Read(*this, nullptr);
+#endif
 	return(false);
 }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+int WarheadTypeClass::Relative_Damage(ObjectClass const & victim, int damage) const
+{
+	if (!damage || victim.Strength <= 0) return 0;
+	int percent;
+	switch (victim.Fetch_RTTI()) {
+	case RTTI_BUILDING: percent = RelativePercent.Buildings; break;
+	case RTTI_AIRCRAFT: percent = RelativePercent.Aircraft; break;
+	case RTTI_INFANTRY: percent = RelativePercent.Infantry; break;
+	case RTTI_TERRAIN: percent = RelativePercent.Terrain; break;
+	case RTTI_UNIT: {
+		auto const *type = victim.Techno_Type_Class();
+		percent = type->Organic ? RelativePercent.Infantry :
+			type->ConsideredAircraft ? RelativePercent.Aircraft : RelativePercent.Vehicles;
+		break;
+	}
+	default: return 0;
+	}
+	if (!percent) return 0;
+	const int health = percent < 0 ? victim.Strength : victim.Class_Of()->MaxStrength;
+	const int amount = static_cast<int>(static_cast<long long>(health) * abs(percent) / 100);
+	return damage < 0 ? -amount : amount;
+}
+
+bool WarheadTypeClass::Should_Cull(ObjectClass const & victim, TechnoClass const * source) const
+{
+	if (!Culling || victim.Strength <= 0 || !victim.Is_Techno()) return false;
+	const int rank = !source ? 0 : source->Veterancy.Is_Elite() ? 2 : source->Veterancy.Is_Veteran() ? 1 : 0;
+	const int chance = CullingChance[rank];
+	if (!chance) return false;
+	const int threshold = CullingBelowHealth[rank];
+	if (threshold > 0) {
+		if (100LL * victim.Strength >= static_cast<long long>(threshold) * victim.Class_Of()->MaxStrength) return false;
+	} else if (victim.GetHealthStatus() > -threshold) {
+		return false;
+	}
+	return chance == 100 || Scen->RandomNumber(1, 100) <= chance;
+}
+#endif
 
 // FUNCTION: GAMEMD 0x0075DEC0
 void WarheadTypeClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(AffectsAllies); crc(AffectsEnemies); crc((int)AffectsOwner);
+	crc(AllowZeroDamage); crc(Malicious); crc(PreventScatter); crc(SuppressUnitLost);
+	crc(EffectsRequireDamage); crc(EffectsRequireVerses);
+	crc(FlashDuration); crc(SonarDuration); crc(DisableWeaponsDuration);
+	crc(DamageAirThreshold); crc(MaxAffect);
+#endif
 	crc(IsWallDestroyer);
 	crc(IsWoodDestroyer);
 	crc(IsTiberiumDestroyer);
@@ -268,6 +398,13 @@ void WarheadTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(Deform);
 	crc(DeformThreshhold);
 	crc(ProneDamage);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(RelativeDamage);
+	crc(&RelativePercent, sizeof(RelativePercent));
+	crc(Culling);
+	crc(CullingBelowHealth, sizeof(CullingBelowHealth));
+	crc(CullingChance, sizeof(CullingChance));
+#endif
 	crc(IsVeinhole);
 	crc(ShakeXlo);
 	crc(ShakeXhi);
@@ -277,6 +414,14 @@ void WarheadTypeClass::Compute_CRC(CRCEngine & crc) const
 	for (int armor = ARMOR_FIRST; armor < ARMOR_COUNT; armor++) {
 		crc(Modifier[armor]);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(ArmorFlags, sizeof(ArmorFlags));
+	crc(CustomVerses.Count());
+	for (int i = 0; i < CustomVerses.Count(); ++i) {
+		crc(CustomVerses[i].Value);
+		crc(static_cast<int>(CustomVerses[i].Flags));
+	}
+#endif
 
 	crc(ExplosionSet.Count());
 	crc(InfantryDeath);
@@ -293,15 +438,24 @@ HRESULT STDMETHODCALLTYPE WarheadTypeClass::GetClassID(CLSID * retval)
 // FUNCTION: GAMEMD 0x0075E0C0
 HRESULT STDMETHODCALLTYPE WarheadTypeClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ExplosionSet.Clear();
+	CustomVerses.Clear();
+#endif
 	DebrisTypes.Clear();
 	DebrisMaximums.Clear();
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
 		new (this) WarheadTypeClass(NoInitClass());
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (FAILED(result = ExplosionSet.Load(stream)) || FAILED(result = DebrisTypes.Load(stream)) ||
+			FAILED(result = DebrisMaximums.Load(stream)) || FAILED(result = AresArmor::Load(*this, stream))) return result;
+#else
 		ExplosionSet.Load(stream);
 		DebrisTypes.Load(stream);
 		DebrisMaximums.Load(stream);
+#endif
 
 		for (int i = 0; i < ExplosionSet.Count(); i++) {
 			Swizzle_Pointer(&ExplosionSet[i]);
@@ -321,9 +475,14 @@ HRESULT STDMETHODCALLTYPE WarheadTypeClass::Save(IStream * stream, BOOL cleardir
 {
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (FAILED(result = ExplosionSet.Save(stream)) || FAILED(result = DebrisTypes.Save(stream)) ||
+			FAILED(result = DebrisMaximums.Save(stream)) || FAILED(result = CustomVerses.Save(stream))) return result;
+#else
 		ExplosionSet.Save(stream);
 		DebrisTypes.Save(stream);
 		DebrisMaximums.Save(stream);
+#endif
 
 		result = S_OK;
 	}
@@ -381,3 +540,19 @@ RTTIType WarheadTypeClass::Fetch_RTTI(void) const
 // ??0?$DynamicVectorClass@PBVVoxelAnimTypeClass@@@@QAE@ABV0@@Z
 
 #include <math.h>
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool WarheadTypeClass::Affects_House(HouseClass const* attacker, HouseClass const* victim) const
+{
+	if (!attacker || !victim) return true;
+	if (attacker == victim) return AffectsOwner < 0 ? AffectsAllies : AffectsOwner != 0;
+	if (AffectsAllies == AffectsEnemies) return AffectsEnemies;
+	return attacker->Is_Ally(victim) ? AffectsAllies : AffectsEnemies;
+}
+
+bool WarheadTypeClass::Affects_Air(int height, bool aboveBridge, bool useBridge) const
+{
+	if (useBridge && aboveBridge && height >= BRIDGE_LEPTON_HEIGHT) height -= BRIDGE_LEPTON_HEIGHT;
+	return height > DamageAirThreshold;
+}
+#endif

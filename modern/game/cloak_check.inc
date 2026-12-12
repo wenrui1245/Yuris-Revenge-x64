@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 Yuri's Revenge x64 contributors
+#include "_map.h"
+#include "map.h"
+#include "cell.h"
+#include "parasite.h"
+#include "walk.h"
+
+static void CloakChecks(RulesClass &rules)
+{
+    const int hover = rules.HoverHeight, height = rules.CloakHeight, stages = rules.CloakingStages;
+    const bool hasHeight = rules.HasCloakHeight;
+    const auto cloak = rules.CloakSound, decloak = rules.DecloakSound;
+    HouseTypeClass side("CLHOUSE");
+    HouseClass owner(&side);
+    InfantryTypeClass type("CLINF");
+    CCINIClass ini;
+    ini.Put_Int("General", "HoverHeight", 85);
+    ini.Put_Int("General", "CloakingStages", 7);
+    ini.Put_String(type.Name(), "Cloakable", "yes");
+    ini.Put_String(type.Name(), "CloakStop", "yes");
+    ini.Put_String(type.Name(), "Cloakable.Deployed", "yes");
+    rules.General(ini);
+    Check(type.TechnoTypeClass::Read_INI(ini) && type.CloakAllowed && type.CloakDeployed &&
+        type.Cloaking_Stages() == 7 && !rules.HasCloakHeight, "cloak defaults follow the global stage count and hover height");
+    rules.CloakSound = static_cast<VocType>(10);
+    Check(type.Cloaking_Sound(true) == rules.CloakSound, "decloaking falls back to the global cloak sound");
+    rules.DecloakSound = static_cast<VocType>(11);
+    type.CloakSound = static_cast<VocType>(12);
+    Check(type.Cloaking_Sound(false) == type.CloakSound && type.Cloaking_Sound(true) == rules.DecloakSound,
+        "type cloak sound does not replace the global decloak sound");
+    type.DecloakSound = static_cast<VocType>(13);
+    Check(type.Cloaking_Sound(true) == type.DecloakSound, "type decloak sound wins over the global sound");
+
+    struct TestInfantry final : InfantryClass {
+        TestInfantry(InfantryTypeClass &type, HouseClass &owner) : InfantryClass(nullptr, nullptr)
+        {
+            Class = &type;
+            House = &owner;
+            Strength = 100;
+            Position = Coord(128, 128, 0);
+            IsCloakable = type.IsCloakable;
+        }
+        ~TestInfantry() override { Class = nullptr; House = nullptr; }
+        int Get_Height_AGL() const override { return Elevation; }
+        int Elevation = 0;
+    };
+    type.Deployer = true;
+    TestInfantry unit(type, owner);
+    CellClass tile;
+    tile.CellID = Cell(0, 0);
+    const int length = Map.Array.Length();
+    if (!length) Map.Array.Resize(1);
+    auto *saved = length ? Map.Array[0] : nullptr;
+    Map.Array[0] = &tile;
+    type.VeteranAbilities[ABILITY_CLOAK] = true;
+    unit.Veterancy.Experience = 1;
+    Check(!unit.Is_Ready_To_Cloak(), "undeployed infantry cannot self-cloak even with veteran cloak");
+    unit.Doing = static_cast<DoType>(0x1c);
+    unit.Elevation = 1000;
+    Check(unit.Is_Ready_To_Cloak() && !unit.Should_Uncloak(), "deployed infantry can self-cloak at any elevation");
+    WalkLocomotionClass walk;
+    walk.Link_To_Object(&unit);
+    unit.Locomotion.Attach(&walk);
+    walk.Move_To(Coord(150, 150, 0));
+    unit.Veterancy.Experience = 0;
+    Check(unit.Should_Uncloak() && !walk.Is_Moving_Now(), "CloakStop responds before the first movement step");
+    unit.Veterancy.Experience = 1;
+    Check(!unit.Should_Uncloak(), "veteran cloak bypasses CloakStop");
+    unit.Locomotion.Detach();
+    unit.Doing = DO_NOTHING;
+    Check(unit.Should_Uncloak(), "undeploying reveals infantry outside generator range");
+    tile.Cloaked_By(owner.HeapID);
+    unit.Elevation = 85;
+    Check(unit.Is_Ready_To_Cloak(), "generator covers undeployed infantry at the hover height boundary");
+    unit.Elevation = 86;
+    Check(unit.Should_Uncloak(), "generator loses coverage above hover height");
+    CCINIClass layer;
+    layer.Put_Int("General", "CloakHeight", 0);
+    layer.Put_Int(type.Name(), "Cloakable.Stages", 12);
+    rules.General(layer);
+    type.TechnoTypeClass::Read_INI(layer);
+    unit.Elevation = 1;
+    Check(unit.Should_Uncloak() && type.CloakDeployed, "explicit zero height overrides hover height across INI layers");
+    unit.Elevation = 0;
+    unit.Doing = static_cast<DoType>(0x1c);
+    unit.Deactivated = true;
+    Check(!unit.Can_Cloak(false) && unit.Is_Ready_To_Cloak(), "deactivation permits only generator coverage");
+    unit.Deactivated = false;
+    unit.SonarLock = 10;
+    Check(unit.Should_Uncloak() && !unit.Is_Ready_To_Cloak(), "sonar prevents both passive and active cloak");
+    unit.SonarLock = 0;
+    layer.Put_String(type.Name(), "Cloakable.Allowed", "no");
+    type.TechnoTypeClass::Read_INI(layer);
+    Check(unit.Should_Uncloak() && !unit.Is_Ready_To_Cloak(), "cloak veto applies to both veteran and generator cloak");
+    unit.Cloak = CLOAKED;
+    unit.Do_Uncloak(true);
+    Check(unit.Cloak == UNCLOAKING && unit.CloakingDevice.Fetch_Stage() == 11,
+        "decloaking starts at the last type-specific stage");
+    unit.CloakingDevice.Set_Stage(2);
+    Check(unit.Visual_Character(true) == VISUAL_INDISTINCT, "visual progression uses the type-specific stage count");
+
+    TestInfantry attacker(type, owner);
+    ParasiteClass infection(&attacker);
+    attacker.ParasiteImUsing = &infection;
+    infection.Victim = &unit;
+    unit.ParasiteEatingMe = &attacker;
+    unit.Detach(&unit, false);
+    Check(unit.ParasiteEatingMe == &attacker && infection.Victim == &unit, "cloak detach preserves both parasite links");
+    const auto scenarioActive = ScenarioActive;
+    ScenarioActive = false;
+    unit.Detach(&unit, true);
+    ScenarioActive = scenarioActive;
+    Check(!unit.ParasiteEatingMe && !infection.Victim, "real removal clears both parasite links");
+    attacker.ParasiteImUsing = nullptr;
+    Map.Array[0] = saved;
+    if (!length) Map.Array.Resize(0);
+
+    BuildingTypeClass tower("CLTOWER");
+    layer.Put_String(tower.Name(), "Cloakable.Powered", "yes");
+    tower.TechnoTypeClass::Read_INI(layer);
+    BuildingClass building(&tower, &owner);
+    building.IsCloakable = true;
+    building.Strength = 100;
+    building.IsPoweredOn = false;
+    Check(!building.Can_Cloak(false), "powered self-cloak stops on manual shutdown");
+    building.IsPoweredOn = true;
+    building.IsOn = true;
+    Check(building.Can_Cloak(false), "powered self-cloak returns when online");
+    rules.HoverHeight = hover;
+    rules.CloakHeight = height;
+    rules.HasCloakHeight = hasHeight;
+    rules.CloakingStages = stages;
+    rules.CloakSound = cloak;
+    rules.DecloakSound = decloak;
+}

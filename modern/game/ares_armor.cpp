@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 Yuri's Revenge x64 contributors
+#include "always.h"
+#include "geometry.h"
+#include "ares_armor.h"
+#include "_rules.h"
+#include "ccini.h"
+#include "globals.h"
+#include "rules.h"
+#include "warhead.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+namespace AresArmor {
+namespace {
+// TypeList persists count + plain entries. Reserve once instead of growing by
+// ten entries per read, and reject a mismatched warhead count before allocation.
+template<class T>
+HRESULT ReadEntries(IStream *stream, TypeList<T> &entries, int expected = -1)
+{
+    entries.Clear();
+    int count;
+    HRESULT result = Read_Object_Count(stream, count);
+    if (FAILED(result)) return result;
+    if (expected >= 0 && count != expected) return STG_E_INVALIDHEADER;
+    if (!count) return S_OK;
+    try {
+        if (!entries.Resize(count)) return E_OUTOFMEMORY;
+    } catch (std::bad_alloc const &) { return E_OUTOFMEMORY; }
+    result = Read_Exact(stream, &entries[0], static_cast<ULONG>(count * sizeof(T)));
+    if (FAILED(result)) { entries.Clear(); return result; }
+    entries.Set_Active(count);
+    return S_OK;
+}
+
+int Builtin(char const *name)
+{
+    constexpr int ids[] = {ARMOR_CONCRETE, ARMOR_FLAK, ARMOR_HEAVY, ARMOR_LIGHT, ARMOR_MEDIUM,
+        ARMOR_NONE, ARMOR_PLATE, ARMOR_SPECIAL_1, ARMOR_SPECIAL_2, ARMOR_STEEL, ARMOR_WOOD};
+    int begin = 0, end = ARMOR_COUNT;
+    while (begin < end) {
+        const int mid = (begin + end) / 2;
+        const int cmp = _stricmp(name, ArmorName[ids[mid]]);
+        if (!cmp) return ids[mid];
+        if (cmp < 0) end = mid;
+        else begin = mid + 1;
+    }
+    return -1;
+}
+
+bool Number(char const *text, double &value)
+{
+    char *end = nullptr;
+    double n = std::strtod(text, &end);
+    if (end == text || !std::isfinite(n)) return false;
+    end += std::strspn(end, " \t");
+    if (*end == '%') {
+        n /= 100;
+        ++end;
+        end += std::strspn(end, " \t");
+    }
+    if (*end) return false;
+    value = n;
+    return true;
+}
+
+unsigned char Defaults(double value)
+{
+    if (value == 0) return 0;
+    if (value == 0.01) return Force;
+    if (value == 0.02) return Force | Retaliate;
+    return All;
+}
+
+void Overrides(WarheadTypeClass &wh, INIClass::INISection const &section)
+{
+    // One pass over this INI section handles mixed-case names without generating
+    // four string keys and probing the INI for every possible armor.
+    for (auto *p = section.EntryList.First(); p && p->Is_Valid(); p = p->Next()) {
+        if (!p->Value || _strnicmp(p->Entry, "Versus.", 7)) continue;
+        const char *name = p->Entry + 7;
+        const char *suffix = std::strrchr(name, '.');
+        unsigned char bit = 0;
+        if (suffix) {
+            if (!_stricmp(suffix, ".ForceFire")) bit = Force;
+            else if (!_stricmp(suffix, ".Retaliate")) bit = Retaliate;
+            else if (!_stricmp(suffix, ".PassiveAcquire")) bit = Passive;
+        }
+        char key[sizeof(Definition::Name)];
+        const size_t length = bit ? size_t(suffix - name) : std::strlen(name);
+        if (!length || length >= sizeof(key)) continue;
+        std::memcpy(key, name, length);
+        key[length] = 0;
+        const int id = Lookup(key);
+        if (id < 0) continue;
+        Entry *custom = id < ARMOR_COUNT ? nullptr : &wh.CustomVerses[id - ARMOR_COUNT];
+        if (!bit) {
+            if (custom && Number(p->Value, custom->Value)) custom->Overrides |= Damage;
+            continue;
+        }
+        auto &flags = custom ? custom->Flags : wh.ArmorFlags[id];
+        auto &mask = custom ? custom->Overrides : wh.ArmorOverrides[id];
+        switch (*p->Value) {
+        case 'Y': case 'y': case 'T': case 't': case '1': flags |= bit; break;
+        case 'N': case 'n': case 'F': case 'f': case '0': flags &= ~bit; break;
+        default: continue;
+        }
+        mask |= bit;
+    }
+}
+}
+
+int Lookup(char const *name)
+{
+    if (!name || !*name) return -1;
+    return Rule ? Rule->ArmorTypes.Find(name) : Builtin(name);
+}
+
+void Registry::Clear()
+{
+    Types.Clear();
+    Names.Clear();
+    Order.Clear();
+}
+
+int Registry::Position(char const *name) const
+{
+    int begin = 0, end = Names.Count();
+    while (begin < end) {
+        const int mid = (begin + end) / 2;
+        if (_stricmp(Types[Names[mid]].Name, name) < 0) begin = mid + 1;
+        else end = mid;
+    }
+    return begin;
+}
+
+int Registry::Find(char const *name) const
+{
+    const int id = Builtin(name);
+    if (id >= 0) return id;
+    const int pos = Position(name);
+    return pos < Names.Count() && !_stricmp(Types[Names[pos]].Name, name) ? ARMOR_COUNT + Names[pos] : -1;
+}
+
+void Registry::Read(CCINIClass const &ini)
+{
+    auto *section = ini.Find_Section("ArmorTypes");
+    if (!section) return;
+    const int limit = Types.Count() + section->EntryIndex.Count();
+    if (Types.Length() < limit) Types.Resize(limit);
+    if (Names.Length() < limit) Names.Resize(limit);
+    // Register names first so forward references and map overrides retain stable IDs.
+    for (auto *p = section->EntryList.First(); p && p->Is_Valid(); p = p->Next()) {
+        if (!*p->Entry || std::strlen(p->Entry) >= sizeof(Definition::Name) || Find(p->Entry) >= 0) continue;
+        Definition def{};
+        strcpy_s(def.Name, p->Entry);
+        def.Parent = -1;
+        def.Value = 1;
+        Types.Add(def);
+        Names.Insert(Position(def.Name), Types.Count() - 1);
+    }
+    for (auto *p = section->EntryList.First(); p && p->Is_Valid(); p = p->Next()) {
+        const int id = Find(p->Entry);
+        if (id < ARMOR_COUNT || !p->Value) continue;
+        auto &def = Types[id - ARMOR_COUNT];
+        if (Number(p->Value, def.Value)) def.Parent = -1;
+        else if (const int parent = Find(p->Value); parent >= 0) def.Parent = parent;
+    }
+    Sort(false);
+}
+
+bool Registry::Sort(bool loading)
+{
+    // Iterative parent-first ordering once per definition layer or load. Avoid
+    // recursion on deep chains and repeated parent walks on every warhead.
+    Order.Reset_Active();
+    if (Order.Length() < Types.Count()) Order.Resize(Types.Count());
+    std::vector<unsigned char> state(Types.Count());
+    std::vector<int> path;
+    for (int i = 0; i < Types.Count(); ++i) {
+        if (state[i]) continue;
+        int j = i;
+        while (j >= 0 && !state[j]) {
+            state[j] = 1;
+            path.push_back(j);
+            j = Types[j].Parent - ARMOR_COUNT;
+        }
+        if (j >= 0 && state[j] == 1) {
+            if (loading) return false;
+            // A malformed cycle has no base. Break the closing edge at 100%.
+            auto &last = Types[path.back()];
+            last.Parent = -1;
+            last.Value = 1;
+        }
+        while (!path.empty()) {
+            const int id = path.back();
+            path.pop_back();
+            state[id] = 2;
+            Order.Add(id);
+        }
+    }
+    return true;
+}
+
+HRESULT Registry::Save(IStream *stream) const
+{
+    return Types.Save(stream);
+}
+
+HRESULT Registry::Load(IStream *stream)
+{
+    Clear();
+    HRESULT result = ReadEntries(stream, Types);
+    if (FAILED(result) || !Types.Count()) return result;
+    try {
+        Names.Resize(Types.Count());
+        for (int i = 0; i < Types.Count(); ++i) {
+            auto const &def = Types[i];
+            if (!def.Name[0] || def.Name[sizeof(def.Name) - 1] || Builtin(def.Name) >= 0 ||
+                !std::isfinite(def.Value) || def.Parent < -1 || def.Parent >= ARMOR_COUNT + Types.Count()) {
+                Clear();
+                return STG_E_INVALIDHEADER;
+            }
+            Names.Add(i);
+        }
+        auto *first = &Names[0];
+        std::sort(first, first + Names.Count(), [this](int a, int b) {
+            return _stricmp(Types[a].Name, Types[b].Name) < 0;
+        });
+        for (int i = 1; i < Names.Count(); ++i) {
+            if (!_stricmp(Types[Names[i - 1]].Name, Types[Names[i]].Name)) {
+                Clear();
+                return STG_E_INVALIDHEADER;
+            }
+        }
+        if (Sort(true)) return S_OK;
+        Clear();
+        return STG_E_INVALIDHEADER;
+    } catch (std::bad_alloc const &) { Clear(); return E_OUTOFMEMORY; }
+}
+
+void Read(WarheadTypeClass &wh, CCINIClass const *ini)
+{
+    auto &values = wh.CustomVerses;
+    const int count = Rule ? Rule->ArmorTypes.Types.Count() : 0;
+    if (values.Length() < count) values.Resize(count);
+    if (values.Count() < count) {
+        std::memset(&values[values.Count()], 0, (count - values.Count()) * sizeof(Entry));
+    }
+    values.Set_Active(count);
+    if (ini) {
+        char line[INIClass::MAX_LINE_LENGTH];
+        if (ini->Get_String(wh.Name(), "Verses", nullptr, line, sizeof(line))) {
+            char *next = line;
+            for (int i = 0; i < ARMOR_COUNT && next; ++i) {
+                char *token = next;
+                next = std::strchr(token, ',');
+                if (next) *next++ = 0;
+                Number(token, wh.Modifier[i]);
+            }
+        }
+        if (auto *section = ini->Find_Section(wh.Name())) Overrides(wh, *section);
+        for (int i = 0; i < ARMOR_COUNT; ++i) {
+            const auto mask = wh.ArmorOverrides[i];
+            wh.ArmorFlags[i] = (wh.ArmorFlags[i] & mask) | (Defaults(wh.Modifier[i]) & ~mask);
+        }
+    }
+    // Only rule ingestion walks the ordered definitions. Gameplay reads one slot.
+    for (int i = 0; i < count; ++i) {
+        const int id = Rule->ArmorTypes.Order[i];
+        const auto &def = Rule->ArmorTypes.Types[id];
+        auto &slot = values[id];
+        const auto mask = slot.Overrides;
+        unsigned char flags;
+        if (mask & Damage) flags = Defaults(slot.Value);
+        else if (def.Parent < 0) {
+            slot.Value = def.Value;
+            flags = Defaults(slot.Value);
+        } else {
+            const auto base = static_cast<ArmorType>(def.Parent);
+            slot.Value = wh.Versus(base);
+            flags = wh.Versus_Flags(base);
+        }
+        slot.Flags = (slot.Flags & mask) | (flags & ~mask);
+    }
+}
+
+HRESULT Load(WarheadTypeClass &wh, IStream *stream)
+{
+    for (int i = 0; i < ARMOR_COUNT; ++i) {
+        if (!std::isfinite(wh.Modifier[i]) || wh.ArmorFlags[i] > All || wh.ArmorOverrides[i] > All)
+            return STG_E_INVALIDHEADER;
+    }
+    auto &values = wh.CustomVerses;
+    HRESULT result = ReadEntries(stream, values, Rule ? Rule->ArmorTypes.Types.Count() : 0);
+    if (FAILED(result)) return result;
+    for (int i = 0; i < values.Count(); ++i) {
+        auto const &slot = values[i];
+        if (!std::isfinite(slot.Value) || slot.Flags > All || slot.Overrides > (All | Damage)) {
+            values.Clear();
+            return STG_E_INVALIDHEADER;
+        }
+    }
+    return S_OK;
+}
+}

@@ -1066,7 +1066,7 @@ void Draw_Unit_Info(Surface * surface, ConvertClass * drawer, TechnoTypeClass * 
 		}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		_snwprintf_s(armor, ARRAY_SIZE(armor), _TRUNCATE, L"Armor: %hs", ArmorName[techtype->Armor]);
+		_snwprintf_s(armor, ARRAY_SIZE(armor), _TRUNCATE, L"Armor: %hs", Armor_Name(techtype->Armor));
 #else
 		swprintf(armor, L"Armor: %s", ArmorName[techtype->Armor]);
 #endif

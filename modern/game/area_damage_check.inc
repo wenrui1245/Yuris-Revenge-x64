@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 Yuri's Revenge x64 contributors
+#include "game/cell_spread.h"
+#include "combat.h"
+
+static void AreaChecks(RulesClass& rules)
+{
+    using namespace AreaDamage;
+    auto validate = [](Cell center, int range, int first) {
+        std::vector<unsigned char> seen(MAP_CELL_TOTAL);
+        Cells cells(center, range, first);
+        Cell point;
+        int previous = first;
+        while (cells.Next(point)) {
+            if (unsigned(point.X) >= MAP_CELL_W || unsigned(point.Y) >= MAP_CELL_H) return false;
+            if (seen[point.X + point.Y * MAP_CELL_W]++) return false;
+            int x = abs(point.X - center.X), y = abs(point.Y - center.Y);
+            int r = (std::max)(x, y) + (std::min)(x, y) / 2;
+            if (r < previous || r > range) return false;
+            previous = r;
+        }
+        for (int y = 0; y < MAP_CELL_H; ++y) for (int x = 0; x < MAP_CELL_W; ++x) {
+            int a = abs(x - center.X), b = abs(y - center.Y);
+            int r = (std::max)(a, b) + (std::min)(a, b) / 2;
+            if (seen[x + y * MAP_CELL_W] != (r >= first && r <= range)) return false;
+        }
+        return true;
+    };
+    Check(validate(Cell(90, 90), 0, 0) && validate(Cell(90, 90), 10, 0) && validate(Cell(90, 90), 11, 0),
+        "spread covers each native ring once including the missing ring 11 offsets");
+    Check(validate(Cell(64, 64), 12, 0) && validate(Cell(64, 64), 40, 1),
+        "spread extends beyond the table and shrapnel skips the origin");
+    Check(validate(Cell(0, 0), 32, 0) && validate(Cell(511, 191), 101, 0) &&
+        validate(Cell(511, 511), 20000, 0), "map edges do not wrap and huge spread covers the map exactly once");
+
+    HouseTypeClass country("AREA_COUNTRY");
+    HouseClass owner(&country), enemy(&country), ally(&country);
+    ++ScenarioInit;
+    owner.Make_Ally(&ally, false);
+    --ScenarioInit;
+    VehicleOrder type("AREA_UNIT");
+    type.MaxStrength = 200;
+    Product a(type, owner, RTTI_UNIT), b(type, enemy, RTTI_UNIT);
+    Hits hits;
+    hits.Add(&a, 3, 2);
+    hits.Add(&b, 7, 2);
+    hits.Add(&a, 3, 2);
+    hits.Add(&a, 1, 2);
+    hits.Add(&a, 3, 2);
+    Check(hits.Count() == 4 && hits[0].Target == &a && hits[1].Target == &b &&
+        !hits[2].Target && hits[3].Distance == 1, "MaxAffect keeps nearest hits and resolves ties by encounter order");
+    Hits single;
+    single.Add(&a, 10, 1);
+    single.Add(&a, 2, 1);
+    single.Add(&b, 1, 0);
+    Check(single.Count() == 2 && !single[0].Target && single[1].Distance == 2, "single and zero hit caps");
+    Hits unlimited;
+    for (int i = 0; i < 80; ++i) unlimited.Add(&a, i, -1);
+    Check(unlimited.Count() == 80 && unlimited[79].Distance == 79, "unlimited hits preserve encounter order across inline storage");
+
+    WarheadTypeClass wh("AREA_WH");
+    CCINIClass ini;
+    ini.Put_String(wh.Name(), "AffectsAllies", "no");
+    ini.Put_String(wh.Name(), "PreventScatter", "yes");
+    ini.Put_String(wh.Name(), "Malicious", "no");
+    ini.Put_String(wh.Name(), "UnitLost.Suppress", "yes");
+    ini.Put_String(wh.Name(), "AllowZeroDamage", "yes");
+    ini.Put_Int(wh.Name(), "CellSpread.MaxAffect", 1);
+    ini.Put_Int(wh.Name(), "CellSpread", 13);
+    ini.Put_Int(wh.Name(), "DisableWeapons.Duration", 12);
+    ini.Put_Int(wh.Name(), "Sonar.Duration", 5);
+    ini.Put_Int(wh.Name(), "Flash.Duration", 7);
+    ini.Put_String("General", "DamageAirConsiderBridges", "yes");
+    const auto oldBridge = rules.DamageAirConsiderBridges;
+    rules.General(ini);
+    Check(wh.Read_INI(ini) && !wh.Affects_House(&owner, &owner) && !wh.Affects_House(&owner, &ally) &&
+        wh.Affects_House(&owner, &enemy) && wh.Affects_House(nullptr, &owner) && wh.MaxAffect == 1 &&
+        wh.SpreadFactor == 13 && !wh.Malicious && wh.PreventScatter && wh.SuppressUnitLost,
+        "area rules inherit ally filtering for the owner without blocking neutral sources");
+    Check(rules.DamageAirConsiderBridges && wh.Affects_Air(BRIDGE_LEPTON_HEIGHT, true, false) &&
+        !wh.Affects_Air(BRIDGE_LEPTON_HEIGHT, true, true) && wh.Affects_Air(BRIDGE_LEPTON_HEIGHT + 1, true, true),
+        "air threshold is strict and bridge relative only when requested");
+    rules.DamageAirConsiderBridges = oldBridge;
+    // Invoke the real explosion path on a sparse test map. An edge column
+    // catches accidental flattening of (-1, 1) into the last cell of row 0.
+    const int oldSize = Map.Array.Length();
+    if (oldSize < MAP_CELL_TOTAL) Map.Array.Resize(MAP_CELL_TOTAL);
+    for (int i = oldSize; i < MAP_CELL_TOTAL; ++i) Map.Array[i] = nullptr;
+    auto* oldCenter = Map.Array[0];
+    auto* oldFar = Map.Array[12];
+    CellClass center, farTile;
+    center.CellID = Cell(0, 0);
+    farTile.CellID = Cell(12, 0);
+    Map.Array[0] = &center;
+    Map.Array[12] = &farTile;
+    b.IsInLimbo = false;
+    b.IsDown = b.IsActive = true;
+    b.Strength = 150;
+    b.Position = Coord(farTile.CellID);
+    farTile.OccupierPtr = &b;
+    wh.PercentAtMax = 1.0f;
+    wh.SpreadFactor = 11;
+    Explosion_Damage(Coord(center.CellID), 10, nullptr, &wh, false, &owner);
+    Check(b.Strength == 150, "real explosion excludes target beyond ring 11");
+    wh.SpreadFactor = 13;
+    Explosion_Damage(Coord(center.CellID), 10, nullptr, &wh, false, &owner);
+    Check(b.Strength == 140, "real explosion damages a target twelve cells away");
+    center.OccupierPtr = &b;
+    Explosion_Damage(Coord(center.CellID), 10, nullptr, &wh, false, &owner);
+    Check(b.Strength == 130, "two occupied cells with MaxAffect=1 deal a single hit");
+    wh.MaxAffect = -1;
+    Explosion_Damage(Coord(center.CellID), 10, nullptr, &wh, false, &owner);
+    Check(b.Strength == 110, "the same footprint with unlimited hits receives both");
+    center.OccupierPtr = nullptr;
+    farTile.OccupierPtr = nullptr;
+    b.IsDown = false;
+    b.IsInLimbo = true;
+    Map.Array[0] = oldCenter;
+    Map.Array[12] = oldFar;
+    if (oldSize < MAP_CELL_TOTAL) Map.Array.Resize(oldSize);
+    CCINIClass layer;
+    layer.Put_String(wh.Name(), "AffectsOwner", "yes");
+    layer.Put_String(wh.Name(), "AffectsEnemies", "no");
+    layer.Put_Int(wh.Name(), "DamageAirThreshold", -1);
+    wh.Read_INI(layer);
+    Check(wh.Affects_House(&owner, &owner) && !wh.Affects_House(&owner, &ally) &&
+        !wh.Affects_House(&owner, &enemy) && wh.Affects_Air(0, false, false), "map overrides owner and enemies independently");
+    int damage = 60;
+    a.Strength = 150;
+    a.Take_Damage(damage, 0, &wh, nullptr, false, false, &enemy);
+    Check(!damage && a.Strength == 150 && !int(a.WeaponLock), "house-only enemy source rejected before status or damage");
+    int oldFrame = Frame;
+    Frame = 100;
+    a.Take_Damage(damage, 0, &wh);
+    Check(a.Strength == 150 && int(a.WeaponLock) == 12 && int(a.SonarLock) == 5 && a.Flashing.FlashCount == 7,
+        "zero damage applies hit effects without losing one hitpoint");
+    Frame += 3;
+    wh.DisableWeaponsDuration = 2;
+    a.Apply_Hit_Effects(wh, false, false);
+    Check(int(a.WeaponLock) == 9 && int(a.SonarLock) == 5, "shorter duration cannot reduce an active effect");
+    Frame += 9;
+    wh.EffectsRequireDamage = true;
+    a.Apply_Hit_Effects(wh, false, false);
+    Check(!int(a.WeaponLock) && !int(a.SonarLock), "expired effects stay off when actual damage is required");
+    wh.Modifier[type.Armor] = 0.0;
+    a.Apply_Hit_Effects(wh, true, false);
+    Check(!int(a.WeaponLock), "zero versus rejects effects by default");
+    wh.EffectsRequireVerses = false;
+    a.Apply_Hit_Effects(wh, false, true);
+    Check(int(a.WeaponLock) == 2, "healing bypasses the positive damage requirement");
+    Frame = oldFrame;
+    WeaponTypeClass weapon("AREA_WPN");
+    weapon.IsSonic = true;
+    Check(!weapon.Deals_Damage(), "sonic defaults to no conventional damage");
+    layer.Put_String(weapon.Name(), "ApplyDamage", "yes");
+    weapon.Read_INI(layer);
+    Check(weapon.Deals_Damage(), "ApplyDamage overrides sonic default");
+}

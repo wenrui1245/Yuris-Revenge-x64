@@ -4,7 +4,11 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 #pragma once
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+enum ArmorType : int {
+#else
 enum ArmorType {
+#endif
 	ARMOR_NONE,
 	ARMOR_FLAK,
 	ARMOR_PLATE,

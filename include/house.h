@@ -512,6 +512,9 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		void Make_Enemy(HousesType house, bool announce);
 		void Make_Enemy(ObjectClass * object, bool announce);
 		bool Is_Ally(HousesType house) const;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		unsigned Allied_House_Mask() const { return (unsigned)HeapID < 32 ? Allies | (1u << HeapID) : 0; }
+#endif
 		bool Is_Ally(HouseClass const * house) const;
 		bool Is_Ally(ObjectClass const * object) const;
 		bool Is_Ally(AbstractClass const * target) const;

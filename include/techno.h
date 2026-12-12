@@ -158,6 +158,10 @@ class TechnoClass : public RadioClass
 		CloakType Cloak;
 		StageClass CloakingDevice;
 		CDTimerClass<FrameTimerClass> CloakDelay;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		CDTimerClass<FrameTimerClass> SonarLock, WeaponLock;
+		void Apply_Hit_Effects(WarheadTypeClass const& wh, bool dealtDamage, bool healing);
+#endif
 
 		float WarpFactor;
 		bool unknown_bool_250;
@@ -353,6 +357,9 @@ class TechnoClass : public RadioClass
 
 		virtual bool Is_Move_Override(void) const;
 		virtual bool Is_Allowed_To_Recloak(void) const;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool Can_Cloak(bool allowGenerator) const;
+#endif
 		virtual bool Can_Scatter(void) const;
 		virtual bool Is_In_Team(void) const;
 		virtual bool Should_Self_Heal_Now(void) const;

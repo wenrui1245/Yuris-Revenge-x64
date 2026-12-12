@@ -30,6 +30,15 @@
 #include "slavemgr.h"
 #include "techtype.h"
 #include "weapon.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "warhead.h"
+static WarheadTypeClass const * Temporal_Warhead(TechnoClass const * owner)
+{
+	if (!owner) return nullptr;
+	const auto * slot = owner->Get_Class_Weapon_Data(owner->What_Weapon_Should_I_Use(nullptr));
+	return slot && slot->Weapon ? slot->Weapon->WarheadPtr : nullptr;
+}
+#endif
 
 // SYNTHETIC: GAMEMD 0x0071A1C0 SYMBOL
 // _$E2
@@ -200,7 +209,11 @@ void TemporalClass::AI(void)
 			if (Target->SlaveManager != NULL) {
 				Target->SlaveManager->Killed(Owner, NULL);
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (const auto * wh = Temporal_Warhead(Owner); !wh || !wh->SuppressUnitLost) Target->Death_Announcement(Owner);
+#else
 			Target->Death_Announcement(Owner);
+#endif
 			Target->RegisterDestruction(Owner);
 			Target->Delete_Me();
 			building->House->Production_Status_Changed();
@@ -211,7 +224,11 @@ void TemporalClass::AI(void)
 			if (Target->SlaveManager != NULL) {
 				Target->SlaveManager->Killed(Owner, NULL);
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (const auto * wh = Temporal_Warhead(Owner); !wh || !wh->SuppressUnitLost) Target->Death_Announcement(Owner);
+#else
 			Target->Death_Announcement(Owner);
+#endif
 			Target->RegisterDestruction(Owner);
 			Target->Delete_Me();
 		}
@@ -436,14 +453,25 @@ void TemporalClass::Fire(TechnoClass * target)
 			Target->TemporalTargetingMe = this;
 			WarpRemaining = Target->Techno_Type_Class()->MaxStrength * 10;
 			if (Target != NULL && Target->Fetch_RTTI() == RTTI_UNIT) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const auto * wh = Temporal_Warhead(Owner);
+				if (As_Unit(Target)->Class->Harvester && Target->House == PlayerPtr && (!wh || wh->Malicious)) {
+#else
 				if (As_Unit(Target)->Class->Harvester && Target->House == PlayerPtr) {
+#endif
 					if (RadarEventClass::Create(RADAREVENT_HARVESTER_ATTACKED, Target->Destination_Coord().As_Cell())) {
 						VoxClass::Play("EVA_OreMinerUnderAttack", -1, -1);
 					}
 				}
 			}
 			if (Target->Fetch_RTTI() == RTTI_BUILDING && !Target->Techno_Type_Class()->IsInsignificant && !Target->IsStrange()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				auto * building = As_Building(Target);
+				const auto * wh = Temporal_Warhead(Owner);
+				if (!wh || wh->Malicious || !building->Class->UndeploysInto || !building->Class->ResourceGatherer) Target->House->Attacked(building);
+#else
 				Target->House->Attacked(As_Building(Target));
+#endif
 			}
 		} else {
 			NextTemporal = Target->TemporalTargetingMe;

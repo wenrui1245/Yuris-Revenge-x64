@@ -940,7 +940,11 @@ bool UnitClass::Unlimbo(Coord const & coord, Dir256 dir)
 	if (BASECLASS::Unlimbo(coord, dir)) {
 		SecondaryFacing.Set(dir);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!IsInPlayfield && IsCloakable && Can_Cloak(false)) {
+#else
 		if (IsCloakable && !IsInPlayfield) {
+#endif
 			Cloak = CLOAKED;
 		}
 
@@ -991,18 +995,30 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 		if (Class->DeathFrames > 0) {
 			if (DeathCounter == -1) {
 				DeathCounter = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!warhead || !warhead->SuppressUnitLost) Death_Announcement(source);
+#else
 				Death_Announcement(source);
+#endif
 			}
 			Strength = 1;
 			IsActive = true;
 		} else if (Class->Naval && !Class->Underwater && !Class->Organic && Class->Weight >= Rule->ShipSinkingWeight && Get_Cell_Ptr()->Land_Type() == LAND_WATER && !WarpingOut) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!warhead || !warhead->SuppressUnitLost) Death_Announcement(source);
+#else
 			Death_Announcement(source);
+#endif
 			Strength = 1;
 			IsActive = true;
 			IsSinking = true;
 			Stun();
 		} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!warhead || !warhead->SuppressUnitLost) Death_Announcement(source);
+#else
 			Death_Announcement(source);
+#endif
 			if (HeightAGL <= 10 && IsToExplode && Map[Get_Coord()].Land_Type() == LAND_WATER) {
 				new AnimClass(Rule->Wake, PositionCoord);
 				new AnimClass(Rule->SplashList[Rule->SplashList.Count() - 1], PositionCoord + Coord(0, 0, 5));
@@ -1125,7 +1141,11 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 			Delete_Me();
 		}
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (res != RESULT_NONE && Class->Harvester && House == PlayerPtr && (!warhead || warhead->Malicious)) {
+#else
 		if (res != RESULT_NONE && Class->Harvester && House == PlayerPtr) {
+#endif
 			if (RadarEventClass::Create(RADAREVENT_HARVESTER_ATTACKED, Destination_Coord().As_Cell())) {
 				VoxClass::Play("EVA_OreMinerUnderAttack", -1, -1);
 			}

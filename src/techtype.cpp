@@ -93,6 +93,10 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	DeaccelerationFactor(.002),
 	AccelerationFactor(.03),
 	CloakingSpeed(7),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CloakStages(0), CloakSound(VOC_NONE), DecloakSound(VOC_NONE),
+	CloakAllowed(true), CloakDeployed(false), CloakPowered(false),
+#endif
 	DebrisTypes(),
 	DebrisMaximums(),
 	Locomotor(CLSID_TeleportLocomotion),
@@ -540,6 +544,19 @@ int TechnoTypeClass::Get_Ownable(void) const
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+int TechnoTypeClass::Cloaking_Stages() const
+{
+	if (CloakStages > 0) return CloakStages;
+	return Rule->CloakingStages > 0 ? Rule->CloakingStages : 1;
+}
+
+VocType TechnoTypeClass::Cloaking_Sound(bool decloaking) const
+{
+	if (!decloaking) return CloakSound != VOC_NONE ? CloakSound : Rule->CloakSound;
+	if (DecloakSound != VOC_NONE) return DecloakSound;
+	return Rule->DecloakSound != VOC_NONE ? Rule->DecloakSound : Rule->CloakSound;
+}
+
 static int Production_Ticks(double value)
 {
 	if (!(value > 0)) return 0;
@@ -880,6 +897,14 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		DontScore = ini.Get_Bool(IniName, "DontScore", DontScore);
 		DamageSelf = ini.Get_Bool(IniName, "DamageSelf", DamageSelf);
 		IsCloakable = ini.Get_Bool(IniName, "Cloakable", IsCloakable);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		CloakAllowed = ini.Get_Bool(IniName, "Cloakable.Allowed", CloakAllowed);
+		CloakDeployed = ini.Get_Bool(IniName, "Cloakable.Deployed", CloakDeployed);
+		CloakPowered = ini.Get_Bool(IniName, "Cloakable.Powered", CloakPowered);
+		CloakStages = ini.Get_Int(IniName, "Cloakable.Stages", CloakStages);
+		CloakSound = ini.Get_VocType(IniName, "CloakSound", CloakSound);
+		DecloakSound = ini.Get_VocType(IniName, "DecloakSound", DecloakSound);
+#endif
 		GapGenerator = ini.Get_Bool(IniName, "GapGenerator", GapGenerator);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		GapRadiusInCells = ini.Get_Int(IniName, "GapRadiusInCells", GapRadiusInCells);
@@ -1503,6 +1528,13 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(DeaccelerationFactor);
 	crc(AccelerationFactor);
 	crc(CloakingSpeed);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(CloakStages);
+	crc(CloakAllowed);
+	crc(CloakDeployed);
+	crc(CloakPowered);
+	crc(IsCloakStop);
+#endif
 	crc(DebrisTypes.Count());
 	crc(DebrisAnims.Count());
 	crc(Dock.Count());

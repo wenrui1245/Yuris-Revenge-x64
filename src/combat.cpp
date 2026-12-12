@@ -25,6 +25,9 @@
 #include "inline.h"
 #include "isotype.h"
 #include "mouse.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/cell_spread.h"
+#endif
 #include "overtype.h"
 #include "ovrlight.h"
 #include "partsys.h"
@@ -91,7 +94,11 @@ int Modify_Damage(int damage, WarheadTypeClass const * warhead, ArmorType armor,
 	}
 
 	damage = MAX(damage, 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	damage = (int)(damage * warhead->Versus(armor));
+#else
 	damage = (int)(damage * warhead->Modifier[armor]);
+#endif
 	return(MIN(damage, Rule->MaxDamage));
 }
 
@@ -118,14 +125,27 @@ int __fastcall Explosion_Damage(
 {
 	int distance;
 	ObjectClass *object;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AreaDamage::Hits groups;
+#else
 	DynamicVectorClass<DamageGroup *> groups;
+#endif
 	int i;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!warhead || (!strength && !warhead->AllowZeroDamage) || Scen->Special.IsInert) {
+#else
 	if (!strength || Scen->Special.IsInert || warhead == 0) {
+#endif
 		return 1;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int rings = AreaDamage::Radius(warhead->SpreadFactor);
 	int range = (int)(warhead->SpreadFactor * 256.0f);
+#else
+	int range = (int)(warhead->SpreadFactor * 256.0f);
+#endif
 	bool crush = false;
 
 	if (warhead == Rule->CrushWarhead) {
@@ -145,7 +165,31 @@ int __fastcall Explosion_Damage(
 
 	int cell_height = Map.Get_Height_GL(cell);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (warhead->Affects_Air(coord.Z - cell_height, cptr->IsUnderBridge, Rule->DamageAirConsiderBridges)) {
+#else
 	if (cell_height < coord.Z) {
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Visit each overlapping aircraft bin once, including off-diagonal
+		// bins outside the small native stencil. Do not drain shared scratch.
+		const int extent = MAX(1, rings);
+		const int lo = AircraftTracker.GetVectorIndex(Cell(cell.X - extent, cell.Y - extent));
+		const int hi = AircraftTracker.GetVectorIndex(Cell(cell.X + extent, cell.Y + extent));
+		for (int y = lo / 20; y <= hi / 20; ++y) {
+			for (int x = lo % 20; x <= hi % 20; ++x) {
+				auto& bin = AircraftTracker.TrackerVectors[x + y * 20];
+				for (int index = 0; index < bin.Count(); ++index) {
+					auto* techno = bin[index];
+					if (!techno || !techno->IsActive || !techno->IsDown || techno->Strength <= 0) continue;
+					distance = coord.Distance_To(techno->PositionCoord);
+					if (distance > range) continue;
+					if (close && distance < 0x55 && techno->IsIronCurtained() && !techno->ForceShielded) blocked = true;
+					groups.Add(techno, distance, warhead->MaxAffect);
+				}
+			}
+		}
+#else
 		AircraftTracker.FillCurrentVector(
 			cptr, (int)warhead->SpreadFactor);
 
@@ -172,6 +216,7 @@ int __fastcall Explosion_Damage(
 				}
 			}
 		}
+#endif
 	}
 
 	if (cptr->IsUnderBridge &&
@@ -180,10 +225,18 @@ int __fastcall Explosion_Damage(
 		isbridge = true;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AreaDamage::Cells cells(cell, rings);
+	Cell tcell;
+	while (cells.Next(tcell)) {
+		const int m = tcell == cell ? 0 : 1;
+		if (!Map.Is_Valid(tcell)) continue;
+#else
 	int rings = (int)(warhead->SpreadFactor + 0.99);
 
 	for (int m = 0; m < MapClass::RadiusCount[rings]; m++) {
 		Cell tcell = cell + Unsorted::CellSpreadTable[m];
+#endif
 		cptr = &Map[tcell];
 
 		if (cptr->Overlay != -1) {
@@ -227,8 +280,13 @@ int __fastcall Explosion_Damage(
 					}
 				}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				DamageGroup item{object, 0};
+				DamageGroup* group = &item;
+#else
 				DamageGroup *group = new DamageGroup;
 				group->Target = object;
+#endif
 
 				if (object->Fetch_RTTI() == RTTI_BUILDING) {
 					if (m == 0) {
@@ -258,14 +316,24 @@ int __fastcall Explosion_Damage(
 					}
 				}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				groups.Add(object, group->Distance, warhead->MaxAffect);
+#else
 				groups.Add(group);
+#endif
 			}
 		}
 	}
 
 	for (int j = 0; j < groups.Count(); j++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		object = groups[j].Target;
+		if (!object) continue;
+		distance = groups[j].Distance;
+#else
 		object = groups[j]->Target;
 		distance = groups[j]->Distance;
+#endif
 
 		if (object->IsActive &&
 			(object->Fetch_RTTI() != RTTI_BUILDING ||
@@ -292,11 +360,13 @@ int __fastcall Explosion_Damage(
 		}
 	}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	for (int k = 0; k < groups.Count(); k++) {
 		delete groups[k];
 	}
 
 	groups.Delete_All();
+#endif
 
 	if (blocked) {
 		return 2;

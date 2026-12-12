@@ -209,6 +209,9 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	Cloak(UNCLOAKED),
 	CloakingDevice(),
 	CloakDelay(0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	SonarLock(0), WeaponLock(0),
+#endif
 	WarpFactor(0),
 	unknown_bool_250(false),
 	LastSightCoords(COORD_NONE),
@@ -479,10 +482,18 @@ int TechnoClass::What_Weapon_Should_I_Use(AbstractClass * target) const
 	}
 
 	if (techno != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (secondary->WarheadPtr->Versus(techno->TClass->Armor) == 0.0) {
+#else
 		if (secondary->WarheadPtr->Modifier[techno->TClass->Armor] == 0.0) {
+#endif
 			return(0);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (primary->WarheadPtr->Versus(techno->TClass->Armor) == 0.0) {
+#else
 		if (primary->WarheadPtr->Modifier[techno->TClass->Armor] == 0.0) {
+#endif
 			return(1);
 		}
 		inwater = techno->Get_Cell_Ptr()->Land_Type() == LAND_WATER || techno->Get_Cell_Ptr()->Land_Type() == LAND_BEACH;
@@ -793,6 +804,9 @@ TechnoClass::TechnoClass(NoInitClass const & x) :
 	DisguiseBlinkTimer(x),
 	ReloadTimer(x),
 	CloakDelay(x),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	SonarLock(x), WeaponLock(x),
+#endif
 	Arm(x),
 	Storage(x),
 	Door(x),
@@ -1107,6 +1121,13 @@ RadioMessageType TechnoClass::Receive_Message(RadioClass * from, RadioMessageTyp
 	return(BASECLASS::Receive_Message(from, message, param));
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool In_Cloak_Field(CellClass const & cell, HouseClass const & house)
+{
+	return (cell.CloakedBy & house.Allied_House_Mask()) != 0;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006F4EB0
 void TechnoClass::Sensed(void)
 {
@@ -1117,7 +1138,11 @@ void TechnoClass::Sensed(void)
 		Unselect();
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (In_Cloak_Field(cell, *House) && Is_Ready_To_Cloak()) {
+#else
 	if (cell.Is_Cloaked(House->HeapID) && Is_Ready_To_Cloak()) {
+#endif
 		DynamicVectorClass<TechnoClass *> targeting_me;
 		for (i = Technos.Count() - 1; i >= 0; i--) {
 			TechnoClass * tech = Technos[i];
@@ -1819,8 +1844,12 @@ bool TechnoClass::CanAutoTargetObject(
 	}
 	if (object->EstimatedHealth <= 0 && TClass->VHPScan == 2) return(false);
 	if (weapon != NULL && weapon->WarheadPtr != NULL
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		&& !weapon->WarheadPtr->Can_Passive_Acquire(object->TClass->Armor)) return(false);
+#else
 		&& (float)weapon->WarheadPtr->Modifier[object->TClass->Armor]
 			<= 0.02f) return(false);
+#endif
 	if (TClass->LandTargeting == 2 && object->On_Ground()
 		&& object->Get_Cell_Ptr()->Land_Type() != LAND_WATER) return(false);
 
@@ -2688,13 +2717,21 @@ void TechnoClass::AI(void)
 	}
 
 	if (Cloak == UNCLOAKED) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (In_Cloak_Field(Map[Center_Coord()], *House)) {
+#else
 		if (Map[Center_Coord()].Is_Cloaked(House->HeapID)) {
+#endif
 			Sensed();
 		}
 	}
 
 	if (Cloak == CLOAKED) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!In_Cloak_Field(Map[Center_Coord()], *House)) {
+#else
 		if (!Map[Center_Coord()].Is_Cloaked(House->HeapID)) {
+#endif
 			Sensed();
 		}
 	}
@@ -2964,7 +3001,11 @@ static inline bool Overlay_Is_Rock(int overlay)
 void TechnoClass::Cloaking_AI(bool)
 {
 	if (Cloak == UNCLOAKED) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Can_Cloak(false)) {
+#else
 		if ((Is_Allowed_To_Recloak() && !Is_Immobilized()) || Has_Ability(ABILITY_CLOAK)) {
+#endif
 			RadioClass * radio = FUN_0065AD30(0);
 			if (radio == NULL || !(radio->Fetch_RTTI() == RTTI_BUILDING && ((BuildingClass *)radio)->Class->IsWeaponsFactory)) {
 				CloakingDevice.Graphic_Logic();
@@ -3054,9 +3095,34 @@ void TechnoClass::Cloaking_AI(bool)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Ares 3.0p1 new/cloak. Loss of self-cloak can still leave generator coverage.
+bool TechnoClass::Can_Cloak(bool allowGenerator) const
+{
+	const bool active = !Deactivated && (Is_Allowed_To_Recloak() || Has_Ability(ABILITY_CLOAK));
+	if (!active && !allowGenerator) return false;
+	const auto * type = Techno_Type_Class();
+	if (!type->CloakAllowed || Parachute || (int)SonarLock > 0 || Is_Immobilized()) return false;
+	if (active) {
+		if (RTTI == RTTI_INFANTRY && type->CloakDeployed) {
+			if (static_cast<InfantryClass const *>(this)->IsDeployed()) return true;
+		} else if (RTTI == RTTI_BUILDING && type->CloakPowered) {
+			if (IsPowerOnline() && static_cast<BuildingClass const *>(this)->IsPoweredOn) return true;
+		} else {
+			return true;
+		}
+	}
+	return allowGenerator && In_Cloak_Field(Map[Center_Coord()], *House) &&
+		Get_Height_AGL() <= (Rule->HasCloakHeight ? Rule->CloakHeight : Rule->HoverHeight);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006FBC90
 bool TechnoClass::Should_Uncloak(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return !Can_Cloak(true);
+#else
 	if (!(Is_Allowed_To_Recloak() || IsCloakable) || Is_Immobilized()) {
 		if (Has_Ability(ABILITY_CLOAK)) {
 			return(false);
@@ -3066,16 +3132,21 @@ bool TechnoClass::Should_Uncloak(void) const
 		}
 	}
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006FBDC0
 bool TechnoClass::Is_Ready_To_Cloak(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Can_Cloak(true)) return false;
+#else
 	if (!Is_Allowed_To_Recloak() && !Has_Ability(ABILITY_CLOAK)) {
 		if (!Map[Center_Coord().As_Cell()].Is_Cloaked(House->HeapID) && !IsCloakable) {
 			return(false);
 		}
 	}
+#endif
 
 	if (Cloak == CLOAKED) {
 		return(false);
@@ -3102,8 +3173,12 @@ bool TechnoClass::Is_Ready_To_Cloak(void) const
 		return(false);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return true;
+#else
 	bool grounded = Get_Height_AGL() <= 0;
 	return(grounded);
+#endif
 }
 
 
@@ -3416,7 +3491,13 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 		if (weapon->WarheadPtr->MindControl && !CaptureManager->CanCapture(techno)) {
 			return FIRE_ILLEGAL;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Orders, retaliation and guard acquisition each check their own permission.
+		// A shared firing check must not veto an allowed automatic shot.
+		if (!weapon->WarheadPtr->Versus_Flags(techno->Techno_Type_Class()->Armor)) {
+#else
 		if (weapon->WarheadPtr->Modifier[techno->Techno_Type_Class()->Armor] == 0.0) {
+#endif
 			return FIRE_ILLEGAL;
 		}
 		if (weapon->WarheadPtr->BombDisarm && !techno->AttachedBomb) {
@@ -3446,6 +3527,9 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 	if (check_range && !In_Range(target, weaponIndex)) {
 		return FIRE_RANGE;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if ((int)WeaponLock > 0) return FIRE_REARM;
+#endif
 	return FIRE_OK;
 }
 
@@ -3779,6 +3863,9 @@ void TechnoClass::CreateRadBeams(int spread)
 			int oy = y * spread;
 			Cell offset(ox, oy);
 			Cell newcell = cell + offset;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (unsigned(newcell.X) >= MAP_CELL_W || unsigned(newcell.Y) >= MAP_CELL_H || !Map.Is_Valid(newcell)) continue;
+#endif
 			Coord dest = Map[newcell].Cell_Coord();
 			int dx = NonCriticalRandomNumber(-128, 128);
 			int dy = NonCriticalRandomNumber(-128, 128);
@@ -3830,7 +3917,11 @@ int TechnoClass::Estimate_Damage(TechnoClass * target, WeaponTypeClass const * w
 		return(0);
 	}
 	int damage = weapon->Attack;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!weapon->Deals_Damage()) {
+#else
 	if (weapon->IsSonic || weapon->UseFireParticles) {
+#endif
 		return(0);
 	}
 
@@ -3861,7 +3952,7 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 		return(NULL);
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (RTTI != RTTI_AIRCRAFT && !weapon->HasAmmo(Ammo)) return nullptr;
+	if ((int)WeaponLock > 0 || (RTTI != RTTI_AIRCRAFT && !weapon->HasAmmo(Ammo))) return nullptr;
 #endif
 
 	ObjectClass * object = As_Object(target);
@@ -3969,7 +4060,11 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 	}
 
 	int firepower = weapon->Attack;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!weapon->Deals_Damage()) {
+#else
 	if (weapon->IsSonic || weapon->UseFireParticles) {
+#endif
 		firepower = 0;
 	}
 	if (firepower > 0) {
@@ -4563,7 +4658,13 @@ ActionType TechnoClass::What_Action(ObjectClass const * object, bool disallow_fo
 							infil_ok = true;
 						}
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					const bool direct = !weapon || !weapon->WarheadPtr || !object->Is_Techno()
+						|| weapon->WarheadPtr->Can_Force_Fire(object->Class_Of()->Armor);
+					if (infil_ok || (direct && (ctrldown || Can_Fire((ObjectClass *)object, primary, true) != FIRE_ILLEGAL))) {
+#else
 					if (Can_Fire((ObjectClass *)object, primary, true) != (FireErrorType)5 || infil_ok || ctrldown) {
+#endif
 						return(ACTION_ATTACK);
 					}
 				}
@@ -5051,12 +5152,37 @@ static inline void Stop_Drain(TechnoClass * drainer);
 ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass const * warhead, TechnoClass * source, bool forced, bool no_crew, HouseClass * house)
 {
 	bool negative = damage < 0;
-
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!forced && warhead && !warhead->Affects_House(source && source->House ? source->House : house, House)) {
+		damage = 0;
+		return RESULT_NONE;
+	}
+	const bool relative = !forced && warhead && warhead->Uses_Relative_Damage();
+	if (relative) damage = warhead->Relative_Damage(*this, damage);
+	if (damage == 0 && !forced && warhead) {
+		if (!relative && !warhead->AllowZeroDamage) return RESULT_NONE;
+		const auto* type = Techno_Type_Class();
+		if (Strength > 0 && warhead->Has_Hit_Effects() && !IsBeingWarpedOut() && !IsIronCurtained()
+			&& !(warhead->Radiation && type->ImmuneToRadiation)
+			&& !(warhead->PsychicDamage && type->ImmuneToPsionicWeapons)
+			&& !(warhead->Poison && type->ImmuneToPoison)
+			&& !(source && type->IsTypeImmune && type == source->Techno_Type_Class() && House == source->House)) {
+			Apply_Hit_Effects(*warhead, false, negative);
+		}
+		return RESULT_NONE;
+	}
+	if (!forced && (!negative || relative)) {
+#else
 	if (!forced && !negative) {
+#endif
 		damage = (int)((double)damage / (House->GetArmorMultiplier(Techno_Type_Class()) * ArmorBias));
 		if (Has_Ability(ABILITY_STRONGER)) {
 			damage = (int)(damage / Rule->VeteranArmor);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	}
+	if (!forced && !negative) {
+#endif
 		if (damage < 1) {
 			damage = 1;
 		}
@@ -5118,10 +5244,12 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 			damage = 0;
 			return(RESULT_NONE);
 		}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		if (!warhead->AffectsAllies && source != NULL && source->House->Is_Ally(House)) {
 			damage = 0;
 			return(RESULT_NONE);
 		}
+#endif
 		if (warhead->Psychedelic) {
 			if (House->Is_Ally(house)) {
 				return(RESULT_NONE);
@@ -5146,6 +5274,11 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 	}
 
 	ResultType result = ObjectClass::Take_Damage(damage, distance, warhead, source, forced, no_crew, house);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (warhead && warhead->Has_Hit_Effects() && Strength > 0 && !forced && result != RESULT_ALREADY_DESTROYED) {
+		Apply_Hit_Effects(*warhead, result != RESULT_NONE && damage > 0, negative);
+	}
+#endif
 
 	if (source != NULL) {
 		House->Add_Anger((int)(Techno_Type_Class()->Raw_Cost() * ((double)damage / Techno_Type_Class()->MaxStrength)), source->House);
@@ -5155,7 +5288,12 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 		BuildingClass * building = (this == NULL) ? NULL : As_Building(this);
 		if (building->Class->EligibleForDelayKill) {
 			int frames = warhead->DelayKillFrames;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const double spread = warhead->SpreadFactor * CELL_LEPTON;
+			int delay = spread > 0 ? (int)(frames + (warhead->DelayKillAtMax - 1.0) * frames * distance / spread) : frames;
+#else
 			int delay = (int)(frames + (warhead->DelayKillAtMax * (double)frames - frames) / (double)((int)warhead->SpreadFactor * CELL_LEPTON) * distance);
+#endif
 			if (!building->IsGoingToBlow || delay < building->CountDown) {
 				building->IsGoingToBlow = true;
 				building->CountDown = delay;
@@ -5352,7 +5490,11 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 					FootClass * foot = (FootClass *)this;
 					if (TarCom == NULL && foot->NavCom == NULL) {
 						if (Rule->IsScatter || Has_Ability(ABILITY_SCATTER)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (!warhead || !warhead->PreventScatter) Scatter(COORD_NONE, true, false);
+#else
 							Scatter(COORD_NONE, true, false);
+#endif
 						}
 					}
 				}
@@ -5360,7 +5502,11 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 				FootClass * foot = (FootClass *)this;
 				if (Current_Mission_Control().IsScatter && !IsTethered && !foot->Locomotion->Is_Moving() && TarCom == NULL && foot->NavCom == NULL && Fetch_RTTI() != RTTI_AIRCRAFT) {
 					if (!House->Is_Human_Player() || Rule->IsScatter || Has_Ability(ABILITY_SCATTER)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (!warhead || !warhead->PreventScatter) Scatter(COORD_NONE, true, false);
+#else
 						Scatter(COORD_NONE, true, false);
+#endif
 					}
 				}
 			}
@@ -5370,6 +5516,19 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 }
 
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void TechnoClass::Apply_Hit_Effects(WarheadTypeClass const& wh, bool dealtDamage, bool healing)
+{
+	if (wh.EffectsRequireDamage && !dealtDamage && !healing) return;
+	if (wh.EffectsRequireVerses && wh.Versus(Techno_Type_Class()->Armor) <= 0.0) return;
+	if (wh.SonarDuration > (int)SonarLock) {
+		SonarLock = wh.SonarDuration;
+		if (Cloak == CLOAKED || Cloak == CLOAKING) Do_Uncloak();
+	}
+	if (wh.DisableWeaponsDuration > (int)WeaponLock) WeaponLock = wh.DisableWeaponsDuration;
+	if (wh.FlashDuration > 0 && wh.FlashDuration > (int)Flashing.FlashCount) Clicked_As_Target(wh.FlashDuration);
+}
+#endif
 // FUNCTION: GAMEMD 0x00702D40
 void TechnoClass::RegisterDestruction(TechnoClass * destroyer)
 {
@@ -5558,11 +5717,19 @@ void TechnoClass::Do_Uncloak(bool silent)
 {
 	if (Cloak == CLOAKED || Cloak == CLOAKING) {
 		Cloak = UNCLOAKING;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		CloakingDevice.Set_Stage(Techno_Type_Class()->Cloaking_Stages() - 1);
+#else
 		CloakingDevice.Set_Stage(Rule->CloakingStages - 1);
+#endif
 		CloakingDevice.Set_Rate(Techno_Type_Class()->CloakingSpeed);
 		CloakingDevice.Set_Step(-1);
 		if (!silent) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			VocClass::PlayAt(Techno_Type_Class()->Cloaking_Sound(true), PositionCoord);
+#else
 			VocClass::PlayAt(Rule->CloakSound, PositionCoord);
+#endif
 		}
 	}
 }
@@ -5577,7 +5744,11 @@ void TechnoClass::Do_Cloak(bool silent)
 		CloakingDevice.Set_Rate(Techno_Type_Class()->CloakingSpeed);
 		CloakingDevice.Set_Step(1);
 		if (!silent) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			VocClass::PlayAt(Techno_Type_Class()->Cloaking_Sound(false), PositionCoord);
+#else
 			VocClass::PlayAt(Rule->CloakSound, PositionCoord);
+#endif
 		}
 		if (House != PlayerPtr && IsSelected) {
 			Unselect();
@@ -5609,7 +5780,11 @@ VisualType TechnoClass::Visual_Character(bool raw, HouseClass const * house) con
 	if (stage <= 0) {
 		return(VISUAL_NORMAL);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	stage = int(double(stage) / Techno_Type_Class()->Cloaking_Stages() * 256);
+#else
 	stage = double(stage) / Rule->CloakingStages * 256;
+#endif
 	if (stage < 0x0040) return(VISUAL_INDISTINCT);
 	if (stage < 0x0080) return(VISUAL_DARKEN);
 	if (stage < 0x00C0) return(VISUAL_SHADOWY);
@@ -7252,7 +7427,11 @@ bool TechnoClass::Is_Allowed_To_Retaliate(ObjectClass * attacker, WarheadTypeCla
 		return(false);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!House->Is_Human_Player() && TarCom && TarCom->Is_Object()
+#else
 	if (!House->Is_Human_Player() && TarCom->Is_Object()
+#endif
 			&& Target_Threat((TechnoClass *)TarCom) > Target_Threat((TechnoClass *)attacker)) {
 		return(false);
 	}
@@ -7264,7 +7443,11 @@ bool TechnoClass::Is_Allowed_To_Retaliate(ObjectClass * attacker, WarheadTypeCla
 	WeaponDataStruct const * wdata = Get_Class_Weapon_Data(which);
 	WeaponTypeClass const * weapon = wdata->Weapon;
 	if (weapon != NULL && weapon->WarheadPtr != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (weapon->WarheadPtr->Can_Retaliate(attacker->Techno_Type_Class()->Armor)) {
+#else
 		if ((float)weapon->WarheadPtr->Modifier[attacker->Techno_Type_Class()->Armor] > 0.01f) {
+#endif
 			return(true);
 		}
 		return(false);
@@ -8501,6 +8684,9 @@ void TechnoClass::Compute_CRC(CRCEngine & crc) const
 	crc((int)SpiedBy);
 	crc((int)Cloak);
 	crc((int)CloakDelay);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc((int)SonarLock); crc((int)WeaponLock);
+#endif
 	crc(WarpFactor);
 	crc(unknown_bool_250);
 	crc(LastSightRange);
@@ -8768,9 +8954,17 @@ double TechnoClass::Target_Threat(TechnoClass * target, Coord const & firing_coo
 			WarheadTypeClass const * target_warhead = target_weapon != NULL ? target_weapon->WarheadPtr : NULL;
 			if (target_warhead != NULL) {
 				if (target->TarCom == (AbstractClass *)this) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					threat = -target_effectiveness_coefficient * target_warhead->Versus(ttype->Armor);
+#else
 					threat = -target_effectiveness_coefficient * target_warhead->Modifier[ttype->Armor];
+#endif
 				} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					threat = target_effectiveness_coefficient * target_warhead->Versus(ttype->Armor);
+#else
 					threat = target_effectiveness_coefficient * target_warhead->Modifier[ttype->Armor];
+#endif
 				}
 			}
 
@@ -8783,7 +8977,11 @@ double TechnoClass::Target_Threat(TechnoClass * target, Coord const & firing_coo
 	}
 
 	if (my_weapon && my_weapon->WarheadPtr) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		threat += my_effectiveness_coefficient * my_weapon->WarheadPtr->Versus(target->Class_Of()->Armor);
+#else
 		threat += my_effectiveness_coefficient * my_weapon->WarheadPtr->Modifier[target->Class_Of()->Armor];
+#endif
 	}
 
 	threat += target->HealthRatio * target_strength_coefficient;

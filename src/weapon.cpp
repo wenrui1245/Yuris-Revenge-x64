@@ -58,7 +58,7 @@ WeaponTypeClass::WeaponTypeClass(char const * ininame) :
 	BASECLASS(ininame),
 	AmbientDamage(0),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	AmmoCost(1),
+	AmmoCost(1), ApplyDamage(-1),
 #endif
 	Burst(1),
 	Bullet(NULL),
@@ -158,6 +158,7 @@ bool WeaponTypeClass::Read_INI(CCINIClass & ini)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		AmmoCost = ini.Get_Int(IniName, "Ammo", AmmoCost);
 		if (AmmoCost < 0) AmmoCost = 1;
+		if (ini.Is_Present(IniName, "ApplyDamage")) ApplyDamage = ini.Get_Bool(IniName, "ApplyDamage", Deals_Damage());
 #endif
 		IsSonic = ini.Get_Bool(IniName, "IsSonic", IsSonic);
 		Spawner = ini.Get_Bool(IniName, "Spawner", Spawner);
@@ -255,6 +256,10 @@ void WeaponTypeClass::Init_Max_Speed(void)
 // FUNCTION: GAMEMD 0x00772A50
 ArmorType Armor_From_Name(char const * name)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int id = AresArmor::Lookup(name);
+	return id < 0 ? ARMOR_NONE : static_cast<ArmorType>(id);
+#else
 	if (!name) return(ARMOR_NONE);
 
 	for (ArmorType index = ARMOR_FIRST; index < ARMOR_COUNT; index++) {
@@ -264,7 +269,19 @@ ArmorType Armor_From_Name(char const * name)
 	}
 
 	return(ARMOR_NONE);
+#endif
 }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+char const * Armor_Name(ArmorType armor)
+{
+	if (static_cast<unsigned>(armor) < ARMOR_COUNT) return ArmorName[armor];
+	if (Rule && armor >= ARMOR_COUNT && armor - ARMOR_COUNT < Rule->ArmorTypes.Types.Count()) {
+		return Rule->ArmorTypes.Types[armor - ARMOR_COUNT].Name;
+	}
+	return ArmorName[ARMOR_NONE];
+}
+#endif
 
 // FUNCTION: GAMEMD 0x00772A90
 ThreatType WeaponTypeClass::Allowed_Threats(void) const
@@ -295,6 +312,7 @@ void WeaponTypeClass::Compute_CRC(CRCEngine &crc) const
 	crc(AmbientDamage);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(AmmoCost);
+	crc((int)ApplyDamage);
 #endif
 	crc(IsSonic);
 	crc(IsTurboBoosted);

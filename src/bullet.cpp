@@ -1139,6 +1139,9 @@ void BulletClass::Detonate(Coord const & coord)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/cell_spread.h"
+#endif
 namespace Unsorted { extern Cell CellSpreadTable[]; }
 
 // FUNCTION: GAMEMD 0x0046A310
@@ -1170,10 +1173,19 @@ void BulletClass::Shrapnel(void)
 	int range = weapon->Range / CELL_LEPTON;
 	int fired = 0;
 	TVelocity3D<double> velocity;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AreaDamage::Cells cells(center, range, 1);
+	Cell next;
+	while (cells.Next(next)) {
+		if (!Map.Is_Valid(next)) continue;
+		{
+			CellClass * cellptr = &Map[next];
+#else
 	for (int radius = 1; radius <= range; radius++) {
 		int end = MapClass::RadiusCount[radius];
 		for (int index = MapClass::RadiusCount[radius - 1]; index < end; index++) {
 			CellClass * cellptr = &Map[center + Unsorted::CellSpreadTable[index]];
+#endif
 			ObjectClass * object = cellptr->Cell_Occupier();
 			if (object != NULL && object != Payback && Payback != NULL &&
 				!Payback->House->Is_Ally(object)) {

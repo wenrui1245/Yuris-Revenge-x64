@@ -1354,13 +1354,23 @@ ResultType FootClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A relative hit's dummy damage cannot suppress or dislodge a parasite.
+	const bool suppress = ParasiteEatingMe && (forced || !warhead || !warhead->Uses_Relative_Damage());
+	if (suppress && source != ParasiteEatingMe) {
+#else
 	if (ParasiteEatingMe != NULL && source != ParasiteEatingMe) {
+#endif
 		if (damage > ParasiteEatingMe->Techno_Type_Class()->SuppressionThreshold) {
 			ParasiteEatingMe->ParasiteImUsing->SuppressionTimer = damage * 2 - ParasiteEatingMe->Techno_Type_Class()->SuppressionThreshold;
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (suppress && damage < 0) {
+#else
 	if (ParasiteEatingMe != NULL && damage < 0) {
+#endif
 		ParasiteEatingMe->ParasiteImUsing->SuppressionTimer = 50;
 		ParasiteEatingMe->ParasiteImUsing->ExitUnit();
 	}
@@ -2183,10 +2193,18 @@ void FootClass::Detach(AbstractClass const * target, bool all)
 	}
 
 	if (ParasiteEatingMe != NULL && ParasiteEatingMe->Strength > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ParasiteEatingMe->ParasiteImUsing->Detach(target, all);
+#else
 		ParasiteEatingMe->ParasiteImUsing->Detach(target, true);
+#endif
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (target == this && all) {
+#else
 	if (target == this) {
+#endif
 		ParasiteEatingMe = NULL;
 	}
 
@@ -3039,12 +3057,20 @@ void FootClass::Compute_CRC(CRCEngine & crc) const
 // FUNCTION: GAMEMD 0x004DBDA0
 bool FootClass::Is_Allowed_To_Recloak(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!BASECLASS::Is_Allowed_To_Recloak()) return false;
+	const auto * type = Techno_Type_Class();
+	// Is_Moving_Now misses a turn in progress. CloakStop applies to innate cloak only.
+	return !type->IsCloakStop || !type->IsCloakable || type->BalloonHover ||
+		Locomotion == NULL || !Locomotion->Is_Moving();
+#else
 	if (BASECLASS::Is_Allowed_To_Recloak()) {
 		if (!Techno_Type_Class()->IsCloakStop || !Locomotion->Is_Moving_Now()) {
 			return(true);
 		}
 	}
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004DBDF0

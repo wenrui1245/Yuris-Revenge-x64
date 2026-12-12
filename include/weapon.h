@@ -51,6 +51,8 @@ class WeaponTypeClass : public AbstractTypeClass
 		int AmbientDamage;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		int AmmoCost;
+		signed char ApplyDamage;
+		bool Deals_Damage() const { return ApplyDamage < 0 ? !IsSonic && !UseFireParticles : ApplyDamage != 0; }
 		bool HasAmmo(int current) const { return current < 0 || current >= AmmoCost; }
 #endif
 		int Burst;
@@ -118,3 +120,6 @@ class WeaponTypeClass : public AbstractTypeClass
 };
 
 ArmorType Armor_From_Name(char const * name);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+char const * Armor_Name(ArmorType armor);
+#endif

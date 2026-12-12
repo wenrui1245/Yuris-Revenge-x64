@@ -345,6 +345,9 @@ RulesClass::RulesClass(void) :
 	CrewEscape(0.5),
 	ShakeScreen(400),
 	HoverHeight(120),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CloakHeight(0), HasCloakHeight(false),
+#endif
 	HoverBob(30.0),
 	HoverBoost(1.3),
 	HoverAcceleration(0.03),
@@ -370,6 +373,9 @@ RulesClass::RulesClass(void) :
 	VeteranROF(1.0),
 	VeteranCap(1.0),
 	CloakSound(VOC_NONE),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	DecloakSound(VOC_NONE),
+#endif
 	SellSound(VOC_NONE),
 	GameClosed(VOC_NONE),
 	IncomingMessage(VOC_NONE),
@@ -753,6 +759,9 @@ RulesClass::RulesClass(void) :
 	Incoming(MPH_IMMOBILE),
 	MinDamage(1),
 	MaxDamage(1000),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	DamageAirConsiderBridges(false),
+#endif
 	RepairStep(5),
 	RepairPercent(0.25),
 	IRepairStep(1),
@@ -915,6 +924,7 @@ RulesClass::~RulesClass(void)
 void RulesClass::Initialize(CCINIClass & ini)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ArmorTypes.Clear();
 	memset(AllowBypassBuildLimit, 0, sizeof(AllowBypassBuildLimit));
 	AllowParallelAIQueues = true;
 #endif
@@ -1239,6 +1249,9 @@ bool RulesClass::Audio_Visual_Rules(CCINIClass const & ini)
 		ShakeScreen = ini.Get_Int(AUDIOVISUAL, "ShakeScreen", ShakeScreen);
 		VocType cloak_sound = ini.Get_VocType(AUDIOVISUAL, "CloakSound", CloakSound);
 		CloakSound = cloak_sound;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		DecloakSound = ini.Get_VocType(AUDIOVISUAL, "DecloakSound", DecloakSound);
+#endif
 		VocType sell_sound = ini.Get_VocType(AUDIOVISUAL, "SellSound", SellSound);
 		SellSound = sell_sound;
 		VocType game_closed = ini.Get_VocType(AUDIOVISUAL, "GameClosed", GameClosed);
@@ -1679,6 +1692,9 @@ bool RulesClass::General(CCINIClass const & ini)
 
 		TiberiumHeal = ini.Get_Float(GENERAL, "TiberiumHeal", TiberiumHeal);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		DamageAirConsiderBridges = ini.Get_Bool(GENERAL, "DamageAirConsiderBridges", DamageAirConsiderBridges);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		TiberiumDamageEnabled = ini.Get_Bool(GENERAL, "TiberiumDamageEnabled", TiberiumDamageEnabled);
 		TiberiumHealEnabled = ini.Get_Bool(GENERAL, "TiberiumHealEnabled", TiberiumHealEnabled);
 		URepairStep = ini.Get_Int(GENERAL, "URepairStep", URepairStep);
@@ -1724,6 +1740,12 @@ bool RulesClass::General(CCINIClass const & ini)
 		HoverDampen = ini.Get_Float(GENERAL, "HoverDampen", HoverDampen);
 		HoverBob = ini.Get_Float(GENERAL, "HoverBob", HoverBob);
 		HoverHeight = ini.Get_Int(GENERAL, "HoverHeight", HoverHeight);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (ini.Is_Present(GENERAL, "CloakHeight")) {
+			CloakHeight = ini.Get_Int(GENERAL, "CloakHeight", HasCloakHeight ? CloakHeight : HoverHeight);
+			HasCloakHeight = true;
+		}
+#endif
 		HoverBoost = ini.Get_Float(GENERAL, "HoverBoost", HoverBoost);
 		HoverAcceleration = ini.Get_Float(GENERAL, "HoverAcceleration", HoverAcceleration);
 		HoverBrake = ini.Get_Float(GENERAL, "HoverBrake", HoverBrake);
@@ -2631,7 +2653,7 @@ void RulesClass::Save(IStream * stream)
 		result = Write_Exact(stream, &color, sizeof(color));
 		if (FAILED(result)) return result;
 	}
-	return S_OK;
+	return ArmorTypes.Save(stream);
 #else
 	stream->Write(this, sizeof(*this), NULL);
 	AIIonCannonConYardValue.Save(stream);
@@ -2755,6 +2777,7 @@ void RulesClass::Load(IStream * stream)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Release live list storage before replacing the saved native object image.
+	ArmorTypes.Clear();
 	auto clear = [](auto &... lists) { (lists.Clear(), ...); };
 	clear(
 		AIIonCannonConYardValue, AIIonCannonWarFactoryValue, AIIonCannonPowerValue, AIIonCannonTechCenterValue,
@@ -2828,6 +2851,8 @@ void RulesClass::Load(IStream * stream)
 		result = Read_Object_Image(stream, &color, sizeof(color));
 		if (FAILED(result)) return result;
 	}
+	result = ArmorTypes.Load(stream);
+	if (FAILED(result)) return result;
 	int index;
 #else
 	AIIonCannonConYardValue.Clear();
@@ -3422,6 +3447,7 @@ void RulesClass::Detach(AbstractClass const * target, bool all)
 bool RulesClass::Objects(CCINIClass & ini)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ArmorTypes.Read(ini);
 	AresRequirements::ReadGroups(*this, ini);
 	AresBounty::Read(*this, ini);
 #endif

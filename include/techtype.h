@@ -102,6 +102,16 @@ class TechnoTypeClass : public ObjectTypeClass
 		double AccelerationFactor;
 
 		int CloakingSpeed;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int CloakStages;
+		VocType CloakSound;
+		VocType DecloakSound;
+		bool CloakAllowed;
+		bool CloakDeployed;
+		bool CloakPowered;
+		int Cloaking_Stages() const;
+		VocType Cloaking_Sound(bool decloaking) const;
+#endif
 
 		TypeList<VoxelAnimTypeClass const *> DebrisTypes;
 		TypeList<int> DebrisMaximums;

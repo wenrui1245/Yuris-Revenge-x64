@@ -276,7 +276,12 @@ void ParasiteClass::UpdateSquid(void)
 				Coord splash = coord + Coord(ox, oy, 0);
 				new AnimClass(Rule->SplashList[Scen->RandomNumber(0, count - 1)], splash, 2, 1, ShapeFlags_Type(0x600), -10, false);
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (warhead->Culling && warhead->Affects_House(Owner->House, Victim->House) &&
+				warhead->Should_Cull(*Victim, Owner)) {
+#else
 			if (warhead->Culling && (Victim->GetHealthStatus() == HEALTH_RED || (Victim->GetHealthStatus() == HEALTH_YELLOW && Owner->Veterancy.Is_Elite()))) {
+#endif
 				if (Owner->Techno_Type_Class()->IsTrainable
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					&& !Owner->House->Is_Ally(Victim)
@@ -391,6 +396,10 @@ void ParasiteClass::Detach(AbstractClass const * target, bool all)
 		return;
 	}
 	if (target == Victim) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Losing sight of a cloaking victim leaves the infection intact.
+		if (!all) return;
+#endif
 		if (!ScenarioActive) {
 			Victim = NULL;
 			return;

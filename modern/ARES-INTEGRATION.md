@@ -152,7 +152,7 @@ v145 x64 `RelWithDebInfo` 构建、35 项 CTest、三组共 299 项原生断言�
 
 ### 3.2 建造时间、阵营人员与基地规划
 
-本批对照 Ares 3.0p1 本地说明书的 `new/buildtime.html`、`new/sidescountries/defaultside.html`、`new/sidescountries/defaultcountry.html`，并用 Antares 核对默认值与调用位置。标签示例及难度顺序见[模组迁移说明](MOD-MIGRATION.md)。
+本批对照 Ares 3.0p1 本地说明书的 `new/buildtime.html`、`new/sidescountries/defaultside.html`、`new/sidescountries/defaultcountry.html`，并用 Antares 核对默认值与调用位置。难度顺序变化见[模组迁移说明](MOD-MIGRATION.md)。
 
 - 六个 `BuildTime.*` 字段共用建造计时入口，覆盖实际生产、侧边栏预估和联机开工进度。名义造价与实际扣款分开。计算时读取已有工厂计数，逐厂乘算并截断，数值稳定即停止。一次幂运算会改变中间取整结果。
 - 阵营提供 `Crew`、`Engineer`、`Technician`、`DefaultDisguise`、`SurvivorDivisor`、`AI.BaseDefenses` 和 `AI.BaseDefenseCounts`。复用基地计划队列，支持不足三个建筑的开局。国家提供 `AI.PowerPlants` 和 `VeteranBuildings`。缺电检查使用已有的前置条件与建造上限判定，避免将建筑实例地址当成类型。
@@ -161,7 +161,7 @@ v145 x64 `RelWithDebInfo` 构建、35 项 CTest、三组共 299 项原生断言�
 
 ### 3.2 国家、生产条件、设施与资源
 
-配置示例、默认值、适用范围和成本见 [MOD 迁移指南](MOD-MIGRATION.md)。无需外部 Ares DLL。
+无需外部 Ares DLL。通用标签用法参照本地 Ares 3.0p1 说明书，配置差异见 [MOD 迁移指南](MOD-MIGRATION.md)。
 
 - 国家与阵营支持伞降与降落伞继承、开局清单、直接放置建造厂、菜单排序、隐藏、旗帜和分别设置人类与 AI 的随机权重。矿车支持搜索范围、奴隶矿场唤醒、矿场卸载位置与方向。AI 基地支持按难度指定建造数量和额外数量。
 - [生产条件检查](game/requirements_check.inc) 覆盖多组前置条件、备用单位、战区、禁止项、窃取科技、工厂图纸与逆向工程。复用 3.1 的建造上限和队列判定，保留 AI 规则例外。
@@ -172,10 +172,28 @@ v145 x64 `RelWithDebInfo` 构建、35 项 CTest、三组共 299 项原生断言�
 
 ### 3.3 首批单位状态和资源效果
 
-- 已接入 [初始载员](game/payload_check.inc)、[弹药与机场装填](game/ammo_check.inc)、[矿石接触与治疗](game/ore_check.inc) 和 [击毁奖励](game/bounty_check.inc)。配置、默认值和生命周期成本见 [MOD 迁移指南](MOD-MIGRATION.md)。
+- 已接入 [初始载员](game/payload_check.inc)、[弹药与机场装填](game/ammo_check.inc)、[矿石接触与治疗](game/ore_check.inc) 和 [击毁奖励](game/bounty_check.inc)。
 - 对照本地 3.0p1 的 `new/initialpayload`、`reload`、`noammoweapon`、`aircraftreload`、`weapons/ammo`、`tiberium/damage`、`tiberium/heal` 和 `bounty`。生产套件另含地图与侧栏提示框边界检查。
 - 合入主线后，v145 x64 构建、37 项 CTest 和四组原生 Ares 回归均通过，生产套件含 303 项检查。高 DPI 窗口尺寸、侧栏悬停提示及 ESC 菜单按钮仍待实机确认。
-- 实机需验证初始乘员放出后再次入场、建筑驻军、开放式载具、机场多机错峰装填、变异与合并、死亡残矿和奖励浮字。仍待移植的 3.3 项包括护甲与伤害修正、EMP、单位转换、劫持、寄生、隐形和其他武器效果。
+- 实机需验证初始乘员放出后再次入场、建筑驻军、开放式载具、机场多机错峰装填、变异与合并、死亡残矿和奖励浮字。本批存档布局为 `0x64000013`。
+
+### 3.3 第二批护甲、范围伤害和隐形
+
+- 对照 3.0p1 的 `new/additionalarmortypesandverses`、`warheads` 下的 `general`、`cellspread`、`damageair`、`relativedamage`、`culling`、`disableweapons`、`flash`、`sonar`、`unitlost`，以及 `weapons/damage` 和 `cloak` 下的对应页面。Antares 的 `Hooks.Verses`、`Hooks.Damage` 和 `Hooks.CellSpread` 用于核实入口。
+- [护甲](game/armor_check.inc) 在规则层按名称建立稳定编号，支持前向引用、继承、分层覆盖和三个独立的目标选择标志。读取时建立父项顺序，消除循环引用，每个弹头仅解析本节并物化各护甲槽。伤害、选武器、威胁估算和索敌按编号直接取值。存档只保留定义和覆盖结果，加载时验证并重建名称索引。
+- [相对伤害和处决](game/relative_check.inc) 在受击时依据对象类别及命中前生命计算。缺少来源时采用新兵阈值，有机载具优先归入步兵。处决只在需要概率判定时消耗同步随机数。
+- [范围伤害](game/area_damage_check.inc) 保留前十圈次序，从第十一圈起按格距计算每行的边界，避免旧表漏格、重复和越界。大范围按地图数组的最大格距封顶。爆炸和弹片仅检查半径覆盖的候选格，空中对象从相交的分区读取。必须逐格处理地形、墙和占用链。前 12 次命中使用栈空间，超出后用连续数组。仅配置正数命中上限时按对象保留最近命中，单次上限直接比较，多次上限用有界堆。按候选出现顺序结算，哈希表顺序不参与同步逻辑。
+- 受击入口处理敌我过滤、零伤害效果、禁止散开、提示音与临时效果。声呐及禁用开火复用帧计时器。[隐形](game/cloak_check.inc) 处理单位阶段、声音、停止移动、部署、供电及发生器高度，用地格掩码判断盟友覆盖。隐藏时保留寄生关系，对象移除时才断开。
+- 本批存档布局为 `0x64000014`，旧版存档会在读入前被拒绝。仍需实机检查多格目标、跨桥空中目标、隐形特效、遭遇战读档和双端同步。后续继续 EMP、单位转换、劫持、寄生扩展、传感器阵列和其他单位效果。
+
+- 同步主线 `050a08d7` 后，v145 x64 构建和 37 项 CTest 通过。原生 Ares 四组回归通过，其中生产套件 375 项。稀疏测试地图调用实际 `Explosion_Damage`，验证 12 格外目标在半径 11 和 13 时分别不受伤和受伤，同一目标占两格时按上限 1 和无限分别结算一次和两次。
+
+### 先前批次的性能与生命周期依据
+
+- 基地规划只记录需要额外建造的项。多人候选仅建框和抽取时读取前 16 个国家槽。工厂计数、学院和克隆索引由入场、离场与易主维护，读档后一次重建。学院仅在受训对象初始化时检查，克隆仅在生产完成时检查，按设施分别判断过滤条件和可用出口。
+- 前置组、替代类型和生产地点在规则加载时解析，生产时按编号、位集和持有量判断。AI 对未落地的建筑只在需要时检查计划前缀。逆向工程按类型序号定位玩家位集。占领或升级时最多检查三个图纸来源。
+- 库存散落在建筑销毁时逐份处理，合并落点会改变同步随机序列。单位死亡散落最多尝试九格。收入与库存依靠已有生命周期维护，读档恢复相邻链接。
+- 初始载员首次入场按清单创建并连接。飞机装填复用已连接泊位和飞机计时器。矿石接触在单位更新时比较上次格坐标，跨格才检查伤害，合并只查同格占用链。奖励浮字最多保留 64 条，各持续 30 帧，不持有单位指针。
 
 ### 4. 连续验收
 

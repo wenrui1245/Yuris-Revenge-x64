@@ -49,6 +49,9 @@
 #include "unit.h"
 #include "geometry.h"
 #include "waypoint.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "warhead.h"
+#endif
 #include "weapon.h"
 #include "cast.h"
 
@@ -932,7 +935,11 @@ ResultType AircraftClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 
 	switch (res) {
 		case RESULT_DESTROYED:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!warhead || !warhead->SuppressUnitLost) Death_Announcement(NULL);
+#else
 			Death_Announcement(NULL);
+#endif
 			if (Class->Explosion.Count() > 0) {
 				new AnimClass(Class->Explosion.Pick(Scen->RandomNumber), Target_Coord());
 			}

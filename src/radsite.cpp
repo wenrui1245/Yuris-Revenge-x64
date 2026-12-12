@@ -279,13 +279,23 @@ double RadSiteClass::GetRadLevelAt(Cell const & cell)
 // FUNCTION: GAMEMD 0x0065B9C0
 void RadSiteClass::Radiate(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int x0 = MAX(0, BaseCell.X - Spread);
+	int y0 = MAX(0, BaseCell.Y - Spread);
+	int xend = MIN(MAP_CELL_W, BaseCell.X + Spread + 1);
+	int yend = MIN(MAP_CELL_H, BaseCell.Y + Spread + 1);
+#else
 	int x0 = BaseCell.X - Spread;
 	int y0 = BaseCell.Y - Spread;
 	int xend = x0 + Spread * 2 + 1;
 	int yend = y0 + Spread * 2 + 1;
+#endif
 	for (int y = y0; y < yend; y++) {
 		for (int x = x0; x < xend; x++) {
 			Cell cell(x, y);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!Map.Is_Valid(cell)) continue;
+#endif
 			CellClass & here = Map[BaseCell];
 			CellClass & there = Map[cell];
 			Coord a = here.Center_Coord();
@@ -307,13 +317,23 @@ void RadSiteClass::Radiate(void)
 void RadSiteClass::Deactivate(void)
 {
 	int steps = RadTimeLeft / Rule->RadLevelDelay + 1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int x0 = MAX(0, BaseCell.X - Spread);
+	int y0 = MAX(0, BaseCell.Y - Spread);
+	int xend = MIN(MAP_CELL_W, BaseCell.X + Spread + 1);
+	int yend = MIN(MAP_CELL_H, BaseCell.Y + Spread + 1);
+#else
 	int x0 = BaseCell.X - Spread;
 	int y0 = BaseCell.Y - Spread;
 	int xend = x0 + Spread * 2 + 1;
 	int yend = y0 + Spread * 2 + 1;
+#endif
 	for (int y = y0; y < yend; y++) {
 		for (int x = x0; x < xend; x++) {
 			Cell cell(x, y);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!Map.Is_Valid(cell)) continue;
+#endif
 			CellClass & here = Map[BaseCell];
 			CellClass & there = Map[cell];
 			Coord a = here.Center_Coord();
@@ -335,13 +355,23 @@ void RadSiteClass::Deactivate(void)
 // FUNCTION: GAMEMD 0x0065BD00
 void RadSiteClass::DecreaseRadiation(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int x0 = MAX(0, BaseCell.X - Spread);
+	int y0 = MAX(0, BaseCell.Y - Spread);
+	int xend = MIN(MAP_CELL_W, BaseCell.X + Spread + 1);
+	int yend = MIN(MAP_CELL_H, BaseCell.Y + Spread + 1);
+#else
 	int x0 = BaseCell.X - Spread;
 	int y0 = BaseCell.Y - Spread;
 	int xend = x0 + Spread * 2 + 1;
 	int yend = y0 + Spread * 2 + 1;
+#endif
 	for (int y = y0; y < yend; y++) {
 		for (int x = x0; x < xend; x++) {
 			Cell cell(x, y);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!Map.Is_Valid(cell)) continue;
+#endif
 			CellClass & here = Map[BaseCell];
 			CellClass & there = Map[cell];
 			Coord a = here.Center_Coord();

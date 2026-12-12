@@ -8,7 +8,13 @@
 #include "typelist.h"
 
 #include "armor.hh"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_armor.h"
+#endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+class HouseClass;
+#endif
 class AnimTypeClass;
 class ParticleSystemTypeClass;
 class VoxelAnimTypeClass;
@@ -38,6 +44,24 @@ class WarheadTypeClass : public AbstractTypeClass
 
 		double Deform;
 		double Modifier[ARMOR_COUNT];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		unsigned char ArmorFlags[ARMOR_COUNT], ArmorOverrides[ARMOR_COUNT];
+		TypeList<AresArmor::Entry> CustomVerses;
+
+		double Versus(ArmorType armor) const {
+			if (static_cast<unsigned>(armor) < ARMOR_COUNT) return Modifier[armor];
+			return armor >= ARMOR_COUNT && armor - ARMOR_COUNT < CustomVerses.Count()
+				? CustomVerses[armor - ARMOR_COUNT].Value : 0.0;
+		}
+		unsigned char Versus_Flags(ArmorType armor) const {
+			if (static_cast<unsigned>(armor) < ARMOR_COUNT) return ArmorFlags[armor];
+			return armor >= ARMOR_COUNT && armor - ARMOR_COUNT < CustomVerses.Count()
+				? CustomVerses[armor - ARMOR_COUNT].Flags : 0;
+		}
+		bool Can_Force_Fire(ArmorType armor) const { return (Versus_Flags(armor) & AresArmor::Force) != 0; }
+		bool Can_Retaliate(ArmorType armor) const { return (Versus_Flags(armor) & AresArmor::Retaliate) != 0; }
+		bool Can_Passive_Acquire(ArmorType armor) const { return (Versus_Flags(armor) & AresArmor::Passive) != 0; }
+#endif
 		double ProneDamage;
 		int DeformThreshhold;
 		TypeList<AnimTypeClass const *> ExplosionSet;
@@ -80,11 +104,37 @@ class WarheadTypeClass : public AbstractTypeClass
 		bool BombDisarm;
 		int Paralyzes;
 		bool Culling;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool RelativeDamage;
+		struct {
+			signed char Buildings, Aircraft, Infantry, Vehicles, Terrain;
+		} RelativePercent;
+		signed char CullingBelowHealth[3];
+		signed char CullingChance[3];
+
+		bool Uses_Relative_Damage() const { return RelativeDamage && !Temporal && !Psychedelic; }
+		int Relative_Damage(ObjectClass const & victim, int damage) const;
+		bool Should_Cull(ObjectClass const & victim, TechnoClass const * source) const;
+#endif
 		bool MakesDisguise;
 		bool NukeMaker;
 		bool Radiation;
 		bool PsychicDamage;
 		bool AffectsAllies;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool AffectsEnemies;
+		signed char AffectsOwner;
+		bool AllowZeroDamage, Malicious, PreventScatter, SuppressUnitLost;
+		bool EffectsRequireDamage, EffectsRequireVerses;
+		int FlashDuration, SonarDuration, DisableWeaponsDuration;
+		int DamageAirThreshold, MaxAffect;
+
+		bool Affects_House(HouseClass const* attacker, HouseClass const* victim) const;
+		bool Affects_Air(int height, bool aboveBridge, bool useBridge) const;
+		bool Has_Hit_Effects() const {
+			return FlashDuration > 0 || SonarDuration > 0 || DisableWeaponsDuration > 0;
+		}
+#endif
 		bool Bullets;
 		bool IsVeinhole;
 		int ShakeXlo;

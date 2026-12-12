@@ -845,6 +845,10 @@ static void CountriesChecks()
 #include "payload_check.inc"
 #include "ammo_check.inc"
 #include "bounty_check.inc"
+#include "armor_check.inc"
+#include "relative_check.inc"
+#include "cloak_check.inc"
+#include "area_damage_check.inc"
 
 int main()
 {
@@ -976,6 +980,10 @@ int main()
     PayloadChecks(rules);
     AmmoChecks(rules);
     BountyChecks(rules);
+    Check_Armor_Types();
+    RelativeChecks(rules);
+    CloakChecks(rules);
+    AreaChecks(rules);
     std::printf("production failures=%d\n", failures);
     return failures ? 1 : 0;
 }

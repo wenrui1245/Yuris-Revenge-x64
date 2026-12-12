@@ -2480,7 +2480,11 @@ bool CellClass::Goodie_Check(FootClass * object)
 					if (object->FirepowerBias != 1 || !object->Is_Weapon_Equipped()) powerup = CRATE_MONEY;
 					break;
 				case CRATE_CLOAK:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (object->IsCloakable || !object->Techno_Type_Class()->CloakAllowed) powerup = CRATE_MONEY;
+#else
 					if (object->IsCloakable) powerup = CRATE_MONEY;
+#endif
 					break;
 			}
 
@@ -2652,6 +2656,9 @@ crate_money:
 
 					if (obj != NULL && obj->IsDown && obj->Is_Techno() &&
 							Distance(Cell_Coord(), obj->Center_Coord()) < Rule->CrateRadius) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (!obj->Techno_Type_Class()->CloakAllowed) continue;
+#endif
 						((TechnoClass *)obj)->IsCloakable = true;
 					}
 				}

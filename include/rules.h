@@ -8,6 +8,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_requirements.h"
 #include "game/ares_bounty.h"
+#include "game/ares_armor.h"
 #endif
 #include "face.h"
 #include "rgb.h"
@@ -310,6 +311,7 @@ class RulesClass
 		TypeList<AresRequirements::Group> RequirementGroups;
 		TypeList<int> RequirementMembers;
 		TypeList<int> BountyEnablers;
+		AresArmor::Registry ArmorTypes;
 		bool BountyDisplay;
 #endif
 		TypeList<int> PrerequisiteFactory;
@@ -364,6 +366,10 @@ class RulesClass
 		double CrewEscape;
 		int ShakeScreen;
 		int HoverHeight;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int CloakHeight;
+		bool HasCloakHeight;
+#endif
 		double HoverBob;
 		double HoverBoost;
 		double HoverAcceleration;
@@ -389,6 +395,9 @@ class RulesClass
 		double VeteranROF;
 		double VeteranCap;
 		VocType CloakSound;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		VocType DecloakSound;
+#endif
 		VocType SellSound;
 		VocType GameClosed;
 		VocType IncomingMessage;
@@ -780,6 +789,9 @@ class RulesClass
 		MPHType Incoming;
 		int MinDamage;
 		int MaxDamage;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool DamageAirConsiderBridges;
+#endif
 		int RepairStep;
 		double RepairPercent;
 		int IRepairStep;

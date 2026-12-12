@@ -135,6 +135,10 @@ BuildingClass * BaseClass::Get_Building(int index) const
 		if (build >= STRUCT_FIRST) {
 
 			BuildingTypeClass const * btype = BuildingTypes[build];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// The origin of an irregular footprint can be an empty tile.
+			if (btype->CustomFoundation && !btype->PowersUpBuilding[0]) cell += *btype->OccupyList;
+#endif
 			BuildingClass * bldg = Map[cell].Cell_Building();
 
 			if (bldg != NULL && bldg->PositionCell == Nodes[index].CellID && bldg->House == House) {

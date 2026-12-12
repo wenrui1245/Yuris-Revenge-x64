@@ -9,6 +9,10 @@
 #include "geometry.h"
 #include "cell.h"
 #include "bullettype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "building.h"
+#include "builtype.h"
+#endif
 #include "weapon.h"
 #include "warhead.h"
 #include "house.h"
@@ -66,7 +70,11 @@
 // FUNCTION: GAMEMD 0x004CC100
 CellClass * TrajectoryHelper::FindFirstObstacle(Coord const & source, Coord const & target, BulletTypeClass const * type, HouseClass const * owner)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (type->SubjectToCliffs || type->SubjectToWalls || type->SubjectToBuildings) {
+#else
 	if (type->SubjectToCliffs || type->SubjectToWalls) {
+#endif
 		Cell scell = source.As_Cell();
 		Cell tcell = target.As_Cell();
 		int dx = abs(scell.X - tcell.X);
@@ -103,6 +111,13 @@ CellClass * TrajectoryHelper::FindFirstImpenetrableObstacle(Coord const & source
 {
 	BulletTypeClass const * bullet = weapon->Bullet;
 	CellClass * cell = FindFirstObstacle(source, target, bullet, owner);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (cell && bullet->SubjectToBuildings) {
+		auto b = cell->Cell_Building();
+		if (b && b->Class->Fort.SolidHeight && !(b->Class->IsGate && b->Is_Gate_Open()))
+			return owner && !owner->Is_Ally(b) && bullet->SolidLevel >= b->Class->Fort.SolidLevel ? nullptr : cell;
+	}
+#endif
 	if (cell != NULL && cell->Has_Wall_Or_Gate() && weapon->WarheadPtr->IsWallDestroyer) {
 		return(NULL);
 	}
@@ -114,6 +129,9 @@ CellClass * TrajectoryHelper::GetObstacle(CellClass const * source, CellClass co
 {
 	Cell cell = current.As_Cell();
 	CellClass * first = &Map[cell];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (AresDefence::Obstacle(source, target, first, current.Z, type, owner)) return first;
+#endif
 	if ((type->SubjectToCliffs && IsCliffHit(source, bullet, first)) ||
 		(type->SubjectToWalls && IsWallHit(source, first, target, owner))) {
 		Coord center = first->Center_Coord();
@@ -152,7 +170,11 @@ bool TrajectoryHelper::IsWallHit(CellClass const * source, CellClass const * che
 {
 	bool iswall = check->Overlay != OVERLAY_NONE && OverlayTypes[check->Overlay]->IsWall;
 	if (check != target && iswall && source->Height <= target->Height) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Rule->AlliedWallTransparency && check->Owner >= 0 && check->Owner < Houses.Count() && Houses[check->Owner]->Is_Ally(owner)) {
+#else
 		if (Rule->AlliedWallTransparency && Houses[check->Owner] != NULL && Houses[check->Owner]->Is_Ally(owner)) {
+#endif
 			return(false);
 		}
 		return(true);

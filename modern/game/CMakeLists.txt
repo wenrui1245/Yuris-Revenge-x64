@@ -21,6 +21,14 @@ list(REMOVE_ITEM game_sources
 add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     ${game_sources}
     building_index.cpp
+    ares_defence.cpp
+    ares_sw.cpp
+    ares_triggers.cpp
+    ares_delivery.cpp
+    ares_powers.cpp
+    ares_prism.cpp
+    ares_firestorm.cpp
+    ares_foundation.cpp
     ares_drop.cpp
     ares_bounty.cpp
     ares_ore.cpp

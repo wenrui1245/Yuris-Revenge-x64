@@ -25,6 +25,10 @@ class BulletTypeClass : public ObjectTypeClass
 		bool SubjectToCliffs;
 		bool SubjectToElevation;
 		bool SubjectToWalls;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool SubjectToBuildings, SubjectToTrenches;
+		int SolidLevel;
+#endif
 		bool IsVeryHigh;
 		bool IsShadow;
 		bool IsArcing;

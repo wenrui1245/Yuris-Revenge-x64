@@ -5,6 +5,12 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_triggers.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_firestorm.h"
+#endif
 #include "globals.h"
 #include "geometry.h"
 #include "bullet.h"
@@ -51,6 +57,10 @@
 #include "unit.h"
 #include "voxdrsys.h"
 #include "warhead.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "suprtype.h"
+#include "_warhead.h"
+#endif
 #include "weapon.h"
 #include "cast.h"
 
@@ -137,6 +147,9 @@ BulletClass::BulletClass(void) :
 	SpawnNextAnim(false)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	, Range(100000)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	, MissileIndex(-1)
+#endif
 #endif
 {
 	Create_ID();
@@ -591,6 +604,37 @@ void BulletClass::AI(void)
 			Range -= step;
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// An impact or an exhausted range would skip the ordinary obstacle check.
+	// Check intermediate cells as well when a fast shot crosses more than one.
+	if (Class->SubjectToBuildings && !Class->IsInvisible && impact != IMPACT_EDGE) {
+		const Coord start = PositionCoord;
+		const auto delta = coord - start;
+		const int steps = MAX(1, (MAX(abs(delta.X), abs(delta.Y)) + CELL_LEPTON - 1) / CELL_LEPTON);
+		auto source = &Map[SourceCoords];
+		auto target = &Map[TargetCoords];
+		for (int i = 1; i <= steps; ++i) {
+			const auto point = i == steps ? coord : start + Coord(
+				int((long long)delta.X * i / steps), int((long long)delta.Y * i / steps), int((long long)delta.Z * i / steps));
+			auto cell = &Map[point];
+			if (!AresDefence::Obstacle(source, target, cell, point.Z, Class, Payback ? Payback->House : nullptr)) continue;
+			Assign_Target(cell->Cell_Building());
+			coord = point;
+			forced = true;
+			collided = false;
+			break;
+		}
+	}
+#endif
+	if (AresFirestorm::ActiveCount && !Class->IsIgnoresFirestorm) {
+		const Coord hit = Map.Firestorm_On_Path(PositionCoord, coord, Payback ? Payback->House : nullptr);
+		if (hit != COORD_NONE) {
+			AresFirestorm::Impact(hit);
+			Mark();
+			Delete_Me();
+			return;
+		}
+	}
 #endif
 	switch (impact) {
 		case IMPACT_EDGE:
@@ -642,6 +686,7 @@ void BulletClass::AI(void)
 				const bool nuke = *Warhead == "NUKE";
 				if (HeightAGL < 0 && (impact.Flash || impact.PreAnim || nuke)) HeightAGL = 0;
 				if (impact.Flash) {
+					AresPowers::FlashIndex = MissileIndex;
 					FUN_0053AB70();
 					NukeFlash::Duration = impact.Flash;
 				}
@@ -790,6 +835,11 @@ void BulletClass::Detach(AbstractClass const * target, bool all)
 
 	if (all && target->Fetch_RTTI() == RTTI_BULLET) {
 		BulletClass * bullet = (BulletClass *)target;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A partially constructed projectile or one whose type was detached
+		// can reach its destructor without a class.
+		if (!bullet->Class) return;
+#endif
 		if (bullet->Class->Scalable) {
 			for (int i = 0; i < ScalableBullets.Count(); i++) {
 				if (bullet == ScalableBullets[i]) {
@@ -829,10 +879,19 @@ bool BulletClass::Unlimbo(Coord const & coord, TVelocity3D<double> const & veloc
 
 		if (Class->IsInvisible) {
 			HouseClass * house = Payback != NULL ? Payback->House : NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Coord firestorm_coord = Class->IsIgnoresFirestorm ? COORD_NONE : Map.Firestorm_On_Path(coord, tcoord, house);
+#else
 			Coord firestorm_coord = Map.Firestorm_On_Path(coord, tcoord, house);
+#endif
 			if (firestorm_coord != COORD_NONE) {
 				firestorm_coord.Z = Map.Get_Height_GL(firestorm_coord);
 				PositionCoord = firestorm_coord;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				AresFirestorm::Impact(firestorm_coord);
+				// Let the creator release this projectile without arming or detonating it.
+				return false;
+#endif
 			} else {
 				CellClass * obstacle = TrajectoryHelper::FindFirstObstacle(coord, tcoord, Class, house);
 				if (obstacle != NULL) {
@@ -840,8 +899,18 @@ bool BulletClass::Unlimbo(Coord const & coord, TVelocity3D<double> const & veloc
 				} else {
 					PositionCoord = tcoord;
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (obstacle && Class->SubjectToBuildings && obstacle->Cell_Building()) {
+					Assign_Target(obstacle->Cell_Building());
+					tcoord = PositionCoord;
+					TargetCoords = tcoord;
+				} else {
+					PositionCoord = tcoord;
+				}
+#else
 				// The target position replaces the obstacle position.
 				PositionCoord = tcoord;
+#endif
 				MaxSpeed = 0;
 				Velocity.Set_Speed(0);
 			}
@@ -965,6 +1034,10 @@ void BulletClass::Bullet_Explodes(bool forced)
 // FUNCTION: GAMEMD 0x004690B0
 void BulletClass::Detonate(Coord const & coord)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (WeaponType && WeaponType->Abductor && Payback && TarCom && TarCom->Is_Foot() &&
+		AresTriggers::Abduct(*static_cast<TechnoClass *>(TarCom), *Payback, *WeaponType, false)) return;
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (Warhead->Impact.Cannon || Warhead->Impact.Frames()) {
 		IonBlastClass::Launch(coord, *Warhead);
@@ -1095,7 +1168,12 @@ void BulletClass::Detonate(Coord const & coord)
 	} else if (Warhead->DirectRocker && TarCom != NULL && TarCom->Fetch_RTTI() == RTTI_UNIT) {
 		TechnoClass * techno = As_Techno(TarCom);
 		if (Payback != NULL && techno != NULL && !techno->IsIronCurtained()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto scaled = (static_cast<long long>(DamageMultiplier) * Strength) >> 8;
+			double force = MIN(scaled * Rule->DirectRockingCoefficient / DAT_0081AEF8, 4.0);
+#else
 			double force = MIN(((DamageMultiplier * Strength) >> 8) * Rule->DirectRockingCoefficient / DAT_0081AEF8, 4.0);
+#endif
 			Coord tcoord = techno->PositionCoord;
 			Coord pcoord = Payback->PositionCoord;
 			TPoint3D<float> dir((float)(pcoord.X - tcoord.X), (float)(pcoord.Y - tcoord.Y), (float)(pcoord.Z - tcoord.Z));
@@ -1123,11 +1201,24 @@ void BulletClass::Detonate(Coord const & coord)
 		if (Class->ShrapnelWeapon != NULL) {
 			Shrapnel();
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Unbounded prism chains may exceed 32 bits before the fixed-point shift.
+		const auto scaled = (static_cast<long long>(DamageMultiplier) * Strength) >> 8;
+		int damage = scaled > INT_MAX ? INT_MAX : scaled < INT_MIN ? INT_MIN : static_cast<int>(scaled);
+#else
 		int damage = (DamageMultiplier * Strength) >> 8;
+#endif
 		HouseClass * house = NULL;
 		if (Payback != NULL) {
 			house = Payback->House;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (TarCom && TarCom->Fetch_RTTI() == RTTI_BUILDING &&
+			Map[coord].Cell_Building() == TarCom &&
+			AresDefence::HitOccupant(*this, *static_cast<BuildingClass *>(TarCom), damage, Payback, house))
+			result = 1;
+		else
+#endif
 		result = Explosion_Damage(coord, damage, Payback, Warhead, true, house);
 		if (!IsActive) return;
 		if (result == 2) {
@@ -1472,13 +1563,30 @@ void BulletClass::InitScalable(void)
 void BulletClass::NukeMaker(void)
 {
 	AbstractClass * target = TarCom;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!target || !WeaponType || !WeaponType->Bullet) return;
+#endif
 	CellClass * cptr = &Map[target->Center_Coord().As_Cell()];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto sw = MissileIndex >= 0 && MissileIndex < SuperWeaponTypes.Count() ? SuperWeaponTypes[MissileIndex] : nullptr;
+	int payload = sw && sw->Powers.Payload != -2 ? sw->Powers.Payload : int(WeaponTypeClass::From_Name("NukePayload"));
+	if (payload < 0 || payload >= Weapons.Count() || !Weapons[payload]->Bullet) return;
+	auto weapon = Weapons[payload];
+#else
 	WeaponTypeClass * weapon = Weapons[WeaponTypeClass::From_Name("NukePayload")];
+#endif
 
 	BulletTypeClass const * type = weapon->Bullet;
 	WarheadTypeClass const * warhead = weapon->WarheadPtr;
 	int speed = weapon->MaxSpeed;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (sw && sw->SW.Warhead >= 0 && sw->SW.Warhead < Warheads.Count()) warhead = Warheads[sw->SW.Warhead];
+	int damage = sw && sw->SW.Damage != INT_MIN ? sw->SW.Damage : weapon->Attack;
+	auto bullet = Create_Bullet(type, target, Payback, damage, warhead, speed, true);
+	if (bullet) bullet->MissileIndex = MissileIndex;
+#else
 	BulletClass * bullet = Create_Bullet(type, target, Payback, weapon->Attack, warhead, speed, true);
+#endif
 	if (bullet != NULL) {
 		bullet->Limbo();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1489,7 +1597,11 @@ void BulletClass::NukeMaker(void)
 		Coord coord = cptr->Center_Coord();
 		coord = coord + Coord(0, 0, WeaponType->Bullet->DetonationAltitude);
 		TVelocity3D<double> velocity(DIR_N, DIR_N, -1.0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!bullet->Unlimbo(coord, velocity)) bullet->Delete_Me();
+#else
 		bullet->Unlimbo(coord, velocity);
+#endif
 	}
 }
 

@@ -5,6 +5,10 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_triggers.h"
+#include "game/ares_sw.h"
+#endif
 extern float DAT_007E2AC8;
 #include "ftimer.h"
 #include "rect.h"
@@ -238,6 +242,9 @@ HouseClass::HouseClass(HouseTypeClass const * type) :
 	IsToLose(false),
 	IsCivEvacuated(false),
 	FirestormDefenseActivated(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ActiveFirestormIndex(-1), ChronoSourceIndex(-1), ActiveBatteryCount(0), LastSWAttack(-1),
+#endif
 	IsThreatRatingNodeActive(false),
 	IsRecalcNeeded(true),
 	IPAddress(0),
@@ -275,6 +282,7 @@ HouseClass::HouseClass(HouseTypeClass const * type) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	PermanentPlans(AresRequirements::NativePlans(type)),
 	StolenTechs(0),
+	AuxiliaryPower(0), KeepAliveCount(0), KeepAliveBuildings(0),
 #endif
 	BarracksInfiltrated(false),
 	WarFactoryInfiltrated(false),
@@ -1517,11 +1525,11 @@ void HouseClass::AI()
 		bool defeated = false;
 		if (Session.Options.ShortGame) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (CurBuildings <= 0) {
+			if (KeepAliveCount <= 0) {
 				defeated = true;
 				for (int base = 0; base < Rule->BaseUnit.Count(); ++base) {
 					auto type = Rule->BaseUnit[base];
-					if (type && UQuantity.Peek(type->HeapID) > 0) { defeated = false; break; }
+					if (type && AresTriggers::Count(*this, *type) > 0) { defeated = false; break; }
 				}
 			}
 #else
@@ -1632,6 +1640,9 @@ void HouseClass::Super_Weapon_Handler(void)
 // FUNCTION: GAMEMD 0x004F93E0
 void HouseClass::Attacked(BuildingClass * source)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (source) LastSWAttack = Frame;
+#endif
 	if (source != NULL && source->IsStrange()) return;
 
 	bool mine = Is_Player_Control();
@@ -2368,6 +2379,10 @@ void HouseClass::Special_Weapon_AI(SuperWeaponType id)
 // FUNCTION: GAMEMD 0x004FAE50
 bool HouseClass::Place_Special_Blast(SuperWeaponType id, Cell const & cell)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return unsigned(id) < unsigned(SuperWeapon.Count()) && SuperWeapon[id] &&
+		AresSW::Fire(*SuperWeapon[id], cell, this == PlayerPtr);
+#else
 	SuperClass * super = SuperWeapon[id];
 	SuperClass * linked = NULL;
 
@@ -2395,6 +2410,7 @@ bool HouseClass::Place_Special_Blast(SuperWeaponType id, Cell const & cell)
 #endif
 
 	return(true);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004FAF00
@@ -2410,6 +2426,10 @@ void HouseClass::FUN_004FAF00(SuperClass * super, Cell const * cell)
 #endif
 		if (Random_Pick(0, 99) > probability) return;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		PreferredDefensiveCell = *cell;
+		PreferredDefensiveCellStartTime = Frame;
+#else
 		if (ConYards.Count() > 0) {
 			PreferredDefensiveCell = ConYards[0]->Center_Coord().As_Cell();
 			PreferredDefensiveCellStartTime = Frame;
@@ -2417,6 +2437,7 @@ void HouseClass::FUN_004FAF00(SuperClass * super, Cell const * cell)
 			PreferredDefensiveCell = Get_Base_Center();
 			PreferredDefensiveCellStartTime = Frame;
 		}
+#endif
 	}
 }
 
@@ -4068,6 +4089,9 @@ void HouseClass::Production_Begun(TechnoClass const * product)
 // FUNCTION: GAMEMD 0x004FF550
 void HouseClass::Tracking_Remove(TechnoClass const * techno)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (techno->CountedAsOwned) AresTriggers::Track(*this, *techno->TClass, -1);
+#endif
 	((TechnoClass *)techno)->CountedAsOwned = false;
 	if (techno->TClass->IsInsignificant) return;
 	if (techno->TClass->DontScore) return;
@@ -4111,6 +4135,9 @@ void HouseClass::Tracking_Remove(TechnoClass const * techno)
 // FUNCTION: GAMEMD 0x004FF700
 void HouseClass::Tracking_Add(TechnoClass const * techno)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!techno->CountedAsOwned) AresTriggers::Track(*this, *techno->TClass, 1);
+#endif
 	((TechnoClass *)techno)->CountedAsOwned = true;
 	if (techno->TClass->IsInsignificant) return;
 	if (techno->TClass->DontScore) return;
@@ -5235,7 +5262,11 @@ void HouseClass::Compute_CRC(CRCEngine & crc) const
 	BASECLASS::Compute_CRC(crc);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(static_cast<int>(PermanentPlans));
+	crc(FirestormDefenseActivated);
+	crc(ActiveFirestormIndex); crc(ChronoSourceIndex); crc(ActiveBatteryCount); crc(LastSWAttack);
 	crc(static_cast<int>(StolenTechs));
+	crc(AuxiliaryPower); crc(KeepAliveCount); crc(KeepAliveBuildings);
+	if (UnscoredTypes.Count()) crc(&UnscoredTypes[0], int(UnscoredTypes.Count() * sizeof(int)));
 	crc(ReversedTypes.Count());
 	for (int i = 0; i < ReversedTypes.Count(); ++i) crc(static_cast<int>(ReversedTypes[i]));
 #endif
@@ -5304,6 +5335,7 @@ HRESULT STDMETHODCALLTYPE HouseClass::Load(IStream * stream)
 	FactoryPlants.Clear();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ReversedTypes.Clear();
+	UnscoredTypes.Clear();
 #endif
 
 	for (index = StartingUnits.Count() - 1; index >= 0; index--) {
@@ -5342,6 +5374,7 @@ HRESULT STDMETHODCALLTYPE HouseClass::Load(IStream * stream)
 		AAQuantity.Load(stream);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (FAILED(result = ReversedTypes.Load(stream))) return result;
+		if (FAILED(result = UnscoredTypes.Load(stream))) return result;
 #endif
 
 		PBQuantity.Load(stream);
@@ -5710,6 +5743,7 @@ HRESULT STDMETHODCALLTYPE HouseClass::Save(IStream * stream, BOOL cleardirty)
 		AAQuantity.Save(stream);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (FAILED(result = ReversedTypes.Save(stream))) return result;
+		if (FAILED(result = UnscoredTypes.Save(stream))) return result;
 #endif
 
 		PBQuantity.Save(stream);
@@ -7264,6 +7298,10 @@ void HouseClass::Recalc_Power_Drain(void)
 	}
 
 	IsBeingDrained = drained;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (AuxiliaryPower > 0) Power = int((std::min)(2147483647LL, (long long)Power + AuxiliaryPower));
+	if (AuxiliaryPower < 0) Drain = int((std::min)(2147483647LL, (long long)Drain - AuxiliaryPower));
+#endif
 
 	if ((int)PowerBlackoutTimer != 0 || IsBeingDrained) {
 		Power = 0;
@@ -7290,11 +7328,19 @@ void HouseClass::Recalc_Radar_Availability(void)
 		if ((int)RadarBlackoutTimer == 0) {
 			if (Scen->IsFreeRadar) {
 				radar_on = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			} else if (Power_Fraction() >= 1.0 || ActiveBatteryCount) {
+				const bool lowPower = Power_Fraction() < 1.0;
+#else
 			} else if (Power_Fraction() >= 1.0) {
+#endif
 				int count = Buildings.Count();
 				for (int i = 0; i < count; i++) {
 					BuildingClass * b = Buildings[i];
 					if (b && b->IsOn && b->Class->IsRadar && !b->IsInLimbo && b->IsDown) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (lowPower && !b->BatteryOnline) continue;
+#endif
 						if (Is_Player_Control() && !b->IsDiscoveredByPlayer && Session.Type == GAME_NORMAL) continue;
 						if (b->CurrentMission != MISSION_DECONSTRUCTION && b->MissionQueue != MISSION_DECONSTRUCTION) {
 							if (b->EMPLockRemaining == 0 && !b->IsBeingWarpedOut()) {
@@ -7645,6 +7691,9 @@ void HouseClass::AI_Super_Weapons(void)
 			SuperClass * super = SuperWeapon[i];
 
 			if (super != NULL && super->IsReady) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!super->Class->SW.Auto) AresSW::AutoFire(*super);
+#else
 				switch (super->Class->Type) {
 					case SUPER_MULTI_MISSILE:
 						AI_Multi_Missile(super);
@@ -7676,6 +7725,7 @@ void HouseClass::AI_Super_Weapons(void)
 					default:
 						break;
 				}
+#endif
 			}
 		}
 	}
@@ -8111,16 +8161,54 @@ void HouseClass::AI_Takeover(void)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Fold both stock slots, extra slots and installed upgrades into the same
+// per-house availability snapshot. Only built during a sidebar/power recalc.
+static std::vector<unsigned char> SuperProviders(HouseClass &owner)
+{
+	std::vector<unsigned char> result(owner.SuperWeapon.Count());
+	if (owner.IsDefeated) return result;
+	for (int i = 0; i < owner.Buildings.Count(); ++i) {
+		auto site = owner.Buildings[i];
+		if (!site || !site->IsActive || site->IsInLimbo || site->House != &owner) continue;
+		auto provide = [&](int id) {
+			if (unsigned(id) >= result.size() || result[id] == 2) return;
+			bool online = site->IsOn && !site->EMPLockRemaining &&
+				(owner.SuperWeapon[id]->Class->Type != SUPER_FIRESTORM || (site->IsPoweredOn && site->IsPowerOnline()));
+			result[id] = online ? 2 : 1;
+		};
+		auto slots = [&](BuildingTypeClass const *type) {
+			if (!type) return;
+			provide(type->SuperWeapon);
+			provide(type->SuperWeapon2);
+			for (int j = 0; j < type->ExtraSupers.Count(); ++j) provide(type->ExtraSupers[j]);
+		};
+		slots(site->Class);
+		for (int j = 0; j < 3; ++j) slots(site->Upgrades[j]);
+	}
+	if (!owner.Class->IsMultiplayPassive)
+		for (int i = 0; i < owner.SuperWeapon.Count(); ++i)
+			if (owner.SuperWeapon[i]->Class->SW.Always) result[i] = 2;
+	return result;
+}
+#endif
 // FUNCTION: GAMEMD 0x0050AF10
 void HouseClass::Update_Present_Super_Weapons(void)
 {
 	if (GameActive) {
 		bool player = PlayerPtr == this;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto providers = SuperProviders(*this);
+#endif
 		for (int s = 0; s < SuperWeapon.Count(); s++) {
 			if (SuperWeapon[s]->Is_Present() &&
 				((SuperWeapon[s]->NeedsBuilding &&
 					!SuperWeapon[s]->Is_One_Time()) || IsDefeated)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				bool present = providers[s] && AresSW::Available(*SuperWeapon[s]);
+				bool enabled = providers[s] == 2;
+#else
 				bool present = false;
 				bool enabled = false;
 
@@ -8131,7 +8219,10 @@ void HouseClass::Update_Present_Super_Weapons(void)
 						if (!b->IsInLimbo && b->IsActive &&
 							b->House->Fetch_ID() == Fetch_ID()) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-							const bool online = b->IsOn && !b->EMPLockRemaining;
+							const auto online = [&] {
+								return b->IsOn && !b->EMPLockRemaining &&
+									(SuperWeapon[s]->Class->Type != SUPER_FIRESTORM || (b->IsPoweredOn && b->IsPowerOnline()));
+							};
 #endif
 							for (int k = 0; k < 3; k++) {
 								BuildingTypeClass const *upgrade =
@@ -8144,7 +8235,7 @@ void HouseClass::Update_Present_Super_Weapons(void)
 
 									if (!enabled) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-										enabled = online;
+										enabled = online();
 #else
 										enabled = b->IsOn;
 #endif
@@ -8161,7 +8252,7 @@ void HouseClass::Update_Present_Super_Weapons(void)
 								}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-								enabled = online;
+								enabled = online();
 #else
 								enabled = b->IsOn;
 #endif
@@ -8174,6 +8265,7 @@ void HouseClass::Update_Present_Super_Weapons(void)
 					}
 				}
 
+#endif
 				if (SuperWeapon[s]->Class->DisableableFromShell &&
 					!Game_Options_Allow_Super_Weapons()) {
 					present = false;
@@ -8184,6 +8276,11 @@ void HouseClass::Update_Present_Super_Weapons(void)
 				}
 
 				int id = SuperWeapon[s]->Class->Fetch_Heap_ID();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (FirestormDefenseActivated && SuperWeapon[s]->Class->Type == SUPER_FIRESTORM &&
+					(!present || (!enabled && SuperWeapon[s]->Is_Powered())) &&
+					(ActiveFirestormIndex < 0 || ActiveFirestormIndex == s)) Lost_Firestorm_Generator();
+#endif
 				int tab = SidebarClass::GetObjectTabIdx(
 					RTTI_SUPERWEAPON, id, false);
 
@@ -8228,8 +8325,15 @@ void HouseClass::Update_Present_Super_Weapons(void)
 void HouseClass::AISupers(void)
 {
 	if (!IsDefeated) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto providers = SuperProviders(*this);
+#endif
 		for (int s = 0; s < SuperWeapon.Count(); s++) {
 			if (!SuperWeapon[s]->Is_Present() || SuperWeapon[s]->Is_One_Time()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (SuperWeapon[s]->Is_One_Time()) continue;
+				bool found = providers[s] && AresSW::Available(*SuperWeapon[s]);
+#else
 				bool found = false;
 				for (int j = Buildings.Count() - 1; j >= 0; j--) {
 					BuildingClass * b = Buildings[j];
@@ -8247,10 +8351,17 @@ void HouseClass::AISupers(void)
 						if (found) break;
 					}
 				}
+#endif
 				if (SuperWeapon[s]->Class->DisableableFromShell && !Game_Options_Allow_Super_Weapons()) continue;
 				if (found) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					bool hold = SuperWeapon[s]->Is_Powered() && (providers[s] != 2 || Power_Fraction() < 1.0);
+					SuperWeapon[s]->Grant(false, this == PlayerPtr, hold);
+					if (this == PlayerPtr && AresSW::Visible(*SuperWeapon[s])) {
+#else
 					SuperWeapon[s]->Grant(false, this == PlayerPtr, Power_Fraction() < 1.0);
 					if (this == PlayerPtr) {
+#endif
 						Map.Add(RTTI_SPECIAL, s);
 						int id = SuperWeapon[s]->Class->Fetch_Heap_ID();
 						Map.RepaintSidebar(SidebarClass::GetObjectTabIdx(RTTI_SUPERWEAPON, id, false));

@@ -5,9 +5,11 @@
 class TechnoClass;
 class FootClass;
 class WarheadTypeClass;
+class HouseClass;
 
 namespace AresStatus {
 void Promotion(TechnoClass &object, bool silent = false);
 bool Neutralize(TechnoClass &object, WarheadTypeClass const &effect, TechnoClass *source);
 void TeamAction(FootClass *member, int action, int duration);
+bool RemoveDriver(TechnoClass &object, HouseClass *owner);
 }

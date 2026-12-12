@@ -64,6 +64,9 @@ BulletTypeClass::BulletTypeClass(char const * name) :
 	SubjectToCliffs(false),
 	SubjectToElevation(false),
 	SubjectToWalls(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	SubjectToBuildings(false), SubjectToTrenches(true), SolidLevel(0),
+#endif
 	IsVeryHigh(false),
 	IsShadow(true),
 	IsArcing(false),
@@ -148,6 +151,11 @@ bool BulletTypeClass::Read_INI(CCINIClass & ini)
 		SubjectToCliffs = ini.Get_Bool(Name(), "SubjectToCliffs", SubjectToCliffs);
 		SubjectToElevation = ini.Get_Bool(Name(), "SubjectToElevation", SubjectToElevation);
 		SubjectToWalls = ini.Get_Bool(Name(), "SubjectToWalls", SubjectToWalls);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		SubjectToBuildings = ini.Get_Bool(Name(), "SubjectToBuildings", SubjectToBuildings);
+		SubjectToTrenches = ini.Get_Bool(Name(), "SubjectToTrenches", SubjectToTrenches);
+		SolidLevel = ini.Get_Int(Name(), "SolidLevel", SolidLevel);
+#endif
 		IsVeryHigh = ini.Get_Bool(Name(), "VeryHigh", IsVeryHigh);
 		IsShadow = ini.Get_Bool(Name(), "Shadow", IsShadow);
 		IsDropping = ini.Get_Bool(Name(), "Dropping", IsDropping);
@@ -238,6 +246,9 @@ Coord const BulletTypeClass::Coord_Fixup(Coord const & coord) const
 void BulletTypeClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(SubjectToBuildings); crc(SubjectToTrenches); crc(SolidLevel);
+#endif
 	crc(IsAirburst);
 	crc(IsShadow);
 	crc(IsArcing);

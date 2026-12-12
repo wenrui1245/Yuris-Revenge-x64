@@ -38,10 +38,12 @@ struct Manifest {
     Units const *Mixed;
     TypeList<InfantryTypeClass const *> const *Infantry;
     TypeList<int> const *Counts;
+    int First = 0, Length = -1;
     int Size() const;
     TechnoTypeClass const *At(int index) const;
     bool LoadCargo(HouseClass &owner, CargoClass &cargo) const;
 };
 Manifest Resolve(HouseClass const &owner, bool american);
 bool Send(HouseClass &owner, AbstractClass &target, bool american);
+bool Send(HouseClass &owner, AbstractClass &target, AircraftTypeClass const *plane, Manifest const &manifest);
 }

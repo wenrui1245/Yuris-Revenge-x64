@@ -32,6 +32,7 @@
 #include "weapon.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "warhead.h"
+#include "game/ares_triggers.h"
 static WarheadTypeClass const * Temporal_Warhead(TechnoClass const * owner)
 {
 	if (!owner) return nullptr;
@@ -203,6 +204,9 @@ void TemporalClass::AI(void)
 		FUN_0071ADB0();
 	} else {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto *weapon = Active_Weapon();
+		if (weapon && weapon->AbductorTemporal && Owner &&
+			(AresTriggers::Abduct(*Target, *Owner, *weapon, true) || !Target)) return;
 		const auto *wh = Temporal_Warhead(Owner);
 		const auto *anim = wh && wh->TemporalWarpAway ? wh->TemporalWarpAway : Rule->WarpAway;
 		if (anim) new AnimClass(anim, Coord(Target->Position), 0, 1, ShapeFlags_Type(0x600), 0, false);

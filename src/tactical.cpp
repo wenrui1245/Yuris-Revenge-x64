@@ -75,6 +75,7 @@
 #include "goptions.h"
 #include "suprtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_sw.h"
 #include "shroud_blit.h"
 #endif
 #if defined(YR_X64_DX11)
@@ -1292,6 +1293,24 @@ void Tactical::Draw_Screen_Text(wchar_t const * text)
 // FUNCTION: GAMEMD 0x006D5030
 void Tactical::Draw_Placement(bool drawtrans)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto draw_custom = [&](Cell const *list, Cell origin) {
+		bool valid = list != nullptr;
+		for (; list && *list != REFRESH_EOL; ++list) {
+			Cell cell = origin + *list;
+			if (!Map.In_Radar(cell)) {
+				valid = false;
+				continue;
+			}
+			Point2D pixel;
+			Coord coord = Coord_Whole(Coord(cell));
+			Coord_To_Pixel(coord, pixel);
+			pixel.X -= ISO_TILE_PIXEL_W / 2;
+			valid = Map[cell].Draw_Placement_Cursor(pixel, TacticalRect, drawtrans) && valid;
+		}
+		return valid;
+	};
+#endif
 	Cell start = Cell(0, 0);
 	Cell dims;
 	if (Map.PendingObject != NULL) {
@@ -1300,6 +1319,13 @@ void Tactical::Draw_Placement(bool drawtrans)
 			return;
 		}
 
+		bool all_valid = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Map.PendingObject->Fetch_RTTI() == RTTI_BUILDINGTYPE && ((BuildingTypeClass const *)Map.PendingObject)->CustomFoundation) {
+			all_valid = draw_custom(Map.CursorSize, Map.ZoneCell + Map.ZoneOffset);
+			dims = Cell(0, 0);
+		} else
+#endif
 		if (Map.PendingObject->Fetch_RTTI() == RTTI_BUILDINGTYPE && ((BuildingTypeClass const *)Map.PendingObject)->IsGate) {
 			dims = Cell(3, 3);
 			start = Cell(-1, -1);
@@ -1307,7 +1333,6 @@ void Tactical::Draw_Placement(bool drawtrans)
 			dims = Map.Get_Occupy_Dimensions(Map.CursorSize);
 		}
 
-		bool all_valid = true;
 		for (int cx = start.X; cx < dims.X; cx++) {
 			for (int cy = start.Y; cy < dims.Y; cy++) {
 				Cell cell = Cell(cx, cy) + Map.ZoneCell + Map.ZoneOffset;
@@ -1351,6 +1376,12 @@ void Tactical::Draw_Placement(bool drawtrans)
 	}
 
 	if (!Debug_Map && Map.CurrentBuildingTypeCopy) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Map.CurrentBuildingTypeCopy->Fetch_RTTI() == RTTI_BUILDINGTYPE && ((BuildingTypeClass const *)Map.CurrentBuildingTypeCopy)->CustomFoundation) {
+			draw_custom(Map.CurrentFoundationCopy_Data, Map.CurrentFoundationCopy_CenterCell + Map.CurrentFoundationCopy_TopLeftOffset);
+			return;
+		}
+#endif
 		if (Map.CurrentBuildingTypeCopy->Fetch_RTTI() == RTTI_BUILDINGTYPE && ((BuildingTypeClass const *)Map.CurrentBuildingTypeCopy)->IsGate) {
 			dims = Cell(3, 3);
 			start = Cell(-1, -1);
@@ -3384,7 +3415,11 @@ void Tactical::Draw_Radial_Indicators(void)
 				}
 			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	} else if (unsigned(Map.IsTargettingMode) < unsigned(SuperWeaponTypes.Count())) {
+#else
 	} else if (Map.IsTargettingMode != -1) {
+#endif
 		SuperWeaponTypeClass * type = SuperWeaponTypes[Map.IsTargettingMode];
 		float range = type->Range;
 		if (range > 0) {
@@ -3528,6 +3563,9 @@ static inline int Draw_Super_Weapon_Timers(int index)
 {
 	int supers = ShowTimers.Count();
 	for (int s = 0; s < supers; s++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!ShowTimers[s] || !AresSW::TimerVisible(*ShowTimers[s])) continue;
+#endif
 		bool suspended = ShowTimers[s]->IsSuspended;
 		if (!suspended || Session.Type != GAME_NORMAL || ShowTimers[s]->Control != ShowTimers[s]->GetRechargeTime()) {
 			Tactical::DrawTimer(index, ColorSchemes[ShowTimers[s]->House->Scheme], ShowTimers[s]->Control / 15, ShowTimers[s]->Class->UIName, &ShowTimers[s]->BlinkTimer, &ShowTimers[s]->BlinkState);

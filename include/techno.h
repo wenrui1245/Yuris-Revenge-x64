@@ -91,6 +91,9 @@ struct YRVectorData
 	int CapacityIncrement;
 };
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+class BuildingLightClass;
+#endif
 class TechnoClass : public RadioClass
 {
 		typedef RadioClass BASECLASS;
@@ -113,6 +116,7 @@ class TechnoClass : public RadioClass
 		AnimClass * DeployAnim;
 		bool InAir;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		BuildingLightClass *MobileLight;
 		bool InitialPayloadApplied;
 		bool CrateCloakable;
 #endif

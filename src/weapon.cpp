@@ -127,6 +127,10 @@ WeaponTypeClass::WeaponTypeClass(char const * ininame) :
 #endif
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Abductor = AbductorTemporal = AbductorChangeOwner = false;
+	AbductorBelow = 1.0f;
+	AbductorMaxHealth = 0;
+	AbductorAnim = nullptr;
 	Effects.BoltColor[0] = Effects.BoltColor[1] = Effects.BoltColor[2] = -1;
 	Effects.BeamColor = Effects.BeamDuration = Effects.LaserThickness = -1;
 	Effects.BeamAmplitude = -1;
@@ -246,6 +250,12 @@ bool WeaponTypeClass::Read_INI(CCINIClass & ini)
 		RadLevel = ini.Get_Int(IniName, "RadLevel", RadLevel);
 		IsMagBeam = ini.Get_Bool(IniName, "IsMagBeam", IsMagBeam);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Abductor = ini.Get_Bool(IniName, "Abductor", Abductor);
+		AbductorTemporal = ini.Get_Bool(IniName, "Abductor.Temporal", AbductorTemporal);
+		AbductorChangeOwner = ini.Get_Bool(IniName, "Abductor.ChangeOwner", AbductorChangeOwner);
+		AbductorBelow = ini.Get_Float(IniName, "Abductor.AbductBelowPercent", AbductorBelow);
+		AbductorMaxHealth = ini.Get_Int(IniName, "Abductor.MaxHealth", AbductorMaxHealth);
+		AbductorAnim = TGet_Class(ini, IniName, "Abductor.Anim", AbductorAnim);
 		Effects.Read(ini, IniName);
 #endif
 
@@ -438,6 +448,9 @@ void WeaponTypeClass::Compute_CRC(CRCEngine &crc) const
 #endif
 	crc(IsSonic);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(Abductor); crc(AbductorTemporal); crc(AbductorChangeOwner);
+	crc(AbductorBelow); crc(AbductorMaxHealth);
+	crc(AbductorAnim ? AbductorAnim->Fetch_Heap_ID() : -1);
 	crc(Effects.ProjectileRange);
 	crc(Effects.DetachedRailgun);
 	crc(Effects.WaveLaser); crc(Effects.BigWaveLaser);
@@ -499,6 +512,7 @@ HRESULT STDMETHODCALLTYPE WeaponTypeClass::Load(IStream * stream)
 		Swizzle_Pointer(&Bullet);
 		Swizzle_Pointer(&AttachedParticleSystem);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&AbductorAnim);
 		Swizzle_Pointer(&Effects.BoltParticles);
 #endif
 		Swizzle_Pointer(&AssaultAnim);

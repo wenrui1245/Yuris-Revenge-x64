@@ -485,6 +485,12 @@ void FlyLocomotionClass::Movement_AI(void)
 		Coord cur = LinkedTo->PositionCoord;
 		Point2D dd = Point2D(dest) - Point2D(cur);
 		int dist = (int)fastmath::sqrt((double)dd.Y * (double)dd.Y + (double)dd.X * (double)dd.X);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto seeker = [ttype](int i) {
+			return ttype->SeekerStats[i] >= 0 ? ttype->SeekerStats[i] : Rule->SeekerStats[i];
+		};
+		if (ttype->IsHunterSeeker && !IsTakingOff && LinkedTo->TarCom && dist <= seeker(1)) FlightLevel = 0;
+#endif
 
 		if (current_height < FlightLevel && LinkedTo->Strength > 0) {
 			bool is_loaded = false;
@@ -501,6 +507,11 @@ void FlyLocomotionClass::Movement_AI(void)
 				LinkedTo->Set_Height_AGL(bridge_height + current_height + climb);
 			} else {
 				int climb = FlightLevel - current_height;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (ttype->IsHunterSeeker && seeker(IsTakingOff ? 4 : 2) > 0)
+					climb = MIN(seeker(IsTakingOff ? 4 : 2), climb);
+				else
+#endif
 				climb = MIN(is_loaded ? 10 : 20, climb);
 				LinkedTo->Set_Height_AGL(bridge_height + current_height + climb);
 			}
@@ -510,6 +521,11 @@ void FlyLocomotionClass::Movement_AI(void)
 
 		if (current_height > FlightLevel || LinkedTo->Strength == 0) {
 			int descent = current_height - FlightLevel;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (ttype->IsHunterSeeker && LinkedTo->Strength > 0 && seeker(3) > 0)
+				descent = MIN(descent, seeker(3));
+			else
+#endif
 
 			if (is_dropship) {
 				if (IsLanding) {

@@ -124,6 +124,10 @@ class WeaponTypeClass : public AbstractTypeClass
 		bool IsMagBeam;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// Trivial storage preserves saved overrides through NoInit reconstruction.
+		bool Abductor, AbductorTemporal, AbductorChangeOwner;
+		float AbductorBelow;
+		int AbductorMaxHealth;
+		AnimTypeClass *AbductorAnim;
 		struct EffectSettings {
 			int BoltColor[3], BeamColor, BeamDuration, LaserThickness, ProjectileRange;
 			double BeamAmplitude;

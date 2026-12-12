@@ -98,18 +98,38 @@ boolean STDMETHODCALLTYPE DropPodLocomotionClass::Process(void)
 	}
 	coord.Z -= fastmath::sin(Rule->DropPodAngle) * speed;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int height = coord.Z - DestinationCoord.Z;
+#else
 	int height = LinkedTo->HeightAGL;
+#endif
 	FootClass * linked = LinkedTo;
 
 	if (height <= 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		coord = DestinationCoord;
+#else
 		linked->HeightAGL = 0;
 		coord = linked->Position;
+#endif
 		linked->Limbo();
 
 		AddRef();
 		End_Piggyback(&LinkedTo->Locomotion);
 
 		if (!linked->Unlimbo(coord, DIR_N)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Rule->C4Warhead) {
+				Explosion_Damage(coord, 100, linked, Rule->C4Warhead, true, NULL);
+				if (auto anim = Combat_Anim(100, Rule->C4Warhead, LAND_CLEAR, coord))
+					new AnimClass(anim, coord, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(coord));
+			}
+			linked->Delete_Me();
+		} else {
+			if (Rule->DropPodPuff) new AnimClass(Rule->DropPodPuff, coord);
+			int index = Flipped && Rule->DropPod.Count() > 1 ? 1 : 0;
+			if (Rule->DropPod.Count() && Rule->DropPod[index]) new AnimClass(Rule->DropPod[index], coord);
+#else
 			Explosion_Damage(coord, 100, LinkedTo, Rule->C4Warhead, true, NULL);
 			new AnimClass(Combat_Anim(100, Rule->C4Warhead, LAND_CLEAR, coord), coord, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(coord));
 		} else {
@@ -119,6 +139,7 @@ boolean STDMETHODCALLTYPE DropPodLocomotionClass::Process(void)
 			} else {
 				new AnimClass(Rule->DropPod[0], coord);
 			}
+#endif
 			linked->Mark(MARK_DOWN);
 			linked->HeightAGL = 0;
 			linked->Enter_Idle_Mode();
@@ -130,16 +151,30 @@ boolean STDMETHODCALLTYPE DropPodLocomotionClass::Process(void)
 		LinkedTo->PositionCoord = coord;
 		WeaponTypeClass const * weapon = Rule->DropPodWeapon;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Frame % 6 == 0 && Rule->DropPodTrailer) new AnimClass(Rule->DropPodTrailer, smoke_coord);
+		if (weapon && weapon->WarheadPtr) {
+#else
 		if (weapon != NULL) {
 			if (Frame % 6 == 0) {
 				new AnimClass(AnimTypes[AnimTypeClass::From_Name("SMOKEY")], smoke_coord);
 			}
+#endif
 			if (Frame % 3 == 0) {
 				if (!LinkedTo->House->Is_Ally(Map[DestinationCoord].Cell_Techno())) {
 					Coord scattered_coord = Coord_Scatter(DestinationCoord, 0x55, false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (weapon->Sound.Count()) VocClass::PlayAt(weapon->Sound.Pick(NonCriticalRandomNumber), coord, NULL);
+#else
 					VocClass::PlayAt(weapon->Sound.Pick(NonCriticalRandomNumber), coord, NULL);
+#endif
 					Explosion_Damage(scattered_coord, 2 * weapon->Attack, LinkedTo, weapon->WarheadPtr, true, NULL);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (auto anim = Combat_Anim(2 * weapon->Attack, weapon->WarheadPtr, LAND_CLEAR, scattered_coord))
+						new AnimClass(anim, scattered_coord, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(scattered_coord));
+#else
 					new AnimClass(Combat_Anim(2 * weapon->Attack, weapon->WarheadPtr, LAND_CLEAR, scattered_coord), scattered_coord, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(scattered_coord));
+#endif
 				}
 			}
 		}
@@ -159,19 +194,33 @@ void STDMETHODCALLTYPE DropPodLocomotionClass::Move_To(CoordStruct to)
 		dropcoord.Z += Rule->DropPodHeight;
 		dropcoord.X += (double)Rule->DropPodHeight / fastmath::tan(Rule->DropPodAngle);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Map.In_Radar(dropcoord) || !Map.In_Local_Radar(dropcoord)) {
+#else
 		if (!Map.In_Local_Radar(dropcoord)) {
+#endif
 			Flipped = true;
 			dropcoord.X = DestinationCoord.X - (double)Rule->DropPodHeight / fastmath::tan(Rule->DropPodAngle);
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Map.In_Radar(dropcoord) || !Map.In_Local_Radar(dropcoord)) {
+			DestinationCoord = COORD_NONE;
+			return;
+		}
+#endif
 		LinkedTo->PositionCoord = dropcoord;
 
 		if (LinkedTo->Unlimbo(dropcoord, DIR_S)) {
 			LinkedTo->PositionCoord = dropcoord;
 			LinkedTo->PrimaryFacing.Set(DIR_S << 8);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Rule->AtmosphereEntry) new AnimClass(Rule->AtmosphereEntry, dropcoord);
+#else
 			new AnimClass(Rule->AtmosphereEntry, dropcoord);
 		} else {
 			LinkedTo->Unlimbo(dropcoord, DIR_S);
+#endif
 		}
 	}
 }

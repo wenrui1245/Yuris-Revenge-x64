@@ -112,6 +112,7 @@ bool Convert(TechnoClass &object, TechnoTypeClass *to, bool deploying = false)
     }
     if (tracked) owner.Tracking_Add(&object);
     if (active) {
+        AresDefence::SyncLight(object);
         owner.Tracking_Active_Add(&object, true);
         if (sensorChanged && to->SensorsSight > 0) foot.AddSensorsAt(CELL_NONE);
         if (GameActive && object.IsDown) object.Mark(MARK_CHANGE);

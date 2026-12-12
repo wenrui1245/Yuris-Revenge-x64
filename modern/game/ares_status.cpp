@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "always.h"
+#include "ares_triggers.h"
 #include "geometry.h"
 #include "ares_status.h"
 #include "ares_hijack.h"
@@ -165,7 +166,13 @@ static bool Transfer(TechnoClass &object, WarheadTypeClass const *effect, Techno
         if (!object.Deactivated && vehicle.Locomotion != nullptr) object.Deactivate();
         object.QueueMission(MISSION_HARMLESS, true);
     }
+    if (object.Tag) AresTriggers::Pair(object, 68, source ? source->House : nullptr, source);
     return true;
+}
+
+bool RemoveDriver(TechnoClass &object, HouseClass *owner)
+{
+    return Transfer(object, nullptr, nullptr, owner ? owner : Recipient(WarheadTypeClass::DriverHouse::Special));
 }
 
 bool Neutralize(TechnoClass &object, WarheadTypeClass const &effect, TechnoClass *source)

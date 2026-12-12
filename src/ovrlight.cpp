@@ -90,8 +90,17 @@ SpotLightClass::SpotLightClass(Coord pos, int size) :
 }
 
 // FUNCTION: GAMEMD 0x005FF2D0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+SpotLightClass::SpotLightClass(Coord pos, int size, unsigned flags) :
+	Radius(0), Position(pos), Size(size), DisableFlags(flags), Transient(true)
+{
+}
+#endif
 SpotLightClass::~SpotLightClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Transient) return;
+#endif
 	SpotLights.Delete(this);
 }
 

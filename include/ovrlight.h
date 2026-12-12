@@ -12,6 +12,9 @@ class SpotLightClass
 {
 	public:
 		SpotLightClass(Coord pos, int size);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		SpotLightClass(Coord pos, int size, unsigned flags);
+#endif
 		~SpotLightClass(void);
 
 		void Set_Radius(int radius) {Radius=radius;}
@@ -36,6 +39,9 @@ class SpotLightClass
 		int Radius;
 		int Size;
 		unsigned int DisableFlags;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool Transient = false;
+#endif
 };
 
 extern DynamicVectorClass<SpotLightClass *> SpotLights;

@@ -282,9 +282,17 @@ int main() {
  Check(ut.Get_Cameo_Data()==ut.AltCameoData,"land veteran cameo");
  ut.Naval=true; Check(ut.Get_Cameo_Data()==ut.CameoData,"naval cameo not veteran from war factory");
  auto& building=Make<Building>(); auto& bt=Make<BuildingTypeClass>(); building.Class=&bt; building.House=&house;
-  bt.IsCanUnitRepair=true; unit.SetLinkCount(1); unit.RadioLinks[0]=&building;
+ building.IsActive=true; building.BeforeRaid=-1; bt.Fort.UnitSell=-1; ut.Defence.Unsellable=-1;
+ bt.IsCanUnitRepair=true; unit.SetLinkCount(1); unit.RadioLinks[0]=&building;
  unit.PositionCoord=Coord(1024,1024,0); building.PositionCoord=Coord(4096,4096,0);
  Check(unit.Can_Demolish(),"sell uses docker position rather than center");
+ bt.Fort.UnitSell=0;
+ Check(!unit.Can_Demolish(),"UnitSell=no overrides a repair dock");
+ bt.Fort.UnitSell=1; ut.Defence.Unsellable=1;
+ Check(!unit.Can_Demolish(),"Unsellable=yes blocks sale on an enabled dock");
+ ut.Defence.Unsellable=-1; bt.Fort.UnitSell=-1; building.IsInLimbo=true;
+ Check(!unit.Can_Demolish(),"stale link to removed dock cannot sell unit");
+ building.IsInLimbo=false;
  Check(Map.Cell_Region(Cell(-1,4))==-1 && Map.Cell_Region(Cell(512,4))==-1,"invalid threat cells rejected");
  Check(Map.GetThreatPosed(Cell(-1,-1),&house)==0 && Map.GetThreatPosed(Cell(5,5),nullptr)==0,"invalid threat read");
  house.Adjust_Threat(-1,100); house.Adjust_Threat(MAP_TOTAL_REGIONS,100);
@@ -302,7 +310,7 @@ int main() {
  spawn.KillNodes(true); Check(spawn.CountDockedSpawns()==1 && !aircraft.deleted,"temporal preserves docked spawn and body state");
  spawn.KillNodes(); Check(spawn.CountDockedSpawns()==0 && aircraft.deleted==1,"normal destruction still removes spawn");
  auto& a=Make<Building>(); auto& b=Make<Building>(); auto& c=Make<Building>();
- for(auto* x:{&a,&b,&c}) {x->Class=&bt;x->House=&house;x->IsActive=true;x->IsPoweredOn=true;x->Strength=100;x->CurrentMission=MISSION_GUARD;x->PrismSupportTarget=&building;Buildings.Add(x);}
+ for(auto* x:{&a,&b,&c}) {x->Class=&bt;x->House=&house;x->IsActive=true;x->IsPoweredOn=true;x->Strength=100;x->CurrentMission=MISSION_GUARD;AresPrism::Connect(*x,building);Buildings.Add(x);}
  Check(building.Count_Prism_Support(false)==3,"prism live supporters");
  b.online=false;c.CurrentMission=MISSION_CONSTRUCTION;
  Check(building.Count_Prism_Support(false)==1,"prism offline/construction excluded");
@@ -310,7 +318,7 @@ int main() {
  Check(building.Count_Prism_Support(false)==1,"prism limbo/selling excluded");
  a.BeingWarpedOut=true; Check(building.Count_Prism_Support(false)==0,"prism temporal excluded");
  building.Count_Prism_Support(true); Check(!a.PrismSupportTarget&&!b.PrismSupportTarget&&!c.PrismSupportTarget,"prism volley clears references");
- a.BeingWarpedOut=false;a.PrismSupportTarget=&building;
+ a.BeingWarpedOut=false;AresPrism::Connect(a,building);
  building.TarCom=&unit;Rule->PrismType=&bt;
  building.TechnoClass::Assign_Target(nullptr); Check(!a.PrismSupportTarget,"target cancellation drops support");
  Buildings.Clear();
@@ -358,11 +366,18 @@ int main() {
  speaker.slot=1;speaker.Response_Attack(nullptr);Check(speaker.QueuedVoiceIndex==456,"elite secondary firing voice fallback");
  ut.VoiceSecondaryEliteWeaponAttack=789;speaker.Response_Attack(nullptr);Check(speaker.QueuedVoiceIndex==789,"configured elite voice retained");
  // A pre-click is a source selection, not an actual discharge.
- auto& sw=Make<SuperClass>();auto& swt=Make<SuperWeaponTypeClass>();
- sw.Class=&swt;sw.House=&house;sw.CustomChargeTime=-1;sw.IsPresent=true;sw.IsReady=true;sw.Control.Start();
- swt.Type=static_cast<SuperWeaponType>(-1);swt.PreClick=true;
- sw.Discharged(false,Cell(2,2));Check(sw.IsReady&&!sw.AI(false),"source selection cannot cause another ready transition");
- swt.PreClick=false;sw.Discharged(false,Cell(2,2));Check(!sw.IsReady,"actual discharge consumes charge");
+ // Use real types and a playable cell. An unregistered Type=-1 is no longer a valid launch.
+ const auto oldRect=Map.PlayRect;
+ Map.PlayRect=Rect(0,0,3,3);
+ SuperWeaponTypeClass swt("TESTPOWER"), warp("TESTWARP");
+ SuperClass sw(&swt,&house);
+ sw.IsPresent=true;sw.IsReady=true;sw.Control.Start();
+ swt.Type=SUPER_CHRONO_SPHERE;swt.PreClick=true;warp.Type=SUPER_CHRONO_WARP;
+ house.ChronoSourceIndex=-1;
+ sw.Discharged(false,Cell(2,2));Check(house.ChronoSourceIndex==swt.HeapID&&sw.IsReady&&!sw.AI(false),"source selection cannot cause another ready transition");
+ house.ChronoSourceIndex=-1;
+ const bool wasHuman=house.IsHuman;house.IsHuman=true;
+ swt.Type=SUPER_SONAR_PULSE;swt.PreClick=false;sw.Discharged(false,Cell(2,2));Check(!sw.IsReady,"actual discharge consumes charge");
  sw.IsReady=true;sw.Control.Stop();auto before=sw.IsReady;sw.Discharged(false,Cell(2,2));Check(sw.IsReady==before,"unavailable SW rejected before state mutation");
 
  auto& defender=Make<HouseClass>();auto& defenderType=Make<HouseTypeClass>();defender.Class=&defenderType;
@@ -372,10 +387,10 @@ int main() {
  sw.IsReady=true;sw.Control.Start();swt.Type=SUPER_LIGHTNING_STORM;LightningStorm::Deferment=50;
  house.Place_Special_Blast(static_cast<SuperWeaponType>(0),Cell(2,2));
  Check(defender.PreferredDefensiveCellStartTime==-100&&sw.IsReady,"rejected active storm cannot bait force shield");
- LightningStorm::Deferment=0;swt.Type=static_cast<SuperWeaponType>(-1);
+ LightningStorm::Deferment=0;swt.Type=SUPER_SONAR_PULSE;
  house.Place_Special_Blast(static_cast<SuperWeaponType>(0),Cell(2,2));
- Check(defender.PreferredDefensiveCellStartTime==Frame&&!sw.IsReady,"validated launch notifies defensive AI");
- Houses.Clear();house.SuperWeapon.Clear();PlayerPtr=&house;
+ Check(defender.PreferredDefensiveCellStartTime==Frame&&defender.PreferredDefensiveCell==Cell(2,2)&&!sw.IsReady,"validated launch notifies defensive AI");
+ Houses.Clear();house.SuperWeapon.Clear();PlayerPtr=&house;Map.PlayRect=oldRect;house.IsHuman=wasHuman;
 
  auto& enemy=Make<HouseClass>();enemy.Class=&ht;enemy.HeapID=static_cast<HousesType>(1);house.Enemy=static_cast<HousesType>(0);
  Houses.Add(&enemy);unit.Cloak=CLOAKED;Technos.Add(&unit);

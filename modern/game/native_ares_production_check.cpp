@@ -33,11 +33,30 @@
 #include "factory.h"
 #include "globals.h"
 #include "house.h"
+#include "tmission.h"
+#include "team.h"
+#include "vox.h"
+#include "tag.h"
+#include "tagtype.h"
+#include "trigtype.h"
+#include "trigger.h"
+#include "game/ares_triggers.h"
+#include "game/ares_powers.h"
+#include "game/ares_delivery.h"
+#include "game/ares_sw.h"
+#include "campaign.h"
+#include "game/ares_defence.h"
 #include "bullet.h"
 #include "bullettype.h"
+#include "blight.h"
 #include "map.h"
 #include "_map.h"
 #include "cell.h"
+#include "taction.h"
+#include "suprtype.h"
+#include "super.h"
+#include "game/ares_firestorm.h"
+#include "game/ares_prism.h"
 #include "houstype.h"
 #include "infatype.h"
 #include "rules.h"
@@ -877,6 +896,14 @@ static void CountriesChecks()
 #include "hijack_check.inc"
 #include "operator_check.inc"
 #include "attachment_check.inc"
+#include "foundation_check.inc"
+#include "firestorm_check.inc"
+#include "prism_check.inc"
+#include "trigger_check.inc"
+#include "delivery_check.inc"
+#include "powers_check.inc"
+#include "sw_check.inc"
+#include "defence_check.inc"
 
 int main()
 {
@@ -1027,6 +1054,14 @@ int main()
     AreaChecks(rules);
     EMPChecks(rules);
     CheckTypeConversion(owner);
+    FoundationChecks(rules);
+    FirestormChecks(rules);
+    DefenceChecks(rules);
+    PrismChecks(rules);
+    TriggerChecks(rules);
+    DeliveryChecks(rules);
+    PowersChecks(rules);
+    SWChecks(rules);
     std::printf("production failures=%d\n", failures);
     return failures ? 1 : 0;
 }

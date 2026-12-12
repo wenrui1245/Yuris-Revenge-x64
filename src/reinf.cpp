@@ -504,8 +504,11 @@ bool Create_Special_Reinforcement(HouseClass * house, TechnoTypeClass const * ty
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 bool AresDrop::Send(HouseClass &owner, AbstractClass &target, bool american)
 {
-	auto *plane = Plane(owner);
-	const auto manifest = Resolve(owner, american);
+	return Send(owner, target, Plane(owner), Resolve(owner, american));
+}
+
+bool AresDrop::Send(HouseClass &owner, AbstractClass &target, AircraftTypeClass const *plane, Manifest const &manifest)
+{
 	if (!plane || !manifest.Size()) return false;
 	++ScenarioInit;
 	auto *obj = static_cast<AircraftClass *>(plane->Create_One_Of(&owner));
@@ -665,7 +668,11 @@ int __fastcall Create_Spy_Planes(HouseClass * house, int air, int number, Missio
 		int placed = _Place_Reinforcement(obj, newcell);
 		if (!placed) {
 			delete obj;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			return sub;
+#else
 			return sub - 1;
+#endif
 		}
 
 		obj->Commence();

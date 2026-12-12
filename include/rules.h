@@ -231,6 +231,10 @@ class RulesClass
 		int CheerSound;
 		int PlaceBeaconSound;
 		int DefaultChronoSound;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool ChronoInfantryCrush;
+		int SeekerStats[5];
+#endif
 		int StartPlanningModeSound;
 		int AddPlanningModeCommandSound;
 		int ExecutePlanSound;
@@ -326,6 +330,9 @@ class RulesClass
 		UnitTypeClass const * PrerequisiteProcAlternate;
 		VocType GateUpSound;
 		VocType GateDownSound;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool UnitsUnsellable, RepairStopOnInsufficientFunds, AlliedSolidTransparency;
+#endif
 		int JumpjetTurnRate;
 		int JumpjetSpeed;
 		double JumpjetClimb;
@@ -436,6 +443,15 @@ class RulesClass
 		int ShellButtonSlideSound;
 		double WallBuildSpeedCoefficient;
 		double ChargeToDrainRatio;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		double DamageToFirestormDamageCoefficient;
+		WarheadTypeClass const * FirestormWarhead;
+		AnimTypeClass const * FirestormActiveAnim;
+		AnimTypeClass const * FirestormIdleAnim;
+		AnimTypeClass const * FirestormGroundAnim;
+		AnimTypeClass const * FirestormAirAnim;
+		unsigned FirestormAnimConfigured;
+#endif
 		double TrackedUphill;
 		double TrackedDownhill;
 		double WheeledUphill;
@@ -547,6 +563,14 @@ class RulesClass
 		bool AttackCursorOnDisguise;
 		float AIMinorSuperReadyPercent;
 		int AISafeDistance;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int AIFriendlyDistance;
+		bool TeamRetaliate;
+		int DropPodMinimum, DropPodMaximum;
+		AnimTypeClass const *DropPodTrailer;
+		bool CustomDropPodTrailer;
+		TypeList<InfantryTypeClass const *> DropPodTypes;
+#endif
 		int HarvesterTooFarDistance;
 		int ChronoHarvTooFarDistance;
 		TypeList<int> AlliedBaseDefenseCounts;

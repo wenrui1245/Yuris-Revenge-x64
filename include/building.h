@@ -66,6 +66,11 @@ class BuildingClass : public TechnoClass
 		BuildingTypeClass const * Upgrades[BUILDING_UPGRADE_MAX];
 
 		int LastSuperWeaponIndex;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int PulseIndex;
+		Cell PulseTarget, MissileTarget;
+		bool BatteryOnline, BatteryOverpower;
+#endif
 
 		int TurretIndex;
 
@@ -92,6 +97,8 @@ class BuildingClass : public TechnoClass
 		int SupportingPrisms;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		BuildingClass * PrismSupportTarget;
+		AresPrism::Link Prism;
+		void Begin_Prism_Charge();
 		int Count_Prism_Support(bool clear);
 #endif
 		bool HasExtraPowerBonus;
@@ -113,6 +120,8 @@ class BuildingClass : public TechnoClass
 		bool HasEngineer;
 		CDTimerClass<FrameTimerClass> CashProductionTimer;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int BeforeRaid;
+		bool DeliveryNoBase;
 		AresIncome::Stock Stock;
 		AresIncome::Cash Cash;
 #endif

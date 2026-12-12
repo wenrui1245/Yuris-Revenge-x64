@@ -19,3 +19,9 @@
 - `[General]` 防御和单位相关的 `AlliedBaseDefenseCounts`、`SovietBaseDefenseCounts`、`ThirdBaseDefenseCounts`、`AIPickWallDefensePercent`、`DisabledDisguiseDetectionPercent`、`AIAutoDeployFrameDelay`、`AISuperDefenseProbability`。
 - `[General]` 的 13 个 `AIIonCannon*Value` 目标权重列表。
 - `[AI]` 的 `AIForcePredictionFudge`。
+
+## 战役选择的额外入口
+
+在 `uimd.ini` 的 `[UISettings]` 下，Ares 在 `CampaignList=no` 时可用 `Campaign3` 和 `Campaign4` 指定第三、第四个图片按钮对应的战役。默认值分别为 `TUT1` 和 `no`。
+
+当前 x64 版保留战役名称和 `no` 的写法。显式设置有效的第三或第四个入口时，菜单用列表展示配置的战役。原配置可以直接使用。若希望列出 `battlemd.ini` 里的全部非调试战役，可在同一节写 `CampaignList=yes`。

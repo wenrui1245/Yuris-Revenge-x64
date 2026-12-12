@@ -977,10 +977,17 @@ void WaveClass::Draw_Laser(Point2D const & point, Rect const & cliprect)
 
 		unsigned short * buffer = (unsigned short *)LogicalSurface->Lock();
 		if (buffer != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			int top = MAX(0, cliprect.Y);
+			int bottom = MIN(LogicalSurface->Get_Height(), cliprect.Y + cliprect.Height) - 1;
+			int left = MAX(0, cliprect.X);
+			int right = MIN(LogicalSurface->Get_Width(), cliprect.X + cliprect.Width) - 1;
+#else
 			int top = cliprect.Y;
 			int bottom = cliprect.Y + cliprect.Height;
 			int left = cliprect.X;
 			int right = cliprect.X + cliprect.Width;
+#endif
 
 			int xoff = point.X - WaveStartMiddle.X;
 			int yoff = point.Y - WaveStartMiddle.Y + TacticalRect.Y;

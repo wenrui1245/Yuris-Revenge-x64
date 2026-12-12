@@ -6,6 +6,9 @@
 
 #include "face.h"
 #include "techtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_prism.h"
+#endif
 
 #include "banim.hh"
 #include "bsize.hh"
@@ -264,7 +267,22 @@ class BuildingTypeClass : public TechnoTypeClass
 
 		bool Cloning;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AresDefence::Structure Fort;
+		TypeList<int> ExtraSupers;
 		AresFactories::Facility FactoryRules;
+		AresPrism::Config Prism;
+		struct FoundationData;
+		FoundationData *CustomFoundation = nullptr;
+		void Read_Foundation(CCINIClass const &art, char const *image, char const *id);
+		void Clear_Foundation();
+		HRESULT Load_Foundation(IStream *stream);
+		HRESULT Save_Foundation(IStream *stream) const;
+		void Foundation_CRC(CRCEngine &crc) const;
+		bool Same_Foundation(BuildingTypeClass const &other) const;
+		int Custom_Width() const;
+		int Custom_Height() const;
+		void Apply_Foundation_Cover(class MapClass &map, Cell origin, bool add) const;
+		DynamicVectorClass<Point2D> const &Foundation_Radar(double zoom) const;
 		void Detach(AbstractClass const *target, bool all = true) override;
 #endif
 

@@ -596,6 +596,21 @@ int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key, int mod
 		coord.Z = Map.Get_Height_GL(coord);
 		shadow = (Map.Is_Shrouded(coord) && MainWindow);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool right = (flags & (RIGHTPRESS | RIGHTRELEASE)) != 0;
+		if (!right && Map.IsTargettingMode != SUPER_NONE) {
+			// The minimap uses the same validation, cursor and selected slot as the battlefield.
+			if ((flags & LEFTUP) || (flags & LEFTRELEASE && !drag_select_aborted)) {
+				action = Map.What_Action(cell, object, !(flags & LEFTRELEASE));
+				if (flags & LEFTUP) Map.Mouse_Left_Up(cell, shadow, object, action, true);
+				if (flags & LEFTRELEASE && !drag_select_aborted)
+					Map.Mouse_Left_Release(coord, cell, object, action, true);
+			}
+			goto finish_input;
+		}
+		if (!right && CurrentObject.Count()) {
+			if (object) {
+#else
 		bool multi_missile = Map.IsTargettingMode == SUPER_MULTI_MISSILE;
 		bool iron_curtain = Map.IsTargettingMode == SUPER_IRON_CURTAIN;
 		bool lightning_storm = Map.IsTargettingMode == SUPER_LIGHTNING_STORM;
@@ -628,6 +643,7 @@ int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key, int mod
 			} else if (amer_para_drop) {
 				action = ACTION_AMER_PARA_DROP;
 			} else if (object) {
+#endif
 				action = Best_Selected_Object(NULL, object)->What_Action(object);
 			} else {
 				action = Best_Selected_Object(&cell, NULL)->What_Action(cell);
@@ -1573,6 +1589,9 @@ void RadarClass::Compute_Foundations(void)
 // FUNCTION: GAMEMD 0x00656580
 FOUNDATION_LIST const & RadarClass::Get_Foundation(BuildingTypeClass * btype)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (btype->CustomFoundation) return btype->Foundation_Radar(ZoomFactor);
+#endif
 	return(Foundation[btype->Size]);
 }
 

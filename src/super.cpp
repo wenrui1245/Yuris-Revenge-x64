@@ -10,6 +10,8 @@
 #include "geometry.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_drop.h"
+#include "game/ares_firestorm.h"
+#include "game/ares_sw.h"
 #endif
 #include "super.h"
 #include "_map.h"
@@ -97,6 +99,10 @@ void Init_006CAE00(void)
 // FUNCTION: GAMEMD 0x006CAEC0
 SuperClass::SuperClass(void) :
 	CustomChargeTime(-1),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ShotsFired(0), VirtualFrame(-1), VirtualLeft(0), NextAuto(0), NextDrain(0), DeliveryFrame(-1),
+	DeliveryX(0), DeliveryY(0), WasGranted(false), Firing(false),
+#endif
 	Class(NULL),
 	House(NULL),
 	Control(0),
@@ -120,6 +126,10 @@ SuperClass::SuperClass(void) :
 // FUNCTION: GAMEMD 0x006CAF90
 SuperClass::SuperClass(SuperWeaponTypeClass * type, HouseClass * owner) :
 	CustomChargeTime(-1),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ShotsFired(0), VirtualFrame(-1), VirtualLeft(0), NextAuto(0), NextDrain(0), DeliveryFrame(-1),
+	DeliveryX(0), DeliveryY(0), WasGranted(false), Firing(false),
+#endif
 	Class(type),
 	House(owner),
 	Control(0),
@@ -184,6 +194,9 @@ void SuperClass::CreateChronoAnim(Coord coords)
 bool SuperClass::SetOnHold(bool on)
 {
 	if (IsPresent && !IsOneTime && on != IsSuspended && NeedsBuilding) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (on) AresSW::Stop(*this);
+#endif
 		if (!on && !Class->IsManualControl) {
 			Control.Start();
 		} else {
@@ -198,6 +211,10 @@ bool SuperClass::SetOnHold(bool on)
 // FUNCTION: GAMEMD 0x006CB560
 bool SuperClass::Grant(bool oneTime, bool announce, bool onHold)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Class->UseChargeDrain && Class->SW.Shots >= 0 && ShotsFired >= Class->SW.Shots) return false;
+	if (!oneTime && !AresSW::Available(*this)) return false;
+#endif
 	if (!IsPresent) {
 		IsPresent = true;
 		IsOneTime = oneTime;
@@ -216,7 +233,19 @@ bool SuperClass::Grant(bool oneTime, bool announce, bool onHold)
 			charged = StopPreclickAnim(announce && !onHold);
 		}
 		if (onHold) SetOnHold(true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!WasGranted) AresSW::Notify(*this, AresSW::Detected);
+		if (IsOneTime || (!ShotsFired && Class->SW.Initial)) Forced_Charge(announce);
+		else if (Class->SW.Virtual && VirtualFrame >= 0 && !Class->UseChargeDrain) {
+			int left = VirtualLeft - (Frame - VirtualFrame);
+			if (left <= 0) Forced_Charge(announce);
+			else Control = left;
+		}
+		VirtualFrame = -1;
+		WasGranted = true;
+#else
 		if (IsOneTime) Forced_Charge(announce);
+#endif
 		return(charged);
 	}
 	return(false);
@@ -226,6 +255,16 @@ bool SuperClass::Grant(bool oneTime, bool announce, bool onHold)
 bool SuperClass::Lose(void)
 {
 	if (IsPresent) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Class->SW.Virtual && !IsOneTime && !Class->UseChargeDrain) {
+			VirtualFrame = Frame;
+			VirtualLeft = IsReady ? 0 : Control.Value();
+		}
+		if (ChargeDrainState == FIRESTORM_ON) {
+			IsOneTime = false;
+			AresSW::Stop(*this);
+		}
+#endif
 		IsReady = false;
 		IsPresent = false;
 		ShowTimers.Delete(this);
@@ -262,6 +301,10 @@ bool SuperClass::StopPreclickAnim(bool isPlayer)
 // FUNCTION: GAMEMD 0x006CB920
 bool SuperClass::Discharged(bool player, Cell const & cell)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool consumed = IsOneTime;
+	return AresSW::Fire(*this, cell, player) && consumed && !IsPresent;
+#else
 	if (Class->UseChargeDrain) {
 		if (House->Is_Human_Player()) {
 			if (ChargeDrainState == FIRESTORM_ON) {
@@ -295,16 +338,7 @@ bool SuperClass::Discharged(bool player, Cell const & cell)
 		return(false);
 	}
 	Launch(cell, player);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	for (int index = Houses.Count() - 1; index >= 0; --index) {
-		if (Houses[index] != NULL) Houses[index]->FUN_004FAF00(this, &cell);
-	}
-#endif
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!Class->PostClick && !Class->PreClick) IsReady = false;
-#else
 	if (!Class->PostClick) IsReady = false;
-#endif
 	if (IsOneTime) {
 		IsOneTime = false;
 		return(Lose());
@@ -319,21 +353,39 @@ bool SuperClass::Discharged(bool player, Cell const & cell)
 		StopPreclickAnim(player);
 	}
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006CBCA0
 bool SuperClass::AI(bool player)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (AresSW::Tick(*this)) return true;
+#endif
 	if (SpecialSoundDuration > 0) SpecialSoundDuration--;
 	if (SpecialSoundDuration == 0) {
 		SpecialSoundDuration = -1;
 		VocClass::PlayAt(Class->SpecialSound, *(Coord *)SpecialSoundLocation, NULL);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Animation && (unsigned(Map.IsTargettingMode) >= unsigned(House->SuperWeapon.Count()) ||
+		House->SuperWeapon[Map.IsTargettingMode]->Class->Type != SUPER_CHRONO_WARP)) {
+#else
 	if (Map.IsTargettingMode != 4 && Animation != NULL) {
+#endif
 		Animation->Invisible = true;
 		Animation->StartSoundAudioController.End();
 	}
 	if (IsPresent && (!IsReady || Class->UseChargeDrain) && !IsSuspended) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Class->UseChargeDrain) {
+			if (ChargeDrainState == READY) return false;
+			if (ChargeDrainState == FIRESTORM_ON && !Control.Value()) {
+				AresSW::Stop(*this);
+				return true;
+			}
+		}
+#endif
 		if (!Control.Is_Active()) {
 			if (OldStage != -1) {
 				OldStage = -1;
@@ -348,12 +400,20 @@ bool SuperClass::AI(bool player)
 					} else {
 						ChargeDrainState = READY;
 						IsReady = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (player) AresSW::Notify(*this, AresSW::Ready);
+#endif
 					}
 					return(true);
 				}
 				IsReady = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (player && !AresSW::Notify(*this, AresSW::Ready)) {
+					switch (Class->Type) {
+#else
 				if (player) {
 					switch (Class->Type) {
+#endif
 					case SUPER_MULTI_MISSILE:
 						VoxClass::Play("EVA_NuclearMissileReady");
 						break;
@@ -406,6 +466,13 @@ bool SuperClass::AI(bool player)
 int SuperClass::Anim_Stage(void) const
 {
 	if (IsPresent) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Class->UseChargeDrain) {
+			if (ChargeDrainState == READY || Charge_Time(this) <= 0) return ANIMATION_STAGES;
+			if (ChargeDrainState == FIRESTORM_ON)
+				return int(double(ANIMATION_STAGES) * Control.Value() / AresFirestorm::Duration(*this));
+		}
+#endif
 		int stage;
 		if (Class->UseChargeDrain) {
 			if (ChargeDrainState == FIRESTORM_ON) {
@@ -428,20 +495,38 @@ int SuperClass::Anim_Stage(void) const
 // FUNCTION: GAMEMD 0x006CC070
 void SuperClass::Impatient_Click(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AresSW::Notify(*this, !AresSW::Affordable(*this) ? AresSW::NoFunds :
+		Class->SW.UseAI && !AresSW::ConstraintsMet(*this) ? AresSW::CannotFire : AresSW::Impatient);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006CC080
 void SuperClass::Forced_Charge(bool player)
 {
 	if (IsPresent) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Class->UseChargeDrain) {
+			if (ChargeDrainState == FIRESTORM_ON) {
+				Control = AresFirestorm::Duration(*this);
+				return;
+			}
+			ChargeDrainState = READY;
+		}
+#endif
 		IsReady = true;
 		int time = (CustomChargeTime == -1) ? Class->RechargeTime : CustomChargeTime;
 		int remaining = time - int(time * 1.0f);
 		if (remaining == 0) IsReady = true;
 		Control.Start();
 		Control = remaining;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (player && !AresSW::Notify(*this, AresSW::Ready)) {
+			switch (Class->Type) {
+#else
 		if (player) {
 			switch (Class->Type) {
+#endif
 			case SUPER_MULTI_MISSILE:
 				VoxClass::Play("EVA_NuclearMissileReady");
 				break;
@@ -488,7 +573,19 @@ void SuperClass::SetCharge(int percentage)
 	if (IsPresent && percentage >= 0 && percentage <= 100) {
 		int time = (CustomChargeTime == -1) ? Class->RechargeTime : CustomChargeTime;
 		int remaining = time - int(time * (percentage * 0.01f));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Class->UseChargeDrain) {
+			if (ChargeDrainState == FIRESTORM_ON) {
+				Control = int(AresFirestorm::Duration(*this) * (percentage * 0.01));
+				if (!Control.Value()) AresSW::Stop(*this);
+				return;
+			}
+			ChargeDrainState = remaining == 0 ? READY : CHARGING;
+		}
+		IsReady = remaining == 0;
+#else
 		if (remaining == 0) IsReady = true;
+#endif
 		Control.Start();
 		Control = remaining;
 	}
@@ -525,6 +622,14 @@ bool SuperClass::Is_Powered(void) const
 // FUNCTION: GAMEMD 0x006CC2B0
 wchar_t const * SuperClass::NameReadiness(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int index = IsSuspended ? 0 : Class->UseChargeDrain && ChargeDrainState == FIRESTORM_ON ? 3 :
+		IsReady ? 1 : Class->UseChargeDrain && ChargeDrainState == CHARGING ? 2 : 4;
+	auto label = Class->SW.Overlay[index];
+	if (*label) return StringTable::LoadString(label, NULL, __FILE__, __LINE__);
+	if (index == 1 && Class->Type == SUPER_HUNTER_SEEKER)
+		return StringTable::LoadString("TXT_RELEASE", NULL, __FILE__, __LINE__);
+#endif
 	if (!IsSuspended) {
 		if (Class->UseChargeDrain) {
 			switch (ChargeDrainState) {
@@ -554,6 +659,14 @@ wchar_t const * SuperClass::NameReadiness(void) const
 // FUNCTION: GAMEMD 0x006CC360
 char SuperClass::CanFire(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!IsPresent || !AresSW::Affordable(*this) || (Class->SW.Auto && !Class->SW.Manual) ||
+		DeliveryFrame >= 0 || (ChargeDrainState == FIRESTORM_ON ? Class->SWUnstoppable :
+			(Class->SW.UseAI && !AresSW::ConstraintsMet(*this)))) return false;
+	if (Class->Type == SUPER_FIRESTORM) return IsPresent && !IsSuspended &&
+		((ChargeDrainState == READY && !House->FirestormDefenseActivated) ||
+		 (ChargeDrainState == FIRESTORM_ON && !Class->SWUnstoppable));
+#endif
 	if (!IsSuspended) {
 		if (Class->UseChargeDrain) {
 			bool b = ChargeDrainState != CHARGING;
@@ -1060,6 +1173,9 @@ HRESULT STDMETHODCALLTYPE SuperClass::Load(IStream * stream)
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
 		new (this) SuperClass(NoInitClass());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Firing = false;
+#endif
 		if (Animation != NULL) AnimPtrTracker.Add(this);
 		Swizzle_Pointer(&Class);
 		Swizzle_Pointer(&House);
@@ -1098,6 +1214,10 @@ void SuperClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsPresent);
 	crc(IsOneTime);
 	crc(IsReady);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(ShotsFired); crc(VirtualFrame); crc(VirtualLeft); crc(NextAuto); crc(NextDrain);
+	crc(DeliveryFrame); crc(DeliveryX); crc(DeliveryY); crc(WasGranted);
+#endif
 	crc(OldStage);
 	crc(ChargeDrainState);
 	crc(NeedsBuilding);
@@ -1111,6 +1231,12 @@ void SuperClass::Compute_CRC(CRCEngine & crc) const
 // FUNCTION: GAMEMD 0x006CE0B0
 void SuperClass::Reset(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->UseChargeDrain) {
+		AresSW::Stop(*this);
+		ChargeDrainState = CHARGING;
+	}
+#endif
 	DetachAnimation();
 	IsReady = false;
 	OldStage = -1;

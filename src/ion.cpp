@@ -50,6 +50,15 @@
 #include "cast.h"
 #include "lightstorm.h"
 #include "chronoscreen.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "super.h"
+#include "suprtype.h"
+#include "builtype.h"
+#include "_warhead.h"
+#include "warhead.h"
+#include "game/ares_powers.h"
+#include "game/ares_sw.h"
+#endif
 
 // SYNTHETIC: GAMEMD 0x00539350 SYMBOL
 // _$E2
@@ -130,8 +139,73 @@ DynamicVectorClass<AnimClass const *> LightningStorm::BoltsPresent;
 DSurface * DAT_00A9FA9C;
 
 // FUNCTION: GAMEMD 0x00539760
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+SuperWeaponTypeClass *PowerAt(int id)
+{
+    return id >= 0 && id < SuperWeaponTypes.Count() ? SuperWeaponTypes[id] : nullptr;
+}
+AresPowers::Config const &PowerSettings(int id)
+{
+    static const AresPowers::Config defaults;
+    auto type = PowerAt(id);
+    return type ? type->Powers : defaults;
+}
+bool StormText()
+{
+    int text = PowerSettings(AresPowers::StormIndex).PrintText;
+    return text < 0 ? Rule->LightningPrintText : text != 0;
+}
+SuperClass *PowerInstance(HouseClass *owner, int id)
+{
+    return owner && id >= 0 && id < owner->SuperWeapon.Count() ? owner->SuperWeapon[id] : nullptr;
+}
+void PowerSound(HouseClass *owner, int id, int fallback)
+{
+    if (auto sw = PowerInstance(owner, id)) AresSW::Notify(*sw, AresSW::Activate);
+    auto type = PowerAt(id);
+    int sound = type && type->ActivationSound != -2 ? type->ActivationSound : fallback;
+    if (sound < 0) return;
+    if (type && type->Type == SUPER_PSYCHIC_DOMINATOR)
+        VocClass::PlayIndexAtPos(sound, Map[PsyDom::Coords].Center_Coord(), 0);
+    else VocClass::PlayGlobal(sound, 1.0f, 0x2000);
+}
+bool PowerLight(int id, int ambient, int red, int green, int blue)
+{
+    auto type = PowerAt(id);
+    if (!type) return false;
+    auto const *light = type->SW.Light;
+    if (!light[0]) {
+        Scen->DesiredAmbientLight = Scen->AmbientLight;
+        FUN_0053AD00(-1, -1, -1, false);
+    } else {
+        Scen->DesiredAmbientLight = light[1] < 0 ? ambient : light[1];
+        // Both INI colors and scenario tints are percentages. The
+        // converter accepts thousandths.
+        FUN_0053AD00((light[2] < 0 ? red : light[2]) * 10, (light[3] < 0 ? green : light[3]) * 10,
+            (light[4] < 0 ? blue : light[4]) * 10, true);
+    }
+    return true;
+}
+AnimTypeClass const *PickEffect(TypeList<int> const &list, bool first = false)
+{
+    if (!list.Count()) return nullptr;
+    return AresPowers::Animation(list[first ? 0 : Scen->RandomNumber(0, list.Count() - 1)], nullptr);
+}
+int Frames(AnimClass const *anim)
+{
+    auto image = anim ? static_cast<SHPStruct const *>(anim->Class_Of()->Get_Image_Data()) : nullptr;
+    return image ? image->Count : 0;
+}
+}
+#endif
 void IonStormClass::Init(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AresPowers::StormIndex = AresPowers::DominatorIndex = AresPowers::FlashIndex = -1;
+	AresPowers::DominatorDelay = 0;
+	LightningStorm::TimeToEnd = false;
+#endif
 	PsyDom::Coords = CELL_NONE;
 	LightningStorm::Coords = CELL_NONE;
 	LightningStorm::Active = false;
@@ -161,6 +235,11 @@ void IonStormClass::Init(void)
 // FUNCTION: GAMEMD 0x00539890
 HRESULT IonStormClass::Save(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int powers[] = { AresPowers::StormIndex, AresPowers::DominatorIndex, AresPowers::FlashIndex, AresPowers::DominatorDelay };
+	ULONG size = 0;
+	if (FAILED(stream->Write(powers, sizeof(powers), &size)) || size != sizeof(powers)) return E_FAIL;
+#endif
 	int count;
 	AnimClass const * item;
 	HRESULT hr = stream->Write(&LightningStorm::Active, sizeof(LightningStorm::Active), NULL);
@@ -237,6 +316,15 @@ HRESULT IonStormClass::Save(IStream * stream)
 // FUNCTION: GAMEMD 0x00539AE0
 HRESULT IonStormClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int powers[4];
+	ULONG size = 0;
+	if (FAILED(stream->Read(powers, sizeof(powers), &size)) || size != sizeof(powers)) return E_FAIL;
+	AresPowers::StormIndex = powers[0];
+	AresPowers::DominatorIndex = powers[1];
+	AresPowers::FlashIndex = powers[2];
+	AresPowers::DominatorDelay = powers[3];
+#endif
 	int count;
 	AnimClass const * item;
 	HRESULT hr = stream->Read(&LightningStorm::Active, sizeof(LightningStorm::Active), NULL);
@@ -372,9 +460,20 @@ void IonStormClass::Ion_Storm_Begin(int duration, int deferment, Cell cell, Hous
 	LightningStorm::StartTime = ::Frame;
 	LightningStorm::Active = true;
 	for (int i = 0; i < Houses.Count(); i++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto &p = PowerSettings(AresPowers::StormIndex);
+		int relation = owner == Houses[i] ? 1 : owner && owner->Is_Ally(Houses[i]) ? 2 : 4;
+		if (p.OutageHouse & relation) {
+#else
 		if (LightningStorm::Owner == NULL || !LightningStorm::Owner->Is_Ally(Houses[i])) {
+#endif
 			if (!Houses[i]->IsDefeated && !Session.MultiplayerObserver) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				int outage = p.Outage < 0 ? Rule->LightningStormDuration : p.Outage;
+				if (outage > 0) Houses[i]->Create_Radar_Outage(outage);
+#else
 				Houses[i]->Create_Radar_Outage(duration);
+#endif
 			}
 		}
 	}
@@ -382,12 +481,19 @@ void IonStormClass::Ion_Storm_Begin(int duration, int deferment, Cell cell, Hous
 		PlayerPtr->RecalcRadar = true;
 	}
 	FUN_0053C280();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	PowerSound(owner, AresPowers::StormIndex, Rule->StormSound);
+	if (StormText()) {
+#else
 	if (Rule->LightningPrintText) {
+#endif
 		int scheme = 3;
 		if (PlayerPtr) {
 			scheme = PlayerPtr->Scheme;
 		}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		VocClass::PlayGlobal(Rule->StormSound, 1.0f, 0x2000);
+#endif
 		Session.Messages.Add_Message(NULL, 0, StringTable::LoadString("TXT_LIGHTNING_STORM", NULL, "D:\\ra2mdpost\\Ion.cpp", 0x213), scheme, TextPrintType(0x4046), 150, false);
 	}
 	Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
@@ -408,6 +514,9 @@ void FUN_0053A0B0(void)
 		LightningStorm::Active = false;
 		LightningStorm::Owner = NULL;
 		LightningStorm::Coords = CELL_NONE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AresPowers::StormIndex = -1;
+#endif
 		FUN_0053C280();
 	}
 }
@@ -447,12 +556,27 @@ bool HouseClass::IonSensitivesShouldBeOffline(void) const
 void IonStormClass::Lightning_Bolt(Cell cell)
 {
 	CellClass * cellptr = &Map[cell];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto &p = PowerSettings(AresPowers::StormIndex);
+	int zz = p.CloudHeight;
+	if (zz < 0) {
+		auto bolt = p.CustomLists & 4 ? PickEffect(p.Bolts, true) : Rule->WeatherConBolts.Count() ? Rule->WeatherConBolts[0] : nullptr;
+		auto data = bolt ? (short const *)bolt->Get_Image_Data() : nullptr;
+		zz = data ? Tactical::Pixel_To_Z_Lepton(data[2] / 2) : 1200;
+	}
+#else
 	int half = ((short const *)Rule->WeatherConBolts[0]->Get_Image_Data())[2] / 2;
 	int zz = Tactical::Pixel_To_Z_Lepton(half);
+#endif
 	int bheight = (cellptr->IsUnderBridge ? BRIDGE_LEPTON_HEIGHT : 0);
 	Coord coord(cell, zz + bheight + cellptr->Height * LEVEL_LEPTON_H);
 	if (coord != COORD_NONE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto type = p.CustomLists & 2 ? PickEffect(p.Clouds) : Rule->WeatherConClouds.Count() ? Rule->WeatherConClouds.Pick(Scen->RandomNumber) : nullptr;
+		if (!type) return;
+#else
 		AnimTypeClass const * type = Rule->WeatherConClouds.Pick(Scen->RandomNumber);
+#endif
 		AnimClass * anim = new AnimClass(type, coord, 0, 1, ShapeFlags_Type(0x600), 0, false);
 		LightningStorm::CloudsManifesting.Add(anim);
 		LightningStorm::CloudsPresent.Add(anim);
@@ -464,9 +588,19 @@ void __fastcall FUN_0053A300(Coord coord)
 {
 	CellClass &cellptr = Map[coord];
 	Coord center = Coord(cellptr.Cell_Coord());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto sw = PowerAt(AresPowers::StormIndex);
+	auto &p = PowerSettings(AresPowers::StormIndex);
+	auto type = p.CustomLists & 4 ? PickEffect(p.Bolts) : Rule->WeatherConBolts.Count() ? Rule->WeatherConBolts.Pick(Scen->RandomNumber) : nullptr;
+	if (type) {
+#else
 	AnimTypeClass const *type = Rule->WeatherConBolts.Pick(Scen->RandomNumber);
+#endif
 	AnimClass *bolt = new AnimClass(type, center, 0, 1, ShapeFlags_Type(0x600), 0, false);
 	LightningStorm::BoltsPresent.Add(bolt);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	}
+#endif
 
 	Cell cell = cellptr.CellID;
 	int level = cellptr.Height;
@@ -474,14 +608,30 @@ void __fastcall FUN_0053A300(Coord coord)
 	if (where == COORD_NONE) {
 		return;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (p.CustomLists & 1) {
+		if (p.Sounds.Count()) VocClass::PlayAt(p.Sounds[Scen->RandomNumber(0, p.Sounds.Count() - 1)], where, NULL);
+	} else
+#endif
 	if (Rule->LightningSounds.Count() > 0) {
 		int sound = Scen->RandomNumber();
 		VocClass::PlayAt(Rule->LightningSounds[(unsigned)sound % Rule->LightningSounds.Count()], where, NULL);
 	}
 	LandType land = cellptr.Land_Type();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int damage = sw && sw->SW.Damage != INT_MIN ? sw->SW.Damage : Rule->LightningDamage;
+	auto rod = cellptr.Cell_Building();
+	if (!p.IgnoreRod && rod && rod->Class->IsLightningRod) damage = int(damage * rod->Class->RodModifier);
+	auto warhead = sw && sw->SW.Warhead >= 0 && sw->SW.Warhead < Warheads.Count() ? Warheads[sw->SW.Warhead] : Rule->LightningWarhead;
+	if (!warhead) return;
+	auto anim = AresPowers::Animation(p.Explosion, Rule->WeatherConBoltExplosion);
+	if (p.Explosion == -2 && !anim) anim = Combat_Anim(damage, warhead, land, where);
+	if (anim) new AnimClass(anim, where, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(where), false);
+#else
 	int damage = Rule->LightningDamage;
 	AnimTypeClass const *anim = Combat_Anim(damage, Rule->LightningWarhead, land, where);
 	new AnimClass(anim, where, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(where), false);
+#endif
 
 	bool changed = false;
 	BuildingClass *building = cellptr.Cell_Building();
@@ -497,18 +647,32 @@ void __fastcall FUN_0053A300(Coord coord)
 			break;
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Combat_Lighting(where, damage, warhead, false, 0);
+	Explosion_Damage(where, damage, NULL, warhead, true, LightningStorm::Owner);
+#else
 	Combat_Lighting(where, damage, Rule->LightningWarhead, false, 0);
 	Explosion_Damage(where, damage, NULL, Rule->LightningWarhead, true, LightningStorm::Owner);
+#endif
 	if (building != cellptr.Cell_Building() || object != cellptr.Cell_Techno(Point2D(0, 0), false, NULL) ||
 	    cellptr.Height != level) {
 		changed = true;
 	}
 	if (!sheltered && changed) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int count = p.DebrisMax > 0 ? Random_Pick(MAX(0, MIN(p.DebrisMin, p.DebrisMax)), p.DebrisMax) : 0;
+		for (int index = 0; index < count; ++index) {
+			auto debris = p.CustomLists & 8 ? PickEffect(p.Debris) :
+				Rule->MetallicDebris.Count() ? Rule->MetallicDebris[Random_Pick(0, Rule->MetallicDebris.Count() - 1)] : nullptr;
+			if (debris) new AnimClass(debris, where, 0, 1, ShapeFlags_Type(0x600), 0, false);
+		}
+#else
 		int count = Random_Pick(2, 4);
 		for (int index = 0; index < count; index++) {
 			new AnimClass(Rule->MetallicDebris[Random_Pick(0, Rule->MetallicDebris.Count() - 1)], where, 0, 1,
 			              ShapeFlags_Type(0x600), 0, false);
 		}
+#endif
 	}
 }
 
@@ -532,7 +696,11 @@ void IonStormClass::AI(void)
 	if (LightningStorm::BoltsPresent.Count() > 0) {
 		for (i = LightningStorm::BoltsPresent.Count() - 1; i >= 0; i--) {
 			AnimClass const * anim = LightningStorm::BoltsPresent[i];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (anim->Animation.Fetch_Stage() >= Frames(anim) / 2) {
+#else
 			if (anim->Animation.Fetch_Stage() >= ((short const *)anim->Class_Of()->Get_Image_Data())[3] / 2) {
+#endif
 				LightningStorm::BoltsPresent.Delete_Index(i);
 			}
 		}
@@ -540,7 +708,11 @@ void IonStormClass::AI(void)
 
 	for (i = LightningStorm::CloudsManifesting.Count() - 1; i >= 0; i--) {
 		AnimClass const * anim = LightningStorm::CloudsManifesting[i];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (anim->Animation.Fetch_Stage() >= (Frames(anim) + 1) / 2 || Frames(anim) <= 1) {
+#else
 		if (anim->Animation.Fetch_Stage() > ((short const *)anim->Class_Of()->Get_Image_Data())[3] / 2) {
+#endif
 			FUN_0053A300(anim->Center_Coord());
 			LightningStorm::CloudsManifesting.Delete_Index(i);
 		}
@@ -549,7 +721,11 @@ void IonStormClass::AI(void)
 	if (LightningStorm::CloudsPresent.Count() > 0) {
 		for (i = LightningStorm::CloudsPresent.Count() - 1; i >= 0; i--) {
 			AnimClass const * anim = LightningStorm::CloudsPresent[i];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (anim->Animation.Fetch_Stage() >= Frames(anim) - 1) {
+#else
 			if (anim->Animation.Fetch_Stage() >= ((short const *)anim->Class_Of()->Get_Image_Data())[3] - 1) {
+#endif
 				LightningStorm::CloudsPresent.Delete_Index(i);
 			}
 		}
@@ -563,11 +739,28 @@ void IonStormClass::AI(void)
 			LightningStorm::TimeToEnd = true;
 			return;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto &p = PowerSettings(AresPowers::StormIndex);
+		int direct = p.HitDelay == INT_MIN ? Rule->LightningHitDelay : p.HitDelay;
+		if (direct > 0 && ::Frame % direct == 0) {
+#else
 		if (::Frame % Rule->LightningHitDelay == 0) {
+#endif
 			IonStormClass::Lightning_Bolt(LightningStorm::Coords);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int scatter = p.ScatterDelay == INT_MIN ? Rule->LightningScatterDelay : p.ScatterDelay;
+		if (scatter <= 0 || ::Frame % scatter || p.ScatterCount <= 0) return;
+		auto sw = PowerAt(AresPowers::StormIndex);
+		int separation = p.Separation == INT_MIN ? Rule->LightningSeparation : p.Separation;
+		float size = sw && sw->SW.Radius >= 0 ? sw->SW.Radius : float(Rule->LightningCellSpread);
+		int height = sw ? sw->SW.Height : 0;
+		for (int n = 0; n < p.ScatterCount; ++n) {
+			int spread = int(MIN(float(MAP_CELL_W), MAX(0.0f, size * 0.5f)));
+#else
 		if (::Frame % Rule->LightningScatterDelay == 0) {
 			int spread = Rule->LightningCellSpread >> 1;
+#endif
 			int lo = -spread;
 			int tries;
 			Cell target;
@@ -575,7 +768,28 @@ void IonStormClass::AI(void)
 			for (tries = 3; tries > 0; tries--) {
 				target = LightningStorm::Coords;
 				target.X += Scen->RandomNumber(lo, spread);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				int sy = height > 0 ? MIN(MAP_CELL_H, height / 2) : spread;
+				target.Y += Scen->RandomNumber(-sy, sy);
+				if (!Map.In_Radar(target) || !AresSW::InArea(LightningStorm::Coords, target,
+					height > 0 ? size : size * 0.5f, height)) continue;
+				if (!p.IgnoreRod) {
+					// Inspect the impact tile, then its cardinal and diagonal neighbours.
+					// A closer non-rod occupant prevents attraction to a farther rod.
+					static const Cell offsets[] = { Cell(0,0), Cell(0,-1), Cell(1,0), Cell(0,1), Cell(-1,0),
+						Cell(1,-1), Cell(1,1), Cell(-1,1), Cell(-1,-1) };
+					for (const auto &offset : offsets) {
+						Cell candidate = target + offset;
+						if (!Map.In_Radar(candidate)) continue;
+						auto object = Map[candidate].Cell_Techno(Point2D(0, 0), false, NULL);
+						if (!object) continue;
+						if (object->Fetch_RTTI() == RTTI_BUILDING && object->TClass->IsLightningRod) target = candidate;
+						break;
+					}
+				}
+#else
 				target.Y += Scen->RandomNumber(lo, spread);
+#endif
 				blocked = false;
 				for (i = 0; i < LightningStorm::CloudsPresent.Count(); i++) {
 					Cell cc = LightningStorm::CloudsPresent[i]->Center_Coord().As_Cell();
@@ -583,7 +797,11 @@ void IonStormClass::AI(void)
 					if (dx < 0) dx = -dx;
 					int dy = target.Y - cc.Y;
 					if (dy < 0) dy = -dy;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (dx + dy < separation) {
+#else
 					if (dx + dy < Rule->LightningSeparation) {
+#endif
 						blocked = true;
 						break;
 					}
@@ -600,7 +818,11 @@ void IonStormClass::AI(void)
 		LightningStorm::Deferment--;
 		if (LightningStorm::Deferment == 0) {
 			IonStormClass::Ion_Storm_Begin(LightningStorm::Duration, 0, LightningStorm::Coords, LightningStorm::Owner);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		} else if (LightningStorm::Deferment % 225 == 0 && StormText()) {
+#else
 		} else if (LightningStorm::Deferment % 225 == 0 && Rule->LightningPrintText) {
+#endif
 			int scheme = 3;
 			if (PlayerPtr) {
 				scheme = PlayerPtr->Scheme;
@@ -625,6 +847,9 @@ void FUN_0053AB70(void)
 	NukeFlash::Duration = 30;
 	NukeFlash::StartTime = Frame;
 	Scen->AmbientChangeTimer = 1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (PowerLight(AresPowers::FlashIndex, Scen->NukeAmbient, Scen->NukeLighting.RedTint, Scen->NukeLighting.GreenTint, Scen->NukeLighting.BlueTint)) return;
+#endif
 	Scen->DesiredAmbientLight = Scen->NukeAmbient;
 	FUN_0053AD00(NORMAL_LIGHT * Scen->NukeLighting.RedTint / 100, NORMAL_LIGHT * Scen->NukeLighting.GreenTint / 100, NORMAL_LIGHT * Scen->NukeLighting.BlueTint / 100, 1);
 	Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
@@ -685,6 +910,15 @@ void LightningStorm::PrintMessage(void)
 // FUNCTION: GAMEMD 0x0053AE50
 void __fastcall FUN_0053AE50(HouseClass * owner, Cell cell)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	PsyDom::Coords = cell;
+	PsyDom::Owner = owner;
+	auto &p = PowerSettings(AresPowers::DominatorIndex);
+	auto type = AresPowers::Animation(p.First, Rule->DominatorFirstAnim);
+	Coord coord = Map[cell].Center_Coord() + Coord(0, 0, p.FirstHeight);
+	PsyDom::Anim = type ? new AnimClass(type, coord, 0, 1, ShapeFlags_Type(0x600), 0, false) : nullptr;
+	PowerSound(owner, AresPowers::DominatorIndex, Rule->PsychicDominatorActivateSound);
+#else
 	if (Rule->DominatorFirstAnim == NULL || Rule->DominatorSecondAnim == NULL) {
 		return;
 	}
@@ -694,6 +928,7 @@ void __fastcall FUN_0053AE50(HouseClass * owner, Cell cell)
 	Coord coord = Map[PsyDom::Coords].Center_Coord();
 	coord.Z += 750;
 	PsyDom::Anim = new AnimClass(type, coord, 0, 1, ShapeFlags_Type(0x600), 0, false);
+#endif
 	PsyDom::Status = 1;
 	Scen->AmbientChangeTimer = 1;
 	FUN_0053C280();
@@ -704,6 +939,12 @@ void FUN_0053B080(void);
 // FUNCTION: GAMEMD 0x0053AF40
 void FUN_0053AF40(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (AresPowers::DominatorDelay > 0) {
+		if (--AresPowers::DominatorDelay == 0 && PsyDom::Owner) FUN_0053AE50(PsyDom::Owner, PsyDom::Coords);
+		return;
+	}
+#endif
 	AnimClass * anim;
 	AnimTypeClass * type;
 	switch (PsyDom::Status) {
@@ -717,8 +958,15 @@ void FUN_0053AF40(void)
 		case 2:
 			{
 			anim = PsyDom::Anim;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			int percentage = PowerSettings(AresPowers::DominatorIndex).Percentage;
+			if (percentage < 0) percentage = Rule->DominatorFireAtPercentage;
+			int count = Frames(anim);
+			if (!count || anim->Animation.Fetch_Stage() >= MIN(count - 1, count * MIN(percentage, 100) / 100)) {
+#else
 			float ratio = (float)anim->Animation.Fetch_Stage() / ((SHPStruct const *)PsyDom::Anim->Type->Get_Image_Data())->Get_Count();
 			if (ratio >= Rule->DominatorFireAtPercentage * 0.01) {
+#endif
 				PsyDom::Status = 3;
 				FUN_0053B080();
 			}
@@ -727,16 +975,24 @@ void FUN_0053AF40(void)
 
 		case 3:
 			anim = PsyDom::Anim;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!anim || Frames(anim) - anim->Animation.Fetch_Stage() <= 10) {
+#else
 			type = anim->Type;
 			if (((SHPStruct const *)type->Get_Image_Data())->Count - anim->Animation.Fetch_Stage() <= 10) {
+#endif
 				PsyDom::Status = 4;
 			}
 			break;
 
 		case 4:
 			anim = PsyDom::Anim;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!anim || Frames(anim) - anim->Animation.Fetch_Stage() <= 1) {
+#else
 			type = anim->Type;
 			if (((SHPStruct const *)type->Get_Image_Data())->Count - anim->Animation.Fetch_Stage() <= 1) {
+#endif
 				PsyDom::Status = 5;
 				PsyDom::Coords = CELL_NONE;
 				PsyDom::Anim = NULL;
@@ -747,6 +1003,9 @@ void FUN_0053AF40(void)
 		case 5:
 			if (Scen->DesiredAmbientLight == Scen->CurrentAmbientLight) {
 				PsyDom::Status = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				AresPowers::DominatorIndex = -1;
+#endif
 			}
 			break;
 	}
@@ -757,6 +1016,16 @@ done:;
 // FUNCTION: GAMEMD 0x0053B080
 void FUN_0053B080(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (auto sw = PowerInstance(PsyDom::Owner, AresPowers::DominatorIndex)) {
+		AresPowers::Dominate(*sw, PsyDom::Coords);
+		return;
+	}
+	if (!PsyDom::Owner || !Rule->DominatorSecondAnim) {
+		PsyDom::Anim = nullptr;
+		return;
+	}
+#endif
 	IonBlastClass * blast = new IonBlastClass(Map[PsyDom::Coords].Center_Coord());
 	blast->DisableIonBeam = 1;
 	AnimTypeClass const * type = Rule->DominatorSecondAnim;
@@ -806,6 +1075,9 @@ void FUN_0053B3F0(void)
 // FUNCTION: GAMEMD 0x0053B400
 bool PsyDom::Active(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (AresPowers::DominatorDelay > 0) return true;
+#endif
 	return PsyDom::Status ? true : false;
 }
 
@@ -1223,9 +1495,15 @@ void __fastcall FUN_0053C280(void)
 {
 	if (NukeFlash::Status != 1 && DAT_00A9FAB0 == 0) {
 		if (LightningStorm::Active) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (PowerLight(AresPowers::StormIndex, Scen->IonAmbientLight, Scen->IonLighting.RedTint, Scen->IonLighting.GreenTint, Scen->IonLighting.BlueTint)) return;
+#endif
 			Scen->DesiredAmbientLight = Scen->IonAmbientLight;
 			FUN_0053AD00(Scen->IonLighting.RedTint * 1000 / 100, Scen->IonLighting.GreenTint * 1000 / 100, Scen->IonLighting.BlueTint * 1000 / 100, true);
 		} else if (PsyDom::Status != 0 && PsyDom::Status != 5) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (PowerLight(AresPowers::DominatorIndex, Scen->DominatorAmbient, Scen->DominatorLighting.RedTint, Scen->DominatorLighting.GreenTint, Scen->DominatorLighting.BlueTint)) return;
+#endif
 			Scen->DesiredAmbientLight = Scen->DominatorAmbient;
 			FUN_0053AD00(Scen->DominatorLighting.RedTint * 1000 / 100, Scen->DominatorLighting.GreenTint * 1000 / 100, Scen->DominatorLighting.BlueTint * 1000 / 100, true);
 		} else {
@@ -1233,6 +1511,9 @@ void __fastcall FUN_0053C280(void)
 			FUN_0053AD00(-1, -1, -1, false);
 		}
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (PowerLight(AresPowers::FlashIndex, Scen->NukeAmbient, Scen->NukeLighting.RedTint, Scen->NukeLighting.GreenTint, Scen->NukeLighting.BlueTint)) return;
+#endif
 		Scen->DesiredAmbientLight = Scen->NukeAmbient;
 		FUN_0053AD00(Scen->NukeLighting.RedTint * 1000 / 100, Scen->NukeLighting.GreenTint * 1000 / 100, Scen->NukeLighting.BlueTint * 1000 / 100, true);
 	}

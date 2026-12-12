@@ -135,6 +135,14 @@ bool TeleportLocomotionClass::Clear_Arrival(Coord to, bool flag)
 		int overlay = Map[to].Overlay;
 		bool skip = false;
 		while (obj != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (obj->Is_Foot() && (!obj->Techno_Type_Class()->ShiftCrushable ||
+				(!Rule->ChronoInfantryCrush && LinkedTo->RTTI == RTTI_INFANTRY && obj->RTTI != RTTI_INFANTRY))) {
+				int damage = LinkedTo->Techno_Type_Class()->MaxStrength;
+				LinkedTo->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true, false, NULL);
+				return false;
+			}
+#endif
 			if (!obj->IsIronCurtained() && obj->RTTI == RTTI_INFANTRY && LinkedTo->RTTI == RTTI_INFANTRY) {
 				if (to == obj->Center_Coord()) {
 					int damage = obj->Techno_Type_Class()->MaxStrength;
@@ -207,7 +215,12 @@ void TeleportLocomotionClass::Check_Landing(Coord to)
 {
 	ObjectClass * obj = Map[to].Cell_Occupier();
 	while (obj != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (obj->IsIronCurtained() || (obj->Is_Foot() && (!obj->Techno_Type_Class()->ShiftCrushable ||
+				(!Rule->ChronoInfantryCrush && LinkedTo->RTTI == RTTI_INFANTRY && obj->RTTI != RTTI_INFANTRY)))) {
+#else
 		if (obj->IsIronCurtained()) {
+#endif
 			int damage = LinkedTo->Techno_Type_Class()->MaxStrength;
 			LinkedTo->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true, false, NULL);
 		}

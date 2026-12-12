@@ -460,7 +460,12 @@ void EventClass::Execute(void)
 			techno = Data.Target.Whom.As_Techno();
 			Planning_Clear_Techno(techno, NULL);
 			if (techno && techno->IsActive && techno->House->HeapID == ID) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (techno->Fetch_RTTI() == RTTI_BUILDING ||
+					((techno->Fetch_RTTI() == RTTI_UNIT || techno->Fetch_RTTI() == RTTI_AIRCRAFT) && techno->Can_Demolish())) {
+#else
 				if (techno->Fetch_RTTI() == RTTI_BUILDING || ((techno->Fetch_RTTI() == RTTI_UNIT || techno->Fetch_RTTI() == RTTI_AIRCRAFT) && Map[techno->Center_Coord()].Cell_Building() != NULL)) {
+#endif
 					techno->Sell_Back(-1);
 				}
 			}
@@ -548,6 +553,14 @@ void EventClass::Execute(void)
 					}
 				}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (Data.MegaMission.Mission == MISSION_ENTER && techno->Fetch_RTTI() == RTTI_BUILDING &&
+					static_cast<BuildingClass *>(techno)->Class->Fort.Trench[0]) {
+					if (object && object->Fetch_RTTI() == RTTI_BUILDING && techno->House->HeapID == ID)
+						AresDefence::Transfer(*static_cast<BuildingClass *>(techno), *static_cast<BuildingClass *>(object), true);
+					break;
+				}
+#endif
 				if (Data.MegaMission.Mission == MISSION_ENTER && techno->CurrentMission == MISSION_ENTER && techno->Is_Foot()) {
 					AbstractClass * target = Data.MegaMission.Destination.As_Abstract();
 					if (target != NULL && target->Fetch_RTTI() == RTTI_BUILDING && techno->FUN_0065AD30(0) == target) {

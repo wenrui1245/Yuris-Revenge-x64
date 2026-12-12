@@ -19,6 +19,9 @@ class UnitClass : public FootClass
 		UnitClass * FollowingMe;
 		HousesType Flagged;
 		bool IsFollowing;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int SeekerIndex, SeekerRetry;
+#endif
 		bool IsDumping;
 		bool IsHarvesting;
 		bool TerrainPalette;

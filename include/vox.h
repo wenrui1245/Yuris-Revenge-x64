@@ -5,6 +5,12 @@
 #pragma once
 
 #include "vox.hh"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <array>
+#include <vector>
+int EVA_Index(char const *name);
+void Set_EVA_Index(int index);
+#endif
 
 void Speak(VoxType voice, bool now=false);
 void Speak_AI(void);
@@ -55,6 +61,9 @@ class VoxClass
 		char Name[0x28];
 		float Volume;
 		char Files[3][9];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		std::vector<std::array<char, 9>> CustomFiles;
+#endif
 		int Priority;
 		int Type;
 		int State;

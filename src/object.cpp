@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_triggers.h"
+#endif
 #include "geometry.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_drop.h"
@@ -916,6 +919,11 @@ ResultType ObjectClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 		}
 
 		if (IsActive && (pretag_strength <= 0 || Strength > 0)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Tag && Strength < oldstrength)
+				AresTriggers::Damage(*this, source, killer, Strength <= 0);
+			if (!IsActive) return RESULT_ALREADY_DESTROYED;
+#endif
 
 			if (IsActive) {
 				HouseClass * source_house = NULL;

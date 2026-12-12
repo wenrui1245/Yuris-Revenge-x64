@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <vector>
+#endif
 #include "rect.h"
 #include "geometry.h"
 #include "display.h"
@@ -61,6 +64,10 @@
 #include "smudtype.h"
 #include "sidebar.h"
 #include "suprtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "super.h"
+#include "game/ares_sw.h"
+#endif
 #include "surface.h"
 #include "tactical.h"
 #include "tag.h"
@@ -203,6 +210,14 @@ void DisplayClass::Init_Clear(void)
 	PendingObject = 0;
 	PendingHouse = HOUSE_NONE;
 	CursorSize = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CurrentBuildingCopy = nullptr;
+	CurrentBuildingTypeCopy = nullptr;
+	CurrentBuildingOwnerArrayIndexCopy = HOUSE_NONE;
+	CurrentFoundationCopy_Data = nullptr;
+	CurrentFoundationCopy_CenterCell = CELL_NONE;
+	CurrentFoundationCopy_TopLeftOffset = Cell(0, 0);
+#endif
 	IsTargettingMode = SUPER_NONE;
 	IsRepairMode = false;
 	IsRubberBand = false;
@@ -291,6 +306,19 @@ void DisplayClass::Set_View_Dimensions(Rect const & dimensions)
 	DebugString("Set_View_Dimensions(exit)\n");
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Placement and the pending network order may have different lifetimes.
+static Cell const *Copy_Footprint(std::vector<Cell> &buffer, Cell const *list)
+{
+	if (list != buffer.data()) {
+		Cell const *end = list;
+		while (*end != REFRESH_EOL) ++end;
+		buffer.assign(list, end + 1);
+	}
+	return buffer.data();
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004A8BF0
 void DisplayClass::Set_Cursor_Shape(Cell const * list)
 {
@@ -300,10 +328,15 @@ void DisplayClass::Set_Cursor_Shape(Cell const * list)
 	ZoneOffset = CELL_NONE;
 
 	if (list) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		static std::vector<Cell> storage;
+		CursorSize = Copy_Footprint(storage, list);
+#else
 		static Cell _list[120];
 
 		memcpy(_list, list, sizeof(_list));
 		CursorSize = _list;
+#endif
 		Cell dim = Get_Occupy_Dimensions(CursorSize);
 		dim -= Cell(1,1);
 		ZoneOffset = -dim / 2;
@@ -324,10 +357,15 @@ void DisplayClass::FUN_004A8D50(Cell const * list)
 	CurrentFoundationCopy_TopLeftOffset = CELL_NONE;
 
 	if (list) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		static std::vector<Cell> storage;
+		CurrentFoundationCopy_Data = Copy_Footprint(storage, list);
+#else
 		static Cell _list[50];
 
 		memcpy(_list, list, sizeof(_list));
 		CurrentFoundationCopy_Data = _list;
+#endif
 		Cell dim = Get_Occupy_Dimensions(CurrentFoundationCopy_Data);
 		dim -= Cell(1,1);
 		CurrentFoundationCopy_TopLeftOffset = -dim / 2;
@@ -372,6 +410,9 @@ bool DisplayClass::Passes_Proximity_Check(ObjectTypeClass const * object, Houses
 			if (!footprint.Is_Point_Within(Point2D(newcell.X, newcell.Y))) {
 				BuildingClass * newbase = Map[newcell].Cell_Building();
 				if (newbase) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (newbase->DeliveryNoBase) continue;
+#endif
 					if (newbase->House->HeapID == house && newbase->Class->IsBase) {
 						retval = true;
 					}
@@ -397,6 +438,18 @@ bool DisplayClass::Passes_Shroud_Check(ObjectTypeClass const * object, HousesTyp
 	}
 
 	BuildingTypeClass const * building = static_cast<BuildingTypeClass const *>(object);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (building->CustomFoundation && !building->ToTile) {
+		for (; *list != REFRESH_EOL; ++list) {
+			Cell c = trycell + *list;
+			if (!Map.In_Radar(c)) return false;
+			Coord coord = c.As_Coord();
+			coord.Z = Map.Get_Height_GL(coord);
+			if (Map.Is_Shrouded(coord)) return false;
+		}
+		return true;
+	}
+#endif
 	Rect footprint(trycell.X, trycell.Y, building->Width(), building->Height());
 	int x = footprint.X;
 	if (x < footprint.X + footprint.Width) {
@@ -1298,6 +1351,33 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unsigned(IsTargettingMode) < unsigned(SuperWeaponTypes.Count())) {
+		auto const &type = *SuperWeaponTypes[IsTargettingMode];
+		bool blocked = action == ACTION_NO_FORCE_SHIELD;
+		if (MouseClass::Use_Custom(blocked ? type.SW.NoCursor : type.SW.Cursor, wsmall)) return;
+		// The new powers share a targeting action. Their stock cursors still differ.
+		if (blocked) {
+			MouseType cursor = MouseType(MOUSE_DISALLOWED);
+			if (type.Type == SUPER_FORCE_SHIELD) cursor = MouseType(MOUSE_NO_FORCE_SHIELD);
+			if (type.Type == SUPER_EMPULSE) cursor = MOUSE_CAN_ATTACK;
+			Set_Default_Mouse(cursor, wsmall);
+			return;
+		}
+		switch (type.Type) {
+			case SUPER_DROP_POD:
+				Set_Default_Mouse(MouseType(MOUSE_PARA_DROP), wsmall);
+				return;
+			case SUPER_UNIT_DELIVERY:
+			case SUPER_GENERIC_WARHEAD:
+			case SUPER_SONAR_PULSE:
+			case SUPER_EMPULSE:
+				Set_Default_Mouse(MOUSE_STAY_ATTACK, wsmall);
+				return;
+			default: break;
+		}
+	}
+#endif
 	ActionType waypoint_action = Action_To_Waypoint_Action(action, cell);
 
 	if (WaypointColor == RGBClass(0, 0, 0)) {
@@ -1713,6 +1793,27 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 		return;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// An action is a cursor, not a unique super weapon. Carry the selected
+	// slot through the normal event queue, including the second chrono click.
+	if (IsTargettingMode != SUPER_NONE) {
+		const auto slot = IsTargettingMode;
+		if (!PlayerPtr || unsigned(slot) >= unsigned(PlayerPtr->SuperWeapon.Count())) {
+			IsTargettingMode = SUPER_NONE;
+		} else if (Map.In_Radar(cell)) {
+			auto *sw = PlayerPtr->SuperWeapon[slot];
+			if (action == ACTION_NO_FORCE_SHIELD || action == ACTION_NONE || action != sw->Class->Action) {
+				AresSW::Notify(*sw, AresSW::CannotFire);
+			} else if (OutList.Add(EventClass(PlayerPtr->HeapID, EventClass::SPECIAL_PLACE, slot, cell))) {
+				IsTargettingMode = SUPER_NONE;
+				Set_Default_Mouse(MOUSE_NORMAL, wsmall);
+			}
+		}
+		IsTentative = false;
+		FUN_00731CF0();
+		return;
+	}
+#endif
 	int empty_band = 0;
 	if (IsRubberBand) {
 		TacticalMap->IsToRedraw = true;
@@ -1819,7 +1920,11 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 			OutList.Add(EventClass(PlayerPtr->HeapID, EventClass::REPAIR, TargetClass(object)));
 		} else if (action == ACTION_SELL_UNIT && object) {
 			RTTIType type = object->RTTI;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (IsSellMode && (type == RTTI_UNIT || type == RTTI_AIRCRAFT) && object->Can_Demolish()) {
+#else
 			if (type > RTTI_NONE && type <= RTTI_AIRCRAFT) {
+#endif
 				OutList.Add(EventClass(PlayerPtr->HeapID, EventClass::SELL, TargetClass(object)));
 			}
 		} else if (action == ACTION_SELL) {
@@ -1829,10 +1934,12 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 				OutList.Add(EventClass(PlayerPtr->HeapID, EventClass::SELLCELL, cell));
 			}
 		}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		SuperWeaponTypeClass * stype = SuperWeaponTypeClass::From_Action(action);
 		if (stype) {
 			OutList.Add(EventClass(PlayerPtr->HeapID, EventClass::SPECIAL_PLACE, stype->HeapID, cell));
 		}
+#endif
 	}
 done:
 	IsTentative = false;

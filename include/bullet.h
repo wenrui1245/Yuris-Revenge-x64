@@ -126,6 +126,9 @@ class BulletClass : public ObjectClass
 		bool SpawnNextAnim;
 
 		int Range;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int MissileIndex;
+#endif
 
 		static DynamicVectorClass<BulletClass *> Array;
 		static DynamicVectorClass<BulletClass *> ScalableBullets;

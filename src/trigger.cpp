@@ -185,14 +185,32 @@ bool TriggerClass::Should_Spring(TEventType event, ObjectClass * object, bool fo
 	}
 
 	bool all_sprung = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Class || !Class->House) return false;
+	const auto *owner = forced ? nullptr : HouseClass::FindByCountryIndex(Class->House->HeapID);
+	unsigned remembered = 0;
+#endif
 	if (!forced) {
 		TEventClass * tevent = Class->FirstEvent;
 		int index = 0;
 		while (tevent != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Is_Event_Tripped(index) || tevent->operator()(event, owner, object, Timer, persistent, source)) {
+#else
 			if (Is_Event_Tripped(index) || tevent->operator()(event, HouseClass::FindByCountryIndex((HousesType)Class->House->HeapID), object, Timer, persistent, source)) {
+#endif
 				if (tevent->Get_Event_House() != NULL) {
 					House = tevent->Get_Event_House();
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// Ares distinguishes remembered conditions from repeating tags.
+				if (tevent->Event >= 60 && tevent->Event <= 88) {
+					if (index < 32 && tevent->Is_To_Flag_As_Tripped()) {
+						Flag_Event_Tripped(index);
+						remembered |= 1u << index;
+					}
+				} else
+#endif
 				if (persistent) {
 					if (tevent->Is_Time_Based() && tevent->Is_To_Flag_As_Tripped()) {
 						Flag_Event_Tripped(index);
@@ -208,6 +226,15 @@ bool TriggerClass::Should_Spring(TEventType event, ObjectClass * object, bool fo
 
 	if (all_sprung && persistent) {
 		Reset_All_Timed_Events();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Start a fresh event chain on a repeating tag.
+		if (forced) {
+			int index = 0;
+			for (auto *e = Class->FirstEvent; e && index < 32; e = e->Next, ++index)
+				if (e->Event >= 60 && e->Event <= 88) remembered |= 1u << index;
+		}
+		IsTripped &= ~remembered;
+#endif
 	}
 
 	return(all_sprung);
@@ -264,19 +291,31 @@ void TriggerClass::Detach(AbstractClass const * target, bool all)
 // FUNCTION: GAMEMD 0x007266C0
 void TriggerClass::Flag_Event_Tripped(int event)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unsigned(event) < 32) IsTripped |= (1u << event);
+#else
 	IsTripped |= (1 << event);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x007266E0
 void TriggerClass::Flag_Event_Untripped(int event)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unsigned(event) < 32) IsTripped &= ~(1u << event);
+#else
 	IsTripped &= ~(1 << event);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00726700
 bool TriggerClass::Is_Event_Tripped(int event)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return unsigned(event) < 32 && (IsTripped & (1u << event)) != 0;
+#else
 	return((IsTripped & (1 << event)) != 0);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00726720

@@ -47,6 +47,9 @@
 #include "_surface.h"
 #include "_tactica.h"
 #include "building.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "techtype.h"
+#endif
 #include "cell.h"
 #include "dsurface.h"
 #include "fastmath.h"
@@ -97,6 +100,17 @@ BuildingLightClass::~BuildingLightClass(void)
 // FUNCTION: GAMEMD 0x00435BE0
 void BuildingLightClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Behavior || !Owner || !Owner->IsActive || Owner->IsInLimbo || Owner->Deactivated ||
+		Owner->IsBeingWarpedOut() || Owner->Cloak == CLOAKED || Owner->In_Which_Layer() == LAYER_UNDERGROUND ||
+		!Map.In_Radar(Owner->PositionCoord) || !Map.In_Radar(Get_Coord()) ||
+		Map.Is_Shrouded(Owner->PositionCoord) || Map.Is_Shrouded(Get_Coord())) return;
+	if (Owner->Fetch_RTTI() == RTTI_BUILDING) {
+		auto b = static_cast<BuildingClass *>(Owner);
+		if (!b->IsPowerOnline() || b->IsFogged) return;
+	}
+	auto const &settings = Owner->Techno_Type_Class()->Defence;
+#else
 	if (Behavior == 0 || Owner == 0 || Owner->Fetch_RTTI() != RTTI_BUILDING) {
 		return;
 	}
@@ -104,11 +118,17 @@ void BuildingLightClass::Draw_It(Point2D const & point, Rect const & cliprect) c
 	if (building == 0 || !building->IsActive || !building->IsPowerOnline() || building->IsFogged) {
 		return;
 	}
+#endif
 	if (Scen->Special.IsFogOfWar && Map.Is_Fogged(Get_Coord())) {
 		return;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	SpotLightClass light(Get_Coord(), 0x10, settings.Disable);
+	auto spotlight = &light;
+#else
 	SpotLightClass * spotlight = new SpotLightClass(Get_Coord(), 0x10);
+#endif
 
 	int planar_dist = Distance(Owner->Center_Coord());
 	int stage = Sweep_Stage();
@@ -122,7 +142,11 @@ void BuildingLightClass::Draw_It(Point2D const & point, Rect const & cliprect) c
 	}
 
 	spotlight->Draw_It();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (settings.StartHeight == 0) return;
+#else
 	delete spotlight;
+#endif
 
 	Coord here = Get_Coord();
 	Coord there = Owner->Center_Coord();
@@ -130,7 +154,11 @@ void BuildingLightClass::Draw_It(Point2D const & point, Rect const & cliprect) c
 	int distance = Distance(there);
 	int detection = Detection_Radius();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (distance <= 0 || distance < detection) {
+#else
 	if (distance < detection) {
+#endif
 		return;
 	}
 
@@ -153,14 +181,22 @@ void BuildingLightClass::Draw_It(Point2D const & point, Rect const & cliprect) c
 	Point2D caster_px;
 	TacticalMap->Coord_To_Pixel(arc1, arc1_px);
 	TacticalMap->Coord_To_Pixel(arc2, arc2_px);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	TacticalMap->Coord_To_Pixel(there + Coord(0, 0, settings.StartHeight), caster_px);
+#else
 	TacticalMap->Coord_To_Pixel(there + Coord(0, 0, 430), caster_px);
+#endif
 
 	arc1_px += TacticalRect.Top_Left();
 	arc2_px += TacticalRect.Top_Left();
 	caster_px += TacticalRect.Top_Left();
 	Point2D caster_px2 = caster_px;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int zstart = -Tactical::Z_Lepton_To_Pixel(there.Z + MAX(0, settings.StartHeight - 30));
+#else
 	int zstart = -Tactical::Z_Lepton_To_Pixel(there.Z + 400);
+#endif
 	int zend = -Tactical::Z_Lepton_To_Pixel((Get_Coord() + Coord(0, 0, 250)).Z);
 
 	if (Clip_Line_To_Rect(caster_px, arc1_px, TacticalRect)) {
@@ -181,6 +217,18 @@ void BuildingLightClass::AI()
 		return;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Owner->Fetch_RTTI() != RTTI_BUILDING) {
+		auto const &settings = Owner->Techno_Type_Class()->Defence;
+		auto dir = settings.Turret ? Owner->SecondaryFacing.Current() : Owner->PrimaryFacing.Current();
+		Coord spot = Move_Coord(Owner->PositionCoord, dir, settings.Distance);
+		if (!Map.In_Radar(spot)) spot = Owner->PositionCoord;
+		if (!Map.In_Radar(spot)) return;
+		spot.Z = Map.Get_Height_GL(spot);
+		Set_Coord(spot);
+		return;
+	}
+#endif
 	Coord coord;
 	ObjectClass * following;
 	switch (Behavior) {
@@ -262,6 +310,9 @@ void BuildingLightClass::AI()
 			}
 		}
 		Set_Behavior_Type(LIGHT_BEHAVIOR_SWEEP);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		coord = RotationTarget;
+#endif
 		break;
 	}
 
@@ -301,6 +352,10 @@ void BuildingLightClass::AI()
 			}
 
 			if (found) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				owner_building->Spring_Tag(TEventType(66), owner_building);
+				if (!owner_building->IsActive || !owner_building->Tag) return;
+#endif
 				owner_building->Tag->Spring(
 					TEVENT_ENEMY_IN_SPOTLIGHT,
 					owner_building,
@@ -362,7 +417,11 @@ void BuildingLightClass::Detach(AbstractClass const * target, bool all)
 	if (Target == target) {
 		Target = NULL;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (all && Owner == target) {
+#else
 	if (Owner == target) {
+#endif
 		Owner = NULL;
 	}
 }
@@ -370,7 +429,15 @@ void BuildingLightClass::Detach(AbstractClass const * target, bool all)
 // FUNCTION: GAMEMD 0x00436A40
 void BuildingLightClass::Init_Rotation_Arc(TechnoClass * owner)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto const &settings = owner->Techno_Type_Class()->Defence;
+	auto dir = owner->Fetch_RTTI() != RTTI_BUILDING && settings.Turret ?
+		owner->SecondaryFacing.Current() : owner->PrimaryFacing.Current();
+	Coord target = Move_Coord(owner->PositionCoord, dir, settings.Distance);
+	if (!Map.In_Radar(target)) target = owner->PositionCoord;
+#else
 	Coord target = Move_Coord(owner->PositionCoord, owner->PrimaryFacing.Current(), Rule->SpotlightLocationRadius);
+#endif
 	RotationTarget = target;
 
 	RotationPivot = Move_Coord(owner->PositionCoord, owner->PrimaryFacing.Current(), -Rule->SpotlightMovementRadius);
@@ -427,12 +494,22 @@ int BuildingLightClass::Detection_Radius(void) const
 int BuildingLightClass::Sweep_Stage(void) const
 {
 	int dist = Distance_To(Owner);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Owner->Fetch_RTTI() != RTTI_BUILDING) return 0;
+	int radius = Owner->Techno_Type_Class()->Defence.Distance;
+#else
 	int radius = Rule->SpotlightLocationRadius;
+#endif
 	if (dist < radius) {
 		return(0);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int step = (Rule->SpotlightMovementRadius - radius) / 10;
+	return step > 0 ? MIN(9, (dist - radius) / step) : 0;
+#else
 	return((dist - radius)
 		/ ((Rule->SpotlightMovementRadius - radius) / 10));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00436F40

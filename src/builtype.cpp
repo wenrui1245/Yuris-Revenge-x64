@@ -7,6 +7,9 @@
 #include "always.h"
 #include "geometry.h"
 #include "builtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_sw.h"
+#endif
 #include "_map.h"
 #include "_mixfile.h"
 #include "_rules.h"
@@ -424,7 +427,9 @@ BuildingTypeClass::BuildingTypeClass(NoInitClass const & x) :
 	BASECLASS(x),
 	BuildupData(NULL),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Fort(x), ExtraSupers(x),
 	FactoryRules(x),
+	Prism(x),
 #endif
 	BuildupFilename(x),
 	PowersUpBuilding(x)
@@ -434,6 +439,9 @@ BuildingTypeClass::BuildingTypeClass(NoInitClass const & x) :
 // FUNCTION: GAMEMD 0x0045E580
 BuildingTypeClass::~BuildingTypeClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Clear_Foundation();
+#endif
 	if (BuildupLoaded && BuildupData != NULL) {
 		delete (ShapeSet *)BuildupData;
 		BuildupData = NULL;
@@ -636,12 +644,18 @@ Cell const * BuildingTypeClass::Occupy_List(bool placement) const
 // FUNCTION: GAMEMD 0x0045EC90
 int BuildingTypeClass::Width(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (CustomFoundation) return Custom_Width();
+#endif
 	return(SizeWidth[Size]);
 }
 
 // FUNCTION: GAMEMD 0x0045ECA0
 int BuildingTypeClass::Height(bool bib) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (CustomFoundation) return Custom_Height() + (bib && IsBibbed);
+#endif
 	return(SizeHeight[Size] + ((bib && IsBibbed) ? 1 : 0));
 }
 
@@ -1196,7 +1210,10 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 		Bunker = ini.Get_Bool(IniName, "Bunker", Bunker);
 		Cloning = ini.Get_Bool(IniName, "Cloning", Cloning);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Fort.Read(ini, IniName);
+		AresSW::ReadProviders(ExtraSupers, ini, IniName);
 		FactoryRules.Read(ini, IniName);
+		Prism.Read(ini, IniName, GraphicName);
 #endif
 		Grinding = ini.Get_Bool(IniName, "Grinding", Grinding);
 		UnitAbsorb = ini.Get_Bool(IniName, "UnitAbsorb", UnitAbsorb);
@@ -1215,6 +1232,9 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 		IsLaserFencePost = ini.Get_Bool(IniName, "LaserFencePost", IsLaserFencePost);
 		IsLaserFence = ini.Get_Bool(IniName, "LaserFence", IsLaserFence);
 		IsFirestormWall = ini.Get_Bool(IniName, "FirestormWall", IsFirestormWall);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		IsFirestormWall = ini.Get_Bool(IniName, "Firestorm.Wall", IsFirestormWall);
+#endif
 		IsHospital = ini.Get_Bool(IniName, "Hospital", IsHospital);
 		IsArmory = ini.Get_Bool(IniName, "Armory", IsArmory);
 		IsGDIBarracks = ini.Get_Bool(IniName, "GDIBarracks", IsGDIBarracks);
@@ -1300,11 +1320,13 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 		IsAnimDelayedFire = ArtINI.Get_Bool(GraphicName, "IsAnimDelayedFire", IsAnimDelayedFire);
 		DelayedFireDelay = ArtINI.Get_Int(GraphicName, "DelayedFireDelay", DelayedFireDelay);
 		ToOverlay = TGet_Class(ArtINI, GraphicName, "ToOverlay", ToOverlay);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		Size = ArtINI.Get_BSizeType(GraphicName, "Foundation", Size);
 		BSizeType foundation = ArtINI.Get_BSizeType(IniName, "Foundation", Size);
 		if (foundation != 0) {
 			Size = foundation;
 		}
+#endif
 		MidPoint = ArtINI.Get_Int(GraphicName, "MidPoint", MidPoint);
 		DoorStages = ArtINI.Get_Int(GraphicName, "DoorStages", DoorStages);
 		IsDamagedDoor = ArtINI.Get_Bool(GraphicName, "DamagedDoor", IsDamagedDoor);
@@ -1329,9 +1351,11 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 		QueueingCell = ArtINI.Get_Point(GraphicName, "QueueingCell", Point2D(0, 0));
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Read_Dock(ArtINI, GraphicName);
-#endif
+		Read_Foundation(ArtINI, GraphicName, IniName);
+#else
 		OccupyList = OccupyLists[Size];
 		ExitList = ExitLists[Size];
+#endif
 		ArtINI.Get_String(GraphicName, "Buildup", "", key, 16);
 		if (strlen(key) != 0) {
 			strcpy(BuildupFilename, key);
@@ -1479,7 +1503,11 @@ bool BuildingTypeClass::Legal_Placement(Cell const & pos, HouseClass * house) co
 // FUNCTION: GAMEMD 0x00464AF0
 Point3D BuildingTypeClass::Lepton_Dimensions(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Point3D(Width() << 8, Height() << 8, ZHeight * LEVEL_LEPTON_H);
+#else
 	return(Point3D(SizeWidth[Size] << 8, SizeHeight[Size] << 8, ZHeight * LEVEL_LEPTON_H));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00464B30
@@ -1501,6 +1529,9 @@ void BuildingTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(ExtraPower);
 	crc(ExtraDrain);
 	crc(Size);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Foundation_CRC(crc);
+#endif
 	crc(ZHeight);
 	crc(OccupyHeight);
 	crc(MidPoint);
@@ -1530,7 +1561,11 @@ void BuildingTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsCanUnitRepair);
 	crc(IsCanUnitReload);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Fort.CRC(crc);
+	crc(ExtraSupers.Count());
+	for (int i = 0; i < ExtraSupers.Count(); ++i) crc(ExtraSupers[i]);
 	FactoryRules.CRC(crc);
+	Prism.CRC(crc);
 #endif
 	crc(Cloning);
 	crc(Grinding);
@@ -1601,10 +1636,19 @@ HRESULT STDMETHODCALLTYPE BuildingTypeClass::Load(IStream * stream)
 	Free_Under_Roof_Door_Anim();
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Fort.Occupiers.Words.Clear();
+	ExtraSupers.Clear();
+	Clear_Foundation();
 	FactoryRules.Types.Words.Clear();
 	FactoryRules.Ignore.Words.Clear();
+	Prism.Targets.Words.Clear();
 #endif
 	HRESULT result = TechnoTypeClass::Load(stream);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// The raw object image can contain pointers from the saving process.
+	CustomFoundation = nullptr;
+	OccupyList = ExitList = nullptr;
+#endif
 	if (FAILED(result)) {
 		return(result);
 	}
@@ -1612,7 +1656,13 @@ HRESULT STDMETHODCALLTYPE BuildingTypeClass::Load(IStream * stream)
 	{
 		new (this) BuildingTypeClass(NoInitClass());
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		new (&Fort.Occupiers) AresFactories::Mask();
+		new (&ExtraSupers) TypeList<int>();
+		if (FAILED(result = Fort.Occupiers.Words.Load(stream))) return result;
 		if (FAILED(result = FactoryRules.Load(stream))) return result;
+		if (FAILED(result = Prism.Load(stream))) return result;
+		if (FAILED(result = ExtraSupers.Load(stream))) return result;
+		if (FAILED(result = Load_Foundation(stream))) return result;
 #endif
 
 		int count;
@@ -1637,8 +1687,10 @@ HRESULT STDMETHODCALLTYPE BuildingTypeClass::Load(IStream * stream)
 	Fetch_Normal_Image();
 
 	ToTile = NULL;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	OccupyList = OccupyLists[Size];
 	ExitList = ExitLists[Size];
+#endif
 
 	Swizzle_Pointer(&ToOverlay);
 	Swizzle_Pointer(&FreeUnit);
@@ -1676,7 +1728,11 @@ HRESULT STDMETHODCALLTYPE BuildingTypeClass::Save(IStream * stream, BOOL cleardi
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (FAILED(result = Fort.Occupiers.Words.Save(stream))) return result;
 	if (FAILED(result = FactoryRules.Save(stream))) return result;
+	if (FAILED(result = Prism.Targets.Words.Save(stream))) return result;
+	if (FAILED(result = ExtraSupers.Save(stream))) return result;
+	if (FAILED(result = Save_Foundation(stream))) return result;
 #endif
 	int count = DockingOffsets.Length();
 	result = stream->Write(&count, sizeof(count), NULL);
@@ -1728,6 +1784,9 @@ void BuildingTypeClass::Post_Load_Game(void)
 // FUNCTION: GAMEMD 0x00465550
 Cell const * BuildingTypeClass::Exit_List(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (CustomFoundation) return ExitList;
+#endif
 	BSizeType size = Size;
 	if (size == BSIZE_33_REF) {
 		size = BSIZE_33;
@@ -1952,7 +2011,11 @@ bool BuildingTypeClass::FUN_00465D30(void) const
 // FUNCTION: GAMEMD 0x00465D40
 bool BuildingTypeClass::IsVehicle(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return UndeploysInto != nullptr && Width() == 1 && Height() == 1;
+#else
 	return(UndeploysInto != NULL && SizeWidth[Size] == 1 && SizeHeight[Size] == 1);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00465D70
@@ -2088,6 +2151,10 @@ void BuildingTypeClass::Read_AI_Counts(CCINIClass const &ini)
 void BuildingTypeClass::Detach(AbstractClass const *target, bool all)
 {
 	TechnoTypeClass::Detach(target, all);
-	if (all && target) FactoryRules.Detach(target);
+	if (all && target) {
+		FactoryRules.Detach(target);
+		Prism.Detach(target);
+		if (Fort.Occupiers.Any()) Fort.Occupiers.DetachType(*target);
+	}
 }
 #endif

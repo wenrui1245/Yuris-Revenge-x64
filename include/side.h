@@ -49,9 +49,13 @@ class SideClass : public AbstractTypeClass
 		};
 		Personnel Crew, Engineer, Technician, DefaultDisguise;
 		int SurvivorDivisor;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int HunterSeeker;
+#endif
 		TypeList<BuildingTypeClass const *> BaseDefenses;
 		TypeList<int> BaseDefenseCounts;
 		bool HasBaseDefenses, HasBaseDefenseCounts;
+		char EVATag[64];
 		AresDrop::Defaults Drop;
 
 		void Read_Defaults(CCINIClass const &ini);

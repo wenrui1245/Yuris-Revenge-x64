@@ -3,6 +3,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "building_index.h"
+#include "ares_firestorm.h"
 #include "ares_requirements.h"
 #include "building.h"
 #include "builtype.h"
@@ -20,8 +21,9 @@ struct Record {
     HouseClass* Owner = nullptr;
     std::array<int, BUILDING_UPGRADE_MAX> Upgrades{-1, -1, -1};
     AresRequirements::Provider Plans;
-    bool Academy = false, Cloner = false;
+    bool Academy = false, Cloner = false, Forwarder = false;
     int FactorySlot = -1;
+    bool FirestormWall = false;
     std::uint64_t Token = 0;
 };
 struct OwnerState {
@@ -29,9 +31,11 @@ struct OwnerState {
     std::vector<unsigned> Upgrades;
     std::array<std::map<std::uint64_t, BuildingClass*>, 8> Factories;
     std::map<std::uint64_t, BuildingClass*> Academies, Cloners;
+    std::map<std::uint64_t, BuildingClass*> Walls;
     std::unordered_set<BuildingClass const*> Buildings;
 };
 struct Index {
+    std::map<int, BuildingClass*> Forwarders;
     std::unordered_map<BuildingClass const*, Record> Buildings;
     std::unordered_map<HouseClass const*, OwnerState> Owners;
     std::uint64_t Sequence = 0;
@@ -69,17 +73,21 @@ void Adjust(OwnerState& state, Record const& record, bool add)
 }
 }
 
+std::map<int, BuildingClass*> const& Forwarders() { return State().Forwarders; }
+
 void Remove(BuildingClass const* building)
 {
     auto& index = State();
     auto record = index.Buildings.find(building);
     if (record == index.Buildings.end()) return;
+    if (record->second.Forwarder) index.Forwarders.erase(building->Fetch_ID());
     auto owner = index.Owners.find(record->second.Owner);
     if (owner != index.Owners.end()) {
         Adjust(owner->second, record->second, false);
         if (record->second.FactorySlot >= 0) owner->second.Factories[record->second.FactorySlot].erase(record->second.Token);
         if (record->second.Academy) owner->second.Academies.erase(record->second.Token);
         if (record->second.Cloner) owner->second.Cloners.erase(record->second.Token);
+        if (record->second.FirestormWall) owner->second.Walls.erase(record->second.Token);
         owner->second.Buildings.erase(building);
         if (owner->second.Buildings.empty()) index.Owners.erase(owner);
     }
@@ -98,6 +106,8 @@ void Synchronize(BuildingClass* building)
     next.Plans = AresRequirements::Source(*building, next.FactorySlot);
     next.Academy = building->Class->FactoryRules.IsAcademy();
     next.Cloner = AresFactories::IsCloner(*building->Class);
+    next.FirestormWall = building->Class->IsFirestormWall;
+    next.Forwarder = AresPrism::CanForward(*building->Class);
     bool upgraded = false;
     // Read only the installed slots when an upgrade or presence event changes them.
     for (int slot = 0; slot < BUILDING_UPGRADE_MAX && slot < building->UpgradeLevel; ++slot) {
@@ -106,12 +116,13 @@ void Synchronize(BuildingClass* building)
             if (id >= 0 && id < BuildingTypes.Count()) { next.Upgrades[slot] = id; upgraded = true; }
         }
     }
-    if (!next.Academy && !next.Cloner && next.FactorySlot < 0 && !upgraded && next.Plans.Country < 0) { Remove(building); return; }
+    if (!next.FirestormWall && !next.Academy && !next.Cloner && !next.Forwarder && next.FactorySlot < 0 && !upgraded && next.Plans.Country < 0) { Remove(building); return; }
     auto& index = State();
     auto previous = index.Buildings.find(building);
     if (previous != index.Buildings.end() && previous->second.Owner == next.Owner &&
         previous->second.Academy == next.Academy && previous->second.Cloner == next.Cloner &&
-        previous->second.FactorySlot == next.FactorySlot) {
+        previous->second.FirestormWall == next.FirestormWall &&
+        previous->second.Forwarder == next.Forwarder && previous->second.FactorySlot == next.FactorySlot) {
         if (previous->second.Upgrades == next.Upgrades && previous->second.Plans == next.Plans) return;
         auto& owner = index.Owners.at(next.Owner);
         Adjust(owner, previous->second, false);
@@ -123,9 +134,11 @@ void Synchronize(BuildingClass* building)
     Remove(building);
     auto& owner = index.Owners[next.Owner];
     Adjust(owner, next, true);
-    if (next.FactorySlot >= 0 || next.Academy || next.Cloner) next.Token = ++index.Sequence;
+    if (next.FirestormWall || next.FactorySlot >= 0 || next.Academy || next.Cloner) next.Token = ++index.Sequence;
+    if (next.FirestormWall) owner.Walls.emplace(next.Token, building);
     if (next.Academy) owner.Academies.emplace(next.Token, building);
     if (next.Cloner) owner.Cloners.emplace(next.Token, building);
+    if (next.Forwarder) index.Forwarders.emplace(building->Fetch_ID(), building);
     if (next.FactorySlot >= 0) {
         owner.Factories[next.FactorySlot].emplace(next.Token, building);
     }
@@ -165,23 +178,36 @@ Candidate NextProvider(HouseClass const* owner, bool academy, std::uint64_t afte
     return next == providers.end() ? Candidate{} : Candidate{next->second, next->first};
 }
 std::uint64_t LastToken() { return State().Sequence; }
+Candidate NextWall(HouseClass const* owner, std::uint64_t after)
+{
+    auto found = State().Owners.find(owner);
+    if (found == State().Owners.end()) return {};
+    auto const& walls = found->second.Walls;
+    auto next = walls.upper_bound(after);
+    return next == walls.end() ? Candidate{} : Candidate{next->second, next->first};
+}
 
 void Forget(HouseClass const* owner)
 {
+    AresFirestorm::Forget(owner);
     auto& index = State();
     auto found = index.Owners.find(owner);
     if (found == index.Owners.end()) return;
     // Drop only this owner's indexed records before its address can be reused.
-    for (auto* building : found->second.Buildings) index.Buildings.erase(building);
+    for (auto* building : found->second.Buildings) {
+        index.Forwarders.erase(building->Fetch_ID());
+        index.Buildings.erase(building);
+    }
     index.Owners.erase(found);
 }
-void Clear() { State().Buildings.clear(); State().Owners.clear(); State().Sequence = 0; }
+void Clear() { State().Forwarders.clear(); State().Buildings.clear(); State().Owners.clear(); State().Sequence = 0; AresFirestorm::Clear(); }
 void Rebuild()
 {
     Clear();
     // Restored objects contain the authoritative slots and owner-relative factory order.
     for (int house = 0; house < Houses.Count(); ++house) {
         if (auto* owner = Houses[house]) {
+            if (owner->FirestormDefenseActivated) AresFirestorm::Restore(owner);
             for (int n = 0; n < owner->Buildings.Count(); ++n) Synchronize(owner->Buildings[n]);
         }
     }

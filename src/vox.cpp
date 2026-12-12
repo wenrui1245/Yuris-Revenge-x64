@@ -19,6 +19,9 @@
 #include "ini.h"
 #include "vector.h"
 #include "vox.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <string>
+#endif
 #include "audplay.h"
 #include <objidl.h>
 #include <math.h>
@@ -81,6 +84,20 @@ int DAT_00B1D4BC;
 int DAT_00B1D4C0;
 VoxClass * DAT_00B1D4C4;
 int DAT_00B1D4C8;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static std::vector<std::string> ExtraVoices;
+
+int EVA_Index(char const *name)
+{
+	if (!name || !*name || !stricmp(name, "none") || !stricmp(name, "<none>")) return -1;
+	if (!stricmp(name, "Allied")) return 0;
+	if (!stricmp(name, "Russian")) return 1;
+	if (!stricmp(name, "Yuri")) return 2;
+	for (int i = 0; i < int(ExtraVoices.size()); ++i)
+		if (!stricmp(name, ExtraVoices[i].c_str())) return i + 3;
+	return -1;
+}
+#endif
 AudioStreamer * DAT_00B1D4CC;
 unsigned __int64 DAT_00B1D4D0;
 int DAT_00B1D3B8;
@@ -187,6 +204,9 @@ void VoxClass::PlayIndex(int index, int a, int b)
 	if (DAT_00B1D4CC && index >= 0 && index < VoxArray.Count() && !DAT_00B1D3D8) {
 		VoxClass * vox = VoxArray[index];
 		if (vox != DAT_00B1D4C4) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!*vox->GetFilename()) return;
+#endif
 			if (a == -1) {
 				a = vox->Type;
 			}
@@ -353,6 +373,9 @@ void Speak_AI(void)
 	if (vox) {
 		vox->State = 2;
 		char name[256];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!*vox->GetFilename()) return;
+#endif
 		strcpy(name, vox->GetFilename());
 		strcat(name, ".WAV");
 		if (AudioStreamerPlayWAV(DAT_00B1D4CC, name, 1)) {
@@ -574,6 +597,14 @@ bool VoxClass::LoadFromINI(INIClass & ini)
 		ini.Get_String(Name, "Allied", DAT_00889F64, buffer, sizeof(buffer));
 		strncpy(Files[2], buffer, 9);
 		Files[2][8] = '\0';
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		CustomFiles.resize(ExtraVoices.size());
+		for (size_t i = 0; i < ExtraVoices.size(); ++i) {
+			auto &file = CustomFiles[i];
+			ini.Get_String(Name, ExtraVoices[i].c_str(), "", file.data(), int(file.size()));
+			file.back() = 0;
+		}
+#endif
 		return true;
 	}
 	return false;
@@ -589,6 +620,16 @@ static int FindVoxChecked(char const * name)
 void __fastcall FUN_00753000(INIClass & ini)
 {
 	char const * const SECTION = "DialogList";
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ExtraVoices.clear();
+	const int countTypes = ini.Entry_Count("EVATypes");
+	for (int i = 0; i < countTypes; ++i) {
+		char name[64];
+		if (ini.Get_String("EVATypes", ini.Get_Entry("EVATypes", i), "", name, sizeof(name)) &&
+			*name && stricmp(name, "none") && stricmp(name, "<none>") && EVA_Index(name) < 0)
+			ExtraVoices.emplace_back(name);
+	}
+#endif
 
 	if (ini.Is_Present(SECTION)) {
 		int count = ini.Entry_Count(SECTION);
@@ -611,6 +652,10 @@ void __fastcall FUN_00753000(INIClass & ini)
 // FUNCTION: GAMEMD 0x007531A0
 void Speech_Free_All(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ExtraVoices.clear();
+	DAT_00B1D4C8 = 0;
+#endif
 	if (DAT_00B1D4C4) {
 		DAT_00B1D4C4->State = 2;
 		DAT_00B1D4C4 = NULL;
@@ -674,6 +719,13 @@ int __fastcall FUN_00753350(VoxClass * vox)
 // FUNCTION: GAMEMD 0x00753380
 char const * VoxClass::GetFilename(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DAT_00B1D4C8 < 0) return "";
+	if (DAT_00B1D4C8 >= 3) {
+		const auto slot = size_t(DAT_00B1D4C8 - 3);
+		return slot < CustomFiles.size() ? CustomFiles[slot].data() : "";
+	}
+#endif
 	if (DAT_00B1D4C8 == 0) {
 		return Files[2];
 	}
@@ -694,6 +746,9 @@ HRESULT __fastcall Speech_Save(IStream * stream)
 {
 	unsigned tag = 0x566f7853;
 	HRESULT hr = stream->Write(&tag, 4, NULL);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (hr != S_OK || stream->Write(&DAT_00B1D4C8, sizeof(int), nullptr) != S_OK) return STG_E_WRITEFAULT;
+#endif
 	if (hr >= 0) {
 		tag = 0x566f7845;
 		hr = stream->Write(&tag, 4, NULL);
@@ -717,6 +772,11 @@ HRESULT __fastcall Speech_Load(IStream * stream)
 	Flush_Speech();
 	HRESULT hr = stream->Read(&tag, 4, NULL);
 	if (hr >= 0 && tag == 0x566f7853) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int voice;
+		if (stream->Read(&voice, sizeof(voice), nullptr) != S_OK) return STG_E_READFAULT;
+		Set_EVA_Index(voice);
+#endif
 		hr = stream->Read(&tag, 4, NULL);
 		while (hr >= 0) {
 			if (tag == 0x566f7845) {
@@ -742,10 +802,14 @@ HRESULT __fastcall Speech_Load(IStream * stream)
 // FUNCTION: GAMEMD 0x007534E0
 void Set_EVA_Index(int index = 0)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (index < 0) index = -1;
+#else
 	if (index == -1) {
 		Set_EVA_Index();
 		return;
 	}
+#endif
 	DAT_00B1D4C8 = index;
 }
 

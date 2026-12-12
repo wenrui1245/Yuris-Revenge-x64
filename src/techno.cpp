@@ -37,6 +37,9 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #include "bound.h"
 #include "bsurface.h"
 #include "building.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "blight.h"
+#endif
 #include "capmgr.h"
 #include "builtype.h"
 #include "bullet.h"
@@ -180,6 +183,7 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	DeployAnim(NULL),
 	InAir(false),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	MobileLight(nullptr),
 	InitialPayloadApplied(false),
 	CrateCloakable(false),
 #endif
@@ -1370,6 +1374,9 @@ void TechnoClass::Draw_Pre_Render(Point2D const & point, Rect const & cliprect) 
 // FUNCTION: GAMEMD 0x006F64A0
 void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect, bool sensed_underground) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Fetch_RTTI() == RTTI_BUILDING && static_cast<BuildingClass const*>(this)->Class->IsFirestormWall) return;
+#endif
 	if (RTTI == RTTI_BUILDING) {
 		Get_Height_AGL();
 
@@ -1485,6 +1492,12 @@ void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect,
 bool TechnoClass::Limbo(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (MobileLight) {
+		MobileLight->Delete_Me();
+		MobileLight = nullptr;
+	}
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!IsInLimbo && Effects.Head) Effects.Hide(true);
 #endif
 	if (!IsInLimbo && TClass != NULL) {
@@ -1570,6 +1583,7 @@ bool TechnoClass::Unlimbo(Coord const & coord, Dir256 dir)
 		}
 		SightIncrease = Get_Sight_Bonus(coord);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (TClass->Defence.HasSpotlight) AresDefence::SyncLight(*this);
 		if (!InitialPayloadApplied) TClass->InitialPayload.Apply(*this);
 #endif
 		if (!Map.In_Local_Radar(coord.As_Cell())) {
@@ -3646,9 +3660,7 @@ void TechnoClass::Assign_Target(AbstractClass * target)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (RTTI == RTTI_BUILDING) {
 		BuildingClass * building = static_cast<BuildingClass *>(this);
-		if (building->Class == Rule->PrismType || building->SupportingPrisms != 0) building->Count_Prism_Support(true);
-		building->SupportingPrisms = 0;
-		building->PrismSupportTarget = NULL;
+		if (!building->PrismSupportTarget && building->Prism.Root) AresPrism::Cancel(*building);
 	}
 #endif
 	if (Airstrike != NULL && Airstrike->Owner == this) {
@@ -4488,6 +4500,12 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 
 				if (weapon->IsLaser) {
 					if (Fetch_RTTI() == RTTI_BUILDING) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						auto &tower = *static_cast<BuildingClass *>(this);
+						WeaponTypeClass * turret_weapon = tower.Prism.Root ? weapon : GetTurretWeapon()->Weapon;
+						LaserDrawClass * laser = CreateLaser(target, which, turret_weapon, COORD_NONE);
+						if (laser && tower.Prism.Root) AresPrism::StyleLaser(*laser, tower, turret_weapon);
+#else
 						WeaponTypeClass * turret_weapon = GetTurretWeapon()->Weapon;
 						LaserDrawClass * laser = CreateLaser(target, which, turret_weapon, COORD_NONE);
 						if (laser != NULL && ((BuildingClass *)this)->Class == Rule->PrismType) {
@@ -4497,13 +4515,15 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 								laser->Thickness = 5;
 							}
 						}
+#endif
 					} else {
 						LaserDrawClass * laser = CreateLaser(target, which, weapon, COORD_NONE);
 						if (laser != NULL && weapon->IsHouseColor) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-							if (weapon->Effects.LaserThickness < 0)
-#endif
+							if (weapon->Effects.LaserThickness < 0) laser->Thickness = 2;
+#else
 							laser->Thickness = 2;
+#endif
 						}
 					}
 				} else if (weapon->IsElectricBolt) {
@@ -7141,6 +7161,9 @@ static inline void Stop_Drain(TechnoClass * drainer)
 void TechnoClass::Detach(AbstractClass const * target, bool all)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (all && MobileLight == target) MobileLight = nullptr;
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (all && Effects.Head) Effects.Expired(target);
 #endif
 	BASECLASS::Detach(target, all);
@@ -8890,6 +8913,9 @@ HRESULT STDMETHODCALLTYPE TechnoClass::Load(IStream * stream)
 		Swizzle_Pointer(&ArchivedTarget);
 		Swizzle_Pointer(&QueueUpToEnter);
 		Swizzle_Pointer(&TarCom);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&MobileLight);
+#endif
 		Swizzle_Pointer(&SuspendedTarCom);
 		Swizzle_Pointer(&CaptureManager);
 		Swizzle_Pointer(&OldTeam);
@@ -9685,14 +9711,25 @@ bool TechnoClass::FUN_0070DCE0(void) const
 // FUNCTION: GAMEMD 0x0070DCF0
 int TechnoClass::FUN_0070DCF0(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto const *type = TClass;
+	if (type && type->PassengerTurret && type->TurretCount > 0)
+		return MIN(type->TurretCount - 1, Cargo.How_Many());
+#endif
 	return(CurrentTurretNumber);
 }
 
 // FUNCTION: GAMEMD 0x0070DD00
 int TechnoClass::FUN_0070DD00(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int turret = FUN_0070DCF0();
+	int changed = turret != unknown_int_128;
+	unknown_int_128 = turret;
+#else
 	int changed = CurrentTurretNumber != unknown_int_128;
 	unknown_int_128 = CurrentTurretNumber;
+#endif
 	return(changed);
 }
 

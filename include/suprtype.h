@@ -10,6 +10,11 @@
 #include "overlay.hh"
 #include "super.hh"
 #include "vox.hh"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_sw.h"
+#include "game/ares_powers.h"
+#include "game/ares_delivery.h"
+#endif
 
 class BuildingTypeClass;
 class SuperWeaponTypeClass;
@@ -53,6 +58,12 @@ class SuperWeaponTypeClass : public AbstractTypeClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		int SpyPlaneCount;
 		int ActivationSound;
+		double SWChargeToDrainRatio;
+		bool SWUnstoppable;
+		AresSW::Config SW;
+		AresPowers::Config Powers;
+		AresDelivery::Config Delivery;
+		void Detach(AbstractClass const *target, bool all) override;
 #endif
 		SuperWeaponType Type;
 		ShapeSet const * CameoData;

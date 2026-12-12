@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 Yuri's Revenge x64 contributors
+static void DefenceChecks(RulesClass &rules)
+{
+    using namespace AresDefence;
+    HouseTypeClass nation("FORT_N");
+    HouseClass owner(&nation), enemy(&nation);
+    VehicleOrder truck("FORT_TRUCK");
+    Product vehicle(truck, owner, RTTI_UNIT);
+    BuildingTypeClass pad("FORT_PAD"), ruin("FORT_RUIN");
+    InfantryTypeClass guard("FORT_GUARD"), wrong("FORT_OTHER");
+    BulletTypeClass round("FORT_SHELL");
+    CCINIClass ini;
+    auto unsellable = rules.UnitsUnsellable;
+    rules.UnitsUnsellable = false;
+    pad.IsCanUnitRepair = true;
+    Check(CanSell(vehicle, pad), "unit sale inherits UnitRepair");
+    rules.UnitsUnsellable = true;
+    Check(!CanSell(vehicle, pad), "global default blocks a sale on an ordinary depot");
+    ini.Put_String(truck.Name(), "Unsellable", "no");
+    ini.Put_String(truck.Name(), "HasSpotlight", "yes");
+    ini.Put_String(truck.Name(), "Spotlight.AttachedTo", "turret");
+    ini.Put_Int(truck.Name(), "Spotlight.StartHeight", 300);
+    ini.Put_Int(truck.Name(), "Spotlight.Distance", 700);
+    ini.Put_String(truck.Name(), "Spotlight.DisableBlue", "yes");
+    truck.Defence.Read(ini, truck.Name());
+    Check(CanSell(vehicle, pad) && truck.Defence.HasSpotlight && truck.Defence.Turret &&
+        truck.Defence.StartHeight == 300 && truck.Defence.Distance == 700 && truck.Defence.Disable == 8,
+        "unit overrides sale default and spotlight settings");
+    ini.Put_String(pad.Name(), "UnitSell", "no");
+    ini.Put_String(pad.Name(), "EngineerRepairable", "no");
+    ini.Put_String(pad.Name(), "Bunker.Raidable", "yes");
+    ini.Put_String(pad.Name(), "IsPassable", "yes");
+    ini.Put_String(pad.Name(), "CanBeOccupiedBy", guard.Name());
+    ini.Put_String(pad.Name(), "IsTrench", "Line");
+    ini.Put_String(pad.Name(), "UC.PassThrough", "1%");
+    ini.Put_String(pad.Name(), "UC.DamageMultiplier", "150%");
+    ini.Put_String(pad.Name(), "Rubble.Destroyed", ruin.Name());
+    ini.Put_Int(pad.Name(), "SolidHeight", 2);
+    ini.Put_String(ruin.Name(), "Rubble.Intact", pad.Name());
+    pad.Fort.Read(ini, pad.Name());
+    ruin.Fort.Read(ini, ruin.Name());
+    pad.IsRepairable = true;
+    Check(!CanSell(vehicle, pad) && !Repairable(pad) && pad.Fort.Passable,
+        "depot sale and engineer repairs can be disabled independently");
+    pad.Fort.UnitSell = 1;
+    pad.IsCanUnitRepair = false;
+    Check(CanSell(vehicle, pad), "a nonrepairing dock may allow sales");
+    vehicle.BunkerLinkedItem = &vehicle;
+    Check(!CanSell(vehicle, pad), "tank bunker link cannot become a dock sale");
+    vehicle.BunkerLinkedItem = nullptr;
+    rules.UnitsUnsellable = unsellable;
+    ruin.IsCaptureable = false;
+    ruin.CanBeOccupied = false;
+    ruin.MaxPassengers = 0;
+    Check(ValidRubble(pad) && pad.Fort.Destroyed.Type == ruin.HeapID && ruin.Fort.Intact.Type == pad.HeapID &&
+        ruin.Fort.Intact.Health(50) == 1 && pad.Fort.Destroyed.Health(400) == 400, "rubble pair and minimum restoration health");
+    ruin.Fort.Destroyed.Type = pad.HeapID;
+    Check(!ValidRubble(pad), "cyclic destruction chains are rejected at rules load");
+    ruin.Fort.Destroyed.Remove = true;
+    ruin.Fort.Intact.Strength = -75;
+    Check(ValidRubble(pad) && ruin.Fort.Intact.Health(120) == 90, "explicit removal breaks chain and percent health scales");
+    ruin.IsCaptureable = true;
+    Check(!ValidRubble(pad), "capturable rubble rejected");
+    ini.Put_String(round.Name(), "SubjectToBuildings", "yes");
+    ini.Put_String(round.Name(), "SubjectToTrenches", "no");
+    ini.Put_Int(round.Name(), "SolidLevel", 2);
+    Check(round.Read_INI(ini) && round.SubjectToBuildings && !round.SubjectToTrenches &&
+        round.SolidLevel == 2 && pad.Fort.SolidLevel == 1, "projectile opt-in, trench override and solidity levels");
+
+    // Stub only world-side notifications. Use the actual permission, order and transfer logic.
+    struct Site final : BuildingClass {
+        using BuildingClass::BuildingClass;
+        Coord Center_Coord() const override { return PositionCoord; }
+        CellClass *Get_Cell_Ptr() const override { return nullptr; }
+        bool Mark(MarkType) override { return true; }
+        bool Captured(HouseClass *next, bool) override { House = next; return true; }
+    };
+    struct Soldier final : InfantryClass {
+        Soldier() : InfantryClass(nullptr, nullptr) {}
+        ~Soldier() override { Class = nullptr; House = nullptr; }
+        int Taken = 0;
+        ResultType Take_Damage(int &amount, int, WarheadTypeClass const *, TechnoClass *, bool forced, bool, HouseClass *) override {
+            Taken = amount;
+            return forced ? RESULT_DESTROYED : RESULT_NONE;
+        }
+    } man;
+    guard.Occupier = wrong.Occupier = true;
+    man.Class = &guard;
+    man.House = &owner;
+    man.Strength = 75;
+    pad.MaxStrength = 100;
+    pad.CanBeOccupied = true;
+    pad.MaxNumberOccupants = 1;
+    Site a(&pad, &owner), b(&pad, &enemy);
+    auto local = Map.LocalRect, play = Map.PlayRect;
+    Map.LocalRect = Map.PlayRect = Rect(0, 0, 10, 10);
+    const int old = Map.Array.Length();
+    if (old < MAP_CELL_TOTAL) Map.Array.Resize(MAP_CELL_TOTAL);
+    for (int i = old; i < MAP_CELL_TOTAL; ++i) Map.Array[i] = nullptr;
+    CellClass left, middle, right;
+    auto place = [&](Site &site, CellClass &cell, int x) {
+        cell.CellID = Cell(x, 8);
+        site.Position = Coord(cell.CellID);
+        site.IsInLimbo = false;
+        site.IsActive = true;
+        site.Strength = 100;
+        site.CurrentMission = MISSION_GUARD;
+        cell.OccupierPtr = &site;
+        auto &slot = Map.Array[x + 8 * MAP_CELL_H];
+        auto prior = slot;
+        slot = &cell;
+        return prior;
+    };
+    auto savedA = place(a, left, 7);
+    auto savedB = place(b, middle, 8);
+    auto running = GameActive;
+    GameActive = true;
+    auto transparent = rules.AlliedSolidTransparency;
+    rules.AlliedSolidTransparency = false;
+    Check(Obstacle(&left, &right, &middle, 511, &round, &owner) &&
+        !Obstacle(&left, &right, &middle, 512, &round, &owner) &&
+        !Obstacle(&left, &middle, &middle, 0, &round, &owner), "solid height and direct target exemption");
+    rules.AlliedSolidTransparency = true;
+    Check(!Obstacle(&left, &right, &middle, 0, &round, &enemy), "allied projectile can cross friendly solid cell");
+    rules.AlliedSolidTransparency = transparent;
+    pad.IsGate = true;
+    b.CurrentMission = MISSION_OPEN;
+    b.Door.End_Count_Up();
+    Check(b.Is_Gate_Open() && !Obstacle(&left, &right, &middle, 0, &round, &owner), "open gate never blocks a projectile");
+    b.CurrentMission = MISSION_GUARD;
+    pad.IsGate = false;
+    right.CellID = Cell(9, 8);
+    auto savedRight = Map.Array[9 + 8 * MAP_CELL_H];
+    Map.Array[9 + 8 * MAP_CELL_H] = &right;
+    {
+        BulletClass instant;
+        instant.Class = &round;
+        instant.Assign_Target(&right);
+        round.IsInvisible = true;
+        Check(instant.Unlimbo(left.Center_Coord(), TVelocity3D<double>(0., 0., 0.)) &&
+            instant.TarCom == &b && instant.PositionCell == middle.CellID,
+            "instant projectile stops at the solid obstacle instead of snapping back to the original target");
+        instant.Limbo();
+        round.IsInvisible = false;
+    }
+    Map.Array[9 + 8 * MAP_CELL_H] = savedRight;
+    GameActive = running;
+    {
+        BuildingLightClass light;
+        vehicle.IsActive = true;
+        vehicle.Position = Coord(middle.CellID);
+        truck.Defence.Distance = 0;
+        light.Owner = &vehicle;
+        light.Init_Rotation_Arc(&vehicle);
+        light.AI();
+        light.Detach(&vehicle, false);
+        Check(light.Owner == &vehicle && light.PositionCell == middle.CellID && !light.Sweep_Stage(),
+            "mobile light stays attached through a temporary cloak detach");
+        light.Detach(&vehicle, true);
+        Check(!light.Owner, "mobile light releases a destroyed owner");
+    }
+    man.Class = &wrong;
+    Check(!b.CanBeOccupiedBy(&man), "occupant whitelist still applies to an empty enemy bunker");
+    man.Class = &guard;
+    a.Occupants.Add(&man);
+    Check(Transfer(a, b, false) && a.Occupants.Count() == 1 && b.House == &enemy,
+        "adjacent trench cursor never mutates ownership");
+    Check(Transfer(a, b, true) && !a.Occupants.Count() && b.Occupants.Count() == 1 &&
+        b.House == &owner && !b.Can_Demolish() && !b.CanBeOccupiedBy(&man), "raid changes owner and blocks sale and overfill");
+    wrong.Occupier = false;
+    wrong.Assaulter = true;
+    wrong.Defence.AssaulterLevel = 1;
+    man.Class = &wrong;
+    man.House = &enemy;
+    pad.Defence.AssaulterLevel = 2;
+    Check(!b.CanBeOccupiedBy(&man), "insufficient assault level");
+    pad.Defence.AssaulterLevel = 1;
+    Check(b.CanBeOccupiedBy(&man), "equal assault level succeeds");
+    pad.Defence.AssaulterLevel = -1;
+    Check(!b.CanBeOccupiedBy(&man), "negative level forbids assault");
+    man.Class = &guard;
+    man.House = &owner;
+    BulletClass bullet;
+    bullet.Class = &round;
+    Check(HitOccupant(bullet, b, 20, nullptr, &enemy) && man.Taken == 30,
+        "SubjectToTrenches=no overrides positive pass chance and uses multiplier");
+    const auto savedRandom = Scen->RandomNumber;
+    Scen->RandomNumber = Random2Class(151021967);
+    round.SubjectToTrenches = true;
+    pad.Fort.PassThrough = 0.5f;
+    unsigned pattern = 0;
+    for (int tick = 0; tick < 32; ++tick) {
+        if (HitOccupant(bullet, b, 20, nullptr, &enemy)) pattern |= 1u << tick;
+    }
+    std::printf("TRENCH hits=%08x rng=%016llx\n", pattern, Scen->RandomNumber.Diagnostic_State_Hash());
+    Check(pattern == 0x737d41eau && Scen->RandomNumber.Diagnostic_State_Hash() == 0x202a12a27fbf6a97ull,
+        "fixed-seed trench results and random consumption match on each tick");
+    Scen->RandomNumber = savedRandom;
+    round.SubjectToTrenches = false;
+    pad.Fort.FatalRate = 1;
+    Check(HitOccupant(bullet, b, 1, nullptr, &enemy) && man.Taken == 75 &&
+        !b.Occupants.Count() && b.House == &enemy && b.BeforeRaid == -1,
+        "last occupant death returns bunker and removes sale lock");
+    Check(!HitOccupant(bullet, b, 1, nullptr, &enemy), "empty building receives normal damage");
+    Soldier second;
+    second.Class = &guard;
+    second.House = &owner;
+    second.Strength = 100;
+    pad.MaxNumberOccupants = 2;
+    a.Occupants.Add(&man);
+    a.Occupants.Add(&second);
+    Check(Transfer(a, b, true) && b.Occupants.Count() == 2 && !a.Occupants.Count() &&
+        b.Occupants[0] == &man && b.Occupants[1] == &second, "one order transfers an entire garrison to an empty enemy trench");
+    Check(Transfer(b, a, true) && b.House == &enemy && b.BeforeRaid == -1 && a.Occupants.Count() == 2,
+        "evacuating a raided trench returns the original owner immediately");
+    a.Occupants.Delete_All();
+    b.Occupants.Delete_All();
+    a.IsInLimbo = b.IsInLimbo = true;
+    left.OccupierPtr = middle.OccupierPtr = nullptr;
+    Map.Array[7 + 8 * MAP_CELL_H] = savedA;
+    Map.Array[8 + 8 * MAP_CELL_H] = savedB;
+    Map.LocalRect = local;
+    Map.PlayRect = play;
+    if (old < MAP_CELL_TOTAL) Map.Array.Resize(old);
+}

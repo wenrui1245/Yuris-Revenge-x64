@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "always.h"
+#include "ares_triggers.h"
 #include "geometry.h"
 #include "ares_requirements.h"
 #include "building_index.h"
@@ -329,6 +330,7 @@ bool Reverse(BuildingClass const &building, TechnoTypeClass const &victim)
         VoxClass::Play(kind == RTTI_UNITTYPE ? "EVA_ReverseEngineeredVehicle" : "EVA_ReverseEngineeredInfantry", -1, -1);
         VoxClass::Play("EVA_NewTechnologyAcquired", -1, -1);
     }
+    if (building.Tag) AresTriggers::Reverse(const_cast<BuildingClass &>(building), victim);
     return true;
 }
 

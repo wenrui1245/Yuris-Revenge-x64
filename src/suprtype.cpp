@@ -8,6 +8,11 @@
 #include "rect.h"
 #include "geometry.h"
 #include "suprtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "house.h"
+#include "super.h"
+#include <new>
+#endif
 #include "_map.h"
 #include "_mixfile.h"
 #include "building.h"
@@ -72,7 +77,11 @@ SuperWeaponType Special_From_Name(char const * name)
 		"SpyPlane",
 		"GeneticConverter",
 		"ForceShield",
-		"PsychicReveal"
+		"PsychicReveal",
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		"Firestorm", "GenericWarhead", "SonarPulse", "DropPod", "UnitDelivery",
+		"Battery", "EMPulse", "HunterSeeker",
+#endif
 	};
 
 	for (int i = SUPER_FIRST; i < SUPER_COUNT; i++) {
@@ -95,6 +104,8 @@ SuperWeaponTypeClass::SuperWeaponTypeClass(char const * ininame) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	SpyPlaneCount(1),
 	ActivationSound(-2),
+	SWChargeToDrainRatio(0.0),
+	SWUnstoppable(false),
 #endif
 	Type(SUPER_NONE),
 	CameoData(NULL),
@@ -125,6 +136,9 @@ SuperWeaponTypeClass::SuperWeaponTypeClass(char const * ininame) :
 // FUNCTION: GAMEMD 0x006CE700
 SuperWeaponTypeClass::SuperWeaponTypeClass(NoInitClass const & x) :
 	BASECLASS(x),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	SW(x), Powers(x), Delivery(x),
+#endif
 	SidebarImage(x),
 	CameoData(NULL)
 {
@@ -147,9 +161,27 @@ HRESULT STDMETHODCALLTYPE SuperWeaponTypeClass::GetClassID(CLSID * retval)
 // FUNCTION: GAMEMD 0x006CE800
 HRESULT STDMETHODCALLTYPE SuperWeaponTypeClass::Load(IStream *stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	SW.Clear(); Powers.Clear(); Delivery.Clear();
+#endif
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
 		new (this) SuperWeaponTypeClass(NoInitClass());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Drop saved container addresses before any stream operation can fail.
+		new (&SW.Required) TypeList<int>(); new (&SW.Forbidden) TypeList<int>();
+		new (&SW.Aux) TypeList<int>(); new (&SW.Negative) TypeList<int>();
+		new (&SW.Designators) AresFactories::Mask(); new (&SW.Inhibitors) AresFactories::Mask();
+		new (&Powers.Overpower) AresFactories::Mask(); new (&Powers.Online) AresFactories::Mask();
+		new (&Powers.Cannons) AresFactories::Mask(); new (&Powers.Launchers) AresFactories::Mask();
+		new (&Powers.Sounds) TypeList<int>(); new (&Powers.Clouds) TypeList<int>();
+		new (&Powers.Bolts) TypeList<int>(); new (&Powers.Debris) TypeList<int>();
+		new (&Delivery.Planes) TypeList<AresDelivery::Plane>();
+		new (&Delivery.Payload) AresDrop::Units(); new (&Delivery.Pods) AresDrop::Units();
+		new (&Delivery.Delivery) AresDrop::Units(); new (&Delivery.Counts) TypeList<int>();
+		if (FAILED(result = SW.Load(stream)) || FAILED(result = Powers.Load(stream)) ||
+			FAILED(result = Delivery.Load(stream))) return result;
+#endif
 
 		Swizzle_Pointer(&Weapon);
 		Swizzle_Pointer(&AuxBuilding);
@@ -170,6 +202,10 @@ HRESULT STDMETHODCALLTYPE SuperWeaponTypeClass::Load(IStream *stream)
 HRESULT STDMETHODCALLTYPE SuperWeaponTypeClass::Save(IStream *stream, int cleardirty)
 {
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (SUCCEEDED(result) && (FAILED(result = SW.Save(stream)) || FAILED(result = Powers.Save(stream)) ||
+		FAILED(result = Delivery.Save(stream)))) return result;
+#endif
 	if (SUCCEEDED(result)) {
 		result = S_OK;
 	}
@@ -211,6 +247,11 @@ void SuperWeaponTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(Type);
 	crc(UseChargeDrain);
 	crc(IsManualControl);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(SWChargeToDrainRatio);
+	crc(SWUnstoppable);
+	SW.CRC(crc); Powers.CRC(crc); Delivery.CRC(crc);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006CEA10
@@ -263,6 +304,30 @@ bool SuperWeaponTypeClass::Read_INI(CCINIClass & ini)
 		AuxBuilding = TGet_Class(ini, IniName, "AuxBuilding", AuxBuilding);
 		UseChargeDrain = ini.Get_Bool(IniName, "UseChargeDrain", UseChargeDrain);
 		IsManualControl = ini.Get_Bool(IniName, "ManualControl", IsManualControl);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		SWChargeToDrainRatio = ini.Get_Float(IniName, "SW.ChargeToDrainRatio", SWChargeToDrainRatio);
+		SWUnstoppable = ini.Get_Bool(IniName, "SW.Unstoppable", SWUnstoppable);
+		if (Type == SUPER_CHRONO_SPHERE) PreClick = true;
+		if (Type == SUPER_CHRONO_WARP) PostClick = true;
+		if (Action == ACTION_NONE && Type >= SUPER_FIRST && Type < SUPER_COUNT) {
+			static constexpr ActionType defaults[SUPER_COUNT] = {
+				ACTION_NUKE_BOMB, ACTION_IRON_CURTAIN, ACTION_LIGHTNING_STORM, ACTION_CHRONOSPHERE,
+				ACTION_CHRONO_WARP, ACTION_PARA_DROP, ACTION_AMER_PARA_DROP, ACTION_PSYCHIC_DOMINATOR,
+				ACTION_SPY_PLANE, ACTION_GENETIC_CONVERTER, ACTION_FORCE_SHIELD, ACTION_PSYCHIC_REVEAL,
+				ACTION_NONE, ACTION_NUKE_BOMB, ACTION_PSYCHIC_REVEAL, ACTION_PARA_DROP,
+				ACTION_PARA_DROP, ACTION_NONE, ACTION_NUKE_BOMB, ACTION_NONE
+			};
+			Action = defaults[Type];
+		}
+		SW.Read(ini, *this);
+		Powers.Read(ini, *this);
+		Delivery.Read(ini, *this);
+		if (Type == SUPER_FIRESTORM || Type == SUPER_BATTERY) {
+			Action = ACTION_NONE;
+			PreClick = PostClick = IsManualControl = false;
+			UseChargeDrain = true;
+		}
+#endif
 
 		double recharge = ini.Get_Float(IniName, "RechargeTime");
 		if (recharge != 0.0) {
@@ -318,6 +383,10 @@ SuperWeaponTypeClass * SuperWeaponTypeClass::Find_Or_Make(const char * name)
 // FUNCTION: GAMEMD 0x006CEF80
 ActionType SuperWeaponTypeClass::What_Action(Cell const & cell, ObjectClass * object)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (PlayerPtr && unsigned(HeapID) < unsigned(PlayerPtr->SuperWeapon.Count()))
+		return (SW.Shroud || !Map.Is_Shrouded(Coord(cell))) && AresSW::Valid(*PlayerPtr->SuperWeapon[HeapID], cell, false) ? Action : ACTION_NO_FORCE_SHIELD;
+#endif
 	if (Type == 10) {
 		if (Is_Target_Building(object)) {
 			BuildingClass * building = (object->RTTI == RTTI_BUILDING ? (BuildingClass *)object : NULL);
@@ -333,3 +402,15 @@ ActionType SuperWeaponTypeClass::What_Action(Cell const & cell, ObjectClass * ob
 
 // SYNTHETIC: GAMEMD 0x006CEFE0
 // ??_GSuperWeaponTypeClass@@UAEPAXI@Z
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void SuperWeaponTypeClass::Detach(AbstractClass const *target, bool all)
+{
+	BASECLASS::Detach(target, all);
+	if (!all || !target) return;
+	Delivery.Detach(target);
+	Powers.Detach(target);
+	SW.Designators.DetachType(*target);
+	SW.Inhibitors.DetachType(*target);
+}
+#endif

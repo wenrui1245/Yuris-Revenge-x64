@@ -74,6 +74,11 @@ class SuperClass : public AbstractClass
 
 	public:
 		int CustomChargeTime;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int ShotsFired, VirtualFrame, VirtualLeft, NextAuto, NextDrain, DeliveryFrame;
+		int DeliveryX, DeliveryY;
+		bool WasGranted, Firing;
+#endif
 
 		SuperWeaponTypeClass *Class;
 

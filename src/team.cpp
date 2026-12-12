@@ -44,6 +44,10 @@
 #include "sun.h"
 #include "super.h"
 #include "suprtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_delivery.h"
+#include "game/ares_triggers.h"
+#endif
 #include "swizzle.h"
 #include "tactical.h"
 #include "tag.h"
@@ -480,6 +484,10 @@ void TeamClass::AI(void)
 			INVOKE_YR(0x3F, ENTER_BATTLE_BUNKER);
 			INVOKE_YR(0x40, GARRISON_STRUCTURE);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			case (TeamMissionType)65:
+				if (House) AresTriggers::AddPower(*House, mission.Data.Value);
+				IsNextMission = true;
+				break;
 			case (TeamMissionType)67:
 				for (auto *p = Member; p;) {
 					auto *next = p->Member;
@@ -1133,7 +1141,16 @@ void TeamClass::Took_Damage(FootClass *, ResultType result, TechnoClass * source
 							}
 						}
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (Rule->TeamRetaliate && result != RESULT_DESTROYED && source->IsActive &&
+						!source->IsInLimbo && source->Strength > 0 && source->Fetch_RTTI() != RTTI_AIRCRAFT &&
+						!source->Techno_Type_Class()->ConsideredAircraft && !House->Is_Ally(source)) {
+						// Preserve individual targets when another attacker hits the same team.
+						Target = source;
+					}
+#else
 					source->Fetch_RTTI();
+#endif
 				}
 			}
 		}
@@ -2740,9 +2757,15 @@ void TeamClass::TMission_TALK_BUBBLE(TeamMissionClass * mission, bool first_time
 void __cdecl FUN_004068E0(char const * text, ...);
 
 static inline void Find_Gathering_Cell(
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Coord const & base, DirType dir, FootClass const * leader, Cell & cell, int offset, bool friendly)
+{
+	Coord gather = Move_Coord(base, dir, AresDelivery::Distance(*Rule, offset, friendly) * CELL_LEPTON);
+#else
 	Coord const & base, DirType dir, FootClass const * leader, Cell & cell)
 {
 	Coord gather = Move_Coord(base, dir, Cell_To_Lepton(Rule->AISafeDistance));
+#endif
 	cell = Cell(gather.X / CELL_LEPTON_W, gather.Y / CELL_LEPTON_H);
 	cell = Map.Nearby_Location(
 		cell, leader->TClass->Speed, -1, MZONE_NORMAL, false, Point2D(3, 3));
@@ -2781,7 +2804,11 @@ void TeamClass::TMission_MOVE_TO_ENEMY_APPROACH(
 		offset.Z = center.Z - there.Z;
 		DirType dir(fastmath::atan2(-offset.Y, offset.X));
 		Cell cell;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Find_Gathering_Cell(there, dir, leader, cell, mission->Data.Value, false);
+#else
 		Find_Gathering_Cell(there, dir, leader, cell);
+#endif
 		Assign_Mission_Target(&Map[cell]);
 		FUN_004068E0(
 			"A %s Team has chosen ( %d, %d) for its GatherAtEnemy cell.\n",
@@ -2795,6 +2822,12 @@ void TeamClass::TMission_MOVE_TO_BASE_FRONT(TeamMissionClass * mission, bool fir
 {
 	if (first_time) {
 		FootClass * leader = Fetch_A_Leader();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!leader) {
+			IsNextMission = true;
+			return;
+		}
+#endif
 		HouseClass * enemy = NULL;
 		if (leader != NULL && leader->House->Enemy != HOUSE_NONE) {
 			enemy = Houses[leader->House->Enemy];
@@ -2809,17 +2842,36 @@ void TeamClass::TMission_MOVE_TO_BASE_FRONT(TeamMissionClass * mission, bool fir
 			dir = DirType(fastmath::atan2((double)-target.Y, (double)target.X));
 		}
 		Cell cell;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Find_Gathering_Cell(base, dir, leader, cell, mission->Data.Value, true);
+#else
 		Find_Gathering_Cell(base, dir, leader, cell);
+#endif
 		Assign_Mission_Target(&Map[cell]);
 	}
 	Coordinate_Move();
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static void TeamChronoPair(HouseClass &house, SuperClass *&sphere, SuperClass *&warp)
+{
+	for (int i = 0; i < house.SuperWeapon.Count(); ++i) {
+		auto source = house.SuperWeapon[i];
+		if (!source->IsPresent || source->IsSuspended || source->Class->Type != SUPER_CHRONO_SPHERE) continue;
+		int dest = AresPowers::WarpIndex(*source->Class);
+		if (unsigned(dest) >= unsigned(house.SuperWeapon.Count())) continue;
+		sphere = source;
+		warp = house.SuperWeapon[dest];
+		if (sphere->IsReady) break;
+	}
+}
+#else
 static inline void _Fire_Super(HouseClass * house, SuperClass * super, Cell const & cell)
 {
 	house->Place_Special_Blast(super->Class->Type, cell);
 }
 
+#endif
 // FUNCTION: GAMEMD 0x006EFC70
 void TeamClass::TMission_IRON_CURTAIN(TeamMissionClass * mission, bool)
 {
@@ -2828,6 +2880,10 @@ void TeamClass::TMission_IRON_CURTAIN(TeamMissionClass * mission, bool)
 		IsNextMission = true;
 		return;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Cell cell = (Zone ? Zone->Center_Coord() : leader->Center_Coord()).As_Cell();
+	IsNextMission = AresDelivery::Iron(*leader->House, cell, mission->Data.Value);
+#else
 	SuperClass * super = NULL;
 	HouseClass * house = leader->House;
 	for (int index = 0; index < house->SuperWeapon.Count(); index++) {
@@ -2856,6 +2912,7 @@ void TeamClass::TMission_IRON_CURTAIN(TeamMissionClass * mission, bool)
 		}
 	}
 	IsNextMission = true;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006EFE60
@@ -2870,6 +2927,9 @@ void TeamClass::TMission_CHRONO_BUILDING(TeamMissionClass * mission, bool)
 		HouseClass * house = leader->House;
 		SuperClass * sphere = NULL;
 		SuperClass * warp = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		TeamChronoPair(*house, sphere, warp);
+#else
 		for (int index = 0; index < house->SuperWeapon.Count(); index++) {
 			SuperClass * super = house->SuperWeapon[index];
 			if (super->Class->Type == SUPER_CHRONO_SPHERE) {
@@ -2879,6 +2939,7 @@ void TeamClass::TMission_CHRONO_BUILDING(TeamMissionClass * mission, bool)
 				warp = super;
 			}
 		}
+#endif
 		if (sphere != NULL && warp != NULL) {
 			if (sphere->IsReady && house->Power_Fraction() >= 1.0) {
 				TargetPropertyType prop = TargetPropertyType((unsigned short)mission->Data.Prop);
@@ -2888,9 +2949,17 @@ void TeamClass::TMission_CHRONO_BUILDING(TeamMissionClass * mission, bool)
 				if (leader->House->Enemy != HOUSE_NONE) enemy = Houses[leader->House->Enemy];
 				BuildingClass * target = Pick_Building_With_Property(btype, enemy, leader, prop, Class->OnlyTargetHouseEnemy);
 				if (target != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					Cell from = (Zone ? Zone->Center_Coord() : leader->Center_Coord()).As_Cell();
+					Cell to = target->Center_Coord().As_Cell();
+					if (house->Place_Special_Blast(sphere->Class->HeapID, from) &&
+						house->Place_Special_Blast(warp->Class->HeapID, to))
+						Assign_Mission_Target(&Map[to]);
+#else
 					_Fire_Super(house, sphere, Zone->Center_Coord().As_Cell());
 					_Fire_Super(house, warp, target->Center_Coord().As_Cell());
 					Assign_Mission_Target(target);
+#endif
 				}
 				IsNextMission = true;
 			} else {
@@ -2917,6 +2986,9 @@ void TeamClass::TMission_CHRONO_ATTACK(TeamMissionClass * mission, bool)
 		HouseClass * house = leader->House;
 		SuperClass * sphere = NULL;
 		SuperClass * warp = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		TeamChronoPair(*house, sphere, warp);
+#else
 		for (int index = 0; index < house->SuperWeapon.Count(); index++) {
 			SuperClass * super = house->SuperWeapon[index];
 			if (super->Class->Type == SUPER_CHRONO_SPHERE) {
@@ -2926,14 +2998,23 @@ void TeamClass::TMission_CHRONO_ATTACK(TeamMissionClass * mission, bool)
 				warp = super;
 			}
 		}
+#endif
 		if (sphere != NULL && warp != NULL) {
 			if (sphere->IsReady && house->Power_Fraction() >= 1.0) {
 				ThreatType threat = FUN_00645BB0(mission->Data.Quarry);
 				AbstractClass * target = leader->Greatest_Threat(threat, leader->PositionCoord, Class->OnlyTargetHouseEnemy);
 				if (target != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					Cell from = (Zone ? Zone->Center_Coord() : leader->Center_Coord()).As_Cell();
+					Cell to = target->Center_Coord().As_Cell();
+					if (house->Place_Special_Blast(sphere->Class->HeapID, from) &&
+						house->Place_Special_Blast(warp->Class->HeapID, to))
+						Assign_Mission_Target(&Map[to]);
+#else
 					_Fire_Super(house, sphere, Zone->Center_Coord().As_Cell());
 					_Fire_Super(house, warp, target->Center_Coord().As_Cell());
 					Assign_Mission_Target(target);
+#endif
 				}
 				IsNextMission = true;
 			} else {

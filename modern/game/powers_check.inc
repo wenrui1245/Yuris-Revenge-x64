@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 Yuri's Revenge x64 contributors
+static void PowersChecks(RulesClass &)
+{
+    SuperWeaponTypeClass battery("PCBAT"), pulse("PCEMP"), sphere("PCSPH"), warp("PCWARP");
+    SuperWeaponTypeClass storm("PCSTORM"), dom("PCDOM"), nuke("PCNUKE"), hunter("PCHUNT");
+    SuperWeaponTypeClass backup("PCBACK");
+    BuildingTypeClass pad("PCPAD");
+    CCINIClass ini;
+    ini.Put_String(battery.Name(), "Type", "Battery");
+    ini.Put_String(battery.Name(), "Battery.Power", "190");
+    ini.Put_String(battery.Name(), "Battery.KeepOnline", pad.Name());
+    ini.Put_String(battery.Name(), "Battery.Overpower", pad.Name());
+    ini.Put_String(pulse.Name(), "Type", "EMPulse");
+    ini.Put_String(pulse.Name(), "EMPulse.Cannons", pad.Name());
+    ini.Put_String(pulse.Name(), "EMPulse.TargetSelf", "yes");
+    ini.Put_String(pulse.Name(), "EMPulse.PulseDelay", "0");
+    ini.Put_String(warp.Name(), "Type", "ChronoWarp");
+    ini.Put_String(sphere.Name(), "Type", "ChronoSphere");
+    ini.Put_String(sphere.Name(), "SW.PostDependent", warp.Name());
+    ini.Put_String(sphere.Name(), "Chronosphere.KillCargo", "yes");
+    ini.Put_String(storm.Name(), "Type", "LightningStorm");
+    ini.Put_String(storm.Name(), "Lightning.RadarOutageAffects", "allies,owner");
+    ini.Put_String(storm.Name(), "Lightning.ScatterCount", "5");
+    ini.Put_String(storm.Name(), "Lightning.Clouds", "none");
+    ini.Put_String(dom.Name(), "Type", "PsychicDominator");
+    ini.Put_String(dom.Name(), "Dominator.Capture", "no");
+    ini.Put_String(dom.Name(), "Dominator.FirstAnimHeight", "933");
+    ini.Put_String(nuke.Name(), "Type", "MultiMissile");
+    ini.Put_String(nuke.Name(), "Nuke.SiloLaunch", "no");
+    ini.Put_String(hunter.Name(), "Type", "HunterSeeker");
+    ini.Put_String(hunter.Name(), "HunterSeeker.RandomOnly", "yes");
+    ini.Put_String(hunter.Name(), "HunterSeeker.Buildings", pad.Name());
+    Check(battery.Read_INI(ini) && battery.Type == SUPER_BATTERY && battery.UseChargeDrain &&
+        battery.Powers.Online.Contains(pad.HeapID), "battery charge mode and online list");
+    Check(pulse.Read_INI(ini) && pulse.Type == SUPER_EMPULSE && pulse.Powers.Self &&
+        !pulse.Powers.Delay && pulse.Powers.Cannons.Contains(pad.HeapID), "EMP self targeting and delay override");
+    Check(warp.Read_INI(ini) && sphere.Read_INI(ini) && sphere.Powers.Warp == warp.HeapID &&
+        sphere.Powers.KillCargo, "chronosphere post-click association and cargo option");
+    Check(storm.Read_INI(ini) && storm.Powers.OutageHouse == 3 && storm.Powers.ScatterCount == 5 &&
+        (storm.Powers.CustomLists & 2) && !storm.Powers.Clouds.Count(), "storm owner filters and explicit empty cloud list");
+    Check(dom.Read_INI(ini) && !dom.Powers.Capture && dom.Powers.FirstHeight == 933 &&
+        nuke.Read_INI(ini) && !nuke.Powers.Silo && hunter.Read_INI(ini) && hunter.Powers.RandomOnly &&
+        hunter.Powers.Launchers.Contains(pad.HeapID), "dominator, missile and seeker options");
+    Check(sphere.SW.AffectsTarget == 24 && dom.SW.AffectsTarget == 24 && hunter.SW.AffectsHouse == 4,
+        "default capture and shift exclude buildings, seekers exclude allies");
+    IStream *stream = nullptr;
+    LARGE_INTEGER zero{};
+    AresPowers::Config copy;
+    bool loaded = SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
+        SUCCEEDED(battery.Powers.Save(stream)) && SUCCEEDED(stream->Seek(zero, STREAM_SEEK_SET, nullptr)) &&
+        SUCCEEDED(copy.Load(stream));
+    if (stream) stream->Release();
+    Check(loaded && copy.Online.Contains(pad.HeapID) && copy.Overpower.Contains(pad.HeapID),
+        "battery building masks round trip through IStream");
+    copy.Detach(&pad);
+    Check(!copy.Online.Contains(pad.HeapID) && !copy.Overpower.Contains(pad.HeapID),
+        "deleting a building type removes its battery associations");
+    ini.Put_String(backup.Name(), "Type", "Battery");
+    ini.Put_Int(backup.Name(), "Battery.Power", 90);
+    ini.Put_String(backup.Name(), "Battery.KeepOnline", pad.Name());
+    backup.Read_INI(ini);
+    HouseTypeClass country("PCTEST");
+    HouseClass owner(&country);
+    BuildingClass site(&pad, &owner);
+    site.IsActive = site.IsOn = site.IsPoweredOn = true;
+    site.Strength = 100;
+    site.IsInLimbo = false;
+    owner.Buildings.Add(&site);
+    auto &sw = *owner.SuperWeapon[battery.HeapID];
+    const int start = owner.AuxiliaryPower;
+    sw.ChargeDrainState = SuperClass::FIRESTORM_ON;
+    AresPowers::Battery(sw, true);
+    Check(owner.AuxiliaryPower == start + 190 && site.BatteryOnline && site.IsOverpowered,
+        "activating a battery applies extra power and refreshes eligible buildings");
+    auto &reserve = *owner.SuperWeapon[backup.HeapID];
+    reserve.ChargeDrainState = SuperClass::FIRESTORM_ON;
+    AresPowers::Battery(reserve, true);
+    sw.ChargeDrainState = SuperClass::CHARGING;
+    AresPowers::Battery(sw, false);
+    Check(site.BatteryOnline && !site.IsOverpowered && owner.AuxiliaryPower == start + 90 &&
+        owner.ActiveBatteryCount == 1, "overlapping batteries expire independently");
+    reserve.ChargeDrainState = SuperClass::CHARGING;
+    AresPowers::Battery(reserve, false);
+    Check(owner.AuxiliaryPower == start && !site.BatteryOnline && !site.IsOverpowered,
+        "stopping a battery restores normal power and overpower conditions");
+    owner.Buildings.Delete(&site);
+    site.IsInLimbo = true;
+    auto &source = *owner.SuperWeapon[sphere.HeapID];
+    auto &destination = *owner.SuperWeapon[warp.HeapID];
+    Check(!AresPowers::ChronoSource(destination) && AresPowers::Launch(source, Cell(8,8), false) &&
+        AresPowers::ChronoSource(destination) == &source && source.ChronoMapCoords == Cell(8,8),
+        "first click stores the initiating sphere on the firing house");
+    Check(!AresPowers::Launch(*owner.SuperWeapon[storm.HeapID], Cell(8,8), false),
+        "empty cloud lists refuse activation");
+}

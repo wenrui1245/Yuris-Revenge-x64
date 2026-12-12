@@ -156,9 +156,52 @@ bool ScrollClass::Resolve_Point(Point2D const & point, Cell & cell, Coord & coor
 	return(false);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace AresSW {
+namespace {
+// Local cursor preview only. Do not retain game pointers, alter simulation state
+// or reuse a hover result when a click is actually released.
+struct Preview {
+	int Slot = SUPER_NONE, Owner, X, Y, Object;
+	unsigned Tick;
+	ActionType Action;
+};
+Preview Hover;
+}
+
+void ResetHover()
+{
+	Hover.Slot = SUPER_NONE;
+}
+}
+#endif
 // FUNCTION: GAMEMD 0x00692610
 ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, bool check_fog)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Map.IsTargettingMode != SUPER_NONE && !Map.PendingObject) {
+		auto slot = Map.IsTargettingMode;
+		if (unsigned(slot) >= unsigned(SuperWeaponTypes.Count()) || !Map.In_Radar(cell))
+			return ACTION_NO_FORCE_SHIELD;
+		auto *type = SuperWeaponTypes[slot];
+		auto const &cfg = type->SW;
+		if (!check_fog || !PlayerPtr || !(cfg.AnyDesignator || cfg.AnyInhibitor ||
+				cfg.Designators.Any() || cfg.Inhibitors.Any() || cfg.MaxRange >= 0 ||
+				cfg.MinRange > 0 || type->Type == SUPER_EMPULSE)) {
+			AresSW::ResetHover();
+			return type->What_Action(cell, object);
+		}
+		auto &last = AresSW::Hover;
+		const int id = object ? object->Fetch_ID() : -1;
+		if (last.Slot == slot && last.Owner == PlayerPtr->HeapID && last.X == cell.X &&
+			last.Y == cell.Y && last.Object == id && unsigned(Frame) - last.Tick < 3u)
+			return last.Action;
+		auto result = type->What_Action(cell, object);
+		last = {slot, PlayerPtr->HeapID, cell.X, cell.Y, id, unsigned(Frame), result};
+		return result;
+	}
+	AresSW::ResetHover();
+#endif
 	ActionType action = ACTION_NONE;
 	bool visible;
 	TechnoClass const * techno;
@@ -253,7 +296,11 @@ ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, boo
 						action = ACTION_SELL;
 					}
 				} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					action = ACTION_SELL_UNIT;
+#else
 					action = ACTION_NO_SELL;
+#endif
 				}
 			} else {
 				Coord coord = cell;
@@ -269,12 +316,14 @@ ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, boo
 			}
 		}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		if (Map.IsTargettingMode != SUPER_NONE) {
 			ActionType super_action = SuperWeaponTypes[Map.IsTargettingMode]->What_Action(cell, object);
 			if (super_action != ACTION_NONE) {
 				action = super_action;
 			}
 		}
+#endif
 
 		if (action == ACTION_NONE && waypoint != NULL) {
 			action = ACTION_ENTER_WAYPOINT_MODE;

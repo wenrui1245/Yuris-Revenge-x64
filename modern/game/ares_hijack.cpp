@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "always.h"
+#include "ares_triggers.h"
 #include "geometry.h"
 #include "ares_hijack.h"
 #include "anim.h"
@@ -86,6 +87,8 @@ bool Enter(InfantryClass &driver, TechnoClass &vehicle)
     const auto &target = *vehicle.Techno_Type_Class();
     const bool passenger = action == Action::Drive && RequiresOperator(target);
     const bool restart = vehicle.DriverKilled;
+    if (vehicle.Tag) AresTriggers::Pair(vehicle, 70, driver.House, &driver);
+    if (!vehicle.IsActive || !driver.IsActive) return !driver.IsActive;
     if (vehicle.Tag && passenger) vehicle.Tag->Spring(TEVENT_PLAYER_ENTERED, &driver);
     if (!driver.IsActive || !vehicle.IsActive) return !driver.IsActive;
     if (!passenger) vehicle.House->IsThieved = true;

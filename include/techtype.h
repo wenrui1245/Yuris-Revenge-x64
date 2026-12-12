@@ -8,6 +8,7 @@
 #include "objtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_factories.h"
+#include "game/ares_defence.h"
 #include "game/ares_payload.h"
 #include "game/ares_conversion.h"
 #include "game/ares_effects.h"
@@ -248,6 +249,8 @@ class TechnoTypeClass : public ObjectTypeClass
 		signed char ImmuneToBerserk;
 		double BerserkROFMultiplier;
 		bool HasEMPSparkles;
+		AresDefence::UnitSettings Defence;
+		int DesignatorRange, InhibitorRange;
 		AresFactories::Product ProductionRules;
 		AresPayload::Manifest InitialPayload;
 		AresFactories::Mask Operators;
@@ -408,6 +411,9 @@ class TechnoTypeClass : public ObjectTypeClass
 		bool IsTrainable;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		bool PromotePassengers, ProtectedDriver;
+		int KeepAlive;
+		mutable int AresOwnedCount; // Runtime global count for map events 60, 61 and 86.
+		bool ImmuneToAbduction, PassengerTurret;
 		double DriverMinHealth;
 		int PromotionSounds[2], PromotionVoices[2], PromotionFlash[2];
 #endif
@@ -501,6 +507,11 @@ class TechnoTypeClass : public ObjectTypeClass
 		bool IsLightningRod;
 
 		bool IsHunterSeeker;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool SeekerIgnore, ShiftAllowed, ShiftVehicle, ShiftCrushable, HSBuilding;
+		int SeekerStats[5];
+		float RodModifier;
+#endif
 
 		bool IsCrusher;
 		bool OmniCrusher;

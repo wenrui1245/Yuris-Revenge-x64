@@ -175,6 +175,12 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		bool IsToLose;
 		bool IsCivEvacuated;
 		bool FirestormDefenseActivated;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int ActiveFirestormIndex;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int ChronoSourceIndex, ActiveBatteryCount, LastSWAttack;
+#endif
+#endif
 		bool IsThreatRatingNodeActive;
 		bool IsRecalcNeeded;
 
@@ -224,6 +230,8 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		unsigned PermanentPlans;
 		unsigned StolenTechs;
 		TypeList<unsigned> ReversedTypes;
+		int AuxiliaryPower, KeepAliveCount, KeepAliveBuildings;
+		TypeList<int> UnscoredTypes;
 #endif
 		bool BarracksInfiltrated;
 		bool WarFactoryInfiltrated;

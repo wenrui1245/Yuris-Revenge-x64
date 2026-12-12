@@ -184,6 +184,9 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	RevealToAll(false),
 	Drainable(false),
 	SensorsSight(0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	DesignatorRange(-1), InhibitorRange(-1),
+#endif
 	DetectDisguiseRange(0),
 	BombSight(0),
 	LeadershipRating(5),
@@ -300,7 +303,8 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	IsMoveToShroud(true),
 	IsTrainable(true),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	PromotePassengers(false), ProtectedDriver(false), DriverMinHealth(-1.0),
+	PromotePassengers(false), ProtectedDriver(false), KeepAlive(-1), AresOwnedCount(0),
+	ImmuneToAbduction(false), PassengerTurret(false), DriverMinHealth(-1.0),
 	PromotionSounds{-2, -2}, PromotionVoices{-2, -2}, PromotionFlash{-1, -1},
 #endif
 	IsDamageSparks(false),
@@ -355,6 +359,10 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	IsVisibleLoad(false),
 	IsLightningRod(false),
 	IsHunterSeeker(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	SeekerIgnore(false), ShiftAllowed(true), ShiftVehicle(false), ShiftCrushable(true), HSBuilding(false),
+	SeekerStats{-1,-1,-1,-1,-1}, RodModifier(1.0f),
+#endif
 	IsCrusher(false),
 	OmniCrusher(false),
 	OmniCrushResistant(false),
@@ -463,6 +471,7 @@ TechnoTypeClass::TechnoTypeClass(NoInitClass const & x) :
 	BASECLASS(x),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ProductionRules(x),
+	Defence(x),
 	InitialPayload(x),
 	Operators(x),
 #endif
@@ -971,6 +980,9 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		BuildTimeMultiplier = ini.Get_Float(IniName, "BuildTimeMultiplier", BuildTimeMultiplier);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		ProductionRules.Read(ini, *this);
+		Defence.Read(ini, IniName);
+		DesignatorRange = ini.Get_Int(IniName, "DesignatorRange", DesignatorRange);
+		InhibitorRange = ini.Get_Int(IniName, "InhibitorRange", InhibitorRange);
 		InitialPayload.Read(ini, *this);
 		CanDrive = ini.Get_Bool(IniName, "CanDrive", CanDrive);
 		CanBeDriven = ini.Get_Bool(IniName, "CanBeDriven", CanBeDriven);
@@ -1089,6 +1101,9 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		PromotePassengers = ini.Get_Bool(IniName, "Promote.IncludePassengers", PromotePassengers);
 		ProtectedDriver = ini.Get_Bool(IniName, "ProtectedDriver", ProtectedDriver);
+		if (ini.Is_Present(IniName, "KeepAlive")) KeepAlive = ini.Get_Bool(IniName, "KeepAlive", false);
+		ImmuneToAbduction = ini.Get_Bool(IniName, "ImmuneToAbduction", ImmuneToAbduction);
+		PassengerTurret = ini.Get_Bool(IniName, "PassengerTurret", PassengerTurret);
 		DriverMinHealth = ini.Get_Float(IniName, "ProtectedDriver.MinHealth", DriverMinHealth);
 		PromotionSounds[0] = ini.Get_VocType(IniName, "Promote.EliteSound", (VocType)PromotionSounds[0]);
 		PromotionSounds[1] = ini.Get_VocType(IniName, "Promote.VeteranSound", (VocType)PromotionSounds[1]);
@@ -1124,6 +1139,18 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		StupidHunt = ini.Get_Bool(IniName, "StupidHunt", StupidHunt);
 		IsTargetLaser = ini.Get_Bool(IniName, "TargetLaser", IsTargetLaser);
 		IsHunterSeeker = ini.Get_Bool(IniName, "HunterSeeker", IsHunterSeeker);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		SeekerIgnore = ini.Get_Bool(IniName, "HunterSeeker.Ignore", SeekerIgnore);
+		ShiftAllowed = ini.Get_Bool(IniName, "Chronoshift.Allow", ShiftAllowed);
+		ShiftVehicle = ini.Get_Bool(IniName, "Chronoshift.IsVehicle", ShiftVehicle);
+		ShiftCrushable = ini.Get_Bool(IniName, "Chronoshift.Crushable", ShiftCrushable);
+		RodModifier = ini.Get_Float(IniName, "LightningRod.Modifier", RodModifier);
+		if (Fetch_RTTI() == RTTI_UNITTYPE) {
+			static char const *keys[] = {"HunterSeeker.DetonateProximity", "HunterSeeker.DescendProximity",
+				"HunterSeeker.AscentSpeed", "HunterSeeker.DescentSpeed", "HunterSeeker.EmergeSpeed"};
+			for (int i = 0; i < 5; ++i) SeekerStats[i] = ini.Get_Int(IniName, keys[i], SeekerStats[i]);
+		}
+#endif
 		IsCrusher = ini.Get_Bool(IniName, "Crusher", IsCrusher);
 		OmniCrusher = ini.Get_Bool(IniName, "OmniCrusher", OmniCrusher);
 		OmniCrushResistant = ini.Get_Bool(IniName, "OmniCrushResistant", OmniCrushResistant);
@@ -1322,6 +1349,14 @@ bool TechnoTypeClass::Legal_Placement(Cell const & pos, HouseClass * house) cons
 		Cell cell = pos + *offset++;
 
 		if (build) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (bptr->CustomFoundation && (unsigned(cell.X) >= MAP_CELL_W ||
+				unsigned(cell.Y) >= MAP_CELL_H || cell.X + cell.Y * MAP_CELL_W >= Map.Array.Length() ||
+				!Map.Is_Valid(cell))) {
+				any_blocked = true;
+				continue;
+			}
+#endif
 			if (!Map[cell].Is_Clear_To_Build(bptr->Speed, bptr, house)) {
 				any_blocked = true;
 			} else {
@@ -1596,6 +1631,7 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(CloakStages);
 	crc(CloakAllowed); crc(SensorWarn); crc(SensorsSight);
 	crc(PromotePassengers); crc(ProtectedDriver); crc(DriverMinHealth);
+	crc(KeepAlive); crc(AresOwnedCount); crc(ImmuneToAbduction); crc(PassengerTurret);
 	crc(PromotionSounds[0]); crc(PromotionSounds[1]);
 	crc(PromotionVoices[0]); crc(PromotionVoices[1]);
 	crc(PromotionFlash[0]); crc(PromotionFlash[1]);
@@ -1680,6 +1716,8 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(Level);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ProductionRules.CRC(crc);
+	Defence.CRC(crc);
+	crc(DesignatorRange); crc(InhibitorRange);
 	InitialPayload.CRC(crc);
 	Operators.CRC(crc);
 	crc(AnyOperator); crc(CanDrive); crc(CanBeDriven);
@@ -1754,6 +1792,10 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(IsManualReload);
 	crc(IsVisibleLoad);
 	crc(IsLightningRod);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(SeekerIgnore); crc(ShiftAllowed); crc(ShiftVehicle); crc(ShiftCrushable); crc(HSBuilding);
+	crc(SeekerStats, sizeof(SeekerStats)); crc(RodModifier);
+#endif
 	crc(DisableVoxelCache);
 	crc(DisableShadowCache);
 	crc(MobileFire);

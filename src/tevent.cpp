@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_triggers.h"
+#endif
 #include "tevent.h"
 #include "geometry.h"
 #include "building.h"
@@ -100,6 +103,8 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 	const HouseClass *eventOwner = playerSlot ? FUN_00510ED0(Data.House) :
 		(needsOwner && Data.House != HOUSE_NONE ? HouseClass::FindByCountryIndex(Data.House) : nullptr);
 	if (playerSlot && (!eventOwner || eventOwner->IsDefeated)) return false;
+	if (Event == 60 || Event == 61 || (Event >= 66 && Event <= 88))
+		return AresTriggers::Event(*this, event, house, object, eventOwner, source);
 	if (Event >= 62 && Event <= 65) {
 		if (Event != event || !object || !object->Is_Techno()) return false;
 		const bool active = static_cast<TechnoClass const *>(object)->EMPLockRemaining != 0;
@@ -412,6 +417,11 @@ void TEventClass::Build_INI_Entry(char * ptr) const
 // FUNCTION: GAMEMD 0x0071F4E0
 void TEventClass::Read_INI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ResolvedType = nullptr;
+	TypeLookedUp = false;
+	Team = nullptr;
+#endif
 	Data.Value = 0;
 	Event = TEventType(atoi(strtok(NULL, ",")));
 	int code = atoi(strtok(NULL, ","));
@@ -453,7 +463,8 @@ NeedType Event_Needs(TEventType event)
 		case TEVENT_ALL_DESTROYED:
 		case TEVENT_LOW_POWER:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		case 63: case 65:
+		case 63: case 65: case 68: case 70: case 72: case 74:
+		case 84: case 85: case 87: case 88:
 #endif
 		case TEVENT_ATTACKED_BY:
 		case 53:
@@ -503,6 +514,10 @@ NeedType Event_Needs(TEventType event)
 		case TEVENT_NEAR_WAYPOINT:
 			return(NEED_WAYPOINT);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		case 75: case 76: return NEED_SPECIAL;
+		case 77: case 78: case 80: case 81: case 82: case 86:
+#endif
 		case 60:
 		case 61:
 			return(NEED_NUMBER_AND_TECHNO);
@@ -553,6 +568,8 @@ AttachType Attaches_To(TEventType event)
 		case TEVENT_ATTACKED:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		case 62: case 63: case 64: case 65:
+		case 66: case 67: case 68: case 69: case 70: case 71: case 72: case 73: case 74:
+		case 79: case 80: case 83: case 84: case 85:
 #endif
 		case TEVENT_ATTACKED_BY:
 		case TEVENT_ANY:
@@ -601,6 +618,9 @@ AttachType Attaches_To(TEventType event)
 		case 56:
 		case 57:
 		case 58:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		case 75: case 76: case 78: case 81: case 82:
+#endif
 			attach = AttachType(attach | ATTACH_HOUSE);
 			break;
 
@@ -624,6 +644,9 @@ AttachType Attaches_To(TEventType event)
 		case TEVENT_PICKUP_CRATE_ANY:
 		case 60:
 		case 61:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		case 77: case 86: case 87: case 88:
+#endif
 			attach = AttachType(attach | ATTACH_GENERAL);
 			break;
 
@@ -637,6 +660,9 @@ AttachType Attaches_To(TEventType event)
 // FUNCTION: GAMEMD 0x0071F800
 void TEventClass::Detach(AbstractClass const * target, bool all)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (target == ResolvedType) { ResolvedType = nullptr; TypeLookedUp = false; }
+#endif
 	if (Next == target) {
 		Next = Next->Next;
 	}
@@ -652,6 +678,9 @@ void TEventClass::Compute_CRC(CRCEngine & crc) const
 
 	if (Next != NULL) crc(Next->Fetch_ID());
 	crc(Event);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Event_Needs(Event) == NEED_NUMBER_AND_TECHNO) crc((char const *)String);
+#endif
 	if (Team != NULL) crc(Team->Fetch_ID());
 	crc((int)Data.Value);
 }
@@ -693,6 +722,10 @@ HRESULT STDMETHODCALLTYPE TEventClass::Save(IStream * stream, BOOL cleardirty)
 // FUNCTION: GAMEMD 0x0071F950
 bool TEventClass::Is_Time_Based(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Event >= 62 && Event <= 88)
+		return Event <= 77 || Event == 79 || Event == 80 || (Event >= 83 && Event <= 85);
+#endif
 	switch (Event) {
 		case 1: case 2: case 3: case 4: case 6: case 7:
 		case 18: case 19: case 20: case 21: case 22: case 23: case 24: case 25: case 26:
@@ -707,6 +740,11 @@ bool TEventClass::Is_Time_Based(void) const
 // FUNCTION: GAMEMD 0x0071F9C0
 bool TEventClass::Is_To_Flag_As_Tripped(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Event >= 60 && Event <= 88)
+		return (Event >= 67 && Event <= 70) || (Event >= 75 && Event <= 77) ||
+			Event == 79 || Event == 80 || Event == 85 || Event == 87 || Event == 88;
+#endif
 	switch (Event) {
 		case 1: case 6: case 31: case 44: case 59:
 			return(false);

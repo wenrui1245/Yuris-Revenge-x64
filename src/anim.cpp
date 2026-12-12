@@ -308,8 +308,18 @@ AnimClass::AnimClass(void) :
 }
 
 // FUNCTION: GAMEMD 0x004228E0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "lightstorm.h"
+#endif
 AnimClass::~AnimClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Custom short animations may expire between storm AI ticks.
+	if (PsyDom::Anim == this) PsyDom::Anim = nullptr;
+	if (LightningStorm::CloudsManifesting.Count()) LightningStorm::CloudsManifesting.Delete(this);
+	if (LightningStorm::CloudsPresent.Count()) LightningStorm::CloudsPresent.Delete(this);
+	if (LightningStorm::BoltsPresent.Count()) LightningStorm::BoltsPresent.Delete(this);
+#endif
 	Detach_This_From_All(this, true);
 	if (GameActive) {
 		if (OwnerObject != NULL) {

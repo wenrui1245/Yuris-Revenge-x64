@@ -137,14 +137,16 @@ Manifest Resolve(HouseClass const &owner, bool american)
 
 int Manifest::Size() const
 {
-    return Counts && Counts->Count() == (Mixed ? Mixed->Count() : Infantry ? Infantry->Count() : 0)
-        ? Counts->Count() : 0;
+    if (!Counts || Counts->Count() != (Mixed ? Mixed->Count() : Infantry ? Infantry->Count() : 0) ||
+        First < 0 || First > Counts->Count()) return 0;
+    int available = Counts->Count() - First;
+    return Length < 0 ? available : Length <= available ? Length : 0;
 }
 
 TechnoTypeClass const *Manifest::At(int i) const
 {
     if (i < 0 || i >= Size()) return nullptr;
-    return Mixed ? (*Mixed)[i] : (*Infantry)[i];
+    return Mixed ? (*Mixed)[First + i] : (*Infantry)[First + i];
 }
 
 bool Manifest::LoadCargo(HouseClass &owner, CargoClass &cargo) const
@@ -154,7 +156,7 @@ bool Manifest::LoadCargo(HouseClass &owner, CargoClass &cargo) const
     for (int i = Size() - 1; i >= 0; --i) {
         auto *type = At(i);
         if (!type) continue;
-        for (int n = (*Counts)[i]; n > 0; --n) {
+        for (int n = (*Counts)[First + i]; n > 0; --n) {
             auto *unit = static_cast<FootClass *>(type->Create_One_Of(&owner));
             if (!unit) break;
             unit->Limbo();

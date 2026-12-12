@@ -44,6 +44,19 @@ class CampaignClass : public AbstractTypeClass
 
 		// The title shown in the mission selection list.
 		wchar_t Description[128];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool DebugOnly;
+		char Summary[64], HoverSound[64];
+#endif
 };
 
 void __fastcall Read_Battle_INI(CCINIClass & ini);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+struct CampaignSelection {
+	bool List, ShowDebug, ShowSummary, ExtraSlots;
+	int Rows;
+	CampaignType Slots[4];
+	void Read(CCINIClass &ini);
+	bool Visible(int index) const;
+};
+#endif

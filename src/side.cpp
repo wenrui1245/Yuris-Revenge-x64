@@ -15,6 +15,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "ccini.h"
 #include "infatype.h"
+#include "unittype.h"
 #include "builtype.h"
 #include "houstype.h"
 #include "swizzle.h"
@@ -55,8 +56,8 @@
 SideClass::SideClass(char const * ininame) :
 	BASECLASS(ininame),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	Houses(), Crew{}, Engineer{}, Technician{}, DefaultDisguise{}, SurvivorDivisor(-1),
-	BaseDefenses(), BaseDefenseCounts(), HasBaseDefenses(false), HasBaseDefenseCounts(false), Drop{}
+	Houses(), Crew{}, Engineer{}, Technician{}, DefaultDisguise{}, SurvivorDivisor(-1), HunterSeeker(-1),
+	BaseDefenses(), BaseDefenseCounts(), HasBaseDefenses(false), HasBaseDefenseCounts(false), EVATag{}, Drop{}
 #else
 	Houses()
 #endif
@@ -96,7 +97,7 @@ void SideClass::Compute_CRC(CRCEngine & crc) const
 	crc(Technician.Value ? int(Technician.Value->HeapID) : -1);
 	crc(DefaultDisguise.Value ? int(DefaultDisguise.Value->HeapID) : -1);
 	crc(Crew.Specified); crc(Engineer.Specified); crc(Technician.Specified); crc(DefaultDisguise.Specified);
-	crc(SurvivorDivisor);
+	crc(SurvivorDivisor); crc(HunterSeeker);
 	Drop.CRC(crc);
 	crc(HasBaseDefenses); crc(HasBaseDefenseCounts);
 	for (int i = 0; i < BaseDefenses.Count(); ++i) crc(BaseDefenses[i] ? int(BaseDefenses[i]->HeapID) : -1);
@@ -193,6 +194,12 @@ void SideClass::Read_Defaults(CCINIClass const &ini)
 {
 	if (!ini.Is_Present(Name())) return;
 	Drop.Read(ini, Name());
+	if (ini.Is_Present(Name(), "EVA.Tag")) ini.Get_String(Name(), "EVA.Tag", "", EVATag, sizeof(EVATag));
+	if (ini.Is_Present(Name(), "HunterSeeker")) {
+		char name[128];
+		ini.Get_String(Name(), "HunterSeeker", "", name, sizeof(name));
+		HunterSeeker = UnitTypeClass::From_Name(name);
+	}
 	Crew.Read(ini, Name(), "Crew");
 	Engineer.Read(ini, Name(), "Engineer");
 	Technician.Read(ini, Name(), "Technician");
@@ -213,6 +220,7 @@ void SideClass::Detach(AbstractClass const *target, bool all)
 	BASECLASS::Detach(target, all);
 	if (!all || !target) return;
 	Drop.Detach(target);
+	if (target->Fetch_RTTI() == RTTI_UNITTYPE && target->Fetch_Heap_ID() == HunterSeeker) HunterSeeker = -1;
 	if (target == Crew.Value) Crew.Value = nullptr;
 	if (target == Engineer.Value) Engineer.Value = nullptr;
 	if (target == Technician.Value) Technician.Value = nullptr;

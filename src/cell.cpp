@@ -2714,6 +2714,16 @@ crate_money:
 
 			case CRATE_ICBM: {
 				FUN_004068E0("Crate at %d,%d contains ICBM\n", CellID.X, CellID.Y);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				for (int i = 0; i < object->House->SuperWeapon.Count(); ++i) {
+					auto power = object->House->SuperWeapon[i];
+					if (power->Class->Type != SUPER_MULTI_MISSILE) continue;
+					power->Grant(true, false, false);
+					if (power->IsPresent && object->IsOwnedByPlayer && AresSW::Visible(*power))
+						Map.Add(RTTI_SPECIAL, i);
+					break;
+				}
+#else
 				SuperWeaponTypeClass * super = SuperWeaponTypeClass::From_Action(ACTION_NUKE_BOMB);
 				int sindex = -1;
 				for (index = 0; index < object->House->SuperWeapon.Count(); index++) {
@@ -2726,6 +2736,7 @@ crate_money:
 						object->IsOwnedByPlayer) {
 					Map.Add(RTTI_SPECIAL, super->HeapID);
 				}
+#endif
 				break;
 			}
 
@@ -2869,6 +2880,14 @@ bool CellClass::Is_Clear_To_Move(SpeedType loco, bool ignoreinfantry, bool ignor
 		composite = BridgeFlag.Composite;
 	} else {
 		composite = Flag.Composite;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Flag.Occupy.Building) {
+			auto b = Cell_Building();
+			if (b && (b->Class->IsLaserFence ? b->LaserFenceFrame >= 8 :
+				b->Class->IsFirestormWall ? !b->House->FirestormDefenseActivated :
+				b->Class->Fort.Passable)) composite &= ~0x80;
+		}
+#endif
 	}
 
 	if (ignoreinfantry) {
@@ -3188,6 +3207,9 @@ void CellClass::Recalc_Passability(void)
 				} else if (((BuildingClass *)occupier)->Class->IsLaserFence) {
 					if (((BuildingClass *)occupier)->LaserFenceFrame != 12 && ((BuildingClass *)occupier)->LaserFenceFrame != 8) {
 						Passability = PASSABLE_NO;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						return;
+#endif
 					}
 				}
 				break;

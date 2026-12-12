@@ -57,6 +57,10 @@ CampaignClass::CampaignClass(char const * name) :
 
 	ScenarioName[0] = '\0';
 	wcscpy(Description, DAT_00887734);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	DebugOnly = false;
+	Summary[0] = HoverSound[0] = 0;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0046CC10
@@ -87,6 +91,12 @@ bool CampaignClass::Read_INI(CCINIClass & ini)
 		FinalMovie = ini.Get_VQType(IniName, "FinalMovie", FinalMovie);
 		ini.Get_String(IniName, "Scenario", ScenarioName, ScenarioName, sizeof(ScenarioName));
 		strupr(ScenarioName);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		DebugOnly = ini.Get_Bool(IniName, "DebugOnly", DebugOnly);
+		ini.Get_String(IniName, "Summary", "", Summary, sizeof(Summary));
+		ini.Get_String(IniName, "HoverSound", "", HoverSound, sizeof(HoverSound));
+		ini.ReadStringtableEntry(IniName, "Description", Description, sizeof(Description) / sizeof(Description[0]));
+#else
 		if (!ini.Get_Bool(IniName, "DebugOnly", false)) {
 			ini.ReadStringtableEntry(IniName, "Description", Description, sizeof(Description) / sizeof(Description[0]));
 		} else {
@@ -95,11 +105,43 @@ bool CampaignClass::Read_INI(CCINIClass & ini)
 			strcat(buffer, " - for debug/testing");
 			FUN_00735060(Description, buffer, -1);
 		}
+#endif
 		return(true);
 	}
 	return(false);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void CampaignSelection::Read(CCINIClass &ini)
+{
+	constexpr auto section = "UISettings";
+	List = ini.Get_Bool(section, "CampaignList", false);
+	ShowDebug = ini.Get_Bool(section, "ShowDebugCampaigns", false);
+	ShowSummary = ini.Get_Bool(section, "ShowSummary", true);
+	Rows = ini.Get_Int(section, "CampaignListSize", 7);
+	const int maximum = ShowSummary ? 14 : 18;
+	if (Rows < 3) Rows = 3;
+	if (Rows > maximum) Rows = maximum;
+	static const char *defaults[] = { "ALL1", "SOV1", "TUT1", "no" };
+	char key[] = "Campaign1", name[64];
+	for (int i = 0; i < 4; ++i, ++key[8]) {
+		ini.Get_String(section, key, defaults[i], name, sizeof(name));
+		Slots[i] = stricmp(name, "no") && *name ? CampaignClass::From_Name(name) : CAMPAIGN_NONE;
+	}
+	// The YR dialog ships with two image controls. Expose extra configured
+	// missions through its native list, without patching the dialog resource.
+	ExtraSlots = !List && (Slots[3] != CAMPAIGN_NONE ||
+		(ini.Is_Present(section, "Campaign3") && Slots[2] != CAMPAIGN_NONE));
+}
+
+bool CampaignSelection::Visible(int index) const
+{
+	if (index < 0 || index >= Campaigns.Count() || !Campaigns[index]->ScenarioName[0]) return false;
+	if (List) return ShowDebug || !Campaigns[index]->DebugOnly;
+	for (auto slot : Slots) if (slot == index) return true;
+	return false;
+}
+#endif
 // FUNCTION: GAMEMD 0x0046CE10
 void __fastcall Read_Battle_INI(CCINIClass & ini)
 {

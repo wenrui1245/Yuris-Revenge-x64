@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_firestorm.h"
+#endif
 #include "rect.h"
 #include "_rect.h"
 #include "geometry.h"
@@ -997,9 +1000,18 @@ void MapClass::AddContentAt(Cell const * coords, TechnoClass * content)
 
 	if (content->Class_Of()->IsFootprint && content->In_Which_Layer() == LAYER_GROUND) {
 		Cell xlist[32];
-		List_Copy(content->Occupy_List(), ARRAY_SIZE(xlist), xlist);
-		for (list = xlist; *list != REFRESH_EOL; list++) {
+		Cell const *footprint = xlist;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto custom = content->RTTI == RTTI_BUILDING && As_Building(content)->Class->CustomFoundation;
+		if (custom) footprint = content->Occupy_List();
+		else
+#endif
+			List_Copy(content->Occupy_List(), ARRAY_SIZE(xlist), xlist);
+		for (list = footprint; *list != REFRESH_EOL; list++) {
 			Cell newcell = *coords + *list;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (custom && (unsigned(newcell.X) >= MAP_CELL_W || unsigned(newcell.Y) >= MAP_CELL_H)) continue;
+#endif
 			int cellnum = newcell.X + newcell.Y * MAP_CELL_H;
 			if (cellnum >= 0 && cellnum < length && Is_Valid(newcell)) {
 				(*this)[newcell].Occupy_Down(content, content->IsOnBridge);
@@ -1009,6 +1021,12 @@ void MapClass::AddContentAt(Cell const * coords, TechnoClass * content)
 
 		if (content->RTTI == RTTI_BUILDING) {
 			BuildingClass * building = As_Building(content);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (custom) {
+				building->Class->Apply_Foundation_Cover(*this, *coords, true);
+				return;
+			}
+#endif
 			if (building->Class->CanHideThings) {
 				height = building->Class->OccupyHeight - 1;
 				if (height <= 0) height = 1;
@@ -1078,9 +1096,18 @@ void MapClass::RemoveContentAt(Cell const * coords, TechnoClass * content)
 
 	if (content->Class_Of()->IsFootprint && content->In_Which_Layer() == LAYER_GROUND) {
 		Cell xlist[32];
-		List_Copy(content->Occupy_List(), ARRAY_SIZE(xlist), xlist);
-		for (list = xlist; *list != REFRESH_EOL; list++) {
+		Cell const *footprint = xlist;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto custom = content->RTTI == RTTI_BUILDING && As_Building(content)->Class->CustomFoundation;
+		if (custom) footprint = content->Occupy_List();
+		else
+#endif
+			List_Copy(content->Occupy_List(), ARRAY_SIZE(xlist), xlist);
+		for (list = footprint; *list != REFRESH_EOL; list++) {
 			Cell newcell = *coords + *list;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (custom && (unsigned(newcell.X) >= MAP_CELL_W || unsigned(newcell.Y) >= MAP_CELL_H)) continue;
+#endif
 			int cellnum = newcell.X + newcell.Y * MAP_CELL_H;
 			if (cellnum >= 0 && cellnum < length && Is_Valid(newcell)) {
 				(*this)[newcell].Occupy_Up(content, content->IsOnBridge);
@@ -1090,6 +1117,12 @@ void MapClass::RemoveContentAt(Cell const * coords, TechnoClass * content)
 
 		if (content->RTTI == RTTI_BUILDING) {
 			BuildingClass * building = As_Building(content);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (custom) {
+				building->Class->Apply_Foundation_Cover(*this, *coords, false);
+				return;
+			}
+#endif
 			if (building->Class->CanHideThings) {
 				height = building->Class->OccupyHeight - 1;
 				if (height <= 0) height = 1;
@@ -10831,6 +10864,9 @@ bool MapClass::Check_Map_Integrity(void)
 // FUNCTION: GAMEMD 0x005880A0
 Coord MapClass::Firestorm_On_Path(Coord const & from, Coord const & to, HouseClass * house)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return AresFirestorm::Intercept(from, to, house);
+#else
 	if (from != to) {
 
 		if ((short)(from.X / CELL_LEPTON_W) == (short)(to.X / CELL_LEPTON_W)) {
@@ -10900,6 +10936,7 @@ Coord MapClass::Firestorm_On_Path(Coord const & from, Coord const & to, HouseCla
 	}
 
 	return(COORD_NONE);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00588570
@@ -10919,7 +10956,15 @@ void MapClass::Place_Firestorm_Wall(Cell const & cell, HouseClass * owner, Build
 					Cell place_cell = (Cell)Adjacent_Cell(cell, dir);
 					for (int i = 0; i < distance; i++) {
 						ObjectClass * building = type->Create_One_Of(owner);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (!building) break;
+						if (!building->Unlimbo(place_cell)) {
+							delete building;
+							break;
+						}
+#else
 						building->Unlimbo(place_cell);
+#endif
 						place_cell = (Cell)Adjacent_Cell(place_cell, dir);
 					}
 				}

@@ -2,12 +2,14 @@
 // Copyright 2026 Yuri's Revenge x64 contributors
 #pragma once
 #include <cstdint>
+#include <map>
 #include "rtti.hh"
 
 class BuildingClass;
 class HouseClass;
 
 namespace BuildingIndex {
+std::map<int, BuildingClass*> const& Forwarders();
 struct Candidate {
     BuildingClass* Building = nullptr;
     std::uint64_t Token = 0;
@@ -21,6 +23,7 @@ void Rebuild();
 unsigned FactoryCountries(HouseClass const* owner, RTTIType type, bool naval);
 bool HasUpgrade(HouseClass const* owner, int type);
 Candidate NextProvider(HouseClass const* owner, bool academy, std::uint64_t after);
+Candidate NextWall(HouseClass const* owner, std::uint64_t after);
 std::uint64_t LastToken();
 Candidate NextFactory(HouseClass const* owner, RTTIType type, bool naval, std::uint64_t after);
 }

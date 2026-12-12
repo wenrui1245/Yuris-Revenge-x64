@@ -9,6 +9,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ore.h"
 #include "game/ares_operator.h"
+#include "game/ares_firestorm.h"
 #include "game/ares_sensors.h"
 #endif
 #include "_astar.h"
@@ -1860,12 +1861,16 @@ void FootClass::Per_Cell_Process(PCPType why)
 
 		BuildingClass * building = cellptr->Cell_Building();
 		if (building != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (AresFirestorm::Enter(*this, *building)) return;
+#else
 			if (building->Class->IsLaserFence && building->LaserFenceFrame < 8) {
 				RTTIType rtti = RTTI;
 				if (rtti > RTTI_NONE && (rtti <= RTTI_AIRCRAFT || rtti == RTTI_INFANTRY) && Strength > 0) {
 					Take_Damage(Strength, 0, Rule->C4Warhead, building, true, true);
 				}
 			}
+#endif
 		}
 
 		if (IsOnBridge && !Map[(Coord const &)PositionCoord].IsUnderBridge) {
@@ -2371,18 +2376,22 @@ bool FootClass::Can_Demolish(void) const
 	switch ((RTTIType)RTTI) {
 		case RTTI_UNIT:
 		case RTTI_AIRCRAFT:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (auto link = HasAnyLink() ? FUN_0065AD40(0) : nullptr; link && link->RTTI == RTTI_BUILDING) {
+				auto pad = static_cast<BuildingClass *>(link);
+				return pad->IsActive && !pad->IsInLimbo && AresDefence::CanSell(*this, *pad->Class) &&
+					Coord_Distance(Center_Coord(), pad->Docking_Coord(const_cast<FootClass *>(this))) < CELL_LEPTON / 2;
+			}
+#else
 			if (HasAnyLink() &&
 				FUN_0065AD40(0)->RTTI == RTTI_BUILDING &&
 				((BuildingClass *)FUN_0065AD40(0))->Class->IsCanUnitRepair &&
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				Coord_Distance(Center_Coord(), ((BuildingClass *)FUN_0065AD40(0))->Docking_Coord(const_cast<FootClass *>(this))) < CELL_LEPTON / 2
-#else
 				Coord_Distance(Center_Coord(), FUN_0065AD40(0)->Center_Coord()) < CELL_LEPTON / 2
-#endif
 			) {
 
 				return(true);
 			}
+#endif
 			break;
 
 		default:
@@ -2587,6 +2596,7 @@ void FootClass::AI(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		auto const &conversion = Techno_Type_Class()->Conversion;
+		if (AresFirestorm::ActiveCount && !IsInLimbo && AresFirestorm::Contact(*this)) return;
 		if (conversion.Water || conversion.Land) Ares_Convert_Terrain(*this);
 		if ((Rule->TiberiumDamageEnabled || Rule->TiberiumHealEnabled) && !IsInLimbo && AresOre::Tick(*this)) return;
 #endif

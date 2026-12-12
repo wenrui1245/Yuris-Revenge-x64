@@ -55,6 +55,10 @@ class TEventClass : public AbstractClass
 
 		TStringID<24> String;
 		HouseClass * EventHouse;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		class TechnoTypeClass const *ResolvedType = nullptr;
+		bool TypeLookedUp = false;
+#endif
 
 		HouseClass * Get_Event_House(void) const;
 		void Set_Event_House(HouseClass * house);

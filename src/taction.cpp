@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_triggers.h"
+#endif
 #include "globals.h"
 #include "geometry.h"
 #include "taction.h"
@@ -380,7 +383,12 @@ bool TActionClass::operator() (HouseClass * house, ObjectClass * object, Trigger
 		case 102: success = TAction_LIGHTNING_STORM(house, object, trig, cell); break;
 		case 96: success = TAction_CHEM_MISSILE(house, object, trig, cell); break;
 		case 39:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			success = true; break;
+		case 92: success = TAction_ACTIVATE_FIRESTORM(house, object, trig, cell); break;
+#else
 		case 92:
+#endif
 		case 93: success = TAction_DEACTIVATE_FIRESTORM(house, object, trig, cell); break;
 		case 91: success = TAction_GO_BERZERK(house, object, trig, cell); break;
 		case 81: success = TAction_WAKEUP_SELF(house, object, trig, cell); break;
@@ -518,6 +526,10 @@ bool TActionClass::operator() (HouseClass * house, ObjectClass * object, Trigger
 		case 143: success = TAction_SET_TINT_GREEN(house, object, trig, cell); break;
 		case 144: success = TAction_SET_TINT_BLUE(house, object, trig, cell); break;
 		case 145: success = TAction_CENTER_ON_BASE(house, object, trig, cell); break;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		case 146: case 147: case 148: case 149:
+			return AresTriggers::Action(Action, Data.Value, Value2, object, trig);
+#endif
 
 		default:
 			break;
@@ -526,14 +538,20 @@ bool TActionClass::operator() (HouseClass * house, ObjectClass * object, Trigger
 }
 
 // FUNCTION: GAMEMD 0x006E0030
-bool TActionClass::TAction_DEACTIVATE_FIRESTORM(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
+bool TActionClass::TAction_DEACTIVATE_FIRESTORM(HouseClass * house, ObjectClass * , TriggerClass * , Cell const & )
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (house && !house->Is_Human_Player()) house->Deactivate_Firestorm();
+#endif
 	return(true);
 }
 
 // FUNCTION: GAMEMD 0x006E0040
-bool TActionClass::TAction_ACTIVATE_FIRESTORM(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
+bool TActionClass::TAction_ACTIVATE_FIRESTORM(HouseClass * house, ObjectClass * , TriggerClass * , Cell const & )
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (house && !house->Is_Human_Player()) house->Activate_Firestorm();
+#endif
 	return(true);
 }
 
@@ -1241,8 +1259,16 @@ bool TActionClass::TAction_PLAY_SPEECH(HouseClass * , ObjectClass * , TriggerCla
 // FUNCTION: GAMEMD 0x006E1BD0
 bool TActionClass::TAction_1_SPECIAL(HouseClass * house, ObjectClass * , TriggerClass * , Cell const & )
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!house || unsigned(Data.Special) >= unsigned(house->SuperWeapon.Count())) return false;
+	auto *power = house->SuperWeapon[Data.Special];
+#endif
 	house->SuperWeapon[Data.Special]->Grant(true, false, false);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!power->IsPresent) return false;
+	if (!AresSW::Visible(*power)) return true;
+#endif
 	if (PlayerPtr == house) {
 		Map.Add(RTTI_SPECIAL, Data.Special);
 		Map.RepaintSidebar(SidebarClass::GetObjectTabIdx(RTTI_SPECIAL, Data.Special, false));
@@ -1253,9 +1279,19 @@ bool TActionClass::TAction_1_SPECIAL(HouseClass * house, ObjectClass * , Trigger
 // FUNCTION: GAMEMD 0x006E1C40
 bool TActionClass::TAction_FULL_SPECIAL(HouseClass * house, ObjectClass * , TriggerClass * , Cell const & )
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!house || unsigned(Data.Special) >= unsigned(house->SuperWeapon.Count())) return false;
+	auto *power = house->SuperWeapon[Data.Special];
+#endif
 	house->SuperWeapon[Data.Special]->Grant(false, false, false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!power->IsPresent) return false;
+#endif
 	house->SuperWeapon[Data.Special]->NeedsBuilding = false;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!AresSW::Visible(*power)) return true;
+#endif
 	if (PlayerPtr == house) {
 		Map.Add(RTTI_SPECIAL, Data.Special);
 		Map.RepaintSidebar(SidebarClass::GetObjectTabIdx(RTTI_SPECIAL, Data.Special, false));
@@ -2080,6 +2116,11 @@ bool TActionClass::TAction_RADAR_BLACKOUT(HouseClass * house, ObjectClass * , Tr
 int TActionClass::GetMode(TActionType action)
 {
 	switch (action) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		case 146: return 0x2e;
+		case 147: return 0xd;
+		case 148: case 149: return 0xa;
+#endif
 		case 11: case 103:
 			return(0x27);
 
@@ -2230,6 +2271,9 @@ void TActionClass::Compute_CRC(CRCEngine & crc) const
 
 	if (Next != NULL) crc(Next->Fetch_ID());
 	crc(Action);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Action == 146) crc(Value2);
+#endif
 	if (Team != NULL) crc(Team->Fetch_ID());
 	if (Tag != NULL) crc(Tag->Fetch_ID());
 	if (Trigger != NULL) crc(Trigger->Fetch_ID());
@@ -2241,6 +2285,9 @@ AttachType Attaches_To(TActionType action)
 {
 	AttachType flags = ATTACH_NONE;
 	switch (action) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		case 147: case 149:
+#endif
 		case 14: case 32: case 60: case 61: case 62: case 91: case 111:
 			flags = ATTACH_OBJECT;
 			break;
@@ -2383,7 +2430,11 @@ bool TActionClass::TAction_CreateBuildingAt(HouseClass * house, ObjectClass * , 
 // FUNCTION: GAMEMD 0x006E42D0
 bool TActionClass::TAction_SetSWChargeLevel(HouseClass * house, ObjectClass * , TriggerClass * , Cell const & )
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (house && unsigned(Data.Value) < unsigned(house->SuperWeapon.Count())) {
+#else
 	if (house != NULL && Data.Value >= 0 && Data.Value <= house->SuperWeapon.Count()) {
+#endif
 		SuperClass * super = house->SuperWeapon[Data.Value];
 		if (super->IsPresent && Value2 >= 0 && Value2 <= 100) {
 			super->SetCharge(Value2);
@@ -2396,7 +2447,11 @@ bool TActionClass::TAction_SetSWChargeLevel(HouseClass * house, ObjectClass * , 
 // FUNCTION: GAMEMD 0x006E4320
 bool TActionClass::TAction_SetSWRechargeTime(HouseClass * house, ObjectClass * , TriggerClass * , Cell const & )
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (house && unsigned(Data.Value) < unsigned(house->SuperWeapon.Count())) {
+#else
 	if (house != NULL && Data.Value >= 0 && Data.Value <= house->SuperWeapon.Count()) {
+#endif
 		house->SuperWeapon[Data.Value]->SetRechargeTime(Value2);
 		return(true);
 	}
@@ -2406,7 +2461,11 @@ bool TActionClass::TAction_SetSWRechargeTime(HouseClass * house, ObjectClass * ,
 // FUNCTION: GAMEMD 0x006E4360
 bool TActionClass::TAction_ResetSWRechargeTime(HouseClass * house, ObjectClass * , TriggerClass * , Cell const & )
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (house && unsigned(Data.Value) < unsigned(house->SuperWeapon.Count())) {
+#else
 	if (house != NULL && Data.Value >= 0 && Data.Value <= house->SuperWeapon.Count()) {
+#endif
 		house->SuperWeapon[Data.Value]->ResetRechargeTime();
 		return(true);
 	}
@@ -2416,7 +2475,11 @@ bool TActionClass::TAction_ResetSWRechargeTime(HouseClass * house, ObjectClass *
 // FUNCTION: GAMEMD 0x006E43A0
 bool TActionClass::TAction_ResetSW(HouseClass * house, ObjectClass * , TriggerClass * , Cell const & )
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (house && unsigned(Data.Value) < unsigned(house->SuperWeapon.Count())) {
+#else
 	if (house != NULL && Data.Value >= 0 && Data.Value <= house->SuperWeapon.Count()) {
+#endif
 		house->SuperWeapon[Data.Value]->Reset();
 		return(true);
 	}

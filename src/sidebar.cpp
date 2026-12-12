@@ -60,6 +60,9 @@
 #include "stringtable.h"
 #include "super.h"
 #include "suprtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_sw.h"
+#endif
 #include "surface.h"
 #include "voc.h"
 #include "vox.h"
@@ -1516,6 +1519,8 @@ compare_names:
 bool SidebarClass::StripClass::Add(RTTIType type, int id)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (type == RTTI_SPECIAL && (!PlayerPtr || unsigned(id) >= unsigned(PlayerPtr->SuperWeapon.Count()) ||
+		!AresSW::Visible(*PlayerPtr->SuperWeapon[id]))) return false;
 	{
 #else
 	if (BuildableCount <= MAX_BUILDABLES) {
@@ -1794,6 +1799,17 @@ unsigned short const * SidebarClass::StripClass::Help_Text(int id)
 		if (i < BuildableCount && BuildableCount < MAX_BUILDABLES) {
 #endif
 			if (Buildables[i].BuildableType == RTTI_SPECIAL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const auto *type = SuperWeaponTypes[Buildables[i].BuildableID];
+				if (type->SW.Amount < 0) {
+					int cost = type->SW.Amount == INT_MIN ? INT_MAX : -type->SW.Amount;
+					if (Map.IsCameoText)
+						_snwprintf_s(DAT_00B07BC4, _TRUNCATE, StringTable::LoadString("TXT_MONEY_FORMAT_1", NULL, __FILE__, __LINE__), cost);
+					else
+						_snwprintf_s(DAT_00B07BC4, _TRUNCATE, StringTable::LoadString("TXT_MONEY_FORMAT_2", NULL, __FILE__, __LINE__), type->UIName, cost);
+					return DAT_00B07BC4;
+				}
+#endif
 				return SuperWeaponTypes[Buildables[i].BuildableID]->UIName;
 			}
 			TechnoTypeClass const * choice = Fetch_Techno_Type(Buildables[i].BuildableType, Buildables[i].BuildableID);
@@ -1993,8 +2009,14 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 							completed = PlayerPtr->SuperWeapon[spc]->ShouldDrawProgress() == false;
 							state = PlayerPtr->SuperWeapon[spc]->NameReadiness();
 							stage = PlayerPtr->SuperWeapon[spc]->Anim_Stage();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							auto *sw = PlayerPtr->SuperWeapon[spc];
+							darken = sw->Is_Ready() && !sw->CanFire();
+							redraw = true;
+#else
 							darken = false;
 							redraw = true;
+#endif
 						}
 					} else {
 						production = false;
@@ -2231,6 +2253,9 @@ bool SidebarClass::StripClass::Recalc(void)
 		} else {
 			if ((unsigned)Buildables[index].BuildableID < (unsigned)PlayerPtr->SuperWeapon.Count()) {
 				ok = PlayerPtr->SuperWeapon[Buildables[index].BuildableID]->Is_Present();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				ok = ok && AresSW::Visible(*PlayerPtr->SuperWeapon[Buildables[index].BuildableID]);
+#endif
 			} else {
 				ok = false;
 			}
@@ -2381,7 +2406,12 @@ int SidebarClass::StripClass::SelectClass::Action(
 				VocClass::PlayGlobal(Rule->GUIBuildSound, 1.0f, 0x2000, NULL);
 				SuperClass *super = PlayerPtr->SuperWeapon[spc];
 				if (super->CanFire()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (super->Class->Action == ACTION_NONE || AresSW::Instant(*super->Class)) {
+						Map.IsTargettingMode = SUPER_NONE;
+#else
 					if (PlayerPtr->SuperWeapon[spc]->Class->Action == ACTION_NONE) {
+#endif
 						Cell cell;
 						cell.X = 0;
 						cell.Y = 0;
@@ -2400,7 +2430,12 @@ int SidebarClass::StripClass::SelectClass::Action(
 						Map.PlaceBeaconMode = false;
 						Map.IsTargettingMode = SuperWeaponType(spc);
 						Unselect_All();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (!AresSW::Notify(*super, AresSW::Select))
+							VoxClass::Play("EVA_SelectTarget", -1, -1);
+#else
 						VoxClass::Play("EVA_SelectTarget", -1, -1);
+#endif
 					}
 				} else {
 					super->Impatient_Click();
@@ -2479,7 +2514,13 @@ int SidebarClass::StripClass::SelectClass::Action(
 						factory->Get_Object();
 					if (!pending) {
 						if (factory->Get_Special_Item() != -1) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							const int slot = factory->Get_Special_Item();
+							if (unsigned(slot) < unsigned(PlayerPtr->SuperWeapon.Count()))
+								Map.IsTargettingMode = SuperWeaponType(slot);
+#else
 							Map.IsTargettingMode = SUPER_ANY;
+#endif
 						}
 					} else {
 						VocClass::PlayGlobal(

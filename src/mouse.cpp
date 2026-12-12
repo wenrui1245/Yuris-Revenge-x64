@@ -204,9 +204,15 @@ void MouseClass::One_Time(void)
 	MouseShapes = (ShapeSet const *)FileSystem::LoadWholeFileEx("MOUSE.SHA", MouseShapesLoaded);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace AresSW { void ResetHover(); }
+#endif
 // FUNCTION: GAMEMD 0x005BDF50
 void MouseClass::Init_Clear(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AresSW::ResetHover();
+#endif
 	BASECLASS::Init_Clear();
 	IsSmall = false;
 	NormalMouseShape = MOUSE_NORMAL;
@@ -220,6 +226,9 @@ static HRESULT Read_Cell(IStream * stream, Cell & cell)
 // FUNCTION: GAMEMD 0x005BDF70
 HRESULT MouseClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AresSW::ResetHover();
+#endif
 	int i;
 
 	TaggedCells.Clear();

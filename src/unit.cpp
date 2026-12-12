@@ -10,6 +10,9 @@
 #include "rect.h"
 #include "unit.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_powers.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ore.h"
 #include "game/ares_hijack.h"
 #include "game/ares_operator.h"
@@ -156,6 +159,9 @@ UnitClass::UnitClass(UnitTypeClass const * type, HouseClass * house) :
 	FollowingMe(NULL),
 	Flagged(HOUSE_NONE),
 	IsFollowing(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	SeekerIndex(-1), SeekerRetry(0),
+#endif
 	IsDumping(false),
 	IsHarvesting(false),
 	TerrainPalette(false),
@@ -349,6 +355,9 @@ void UnitClass::Tunnel_AI(void)
 // FUNCTION: GAMEMD 0x007360C0
 void UnitClass::AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class && Class->IsHunterSeeker && AresPowers::SeekerAI(*this)) return;
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (Class && (OperatorDeactivated || Class->AnyOperator || Class->Operators.Any())) AresOperator::Update(*this);
 #endif
@@ -3532,17 +3541,29 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const *cellptr, FacingType dir, int
 					obj = obj->Next;
 					continue;
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if ((building->Class->IsInvisibleInGame || building->Class->Fort.Passable) &&
+					!building->Class->IsLaserFence && !building->Class->IsFirestormWall) {
+#else
 				if (building->Class->IsInvisibleInGame) {
+#endif
 					obj = obj->Next;
 					continue;
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (building->Class->IsLaserFence && building->LaserFenceFrame < 8) return MOVE_NO;
+#endif
 				if (building->Class->IsLaserFence &&
 				    (building->LaserFenceFrame == 12 || building->LaserFenceFrame == 8)) {
 					obj = obj->Next;
 					continue;
 				}
 				if (building->Class->IsFirestormWall) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (building->House->FirestormDefenseActivated && !Class->IsIgnoresFirestorm)
+#else
 					if (building->House->FirestormDefenseActivated)
+#endif
 						return (MOVE_NO);
 					obj = obj->Next;
 					continue;
@@ -5189,6 +5210,9 @@ HRESULT STDMETHODCALLTYPE UnitClass::Save(IStream * stream, BOOL cleardirty)
 void UnitClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (SeekerIndex >= 0 || SeekerRetry > 0) { crc(SeekerIndex); crc(SeekerRetry); }
+#endif
 
 	crc(Class->Fetch_RTTI());
 	crc(Class->Fetch_ID());

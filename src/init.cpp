@@ -912,6 +912,9 @@ BOOL CALLBACK Movie_List_Dialog_Proc(HWND window, UINT message, WPARAM wparam, L
 struct CampaignPick {
 	int Choice;
 	bool Done;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CampaignSelection Selection;
+#endif
 };
 
 extern const char * DAT_00822774[];
@@ -928,6 +931,76 @@ extern const char * DAT_00825C70;
 unsigned char DAT_00A8F7AD;
 AudioController DAT_00A8F300;
 extern unsigned char DAT_00ABCE08;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+
+static int Campaign_List_Choice(HWND list)
+{
+	int row = int(SendMessage(list, LB_GETCURSEL, 0, 0));
+	if (row < 0) return CAMPAIGN_NONE;
+	int index = int(SendMessage(list, LB_GETITEMDATA, row, 0));
+	return index >= 0 && index < Campaigns.Count() ? index : CAMPAIGN_NONE;
+}
+
+static int Campaign_Hover_Sound(int index, int fallback)
+{
+	if (index < 0 || index >= Campaigns.Count()) return -1;
+	auto *entry = Campaigns[index];
+	if (*entry->HoverSound) return VocClass::FindIndex(entry->HoverSound);
+	if (!stricmp(entry->IniName, "ALL1")) return VocClass::FindIndex("AlliedCampaignSelect");
+	if (!stricmp(entry->IniName, "SOV1")) return VocClass::FindIndex("SovietCampaignSelect");
+	if (!stricmp(entry->IniName, "TUT1")) return VocClass::FindIndex("BootCampSelect");
+	return fallback;
+}
+
+static void Campaign_List_Update(HWND window, bool play)
+{
+	const int index = Campaign_List_Choice(GetDlgItem(window, 0x455));
+	if (index == CAMPAIGN_NONE) return;
+	auto *entry = Campaigns[index];
+	const wchar_t *summary = *entry->Summary ? StringTable::LoadString(entry->Summary, nullptr, __FILE__, __LINE__) : L"";
+	SendDlgItemMessage(window, 0x7A8, 0x4B2, 0, (LPARAM)summary);
+	if (play) {
+		DAT_00825C20 = Campaign_Hover_Sound(index, -1);
+		DAT_00A8F7A0 = AudioGetTime() + 250;
+	}
+}
+
+static void Campaign_List_Init(HWND window, HWND list, CampaignSelection const &settings)
+{
+	// Reuse the built-in owner-drawn list, slider and text controls.
+	for (int id : {0x6EA, 0x6EB, 0x6EC, 1820, 0x7A7})
+		if (HWND control = GetDlgItem(window, id)) ShowWindow(control, SW_HIDE);
+	int count = 0;
+	const int limit = settings.List ? Campaigns.Count() : 4;
+	for (int slot = 0; slot < limit; ++slot) {
+		const int index = settings.List ? slot : int(settings.Slots[slot]);
+		if (!settings.Visible(index)) continue;
+		const auto row = SendMessage(list, 0x4CD, 0, (LPARAM)Campaigns[index]->Description);
+		if (row < 0) continue;
+		SendMessage(list, LB_SETITEMDATA, row, index);
+		++count;
+	}
+	RECT bounds{};
+	GetClientRect(window, &bounds);
+	const int width = bounds.right, height = bounds.bottom;
+	const int row = int(SendMessage(list, LB_GETITEMHEIGHT, 0, 0));
+	const int desired = row > 0 ? settings.Rows * row + 4 : height / 3;
+	const int maximum = height * (settings.ShowSummary ? 56 : 68) / 100;
+	const int bottom = height / 16 + (desired < maximum ? desired : maximum);
+	MoveWindow(list, width / 10, height / 16, width * 59 / 100, bottom - height / 16, FALSE);
+	MoveWindow(GetDlgItem(window, 0x50F), width / 4, bottom + height / 28, width * 3 / 10, height / 20, FALSE);
+	MoveWindow(GetDlgItem(window, 1822), width / 4, bottom + height / 10, width / 6, height / 20, FALSE);
+	MoveWindow(GetDlgItem(window, 0x670), width * 2 / 5, bottom + height / 10, width / 6, height / 20, FALSE);
+	HWND summary = GetDlgItem(window, 0x7A8);
+	MoveWindow(summary, width / 16, bottom + height / 6, width * 2 / 3, height / 6, FALSE);
+	ShowWindow(summary, settings.ShowSummary && count ? SW_SHOW : SW_HIDE);
+	EnableWindow(GetDlgItem(window, 0x40E), count != 0);
+	if (count) {
+		SendMessage(list, LB_SETCURSEL, 0, 0);
+		Campaign_List_Update(window, false);
+	}
+}
+#endif
 
 #include "ownertalk.h"
 
@@ -1019,6 +1092,12 @@ static CampaignType Choose_Campaign(void)
 	DAT_00A8F7A0 = 0;
 	DAT_00A8F7A8 = 0;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	{
+		CCINIClass settings;
+		CCFileClass ui("UIMD.INI");
+		if (ui.Is_Available()) settings.Load(ui, false, false);
+		pick.Selection.Read(settings);
+	}
 	HWND dialog = UI::BeginDialogWithContext(0x94, Campaign_Choice_Dialog_Proc, 0, &pick);
 	if (dialog != nullptr) {
 #else
@@ -1687,6 +1766,12 @@ BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 					break;
 				}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				case 0x455:
+					if (HIWORD(wparam) == LBN_SELCHANGE) Campaign_List_Update(window, true);
+					else if (HIWORD(wparam) == LBN_DBLCLK) SendMessage(window, WM_COMMAND, 0x40E, 0);
+					return 0;
+#endif
 				case 0x40E:
 					if (HIWORD(wparam) == 0) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1697,7 +1782,13 @@ BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 						if (pick) {
 							HWND list = GetDlgItem(window, 0x455);
 							if (list) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								pick->Choice = Campaign_List_Choice(list);
+								if (pick->Choice == CAMPAIGN_NONE) return 0;
+								ScenarioClass::WasGameSaved = false;
+#else
 								pick->Choice = SendMessage(list, LB_GETCURSEL, 0, 0);
+#endif
 								pick->Done = true;
 							}
 						}
@@ -1773,6 +1864,11 @@ BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 					CampaignPick * pick = (CampaignPick *)GetWindowLong(window, 8);
 #endif
 					if (pick) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						const int slot = id == 0x6EA ? 0 : id == 0x6EC ? 1 : 2;
+						pick->Choice = pick->Selection.Slots[slot];
+						pick->Done = pick->Selection.Visible(pick->Choice);
+#else
 						if (id == 0x6EA) {
 							pick->Choice = CampaignClass::From_Name(DAT_00825C68);
 							pick->Done = true;
@@ -1783,6 +1879,7 @@ BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 							pick->Choice = CampaignClass::From_Name(DAT_00825C70);
 							pick->Done = true;
 						}
+#endif
 						if (pick->Done) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 							Trace_Startup("Campaign icon selected", pick->Choice == CAMPAIGN_NONE ? E_FAIL : S_OK);
@@ -1832,6 +1929,12 @@ BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 			DAT_00825C7C = VocClass::FindIndex("BootCampSelect");
 
 			HWND list = GetDlgItem(window, 0x455);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			auto *pick = DialogData::Context<CampaignPick>(window);
+			const bool listMode = pick && list && (pick->Selection.List || pick->Selection.ExtraSlots);
+			if (listMode) {
+				Campaign_List_Init(window, list, pick->Selection);
+#else
 			if (DAT_00A8F7AD) {
 				if (list) {
 					for (int index = 0; index < Campaigns.Count(); index++) {
@@ -1839,6 +1942,7 @@ BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 					}
 					SendMessage(list, LB_SETCURSEL, 0, 0);
 				}
+#endif
 			} else {
 				ShowWindow(list, SW_HIDE);
 				HWND ok = GetDlgItem(window, 0x40E);
@@ -1846,12 +1950,32 @@ BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 				EnableWindow(ok, FALSE);
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!listMode && pick) {
+				auto const &settings = pick->Selection;
+				DAT_00825C78 = Campaign_Hover_Sound(settings.Slots[0], DAT_00825C78);
+				DAT_00825C74 = Campaign_Hover_Sound(settings.Slots[1], DAT_00825C74);
+				DAT_00825C7C = Campaign_Hover_Sound(settings.Slots[2], DAT_00825C7C);
+				if (!settings.Visible(settings.Slots[0])) {
+					ShowWindow(GetDlgItem(window, 0x6EA), SW_HIDE);
+					ShowWindow(GetDlgItem(window, 0x7A7), SW_HIDE);
+				}
+				if (!settings.Visible(settings.Slots[1])) {
+					ShowWindow(GetDlgItem(window, 0x6EC), SW_HIDE);
+					ShowWindow(GetDlgItem(window, 0x7A8), SW_HIDE);
+				}
+			}
+#endif
 			HWND icon = GetDlgItem(window, 0x7A7);
 			if (icon) {
 				SendMessage(icon, 0x4B2, 0, (LPARAM)StringTable::LoadString("STT:AlliedCampaignIcon", NULL, "D:\\ra2mdpost\\Init.CPP", 0x4A6));
 			}
 			icon = GetDlgItem(window, 0x7A8);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (icon && !listMode) {
+#else
 			if (icon) {
+#endif
 				SendMessage(icon, 0x4B2, 0, (LPARAM)StringTable::LoadString("STT:SovietCampaignIcon", NULL, "D:\\ra2mdpost\\Init.CPP", 0x4AB));
 			}
 
@@ -5105,7 +5229,15 @@ bool __fastcall Prep_For_Side(int side)
 {
 	char name[64];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (side >= 0 && side < Sides.Count()) {
+		const auto *config = Sides[side];
+		Set_EVA_Index(*config->EVATag ? EVA_Index(config->EVATag) :
+			!stricmp(config->Name(), "Nod") ? 1 : !stricmp(config->Name(), "ThirdSide") ? 2 : 0);
+	} else Set_EVA_Index(side == 1 || side == 2 ? side : 0);
+#else
 	Set_EVA_Index(side);
+#endif
 	if (side == 2) {
 		side = 1;
 	}

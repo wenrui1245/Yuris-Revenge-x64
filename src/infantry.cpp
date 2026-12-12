@@ -833,6 +833,16 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 				}
 
 				if (Class->IsEngineer) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (tech->Class->Fort.Intact.Enabled()) {
+						Coord center = tech->Center_Coord();
+						Assign_Destination(NULL, true);
+						Assign_Target(NULL);
+						AresDefence::Replace(*tech, true);
+						Scatter(center, true, true);
+						return;
+					}
+#endif
 					if (tech->Fetch_RTTI() == RTTI_BUILDING && tech->Class->IsBridgeRepairHut) {
 						if (House->Is_Player_Control() && RadarEventClass::Create(RADAREVENT_BRIDGE_REPAIRED, PositionCell)) {
 							VoxClass::Play("EVA_BridgeRepaired");
@@ -868,6 +878,13 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 							Scatter(tech->Center_Coord(), true, true);
 							return;
 						}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (!AresDefence::Repairable(*tech->Class)) {
+							Assign_Destination(NULL, true);
+							Scatter(tech->Center_Coord(), true, true);
+							return;
+						}
+#endif
 						tech->Renovate();
 					} else {
 						bool iscapturable = false;
@@ -1476,14 +1493,23 @@ void InfantryClass::AI(void)
 	if (!IsInLimbo && (Get_Mission() == MISSION_GUARD || Get_Mission() == MISSION_GUARD_AREA)) {
 		BuildingClass * building = Map[(Coord const &)PositionCoord].Cell_Building();
 		if (building != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if ((building->Class->IsInvisibleInGame || building->Class->Fort.Passable) &&
+				!building->Class->IsLaserFence && !building->Class->IsFirestormWall) {
+#else
 			if (building->Class->IsInvisibleInGame) {
+#endif
 				building = NULL;
 			} else if (building->Class->IsLaserFence) {
 				if (building->LaserFenceFrame == 12 || building->LaserFenceFrame == 8) {
 					building = NULL;
 				}
 			} else if (building->Class->IsFirestormWall) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!building->House->FirestormDefenseActivated || Class->IsIgnoresFirestorm) {
+#else
 				if (!building->House->FirestormDefenseActivated) {
+#endif
 					building = NULL;
 				}
 			} else if (building->Class->IsGate) {
@@ -1698,18 +1724,30 @@ MoveType InfantryClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir
 
 			if (obj->Fetch_RTTI() == RTTI_BUILDING) {
 				BuildingClass * building = (BuildingClass *)obj;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if ((building->Class->IsInvisibleInGame || building->Class->Fort.Passable) &&
+					!building->Class->IsLaserFence && !building->Class->IsFirestormWall) {
+#else
 				if (building->Class->IsInvisibleInGame) {
+#endif
 					obj = obj->Next;
 					continue;
 				}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (building->Class->IsLaserFence && building->LaserFenceFrame < 8) return MOVE_NO;
+#endif
 				if (building->Class->IsLaserFence && (building->LaserFenceFrame == 12 || building->LaserFenceFrame == 8)) {
 					obj = obj->Next;
 					continue;
 				}
 
 				if (building->Class->IsFirestormWall) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (building->House->FirestormDefenseActivated && !Class->IsIgnoresFirestorm) {
+#else
 					if (building->House->FirestormDefenseActivated) {
+#endif
 						return(MOVE_NO);
 					}
 					obj = obj->Next;
@@ -2390,14 +2428,21 @@ ActionType InfantryClass::What_Action(ObjectClass const * object, bool disallow_
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (Class->IsEngineer && House->Is_Player_Control() && object->AttachedBomb != NULL && object->BombVisible && object->AttachedBomb->Detachable()) {
+	if (Class->IsEngineer && House->Is_Player_Control() && object->AttachedBomb && object->BombVisible && object->AttachedBomb->Detachable()) {
 #else
 	if (Class->IsEngineer && House->Is_Player_Control() && object->AttachedBomb != NULL && object->BombVisible) {
 #endif
 		return(ACTION_DISARM_BOMB);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->IsEngineer && object->Fetch_RTTI() == RTTI_BUILDING && House->Is_Player_Control()) {
+		auto b = static_cast<BuildingClass const *>(object);
+		if (b->Class->Fort.Intact.Enabled() && !b->IsBeingWarpedOut()) return ACTION_GREPAIR;
+		if (object->IsStrange() || !(b->Class->IsRepairable || AresDefence::Repairable(*b->Class))) goto not_engineer_building;
+#else
 	if (Class->IsEngineer && object->Fetch_RTTI() == RTTI_BUILDING && House->Is_Player_Control() && !object->IsStrange() && ((BuildingClass const *)object)->Class->IsRepairable) {
+#endif
 		BuildingClass const * bldg = (BuildingClass const *)object;
 		if (bldg->Class->IsBridgeRepairHut) {
 			return(Map.Can_Repair_Bridge(bldg->Center_Coord().As_Cell()) ? ACTION_GREPAIR : ACTION_NO_GREPAIR);
@@ -2418,6 +2463,9 @@ ActionType InfantryClass::What_Action(ObjectClass const * object, bool disallow_
 				return(ACTION_ENTER);
 			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!AresDefence::Repairable(*bldg->Class)) goto not_engineer_building;
+#endif
 		if (bldg->HealthRatio == Rule->ConditionGreen) {
 			return(bldg->Class->Grinding ? ACTION_EATEN : ACTION_NO_GREPAIR);
 		}
@@ -2961,7 +3009,12 @@ ActionType InfantryClass::What_Action(Cell const & cell, bool check_fog, bool di
 			action = Map.Can_Repair_Bridge(fogged_object->Center_Coord()) ? ACTION_GREPAIR : ACTION_NO_GREPAIR;
 			goto done;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (fogged_building->Fort.Intact.Enabled()) return ACTION_GREPAIR;
+		if (AresDefence::Repairable(*fogged_building)) {
+#else
 		if (fogged_building->IsRepairable) {
+#endif
 			action = ACTION_CAPTURE;
 			goto done;
 		}
@@ -4095,6 +4148,9 @@ void InfantryClass::FUN_00522910(BuildingClass * building)
 	if (Class->Occupier) {
 		Limbo();
 		building->Occupants.Add(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AresDefence::SyncRaid(*building);
+#endif
 		building->UpdateThreatInCell(building->Get_Cell_Ptr());
 		if (building->Occupants.Count() == 1) {
 			building->Mark(MARK_CHANGE);

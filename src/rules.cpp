@@ -19,6 +19,9 @@
 #include "animtype.h"
 #include "bench.h"
 #include "builtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_powers.h"
+#endif
 #include "bullettype.h"
 #include "ccfile.h"
 #include "conquer.h"
@@ -214,6 +217,9 @@ RulesClass::RulesClass(void) :
 	CheerSound(-1),
 	PlaceBeaconSound(-1),
 	DefaultChronoSound(-1),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ChronoInfantryCrush(true), SeekerStats{},
+#endif
 	StartPlanningModeSound(-1),
 	AddPlanningModeCommandSound(-1),
 	ExecutePlanSound(-1),
@@ -304,6 +310,9 @@ RulesClass::RulesClass(void) :
 	PrerequisiteProcAlternate(NULL),
 	GateUpSound(VOC_NONE),
 	GateDownSound(VOC_NONE),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	UnitsUnsellable(false), RepairStopOnInsufficientFunds(true), AlliedSolidTransparency(false),
+#endif
 	JumpjetTurnRate(3),
 	JumpjetSpeed(30),
 	JumpjetClimb(5.0),
@@ -410,6 +419,15 @@ RulesClass::RulesClass(void) :
 	ShellButtonSlideSound(-1),
 	WallBuildSpeedCoefficient(0.5),
 	ChargeToDrainRatio(3.0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	DamageToFirestormDamageCoefficient(0.0),
+	FirestormWarhead(NULL),
+	FirestormActiveAnim(NULL),
+	FirestormIdleAnim(NULL),
+	FirestormGroundAnim(NULL),
+	FirestormAirAnim(NULL),
+	FirestormAnimConfigured(0),
+#endif
 	TrackedUphill(1.0),
 	TrackedDownhill(1.0),
 	WheeledUphill(1.0),
@@ -519,6 +537,10 @@ RulesClass::RulesClass(void) :
 	AttackCursorOnDisguise(false),
 	AIMinorSuperReadyPercent(0.8f),
 	AISafeDistance(8),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AIFriendlyDistance(INT_MIN), TeamRetaliate(false),
+	DropPodMinimum(0), DropPodMaximum(0), DropPodTrailer(nullptr), CustomDropPodTrailer(false),
+#endif
 	HarvesterTooFarDistance(5),
 	ChronoHarvTooFarDistance(50),
 	AlliedBaseDefenseCounts(),
@@ -1094,6 +1116,18 @@ static char const * AUDIOVISUAL = "AudioVisual";
 bool RulesClass::Audio_Visual_Rules(CCINIClass const & ini)
 {
 	if (ini.Is_Present(AUDIOVISUAL)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto firestorm = [&](const char* key, unsigned bit, AnimTypeClass const*& value) {
+			if (ini.Is_Present(AUDIOVISUAL, key)) {
+				FirestormAnimConfigured |= bit;
+				value = TGet_Class(ini, AUDIOVISUAL, key, static_cast<AnimTypeClass const*>(nullptr));
+			}
+		};
+		firestorm("FirestormActiveAnim", 1, FirestormActiveAnim);
+		firestorm("FirestormIdleAnim", 2, FirestormIdleAnim);
+		firestorm("FirestormGroundAnim", 4, FirestormGroundAnim);
+		firestorm("FirestormAirAnim", 8, FirestormAirAnim);
+#endif
 		DetailMinFrameRateNormal = ini.Get_Int(AUDIOVISUAL, "DetailMinFrameRateNormal", DetailMinFrameRateNormal);
 		DetailMinFrameRateMovie = ini.Get_Int(AUDIOVISUAL, "DetailMinFrameRateMovie", DetailMinFrameRateMovie);
 		DetailBufferZoneWidth = ini.Get_Int(AUDIOVISUAL, "DetailBufferZoneWidth", DetailBufferZoneWidth);
@@ -1427,6 +1461,9 @@ bool RulesClass::Combat_Damage(CCINIClass const & ini)
 {
 	static char const * COMBATDAMAGE = "CombatDamage";
 	if (ini.Is_Present(COMBATDAMAGE)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AlliedSolidTransparency = ini.Get_Bool(COMBATDAMAGE, "AlliedSolidTransparency", AlliedSolidTransparency);
+#endif
 		AmmoCrateDamage = ini.Get_Int(COMBATDAMAGE, "AmmoCrateDamage", AmmoCrateDamage);
 		IonCannonDamage = ini.Get_Int(COMBATDAMAGE, "IonCannonDamage", IonCannonDamage);
 		RailgunDamageRadius = ini.Get_Int(COMBATDAMAGE, "RailgunDamageRadius", RailgunDamageRadius);
@@ -1441,6 +1478,9 @@ bool RulesClass::Combat_Damage(CCINIClass const & ini)
 		FlameDamage = TGet_Class(ini, COMBATDAMAGE, "FlameDamage", FlameDamage);
 		FlameDamage2 = TGet_Class(ini, COMBATDAMAGE, "FlameDamage2", FlameDamage2);
 		C4Warhead = TGet_Class(ini, COMBATDAMAGE, "C4Warhead", C4Warhead);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		FirestormWarhead = TGet_Class(ini, COMBATDAMAGE, "FirestormWarhead", FirestormWarhead);
+#endif
 		CrushWarhead = TGet_Class(ini, COMBATDAMAGE, "CrushWarhead", CrushWarhead);
 		V3Warhead = TGet_Class(ini, COMBATDAMAGE, "V3Warhead", V3Warhead);
 		DMislWarhead = TGet_Class(ini, COMBATDAMAGE, "DMislWarhead", DMislWarhead);
@@ -1863,6 +1903,12 @@ bool RulesClass::General(CCINIClass const & ini)
 		UseMinDefenseRule = ini.Get_Bool(GENERAL, "UseMinDefenseRule", UseMinDefenseRule);
 		DissolveUnfilledTeamDelay = ini.Get_Int(GENERAL, "DissolveUnfilledTeamDelay", DissolveUnfilledTeamDelay);
 		AISafeDistance = ini.Get_Int(GENERAL, "AISafeDistance", AISafeDistance);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AIFriendlyDistance = ini.Get_Int(GENERAL, "AIFriendlyDistance", AIFriendlyDistance);
+		TeamRetaliate = ini.Get_Bool(GENERAL, "TeamRetaliate", TeamRetaliate);
+		DropPodMinimum = ini.Get_Int(GENERAL, "DropPodMinimum", DropPodMinimum);
+		DropPodMaximum = ini.Get_Int(GENERAL, "DropPodMaximum", DropPodMaximum);
+#endif
 		AIMinorSuperReadyPercent = ini.Get_Float(GENERAL, "AIMinorSuperReadyPercent", AIMinorSuperReadyPercent);
 		HarvesterTooFarDistance = ini.Get_Int(GENERAL, "HarvesterTooFarDistance", HarvesterTooFarDistance);
 		ChronoHarvTooFarDistance = ini.Get_Int(GENERAL, "ChronoHarvTooFarDistance", ChronoHarvTooFarDistance);
@@ -1948,6 +1994,16 @@ bool RulesClass::General(CCINIClass const & ini)
 		RepairStep = ini.Get_Int(GENERAL, "RepairStep", RepairStep);
 		IRepairStep = ini.Get_Int(GENERAL, "IRepairStep", IRepairStep);
 		RepairRate = ini.Get_Float(GENERAL, "RepairRate", RepairRate);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		UnitsUnsellable = ini.Get_Bool(GENERAL, "UnitsUnsellable", UnitsUnsellable);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ChronoInfantryCrush = ini.Get_Bool(GENERAL, "ChronoInfantryCrush", ChronoInfantryCrush);
+		static char const *seekerKeys[] = {"HunterSeekerDetonateProximity", "HunterSeekerDescendProximity",
+			"HunterSeekerAscentSpeed", "HunterSeekerDescentSpeed", "HunterSeekerEmergeSpeed"};
+		for (int i = 0; i < 5; ++i) SeekerStats[i] = ini.Get_Int(GENERAL, seekerKeys[i], SeekerStats[i]);
+#endif
+		RepairStopOnInsufficientFunds = ini.Get_Bool(GENERAL, "RepairStopOnInsufficientFunds", RepairStopOnInsufficientFunds);
+#endif
 		URepairRate = ini.Get_Float(GENERAL, "URepairRate", URepairRate);
 		IRepairRate = ini.Get_Float(GENERAL, "IRepairRate", IRepairRate);
 		StrayDistance = ini.Get_Lepton(GENERAL, "Stray", StrayDistance);
@@ -2031,6 +2087,9 @@ bool RulesClass::General(CCINIClass const & ini)
 		SpotlightRadius = ini.Get_Int(GENERAL, "SpotlightRadius", SpotlightRadius);
 		RevealTriggerRadius = ini.Get_Int(GENERAL, "RevealTriggerRadius", RevealTriggerRadius);
 		ChargeToDrainRatio = ini.Get_Float(GENERAL, "ChargeToDrainRatio", ChargeToDrainRatio);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		DamageToFirestormDamageCoefficient = ini.Get_Float(GENERAL, "DamageToFirestormDamageCoefficient", DamageToFirestormDamageCoefficient);
+#endif
 		WallBuildSpeedCoefficient = ini.Get_Float(GENERAL, "WallBuildSpeedCoefficient", WallBuildSpeedCoefficient);
 		ConditionYellowSparkingProbability = ini.Get_Float(GENERAL, "ConditionYellowSparkingProbability", ConditionYellowSparkingProbability);
 		ConditionRedSparkingProbability = ini.Get_Float(GENERAL, "ConditionRedSparkingProbability", ConditionRedSparkingProbability);
@@ -2674,7 +2733,7 @@ void RulesClass::Save(IStream * stream)
 		BridgeExplosions, IceCrackSounds, AmerParaDropInf, AmerParaDropNum,
 		AllyParaDropInf, AllyParaDropNum, SovParaDropInf, SovParaDropNum,
 		YuriParaDropInf, YuriParaDropNum, AnimToInfantry, DamageFireTypes,
-		WeatherConClouds, WeatherConBolts, RequirementGroups, RequirementMembers, BountyEnablers);
+		WeatherConClouds, WeatherConBolts, RequirementGroups, RequirementMembers, BountyEnablers, DropPodTypes);
 	if (FAILED(result)) return result;
 	for (const auto &color : ColorAdd) {
 		static_assert(sizeof(color) == 3);
@@ -2834,7 +2893,7 @@ void RulesClass::Load(IStream * stream)
 		BridgeExplosions, IceCrackSounds, AmerParaDropInf, AmerParaDropNum,
 		AllyParaDropInf, AllyParaDropNum, SovParaDropInf, SovParaDropNum,
 		YuriParaDropInf, YuriParaDropNum, AnimToInfantry, DamageFireTypes,
-		WeatherConClouds, WeatherConBolts, RequirementGroups, RequirementMembers, BountyEnablers);
+		WeatherConClouds, WeatherConBolts, RequirementGroups, RequirementMembers, BountyEnablers, DropPodTypes);
 	HRESULT result = Read_Object_Image(stream, this, sizeof(*this));
 	if (FAILED(result)) return result;
 	new(this) RulesClass(NoInitClass());
@@ -2868,7 +2927,7 @@ void RulesClass::Load(IStream * stream)
 		BridgeExplosions, IceCrackSounds, AmerParaDropInf, AmerParaDropNum,
 		AllyParaDropInf, AllyParaDropNum, SovParaDropInf, SovParaDropNum,
 		YuriParaDropInf, YuriParaDropNum, AnimToInfantry, DamageFireTypes,
-		WeatherConClouds, WeatherConBolts, RequirementGroups, RequirementMembers, BountyEnablers);
+		WeatherConClouds, WeatherConBolts, RequirementGroups, RequirementMembers, BountyEnablers, DropPodTypes);
 	if (FAILED(result)) return result;
 	for (int i = 0; i < RequirementGroups.Count(); ++i) {
 		auto const &group = RequirementGroups[i];
@@ -3109,6 +3168,13 @@ void RulesClass::Load(IStream * stream)
 	Swizzle_Pointer(&DropPodWeapon);
 	Swizzle_Pointer(&EMPulseWarhead);
 	Swizzle_Pointer(&C4Warhead);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Swizzle_Pointer(&FirestormWarhead);
+	Swizzle_Pointer(&FirestormActiveAnim);
+	Swizzle_Pointer(&FirestormIdleAnim);
+	Swizzle_Pointer(&FirestormGroundAnim);
+	Swizzle_Pointer(&FirestormAirAnim);
+#endif
 	Swizzle_Pointer(&CrushWarhead);
 	Swizzle_Pointer(&V3Warhead);
 	Swizzle_Pointer(&DMislWarhead);
@@ -3146,6 +3212,8 @@ void RulesClass::Load(IStream * stream)
 	Swizzle_Pointer(&Parachute);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Swizzle_Pointer(&DefaultDropPlane);
+	Swizzle_Pointer(&DropPodTrailer);
+	for (int i = 0; i < DropPodTypes.Count(); ++i) Swizzle_Pointer(&DropPodTypes[i]);
 #endif
 	Swizzle_Pointer(&SmallFire);
 	Swizzle_Pointer(&LargeFire);
@@ -3326,6 +3394,13 @@ void RulesClass::Detach(AbstractClass const * target, bool all)
 	if (target == MutateExplosionWarhead) MutateExplosionWarhead = NULL;
 	if (target == EMPulseWarhead) EMPulseWarhead = NULL;
 	if (target == C4Warhead) C4Warhead = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (target == FirestormWarhead) FirestormWarhead = NULL;
+	if (target == FirestormActiveAnim) FirestormActiveAnim = NULL;
+	if (target == FirestormIdleAnim) FirestormIdleAnim = NULL;
+	if (target == FirestormGroundAnim) FirestormGroundAnim = NULL;
+	if (target == FirestormAirAnim) FirestormAirAnim = NULL;
+#endif
 	if (target == CrushWarhead) C4Warhead = NULL;
 	if (target == V3Warhead) V3Warhead = NULL;
 	if (target == DMislWarhead) DMislWarhead = NULL;
@@ -3363,6 +3438,9 @@ void RulesClass::Detach(AbstractClass const * target, bool all)
 	if (target == Parachute) Parachute = NULL;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (target == DefaultDropPlane) DefaultDropPlane = nullptr;
+	if (target == DropPodTrailer) DropPodTrailer = nullptr;
+	if (target && target->Fetch_RTTI() == RTTI_INFANTRYTYPE)
+		while (DropPodTypes.Delete(static_cast<InfantryTypeClass const *>(target))) {}
 #endif
 	if (target == SmallFire) SmallFire = NULL;
 	if (target == LargeFire) LargeFire = NULL;
@@ -3480,6 +3558,23 @@ bool RulesClass::Objects(CCINIClass & ini)
 	AresBounty::Read(*this, ini);
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	static char const * const GENERAL = "General";
+	if (ini.Is_Present(GENERAL, "DropPodTypes")) {
+		DropPodTypes.Clear();
+		char list[2048], *ctx = nullptr;
+		ini.Get_String(GENERAL, "DropPodTypes", "", list, sizeof(list));
+		for (auto *name = strtok_s(list, ", \t", &ctx); name; name = strtok_s(nullptr, ", \t", &ctx)) {
+			int id = InfantryTypeClass::From_Name(name);
+			if (id >= 0 && id < InfantryTypes.Count()) DropPodTypes.Add(InfantryTypes[id]);
+		}
+	}
+	if (!CustomDropPodTrailer || ini.Is_Present(GENERAL, "DropPodTrailer")) {
+		char name[128];
+		CustomDropPodTrailer = ini.Is_Present(GENERAL, "DropPodTrailer");
+		ini.Get_String(GENERAL, "DropPodTrailer", "SMOKEY", name, sizeof(name));
+		int id = AnimTypeClass::From_Name(name);
+		DropPodTrailer = id >= 0 && id < AnimTypes.Count() ? AnimTypes[id] : nullptr;
+	}
 	const int plane = AircraftTypeClass::From_Name("PDPLANE");
 	DefaultDropPlane = plane >= 0 && plane < AircraftTypes.Count() ? AircraftTypes[plane] : nullptr;
 	if (!Parachute) {
@@ -3487,6 +3582,16 @@ bool RulesClass::Objects(CCINIClass & ini)
 		if (chute >= 0 && chute < AnimTypes.Count()) Parachute = AnimTypes[chute];
 	}
 	// Type registries are complete here. Map layers can omit [Sides].
+	auto defaultFirestorm = [&](unsigned bit, const char* name, AnimTypeClass const*& value) {
+		if (!(FirestormAnimConfigured & bit)) {
+			const int id = AnimTypeClass::From_Name(name);
+			value = id >= 0 && id < AnimTypes.Count() ? AnimTypes[id] : nullptr;
+		}
+	};
+	defaultFirestorm(1, "GAFSDF_A", FirestormActiveAnim);
+	defaultFirestorm(2, "FSIDLE", FirestormIdleAnim);
+	defaultFirestorm(4, "FSGRND", FirestormGroundAnim);
+	defaultFirestorm(8, "FSAIR", FirestormAirAnim);
 	for (int i = 0; i < ::Sides.Count(); ++i) ::Sides[i]->Read_Defaults(ini);
 #endif
 	for (int house = HOUSE_FIRST; house < HouseTypes.Count(); house++) {
@@ -3521,10 +3626,21 @@ bool RulesClass::Objects(CCINIClass & ini)
 	for (int whead = 0; whead < ::Warheads.Count(); whead++) {
 		::Warheads[whead]->Read_INI(ini);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AresPowers::ReadDefaults(ini);
+#endif
 	for (windex = 0; windex < Weapons.Count(); windex++) {
 		Weapons[windex]->Init_Max_Speed();
 	}
 	for (bindex = 0; bindex < BuildingTypes.Count(); bindex++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!AresDefence::ValidRubble(*BuildingTypes[bindex])) {
+			extern void __cdecl Fatal(char const *, ...);
+			char message[256];
+			snprintf(message, sizeof(message), "Invalid rubble chain, foundation or occupancy for [%s]", BuildingTypes[bindex]->Name());
+			Fatal(message);
+		}
+#endif
 		BuildingTypes[bindex]->Calculate_Base_Defense_Values();
 	}
 	for (int tindex = 0; tindex < TerrainTypes.Count(); tindex++) {

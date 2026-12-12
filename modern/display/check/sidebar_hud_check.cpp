@@ -1098,9 +1098,135 @@ bool Check_Range_Rays(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
     return ok;
 }
 
+bool Check_Sidebar_Base(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    constexpr int width = 800, height = 600, side = 168;
+    const Rect bounds(0, 0, side, height), scene(0, 0, width - side, height);
+    DSurface pixels(side, height), visible(width, height), world(scene.Width, height);
+    ZBuffer depth(scene);
+    ABuffer alpha(scene);
+    if (!pixels.Fill(Sidebar) || !visible.Fill(World) || !world.Fill(World) ||
+        !depth.Fill(0xffff) || !alpha.Fill(127)) return false;
+    DepthBuffer = &depth;
+    AlphaBuffer = &alpha;
+    SidebarSurface = &pixels;
+    VisibleSurface = &visible;
+    CompositeSurface = &world;
+    batch.frameActive = true;
+    const Rect panel(4, 6, 29, 8);
+    const auto paint = [&](unsigned short color) {
+        SidebarPanelScope scope(SidebarPanelScope::Credits);
+        return pixels.Fill_Rect(bounds, panel, color) && sidebarPips && sidebarPips->panels;
+    };
+    constexpr unsigned full = side * height;
+    const Point2D a(1, 1), b(side - 1, height - 1);
+    unsigned short first = Sidebar, last = Sidebar, art = 0x1234;
+    std::vector<unsigned> expected(width * height);
+    std::optional<Dx11SpriteRaster> raster(std::in_place);
+    unsigned revision = 0;
+    const auto frame = [&](int left, unsigned compared, bool reset = false, int changes = -1) {
+        const Rect to(left, 0, side, height), play(left ? 0 : side, 0, scene.Width, height);
+        SurfaceWork work;
+        surfaceWork = &work;
+        const bool copied = Blit_Sidebar_Hud(visible, to, pixels, bounds);
+        surfaceWork = nullptr;
+        if (!copied || !sidebarCopy.pending || work.blit.calls || work.visibleCopy.pixels != compared) {
+            std::fprintf(stderr, "Sidebar x=%d compared %zu (expected %u), ordinary blit %zu.\n",
+                left, work.visibleCopy.pixels, compared, work.blit.pixels);
+            return false;
+        }
+        if (changes >= 0) {
+            // Replace_Span records exactly the written spans for these
+            // isolated edits, independently of the comparison counter.
+            const auto& edits = published.changes.color;
+            unsigned written = 0;
+            if (!edits.patches || !edits.patches->SubmitSparse(edits, [&](ScenePlaneRect r) { written += r.Area(); }))
+                written = edits.Area();
+            if (written != unsigned(changes)) return false;
+        }
+        if (!Try_Queue_Fill(world, {38, 41, 1, 1}, 0xffe0)) return false;
+        {
+            SpriteCopyScope copy(&visible, play, &world, scene);
+            if (!copy.Copy_Visible_Base()) return false;
+            copy.Commit();
+        }
+        Clear_Batch();
+        if (sidebarCopy.pending || published.commands.size() != 2) return false;
+        std::fill(expected.begin(), expected.end(), 0xffff0000u | World);
+        for (int y = 0; y < height; ++y) std::fill_n(expected.data() + y * width + left, side, 0xffff0000u | Sidebar);
+        for (int y = panel.Y; y < panel.Y + panel.Height; ++y)
+            std::fill_n(expected.data() + y * width + left + panel.X, panel.Width, 0xffff0000u | art);
+        expected[41 * width + play.X + 38] = 0xffffffe0u;
+        expected[a.Y * width + left + a.X] = 0xffff0000u | first;
+        expected[b.Y * width + left + b.X] = 0xffff0000u | last;
+        if (reset) {
+            Release_Sprite_Device();
+            raster.emplace();
+        }
+        published.changes.revision = ++revision;
+        SpriteLockScope inspect(&visible);
+        const auto* data = static_cast<const unsigned short*>(visible.Lock());
+        if (!data) return false;
+        const bool ok = data[panel.Y * width + left + panel.X] == Sidebar && Compare(device, context, *raster,
+            {width, height, {}, {}, published.commands, published.rows, published.bytes, published.tables, {},
+             {data, std::size_t(visible.Stride()), published.depth, published.alpha, published.changes}}, expected);
+        visible.Unlock();
+        published.changes = {0, revision};
+        published.uploaded = true;
+        return ok;
+    };
+    const auto run = [&]() {
+        constexpr int right = width - side;
+        if (!paint(art) || !frame(right, full) || !frame(right, 0, false, 0)) return false;
+        art = 0x5678;
+        if (!paint(art) || !frame(right, 0, true, 0)) return false;
+        first = 0xf800;
+        last = 0x001f;
+        if (!pixels.Put_Pixel(a, first) || !pixels.Put_Pixel(b, last) || !frame(right, 2, false, 2)) return false;
+        if (!pixels.Put_Pixel(a, first) || !frame(right, 1, false, 0)) return false;
+        if (!visible.Put_Pixel({right + a.X, a.Y}, 0x5555) || !frame(right, 1)) return false;
+        // Moving over the old world must preserve its published picture
+        // until the new tactical copy replaces the other side.
+        if (!Blit_Sidebar_Hud(visible, bounds, pixels, bounds) ||
+            visible.Get_Pixel(panel.Top_Left()) != art ||
+            visible.Get_Pixel({right + panel.X, panel.Y}) != art) return false;
+        if (!pixels.Fill_Rect(bounds, panel, Sidebar) || !paint(art) || !frame(0, full) || !frame(0, 0)) return false;
+        // Revoke the old placement even if destruction cannot lock the
+        // published scene. A replacement may reuse the same address.
+        const auto blocked = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!blocked) return false;
+        const auto previous = std::exchange(DAT_00B78168, blocked);
+        Forget_Sprite_Surface(&visible);
+        DAT_00B78168 = previous;
+        CloseHandle(blocked);
+        if (published.surface.load() || !frame(0, full)) return false;
+        if (visible.Get_Pixel(panel.Top_Left()) != art || sidebarCopy.pass || !frame(0, full)) return false;
+        // A raw source pointer remains writable even after a subsequent
+        // successful copy. Verify real backing writes outside the HUD art.
+        auto* escaped = static_cast<unsigned short*>(pixels.Lock(a));
+        if (!escaped || !pixels.Unlock() || !pixels.Fill_Rect(bounds, panel, Sidebar) ||
+            !paint(art) || !frame(0, full)) return false;
+        *escaped = first = 0x4567;
+        if (!frame(0, full) || visible.Get_Pixel(a) != first) return false;
+        Hide_Sidebar_Hud();
+        if (pixels.Get_Pixel(panel.Top_Left()) != art || visible.Get_Pixel(panel.Top_Left()) != art) return false;
+        return true;
+    };
+    const bool ok = run();
+    Hide_Sidebar_Hud();
+    batch.frameActive = false;
+    Clear_Batch();
+    VisibleSurface = SidebarSurface = CompositeSurface = nullptr;
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+    if (ok) std::puts("PASS 168x600 sidebar base: clean 0, two corners 2, visible edit 1, move, reset and replay.");
+    return ok;
+}
+
 bool Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix)
 {
     ColorSetup::Set_RGB565();
+    if (!Check_Sidebar_Base(device, context)) return false;
     std::unique_ptr<DSurface> sidebar(DSurface::Create_Memory_Surface(SideWidth, Height));
     std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(Width, Height));
     if (!sidebar || !visible) return false;

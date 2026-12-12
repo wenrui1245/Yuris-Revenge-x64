@@ -266,6 +266,16 @@ struct SidebarHudCopy {
     Surface* target = nullptr;
     Point2D shift{0, 0};
     bool pending = false;
+    // The opaque placement includes gaps outside all deferred HUD shapes.
+    // A CPU access there does not retire this pass, but can change its base.
+    Rect copied{0, 0, 0, 0};
+    Rect changed{0, 0, 0, 0};
+
+    void Damage(const Rect& region)
+    {
+        const auto hit = Intersect(region, copied);
+        if (hit.Is_Valid()) changed = Hud_Union(changed, hit);
+    }
 
     Rect Bounds() const { return pass ? pass->bounds + shift : Rect(0, 0, 0, 0); }
     const RadarMap* Radar() const { return pass && pass->map.Is_Valid() ? &pass->radar : nullptr; }

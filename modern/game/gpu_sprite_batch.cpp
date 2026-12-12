@@ -394,6 +394,7 @@ struct FrozenScene;
 struct Batch {
     TerrainBase base;
     VisibleBase visible;
+    VisibleBase sidebar;
     TerrainHistory terrain;
     bool reusingTerrain = false;
     Point2D pan{0, 0};
@@ -733,6 +734,7 @@ void Damage_Terrain_Base(const Surface* surface, const Rect& rect)
 {
     tileClear.Damage(surface, rect);
     compositeClear.Damage(surface, rect);
+    batch.sidebar.Damage(surface, rect);
     batch.visible.Damage(surface, rect);
     auto& base = batch.base;
     if (!base.Tracks(surface)) return;
@@ -1554,6 +1556,8 @@ bool Replay_Sidebar_Hud(const SidebarHudPass& pass, const Surface& surface, cons
     const auto screenBounds = pass.bounds + shift;
     auto* pixels = static_cast<unsigned short*>(surface.Lock(screenBounds.Top_Left()));
     if (!pixels) return false;
+    // Resolving a partial access may paint whole runs beyond the access.
+    batch.sidebar.Damage(&surface, screenBounds);
     const auto pitch = surface.Stride() / sizeof(*pixels);
     const auto replay = [&](const SidebarHudShapes& shapes) {
         const auto* bytes = reinterpret_cast<const unsigned char*>(shapes.bytes.data());
@@ -1820,6 +1824,12 @@ void Materialize(const Surface* surface, const Coverage<Row>* region, const char
     if (surface == VisibleSurface) {
         const SpritePresentScope guard(surface);
         if (guard) {
+            if (surface == sidebarCopy.target) {
+                if (region) {
+                    const auto& r = region->bounds;
+                    sidebarCopy.Damage({r.x, r.y, r.width, r.height});
+                } else sidebarCopy.changed = sidebarCopy.copied;
+            }
             Materialize_Published(surface, region, caller);
             if (surface == sidebarCopy.target && Hits_Hud(region, sidebarCopy.Bounds())) Materialize_Sidebar_Copy();
         }
@@ -2433,7 +2443,7 @@ bool Blit_Sidebar_Hud(Surface& dest, const Rect& destRect, Surface& source, cons
         // The copy replaced the base under the old overlay. The next tactical
         // publish gets this new snapshot; software access meanwhile can replay it.
         Trim_Published_Hud();
-        sidebarCopy = {sidebarPips, &dest, destRect.Top_Left() - sourceRect.Top_Left(), true};
+        sidebarCopy = {sidebarPips, &dest, destRect.Top_Left() - sourceRect.Top_Left(), true, destRect};
     }
     return copied;
 }
@@ -2515,6 +2525,7 @@ SpriteAccessScope::SpriteAccessScope(Surface* dest, const Rect& destRect,
         if (dest == VisibleSurface || source == VisibleSurface) published.Restore_Color();
         tileClear.Damage(dest, destRect);
         compositeClear.Damage(dest, destRect);
+        batch.sidebar.Damage(dest, destRect);
         batch.visible.Damage(dest, destRect);
         return;
     }
@@ -2694,6 +2705,7 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
     // An entire replacement can discard the preceding GPU overlay on success.
     // A partial replacement must preserve its other pixels in the software surface.
     if (tracksCopies && dest == VisibleSurface) {
+        if (dest == sidebarCopy.target) sidebarCopy.Damage(destRect);
         if (dest == sidebarCopy.target && sidebarCopy.Bounds().Is_Overlapping(destRect)) {
             Materialize(dest, &destRect, "SpriteCopyScope.hud_overlap");
         }
@@ -3029,16 +3041,20 @@ static void Compare_Visible_Rows(unsigned short* out, int toPitch, const unsigne
 static bool Copy_Visible_Rows(Surface* dest, const Rect& destRect, const Surface* source, const Rect& sourceRect,
     bool world = false)
 {
-    auto& base = batch.visible;
-    const bool track = world && batch.terrain.id && batch.terrain.tile && batch.base.tile == batch.terrain.tile &&
-        batch.base.composite == source && !dest->Is_Locked() && !source->Is_Locked() &&
+    // Only the guarded HUD transfer preserves the immutable overlays on
+    // both surfaces. Ordinary surface copies still resolve their dependencies.
+    auto& base = world ? batch.visible : batch.sidebar;
+    const bool eligible = world ? batch.terrain.id && batch.terrain.tile && batch.base.tile == batch.terrain.tile &&
+        batch.base.composite == source && typeid(*batch.terrain.tile) == typeid(DSurface) : copyingSidebarHud;
+    const bool track = eligible && !dest->Is_Locked() && !source->Is_Locked() &&
         typeid(*dest) == typeid(DSurface) && typeid(*source) == typeid(DSurface) &&
-        typeid(*batch.terrain.tile) == typeid(DSurface) &&
         !pixelBorrows.Exposed(dest) && !pixelBorrows.Exposed(source);
     const bool pan = world && (batch.pan.X || batch.pan.Y);
-    const bool retained = track && base.pan == batch.pan && batch.reusingTerrain && base.source == source &&
-        base.area == sourceRect && published.surface == dest && published.worldCopy == destRect &&
-        !published.commands.empty() && published.prefix.id == batch.terrain.id;
+    const bool retained = track && base.source == source && base.area == sourceRect && (world ?
+        base.pan == batch.pan && batch.reusingTerrain && published.surface == dest && published.worldCopy == destRect &&
+            !published.commands.empty() && published.prefix.id == batch.terrain.id :
+        sidebarCopy.target == dest && sidebarCopy.pass && sidebarCopy.pass->target == source &&
+            sidebarCopy.copied == destRect && sidebarCopy.shift == destRect.Top_Left() - sourceRect.Top_Left());
     const auto moved = retained && pan && !published.visibleDamage.right && base.moved.Is_Valid() ?
         base.moved + (destRect.Top_Left() - sourceRect.Top_Left()) : Rect(0, 0, 0, 0);
     auto& pending = batch.base.deferred;
@@ -3058,8 +3074,10 @@ static bool Copy_Visible_Rows(Surface* dest, const Rect& destRect, const Surface
         }
         // Only Commit can make this exact source/destination mapping current.
         published.visibleDamage = {0, 0, published.width, published.height};
-        base.source = nullptr;
+    } else if (retained && sidebarCopy.changed.Is_Valid()) {
+        base.Damage(source, sidebarCopy.changed - sidebarCopy.shift);
     }
+    base.source = nullptr;
     auto* out = static_cast<unsigned short*>(dest->Lock(destRect.Top_Left()));
     if (!out) return false;
     const auto* in = static_cast<const unsigned short*>(source->Lock(sourceRect.Top_Left()));
@@ -3462,6 +3480,7 @@ void Forget_Sprite_Surface(const Surface* surface)
     if (tileClear.surface == surface) tileClear = {};
     if (compositeClear.surface == surface) compositeClear = {};
     pixelBorrows.Forget(surface);
+    if (surface == batch.sidebar.source || surface == VisibleSurface) batch.sidebar.source = nullptr;
     if (!Scene_Enabled()) return;
     if (surface == batch.visible.source || surface == VisibleSurface) batch.visible.source = nullptr;
     if (batch.base.Tracks(surface)) {

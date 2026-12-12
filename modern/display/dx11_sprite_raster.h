@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 
 #include "dx11_voxel_raster.h"
@@ -138,6 +139,9 @@ struct NativeScenePlanes {
     std::span<const unsigned short> alpha;
     NativeSceneChanges changes{};
     NativeAlphaSource* alphaSource{}; // Mutually exclusive with the CPU alpha span.
+    // Optional bound on all non-0xffff samples in the complete depth snapshot.
+    // Unlike damage this describes the current scene even after missed frames.
+    std::optional<ScenePlaneRect> depthContent{};
 };
 
 struct SpriteRasterInput {

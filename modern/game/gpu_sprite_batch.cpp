@@ -17,6 +17,7 @@
 
 #include <d3d11.h>
 #include <dxgi.h>
+#include <emmintrin.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -153,6 +154,7 @@ struct PublishedScene {
     unsigned height = 0;
     bool uploaded = false;
     NativeSceneChanges changes{};
+    ScenePlaneRect depthContent{};
     PublishedShroud shroud;
     Rect mapped{0, 0, 0, 0};
     bool outsideMapping = false;
@@ -870,6 +872,36 @@ void Copy_Plane_Row(unsigned short* out, const Buffer& ring, const unsigned shor
     }
 }
 
+// Legacy blitters can write through borrowed Z pointers after the tactical clear.
+// Prove clear rows from the source alone, in place of comparing them with the
+// published plane. Stop at the first mixed cache line and use normal damage there.
+std::size_t Clear_Depth_Prefix(const unsigned short* pixels, std::size_t count)
+{
+    const auto ones = _mm_set1_epi16(-1);
+    std::size_t i = 0;
+    for (; count - i >= 32; i += 32) {
+        const auto* p = reinterpret_cast<const __m128i*>(pixels + i);
+        const auto a = _mm_and_si128(_mm_loadu_si128(p), _mm_loadu_si128(p + 1));
+        const auto b = _mm_and_si128(_mm_loadu_si128(p + 2), _mm_loadu_si128(p + 3));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi16(_mm_and_si128(a, b), ones)) != 0xffff) return i;
+    }
+    while (i < count && pixels[i] == 0xffffu) ++i;
+    return i;
+}
+
+int Clear_Depth_Rows(RasterBufferAddress first, const Rect& planes)
+{
+    if (planes.Width != DepthBuffer->Get_Buffer_Width()) return 0;
+    const auto end = DepthBuffer->Get_Buffer_End();
+    const auto count = std::size_t(planes.Width) * planes.Height;
+    const auto span = (std::min)(count, std::size_t(end - first) / sizeof(unsigned short));
+    auto clear = Clear_Depth_Prefix(reinterpret_cast<const unsigned short*>(first), span);
+    if (clear == span && span < count) {
+        clear += Clear_Depth_Prefix(reinterpret_cast<const unsigned short*>(DepthBuffer->Wrap_Overflow(end)), count - span);
+    }
+    return static_cast<int>(clear / planes.Width);
+}
+
 void Publish(Surface* dest, const Rect& destRect, const Surface* source, const Rect& sourceRect, bool trackedColor)
 {
     const bool retained = published.surface == dest && !published.commands.empty() &&
@@ -907,12 +939,16 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
     const Rect mapped(planes.X + destRect.X - sourceRect.X, planes.Y + destRect.Y - sourceRect.Y,
         planes.Width, planes.Height);
     const bool mask = published.shroud.Capture(planes, mapped);
+    auto& content = published.depthContent;
+    ScenePlaneRect depthDamage{};
+    RasterBufferAddress mappedZ = 0;
     if (!retained) changes = {};
     if (!trackedColor || !retained) changes.color = {0, 0, width, height};
     if (!retained || published.outsideMapping || !planes.Is_Valid() ||
         published.mapped.X != mapped.X || published.mapped.Y != mapped.Y ||
         published.mapped.Width != mapped.Width || published.mapped.Height != mapped.Height) {
         published.depth.assign(area, 0xffffu);
+        content = {};
         published.alpha.assign(area, 127);
         changes.depth = changes.alpha = {0, 0, width, height};
     }
@@ -924,17 +960,30 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         const auto firstZ = DepthBuffer->Get_Buffer_Offset({planes.X, planes.Y - zBounds.Y});
         const auto firstA = mask ? 0 : AlphaBuffer->Get_Buffer_Offset({planes.X, planes.Y - aBounds.Y});
         if (firstZ && (mask || firstA)) {
-            for (int y = 0; y < planes.Height; ++y) {
-                auto* depth = Depth_Row(reinterpret_cast<unsigned short*>(firstZ), zBounds.Width, y);
+            mappedZ = firstZ;
+            const int clearRows = Clear_Depth_Rows(firstZ, planes);
+            const int oldTop = content.right ? int(content.top) - top : clearRows;
+            const int oldBottom = int(content.bottom) - top;
+            for (int y = mask ? (std::min)(clearRows, oldTop) : 0; y < planes.Height; ++y) {
                 const auto start = static_cast<std::size_t>(top + y) * width + left;
-                Copy_Plane_Row(published.depth.data() + start, *DepthBuffer, depth, planes.Width, left, top + y, changes.depth);
+                if (y >= clearRows || (y >= oldTop && y < oldBottom)) {
+                    auto* depth = Depth_Row(reinterpret_cast<unsigned short*>(firstZ), zBounds.Width, y);
+                    Copy_Plane_Row(published.depth.data() + start, *DepthBuffer, depth, planes.Width, left, top + y, depthDamage);
+                }
                 if (!mask) {
                     auto* alpha = Alpha_Row(reinterpret_cast<unsigned short*>(firstA), aBounds.Width, y);
                     Copy_Plane_Row(published.alpha.data() + start, *AlphaBuffer, alpha, planes.Width, left, top + y, changes.alpha);
                 }
             }
+            // Old occluders in the verified prefix are damage but no longer content.
+            Extend_Damage(changes.depth, depthDamage.left, depthDamage.top, depthDamage.right, depthDamage.bottom);
+            Extend_Damage(content, depthDamage.left, depthDamage.top, depthDamage.right, depthDamage.bottom);
+            content.top = (std::max)(content.top, unsigned(top + clearRows));
+            if (content.top >= content.bottom) content = {};
+            depthDamage = {};
         } else {
             std::fill(published.depth.begin(), published.depth.end(), 0xffffu);
+            content = {};
             std::fill(published.alpha.begin(), published.alpha.end(), 127);
             changes.depth = changes.alpha = {0, 0, width, height};
         }
@@ -966,12 +1015,23 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
             if (command.mode == SceneRasterMode::LitSprite) ++published.foregroundLit;
         }
         if (Is_Color_Mask(command.mode)) continue;
-        if (!Contains(mapped, Bounds(command))) published.outsideMapping = true;
+        const bool inside = Contains(mapped, Bounds(command));
+        if (!inside) published.outsideMapping = true;
+        // A standard command already has its exact ring spans in the snapshot.
+        // After any remapping, preserve the original overwrite order for overlaps.
+        if (mappedZ && (!inside || pending.depthStride != zBounds.Width ||
+            reinterpret_cast<RasterBufferAddress>(pending.depth) != DepthBuffer->Wrap_Overflow(mappedZ +
+                (std::size_t(command.y - mapped.Y) * zBounds.Width + command.x - mapped.X) * sizeof(unsigned short)))) {
+            mappedZ = 0;
+        }
+        if (mappedZ && mask) continue;
         for (int y = 0; y < command.height; ++y) {
-            auto* depth = Depth_Row(pending.depth, pending.depthStride, y);
             const auto start = static_cast<std::size_t>(command.y + y) * width + command.x;
-            Copy_Plane_Row(published.depth.data() + start, *DepthBuffer, depth, command.width,
-                command.x, command.y + y, changes.depth);
+            if (!mappedZ) {
+                auto* depth = Depth_Row(pending.depth, pending.depthStride, y);
+                Copy_Plane_Row(published.depth.data() + start, *DepthBuffer, depth, command.width,
+                    command.x, command.y + y, depthDamage);
+            }
             if (!mask) {
                 auto* alpha = Alpha_Row(pending.alpha, pending.alphaStride, y);
                 Copy_Plane_Row(published.alpha.data() + start, *AlphaBuffer, alpha, command.width,
@@ -979,6 +1039,8 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
             }
         }
     }
+    Extend_Damage(changes.depth, depthDamage.left, depthDamage.top, depthDamage.right, depthDamage.bottom);
+    Extend_Damage(content, depthDamage.left, depthDamage.top, depthDamage.right, depthDamage.bottom);
     published.hudStart = published.commands.size();
     if (sidebar) {
         sidebarCopy.pass->Publish(sidebarCopy.shift, published.commands, published.rows, published.bytes, published.tables);
@@ -1271,7 +1333,8 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
             published.commands, published.rows, published.bytes, published.tables,
             {projections.data(), published.voxels.size()},
             {frame.pixels, frame.pitch, published.depth,
-                mask ? std::span<const unsigned short>{} : std::span<const unsigned short>(published.alpha), changes, mask}};
+                mask ? std::span<const unsigned short>{} : std::span<const unsigned short>(published.alpha), changes, mask,
+                published.depthContent}};
         result = presenter.Submit_Sprite_Scene(input);
         if (result == S_OK) changes = {0, revision};
     } else {

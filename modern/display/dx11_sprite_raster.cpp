@@ -383,6 +383,7 @@ bool IsValidSceneRect(const ScenePlaneRect& rect, UINT width, UINT height)
 struct ScenePlane {
     ComPtr<ID3D11Texture2D> texture;
     ComPtr<ID3D11ShaderResourceView> view;
+    ComPtr<ID3D11RenderTargetView> target;
     UINT width{}, height{};
 
     bool Matches(UINT w, UINT h) const
@@ -390,7 +391,7 @@ struct ScenePlane {
         return width == w && height == h;
     }
 
-    bool Ensure(ID3D11Device& device, UINT w, UINT h)
+    bool Ensure(ID3D11Device& device, UINT w, UINT h, bool clearable = false)
     {
         if (Matches(w, h)) return true;
 #ifndef YR_MODERN_BUILD
@@ -402,12 +403,16 @@ struct ScenePlane {
         desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
         desc.Format = DXGI_FORMAT_R16_UINT;
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (clearable) desc.BindFlags |= D3D11_BIND_RENDER_TARGET;
         ComPtr<ID3D11Texture2D> next;
         ComPtr<ID3D11ShaderResourceView> srv;
+        ComPtr<ID3D11RenderTargetView> rtv;
         if (FAILED(device.CreateTexture2D(&desc, nullptr, &next))
-            || FAILED(device.CreateShaderResourceView(next.Get(), nullptr, &srv))) return false;
+            || FAILED(device.CreateShaderResourceView(next.Get(), nullptr, &srv))
+            || (clearable && FAILED(device.CreateRenderTargetView(next.Get(), nullptr, &rtv)))) return false;
         texture = std::move(next);
         view = std::move(srv);
+        target = std::move(rtv);
         width = w;
         height = h;
         return true;
@@ -611,6 +616,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
     const auto& planes = input.planes;
     if (planes.color) {
         if (!input.pixels.empty() || !input.alpha.empty() || planes.depth.size() != count
+            || (planes.depthContent && !IsValidSceneRect(*planes.depthContent, input.width, input.height))
             || (planes.alphaSource ? !planes.alpha.empty() : planes.alpha.size() != count)
             || planes.pitch < input.width * sizeof(unsigned short)
             || planes.pitch > (std::numeric_limits<UINT>::max)()) return false;
@@ -619,7 +625,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
             && (!IsValidSceneRect(changes.color, input.width, input.height)
                 || !IsValidSceneRect(changes.depth, input.width, input.height)
                 || !IsValidSceneRect(changes.alpha, input.width, input.height))) return false;
-    } else if (planes.pitch || !planes.depth.empty() || !planes.alpha.empty() || planes.alphaSource
+    } else if (planes.pitch || !planes.depth.empty() || !planes.alpha.empty() || planes.alphaSource || planes.depthContent
         || input.pixels.size() != count || (!input.alpha.empty() && input.alpha.size() != count)) return false;
     if (!FitsBuffer(input.commands) || !FitsBuffer(input.rows)
         || !FitsBuffer(input.bytes) || !FitsBuffer(input.tables)
@@ -890,7 +896,7 @@ struct Dx11SpriteRaster::State {
             // a mix of texture sizes, and the retry may reuse successful allocations.
             nativeSceneRevision = 0;
             if (!baseColor.Ensure(*device.Get(), input.width, input.height)
-                || !baseDepth.Ensure(*device.Get(), input.width, input.height)
+                || !baseDepth.Ensure(*device.Get(), input.width, input.height, true)
                 || (!external && !baseAlpha.Ensure(*device.Get(), input.width, input.height))) return false;
         }
         const auto& planes = input.planes;
@@ -902,7 +908,19 @@ struct Dx11SpriteRaster::State {
         const ScenePlaneRect full{0, 0, input.width, input.height};
         const UINT stride = input.width * sizeof(unsigned short);
         baseColor.Upload(context, planes.color, static_cast<UINT>(planes.pitch), incremental ? changes.color : full);
-        baseDepth.Upload(context, planes.depth.data(), stride, incremental ? changes.depth : full);
+        auto depth = incremental ? changes.depth : full;
+        if (planes.depthContent) {
+            const auto area = [](ScenePlaneRect r) { return (r.right - r.left) * (r.bottom - r.top); };
+            const auto content = *planes.depthContent;
+            // A clear also removes old occluders. Restore every surviving sample,
+            // not just the damage, and keep small incremental edits on the old path.
+            if (area(content) < area(depth) && (!area(content) || area(depth) - area(content) >= area(full) / 2)) {
+                constexpr float farZ[4]{65535.0f};
+                context.ClearRenderTargetView(baseDepth.target.Get(), farZ);
+                depth = content;
+            }
+        }
+        baseDepth.Upload(context, planes.depth.data(), stride, depth);
         if (!external) baseAlpha.Upload(context, planes.alpha.data(), stride, incremental ? changes.alpha : full);
         nativeSceneRevision = changes.revision;
         return true;

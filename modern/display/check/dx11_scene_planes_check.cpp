@@ -1,4 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#ifdef YR_MODERN_BUILD
+// The game-linked variant uses the same standalone raster object (upload hooks)
+// and replaces the game's queue object with the actual publication code here.
+#define INCLUDE_COM
+#include "always.h"
+#include "geometry.h"
+#include "game/gpu_sprite_batch.cpp"
+#endif
 #include "../dx11_sprite_raster.h"
 
 #include <d3d11.h>
@@ -164,9 +172,154 @@ int CheckRender(Dx11SpriteRaster& raster, Device& owner, const Scene& scene,
     return CheckPixels(owner, *view, scene, stage);
 }
 
+int CheckDepthClear(Device& owner)
+{
+    Dx11SpriteRaster raster;
+    Scene scene(19, 11, 0x2345);
+    const auto full = scene.PlaneBytes();
+    const ScenePlaneRect all{0, 0, scene.width, scene.height};
+    constexpr ScenePlaneRect occluder{17, 9, 18, 10};
+    constexpr unsigned sprite = 9 * 19 + 17;
+    const auto check = [&](NativeSceneChanges changes, ScenePlaneRect content,
+                           std::initializer_list<unsigned> expected, const char* stage) {
+        auto input = scene.Native(changes);
+        input.planes.depthContent = content;
+        return CheckRender(raster, owner, scene, input, expected, stage);
+    };
+    std::fill(scene.depth.begin(), scene.depth.end(), 0xffffu);
+    if (check({1}, {}, {full, full}, "initial far depth without Z upload")) return 1;
+    scene.depth[sprite] = 99;
+    if (check({2, 1, {}, occluder}, occluder, {2}, "one closer pixel under a sprite")) return 1;
+    scene.depth[sprite] = 0xffffu;
+    if (check({3, 2, {}, occluder}, {}, {}, "clear previous occluder")) return 1;
+    --scene.command.x;
+    if (check({4, 3}, {}, {}, "move sprite after clear")) return 1;
+    scene.depth.back() = 0;
+    constexpr ScenePlaneRect corner{18, 10, 19, 11};
+    if (check({6, 5}, corner, {full, 2, full}, "rebuild sparse Z after missed revision")) return 1;
+    scene.depth[sprite] = 37;
+    constexpr ScenePlaneRect both{17, 9, 19, 11};
+    if (check({7, 6, {}, occluder}, both, {2}, "keep unchanged corner occluder")) return 1;
+    scene.depth.back() = 0xffffu;
+    if (check({8, 7, {}, all}, occluder, {2}, "clear and restore unchanged depth island")) return 1;
+    auto invalid = scene.Native({9, 8});
+    invalid.planes.depthContent = {0, 0, 20, 11};
+    uploadCount = 0;
+    if (raster.Render(*owner.device.Get(), *owner.context.Get(), invalid) || uploadCount)
+        return Fail("invalid depth content", "accepted or modified a plane");
+    scene.depth[sprite] = 0xffffu;
+    return check({9, 8, {}, all}, {}, {}, "retry full depth clear");
+}
+
+#ifdef YR_MODERN_BUILD
+struct SceneFormat : DSurface {
+    static void Set565()
+    {
+        RedLeft = BlueLeft = 3;
+        GreenLeft = 2;
+        RedRight = 11;
+        GreenRight = 5;
+        BlueRight = 0;
+        PrimaryColorMode = COLORMODE_565;
+    }
+};
+
+int CheckPublication(Device& owner)
+{
+    SceneFormat::Set565();
+    SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
+    Dx11SpriteRaster raster;
+    constexpr int w = 67, h = 13;
+    const Rect visible(0, 0, w, h), ring(0, 1, w, h - 1);
+    Scene scene(w, h, 0x2345);
+    std::unique_ptr<DSurface> source(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> dest(DSurface::Create_Memory_Surface(w, h));
+    if (!source || !dest) return Fail("publication", "memory surface");
+    ZBuffer z(ring);
+    ABuffer alpha(ring);
+    DepthBuffer = &z;
+    AlphaBuffer = &alpha;
+    CompositeSurface = source.get();
+    VisibleSurface = dest.get();
+    struct Reset {
+        ~Reset()
+        {
+            Clear_Batch();
+            batch.frameActive = false;
+            Forget_Sprite_Surface(VisibleSurface);
+            VisibleSurface = CompositeSurface = nullptr;
+            DepthBuffer = nullptr;
+            AlphaBuffer = nullptr;
+        }
+    } reset;
+    auto* pixels = static_cast<unsigned short*>(source->Lock());
+    if (!pixels || !z.Fill(0xffff) || !alpha.Fill(127)) return Fail("publication", "initialize planes");
+    for (int y = 0; y < h; ++y)
+        std::copy_n(scene.color.data() + y * scene.stride, w, pixels + y * (source->Stride() / 2));
+    source->Unlock();
+    unsigned revision = 0;
+    const auto check = [&](const char* stage, std::initializer_list<unsigned> expected, bool submit = true) {
+        Clear_Batch();
+        batch.frameActive = true;
+        if (!Try_Queue_Spark(*source, scene.command.x, scene.command.y, SpriteZ, 255, 0, 0))
+            return Fail(stage, "queue spark");
+        {
+            SpriteCopyScope copy(dest.get(), visible, source.get(), visible);
+            if (!copy.Copy_Visible_Base()) return Fail(stage, "copy base");
+            copy.Commit();
+        }
+        if (published.commands.size() != 1) return Fail(stage, "publish command");
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                scene.depth[y * w + x] = y ? *reinterpret_cast<unsigned short*>(z.Get_Buffer_Offset({x, y - 1})) : 0xffff;
+            }
+        }
+        if (published.depth != scene.depth) return Fail(stage, "ring snapshot differs");
+        if (!submit) return 0;
+        SpriteLockScope lock(dest.get());
+        const auto* color = dest->Lock();
+        if (!color) return Fail(stage, "visible lock");
+        published.changes.revision = ++revision;
+        const SpriteRasterInput input{w, h, {}, {}, published.commands, published.rows, published.bytes,
+            published.tables, {}, {color, std::size_t(dest->Stride()), published.depth, published.alpha,
+                published.changes, nullptr, published.depthContent}};
+        const int result = CheckRender(raster, owner, scene, input, expected, stage);
+        dest->Unlock();
+        published.changes = {0, revision};
+        return result;
+    };
+    const auto full = scene.PlaneBytes();
+    if (check("publish clear ring", {full, full}) || check("reuse clear ring", {})) return 1;
+    z.Pan(-3, 0, 0xffff);
+    z.Pan(0, -1, 0xffff);
+    if (Clear_Depth_Rows(z.Get_Buffer_Offset({0, 0}), ring) != ring.Height)
+        return Fail("pan", "clear prefix missed the wrap");
+    z.Set(z.Get_Buffer_Offset({scene.command.x, scene.command.y - 1}), 1, 99);
+    if (check("wrapped Z occlusion", {2})) return 1;
+    z.Set(z.Get_Buffer_Offset({1, 0}), 1, 7);
+    if (check("missed publication", {}, false)) return 1;
+    z.Fill(0xffff);
+    if (check("remove both occluders", {})) return 1;
+    z.Set(z.Get_Buffer_Offset({w - 1, h - 2}), 1, 0);
+    if (check("last depth sample", {2})) return 1;
+    Clear_Batch();
+    z.Fill(1);
+    const auto* replay = static_cast<const unsigned short*>(dest->Lock());
+    if (!replay) return Fail("replay", "visible lock");
+    const auto pixel = replay[scene.command.y * (dest->Stride() / 2) + scene.command.x];
+    dest->Unlock();
+    if (pixel != Unlit || !published.commands.empty()) return Fail("replay", "used live depth");
+    return check("republish after replay", {full, full, full});
+}
+#endif
+
 int CheckPlanes(Device& owner, D3D_DRIVER_TYPE driver)
 {
     Set_Native_Scene_Plane_Checks(CountUpload, AllowAllocation);
+#ifdef YR_MODERN_BUILD
+    if (CheckPublication(owner)) return 1;
+#endif
+    if (CheckDepthClear(owner)) return 1;
     Dx11SpriteRaster raster;
     Scene scene(19, 11, 0x4120);
     const auto full = scene.PlaneBytes();

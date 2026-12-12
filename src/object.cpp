@@ -5,6 +5,9 @@
 
 #include "always.h"
 #include "geometry.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_drop.h"
+#endif
 #include "object.h"
 #include "_logic.h"
 #include "_map.h"
@@ -994,7 +997,12 @@ bool ObjectClass::Paradrop(Coord const & coord)
 					} else {
 						Coord drop = coord;
 						drop.Z += 75;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						const auto *chute = AresDrop::Chute(Owner_HouseClass(), Is_Techno() ? Techno_Type_Class() : nullptr);
+						anim = chute ? new AnimClass(chute, drop, 0, 1, (ShapeFlags_Type)0x600, 0, false) : nullptr;
+#else
 						anim = new AnimClass(Rule->Parachute, drop, 0, 1, (ShapeFlags_Type)0x600, 0, false);
+#endif
 						Parachute = anim;
 					}
 					if (anim != NULL) {

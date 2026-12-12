@@ -90,6 +90,28 @@ VeteranBuildings=MAPEPR,MAUMKH
 - `AI.PowerPlants` 用于 AI 缺电时补建电厂。请保证至少一种候选在前期就满足建造条件。未指定时，第一阵营用 `GDIPowerPlant`，第三阵营用 `ThirdPowerPlant`，其余使用 `NodRegularPower` 和 `NodAdvancedPower`。开局建造队列仍由 `[AI]` 的 `BuildPower` 控制。
 - `VeteranBuildings` 列出的建筑初始为老兵，侧边栏有老兵图标时使用该图标。地图中可写 `VeteranBuildings=<none>` 清空，省略标签保留原值。
 
+## 阵营伞降与多人开局
+
+```ini
+[FourthSide]
+ParaDrop.Types=M1,MJMY
+ParaDrop.Num=6,2
+ParaDrop.Aircraft=PDPLANE
+Parachute.Anim=PARACH
+
+[MyCountry]
+Side=FourthSide
+StartInMultiplayer.Types=M1,MJMY
+StartInMultiplayer.WithConst=yes
+
+[General]
+StartInMultiplayerUnitCost=500
+```
+
+- 国家和阵营均可指定伞降清单。每层必须同时提供等长的类型和数量列表。普通伞降优先使用国家、阵营、全局默认值。美军伞降沿用美军清单。运输机另行继承，地图小队也可使用。伞降动画像其他规则一样按单位、国家、阵营、全局顺序取值。
+- 开局清单支持步兵与载具，填 `<none>` 取消额外单位。只用正造价单位，避免预算无法耗尽。启用基地且设置 `WithConst` 时直接放置首个可用建造厂。省略固定单价时按参战方可用类型去重计算均价。
+- 实现依据为本地 3.0p1 的 `sidescountries/defaultside`、`defaultcountry`、`startinmultiplayer`、`customizableparachuteanimations` 与 `superweapons/types/paradrop`。类型名在规则加载时解析。每次投送按清单创建乘员，一次连接整条乘员链，避免逐次清点。开局复用一次收集的各方候选表，显式清单只读所列类型，默认清单需检查类型所属方和科技等级。未设单价时使用临时集合去重，避免跨局维护索引。存读档和移除类型只处理关联清单。
+
 ## 存档
 
-本批修改涉及建造时间、阵营默认值和国家建筑配置。x64 存档布局更新为 `0x6400000E`。请重新开局。游戏只加载格式和布局版本均与当前程序一致的存档，旧档不做转换。
+本批修改涉及建造时间、阵营默认值和国家建筑配置。x64 存档布局更新为 `0x6400000F`。请重新开局。游戏只加载格式和布局版本均与当前程序一致的存档，旧档不做转换。

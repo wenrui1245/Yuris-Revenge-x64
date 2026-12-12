@@ -8,6 +8,9 @@
 #include "ilocos.h"
 #include "rect.h"
 #include "geometry.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_drop.h"
+#endif
 #include "super.h"
 #include "_map.h"
 #include "_rules.h"
@@ -796,7 +799,9 @@ void SuperClass::Launch(Cell const & cell, bool player)
 
 		case SUPER_PARA_DROP:
 			if (Is_Ready()) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 				AircraftType plane = AircraftTypeClass::From_Name("PDPLANE");
+#endif
 				CellClass * cellptr = &Map[cell];
 				if (cellptr != NULL && cellptr != &InvalidCell) {
 					if (cellptr->Is_Tile_Water()) {
@@ -808,6 +813,9 @@ void SuperClass::Launch(Cell const & cell, bool player)
 							}
 						}
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					AresDrop::Send(*House, *cellptr, false);
+#else
 					if (House->ActLike == 0) {
 						if (Rule->AllyParaDropInf.Count() == Rule->AllyParaDropNum.Count()) {
 							for (int index = 0; index < Rule->AllyParaDropInf.Count(); index++) {
@@ -838,6 +846,7 @@ void SuperClass::Launch(Cell const & cell, bool player)
 							}
 						}
 					}
+#endif
 				}
 				if (player) {
 					Ready_Voice("EVA_ReinforcementsReady");
@@ -848,7 +857,9 @@ void SuperClass::Launch(Cell const & cell, bool player)
 
 		case SUPER_AMER_PARA_DROP:
 			if (Is_Ready()) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 				AircraftType plane = AircraftTypeClass::From_Name("PDPLANE");
+#endif
 				CellClass * cellptr = &Map[cell];
 				if (cellptr != NULL && cellptr != &InvalidCell) {
 					if (cellptr->Is_Tile_Water()) {
@@ -860,6 +871,9 @@ void SuperClass::Launch(Cell const & cell, bool player)
 							}
 						}
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					AresDrop::Send(*House, *cellptr, true);
+#else
 					if (Rule->AmerParaDropInf.Count() == Rule->AmerParaDropNum.Count()) {
 						for (int index = 0; index < Rule->AmerParaDropInf.Count(); index++) {
 							int infantry = Rule->AmerParaDropInf[index]->HeapID;
@@ -868,6 +882,7 @@ void SuperClass::Launch(Cell const & cell, bool player)
 							}
 						}
 					}
+#endif
 				}
 				if (player) {
 					Ready_Voice("EVA_ReinforcementsReady");

@@ -477,6 +477,10 @@ class RulesClass
 		AnimTypeClass const * MoveFlash;
 		AnimTypeClass const * BombParachute;
 		AnimTypeClass const * Parachute;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AircraftTypeClass const *DefaultDropPlane;
+		int StartingUnitCost;
+#endif
 		TypeList<AnimTypeClass const *> SplashList;
 		AnimTypeClass const * SmallFire;
 		AnimTypeClass const * LargeFire;

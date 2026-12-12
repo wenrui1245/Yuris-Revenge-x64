@@ -17,6 +17,9 @@
 #include "_tactica.h"
 #include "airctype.h"
 #include "animtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_drop.h"
+#endif
 #include "building.h"
 #include "builtype.h"
 #include "bullet.h"
@@ -184,6 +187,7 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	BuildTimeMultiplier(1.0f),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	BuildTime{-1, -1, -1, -1, -1, -1},
+	ParachuteAnim(nullptr),
 #endif
 	MindControlRingOffset(140),
 	Cost(0),
@@ -877,6 +881,7 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		MindControlRingOffset = ini.Get_Int(IniName, "MindControlRingOffset", MindControlRingOffset);
 		BuildTimeMultiplier = ini.Get_Float(IniName, "BuildTimeMultiplier", BuildTimeMultiplier);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ParachuteAnim = AresDrop::ReadChute(ini, IniName, ParachuteAnim);
 		BuildTime.Speed = ini.Get_Float(IniName, "BuildTime.Speed", BuildTime.Speed);
 		BuildTime.Cost = ini.Get_Int(IniName, "BuildTime.Cost", BuildTime.Cost);
 		BuildTime.LowPowerPenalty = ini.Get_Float(IniName, "BuildTime.LowPowerPenalty", BuildTime.LowPowerPenalty);
@@ -1246,6 +1251,9 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Load(IStream * stream)
 		Swizzle_Pointer(&EliteAirstrikeTeamType);
 		Swizzle_Pointer(&UnloadingClass);
 		Swizzle_Pointer(&DeployingAnim);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&ParachuteAnim);
+#endif
 
 		Dock.Load(stream);
 		DebrisTypes.Load(stream);
@@ -1440,6 +1448,7 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(SightRange);
 	crc(Cost);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(ParachuteAnim ? int(ParachuteAnim->HeapID) : -1);
 	crc(BuildTime.Speed);
 	crc(BuildTime.Cost);
 	crc(BuildTime.LowPowerPenalty);
@@ -1673,3 +1682,11 @@ bool FUN_00717AE0(VoxelLibrary * library)
 // ??0?$TypeList@PBVParticleSystemTypeClass@@@@QAE@ABV0@@Z
 // TEMPLATE: GAMEMD 0x00717DB0
 // ?Delete_Index@?$DynamicVectorClass@PAVTechnoTypeClass@@@@QAE_NH@Z
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void TechnoTypeClass::Detach(AbstractClass const *target, bool all)
+{
+	BASECLASS::Detach(target, all);
+	if (all && target == ParachuteAnim) ParachuteAnim = nullptr;
+}
+#endif

@@ -53,6 +53,10 @@ extern int WestwoodOnline_GameID;
 #include "globals.h"
 #include "goptions.h"
 #include "houstype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/start_roster.h"
+#include <unordered_set>
+#endif
 #include "incdec.h"
 #include "infantry.h"
 #include "infatype.h"
@@ -2341,6 +2345,58 @@ DynamicVectorClass<Cell> Build_Start_Waypoint_List(char official)
 
 
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void StartRoster::Collect(HouseClass const &owner)
+{
+	Vehicles.clear();
+	Infantry.clear();
+	auto add = [&](TechnoTypeClass const *type) {
+		if (!type || type->Raw_Cost() <= 0) return;
+		(type->Fetch_RTTI() == RTTI_UNITTYPE ? Vehicles : Infantry).push_back(type);
+	};
+	auto &country = *owner.Class;
+	if (country.HasStartingUnits) {
+		for (int i = 0; i < country.StartingUnits.Count(); ++i) add(country.StartingUnits[i]);
+		return;
+	}
+	if (static_cast<unsigned>(country.House) >= 32) return;
+	const unsigned mask = 1u << country.House;
+	auto allowed = [&](TechnoTypeClass const *type) {
+		return type->IsAllowedToStartInMultiplayer && type->Level <= owner.Control.TechLevel && (type->Ownable & mask);
+	};
+	for (int i = 0; i < UnitTypes.Count(); ++i) {
+		auto *type = UnitTypes[i];
+		if (allowed(type) && !Rule->BaseUnit.Is_In_List(type)) add(type);
+	}
+	for (int i = 0; i < InfantryTypes.Count(); ++i)
+		if (allowed(InfantryTypes[i])) add(InfantryTypes[i]);
+}
+
+int StartRoster::Average(std::vector<StartRoster> const &rosters, int fixed)
+{
+	if (fixed >= 0) return fixed;
+	std::unordered_set<TechnoTypeClass const *> seen;
+	long long sum = 0;
+	for (const auto &roster : rosters) {
+		for (auto *list : {&roster.Vehicles, &roster.Infantry})
+			for (auto *type : *list) if (seen.insert(type).second) sum += type->Raw_Cost();
+	}
+	return seen.empty() ? 0 : static_cast<int>(sum / seen.size());
+}
+
+TechnoTypeClass const *StartRoster::Pick(long long spent, long long budget) const
+{
+	const auto &pool = Infantry.empty() || (!Vehicles.empty() && spent < budget / 3 * 2 + (budget % 3) * 2 / 3)
+		? Vehicles : Infantry;
+	return pool.empty() ? nullptr : pool[Scen->RandomNumber(0, static_cast<int>(pool.size()) - 1)];
+}
+
+TechnoTypeClass const *StartRoster::Base(HouseClass const &owner)
+{
+	if (owner.Class->StartWithConstructionYard) return owner.FirstBuildableFromArray(Rule->BuildConst);
+	return owner.Get_First_Ownable(Rule->BaseUnit);
+}
+#endif
 // FUNCTION: GAMEMD 0x006886B0
 void Create_Units(bool official)
 {
@@ -2355,6 +2411,17 @@ void Create_Units(bool official)
 	DebugString("Creating %d units - Random seed is %08x\n", unit_count, Scen->RandomNumber);
 	DebugString("UniqueID is %08x\n", Scen->UniqueID);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	std::vector<StartRoster> rosters(Houses.Count());
+	if (unit_count > 0) {
+		for (int i = 0; i < Houses.Count(); ++i) {
+			if (!Houses[i]->Class->IsMultiplayPassive) rosters[i].Collect(*Houses[i]);
+		}
+	}
+	const int average_cost = StartRoster::Average(rosters, Rule->StartingUnitCost);
+	if (Rule->StartingUnitCost < 0) DebugString("StartInMultiplayer average unit cost: %d\\n", average_cost);
+	const long long max_value = static_cast<long long>(unit_count) * average_cost;
+#else
 	int total_cost = 0;
 	int total_objs = 0;
 	for (int u = 0; u < UnitTypes.Count(); u++) {
@@ -2377,6 +2444,7 @@ void Create_Units(bool official)
 
 	int average_cost = total_cost / total_objs;
 	int max_value = unit_count * average_cost;
+#endif
 
 	DynamicVectorClass<Cell> waypts = Build_Start_Waypoint_List(official);
 	bool taken[16];
@@ -2392,6 +2460,9 @@ void Create_Units(bool official)
 
 		DebugString("Generating units for house %d (%s)\n", house, (char const *)hptr->Class->IniName);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Candidate lists were collected once for the match budget.
+#else
 		DynamicVectorClass<UnitTypeClass *> units;
 		DynamicVectorClass<InfantryTypeClass *> infantry;
 		unsigned int mask = 1 << hptr->Class->HeapID;
@@ -2415,6 +2486,7 @@ void Create_Units(bool official)
 				}
 			}
 		}
+#endif
 
 		if (numtaken == 0) {
 			int pick = Scen->RandomNumber(0, waypts.Count() - 1);
@@ -2451,9 +2523,16 @@ void Create_Units(bool official)
 
 		hptr->Set_Base_Spawn_Cell(centroid);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Session.Options.Bases) {
+			auto *base = StartRoster::Base(*hptr);
+			auto *obj = base ? static_cast<TechnoClass *>(base->Create_One_Of(hptr)) : nullptr;
+			if (obj && !obj->Unlimbo(Coord(centroid), DIR_N)) {
+#else
 		if (Session.Options.Bases) {
 			TechnoClass * obj = new UnitClass(hptr->Get_First_Ownable(Rule->BaseUnit), hptr);
 			if (!obj->Unlimbo(Coord(centroid), DIR_N)) {
+#endif
 				if (!Scan_Place_Object(obj, centroid, 1)) {
 					delete obj;
 					obj = NULL;
@@ -2462,12 +2541,23 @@ void Create_Units(bool official)
 			if (obj != NULL) {
 				hptr->FlagHome = CELL_NONE;
 				hptr->FlagLocation = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (Scen->Special.IsCaptureTheFlag && obj->RTTI == RTTI_UNIT) {
+					hptr->Flag_Attach(static_cast<UnitClass *>(obj), true);
+#else
 				if (Scen->Special.IsCaptureTheFlag) {
 					hptr->Flag_Attach((UnitClass *)obj, true);
+#endif
 				}
 			}
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		long long deployed_value = 0;
+		deployed_list.Clear();
+		while (deployed_value < max_value) {
+			auto *tech = rosters[house].Pick(deployed_value, max_value);
+#else
 		int deployed_value = 0;
 		deployed_list.Clear();
 
@@ -2479,12 +2569,24 @@ void Create_Units(bool official)
 			} else if (infantry.Count() > 0) {
 				tech = infantry[Scen->RandomNumber(0, infantry.Count() - 1)];
 			}
-
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!tech) break;
+			ObjectClass *obj = tech->Create_One_Of(hptr);
+			if (!obj) break;
+#else
 			ObjectClass * obj = tech->Create_One_Of(hptr);
+#endif
 			TechnoClass * tobj = Dynamic_Cast<TechnoClass *>(obj);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (!Scan_Place_Object(obj, centroid, 4)) {
 				delete obj;
+				break;
+#else
+			if (!Scan_Place_Object(obj, centroid, 4)) {
+				delete obj;
+#endif
 			} else {
 				DebugString("House %s deployed object %s\n", (char const *)hptr->Class->IniName, (char const *)tech->IniName);
 

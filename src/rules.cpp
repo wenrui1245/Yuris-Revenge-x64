@@ -459,6 +459,10 @@ RulesClass::RulesClass(void) :
 	MoveFlash(NULL),
 	BombParachute(NULL),
 	Parachute(NULL),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	DefaultDropPlane(nullptr),
+	StartingUnitCost(-1),
+#endif
 	SplashList(),
 	SmallFire(NULL),
 	LargeFire(NULL),
@@ -1637,6 +1641,9 @@ bool RulesClass::General(CCINIClass const & ini)
 		Behind = TGet_Class(ini, GENERAL, "Behind", Behind);
 		MoveFlash = TGet_Class(ini, GENERAL, "MoveFlash", MoveFlash);
 		Parachute = TGet_Class(ini, GENERAL, "Parachute", Parachute);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		StartingUnitCost = ini.Get_Int(GENERAL, "StartInMultiplayerUnitCost", StartingUnitCost);
+#endif
 		BombParachute = TGet_Class(ini, GENERAL, "BombParachute", BombParachute);
 		FlareAnim = TGet_Class(ini, GENERAL, "DropZoneAnim", FlareAnim);
 		EMPulseSparkles = TGet_Class(ini, GENERAL, "EMPulseSparkles", EMPulseSparkles);
@@ -3044,6 +3051,9 @@ void RulesClass::Load(IStream * stream)
 	Swizzle_Pointer(&MoveFlash);
 	Swizzle_Pointer(&BombParachute);
 	Swizzle_Pointer(&Parachute);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Swizzle_Pointer(&DefaultDropPlane);
+#endif
 	Swizzle_Pointer(&SmallFire);
 	Swizzle_Pointer(&LargeFire);
 	Swizzle_Pointer(&FlareAnim);
@@ -3258,6 +3268,9 @@ void RulesClass::Detach(AbstractClass const * target, bool all)
 	if (target == MoveFlash) MoveFlash = NULL;
 	if (target == BombParachute) BombParachute = NULL;
 	if (target == Parachute) Parachute = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (target == DefaultDropPlane) DefaultDropPlane = nullptr;
+#endif
 	if (target == SmallFire) SmallFire = NULL;
 	if (target == LargeFire) LargeFire = NULL;
 	if (target == FlareAnim) FlareAnim = NULL;
@@ -3365,6 +3378,12 @@ void RulesClass::Detach(AbstractClass const * target, bool all)
 bool RulesClass::Objects(CCINIClass & ini)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int plane = AircraftTypeClass::From_Name("PDPLANE");
+	DefaultDropPlane = plane >= 0 && plane < AircraftTypes.Count() ? AircraftTypes[plane] : nullptr;
+	if (!Parachute) {
+		const int chute = AnimTypeClass::From_Name("PARACH");
+		if (chute >= 0 && chute < AnimTypes.Count()) Parachute = AnimTypes[chute];
+	}
 	// Type registries are complete here. Map layers can omit [Sides].
 	for (int i = 0; i < ::Sides.Count(); ++i) ::Sides[i]->Read_Defaults(ini);
 #endif

@@ -10,6 +10,7 @@
 #include "side.hh"
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_drop.h"
 class BuildingTypeClass;
 class InfantryTypeClass;
 class CCINIClass;
@@ -51,6 +52,7 @@ class SideClass : public AbstractTypeClass
 		TypeList<BuildingTypeClass const *> BaseDefenses;
 		TypeList<int> BaseDefenseCounts;
 		bool HasBaseDefenses, HasBaseDefenseCounts;
+		AresDrop::Defaults Drop;
 
 		void Read_Defaults(CCINIClass const &ini);
 		static void Read_Buildings(CCINIClass const &ini, char const *section, char const *key,

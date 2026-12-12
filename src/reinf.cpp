@@ -5,6 +5,9 @@
 
 #include "always.h"
 #include "geometry.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_drop.h"
+#endif
 
 #include "_map.h"
 #include "aircraft.h"
@@ -143,7 +146,12 @@ static inline int _Place_Reinforcement(TechnoClass * plane, Cell const & dest)
 static bool _Create_Paradrop(TeamTypeClass const * teamtype, FootClass * object, Cell origin)
 {
 	Cell dest;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto *ptype = AresDrop::Plane(*object->House);
+	if (!ptype) return false;
+#else
 	TechnoTypeClass const * ptype = AircraftTypes[AircraftTypeClass::From_Name("PDPLANE")];
+#endif
 	ScenarioInit++;
 	AircraftClass * plane = (AircraftClass *)ptype->Create_One_Of(object->House);
 	ScenarioInit--;
@@ -489,6 +497,31 @@ bool Create_Special_Reinforcement(HouseClass * house, TechnoTypeClass const * ty
 
 
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool AresDrop::Send(HouseClass &owner, AbstractClass &target, bool american)
+{
+	auto *plane = Plane(owner);
+	const auto manifest = Resolve(owner, american);
+	if (!plane || !manifest.Size()) return false;
+	++ScenarioInit;
+	auto *obj = static_cast<AircraftClass *>(plane->Create_One_Of(&owner));
+	--ScenarioInit;
+	if (!obj) return false;
+	obj->IsALoaner = true;
+	int edge = owner.Control.Edge;
+	if (edge < 0 || edge > 3) edge = owner.FUN_0050DA80();
+	const Cell entry = Map.Calculated_Cell((SourceType)edge, CELL_NONE, CELL_NONE, SPEED_WINGED, true, MZONE_NORMAL);
+	obj->QueueMission(MISSION_PARADROP_APPROACH, false);
+	obj->Assign_Target(&target);
+	if (!_Place_Reinforcement(obj, entry) || !manifest.LoadCargo(owner, obj->Cargo)) {
+		delete obj;
+		return false;
+	}
+	obj->Passenger = true;
+	obj->Commence();
+	return true;
+}
+#endif
 // FUNCTION: GAMEMD 0x0065E660
 int __fastcall Create_Paradrop_Planes(HouseClass * house, int air, int number, MissionType mission, AbstractClass * tarcom, AbstractClass * navcom, int passenger, int passengers)
 {

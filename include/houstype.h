@@ -11,6 +11,7 @@
 #include "side.hh"
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_drop.h"
 class BuildingTypeClass;
 #endif
 class AircraftTypeClass;
@@ -70,6 +71,9 @@ class HouseTypeClass : public AbstractTypeClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		TypeList<BuildingTypeClass const *> PowerPlants;
 		bool HasPowerPlants;
+		AresDrop::Defaults Drop;
+		AresDrop::Units StartingUnits;
+		bool HasStartingUnits, StartWithConstructionYard;
 		// One bit per building type, indexed by the same registry IDs as house quantities.
 		TypeList<unsigned int> VeteranBuildingBits;
 		bool Starts_Veteran(int id) const;

@@ -98,6 +98,9 @@ HouseTypeClass::HouseTypeClass(char const * ininame) :
 	Suffix[0] = '\0';
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	HasPowerPlants = false;
+	HasStartingUnits = StartWithConstructionYard = false;
+	Drop.Aircraft = nullptr;
+	Drop.Animation = nullptr;
 #endif
 	HouseTypes.Add(this);
 	House = (HousesType)HouseTypes.ID(this);
@@ -202,6 +205,12 @@ bool HouseTypeClass::Read_INI(CCINIClass & ini)
 		VeteranUnits = TGet_TypeList<UnitTypeClass>(ini, Name(), "VeteranUnits", VeteranUnits);
 		VeteranAircraft = TGet_TypeList<AircraftTypeClass>(ini, Name(), "VeteranAircraft", VeteranAircraft);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Drop.Read(ini, Name());
+		StartWithConstructionYard = ini.Get_Bool(Name(), "StartInMultiplayer.WithConst", StartWithConstructionYard);
+		if (ini.Is_Present(Name(), "StartInMultiplayer.Types")) {
+			AresDrop::ReadUnits(ini, Name(), "StartInMultiplayer.Types", StartingUnits);
+			HasStartingUnits = true;
+		}
 		if (ini.Is_Present(Name(), "AI.PowerPlants")) {
 			SideClass::Read_Buildings(ini, Name(), "AI.PowerPlants", PowerPlants);
 			HasPowerPlants = true;
@@ -266,6 +275,14 @@ void HouseTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(Prefix);
 	crc(IsMultiplay);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Drop.CRC(crc);
+	crc(HasStartingUnits);
+	crc(StartWithConstructionYard);
+	for (int i = 0; i < StartingUnits.Count(); ++i) {
+		auto *type = StartingUnits[i];
+		crc(type ? int(type->Fetch_RTTI()) : -1);
+		crc(type ? type->Fetch_Heap_ID() : -1);
+	}
 	crc(HasPowerPlants);
 	for (int i = 0; i < PowerPlants.Count(); ++i) crc(PowerPlants[i] ? int(PowerPlants[i]->HeapID) : -1);
 	for (int i = 0; i < VeteranBuildingBits.Count(); ++i) crc(static_cast<int>(VeteranBuildingBits[i]));
@@ -286,6 +303,8 @@ HRESULT STDMETHODCALLTYPE HouseTypeClass::Load(IStream * stream)
 	VeteranAircraft.Clear();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	PowerPlants.Clear();
+	StartingUnits.Clear();
+	Drop.Clear();
 	VeteranBuildingBits.Clear();
 #endif
 	HRESULT result = BASECLASS::Load(stream);
@@ -295,7 +314,9 @@ HRESULT STDMETHODCALLTYPE HouseTypeClass::Load(IStream * stream)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (FAILED(result = VeteranInfantry.Load(stream)) || FAILED(result = VeteranUnits.Load(stream)) ||
 			FAILED(result = VeteranAircraft.Load(stream)) || FAILED(result = PowerPlants.Load(stream)) ||
-			FAILED(result = VeteranBuildingBits.Load(stream))) return result;
+			FAILED(result = VeteranBuildingBits.Load(stream)) || FAILED(result = Drop.Load(stream)) ||
+			FAILED(result = StartingUnits.Load(stream))) return result;
+		for (int i = 0; i < StartingUnits.Count(); ++i) Swizzle_Pointer(&StartingUnits[i]);
 		for (int i = 0; i < PowerPlants.Count(); ++i) Swizzle_Pointer(&PowerPlants[i]);
 #else
 		VeteranInfantry.Load(stream);
@@ -326,7 +347,8 @@ HRESULT STDMETHODCALLTYPE HouseTypeClass::Save(IStream * stream, BOOL cleardirty
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (FAILED(result = VeteranInfantry.Save(stream)) || FAILED(result = VeteranUnits.Save(stream)) ||
 			FAILED(result = VeteranAircraft.Save(stream)) || FAILED(result = PowerPlants.Save(stream)) ||
-			FAILED(result = VeteranBuildingBits.Save(stream))) return result;
+			FAILED(result = VeteranBuildingBits.Save(stream)) || FAILED(result = Drop.Save(stream)) ||
+			FAILED(result = StartingUnits.Save(stream))) return result;
 #else
 		VeteranInfantry.Save(stream);
 		VeteranUnits.Save(stream);
@@ -570,7 +592,12 @@ bool HouseTypeClass::Starts_Veteran(int id) const
 void HouseTypeClass::Detach(AbstractClass const *target, bool all)
 {
 	BASECLASS::Detach(target, all);
-	if (!all || !target || target->Fetch_RTTI() != RTTI_BUILDINGTYPE) return;
+	if (!all || !target) return;
+	Drop.Detach(target);
+	if (target->Fetch_RTTI() == RTTI_UNITTYPE || target->Fetch_RTTI() == RTTI_INFANTRYTYPE)
+		for (int i = StartingUnits.Count() - 1; i >= 0; --i)
+			if (StartingUnits[i] == target) StartingUnits.Delete_Index(i);
+	if (target->Fetch_RTTI() != RTTI_BUILDINGTYPE) return;
 	for (int i = PowerPlants.Count() - 1; i >= 0; --i)
 		if (PowerPlants[i] == target) PowerPlants.Delete_Index(i);
 	const int id = static_cast<BuildingTypeClass const *>(target)->HeapID;

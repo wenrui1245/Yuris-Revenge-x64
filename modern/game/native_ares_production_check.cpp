@@ -6,6 +6,9 @@
 #include "dsurface.h"
 #include "sidebar.h"
 #include "side.h"
+#include "game/start_roster.h"
+#include "animtype.h"
+#include "infantry.h"
 #include "lzopipe.h"
 #include "xpipe.h"
 #include <memory>
@@ -532,6 +535,11 @@ static void FactionDefaults(RulesClass &rules)
     InfantryTypeClass crew("BTCREW"), engineer("BTENG");
     BuildingTypeClass plant("BTPWR"), yard("BTYARD");
     HouseTypeClass country("BTNATION");
+    AircraftTypeClass aircraft("BTAIR"), other("BTOTHER");
+    UnitTypeClass tank("BTTANK2");
+    AnimTypeClass canopy("BTCHUTE"), alternate("BTPARA");
+    tank.Cost = 600;
+    crew.Cost = 200;
     CCINIClass ini;
     ini.Put_String(country.Name(), "Side", side.Name());
     ini.Put_String(country.Name(), "AI.PowerPlants", "UNKNOWN,BTPWR");
@@ -550,7 +558,39 @@ static void FactionDefaults(RulesClass &rules)
     ini.Put_Int(side.Name(), "SurvivorDivisor", 450);
     ini.Put_String(side.Name(), "AI.BaseDefenses", "BTYARD,UNKNOWN,BTPWR");
     ini.Put_String(side.Name(), "AI.BaseDefenseCounts", "2,4,7");
+    ini.Put_String(side.Name(), "ParaDrop.Types", "BTCREW,INVALID,BTTANK2");
+    ini.Put_String(side.Name(), "ParaDrop.Num", "2,9,1");
+    ini.Put_String(side.Name(), "ParaDrop.Aircraft", aircraft.Name());
+    ini.Put_String(side.Name(), "Parachute.Anim", canopy.Name());
     side.Read_Defaults(ini);
+    auto drop = AresDrop::Resolve(owner, false);
+    Check(drop.Size() == 3 && drop.At(0) == &crew && !drop.At(1) && drop.At(2) == &tank &&
+        (*drop.Counts)[2] == 1 && AresDrop::Plane(owner) == &aircraft &&
+        AresDrop::Chute(&owner, &tank) == &canopy, "side drop keeps mixed cargo aligned across missing IDs");
+    CCINIClass variant;
+    variant.Put_String(country.Name(), "ParaDrop.Aircraft", other.Name());
+    variant.Put_String(country.Name(), "ParaDrop.Types", "BTTANK2");
+    variant.Put_String(country.Name(), "StartInMultiplayer.Types", "BTTANK2");
+    variant.Put_String(country.Name(), "StartInMultiplayer.WithConst", "yes");
+    variant.Put_String(tank.Name(), "Parachute.Anim", alternate.Name());
+    Check(country.Read_INI(variant) && tank.TechnoTypeClass::Read_INI(variant) &&
+        AresDrop::Plane(owner) == &other && AresDrop::Resolve(owner, false).At(0) == &crew &&
+        !AresDrop::Resolve(owner, true).Size() && AresDrop::Chute(&owner, &tank) == &alternate,
+        "aircraft, paired cargo, American defaults and unit chute resolve independently");
+    tank.Cost = 600;
+    std::vector<StartRoster> rosters(2);
+    rosters[0].Collect(owner);
+    Check(rosters[0].Pick(99, 100) == &tank && StartRoster::Average(rosters, -1) == 600 &&
+        StartRoster::Average(rosters, 240) == 240, "vehicle-only starts and fixed multiplayer budget");
+    variant.Put_String(country.Name(), "StartInMultiplayer.Types", "BTCREW,BTTANK2");
+    country.Read_INI(variant);
+    rosters[1].Collect(owner);
+    Check(StartRoster::Average(rosters, -1) == 400 && rosters[1].Pick(99, 100) == &crew,
+        "participating rosters count each eligible type once");
+    variant.Put_String(country.Name(), "StartInMultiplayer.Types", "<none>");
+    country.Read_INI(variant);
+    rosters[1].Collect(owner);
+    Check(!rosters[1].Pick(0, 100), "explicit none disables starting units without selecting empty lists");
     Check(owner.Default_Crew() == &crew && owner.Default_Engineer() == &engineer &&
         !owner.Default_Technician() && owner.Default_Disguise() == &crew && owner.Survivor_Divisor() == 450,
         "side personnel, explicit none, disguise and survivor divisor override global defaults");
@@ -588,6 +628,7 @@ static void FactionDefaults(RulesClass &rules)
     yard.Ownable = 1u << country.House;
     yard.Level = 1;
     rules.BuildConst.Add(&yard);
+    Check(StartRoster::Base(owner) == &yard, "pre-deployed start selects the first eligible yard");
     owner.Make_Base_Nodes();
     Check(owner.Base.Nodes.Count() == 8 && owner.Base.Nodes[0].Type == yard.HeapID &&
         int(owner.Base.Nodes[7].Type) == -1, "a one-building AI plan accepts the side defense markers");
@@ -610,13 +651,20 @@ static void FactionDefaults(RulesClass &rules)
         SUCCEEDED(stream->Seek(zero, STREAM_SEEK_SET, nullptr)) &&
         SUCCEEDED(side.Load(stream)) && SUCCEEDED(country.Load(stream));
     if (loaded) {
-        AbstractClass *types[] = {&crew, &engineer, &plant, &yard};
+        AbstractClass *types[] = {&crew, &engineer, &plant, &yard, &tank, &aircraft, &other, &canopy};
         for (auto *type : types)
             loaded = loaded && SUCCEEDED(Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(type), type));
         loaded = loaded && SUCCEEDED(Swizzler.Reset());
     }
     if (stream) stream->Release();
     Swizzler.Discard();
+    Check(loaded && AresDrop::Plane(owner) == &other && AresDrop::Resolve(owner, false).At(2) == &tank &&
+        AresDrop::Chute(&owner, &crew) == &canopy && country.StartWithConstructionYard && country.HasStartingUnits,
+        "save restores aircraft, mixed payload, chute and initial base");
+    country.Detach(&other);
+    side.Detach(&tank);
+    Check(AresDrop::Plane(owner) == &aircraft && !AresDrop::Resolve(owner, false).At(2),
+        "removed transport falls back and detached cargo leaves its slot vacant");
     Check(loaded && owner.Default_Crew() == &crew && owner.Default_Engineer() == &engineer &&
         !owner.Default_Technician() && country.Starts_Veteran(plant.HeapID) &&
         owner.Base_Defenses().Count() == 2 && owner.Base_Defenses()[0] == &yard &&

@@ -56,7 +56,7 @@ SideClass::SideClass(char const * ininame) :
 	BASECLASS(ininame),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Houses(), Crew{}, Engineer{}, Technician{}, DefaultDisguise{}, SurvivorDivisor(-1),
-	BaseDefenses(), BaseDefenseCounts(), HasBaseDefenses(false), HasBaseDefenseCounts(false)
+	BaseDefenses(), BaseDefenseCounts(), HasBaseDefenses(false), HasBaseDefenseCounts(false), Drop{}
 #else
 	Houses()
 #endif
@@ -97,6 +97,7 @@ void SideClass::Compute_CRC(CRCEngine & crc) const
 	crc(DefaultDisguise.Value ? int(DefaultDisguise.Value->HeapID) : -1);
 	crc(Crew.Specified); crc(Engineer.Specified); crc(Technician.Specified); crc(DefaultDisguise.Specified);
 	crc(SurvivorDivisor);
+	Drop.CRC(crc);
 	crc(HasBaseDefenses); crc(HasBaseDefenseCounts);
 	for (int i = 0; i < BaseDefenses.Count(); ++i) crc(BaseDefenses[i] ? int(BaseDefenses[i]->HeapID) : -1);
 	for (int i = 0; i < BaseDefenseCounts.Count(); ++i) crc(BaseDefenseCounts[i]);
@@ -118,6 +119,7 @@ HRESULT STDMETHODCALLTYPE SideClass::Load(IStream * stream)
 	Houses.Clear();
 	BaseDefenses.Clear();
 	BaseDefenseCounts.Clear();
+	Drop.Clear();
 #endif
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
@@ -125,7 +127,7 @@ HRESULT STDMETHODCALLTYPE SideClass::Load(IStream * stream)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (FAILED(result = Houses.Load(stream)) || FAILED(result = BaseDefenses.Load(stream)) ||
-			FAILED(result = BaseDefenseCounts.Load(stream))) return result;
+			FAILED(result = BaseDefenseCounts.Load(stream)) || FAILED(result = Drop.Load(stream))) return result;
 		Swizzle_Pointer(&Crew.Value);
 		Swizzle_Pointer(&Engineer.Value);
 		Swizzle_Pointer(&Technician.Value);
@@ -147,7 +149,7 @@ HRESULT STDMETHODCALLTYPE SideClass::Save(IStream * stream, BOOL cleardirty)
 	if (SUCCEEDED(result)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (FAILED(result = Houses.Save(stream)) || FAILED(result = BaseDefenses.Save(stream)) ||
-			FAILED(result = BaseDefenseCounts.Save(stream))) return result;
+			FAILED(result = BaseDefenseCounts.Save(stream)) || FAILED(result = Drop.Save(stream))) return result;
 #else
 		Houses.Save(stream);
 #endif
@@ -190,6 +192,7 @@ void SideClass::Read_Buildings(CCINIClass const &ini, char const *section, char 
 void SideClass::Read_Defaults(CCINIClass const &ini)
 {
 	if (!ini.Is_Present(Name())) return;
+	Drop.Read(ini, Name());
 	Crew.Read(ini, Name(), "Crew");
 	Engineer.Read(ini, Name(), "Engineer");
 	Technician.Read(ini, Name(), "Technician");
@@ -209,6 +212,7 @@ void SideClass::Detach(AbstractClass const *target, bool all)
 {
 	BASECLASS::Detach(target, all);
 	if (!all || !target) return;
+	Drop.Detach(target);
 	if (target == Crew.Value) Crew.Value = nullptr;
 	if (target == Engineer.Value) Engineer.Value = nullptr;
 	if (target == Technician.Value) Technician.Value = nullptr;

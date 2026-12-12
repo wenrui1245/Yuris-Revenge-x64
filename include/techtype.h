@@ -218,6 +218,8 @@ class TechnoTypeClass : public ObjectTypeClass
 			double Speed, LowPowerPenalty, MinLowPower, MaxLowPower, MultipleFactory;
 			int Cost;
 		} BuildTime;
+		AnimTypeClass const *ParachuteAnim;
+		void Detach(AbstractClass const *target, bool all = true) override;
 		int Build_Time_For(HouseClass const &owner) const;
 #endif
 		int MindControlRingOffset;

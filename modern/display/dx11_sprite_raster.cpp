@@ -54,6 +54,7 @@ static const uint Blend25Mode = 8u;
 static const uint Blend50Mode = 9u;
 static const uint Blend75Mode = 10u;
 static const uint SparkMode = 11u;
+static const uint GlyphMode = 12u;
 
 struct Row {
     uint rleOffset;
@@ -161,9 +162,9 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
         const Row data = rows[command.firstRow + row];
         if (data.rleOffset > byteCount || data.rleSize > byteCount - data.rleOffset) return;
 
-        // Direct RGB565 effects share a read-only depth pass. A point owns
-        // exactly one column, while the light supplies a mask per column.
-        if (command.mode == SpotlightMode || command.mode == SparkMode) {
+        // Direct RGB565 effects and text preserve depth. A point owns one
+        // column, while the light and glyph supply masks at 8 and 1 bpp.
+        if (command.mode == SpotlightMode || command.mode == SparkMode || command.mode == GlyphMode) {
             for (uint column = max(x, firstX); column < end; ++column) {
                 uint offset = scanline + column;
                 uint packed = colorDepth[offset];
@@ -174,6 +175,10 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
                     uint3 rgb = (command.tint >> uint3(16, 8, 0)) & 255u;
                     if (alpha < 127u) rgb = (rgb * alpha) >> 7u;
                     color = ((rgb.x >> 3u) << 11u) | ((rgb.y >> 2u) << 5u) | (rgb.z >> 3u);
+                } else if (command.mode == GlyphMode) {
+                    uint bit = uint(data.leadSkip) + (column - x);
+                    if ((ReadByte(data.rleOffset + (bit >> 3u)) & (128u >> (bit & 7u))) == 0u) continue;
+                    color = command.tint;
                 } else {
                     uint mask = ReadByte(data.rleOffset + (column - x));
                     if (mask == 0u) continue;
@@ -285,6 +290,7 @@ static_assert(static_cast<unsigned>(SceneRasterMode::Blend25) == 8);
 static_assert(static_cast<unsigned>(SceneRasterMode::Blend50) == 9);
 static_assert(static_cast<unsigned>(SceneRasterMode::Blend75) == 10);
 static_assert(static_cast<unsigned>(SceneRasterMode::Spark) == 11);
+static_assert(static_cast<unsigned>(SceneRasterMode::GlyphMask) == 12);
 static_assert(sizeof(SpriteRasterRow) == 28);
 static_assert(sizeof(BatchConstants) == 32);
 
@@ -498,10 +504,12 @@ bool IsValid(const SpriteRasterInput& input)
             || static_cast<unsigned>(command.height) > input.height - command.y
             || command.firstRow >= input.rows.size()
             || static_cast<unsigned>(command.height) > input.rows.size() - command.firstRow
-            || command.mode > SceneRasterMode::Spark || command.depthWrite > 1) return false;
+            || command.mode > SceneRasterMode::GlyphMask || command.depthWrite > 1) return false;
         if (Is_Terrain(command.mode) && ((command.depthWrite != 0) != Has_Terrain_Depth(command.mode))) return false;
         const bool isSpotlight = command.mode == SceneRasterMode::Spotlight;
-        if (isSpotlight && command.depthWrite != 0) return false;
+        const bool isGlyph = command.mode == SceneRasterMode::GlyphMask;
+        if ((isSpotlight || isGlyph) && command.depthWrite != 0) return false;
+        if (isGlyph && command.tint > 0xffffu) return false;
         if ((command.mode == SceneRasterMode::LitSprite || Is_Blend(command.mode) || Is_Terrain(command.mode)
             || command.mode == SceneRasterMode::Voxel) && ((!planes.color && input.alpha.empty())
             || command.shadeOffset >= input.tables.size()
@@ -536,6 +544,8 @@ bool IsValid(const SpriteRasterInput& input)
                 || row.leadSkip < 0) return false;
             if (isSpotlight && (row.rleSize != static_cast<unsigned>(command.width)
                 || row.depthOffset != SpriteRasterRow::FlatDepth || row.leadSkip != 0)) return false;
+            if (isGlyph && (row.leadSkip > 7 || row.depthOffset != SpriteRasterRow::FlatDepth ||
+                row.rleSize != (static_cast<unsigned>(command.width) + row.leadSkip + 7u) / 8u)) return false;
             if (row.depthOffset != SpriteRasterRow::FlatDepth
                 && (row.depthOffset >= byteCount
                     || static_cast<unsigned>(command.width) > byteCount - row.depthOffset

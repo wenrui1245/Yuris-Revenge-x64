@@ -26,6 +26,7 @@ enum class SceneRasterMode : unsigned {
     Blend50 = 9,
     Blend75 = 10,
     Spark = 11, // One RGB888 point in tint, read-only scene depth.
+    GlyphMask = 12, // MSB-first text mask with RGB565 ink in tint.
 };
 
 constexpr bool Is_Blend(SceneRasterMode mode)
@@ -70,11 +71,11 @@ struct SpriteRasterCommand {
 struct SpriteRasterRow {
     static constexpr unsigned FlatDepth = 0xffffffffu;
 
-    unsigned rleOffset; // Byte offset for SHP RLE, a TMP span, or a spotlight mask.
+    unsigned rleOffset; // Byte offset for SHP RLE, a TMP span, or a light/text mask.
     unsigned rleSize;
     unsigned depthOffset;
     int baseZ = 0; // Absolute row depth when depthOffset is FlatDepth.
-    int leadSkip = 0; // Source pixels clipped from the left of the RLE row.
+    int leadSkip = 0; // Source pixels clipped from the left, or first glyph bit within a byte.
     unsigned firstColumn = 0; // A TMP row has an explicit opaque span.
     unsigned pixelCount = 0;
 };

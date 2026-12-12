@@ -11,6 +11,19 @@
 #include "rgb.h"
 #include <stdlib.h>
 #include <string.h>
+#if defined(YR_X64_DX11)
+#include "game/gpu_sprite_batch.h"
+
+namespace {
+// Bind only the current borrowed pixel lock. Other surfaces and nested fonts
+// keep the normal materializing lock, without changing the BitFont layout.
+struct GlyphLock {
+	BitFont * font;
+	Surface * surface;
+};
+thread_local GlyphLock glyphLock{};
+}
+#endif
 
 static inline void Reset_Defaults(BitFont * font)
 {
@@ -441,6 +454,22 @@ int BitFont::Blit(unsigned short ch, int x, int y, int unknown)
 	unsigned char * data = glyph + 1;
 	int width = *glyph;
 	int height = InternalPTR->FontHeight;
+#if defined(YR_X64_DX11)
+	if (glyphLock.font == this) {
+		Surface * target = glyphLock.surface;
+		LTRBStruct rect{x, y, x + width - 1, y + height - 1};
+		LTRBStruct clipped = rect;
+		if (field_41 && !Clip_Rect(&clipped, &rect, &Bounds)) return State_2C + width + x;
+		const Rect area(clipped.Left, clipped.Top, clipped.Right - clipped.Left + 1,
+			clipped.Bottom - clipped.Top + 1);
+		if (area.Width <= 0 || area.Height <= 0) return State_2C + width + x;
+		if (YR::Display::Try_Queue_Glyph(*target, area.X, area.Y, area.Width, area.Height,
+			data + field_18 * (area.Y - y), field_18, area.X - x, color)) return State_2C + width + x;
+		// The lock skipped materialization. Replay overlapping draws before
+		// falling through to the original masked writes via pGraphBuffer.
+		YR::Display::SpriteAccessScope access(target, area);
+	}
+#endif
 	if (field_41) {
 		LTRBStruct rect;
 		LTRBStruct clipped;
@@ -647,6 +676,14 @@ bool BitFont::Clip_Rect(LTRBStruct * out, LTRBStruct * rect, LTRBStruct * bounds
 // FUNCTION: GAMEMD 0x004348F0
 void BitFont::Lock(Surface * surface)
 {
+#if defined(YR_X64_DX11)
+	if (glyphLock.font == this) glyphLock = {};
+	if (!glyphLock.font && YR::Display::Can_Queue_Glyphs(surface)) {
+		YR::Display::SpriteLockScope borrow(surface);
+		pGraphBuffer = (short *)surface->Lock(Point2D(0, 0));
+		if (pGraphBuffer) glyphLock = {this, surface};
+	} else
+#endif
 	pGraphBuffer = (short *)surface->Lock(Point2D(0, 0));
 	PitchDiv2 = (unsigned)surface->Stride() >> 1;
 	LTRBStruct area;
@@ -667,6 +704,9 @@ void BitFont::Lock(Surface * surface)
 // FUNCTION: GAMEMD 0x00434990
 void BitFont::UnLock(Surface * surface)
 {
+#if defined(YR_X64_DX11)
+	if (glyphLock.font == this) glyphLock = {};
+#endif
 	surface->Unlock();
 	pGraphBuffer = 0;
 	PitchDiv2 = 0;

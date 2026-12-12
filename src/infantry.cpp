@@ -1296,6 +1296,9 @@ void InfantryClass::AI(void)
 		return;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->MaxAmmo > 0 && !Class->IsManualReload) Reload();
+#endif
 	if (IsBeingWarpedOut() || IsWarpingIn()) {
 		if (Frame % 24 == 0 && Rule->ChronoSparkle1 != NULL) {
 			new AnimClass(Rule->ChronoSparkle1, PositionCoord + Coord(0x78, 0x78, 0), 0, 1, (ShapeFlags_Type)0x600, 0, false);
@@ -2966,9 +2969,13 @@ void InfantryClass::Fear_AI(void)
 			Fear--;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+
+#else
 		if (Fear == 0 && Ammo == 0 && Is_Weapon_Equipped()) {
 			Ammo = Class->MaxAmmo;
 		}
+#endif
 
 		if (IsProne) {
 			if (Fear < 0x32 && Doing != 0x1b && Doing != 0x1c && Doing != 0x1d && Doing != 0x1e) {

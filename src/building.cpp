@@ -1583,9 +1583,15 @@ void BuildingClass::AI(void)
 			TurretAnimFrame++;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->MaxAmmo > 0 && !Class->IsHospital && !Class->IsArmory && !Class->IsManualReload) {
+		Reload();
+	}
+#else
 		if (!Ammo && !Class->IsHospital && !Class->IsArmory) {
 			Ammo = Class->MaxAmmo;
 		}
+#endif
 
 		if (Get_Mission() != MISSION_ATTACK) {
 			if (Techno_Type_Class()->IsGattling) {

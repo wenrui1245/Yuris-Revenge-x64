@@ -8691,6 +8691,13 @@ void TechnoClass::Reduce_Ammunition(void)
 {
 	if (Ammo > 0) {
 		Ammo--;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!TClass->IsManualReload && (RTTI == RTTI_INFANTRY ||
+			(RTTI == RTTI_BUILDING && !static_cast<BuildingClass *>(this)->Class->IsHospital &&
+			 !static_cast<BuildingClass *>(this)->Class->IsArmory))) {
+			StartReloading();
+		}
+#endif
 	}
 }
 

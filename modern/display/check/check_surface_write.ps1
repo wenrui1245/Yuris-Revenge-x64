@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Use an x64 developer shell and a matching Release DX11 build.
+param(
+    [Parameter(Mandatory)][string]$BuildDirectory,
+    [Parameter(Mandatory)][string]$OutputDirectory
+)
+
+$ErrorActionPreference = 'Stop'
+$build = (Resolve-Path -LiteralPath $BuildDirectory).Path
+$repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
+$out = (New-Item -ItemType Directory -Force -Path $OutputDirectory).FullName
+. (Join-Path $repo 'modern/game/x64_regression_dependencies.ps1')
+$dependencies = Get-X64RegressionDependencies $build
+$flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/DWIN32',
+    '/DYR_MODERN_BUILD', '/DYR_X64_DX11', '/DNO_BLOWFISH_DLL', '/D_CRT_SECURE_NO_WARNINGS',
+    '/D_CRT_NONSTDC_NO_WARNINGS', '/Zc:strictStrings-',
+    "/I$build/legacy-headers", "/I$build/legacy-headers/vqalib", "/I$repo/modern")
+Push-Location -LiteralPath $out
+try {
+    # The fixture includes the production batch for queue and replay assertions.
+    $sources = "$PSScriptRoot/surface_write_check.cpp", "$repo/src/xsurface.cpp", "$repo/src/dsurface.cpp"
+    & cl.exe @flags @sources
+    if ($LASTEXITCODE) { throw 'Surface write compilation failed.' }
+    $local = $sources | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) + '.obj' }
+    $inputs = foreach ($object in Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj') {
+        if ($object.Name -ne 'gpu_sprite_batch.obj' -and $object.Name -notin $local) { '"' + $object.FullName + '"' }
+    }
+    $argsList = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO',
+        '/OUT:surface_write_check.exe') + $local + $inputs +
+        @('"' + "$build/Release/yr_modern_core.lib" + '"') + $dependencies.Libraries
+    [IO.File]::WriteAllLines("$out/surface_write.rsp", $argsList, [Text.Encoding]::Unicode)
+    & link.exe '@surface_write.rsp'
+    if ($LASTEXITCODE) { throw 'Surface write link failed.' }
+    foreach ($device in 'warp', 'hardware') {
+        Invoke-X64RegressionFixture "$out/surface_write_check.exe" $dependencies.RuntimeDirectory @($device)
+        if ($LASTEXITCODE) { throw "Surface write failed on $device (exit $LASTEXITCODE)." }
+    }
+} finally {
+    Pop-Location
+}

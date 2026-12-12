@@ -895,6 +895,10 @@ bool XSurface::Blit_From(Rect const & dcliprect, Rect const & destrect, Surface 
 		}
 		return(Bit_Blit(*this, dcliprect, destrect, source, scliprect, sourcerect, BlitPlain<unsigned char>()));
 	}
+#if defined(YR_X64_DX11)
+	if (Can_Defer_Primitive(this, LockCount) &&
+		YR::Display::Try_Queue_Surface_Copy(*this, dcliprect, destrect, source, scliprect, sourcerect, trans)) return true;
+#endif
 	if (trans) {
 		return(Bit_Blit(*this, dcliprect, destrect, source, scliprect, sourcerect, BlitTrans<unsigned short>()));
 	}

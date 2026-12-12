@@ -22,6 +22,7 @@
 #include "blitblit.h"
 #include "surface.h"
 #include "xsurface.h"
+#include "bsurface.h"
 #include "dsurface.h"
 #include "game/gpu_effect_line.h"
 #include "game/gpu_gradient_line.h"
@@ -3304,6 +3305,8 @@ bool Try_Queue_Blended_Fill(Surface& dest, const Rect& bounds, unsigned short co
 {
     return Queue_Fill(dest, bounds, color, 1 + (std::min)(opacity, 100u) * 255 / 100);
 }
+
+#include "game/gpu_surface_write.inl"
 
 static bool Queue_Integer_Line(bool masked, Surface& dest, const Point2D& start, const Point2D& end, unsigned short color,
     bool drawOnZeroAlpha, const bool* pattern, int phase, int direction)

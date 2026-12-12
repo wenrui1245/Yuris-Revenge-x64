@@ -223,6 +223,8 @@ private:
 };
 
 bool Try_Queue_Fill(Surface& dest, const Rect& bounds, unsigned short color);
+bool Try_Queue_Surface_Copy(Surface& dest, const Rect& destClip, Rect target,
+    const Surface& source, const Rect& sourceClip, Rect samples, bool transparent);
 bool Try_Queue_Blended_Fill(Surface& dest, const Rect& bounds, unsigned short color, unsigned opacity);
 // Absolute clipped endpoints, ordered by increasing X as in XSurface::Draw_Line.
 bool Try_Queue_Line(Surface& dest, const Point2D& start, const Point2D& end, unsigned short color,

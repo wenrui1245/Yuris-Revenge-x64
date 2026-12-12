@@ -1596,6 +1596,7 @@ bool Replay_Sidebar_Hud(const SidebarHudPass& pass, const Surface& surface, cons
     };
     if (pass.panels) for (const auto& run : pass.panels->runs) if (run) replay(*run);
     if (pass.shapes) replay(*pass.shapes);
+    if (pass.shapes && pass.shapes->buttonArt) replay(*pass.shapes->buttonArt);
     if (pass.header) pass.header->Replay(pixels, static_cast<int>(pitch), pass.bounds.Top_Left());
     if (pass.animation) pass.animation->Replay(pixels, static_cast<int>(pitch), pass.bounds.Top_Left());
     if (pass.map.Is_Valid()) {
@@ -2250,6 +2251,25 @@ bool Can_Queue_Sidebar(Surface& target)
 void Begin_Sidebar_Commands(Surface& target)
 {
     if (drawingRadarHeader) return;
+    // A meter replacement can still own the prior buttons. Only detach
+    // their suffix from the new source, never from a shared visible copy.
+    if (sidebarPips && sidebarPips->target == &target && sidebarPips->shapes.use_count() == 1 &&
+        sidebarPips->shapes->Separate_Buttons() && !pixelBorrows.Exposed(&target)) {
+        Resolve_Panels(sidebarPips->shapes->buttons);
+        if (!sidebarPips) return;
+        auto& controls = *sidebarPips->shapes;
+        SidebarHudPass prior;
+        prior.shapes = controls.buttonArt;
+        prior.bounds = controls.buttons;
+        if (Replay_Sidebar_Hud(prior, target, {0, 0})) {
+            controls.buttonArt.reset();
+            controls.buttons = {0, 0, 0, 0};
+            controls.hasButtons = false;
+            controls.bounds = controls.meter;
+            sidebarPips->Update_Bounds();
+            return;
+        }
+    }
     // A fresh forced pair can share the current meter. Finish any previous
     // pair first, including when its visible copy has already been consumed.
     if (sidebarPips && sidebarPips->target == &target && sidebarPips->shapes &&
@@ -2283,7 +2303,7 @@ static bool Queue_Sidebar_Shape(Surface& target, const ConvertClass& convert, co
             sidebarPips->header->Append_Shape(*draw);
     }
     if (draw->dest.Is_Overlapping(sidebarPips->Radar_Bounds()) || sidebarPips->Hits_Radar_Art(draw->dest)) return false;
-    if (!sidebarPips->Append(*draw)) {
+    if (!sidebarPips->Append(*draw, button)) {
         if (!sidebarPips->bounds.Is_Valid()) sidebarPips.reset();
         return false;
     }
@@ -2298,6 +2318,43 @@ bool Try_Queue_Sidebar_Pip(Surface& target, const ConvertClass& convert, const S
     int frame, Point2D point, const Rect& window)
 {
     return Queue_Sidebar_Shape(target, convert, shape, frame, point, window, false);
+}
+
+bool Try_Replace_Sidebar_Pips(Surface& target, const ConvertClass& convert, const ShapeSet* shape,
+    Point2D point, int step, const Rect& window, std::span<const SidebarPipRun> runs)
+{
+    if (!sidebarPips || sidebarPips->target != &target || !sidebarPips->shapes ||
+        (sidebarPips->shapes->hasButtons && !sidebarPips->shapes->Separate_Buttons()) ||
+        !sidebarPips->shapes->meter.Is_Valid() ||
+        !Can_Queue_Sidebar(target) || pixelBorrows.Exposed(&target) || typeid(target) != typeid(DSurface) ||
+        !target.Can_Lock() || window != target.Get_Rect()) return false;
+
+    // Never detach the old source or its panels until every pip is captured.
+    // A prior visible copy can continue owning the old immutable snapshot.
+    const auto* art = reinterpret_cast<const SHPStruct*>(shape);
+    if (!art || (art->Flags == -1 && !static_cast<const SHPReference&>(*art).Loaded)) return false;
+    auto& current = sidebarPips->shapes;
+    std::shared_ptr<SidebarHudShapes> next;
+    try {
+        next = std::make_shared<SidebarHudShapes>();
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+    for (const auto& run : runs) {
+        for (int i = 0; i < run.count; ++i, point.Y += step) {
+            const auto draw = Describe_Hud_Shape(target, convert, shape, run.frame, point, window, SHAPE_WIN_REL);
+            if (!draw || draw->dest.Is_Overlapping(sidebarPips->Radar_Bounds()) ||
+                sidebarPips->Hits_Radar_Art(draw->dest) || !next->Append(*draw, current.get())) return false;
+        }
+    }
+    if (next->commands.size() != current->commands.size()) return false;
+    next->meter = next->bounds;
+    next->hasButtons = current->hasButtons;
+    next->buttons = current->buttons;
+    next->buttonArt = current->buttonArt;
+    next->bounds = current->bounds;
+    current = std::move(next);
+    return true;
 }
 
 bool Try_Queue_Sidebar_Button(Surface& target, const ConvertClass& convert, const ShapeSet* shape,

@@ -227,13 +227,24 @@ int PowerClass::Desired_Levels(int & green, int & yellow, int & red)
 }
 
 #if defined(YR_X64_DX11)
-static inline void Draw_Power_Pip(ShapeSet const *shape, int frame, const Point2D& point, const Rect& clip, bool defer)
+void YR::Display::Draw_Sidebar_Pips(const ShapeSet* shape, Point2D point, int step, const Rect& window,
+	std::span<const SidebarPipRun> runs)
 {
-	if (defer && YR::Display::Try_Queue_Sidebar_Pip(*SidebarSurface, *SidebarDrawer, shape, frame, point, clip)) {
+	const bool defer = Can_Queue_Sidebar(*SidebarSurface);
+	if (defer && Try_Replace_Sidebar_Pips(*SidebarSurface, *SidebarDrawer, shape, point, step, window, runs)) {
 		SidebarDrawer->Set_Remap(NULL);
 		return;
 	}
-	Draw_Shape(*SidebarSurface, *SidebarDrawer, shape, frame, point, clip, SHAPE_WIN_REL);
+	if (defer) Begin_Sidebar_Pips(*SidebarSurface);
+	for (const auto& run : runs) {
+		for (int i = 0; i < run.count; ++i, point.Y += step) {
+			if (defer && Try_Queue_Sidebar_Pip(*SidebarSurface, *SidebarDrawer, shape, run.frame, point, window)) {
+				SidebarDrawer->Set_Remap(NULL);
+			} else {
+				Draw_Shape(*SidebarSurface, *SidebarDrawer, shape, run.frame, point, window, SHAPE_WIN_REL);
+			}
+		}
+	}
 }
 
 #endif
@@ -273,32 +284,33 @@ void PowerClass::Draw_It(bool complete)
 			Rect rect = SidebarSurface->Get_Rect();
 #if defined(YR_X64_DX11)
 			ShapeSet const *shape = (ShapeSet const *)PowerPipShape;
-			// The HUD resolves overlapping map writes locally. Keep pips over
-			// the retained background even on a forced tactical redraw.
-			const bool defer = YR::Display::Can_Queue_Sidebar(*SidebarSurface);
-			if (defer) YR::Display::Begin_Sidebar_Pips(*SidebarSurface);
-#endif
+			const int empty = Max_Power_Height() - RedPipCount - YellowPipCount - GreenPipCount;
+			const bool flash = FlashCount > 0 && (FlashCount % 2) == 0;
+			// A white pip takes the place of the first occupied pip, if any.
+			YR::Display::SidebarPipRun runs[] = {
+				{POWER_PIP_EMPTY, empty}, {POWER_PIP_WHITE, int(flash)},
+				{POWER_PIP_GREEN, GreenPipCount}, {POWER_PIP_YELLOW, YellowPipCount}, {POWER_PIP_RED, RedPipCount}
+			};
+			if (flash) {
+				if (GreenPipCount > 0) --runs[2].count;
+				else if (YellowPipCount > 0) --runs[3].count;
+				else if (RedPipCount > 0) --runs[4].count;
+			}
+			YR::Display::Draw_Sidebar_Pips(shape, Point2D(x, y), POWER_PIP_HEIGHT, rect, runs);
+#else
 
 			int num = Max_Power_Height() - RedPipCount - YellowPipCount - GreenPipCount;
 
 			int index;
 			for (index = 0; index < num; index++) {
-#if defined(YR_X64_DX11)
-				Draw_Power_Pip(shape, POWER_PIP_EMPTY, Point2D(x, y), rect, defer);
-#else
 				Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)PowerPipShape, POWER_PIP_EMPTY, Point2D(x, y), rect, SHAPE_WIN_REL);
-#endif
 				y += POWER_PIP_HEIGHT;
 			}
 
 			index = 0;
 			if (FlashCount > 0) {
 				if ((FlashCount % 2) == 0) {
-#if defined(YR_X64_DX11)
-					Draw_Power_Pip(shape, POWER_PIP_WHITE, Point2D(x, y), rect, defer);
-#else
 					Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)PowerPipShape, POWER_PIP_WHITE, Point2D(x, y), rect, SHAPE_WIN_REL);
-#endif
 					y += POWER_PIP_HEIGHT;
 					index++;
 				}
@@ -306,11 +318,7 @@ void PowerClass::Draw_It(bool complete)
 
 			if (GreenPipCount > 0) {
 				while (index < GreenPipCount) {
-#if defined(YR_X64_DX11)
-					Draw_Power_Pip(shape, POWER_PIP_GREEN, Point2D(x, y), rect, defer);
-#else
 					Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)PowerPipShape, POWER_PIP_GREEN, Point2D(x, y), rect, SHAPE_WIN_REL);
-#endif
 					y += POWER_PIP_HEIGHT;
 					index++;
 				}
@@ -319,11 +327,7 @@ void PowerClass::Draw_It(bool complete)
 
 			if (YellowPipCount > 0) {
 				while (index < YellowPipCount) {
-#if defined(YR_X64_DX11)
-					Draw_Power_Pip(shape, POWER_PIP_YELLOW, Point2D(x, y), rect, defer);
-#else
 					Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)PowerPipShape, POWER_PIP_YELLOW, Point2D(x, y), rect, SHAPE_WIN_REL);
-#endif
 					y += POWER_PIP_HEIGHT;
 					index++;
 				}
@@ -332,16 +336,13 @@ void PowerClass::Draw_It(bool complete)
 
 			if (RedPipCount > 0) {
 				while (index < RedPipCount) {
-#if defined(YR_X64_DX11)
-					Draw_Power_Pip(shape, POWER_PIP_RED, Point2D(x, y), rect, defer);
-#else
 					Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)PowerPipShape, POWER_PIP_RED, Point2D(x, y), rect, SHAPE_WIN_REL);
-#endif
 					y += POWER_PIP_HEIGHT;
 					index++;
 				}
 				index = 0;
 			}
+#endif
 		}
 	}
 

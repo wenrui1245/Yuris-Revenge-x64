@@ -24,6 +24,14 @@ struct SidebarHudShapes {
     bool hasButtons = false;
     Rect meter{0, 0, 0, 0};
     Rect buttons{0, 0, 0, 0};
+    // Buttons submitted after the meter form a single, independently
+    // shareable suffix. Button-only and other HUD records have no suffix.
+    std::shared_ptr<SidebarHudShapes> buttonArt;
+
+    bool Separate_Buttons() const
+    {
+        return buttonArt && !meter.Is_Overlapping(buttons);
+    }
 
     bool Hits_Controls(const Rect& area) const
     {
@@ -47,19 +55,38 @@ struct SidebarHudShapes {
         return static_cast<unsigned>(tables.size() - 256);
     }
 
-    bool Append(const HudShapeDraw& draw)
+    bool Append(const HudShapeDraw& draw, const SidebarHudShapes* replaceMeter = nullptr)
     {
         const auto firstRow = static_cast<unsigned>(rows.size());
         const auto firstWord = bytes.size();
         const auto firstTable = tables.size();
+        // Only raw meter indices have one byte per clipped pixel. Pair commands
+        // in drawing order and check each row while taking the new snapshot.
+        const SpriteRasterRow* prior = nullptr;
+        if (replaceMeter) {
+            if (commands.size() >= replaceMeter->commands.size()) return false;
+            const auto& c = replaceMeter->commands[commands.size()];
+            if (c.mode != SceneRasterMode::IndexedSprite || draw.mode != c.mode ||
+                draw.dest != Rect(c.x, c.y, c.width, c.height)) return false;
+            prior = replaceMeter->rows.data() + c.firstRow;
+        }
+        bool matches = true;
         const auto store = [&](const unsigned char* data, unsigned size) {
+            if (prior) {
+                const auto* old = reinterpret_cast<const unsigned char*>(replaceMeter->bytes.data()) + prior->rleOffset;
+                // Identical indices preserve any holes. For changed colors
+                // require both rows to be entirely opaque (index zero skips).
+                if (size != prior->rleSize || (std::memcmp(old, data, size) &&
+                    (std::memchr(old, 0, size) || std::memchr(data, 0, size)))) matches = false;
+                ++prior;
+            }
             const auto offset = static_cast<unsigned>(bytes.size() * sizeof(unsigned));
             bytes.resize(bytes.size() + (size + 3) / 4);
             std::memcpy(reinterpret_cast<unsigned char*>(bytes.data()) + offset, data, size);
             return offset;
         };
         try {
-            if (Append_Hud_Shape_Rows(draw, store, [&](auto row) { rows.push_back(row); })) {
+            if (Append_Hud_Shape_Rows(draw, store, [&](auto row) { rows.push_back(row); }) && matches) {
                 // Sidebar artwork has no world lighting. Reuse the unlit
                 // scene path even while a deferred shroud owns the A plane.
                 const auto shade = draw.palette ? SpriteRasterCommand::NoShade : 0u;
@@ -197,7 +224,7 @@ struct SidebarHudPass {
         if (panels) bounds = Hud_Union(bounds, panels->bounds);
     }
 
-    bool Append(const HudShapeDraw& draw)
+    bool Append(const HudShapeDraw& draw, bool button)
     {
         if (!shapes) {
             try {
@@ -207,7 +234,21 @@ struct SidebarHudPass {
             }
         }
         if (shapes.use_count() != 1) return false;
-        if (!shapes->Append(draw)) {
+        if (button && shapes->meter.Is_Valid() && (!shapes->hasButtons || shapes->buttonArt)) {
+            auto& art = shapes->buttonArt;
+            if (!art) {
+                try {
+                    art = std::make_shared<SidebarHudShapes>();
+                } catch (const std::bad_alloc&) {
+                    return false;
+                }
+            }
+            if (art.use_count() != 1 || !art->Append(draw)) {
+                if (art->commands.empty()) art.reset();
+                return false;
+            }
+            shapes->bounds = Hud_Union(shapes->bounds, draw.dest);
+        } else if (shapes->buttonArt || !shapes->Append(draw)) {
             if (shapes->commands.empty()) shapes.reset();
             return false;
         }
@@ -242,6 +283,8 @@ struct SidebarHudPass {
                 if (run) run->Publish(shift, outCommands, outRows, outBytes, tables);
         }
         if (shapes) shapes->Publish(shift, outCommands, outRows, outBytes, tables);
+        if (shapes && shapes->buttonArt)
+            shapes->buttonArt->Publish(shift, outCommands, outRows, outBytes, tables);
         if (header) header->Publish(shift, outCommands, outRows, outBytes, tables);
         if (animation) animation->Publish(shift, outCommands, outRows, outBytes, tables);
         if (gradients) gradients->Publish(shift + radarOrigin, outCommands, outRows);

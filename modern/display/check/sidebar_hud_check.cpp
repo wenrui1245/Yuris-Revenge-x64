@@ -802,6 +802,131 @@ bool Check_Tactical_Art(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
     return ok;
 }
 
+bool Check_Power_Meter(ID3D11Device& device, ID3D11DeviceContext& context,
+    Dx11SpriteRaster& raster, PaletteClass& palette, const ShapeSet* power, const ShapeSet* button)
+{
+    constexpr int w = 168, h = 1080, count = 267, step = 3;
+    const Point2D start(5, 227), last(start.X, start.Y + step * (count - 1));
+    const Rect bounds(0, 0, w, h), body(0, start.Y, w, last.Y + 2 - start.Y);
+    DSurface side(w, h), visible(w, h), ref(w, h);
+    ZBuffer depth(bounds);
+    ABuffer alpha(bounds);
+    ConvertClass ui(palette, palette, side, 1, false);
+    if (!side.Fill(Sidebar) || !ref.Fill(Sidebar) || !ref.Fill_Rect(bounds, body, World)) return false;
+    SidebarSurface = &side;
+    VisibleSurface = &visible;
+    SidebarDrawer = &ui;
+    DepthBuffer = &depth;
+    AlphaBuffer = &alpha;
+    batch.frameActive = true;
+    bool ok;
+    {
+        SidebarPanelScope panel(SidebarPanelScope::Body);
+        ok = side.Fill_Rect(bounds, body, World) && sidebarPips && sidebarPips->panels;
+    }
+    std::vector<unsigned> expected(w*h), base(w*h);
+    const auto submit = [&] {
+        if (!Read(ref, expected) || !Blit_Sidebar_Hud(visible, bounds, side, bounds) ||
+            !sidebarCopy.pending || !sidebarCopy.pass) return false;
+        std::vector<SpriteRasterCommand> commands;
+        std::vector<SpriteRasterRow> rows;
+        std::vector<unsigned> bytes, tables;
+        sidebarCopy.pass->Publish({0, 0}, commands, rows, bytes, tables);
+        SpriteLockScope guard(&visible);
+        return Read(visible, base) &&
+            Compare(device, context, raster, {w, h, base, {}, commands, rows, bytes, tables}, expected);
+    };
+    const auto refresh = [&](const ShapeSet* art, Point2D at, const Rect& clip, std::span<const SidebarPipRun> runs) {
+        Draw_Sidebar_Pips(art, at, step, clip, runs);
+        for (const auto& run : runs)
+            for (int i = 0; i < run.count; ++i, at.Y += step)
+                Draw_Shape(ref, ui, art, run.frame, at, clip, SHAPE_WIN_REL);
+    };
+    const auto unchanged = [&] {
+        SpriteLockScope guard(&side);
+        return Read(side, base) && std::all_of(base.begin() + start.Y * w, base.end(),
+            [](unsigned p) { return (p & 65535u) == Sidebar; });
+    };
+    int buttonFrame = 0;
+    for (int flash : {3, 4, 3, 3}) {
+        if (!ok) break;
+        const auto prior = sidebarCopy.pass ? sidebarCopy.pass->shapes : nullptr;
+        const auto priorButton = prior ? prior->buttonArt : nullptr;
+        const SidebarPipRun runs[] = {{0, count - 1}, {flash, 1}};
+        refresh(power, start, bounds, runs);
+        if (!prior || flash == 3) {
+            Begin_Sidebar_Commands(side);
+            ok = Try_Queue_Sidebar_Button(side, ui, button, buttonFrame, {18, 175}, bounds);
+            Draw_Shape(ref, ui, button, buttonFrame, {18, 175}, bounds);
+            buttonFrame ^= 1;
+        }
+        ok = ok && sidebarPips && sidebarPips->panels && sidebarPips->shapes &&
+            sidebarPips->shapes->commands.size() == count && unchanged() &&
+            (!prior || (sidebarCopy.pass->shapes == prior && prior != sidebarPips->shapes &&
+                prior->buttonArt == priorButton && priorButton &&
+                (priorButton == sidebarPips->shapes->buttonArt) == (flash == 4) &&
+                sidebarCopy.pass->panels == sidebarPips->panels)) && submit();
+        if (!ok) std::fprintf(stderr, "Power frame %d: button=%d panel=%d commands=%zu base clean=%d prior=%d.\n",
+            flash, buttonFrame, sidebarPips && sidebarPips->panels,
+            sidebarPips && sidebarPips->shapes ? sidebarPips->shapes->commands.size() : 0,
+            unchanged(), !!priorButton);
+    }
+    if (ok) {
+        // Late rejection cannot publish a successful prefix or damage the source.
+        const auto prior = sidebarPips->shapes;
+        const SidebarPipRun invalid[] = {{0, count - 1}, {-1, 1}};
+        ok = !Try_Replace_Sidebar_Pips(side, ui, power, start, step, bounds, invalid) &&
+            sidebarPips && sidebarPips->shapes == prior && unchanged();
+        const SidebarPipRun shorter[] = {{0, count - 1}};
+        refresh(power, start, bounds, shorter);
+        ok = ok && !unchanged() && submit();
+    }
+    Hide_Sidebar_Hud();
+    ok = ok && Read(visible, base) && base == expected;
+    Shape raw(false), rle(true);
+    const SidebarPipRun single[] = {{0, 1}};
+    const Point2D at(3, 8);
+    if (ok) {
+        refresh(raw.Get(), at, bounds, single);
+        const auto prior = sidebarPips->shapes;
+        raw.data[0] = 0; // old opaque pixel must survive even with identical rectangles
+        ok = !Try_Replace_Sidebar_Pips(side, ui, raw.Get(), at, step, bounds, single) &&
+            !Try_Replace_Sidebar_Pips(side, ui, rle.Get(), at, step, bounds, single) &&
+            !Try_Replace_Sidebar_Pips(side, ui, raw.Get(), at, step, {0, 0, w - 1, h}, single) &&
+            sidebarPips->shapes == prior;
+        refresh(raw.Get(), at, bounds, single);
+        ok = ok && submit();
+        Begin_Sidebar_Commands(side);
+        refresh(raw.Get(), at, bounds, single);
+        ok = ok && Try_Queue_Sidebar_Button(side, ui, raw.Get(), 0, at, bounds);
+        Draw_Shape(ref, ui, raw.Get(), 0, at, bounds);
+        ok = ok && !Try_Replace_Sidebar_Pips(side, ui, raw.Get(), at, step, bounds, single);
+        refresh(raw.Get(), at, bounds, single);
+        ok = ok && submit();
+    }
+    Hide_Sidebar_Hud();
+    if (ok) {
+        auto* held = static_cast<unsigned short*>(side.Lock());
+        ok = held && side.Unlock();
+        const SidebarPipRun red[] = {{3, 1}}, white[] = {{4, 1}};
+        refresh(power, last, bounds, red);
+        const auto color = ref.Get_Pixel(last);
+        refresh(power, last, bounds, white);
+        ok = ok && held[last.Y * (side.Stride() / 2) + last.X] == color && submit();
+    }
+    Hide_Sidebar_Hud();
+    ok = ok && Read(side, base) && base == expected && Read(visible, base) && base == expected;
+    batch.frameActive = false;
+    Forget_Sprite_Surface(&visible);
+    VisibleSurface = SidebarSurface = nullptr;
+    SidebarDrawer = nullptr;
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+    if (ok) std::printf("PASS power meter: 267 pips, retained panel, flash, holes, shorter, buttons, borrow and replay.\n");
+    else std::fprintf(stderr, "Power meter replacement or recovery failed.\n");
+    return ok;
+}
+
 bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
     Dx11SpriteRaster& raster, const std::string& dir)
 {
@@ -829,13 +954,16 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
         return data;
     };
     const auto pal = load("SIDEBAR.PAL"), repair = load("REPAIR.SHP"), sell = load("SELL.SHP");
+    const auto power = load("POWERP.SHP");
+    if (power.empty()) return false;
     if (pal.size() != 768 || repair.empty() || sell.empty()) return false;
     PaletteClass ui;
     for (int i = 0; i < 256; ++i)
         ui[i] = RGBClass(pal[3*i] << 2, pal[3*i+1] << 2, pal[3*i+2] << 2);
     const auto* a = reinterpret_cast<const ShapeSet*>(repair.data());
     const auto* b = reinterpret_cast<const ShapeSet*>(sell.data());
-    if (!Check_Commands(device, context, raster, ui, a, b)) return false;
+    if (!Check_Power_Meter(device, context, raster, ui, reinterpret_cast<const ShapeSet*>(power.data()), a) ||
+        !Check_Commands(device, context, raster, ui, a, b)) return false;
     const std::array names{"CREDITS.SHP", "SIDE1.SHP", "SIDE2.SHP", "SIDE3.SHP", "TAB00.SHP", "OBSALLI.SHP"};
     std::array<std::vector<unsigned char>, names.size()> art;
     std::array<const ShapeSet*, names.size()> shapes;

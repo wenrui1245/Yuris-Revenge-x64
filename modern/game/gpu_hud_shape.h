@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <span>
 
 class ShapeButtonClass;
 
@@ -128,6 +129,14 @@ inline SpriteRasterCommand Hud_Shape_Command(const HudShapeDraw& draw, unsigned 
         paletteOffset, -1, draw.tint, draw.mode, 0};
 }
 
+struct SidebarPipRun {
+    int frame;
+    int count;
+};
+bool Try_Replace_Sidebar_Pips(Surface& target, const ConvertClass& convert, const ShapeSet* shape,
+    Point2D point, int step, const Rect& window, std::span<const SidebarPipRun> runs);
+void Draw_Sidebar_Pips(const ShapeSet* shape, Point2D point, int step, const Rect& window,
+    std::span<const SidebarPipRun> runs);
 void Begin_Sidebar_Pips(Surface& target);
 bool Can_Queue_Sidebar(Surface& target);
 void Begin_Sidebar_Commands(Surface& target);

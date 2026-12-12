@@ -3250,6 +3250,14 @@ bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,
     return true;
 }
 
+std::shared_ptr<const VoxelProjectionInput> Own_Clipped_Unit(const VoxelProjectionInput& input)
+{
+    // The shadow can outlive the draw. Reuse the same bounded ownership as
+    // a visible vehicle (up to three parts), without creating a scene draw.
+    auto owner = std::make_shared<OwnedVoxelProjection>(input, Rect(0, 0, 0, 0), OwnedVoxelProjection::Raw_Bytes(input));
+    return {owner, &owner->projection};
+}
+
 std::shared_ptr<const VoxelProjectionInput> Last_Unit_Projection()
 {
     if (batch.pending.empty()) return {};

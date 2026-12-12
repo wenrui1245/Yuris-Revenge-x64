@@ -419,6 +419,75 @@ bool Check_Shadow_Reuse(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
     return true;
 }
 
+bool Check_Clipped_Unit(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, Vehicle& unit)
+{
+    auto& type = *unit.Class;
+    const auto draw = [&](bool hidden) {
+        unit.SecondaryFacing.Set(DirType((hidden ? DIR_S : DIR_N) << 8));
+        SpriteBatchScope sprites(LogicalSurface);
+        unit.Unit_Draw_Voxel(hidden ? Point2D(-256, 38) : Point2D(43, 38), Area, 1200, 0, &type);
+    };
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    Pixels blank, expected;
+    LogicalSurface->Fill_Rect(Area, Background);
+    if (!Read(*LogicalSurface, blank)) return false;
+    draw(true);
+    draw(false);
+    if (!Read(*LogicalSurface, expected) || expected == blank) return false;
+
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    LogicalSurface->Fill_Rect(Area, Background);
+    batch.frameActive = true;
+    SurfaceWork work;
+    auto* old = surfaceWork;
+    surfaceWork = &work;
+    draw(true); // First pose must survive a change of turret direction.
+    draw(true); // The hot key also needs neither a body draw nor an 8-bit clear.
+    surfaceWork = old;
+    if (work.fill.calls || !batch.pending.empty() || type.VoxelIndex.Count() ||
+        type.AuxVoxelIndex.Count() || type.AuxVoxel2Index.Count() || type.ShadowVoxelIndex.Count()) {
+        std::fprintf(stderr, "Clipped vehicle unexpectedly drew on CPU (%zu fills) or queued a hidden part\n",
+            work.fill.calls);
+        return false;
+    }
+    draw(false);
+    if (batch.pending.size() != 2 || !batch.pending.back().voxel ||
+        !batch.pending.back().voxel->projection.shadow || !batch.pending.back().voxel->projection.shadow->contour ||
+        !Check_Submission(device, context, raster, blank, expected, 2)) return false;
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    return true;
+}
+
+bool Check_Clipped_Shadow(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, Vehicle& unit)
+{
+    // Independently position a real ground shadow inside the viewport.
+    struct OffsetDrive : DriveLocomotionClass {
+        Point2DStruct STDMETHODCALLTYPE Shadow_Point() override { return {88, 0}; }
+    };
+    unit.Locomotion.Attach(new OffsetDrive);
+    unit.Locomotion->Link_To_Object(&unit);
+    auto& type = *unit.Class;
+    type.DisableShadowCache = true;
+    const auto draw = [&] {
+        SpriteBatchScope sprites(LogicalSurface);
+        unit.Unit_Draw_Voxel({-44, 38}, Area, 1200, 0, &type);
+    };
+    Pixels blank, expected;
+    LogicalSurface->Fill_Rect(Area, Background);
+    if (!Read(*LogicalSurface, blank)) return false;
+    draw();
+    if (!Read(*LogicalSurface, expected) || expected == blank) return false;
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    LogicalSurface->Fill_Rect(Area, Background);
+    batch.frameActive = true;
+    draw();
+    const bool ok = batch.pending.size() == 1 && batch.pending.front().voxel &&
+        batch.pending.front().voxel->projection.shadow && batch.pending.front().voxel->projection.shadow->contour &&
+        Check_Submission(device, context, raster, blank, expected, 1);
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    return ok;
+}
+
 bool Check_Full_Batch(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, Vehicle& unit)
 {
     // Cross the 64-layer and 64-slot boundaries. The last cold pose must
@@ -926,6 +995,20 @@ int main(int argc, char** argv)
         return 1;
     }
     std::puts("PASS keyed vehicle body, turret, barrel and shadow without CPU projection.");
+    if (!Check_Clipped_Unit(*device.Get(), *context.Get(), raster, unit)) return 1;
+    std::puts("PASS fully clipped vehicle, cold and hot keys, first contour and visible RGB565/Z replays.");
+    const auto checkRoadVehicle = [&](const char* name, const char* vxl, const char* hva) {
+        auto road = std::make_unique<UnitTypeClass>(name);
+        if (!Load_Part(road->Voxel, vxl, hva)) return false;
+        road->IsTurretEquipped = road->NoShadow = false;
+        road->Speed = SPEED_WHEEL;
+        Vehicle car(*road, owner);
+        return Check_Clipped_Unit(*device.Get(), *context.Get(), raster, car) &&
+            Check_Clipped_Shadow(*device.Get(), *context.Get(), raster, car);
+    };
+    if (!checkRoadVehicle("CAR", "CAR.VXL", "CAR.HVA") ||
+        !checkRoadVehicle("PTRUCK", "PTRUCK.VXL", "PTRUCK.HVA")) return 1;
+    std::printf("PASS %s: CAR and PTRUCK clipped body, first shadow and visible replay.\n", argv[1]);
     if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, coldPose,
             true, nullptr, nullptr, Bands::Normal, CacheStart::Cold) || coldPose != shadowed
         || !Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, warmPose, true)

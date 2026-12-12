@@ -14,6 +14,7 @@ extern VoxelShadowRenderStruct VoxelShadowRenderData[64];
 namespace YR::Display {
 
 std::shared_ptr<const VoxelProjectionInput> Last_Unit_Projection();
+std::shared_ptr<const VoxelProjectionInput> Own_Clipped_Unit(const VoxelProjectionInput& input);
 
 // FootClass adjusts the destination before forwarding a shadow to TechnoClass.
 // Keep the matching composite alive only across that call, including rollback.
@@ -22,10 +23,12 @@ struct UnitShadowScope {
     UnitShadowScope* previous = current;
     std::shared_ptr<const VoxelProjectionInput> body;
     bool& composited;
+    const VoxelProjectionInput* clipped;
 
-    UnitShadowScope(bool projected, bool& drawn) : composited(drawn)
+    UnitShadowScope(bool projected, bool& drawn, const VoxelProjectionInput* hidden = nullptr)
+        : composited(drawn), clipped(hidden)
     {
-        if (projected) body = Last_Unit_Projection();
+        if (projected && !clipped) body = Last_Unit_Projection();
         current = this;
     }
     ~UnitShadowScope() { current = previous; }
@@ -34,10 +37,11 @@ struct UnitShadowScope {
     {
         // A failed allocation/queue can fall back after the body was deferred.
         // Restore only its 8-bit contour, never the scene or a GPU readback.
-        if (composited || !body) return;
+        const auto* source = clipped ? clipped : body.get();
+        if (composited || !source) return;
         auto* pixels = static_cast<std::uint8_t*>(surface.Lock());
         if (!pixels) return;
-        Replay_Voxel_Projection(*body, std::span<std::uint8_t, Dx11VoxelRaster::Pixels>(
+        Replay_Voxel_Projection(*source, std::span<std::uint8_t, Dx11VoxelRaster::Pixels>(
             pixels, Dx11VoxelRaster::Pixels));
         surface.Unlock();
         composited = true;
@@ -131,7 +135,7 @@ public:
 extern ShadowPoseCache ShadowPoses;
 
 inline bool Prepare_Shadow(ShadowPose& pose, const VoxelDataStruct& model, int layer, const Matrix3D& matrix,
-    bool aircraft, int dx, int dy, bool keyed, const std::shared_ptr<const VoxelProjectionInput>& body)
+    bool aircraft, int dx, int dy, bool keyed, const UnitShadowScope* contour, const Point2D& point, const Rect& clip)
 {
     auto* vox = model.VoxLib;
     auto* motion = model.MotLib;
@@ -154,6 +158,10 @@ inline bool Prepare_Shadow(ShadowPose& pose, const VoxelDataStruct& model, int l
     if (width <= 0 || height <= 0 || width > 256 || height > 256) return false;
     pose.region.Bounds = Rect(128 - width / 2, 128 - height / 2, width, height);
     pose.region.Point = Point2D(int(center.X) - width / 2, int(center.Y) - height / 2);
+    // FootClass has already applied the independent shadow offset. An unkeyed
+    // shadow outside this clip needs neither a contour copy nor a cache entry.
+    if (!keyed && contour && contour->clipped && !Rect(pose.region.Point + point, width, height)
+        .Is_Overlapping(Rect(0, 0, clip.Width, clip.Height))) return true;
     const auto pack = [](float x, float y) {
         return unsigned(static_cast<unsigned short>(short(x * 256.0f)))
             | (unsigned(static_cast<unsigned short>(short(y * 256.0f))) << 16);
@@ -167,7 +175,8 @@ inline bool Prepare_Shadow(ShadowPose& pose, const VoxelDataStruct& model, int l
     shadow->stepY = pack((corners[3].X - corners[2].X) / info.YSize, (corners[3].Y - corners[2].Y) / info.YSize);
     shadow->left = int(dx + center.X);
     shadow->top = int(dy + center.Y);
-    shadow->contour = body;
+    // Only a cache miss or a visible uncached shadow needs an immutable copy.
+    if (contour) shadow->contour = contour->clipped ? Own_Clipped_Unit(*contour->clipped) : contour->body;
     shadow->reusable = keyed;
     pose.input.shadow = std::move(shadow);
     return true;

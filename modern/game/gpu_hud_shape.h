@@ -9,6 +9,8 @@
 
 #include <optional>
 
+class ShapeButtonClass;
+
 namespace YR::Display {
 
 struct HudShapeDraw {
@@ -107,7 +109,12 @@ inline SpriteRasterCommand Hud_Shape_Command(const HudShapeDraw& draw, unsigned 
 }
 
 void Begin_Sidebar_Pips(Surface& target);
+bool Can_Queue_Sidebar(Surface& target);
+void Begin_Sidebar_Commands(Surface& target);
+void Draw_Sidebar_Commands(ShapeButtonClass& repair, ShapeButtonClass& sell);
 bool Try_Queue_Sidebar_Pip(Surface& target, const ConvertClass& convert, const ShapeSet* shape,
+    int frame, Point2D point, const Rect& window);
+bool Try_Queue_Sidebar_Button(Surface& target, const ConvertClass& convert, const ShapeSet* shape,
     int frame, Point2D point, const Rect& window);
 bool Try_Draw_Sidebar_Radar(Surface& target, const Surface& radar, const Rect& area,
     const Rect& dirty, const Rect& view, unsigned short color);

@@ -1079,7 +1079,7 @@ void Begin_Sidebar_Pips(Surface& target)
         Materialize_Sidebar_Source();
         return;
     }
-    // The view is disjoint from every SHP. A meter refresh must
+    // The view is disjoint from every SHP. A meter or button refresh must
     // not bake that independently retained outline into the software base.
     SidebarHudPass previous;
     previous.bounds = sidebarPips->shapes->bounds;
@@ -1088,17 +1088,27 @@ void Begin_Sidebar_Pips(Surface& target)
     else sidebarPips->shapes = std::move(previous.shapes);
 }
 
-static bool Can_Queue_Sidebar(Surface& target)
+bool Can_Queue_Sidebar(Surface& target)
 {
     return batch.frameActive && Sprites_Enabled() && &target == SidebarSurface &&
         DepthBuffer && AlphaBuffer && !target.Is_Direct_Draw() && !target.Is_Locked();
 }
 
-bool Try_Queue_Sidebar_Pip(Surface& target, const ConvertClass& convert, const ShapeSet* shape,
-    int frame, Point2D point, const Rect& window)
+void Begin_Sidebar_Commands(Surface& target)
+{
+    // A fresh forced pair can share the current meter. Finish any previous
+    // pair first, including when its visible copy has already been consumed.
+    if (sidebarPips && sidebarPips->target == &target && sidebarPips->shapes &&
+        (sidebarPips->shapes->hasButtons || sidebarPips->shapes.use_count() != 1))
+        Begin_Sidebar_Pips(target);
+}
+
+static bool Queue_Sidebar_Shape(Surface& target, const ConvertClass& convert, const ShapeSet* shape,
+    int frame, Point2D point, const Rect& window, bool button)
 {
     if (!Can_Queue_Sidebar(target)) return false;
-    const auto draw = Describe_Hud_Shape(target, convert, shape, frame, point, window, SHAPE_WIN_REL);
+    const auto draw = Describe_Hud_Shape(target, convert, shape, frame, point, window,
+        button ? SHAPE_NORMAL : SHAPE_WIN_REL);
     if (!draw) return false;
     if (!sidebarPips) sidebarPips.emplace().target = &target;
     if (sidebarPips->target != &target || draw->dest.Is_Overlapping(sidebarPips->view)) return false;
@@ -1106,8 +1116,21 @@ bool Try_Queue_Sidebar_Pip(Surface& target, const ConvertClass& convert, const S
         if (!sidebarPips->bounds.Is_Valid()) sidebarPips.reset();
         return false;
     }
+    if (button) sidebarPips->shapes->hasButtons = true;
     sidebarHudUsed = true;
     return true;
+}
+
+bool Try_Queue_Sidebar_Pip(Surface& target, const ConvertClass& convert, const ShapeSet* shape,
+    int frame, Point2D point, const Rect& window)
+{
+    return Queue_Sidebar_Shape(target, convert, shape, frame, point, window, false);
+}
+
+bool Try_Queue_Sidebar_Button(Surface& target, const ConvertClass& convert, const ShapeSet* shape,
+    int frame, Point2D point, const Rect& window)
+{
+    return Queue_Sidebar_Shape(target, convert, shape, frame, point, window, true);
 }
 
 bool Try_Draw_Sidebar_Radar(Surface& target, const Surface& radar, const Rect& area,

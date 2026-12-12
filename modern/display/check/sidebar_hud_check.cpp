@@ -1,9 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #define INCLUDE_COM
 #include "always.h"
+#include "_convert.h"
+#include "ccfile.h"
+#include "cd.h"
 #include "draw.h"
 #include "geometry.h"
+#include "ini.h"
+#include "mixfile.h"
 #include "palette.h"
+#include "pk.h"
+#include "ramfile.h"
+#include "shapebtn.h"
+#include "shapeset.h"
 #include "game/gpu_hud_shape.h"
 
 #include <d3d11.h>
@@ -12,9 +21,12 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "game/gpu_sprite_batch.cpp"
+
+extern const char Keys[];
 
 namespace {
 using namespace YR::Display;
@@ -97,15 +109,17 @@ bool Copy_Side(DSurface& visible, const DSurface& sidebar, int x)
     return visible.Fill(World) && visible.Blit_From(dest, sidebar, sidebar.Get_Rect(), false, false);
 }
 
-bool Read(DSurface& surface, Pixels& out)
+bool Read(DSurface& surface, std::span<unsigned> out)
 {
+    const unsigned width = surface.Get_Width(), height = surface.Get_Height();
+    if (out.size() != width * height) return false;
     const auto* pixels = static_cast<const unsigned short*>(surface.Lock());
     if (!pixels) return false;
-    for (unsigned y = 0; y < Height; ++y) {
-        for (unsigned x = 0; x < Width; ++x) {
+    for (unsigned y = 0; y < height; ++y) {
+        for (unsigned x = 0; x < width; ++x) {
             // Include zero and nontrivial scene depths in the shader comparison.
             const unsigned z = ((y + x) % 7) * 9137u;
-            out[y * Width + x] = (z << 16) | pixels[y * (surface.Stride() / 2) + x];
+            out[y * width + x] = (z << 16) | pixels[y * (surface.Stride() / 2) + x];
         }
     }
     surface.Unlock();
@@ -113,7 +127,7 @@ bool Read(DSurface& surface, Pixels& out)
 }
 
 bool Compare(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
-    const SpriteRasterInput& input, const Pixels& expected)
+    const SpriteRasterInput& input, std::span<const unsigned> expected)
 {
     auto* output = raster.Render(device, context, input);
     if (!output) return false;
@@ -137,7 +151,7 @@ bool Compare(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaste
     for (unsigned i = 0; i < expected.size(); ++i) {
         if (actual[i] == expected[i]) continue;
         std::fprintf(stderr, "pixel %u,%u expected %08x, got %08x\n",
-            i % Width, i / Width, expected[i], actual[i]);
+            i % input.width, i / input.width, expected[i], actual[i]);
         ok = false;
         break;
     }
@@ -328,7 +342,160 @@ bool Check_Publication(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
     return ok;
 }
 
-bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
+// Stock repair/sell art may omit flash frames. Always exercise all five states.
+struct ButtonShape {
+    SHPStruct header{};
+    std::array<SHPFrame, 5> frames{};
+    unsigned char data[5][4] = {{1,0,2,3}, {2,1,3,1}, {3,1,0,1}, {3,3,2,2}, {3,2,2,1}};
+
+    ButtonShape()
+    {
+        header.Width = header.Height = 2;
+        header.Count = 5;
+        for (unsigned i = 0; i < frames.size(); ++i) {
+            frames[i].Width = frames[i].Height = 2;
+            frames[i].Flags = 1;
+            frames[i].Offset = static_cast<int>(data[i] - reinterpret_cast<unsigned char*>(this));
+        }
+    }
+};
+
+bool Check_Commands(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
+    PaletteClass& palette, const ShapeSet* repairArt, const ShapeSet* sellArt)
+{
+    constexpr unsigned w = 168, h = 224;
+    const Rect bounds(0, 0, w, h), area(16, 49, 140, 108), view(42, 70, 29, 39);
+    std::unique_ptr<DSurface> sidebar(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> reference(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> radar(DSurface::Create_Memory_Surface(area.Width, area.Height));
+    if (!sidebar || !reference || !visible || !radar || !radar->Fill(0x3256)) return false;
+    ConvertClass ui(palette, palette, *sidebar, 1, false);
+    ShapeButtonClass repair, sell;
+    repair.Set_Shape(repairArt);
+    sell.Set_Shape(sellArt);
+    const int count = (std::min)(repairArt->Get_Count(), sellArt->Get_Count());
+    ZBuffer depth(bounds);
+    ABuffer alpha(bounds);
+    DepthBuffer = &depth;
+    AlphaBuffer = &alpha;
+    SidebarDrawer = &ui;
+    VisibleSurface = visible.get();
+    batch.frameActive = true;
+    std::vector<unsigned> base(w * h), expected(w * h), light(w * h, 127);
+
+    const auto check = [&](int frame, int sideX) {
+        const auto setup = [&](ShapeButtonClass& b, int x) {
+            b.Set_Position(sideX + x, 166);
+            b.DrawOffset = Point2D(-sideX, 0);
+            b.DrawOnSidebar = true;
+            b.ShapeDrawer = &ui;
+            b.ReflectButtonState = frame != -1;
+            b.IsPressed = frame == -1;
+            b.IsToFlash = frame >= 3;
+            b.IsOn = frame == 1 || frame == 4;
+            if (frame == 2) b.Disable();
+            else b.Enable();
+        };
+        setup(repair, 20);
+        setup(sell, 84);
+        SidebarSurface = reference.get();
+        if (!reference->Fill(Sidebar) || !reference->Blit_From(area, *radar, radar->Get_Rect())) return false;
+        reference->Draw_Rect(view, 0xffef);
+        reference->Draw_Rect(Rect(15, 48, 142, 110), 0xffef);
+        if (!repair.Draw_Me(true) || !sell.Draw_Me(true) || !Read(*reference, expected)) return false;
+        SidebarSurface = sidebar.get();
+        if (!sidebar->Fill(Sidebar) || !Try_Draw_Sidebar_Radar(*sidebar, *radar, area, area, view, 0xffef)) return false;
+        repair.IsDrawn = sell.IsDrawn = false;
+        repair.Flag_To_Redraw();
+        sell.Flag_To_Redraw();
+        Draw_Sidebar_Commands(repair, sell);
+        if (!repair.IsDrawn || !sell.IsDrawn || repair.Is_To_Redraw() || sell.Is_To_Redraw() ||
+            !Blit_Sidebar_Hud(*visible, bounds, *sidebar, bounds) || !sidebarCopy.pending) return false;
+        // Redrawing the same pair while a visible copy is pending must not
+        // accumulate old commands or consume the radar view.
+        Draw_Sidebar_Commands(repair, sell);
+        if (!sidebarPips || !sidebarPips->shapes || sidebarPips->shapes->commands.size() != 2 ||
+            sidebarPips->view != view || sidebarPips->shapes == sidebarCopy.pass->shapes) return false;
+        std::vector<SpriteRasterCommand> commands;
+        std::vector<SpriteRasterRow> rows;
+        std::vector<unsigned> bytes, tables;
+        sidebarCopy.pass->Publish(sidebarCopy.shift, commands, rows, bytes, tables);
+        {
+            SpriteLockScope lock(visible.get());
+            if (!Read(*visible, base) || visible->Get_Pixel(view.Top_Left()) != 0x3256) return false;
+            // The CPU copy underneath both buttons must be untouched.
+            for (unsigned i = 166 * w; i < base.size(); ++i)
+                if ((base[i] & 0xffff) != Sidebar) return false;
+        }
+        if (commands.size() != 6 || !Compare(device, context, raster,
+                {w, h, base, light, commands, rows, bytes, tables}, expected)) return false;
+        Hide_Sidebar_Hud();
+        return !sidebarPips && !sidebarCopy.pass && Read(*sidebar, base) && base == expected &&
+            Read(*visible, base) && base == expected;
+    };
+    bool ok = count >= 2;
+    for (const int sideX : {0, 632}) {
+        for (int frame = -1; ok && frame < (std::min)(count, 5); ++frame) {
+            ok = check(frame, sideX);
+            if (!ok) std::fprintf(stderr, "Command buttons failed (side X %d, state %d).\n", sideX, frame);
+        }
+    }
+    Hide_Sidebar_Hud();
+    batch.frameActive = false;
+    // Without an active tactical frame the same entry point paints immediately.
+    if (ok) {
+        SidebarSurface = reference.get();
+        ok = reference->Fill(Sidebar) && repair.Draw_Me(true) && sell.Draw_Me(true) && Read(*reference, expected);
+        SidebarSurface = sidebar.get();
+        ok = ok && sidebar->Fill(Sidebar);
+        Draw_Sidebar_Commands(repair, sell);
+        ok = ok && !sidebarPips && Read(*sidebar, base) && base == expected;
+    }
+    SidebarSurface = nullptr;
+    SidebarDrawer = nullptr;
+    Forget_Sprite_Surface(visible.get());
+    VisibleSurface = nullptr;
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+    return ok;
+}
+
+bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
+    Dx11SpriteRaster& raster, const std::string& dir)
+{
+    CD::Override_Swap(true);
+    RAMFileClass keys(const_cast<char*>(Keys), static_cast<int>(std::strlen(Keys)));
+    INIClass ini;
+    ini.Load(keys);
+    const auto key = ini.Get_PKey(true);
+    MixFileClass md((dir + "/RA2MD.MIX").c_str(), &key), base((dir + "/RA2.MIX").c_str(), &key);
+    MixFileClass sideMD("SIDEC01MD.MIX", &key), side("SIDEC01.MIX", &key);
+    const auto load = [](const char* name) {
+        CCFileClass file(name);
+        std::vector<unsigned char> data;
+        if (file.Is_Available() && file.Size() > 0) {
+            const int size = file.Size();
+            data.resize(size);
+            if (file.Read(data.data(), size) != size) data.clear();
+        }
+        if (data.empty()) std::fprintf(stderr, "Unable to load %s.\n", name);
+        return data;
+    };
+    const auto pal = load("SIDEBAR.PAL"), repair = load("REPAIR.SHP"), sell = load("SELL.SHP");
+    if (pal.size() != 768 || repair.empty() || sell.empty()) return false;
+    PaletteClass ui;
+    for (int i = 0; i < 256; ++i)
+        ui[i] = RGBClass(pal[3*i] << 2, pal[3*i+1] << 2, pal[3*i+2] << 2);
+    const auto* a = reinterpret_cast<const ShapeSet*>(repair.data());
+    const auto* b = reinterpret_cast<const ShapeSet*>(sell.data());
+    if (!Check_Commands(device, context, raster, ui, a, b)) return false;
+    std::printf("PASS original REPAIR.SHP (%dx%d, %d frames), SELL.SHP (%dx%d, %d frames), SIDEBAR.PAL.\n",
+        a->Get_Width(), a->Get_Height(), a->Get_Count(), b->Get_Width(), b->Get_Height(), b->Get_Count());
+    return true;
+}
+
+bool Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix)
 {
     ColorSetup::Set_RGB565();
     std::unique_ptr<DSurface> sidebar(DSurface::Create_Memory_Surface(SideWidth, Height));
@@ -380,13 +547,16 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
             !Compare(device, context, raster, input, expected) ||
             !Check_Publication(device, context, raster, ui, *sidebar, *visible, copyX)) return false;
     }
-    return true;
+    ButtonShape buttons;
+    const auto* art = reinterpret_cast<const ShapeSet*>(&buttons.header);
+    return Check_Commands(device, context, raster, uiPalette, art, art) &&
+        (!mix || Check_Mix_Commands(device, context, raster, mix));
 }
 } // namespace
 
 int main(int argc, char** argv)
 {
-    if (argc != 2 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
+    if ((argc != 2 && argc != 3) || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
     const bool warp = std::strcmp(argv[1], "warp") == 0;
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
     ComPtr<ID3D11Device> device;
@@ -394,10 +564,10 @@ int main(int argc, char** argv)
     if (FAILED(D3D11CreateDevice(nullptr, warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE,
             nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())) ||
         device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) return warp ? 1 : 77;
-    if (!Run(*device.Get(), *context.Get())) {
+    if (!Run(*device.Get(), *context.Get(), argc == 3 ? argv[2] : nullptr)) {
         std::fprintf(stderr, "Sidebar HUD comparison failed on %s.\n", argv[1]);
         return 1;
     }
-    std::printf("PASS %s HUD SHP and radar view: RGB565 and depth, layering, movement, retained and partial copies, hide and side change.\n", argv[1]);
+    std::printf("PASS %s HUD SHP, buttons and radar view: RGB565 and depth, layering, movement, retained and partial copies, hide and side change.\n", argv[1]);
     return 0;
 }

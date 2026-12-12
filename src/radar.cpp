@@ -456,8 +456,12 @@ void RadarClass::Draw_It(bool forced)
 
 	if (FullRedraw) {
 		FullRedraw = false;
+#if defined(YR_X64_DX11)
+		YR::Display::Draw_Sidebar_Commands(SidebarClass::Repair, SidebarClass::Power);
+#else
 		SidebarClass::Repair.Draw_Me(true);
 		SidebarClass::Power.Draw_Me(true);
+#endif
 	}
 
 	if (RadarStatics::DAT_00B04978.IsDrawn) {

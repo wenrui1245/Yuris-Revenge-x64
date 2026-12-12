@@ -2,13 +2,15 @@
 # Run in a VS2026 x64 developer shell against a Release x64 object snapshot.
 param(
     [Parameter(Mandatory)][string]$BuildDirectory,
-    [Parameter(Mandatory)][string]$OutputDirectory
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [string]$MixDirectory
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
 $build = (Resolve-Path -LiteralPath $BuildDirectory).Path
 $output = (New-Item -ItemType Directory -Force -Path $OutputDirectory).FullName
+$assets = if ($MixDirectory) { (Resolve-Path -LiteralPath $MixDirectory).Path }
 $object = Join-Path $output 'sidebar_hud_check.obj'
 $exe = Join-Path $output 'sidebar_hud_check.exe'
 $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/DWIN32',
@@ -51,7 +53,9 @@ try {
     Remove-Item -LiteralPath $response -ErrorAction SilentlyContinue
 }
 foreach ($device in 'warp', 'hardware') {
-    Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory @($device)
+    $fixtureArgs = @($device)
+    if ($assets) { $fixtureArgs += $assets }
+    Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory $fixtureArgs
     if ($device -eq 'hardware' -and $LASTEXITCODE -eq 77) {
         Write-Host 'SKIP hardware (D3D feature level 11.0 unavailable)'
         continue

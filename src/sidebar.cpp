@@ -841,6 +841,53 @@ static inline int Max_Visible_Cameos(void)
 
 extern CCToolTip * ToolTips;
 
+#if defined(YR_X64_DX11)
+static bool Is_Sidebar_Command(ShapeButtonClass& button)
+{
+	return SidebarSurface && SidebarDrawer && button.DrawOnSidebar && !button.DrawFaded &&
+		button.ShapeDrawer == SidebarDrawer && button.Get_Shape_Data() && YR::Display::Can_Queue_Sidebar(*SidebarSurface);
+}
+
+// This call is always followed by RadarClass::Draw_It(true). Keep the original
+// control/peer notifications here and paint the two indexed buttons once
+// at their final position in the draw order, after the radar animation.
+static void Prepare_Sidebar_Command(ShapeButtonClass& button, bool forced)
+{
+	if (!Is_Sidebar_Command(button)) {
+		button.Draw_Me(forced);
+	} else if (button.ControlClass::Draw_Me(forced)) {
+		button.ShapeDrawer->Set_Remap(NULL);
+		button.IsDrawn = true;
+	}
+}
+
+void YR::Display::Draw_Sidebar_Commands(ShapeButtonClass& repair, ShapeButtonClass& sell)
+{
+	if (SidebarSurface) Begin_Sidebar_Commands(*SidebarSurface);
+	const auto paint = [](ShapeButtonClass& button) {
+		if (!Is_Sidebar_Command(button)) {
+			button.Draw_Me(true);
+			return;
+		}
+		if (!button.ControlClass::Draw_Me(true)) return;
+		// Same state selection as ShapeButtonClass::Draw_Me, including flash frames 3/4.
+		const int frame = !button.Is_Enabled() ? ShapeButtonClass::DISABLED_SHAPE :
+			button.ReflectButtonState ? (button.IsToFlash ? 3 : 0) + int(button.IsOn) : int(button.IsPressed);
+		const Point2D at(button.X + button.DrawOffset.X, button.Y + button.DrawOffset.Y);
+		const Rect bounds = SidebarSurface->Get_Rect();
+		const auto* shape = button.Get_Shape_Data();
+		if (Try_Queue_Sidebar_Button(*SidebarSurface, *button.ShapeDrawer, shape, frame, at, bounds)) {
+			button.ShapeDrawer->Set_Remap(NULL);
+		} else {
+			Draw_Shape(*SidebarSurface, *button.ShapeDrawer, shape, frame, at, bounds);
+		}
+		button.IsDrawn = true;
+	};
+	paint(repair);
+	paint(sell);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006A6C30
 void SidebarClass::Draw_It(bool complete)
 {
@@ -870,8 +917,13 @@ void SidebarClass::Draw_It(bool complete)
 			Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)DAT_00B0B474, 0, Point2D(0, y + (SidebarBottomShape)->Get_Height()), window, SHAPE_WIN_REL);
 		}
 
+#if defined(YR_X64_DX11)
+		Prepare_Sidebar_Command(Power, redrawn);
+		Prepare_Sidebar_Command(Repair, redrawn);
+#else
 		Power.Draw_Me(redrawn);
 		Repair.Draw_Me(redrawn);
+#endif
 		for (int index = 0; index < STRIPS; index++) {
 			TabButtons[index].Draw_Me(true);
 		}

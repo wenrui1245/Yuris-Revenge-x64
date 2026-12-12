@@ -18,6 +18,7 @@ namespace YR::Display {
 // Camera movement can keep this snapshot without copying its SHP data.
 struct SidebarHudShapes {
     Rect bounds{0, 0, 0, 0};
+    bool hasButtons = false;
     std::array<unsigned short, 256> palette{};
     std::vector<SpriteRasterCommand> commands;
     std::vector<SpriteRasterRow> rows;

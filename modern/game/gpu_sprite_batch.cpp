@@ -956,15 +956,10 @@ void Decode_Row(const SpriteRasterCommand& command, const SpriteRasterRow& row,
     });
 }
 
-template<class DrawPixel>
-void Decode_Scene_Row(const SpriteRasterCommand& command, const SpriteRasterRow& row,
-    const unsigned char* bytes, const std::uint8_t* voxelRow, int y, unsigned short* dest, int pitch,
-    DrawPixel drawPixel)
+template<class Pixel, class DrawPixel>
+void Decode_Ordered_Row(const SpriteRasterCommand& command, const SpriteRasterRow& row,
+    const unsigned char* bytes, int y, Pixel pixel, DrawPixel drawPixel)
 {
-    if (!command.Ordered_RLE()) {
-        Decode_Row(command, row, bytes, voxelRow, drawPixel);
-        return;
-    }
     // The published copy can have a different pitch and origin. Only
     // bytes inside the original write rectangle can depend on this draw.
     const auto sample = [&](unsigned origin, unsigned offset, unsigned i) {
@@ -972,7 +967,7 @@ void Decode_Scene_Row(const SpriteRasterCommand& command, const SpriteRasterRow&
         const unsigned line = relative / command.voxelX;
         const unsigned column = relative % command.voxelX;
         if (line < unsigned(command.height) && column < unsigned(command.width * 2))
-            return reinterpret_cast<const unsigned char*>(dest + (int(line) - y) * pitch) + column;
+            return reinterpret_cast<const unsigned char*>(&pixel(column / 2, line)) + (column & 1);
         return bytes + offset + i;
     };
     auto data = row;
@@ -981,7 +976,7 @@ void Decode_Scene_Row(const SpriteRasterCommand& command, const SpriteRasterRow&
         std::memcpy(&choice, bytes + data.firstColumn, sizeof(choice));
         const int line = int(choice.header / command.voxelX);
         const int x = int(choice.header % command.voxelX) / 2;
-        if (dest[(line - y) * pitch + x] != choice.length) {
+        if (pixel(x, line) != choice.length) {
             data.rleOffset = choice.offset;
             data.pixelCount = choice.origin;
         }
@@ -993,6 +988,19 @@ void Decode_Scene_Row(const SpriteRasterCommand& command, const SpriteRasterRow&
                 sample(command.voxelY + y * (command.voxelX / 2), row.depthOffset, i);
             drawPixel(x, index, z ? row.baseZ - static_cast<signed char>(*z) : row.baseZ, z);
         });
+}
+
+template<class DrawPixel>
+void Decode_Scene_Row(const SpriteRasterCommand& command, const SpriteRasterRow& row,
+    const unsigned char* bytes, const std::uint8_t* voxelRow, int y, unsigned short* dest, int pitch,
+    DrawPixel drawPixel)
+{
+    if (!command.Ordered_RLE()) {
+        Decode_Row(command, row, bytes, voxelRow, drawPixel);
+        return;
+    }
+    Decode_Ordered_Row(command, row, bytes, y,
+        [&](int x, int line) -> unsigned short& { return dest[(line - y) * pitch + x]; }, drawPixel);
 }
 
 bool Is_Color_Mask(SceneRasterMode mode)
@@ -1196,6 +1204,53 @@ unsigned short Resolve_Color(const SpriteRasterCommand& command, const std::vect
 
 #include "game/gpu_chrono_replay.inc"
 
+// Only CPU access or submission failure reaches this walk. Keep the
+// discarded colors local so a second replay starts from the same inputs.
+static void Replay_Cropped_RLE(const SpriteRasterCommand& cmd, unsigned short* pixels, int pitch,
+    const PendingDraw* pending, PublishedScene* scene, unsigned short* copy = nullptr, int copyPitch = 0)
+{
+    const auto& rows = pending ? batch.rows : scene->rows;
+    const auto& words = pending ? batch.bytes : scene->bytes;
+    const auto& tables = pending ? batch.tables : scene->tables;
+    OrderedRleCrop crop;
+    std::memcpy(&crop, words.data() + cmd.Crop_Word(), sizeof(crop));
+    const auto* saved = words.data() + cmd.Crop_Word() + 4;
+    std::array<unsigned short, OrderedRleCrop::MaxHidden> hidden;
+    for (unsigned i = 0; i < crop.Hidden(cmd); ++i) hidden[i] = static_cast<unsigned short>(saved[2 * i]);
+    auto walk = cmd;
+    walk.width = crop.width;
+    walk.height += crop.top;
+    walk.voxelX = crop.pitch;
+    const bool lit = cmd.mode != SceneRasterMode::ShadowSprite && !cmd.Unlit();
+    const auto pixel = [&](unsigned x, unsigned y) -> unsigned short& {
+        if (!crop.Visible(x, y, cmd.width)) return hidden[crop.Slot(x, y, cmd.width)];
+        return pixels[(y - crop.top) * pitch + x - crop.left];
+    };
+    for (int y = 0; y < walk.height; ++y) {
+        const auto& row = rows[cmd.firstRow + y];
+        Decode_Ordered_Row(walk, row, reinterpret_cast<const unsigned char*>(words.data()), y, pixel,
+            [&](unsigned x, unsigned index, int incoming, const unsigned char* sample) {
+                auto& color = pixel(x, y);
+                if (!crop.Visible(x, y, cmd.width)) {
+                    const auto* base = saved + 2 * crop.Slot(x, y, cmd.width);
+                    if (incoming < int(base[0] >> 16)) color = Resolve_Color(cmd, tables, index, base[1], color);
+                    return;
+                }
+                const int dx = int(x - crop.left), dy = y - int(crop.top);
+                const auto at = scene ? (cmd.y + dy) * scene->width + cmd.x + dx : 0u;
+                auto& z = pending ? *Blit_Wrap_Z_Buffer(Depth_Row(pending->depth, pending->depthStride, dy) + dx)
+                                  : scene->depth[at];
+                if (incoming >= z) return;
+                const auto alpha = !lit ? 0 : scene ? scene->alpha[at]
+                    : *Blit_Wrap_A_Buffer(Alpha_Row(pending->alpha, pending->alphaStride, dy) + dx);
+                color = Resolve_Color(cmd, tables, index, alpha, color);
+                if (copy) copy[dy * copyPitch + dx] = color;
+                if (cmd.depthWrite) z = static_cast<unsigned short>(
+                    sample ? row.baseZ - static_cast<signed char>(*sample) : incoming);
+            });
+    }
+}
+
 void Replay(const PendingDraw& pending)
 {
     Damage_Terrain_Base(pending.dest, Bounds(pending.command));
@@ -1281,6 +1336,11 @@ void Replay(const PendingDraw& pending)
         copyPixels = static_cast<unsigned short*>(copy->Lock({pending.copyX, pending.copyY}));
         stride = copy->Stride() / 2;
     }
+    if (command.Cropped_RLE()) {
+        Replay_Cropped_RLE(command, pending.destPixels, pending.pitch / 2, &pending, nullptr, copyPixels, stride);
+        if (copyPixels) copy->Unlock();
+        return;
+    }
     const auto* bytes = reinterpret_cast<const unsigned char*>(batch.bytes.data());
     const bool warp = Is_Warp(command.mode);
     const bool readsAlpha = command.mode != SceneRasterMode::ShadowSprite && !command.Unlit();
@@ -1363,6 +1423,10 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
     published.shroud.Replay(published.alpha, published.width);
     auto* bytes = reinterpret_cast<unsigned char*>(published.bytes.data());
     for (const auto& command : published.commands) {
+        if (command.Cropped_RLE()) {
+            Replay_Cropped_RLE(command, pixels + command.y * pitch + command.x, pitch, nullptr, &published);
+            continue;
+        }
         if (Is_Transition(command.mode)) {
             Replay_Transition(command, published.chrono.get(), pixels + command.y * pitch + command.x, pitch);
             continue;
@@ -2422,6 +2486,71 @@ static bool Clip_Pan_Row(SpriteRasterRow& row, SceneRasterMode mode, unsigned le
     return true;
 }
 
+static bool Keep_Ordered_Edges(PendingDraw& pending, const Rect& kept)
+{
+    auto& cmd = pending.command;
+    // Another pending operation could produce or consume a discarded
+    // pixel. Do not guess its state or scan the command list to find it.
+    const bool lit = cmd.mode != SceneRasterMode::ShadowSprite && !cmd.Unlit();
+    if (batch.pending.size() != 1 || !pending.depth || Is_Hud_Art(cmd) || (lit && Shroud_Deferred())) return false;
+    OrderedRleCrop old{cmd.voxelX, unsigned(cmd.width)};
+    if (cmd.Cropped_RLE()) std::memcpy(&old, batch.bytes.data() + cmd.Crop_Word(), sizeof(old));
+    const OrderedRleCrop crop{old.pitch, old.width, old.left + kept.X - cmd.x, old.top + kept.Y - cmd.y};
+    auto next = cmd;
+    next.width = kept.Width;
+    next.height = kept.Height;
+    const unsigned count = crop.Hidden(next);
+    const auto first = batch.bytes.size();
+    const auto end = first + 4 + count * 2;
+    if (count > OrderedRleCrop::MaxHidden || end > (1u << 21)) return false;
+    BatchAppend append;
+    try {
+        batch.bytes.resize(end);
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+    auto* out = batch.bytes.data() + first;
+    std::memcpy(out, &crop, sizeof(crop));
+    out += 4;
+    // Only a newly cut edge needs a snapshot. A retained prefix is
+    // immutable, so carry old edge samples into the new compact record.
+    // Do not visit the interior, copy the RLE stream or resolve the scene.
+    if (old.top) {
+        const auto words = 2 * old.width * old.top;
+        std::memcpy(out, batch.bytes.data() + cmd.Crop_Word() + 4, words * sizeof(unsigned));
+        out += words;
+    }
+    const auto bottom = crop.top + (crop.width == unsigned(kept.Width) ? 0 : kept.Height);
+    for (unsigned y = old.top; y < bottom; ++y) {
+        const int dy = int(y - old.top);
+        const auto* colorRow = pending.destPixels + dy * (pending.pitch / 2);
+        auto* depthRow = Depth_Row(pending.depth, pending.depthStride, dy);
+        auto* alphaRow = lit ? Alpha_Row(pending.alpha, pending.alphaStride, dy) : nullptr;
+        for (unsigned x = 0; x < crop.width;) {
+            if (y >= crop.top && x == crop.left) {
+                x += kept.Width;
+                continue;
+            }
+            if (!old.Visible(x, y, cmd.width)) {
+                const auto at = cmd.Crop_Word() + 4 + 2 * old.Slot(x, y, cmd.width);
+                *out++ = batch.bytes[at];
+                *out++ = batch.bytes[at + 1];
+            } else {
+                const auto dx = x - old.left;
+                const auto depth = *Blit_Wrap_Z_Buffer(depthRow + dx);
+                const auto alpha = lit ? *Blit_Wrap_A_Buffer(alphaRow + dx) : 0;
+                if (alpha >= 256) return false;
+                *out++ = (unsigned(depth) << 16) | colorRow[dx];
+                *out++ = alpha;
+            }
+            ++x;
+        }
+    }
+    cmd.voxelX = SpriteRasterCommand::AliasOrigin | unsigned(first);
+    append.committed = true;
+    return true;
+}
+
 // A pan discards the uncovered part of the old tile surface. Clip only
 // retained commands here. Ordinary copies must still preserve both sides.
 static bool Clip_For_Pan(PendingDraw& pending, const Rect& source)
@@ -2433,13 +2562,14 @@ static bool Clip_For_Pan(PendingDraw& pending, const Rect& source)
         !Is_Blend(draw.mode))) return false;
     const Rect kept = Intersect(Bounds(draw), source);
     if (!kept.Is_Valid()) return false;
-    // A discarded earlier write can supply an input to a retained pixel.
-    // Only a suffix of the ordered walk can be removed unconditionally.
+    // A bottom cut just stops the walk. For other cuts preserve the
+    // earlier stores which can supply later token or depth samples.
     if (draw.Ordered_RLE() && (kept.Y != draw.y || kept.X != draw.x ||
-        (kept.Width != draw.width && kept.Height > 1))) return false;
+        (kept.Width != draw.width && (kept.Height > 1 || draw.Cropped_RLE()))) &&
+        !Keep_Ordered_Edges(pending, kept)) return false;
     const unsigned left = kept.X - draw.x;
     const unsigned top = kept.Y - draw.y;
-    unsigned first = draw.firstRow + top;
+    unsigned first = draw.firstRow + (draw.Ordered_RLE() ? 0 : top);
     if (kept.Width != draw.width && !draw.Ordered_RLE()) {
         // Existing rows belong to the immutable published prefix. Only a
         // horizontal cut needs new spans. Visit each surviving row once to

@@ -471,14 +471,15 @@ struct Fixture {
             && !target->Is_Locked() && !batch.capturing && batch.pending.empty();
     }
 
-    bool Readback(ID3D11Device& device, ID3D11DeviceContext& context, RleFramePixels& result)
+    bool Readback(ID3D11Device& device, ID3D11DeviceContext& context, RleFramePixels& result, bool retained = false)
     {
         const SpriteLockScope suppress(visible.get());
         const void* pixels = visible->Lock();
         if (!pixels) return false;
+        NativeScenePlanes planes{pixels, static_cast<std::size_t>(visible->Stride()), published.depth, published.alpha};
+        if (retained) planes.terrain = published.prefix;
         auto* view = raster.Render(device, context, {Width, Height, {}, {}, published.commands,
-            published.rows, published.bytes, published.tables, {},
-            {pixels, static_cast<std::size_t>(visible->Stride()), published.depth, published.alpha}});
+            published.rows, published.bytes, published.tables, {}, planes});
         visible->Unlock();
         if (!view) return false;
 
@@ -596,6 +597,100 @@ struct Fixture {
         return true;
     }
 
+    bool Pan_Stream(ID3D11Device& device, ID3D11DeviceContext& context)
+    {
+        constexpr unsigned background = 0x3186;
+        std::unique_ptr<DSurface> other(DSurface::Create_Memory_Surface(Width, Height));
+        if (!other) return false;
+        TileSurface = target.get();
+        CompositeSurface = other.get();
+        const auto copy = [](Surface* to, Surface* from) {
+            SpriteCopyScope scope(to, Screen, from, Screen);
+            if (!to->Blit_From(Screen, *from, Screen)) return false;
+            scope.Commit();
+            return true;
+        };
+        // Row zero rewrites the final transparent count at byte 104.
+        // Row two samples the color of (62,1) through the half-stride Z alias.
+        std::array<unsigned short, 512> colors{};
+        colors.fill(0x0202);
+        colors[2] = colors[258] = 0x0303;
+        RLEBlitTransXlatAlphaZReadWrite<unsigned short> body(colors.data(), 2);
+        const Rect dest(52, 0, ShapeWidth, ShapeHeight);
+        RleFramePixels expected{}, actual{};
+        for (bool capture : {false, true}) {
+            if (!Reset(false, Height) || !target->Fill(background) || !depth.Fill(0xffff)) return false;
+            void* data = target->Lock();
+            if (!data) return false;
+            std::memcpy(data, encoded.data(), sizeof(encoded));
+            target->Unlock();
+            batch.frameActive = capture;
+            const SpriteBatchScope scope(target.get());
+            if (!RLE_Blit(*target, Screen, dest, *target, Shape, Shape, body,
+                    IncomingDepth - depth.Get_Scroll_Delta(0), ZGRAD_GROUND, 1000, 0, target.get(), {62, 0}))
+                return false;
+            if (!capture && !Read_CPU(*target, expected)) return false;
+        }
+        if (!copy(CompositeSurface, TileSurface) || !copy(VisibleSurface, CompositeSurface)
+            || published.commands.size() != 1 || !published.commands.front().Ordered_RLE()) return false;
+        if (!published.prefix.id || !Readback(device, context, actual, true) || !Compare(expected, actual)) return false;
+        const auto rows = batch.rows.size();
+        // First remove the top row, then the right edge. The second pan
+        // must retain the first edge as well as the new live Z dependency.
+        for (const auto shift : {Point2D(0, 1), Point2D(60 - Width, 0)}) {
+            const Rect from = Intersect(Screen, Screen + shift);
+            if (Begin_Terrain_Frame(Screen, false) || batch.pending.size() != 1) return false;
+            if (shift.Y) {
+                // Abort late in edge capture. The same pending command must
+                // still succeed on retry, with its immutable prefix intact.
+                auto& draw = batch.pending.front();
+                const auto bytes = batch.bytes.size();
+                auto& a = *Blit_Wrap_A_Buffer(draw.alpha + ShapeWidth - 1);
+                const auto saved = a;
+                a = 256;
+                const bool clipped = Clip_For_Pan(draw, from);
+                a = saved;
+                if (!Require(!clipped && batch.bytes.size() == bytes && batch.rows.size() == rows &&
+                        !draw.command.Cropped_RLE() && Bounds(draw.command) == dest, "partial RLE edge survived failure"))
+                    return false;
+            }
+            if (!Pan_Terrain_Frame(from - shift, from)) return false;
+            depth.Pan(shift.X, shift.Y, 0xffff);
+            alpha.Pan(shift.X, shift.Y, 127);
+            auto* previous = CompositeSurface;
+            CompositeSurface = static_cast<DSurface*>(TileSurface);
+            TileSurface = previous;
+            const auto before = expected;
+            expected.fill(0xffff0000u | background);
+            for (int y = from.Y; y < from.Y + from.Height; ++y) {
+                std::copy_n(before.data() + y * Width + from.X, from.Width,
+                    expected.data() + (y - shift.Y) * Width + from.X - shift.X);
+            }
+            if (batch.pending.size() != 1 || !batch.pending.front().command.Cropped_RLE()
+                || batch.rows.size() != rows || !copy(CompositeSurface, TileSurface)
+                || !copy(VisibleSurface, CompositeSurface) || published.commands.size() != 1) return false;
+            const auto crop = published.commands.front().Crop_Word();
+            if (!Readback(device, context, actual, true) || !Compare(expected, actual)) return false;
+            const auto slot = shift.Y ? 0u : ShapeWidth + 2u;
+            auto& pixel = published.bytes[crop + 4 + 2 * slot];
+            const auto saved = pixel;
+            pixel &= 0xffff;
+            if (!Require(Readback(device, context, actual) && actual != expected,
+                    shift.Y ? "hidden token store ignored" : "hidden Z store ignored")) return false;
+            pixel = saved;
+            ++published.bytes[crop + 3];
+            if (!Require(!Readback(device, context, actual), "truncated hidden row accepted")) return false;
+            --published.bytes[crop + 3];
+            if (!Readback(device, context, actual, true) || !Compare(expected, actual)
+                || !Read_CPU(*visible, actual, true) || !Compare(expected, actual)) return false;
+        }
+        const bool ok = Read_CPU(*CompositeSurface, actual) && Compare(expected, actual)
+            && Read_CPU(*TileSurface, actual) && Compare(expected, actual);
+        TileSurface = nullptr;
+        CompositeSurface = target.get();
+        return ok;
+    }
+
     bool Pan(ID3D11Device& device, ID3D11DeviceContext& context, const RLEBlitter& blitter, bool shared = false)
     {
         constexpr unsigned background = 0x3186;
@@ -628,7 +723,7 @@ struct Fixture {
         const auto bytes = batch.bytes.size();
         if (shared) {
             // A bottom cut simply stops the walk. The following left cut
-            // would lose writes used by the surviving Z samples.
+            // hides the first opaque store used by the surviving Z samples.
             if (!published.commands.front().Ordered_RLE() || Begin_Terrain_Frame(Screen, false)
                 || !Pan_Terrain_Frame({0, 1, Width, Height - 1}, {0, 0, Width, Height - 1})) return false;
             depth.Pan(0, -1, 0xffff);
@@ -642,8 +737,35 @@ struct Fixture {
                 || published.commands.size() != 1 || !Readback(device, context, actual) || !Compare(expected, actual)
                 || !Read_CPU(*visible, actual, true) || !Compare(expected, actual)
                 || Begin_Terrain_Frame(Screen, false)
-                || !Pan_Terrain_Frame({0, 0, Width - 4, Height}, {4, 0, Width - 4, Height})
-                || !batch.pending.empty() || !Read_CPU(*TileSurface, actual) || !Compare(expected, actual)) return false;
+                || !Pan_Terrain_Frame({0, 0, Width - 4, Height}, {4, 0, Width - 4, Height})) return false;
+            depth.Pan(4, 0, 0xffff);
+            alpha.Pan(4, 0, 127);
+            previous = CompositeSurface;
+            CompositeSurface = static_cast<DSurface*>(TileSurface);
+            TileSurface = previous;
+            for (int y = 0; y < Height; ++y) {
+                auto* line = expected.data() + y * Width;
+                std::memmove(line, line + 4, (Width - 4) * sizeof(*line));
+                std::fill_n(line + Width - 4, 4, 0xffff0000u | background);
+            }
+            if (!Require(batch.pending.size() == 1 && batch.pending.front().command.Cropped_RLE()
+                    && batch.bytes.size() == bytes + 4 + 2 * 4 * 4, "ordered left cut lost its edge")
+                || !copy(CompositeSurface, TileSurface) || !copy(VisibleSurface, CompositeSurface)
+                || published.commands.size() != 1) return false;
+            const unsigned crop = published.commands.front().Crop_Word();
+            auto& pixel = published.bytes[crop + 4 + 2 * 3];
+            const unsigned saved = pixel;
+            pixel &= 0xffff; // Reject the hidden store. A retained sample must change.
+            if (!Require(Readback(device, context, actual) && actual != expected, "lost edge store unnoticed"))
+                return false;
+            pixel = saved;
+            ++published.bytes[crop + 2];
+            if (!Require(!Readback(device, context, actual), "out-of-bounds left cut accepted")) return false;
+            --published.bytes[crop + 2];
+            if (!Readback(device, context, actual) || !Compare(expected, actual)
+                || !Read_CPU(*visible, actual, true) || !Compare(expected, actual)
+                || !Read_CPU(*TileSurface, actual) || !Compare(expected, actual)
+                || !Read_CPU(*CompositeSurface, actual) || !Compare(expected, actual)) return false;
             TileSurface = nullptr;
             CompositeSurface = target.get();
             return true;
@@ -795,6 +917,10 @@ int main(int argc, char** argv)
         Fixture<> pan;
         if (!Require(pan.Pan(*device.Get(), *context.Get(), write50, true), "ordered RLE terrain pan failed")) return 1;
     }
+    {
+        Fixture<> pan;
+        if (!Require(pan.Pan_Stream(*device.Get(), *context.Get()), "ordered top/right pan failed")) return 1;
+    }
 
     ComPtr<ID3D11InfoQueue> debug;
     if (SUCCEEDED(device.As(&debug))) {
@@ -813,7 +939,7 @@ int main(int argc, char** argv)
     }
     std::printf("PASS: six RLE Warp and four unlit blends, native GPU, both replays, signed terrain pans, "
         "shared top skip, ordered aliases across dispatches, stale-input controls, live headers and rollback, bounds, "
-        "lock failures and cropped phases (%s, debug %s).\n",
+        "lock failures, cropped phases and ordered four-edge pans (%s, debug %s).\n",
         argv[1], debug ? "on" : "unavailable");
     return 0;
 }

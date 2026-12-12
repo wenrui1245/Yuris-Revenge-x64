@@ -114,6 +114,8 @@ struct SpriteRasterCommand {
     unsigned voxelY = 0;
 
     bool Ordered_RLE() const { return voxelSlot == NoVoxel && voxelX != 0; }
+    bool Cropped_RLE() const { return Ordered_RLE() && (voxelX & AliasOrigin); }
+    unsigned Crop_Word() const { return voxelX & ~AliasOrigin; }
     bool Unlit() const { return Is_Unlit_Warp(mode) || (Is_Blend(mode) && shadeOffset == NoShade); }
 };
 
@@ -161,6 +163,29 @@ struct OrderedRleChoice {
     unsigned origin;
 };
 static_assert(sizeof(OrderedRleChoice) == 16);
+
+// A cropped ordered command still starts decoding at its original first
+// row. voxelX tags a word offset to this header and two words per discarded
+// pixel (Z/RGB565 and alpha). Only the retained rectangle writes the scene.
+struct OrderedRleCrop {
+    static constexpr unsigned MaxHidden = 4096; // 8 KiB of color scratch in software replay.
+    unsigned pitch, width, left, top;
+
+    unsigned Hidden(const SpriteRasterCommand& cmd) const
+    {
+        return top * width + cmd.height * (width - cmd.width);
+    }
+    bool Visible(unsigned x, unsigned y, unsigned kept) const
+    {
+        return y >= top && x - left < kept;
+    }
+    unsigned Slot(unsigned x, unsigned y, unsigned kept) const
+    {
+        const unsigned preceding = y < top ? 0 : (y - top + unsigned(x >= left)) * kept;
+        return y * width + x - preceding;
+    }
+};
+static_assert(sizeof(OrderedRleCrop) == 16);
 
 // MaskedLine shares one slope row across all blocks (firstColumn = minor,
 // pixelCount = major). The command's unused shadeOffset, paletteOffset and

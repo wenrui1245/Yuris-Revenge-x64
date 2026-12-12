@@ -10,6 +10,7 @@
 #include "window_data.h"
 #endif
 #if defined(YR_X64_DX11)
+#include "game/gpu_sprite_batch.h"
 #include <memory>
 #include <utility>
 #endif
@@ -810,6 +811,9 @@ bool Change_Display_Mode(int width, int height)
 	delete std::exchange(CompositeSurface, composite.release());
 	delete std::exchange(TileSurface, tile.release());
 	delete std::exchange(SidebarSurface, sidebar.release());
+	// Create_Memory_Surface zeroes both buffers before their roles are assigned.
+	YR::Display::Note_Terrain_Clear(*CompositeSurface, 0);
+	YR::Display::Note_Terrain_Clear(*TileSurface, 0);
 #else
 	Hide_Mouse();
 

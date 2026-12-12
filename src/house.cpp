@@ -100,6 +100,7 @@ extern float DAT_007E2AC8;
 #include "strategy.hh"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ai_build_queue.h"
+#include "game/team_production.h"
 #endif
 
 extern DynamicVectorClass<FootClass *> Feet;
@@ -1593,22 +1594,34 @@ void HouseClass::AI()
 		int mode = ProductionMode;
 		if (mode == 0 || Session.Type == 0) {
 			AI_Building();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			AI_Mobile(false);
+#else
 			AI_Unit();
 			AI_Infantry();
 			AI_Aircraft();
+#endif
 		} else if (mode == 1) {
 			AI_Building();
 			if (BuildStructure == -1 || !BuildingTypes[BuildStructure]->Who_Can_Build_Me(true, true, true, this)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				AI_Mobile(false);
+#else
 				AI_Unit();
 				AI_Infantry();
 				AI_Aircraft();
+#endif
 			}
 		} else if (mode == 2) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			AI_Mobile(true);
+#else
 			AI_Unit();
 			if (!Get_First_Ownable(Rule->HarvesterUnit) || BuildUnit != Get_First_Ownable(Rule->HarvesterUnit)->HeapID) {
 				AI_Infantry();
 				AI_Aircraft();
 			}
+#endif
 			bool none = BuildUnit == -1 && BuildInfantry == -1 && BuildAircraft == -1;
 			if (BuildUnit != -1 && !UnitTypes[BuildUnit]->Who_Can_Build_Me(true, true, true, this))
 				none = true;
@@ -3781,8 +3794,65 @@ int HouseClass::AI_Building(void)
 	return(TICKS_PER_SECOND);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+struct HouseClass::ProductionDemand {
+	TeamProduction::Demand Vehicles, Soldiers, Planes;
+	std::vector<int> Choices;
+	bool Ready = false;
+
+	template<class Type, class TypeList, class Objects>
+	void Decide(HouseClass * house, Type & build, TypeList const & types, Objects const & objects,
+		TeamProduction::Demand & category)
+	{
+		if (!Ready) {
+			Vehicles.Reset();
+			Soldiers.Reset();
+			Planes.Reset();
+			TeamProduction::Collect(Teams, house, [this](TechnoTypeClass const * type, int quantity, int frame) {
+				switch (type->RTTI) {
+					case RTTI_UNITTYPE: Vehicles.Add(type->Fetch_Heap_ID(), quantity, frame, UnitTypes.Count()); break;
+					case RTTI_INFANTRYTYPE: Soldiers.Add(type->Fetch_Heap_ID(), quantity, frame, InfantryTypes.Count()); break;
+					case RTTI_AIRCRAFTTYPE: Planes.Add(type->Fetch_Heap_ID(), quantity, frame, AircraftTypes.Count()); break;
+					default: break;
+				}
+			});
+			Ready = true;
+		}
+		category.Cover(objects, house);
+		const int earliest = category.Candidates(Choices, [&](int id) {
+			return Can_Produce_Team_Member(*house, types[id]) && types[id]->Cost_Of(house) <= house->Available_Money();
+		});
+		// Even an empty category consumes the original probability roll.
+		if (Random_Double(0, 0x7FFFFFFE) < house->AI_Rule_Value(Rule->FillEarliestTeamProbability) / 100.0) {
+			build = Type(earliest);
+		} else if (!Choices.empty()) {
+			build = Type(Choices[Random_Pick(0, int(Choices.size()) - 1)]);
+		}
+	}
+};
+
+void HouseClass::AI_Mobile(bool checkHarvester)
+{
+	// No team mutations between these single-threaded decisions. Only numeric
+	// storage is reused; every house and invocation starts with an invalid snapshot.
+	static ProductionDemand demand;
+	demand.Ready = false;
+	AI_Unit(demand);
+	if (checkHarvester) {
+		auto const * harvester = Get_First_Ownable(Rule->HarvesterUnit);
+		if (harvester && BuildUnit == harvester->HeapID) return;
+	}
+	if (BuildInfantry == INFANTRY_NONE) demand.Decide(this, BuildInfantry, InfantryTypes, Infantry, demand.Soldiers);
+	if (BuildAircraft == AIRCRAFT_NONE) demand.Decide(this, BuildAircraft, AircraftTypes, Aircraft, demand.Planes);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004FEA60
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+int HouseClass::AI_Unit(ProductionDemand & demand)
+#else
 int HouseClass::AI_Unit(void)
+#endif
 {
 	if (BuildUnit != UNIT_NONE) return(TICKS_PER_SECOND);
 
@@ -3819,21 +3889,18 @@ int HouseClass::AI_Unit(void)
 		}
 	}
 
-	int i;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	// Scratch space is reused by the single-threaded AI decision phase.
-	static std::vector<int> counter, value;
-	const int typeCount = UnitTypes.Count();
-	counter.assign(typeCount, 0);
-	value.assign(typeCount, INT_MAX);
+	demand.Decide(this, BuildUnit, UnitTypes, Units, demand.Vehicles);
+	return(TICKS_PER_SECOND);
+}
 #else
+	int i;
 	int counter[100];
 	int value[ARRAY_SIZE(counter)];
 	memset(counter, 0x00, sizeof(counter));
 	for (i = 0; i < ARRAY_SIZE(value); i++) {
 		value[i] = 0x7FFFFFFF;
 	}
-#endif
 
 	for (i = 0; i < Teams.Count(); i++) {
 		TeamClass * tptr = Teams[i];
@@ -3871,18 +3938,9 @@ int HouseClass::AI_Unit(void)
 	int bestcount = 0;
 	UnitType lasttype = UNIT_NONE;
 	int lastval = 0x7FFFFFFF;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	static std::vector<UnitType> bestlist;
-	if (bestlist.size() < static_cast<size_t>(typeCount)) bestlist.resize(typeCount);
-#else
 	UnitType bestlist[ARRAY_SIZE(counter)];
-#endif
 	for (UnitType type = UnitType(0); type < UnitTypes.Count(); type++) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (counter[type] > 0 && Can_Produce_Team_Member(*this, UnitTypes[type]) && UnitTypes[type]->Cost_Of(this) <= Available_Money()) {
-#else
 		if (counter[type] > 0 && Can_Build(UnitTypes[type], false, false) && UnitTypes[type]->Cost_Of(this) <= Available_Money()) {
-#endif
 			if (bestval == -1 || bestval < counter[type]) {
 				bestval = counter[type];
 				bestcount = 0;
@@ -3896,11 +3954,7 @@ int HouseClass::AI_Unit(void)
 		}
 	}
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (Random_Double(0, 0x7FFFFFFE) < AI_Rule_Value(Rule->FillEarliestTeamProbability) / 100.0) {
-#else
 	if (Random_Double(0, 0x7FFFFFFE) < Rule->FillEarliestTeamProbability[Difficulty] / 100.0) {
-#endif
 		BuildUnit = lasttype;
 	} else {
 		if (bestcount) {
@@ -3917,20 +3971,12 @@ int HouseClass::AI_Infantry(void)
 	if (BuildInfantry != INFANTRY_NONE) return(TICKS_PER_SECOND);
 
 	int i;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	// Scratch space is reused by the single-threaded AI decision phase.
-	static std::vector<int> counter, value;
-	const int typeCount = InfantryTypes.Count();
-	counter.assign(typeCount, 0);
-	value.assign(typeCount, INT_MAX);
-#else
 	int counter[100];
 	int value[ARRAY_SIZE(counter)];
 	memset(counter, 0x00, sizeof(counter));
 	for (i = 0; i < ARRAY_SIZE(value); i++) {
 		value[i] = 0x7FFFFFFF;
 	}
-#endif
 
 	for (i = 0; i < Teams.Count(); i++) {
 		TeamClass * tptr = Teams[i];
@@ -3968,18 +4014,9 @@ int HouseClass::AI_Infantry(void)
 	int bestcount = 0;
 	InfantryType lasttype = INFANTRY_NONE;
 	int lastval = 0x7FFFFFFF;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	static std::vector<InfantryType> bestlist;
-	if (bestlist.size() < static_cast<size_t>(typeCount)) bestlist.resize(typeCount);
-#else
 	InfantryType bestlist[ARRAY_SIZE(counter)];
-#endif
 	for (InfantryType type = InfantryType(0); type < InfantryTypes.Count(); type++) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (counter[type] > 0 && Can_Produce_Team_Member(*this, InfantryTypes[type]) && InfantryTypes[type]->Cost_Of(this) <= Available_Money()) {
-#else
 		if (counter[type] > 0 && Can_Build(InfantryTypes[type], false, false) && InfantryTypes[type]->Cost_Of(this) <= Available_Money()) {
-#endif
 			if (bestval == -1 || bestval < counter[type]) {
 				bestval = counter[type];
 				bestcount = 0;
@@ -3993,11 +4030,7 @@ int HouseClass::AI_Infantry(void)
 		}
 	}
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (Random_Double(0, 0x7FFFFFFE) < AI_Rule_Value(Rule->FillEarliestTeamProbability) / 100.0) {
-#else
 	if (Random_Double(0, 0x7FFFFFFE) < Rule->FillEarliestTeamProbability[Difficulty] / 100.0) {
-#endif
 		BuildInfantry = lasttype;
 	} else {
 		if (bestcount) {
@@ -4014,20 +4047,12 @@ int HouseClass::AI_Aircraft(void)
 	if (BuildAircraft != AIRCRAFT_NONE) return(TICKS_PER_SECOND);
 
 	int i;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	// Scratch space is reused by the single-threaded AI decision phase.
-	static std::vector<int> counter, value;
-	const int typeCount = AircraftTypes.Count();
-	counter.assign(typeCount, 0);
-	value.assign(typeCount, INT_MAX);
-#else
 	int counter[100];
 	int value[ARRAY_SIZE(counter)];
 	memset(counter, 0x00, sizeof(counter));
 	for (i = 0; i < ARRAY_SIZE(value); i++) {
 		value[i] = 0x7FFFFFFF;
 	}
-#endif
 
 	for (i = 0; i < Teams.Count(); i++) {
 		TeamClass * tptr = Teams[i];
@@ -4065,18 +4090,9 @@ int HouseClass::AI_Aircraft(void)
 	int bestcount = 0;
 	AircraftType lasttype = AIRCRAFT_NONE;
 	int lastval = 0x7FFFFFFF;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	static std::vector<AircraftType> bestlist;
-	if (bestlist.size() < static_cast<size_t>(typeCount)) bestlist.resize(typeCount);
-#else
 	AircraftType bestlist[ARRAY_SIZE(counter)];
-#endif
 	for (AircraftType type = AircraftType(0); type < AircraftTypes.Count(); type++) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (counter[type] > 0 && Can_Produce_Team_Member(*this, AircraftTypes[type]) && AircraftTypes[type]->Cost_Of(this) <= Available_Money()) {
-#else
 		if (counter[type] > 0 && Can_Build(AircraftTypes[type], false, false) && AircraftTypes[type]->Cost_Of(this) <= Available_Money()) {
-#endif
 			if (bestval == -1 || bestval < counter[type]) {
 				bestval = counter[type];
 				bestcount = 0;
@@ -4090,11 +4106,7 @@ int HouseClass::AI_Aircraft(void)
 		}
 	}
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (Random_Double(0, 0x7FFFFFFE) < AI_Rule_Value(Rule->FillEarliestTeamProbability) / 100.0) {
-#else
 	if (Random_Double(0, 0x7FFFFFFE) < Rule->FillEarliestTeamProbability[Difficulty] / 100.0) {
-#endif
 		BuildAircraft = lasttype;
 	} else {
 		if (bestcount) {
@@ -4104,6 +4116,8 @@ int HouseClass::AI_Aircraft(void)
 
 	return(TICKS_PER_SECOND);
 }
+
+#endif
 
 // FUNCTION: GAMEMD 0x004FF540
 void HouseClass::Production_Begun(TechnoClass const * product)

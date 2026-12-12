@@ -79,6 +79,7 @@
 #include "suprtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_sw.h"
+#include "game/ground_redraw.h"
 #include "shroud_blit.h"
 #endif
 #if defined(YR_X64_DX11)
@@ -746,11 +747,67 @@ void Tactical::Render_Shroud(Rect const & xpanrect, Rect const & ypanrect, Rect 
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Sprite submission may alter IsToDisplay and the caller's clip, but neither
+// determines membership of the forced static terrain/building passes.
+template<bool Terrain>
+static bool Render_Ground_Regions(Tactical & map, Rect const & xpan, Rect const & ypan, bool full)
+{
+	const int extra = full ? 1 : int(xpan.Is_Valid()) + int(ypan.Is_Valid());
+	if (map.CellRedrawCount + map.DirtyAreas.Count() + extra < 2 || (full && !TacticalRect.Is_Valid())) {
+		return false;
+	}
+
+	// Keep vector capacity between frames, never their contents. A nested draw
+	// must not disturb the outer batch; use the direct path in that case.
+	static thread_local YR::Display::GroundRedraw<Rect> batch;
+	if (batch.Active()) return false;
+
+	for (int i = 0; i < map.CellRedrawCount; ++i) {
+		Point2D pixel;
+		map.Coord_To_Pixel(Coord_Whole(Coord(map.CellRedraw[i]->Fetch_CellID())), pixel);
+		batch.Add(Rect(pixel.X - ISO_TILE_PIXEL_W / 2, pixel.Y + TacticalRect.Y, ISO_TILE_PIXEL_W, ISO_TILE_PIXEL_H));
+	}
+	for (int i = map.DirtyAreas.Count() - 1; i >= 0; --i) {
+		Rect redraw = map.DirtyAreas[i].Area;
+		redraw.Y += TacticalRect.Y;
+		redraw = Intersect(TacticalRect, redraw);
+		if (redraw.Is_Valid()) batch.Add(redraw);
+	}
+	if (full) {
+		batch.Add(TacticalRect);
+	} else {
+		if (xpan.Is_Valid()) batch.Add(xpan);
+		if (ypan.Is_Valid()) batch.Add(ypan);
+	}
+
+	LayerClass & layer = DisplayClass::Layer[LAYER_GROUND];
+	batch.Replay<Terrain>(layer.Count(), [&](int slot, Rect & bounds) {
+		ObjectClass * obj = layer[slot];
+		if constexpr (Terrain) {
+			if (obj->RTTI != RTTI_TERRAIN || obj->Is_Inactive() || static_cast<TerrainClass *>(obj)->Is_Animating()) return false;
+		} else {
+			if (obj->RTTI != RTTI_BUILDING || (static_cast<BuildingClass *>(obj)->IsFogged && !Debug_Map)) return false;
+		}
+		bounds = obj->Get_Render_Rect() + TacticalRect.Top_Left();
+		return true;
+	}, [&](int slot, Rect clip) {
+		ObjectClass * obj = layer[slot];
+		obj->Render(clip, true, false);
+		obj->IsToDisplay = false;
+	});
+	return true;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006D3870
 void Tactical::Render_Buildings(Rect const & xpanrect, Rect const & ypanrect, bool fullredraw)
 {
 #if defined(YR_X64_DX11)
 	YR::Display::SpriteBatchScope sprites(TileSurface);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Render_Ground_Regions<false>(*this, xpanrect, ypanrect, fullredraw)) return;
 #endif
 	if (CellRedrawCount > 0) {
 		for (int i = 0; i < CellRedrawCount; i++) {
@@ -800,6 +857,9 @@ void Tactical::Render_Terrain(Rect const & xpanrect, Rect const & ypanrect, bool
 #if defined(YR_X64_DX11)
 	// Static terrain objects draw into the tile layer before tile shadows and buildings.
 	YR::Display::SpriteBatchScope sprites(TileSurface);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Render_Ground_Regions<true>(*this, xpanrect, ypanrect, fullredraw)) return;
 #endif
 	if (CellRedrawCount > 0) {
 		for (int i = 0; i < CellRedrawCount; i++) {
@@ -2979,7 +3039,7 @@ void Tactical::Select_These(Rect const & rect, void (*select_callback)(ObjectCla
 			}
 
 			if (IsTypeSelecting()) {
-				Game::UICommands_TypeSelect_7327D0(obj->Class_Of()->IniName);
+				Game::UICommands_TypeSelect_7327D0(obj->Selection_Group());
 				continue;
 			}
 

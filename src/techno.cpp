@@ -5,6 +5,7 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/shroud_changes.h"
 #include "game/ares_status.h"
 #include "game/ares_operator.h"
 #endif
@@ -2128,6 +2129,11 @@ bool TechnoClass::TryAutoTargetObject(ThreatType method, int mask, Cell const & 
 
 	CellClass * cellptr = &Map[cell];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Empty cells cannot supply a target. Avoid the bridge/zone search
+	// without skipping the caller's separate wall scoring.
+	if (!cellptr->Cell_Occupier(true) && !cellptr->Cell_Occupier(false)) return false;
+#endif
 	if (zone != -1 && Map.Get_Cell_Zone(&cell, TClass->MZone, true) != zone) {
 		return(false);
 	}
@@ -2361,6 +2367,9 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 		Cell bestcell(0, 0);
 		int bestcellvalue = 0;
 		int value;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const bool score_walls = !House->Is_Human_Player() && Rule->Diff[House->Difficulty].IsWallDestroyer;
+#endif
 
 		for (int radius = 0; radius < crange; radius++) {
 			TechnoClass const * object;
@@ -2379,7 +2388,11 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 							bestval = value;
 						}
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (score_walls && bestobject == NULL) {
+#else
 					if (bestobject == NULL) {
+#endif
 						value = Evaluate_Just_Cell(newcell);
 						if (bestcellvalue < value) {
 							bestcellvalue = value;
@@ -2402,7 +2415,11 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 							bestval = value;
 						}
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (score_walls && bestobject == NULL) {
+#else
 					if (bestobject == NULL) {
+#endif
 						value = Evaluate_Just_Cell(newcell);
 						if (bestcellvalue < value) {
 							bestcellvalue = value;
@@ -2427,7 +2444,11 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 							bestval = value;
 						}
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (score_walls && bestobject == NULL) {
+#else
 					if (bestobject == NULL) {
+#endif
 						value = Evaluate_Just_Cell(newcell);
 						if (bestcellvalue < value) {
 							bestcellvalue = value;
@@ -2450,7 +2471,11 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 							bestval = value;
 						}
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (score_walls && bestobject == NULL) {
+#else
 					if (bestobject == NULL) {
+#endif
 						value = Evaluate_Just_Cell(newcell);
 						if (bestcellvalue < value) {
 							bestcellvalue = value;
@@ -3001,6 +3026,9 @@ void TechnoClass::CreateGap(void)
 						++Map[cell].GapsCoveringThisCell;
 						if (Map[cell].ShroudCounter >= 1) {
 							Map[cell].IsVisible = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							ShroudChanges::state.Changed(cell);
+#endif
 							Map[cell].IsMapped = false;
 						}
 					}
@@ -3050,6 +3078,9 @@ void TechnoClass::DestroyGap(void)
 						if (PlayerPtr->SpySatActive && Map[cell].GapsCoveringThisCell <= 0) {
 							--Map[cell].ShroudCounter;
 							if (Map[cell].ShroudCounter <= 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								ShroudChanges::state.Changed(cell);
+#endif
 								Map[cell].IsMapped = true;
 								Map[cell].IsVisible = true;
 							}

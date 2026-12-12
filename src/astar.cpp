@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/path_edges.h"
+#endif
 #include "astar.h"
 #include "_astar.h"
 #include "cell.h"
@@ -1428,7 +1431,11 @@ PathStruct * AStarClass::Find_Path(Cell const & from, Cell const & to, FootClass
 	Clear();
 
 	for (i = 0; i < ARRAY_SIZE(HierBannedEdges); i++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		HierBannedEdges[i].Reset_Active();
+#else
 		HierBannedEdges[i].Clear();
+#endif
 	}
 
 	Avoidance = avoidance;
@@ -1558,15 +1565,19 @@ bool AStarClass::Subzone_Edge_Banned(unsigned short subzone1, unsigned short sub
 	if (subzone2 < subzone1) {
 		swap(subzone1, subzone2);
 	}
-	unsigned int edge = subzone2 | (subzone1 << 16);
+	unsigned int edge = subzone2 | (static_cast<unsigned>(subzone1) << 16);
 
 	DynamicVectorClass<unsigned int> & edges = HierBannedEdges[subzone_level];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return PathEdges::Contains(edges, edge);
+#else
 	for (int i = edges.Count() - 1; i >= 0; i--) {
 		if (edges[i] == edge) {
 			return(true);
 		}
 	}
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0042CF10
@@ -1576,8 +1587,12 @@ void AStarClass::Ban_Subzone_Edge(unsigned int subzone1, unsigned int subzone2, 
 		if (subzone2 < subzone1) {
 			swap(subzone2, subzone1);
 		}
-		unsigned int edge = subzone2 | (subzone1 << 16);
+		unsigned int edge = subzone2 | (static_cast<unsigned>(subzone1) << 16);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		PathEdges::Ban(HierBannedEdges[subzone_level], edge);
+#else
 		HierBannedEdges[subzone_level].Add(edge);
+#endif
 	}
 }
 
@@ -1639,7 +1654,11 @@ int AStarClass::Test_Cell_Walk(Cell const & from, Cell const & to, FootClass con
 	Clear();
 
 	for (int i = 0; i < ARRAY_SIZE(HierBannedEdges); i++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		HierBannedEdges[i].Reset_Active();
+#else
 		HierBannedEdges[i].Clear();
+#endif
 	}
 
 	CellClass * from_ptr = &Map[from];

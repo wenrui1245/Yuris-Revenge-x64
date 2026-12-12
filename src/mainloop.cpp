@@ -61,6 +61,7 @@
 #include "geometry.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/game/frame_trace.h"
+#include "game/frame_cost.h"
 #include "game_exit.h"
 #include "game/extensions/extension_host.h"
 void Trace_Startup(char const * stage, HRESULT result);
@@ -261,6 +262,9 @@ bool __fastcall Main_Loop_End(void)
 #endif
 
 	if (PlayerWins || PlayerLoses || PlayerRestarts || PlayerAborts) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		FrameCost::Flush();
+#endif
 		++Session.Suspended;
 		Lock_Scenario_Input();
 		if (PlayerWins || PlayerLoses) {
@@ -560,6 +564,9 @@ bool Main_Loop(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Begin(Frame);
+#endif
 	if (!Session.Play) {
 		if (SpecialDialog == 0 && GameInFocus) {
 			Map.Input(input, x, y);
@@ -571,6 +578,9 @@ bool Main_Loop(void)
 				Ipx.Store_Stats();
 			}
 			Update_Fogged_Objects();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			FrameCost::Timer render_cost(FrameCost::Render);
+#endif
 			Map.Render();
 		}
 	}
@@ -648,6 +658,7 @@ bool Main_Loop(void)
 	Planning_Free_Nodes();
 	Call_Back();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Finish();
 	GameTrace::Capture_Frame();
 #endif
 

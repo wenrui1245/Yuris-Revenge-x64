@@ -5,6 +5,7 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/shroud_changes.h"
 #include "game/ares_firestorm.h"
 #endif
 #include "rect.h"
@@ -366,6 +367,9 @@ void MapClass::Init_Clear(void)
 // FUNCTION: GAMEMD 0x00565AA0
 void MapClass::Alloc_Cells(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ShroudChanges::state.Invalidate();
+#endif
 	new (&Array) VectorClass<CellClass *>;
 	Array.Resize(Size);
 
@@ -377,6 +381,9 @@ void MapClass::Alloc_Cells(void)
 // FUNCTION: GAMEMD 0x00565B00
 void MapClass::Free_Cells(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ShroudChanges::state.Invalidate();
+#endif
 	int i;
 
 	for (i = 0; i < Array.Length(); i++) {
@@ -407,6 +414,9 @@ void MapClass::Free_Cells(void)
 // FUNCTION: GAMEMD 0x00565BC0
 void MapClass::Init_Cells(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ShroudChanges::state.Invalidate();
+#endif
 	TotalValue = 0;
 	for (int y = 0; y < MAP_CELL_H; y++) {
 		for (int x = 0; x < MAP_CELL_W; x++) {
@@ -421,6 +431,9 @@ void MapClass::Init_Cells(void)
 // FUNCTION: GAMEMD 0x00565C10
 void MapClass::Set_Map_Dimensions(Rect const & rect, bool reset_cells, int cell_height, bool refresh_map)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ShroudChanges::state.Invalidate();
+#endif
 	int i = 0;
 
 	int w = PlayRect.Width;
@@ -735,7 +748,11 @@ void MapClass::RevealArea1(Coord * xcoord, int sightrange, HouseClass * house, b
 
 	if (house != NULL && PlayerPtr != NULL) {
 		if (house != PlayerPtr) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (house->RadarSpied & PlayerPtr->Spy_Mask()) {
+#else
 			if ((house->RadarSpied & (1 << PlayerPtr->Class->House)) != 0) {
+#endif
 				house = PlayerPtr;
 			}
 		}
@@ -833,7 +850,11 @@ void MapClass::RevealArea2(Coord * xcoord, int sightrange, HouseClass * house, b
 
 	if (house != NULL && PlayerPtr != NULL) {
 		if (house != PlayerPtr) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (house->RadarSpied & PlayerPtr->Spy_Mask()) {
+#else
 			if ((house->RadarSpied & (1 << PlayerPtr->Class->House)) != 0) {
+#endif
 				house = PlayerPtr;
 			}
 		}
@@ -941,6 +962,9 @@ void MapClass::Shroud_Gap_Area(Coord const & coord, int radius)
 				Cell cell = center + Cell(dx, dy);
 				if (Map[cell].ShroudCounter == 0) {
 					Map[cell].ShroudCounter = 1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					ShroudChanges::state.Changed(cell);
+#endif
 					Map[cell].IsMapped = false;
 					Map[cell].IsVisible = false;
 				}
@@ -964,6 +988,9 @@ void MapClass::Unshroud_Gap_Area(Coord const & coord, int radius)
 				Map[cell].ShroudCounter = 0;
 				Map[cell].GapsCoveringThisCell = 0;
 				Map[cell].IsVisible = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				ShroudChanges::state.Changed(cell);
+#endif
 				Map[cell].IsMapped = true;
 			}
 		}
@@ -5773,6 +5800,9 @@ Cell MapClass::Pick_Random_Location(void) const
 // FUNCTION: GAMEMD 0x00577AB0
 void MapClass::Reshroud(HouseClass * house)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ShroudChanges::state.Invalidate();
+#endif
 	if (house != NULL) {
 		Houses[house->HeapID]->MapIsClear = false;
 	}
@@ -5803,6 +5833,9 @@ void MapClass::Reshroud(HouseClass * house)
 // FUNCTION: GAMEMD 0x00577BB0
 void MapClass::Shroud_The_Map(HouseClass * house)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ShroudChanges::state.Invalidate();
+#endif
 	if (house != NULL) {
 		Houses[house->HeapID]->MapIsClear = false;
 	}
@@ -5861,6 +5894,9 @@ void MapClass::FUN_00577C90(HouseClass * house)
 // FUNCTION: GAMEMD 0x00577D90
 void MapClass::Reveal(HouseClass * house)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ShroudChanges::state.Invalidate();
+#endif
 	if (house != NULL) {
 		Houses[house->HeapID]->MapIsClear = true;
 	}
@@ -5911,6 +5947,9 @@ void MapClass::Reveal(HouseClass * house)
 // FUNCTION: GAMEMD 0x00577F30
 void MapClass::Reveal_The_Map(HouseClass * house)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ShroudChanges::state.Invalidate();
+#endif
 	if (house != NULL) {
 		Houses[house->HeapID]->MapIsClear = true;
 	}
@@ -5949,6 +5988,59 @@ int MapClass::Get_Height_GL(Coord const & coord)
 // FUNCTION: GAMEMD 0x00578100
 void MapClass::FUN_00578100(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	static_assert(MAP_CELL_W == 512 && MAP_CELL_H == 512);
+	auto& updates = ShroudChanges::state;
+	if (!updates.ready) {
+		// The valid diamond comes from the actual map iterator, not radar
+		// bounds. Include every cell on initial load and after a full reset.
+		updates.BeginMap();
+		Reset_Iterator();
+		for (auto* item = Iterate(); item; item = Iterate()) {
+			const int x = item->CellID.X, y = item->CellID.Y;
+			if (unsigned(x) >= MAP_CELL_W || unsigned(y) >= MAP_CELL_H ||
+				Array[x + y * MAP_CELL_W] != item) {
+				// A partial load or an inconsistent map must never supply
+				// unchecked indices to the incremental lookup.
+				updates.Invalidate();
+				break;
+			}
+			updates.Include(x, y, item->IsToShroud);
+		}
+	}
+	if (updates.ready) {
+		updates.ForEach(updates.pending, [&](int x, int y) {
+			CellClass* cellptr = Array[x + y * MAP_CELL_W];
+			if (cellptr->IsToShroud) {
+				updates.Changed(cellptr->CellID);
+				cellptr->IsMapped = false;
+				cellptr->IsVisible = false;
+				cellptr->IsFogMapped = false;
+				cellptr->IsFogVisible = false;
+				cellptr->IsToShroud = false;
+				cellptr->VisibilityChanged = true;
+				TacticalMap->Flag_Cell(*cellptr);
+				if (cellptr->ShadowFrame == -2) {
+					Map.Reveal_Nearby_Technos(cellptr, PlayerPtr, true);
+				}
+			}
+		});
+		updates.ForEach(updates.shadow, [&](int x, int y) {
+			CellClass* cellptr = Array[x + y * MAP_CELL_W];
+			Cell cell = cellptr->CellID;
+			char frame = TacticalMap->Cell_Shadow(cell, false);
+			if (frame != cellptr->ShadowFrame) {
+				cellptr->ShadowFrame = frame;
+				cellptr->VisibilityChanged = true;
+				TacticalMap->Flag_Cell(*cellptr);
+				if (cellptr->ShadowFrame == -2) {
+					Map.Reveal_Nearby_Technos(cellptr, PlayerPtr, true);
+				}
+			}
+		});
+		return;
+	}
+#endif
 	Reset_Iterator();
 	CellClass * cellptr = Iterate();
 	while (cellptr != NULL) {

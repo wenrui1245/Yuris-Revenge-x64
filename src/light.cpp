@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/light_grid.h"
+#endif
 #include "geometry.h"
 #include "light.h"
 #include "_map.h"
@@ -62,6 +65,20 @@ DynamicVectorClass<LightSourceClass::PendingCellClass *> LightSourceClass::Pendi
 
 bool LightSourceClass::Recalc = true;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static_assert(MAP_CELL_W == 512 && MAP_CELL_H == 512 && CELL_LEPTON == 256);
+LocalLighting::Grid<LightSourceClass> LocalLighting::Active;
+namespace {
+struct LightingBatch {
+	std::vector<LightSourceClass::PendingCellClass> cells;
+	int index = 0;
+	int remaining = 0;
+	bool ready = false;
+};
+LightingBatch batch;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00554760
 LightSourceClass::LightSourceClass(Coord coord, int visibility, int intensity, int red, int green, int blue) :
 	BASECLASS(),
@@ -113,13 +130,20 @@ void LightSourceClass::Reset(void)
 
 	while (LightSources.Count() != 0) {
 		delete LightSources[0];
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
+		// On x64 the destructor already removes this light from LightSources.
 		LightSources.Delete_Index(0);
+#endif
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	batch = LightingBatch{};
+#else
 	while (PendingCells.Count() != 0) {
 		delete PendingCells[0];
 		PendingCells.Delete_Index(0);
 	}
+#endif
 
 	Recalc = true;
 }
@@ -129,6 +153,9 @@ void LightSourceClass::Enable(bool defer)
 {
 	if (!IsEnabled) {
 		IsEnabled = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		LocalLighting::Active.Add(this);
+#endif
 		Recalculate_Affected_Cells(defer);
 	}
 }
@@ -138,6 +165,9 @@ void LightSourceClass::Disable(bool defer)
 {
 	if (IsEnabled) {
 		IsEnabled = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		LocalLighting::Active.Remove(this);
+#endif
 		Recalculate_Affected_Cells(defer);
 	}
 }
@@ -145,7 +175,11 @@ void LightSourceClass::Disable(bool defer)
 // FUNCTION: GAMEMD 0x00554AA0
 void LightSourceClass::ChangeLevels(int intensity, int red, int green, int blue, bool defer)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (LocalLighting::Changed(*this, intensity, red, green, blue)) {
+#else
 	if (Intensity != intensity || RedTint != red || RedTint != blue) {
+#endif
 		Intensity = intensity;
 		RedTint = red;
 		GreenTint = green;
@@ -160,7 +194,11 @@ void LightSourceClass::ChangeLevels(int intensity, int red, int green, int blue,
 void LightSourceClass::Recalculate_Affected_Cells(bool defer)
 {
 	if (Recalc && Options.DetailLevel >= DetailLevel) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (defer && !batch.cells.empty()) {
+#else
 		if (defer && PendingCells.Count() != 0) {
+#endif
 			LightSourceClass::Process_Lighting(0, true);
 		}
 
@@ -178,7 +216,11 @@ void LightSourceClass::Recalculate_Affected_Cells(bool defer)
 
 					if (int(fastmath::sqrt(dist)) <= Visibility) {
 						if (defer) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							batch.cells.emplace_back(test_cell);
+#else
 							PendingCells.Add(new PendingCellClass(test_cell));
+#endif
 						} else {
 							Map[test_cell].Init_Drawer();
 						}
@@ -200,15 +242,23 @@ void LightSourceClass::Process_Lighting(int time_budget_ms, bool force)
 
 	static unsigned _update_interval = 50;
 	static unsigned _last_update_frame = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto& _pending_index = batch.index;
+	auto& _pending_remaining = batch.remaining;
+	auto& _commit_ready = batch.ready;
+	const int pending_count = static_cast<int>(batch.cells.size());
+#else
 	static int _pending_index = 0;
 	static int _pending_remaining = 0;
 	static bool _commit_ready = false;
+	const int pending_count = PendingCells.Count();
+#endif
 
 	_update_frames++;
 
-	if (PendingCells.Count() && !_commit_ready) {
+	if (pending_count && !_commit_ready) {
 		if (_pending_index <= 0) {
-			_pending_remaining = PendingCells.Count();
+			_pending_remaining = pending_count;
 			_pending_index = _pending_remaining - 1;
 		}
 		for (; _pending_index >= 0; _pending_index--) {
@@ -218,18 +268,23 @@ void LightSourceClass::Process_Lighting(int time_budget_ms, bool force)
 				}
 			}
 
-			if (PendingCells[_pending_index]->Converter != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			PendingCellClass * pending = &batch.cells[_pending_index];
+#else
+			PendingCellClass * pending = PendingCells[_pending_index];
+#endif
+			if (pending->Converter != NULL) {
 				_pending_remaining--;
 			} else {
 				LightConvertClass * drawer;
 				int intensity, ambient, brightness, tile_brightness, alt_brightness;
-				Map[PendingCells[_pending_index]->CellID].Pick_Drawer(drawer, intensity, ambient, brightness, tile_brightness, alt_brightness);
-				PendingCells[_pending_index]->Converter = drawer;
-				PendingCells[_pending_index]->Intensity = intensity;
-				PendingCells[_pending_index]->Ambient = ambient;
-				PendingCells[_pending_index]->Brightness = brightness;
-				PendingCells[_pending_index]->TileBrightness = tile_brightness;
-				PendingCells[_pending_index]->AltBrightness = alt_brightness;
+				Map[pending->CellID].Pick_Drawer(drawer, intensity, ambient, brightness, tile_brightness, alt_brightness);
+				pending->Converter = drawer;
+				pending->Intensity = intensity;
+				pending->Ambient = ambient;
+				pending->Brightness = brightness;
+				pending->TileBrightness = tile_brightness;
+				pending->AltBrightness = alt_brightness;
 				_pending_remaining--;
 			}
 		}
@@ -242,12 +297,22 @@ void LightSourceClass::Process_Lighting(int time_budget_ms, bool force)
 
 	if (_commit_ready) {
 		if (force || time_left >= time_budget_ms - 1) {
-			for (int i = 0; i < PendingCells.Count(); i++) {
+			for (int i = 0; i < pending_count; i++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				PendingCellClass * pending = &batch.cells[i];
+#else
 				PendingCellClass * pending = PendingCells[i];
+#endif
 				Map[pending->CellID].Init_Drawer(pending->Converter, pending->Intensity, pending->Ambient, pending->Brightness, pending->TileBrightness, pending->AltBrightness);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 				delete pending;
+#endif
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			batch.cells.clear();
+#else
 			PendingCells.Clear();
+#endif
 			_commit_ready = false;
 			Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
 		}
@@ -279,12 +344,20 @@ HRESULT STDMETHODCALLTYPE LightSourceClass::GetClassID(CLSID * retval)
 // FUNCTION: GAMEMD 0x005550C0
 HRESULT STDMETHODCALLTYPE LightSourceClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A failed native read leaves the existing object untouched. Remove
+	// using its old bounds before a successful read can overwrite them.
+	if (IsEnabled) LocalLighting::Active.Remove(this);
+#endif
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
 		new (this) LightSourceClass(NoInitClass());
 
 		result = S_OK;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (IsEnabled) LocalLighting::Active.Add(this);
+#endif
 	return(result);
 }
 

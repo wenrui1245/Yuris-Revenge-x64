@@ -14,6 +14,8 @@ extern int WestwoodOnline_GameID;
 #include "scenario.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/building_index.h"
+#include "game/frame_cost.h"
+void Clear_Anim_Attachments();
 #endif
 #include "_bench.h"
 #include "_keyboar.h"
@@ -1035,6 +1037,7 @@ void __fastcall Init_Campaigns(void);
 void Clear_Scenario(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Flush();
 	BuildingIndex::Clear();
 	AresBounty::Clear();
 #endif
@@ -1059,6 +1062,9 @@ void Clear_Scenario(void)
 		}
 	}
 	Delete_All_Objects();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Clear_Anim_Attachments();
+#endif
 	for (index = 0; index < IsometricTileTypes.Count(); index++) {
 		AbstractTypes.Add(IsometricTileTypes[index]);
 	}

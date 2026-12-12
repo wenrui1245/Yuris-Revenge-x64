@@ -5,6 +5,7 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/shroud_changes.h"
 #include <vector>
 #endif
 #include "rect.h"
@@ -661,6 +662,9 @@ bool DisplayClass::Map_Cell(Cell const & cell, HouseClass * house)
 	cellptr->IsToFog = false;
 
 	cellptr->IsFogMapped = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!cellptr->IsMapped) ShroudChanges::state.Changed(cell);
+#endif
 	cellptr->IsMapped = true;
 
 	signed char sframe = TacticalMap->Cell_Shadow(cell, false);
@@ -790,6 +794,9 @@ bool DisplayClass::RevealFogShroud(Cell const & cell, HouseClass * house, bool i
 		cellptr->ShadowFrame = sframe;
 	}
 	if (cellptr->ShadowFrame == -1) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!cellptr->IsMapped && !cellptr->IsVisible) ShroudChanges::state.Changed(cell);
+#endif
 		cellptr->IsVisible = true;
 	}
 
@@ -897,6 +904,9 @@ bool DisplayClass::Shadow_Map_Cell(Cell const & cell, HouseClass * house)
 	bool changed = !cellptr->IsMapped;
 	bool newlymapped = changed;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!cellptr->IsMapped) ShroudChanges::state.Changed(cell);
+#endif
 	cellptr->IsMapped = true;
 
 	signed char sframe = TacticalMap->Cell_Shadow(cell, false);
@@ -2327,6 +2337,9 @@ void DisplayClass::Encroach_Shadow(void)
 			CellClass * cellptr = &(*this)[c];
 			if (cellptr->IsVisible || !cellptr->IsMapped) continue;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			ShroudChanges::state.Pending(cell);
+#endif
 			cellptr->IsToShroud = true;
 		}
 	}
@@ -2420,6 +2433,9 @@ void DisplayClass::Shroud_Cell(Cell const & cell)
 
 	CellClass * cellptr = &(*this)[cell];
 	if (cellptr->IsMapped) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ShroudChanges::state.Changed(cell);
+#endif
 		cellptr->IsMapped = false;
 		cellptr->IsVisible = false;
 		TacticalMap->Flag_Cell(*cellptr);

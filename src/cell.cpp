@@ -6,6 +6,8 @@
 #define INCLUDE_COM
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/shroud_changes.h"
+#include "game/light_grid.h"
 #include <climits>
 #include <cstdint>
 #endif
@@ -3041,6 +3043,7 @@ bool CellClass::Can_Tiberium_Germinate(TiberiumClass const * tiberium) const
 HRESULT STDMETHODCALLTYPE CellClass::Load(IStream * stream)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ShroudChanges::state.Invalidate();
 	FOGGED_OBJECT_LIST * const previous_fogged_objects = FoggedObjects;
 #endif
 	HRESULT result = BASECLASS::Load(stream);
@@ -3351,10 +3354,16 @@ void CellClass::Init_Light(int & intensity, int & ambient, int & brightness, int
 		blue_tint = NORMAL_LIGHT * Scen->NormalLighting.BlueTint / 100;
 		ambient = 0;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const Coord cc = CellID.As_Coord();
+		LocalLighting::Active.ForEach(cc.X, cc.Y, [&](LightSourceClass const* light) {
+			if (Options.DetailLevel >= light->DetailLevel && light->Visibility != 0) {
+#else
 		for (int i = 0; i < LightSources.Count(); i++) {
 			LightSourceClass * light = LightSources[i];
 			if (light->Is_Enabled() && Options.DetailLevel >= light->DetailLevel) {
 				Coord cc = Cell_Coord();
+#endif
 				unsigned int dx = cc.X - ((Coord)light->Position).X;
 				unsigned int dy = cc.Y - ((Coord)light->Position).Y;
 				unsigned int visibility = light->Visibility;
@@ -3373,7 +3382,11 @@ void CellClass::Init_Light(int & intensity, int & ambient, int & brightness, int
 					}
 				}
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		});
+#else
 		}
+#endif
 
 		brightness += ambient;
 		alt_brightness = brightness;
@@ -4423,6 +4436,9 @@ void CellClass::ReduceShroudCounter(void)
 	if (!IsVisible) {
 reveal:
 		if (ShroudCounter <= 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!IsMapped || !IsVisible) ShroudChanges::state.Changed(CellID);
+#endif
 			IsMapped = true;
 			IsVisible = true;
 		}
@@ -4447,6 +4463,9 @@ void CellClass::IncreaseShroudCounter(void)
 		ShroudCounter = GapsCoveringThisCell;
 	}
 	if (old <= 0 && ShroudCounter > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ShroudChanges::state.Pending(CellID);
+#endif
 		IsToShroud = true;
 	}
 }
@@ -4454,9 +4473,15 @@ void CellClass::IncreaseShroudCounter(void)
 // FUNCTION: GAMEMD 0x004876F0
 void CellClass::Unshroud(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!IsMapped || !IsVisible) ShroudChanges::state.Changed(CellID);
+#endif
 	IsMapped = true;
 	IsVisible = true;
 	if (ShroudCounter > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ShroudChanges::state.Pending(CellID);
+#endif
 		IsToShroud = true;
 	}
 }

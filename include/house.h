@@ -749,9 +749,15 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 	private:
 		void Silo_Redraw_Check(int oldtib, int oldcap);
 		int AI_Building(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		struct ProductionDemand;
+		void AI_Mobile(bool checkHarvester);
+		int AI_Unit(ProductionDemand & demand);
+#else
 		int AI_Unit(void);
 		int AI_Infantry(void);
 		int AI_Aircraft(void);
+#endif
 
 		unsigned Allies;
 

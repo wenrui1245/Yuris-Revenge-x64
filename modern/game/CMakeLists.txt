@@ -21,6 +21,7 @@ list(REMOVE_ITEM game_sources
 add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     ${game_sources}
     building_index.cpp
+    frame_cost.cpp
     ares_defence.cpp
     ares_sw.cpp
     ares_triggers.cpp
@@ -85,6 +86,12 @@ target_link_libraries(yr_game_x64 PRIVATE yr_modern_core
     d3d11 dxgi d3dcompiler)
 
 if(BUILD_TESTING)
+    foreach(check IN ITEMS light_grid ground_redraw anim_attachment team_production performance)
+        add_executable(yr_${check}_check ${check}_check.cpp)
+        target_compile_features(yr_${check}_check PRIVATE cxx_std_20)
+        add_test(NAME yr_${check}_check COMMAND yr_${check}_check)
+    endforeach()
+    target_sources(yr_performance_check PRIVATE frame_cost.cpp)
     foreach(extension IN ITEMS sample short_table rejected_start)
         add_library(yr_extension_${extension} MODULE extensions/extension_sample.cpp)
         target_compile_features(yr_extension_${extension} PRIVATE cxx_std_20)

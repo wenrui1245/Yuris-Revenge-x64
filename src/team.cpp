@@ -8,6 +8,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_status.h"
 #include "game/ares_operator.h"
+#include "game/team_production.h"
 #endif
 #include "geometry.h"
 #include "cast.h"
@@ -352,9 +353,20 @@ void TeamClass::AI(void)
 	}
 
 	if ((!IsMoving || (!IsFullStrength && Class->IsReinforcable)) && (!House->Is_Human_Player() || !IsHasBeen)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		TeamProduction::RecruitPass pass;
+#endif
 		for (int index = 0; index < Class->TaskForce->ClassCount; index++) {
 			if (Quantity[index] < Class->TaskForce->Members[index].Quantity) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				using Pass = TeamProduction::RecruitPass;
+				const auto kind = Class->TaskForce->Members[index].Class->RTTI;
+				const auto category = kind == RTTI_INFANTRYTYPE || kind == RTTI_INFANTRY ? Pass::Soldiers :
+					kind == RTTI_AIRCRAFTTYPE || kind == RTTI_AIRCRAFT ? Pass::Planes : Pass::ExactType;
+				pass.Try(category, [&] { return Recruit(index); });
+#else
 				Recruit(index);
+#endif
 			}
 		}
 	}
@@ -867,6 +879,10 @@ int TeamClass::Recruit(int typeindex)
 
 					for (int index = 0; index < Infantry.Count(); index++) {
 						InfantryClass * infantry = Infantry[index];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						// Infantry and aircraft can fill other rows. Only vehicles filter by exact type.
+						if (infantry->House != House || infantry->Team == this) continue;
+#endif
 						if (group == -2 || infantry->Group == group || Class->IsRecruiter) {
 							int d = infantry->Relative_Distance(center);
 
@@ -897,6 +913,9 @@ int TeamClass::Recruit(int typeindex)
 
 					for (int index = 0; index < Aircraft.Count(); index++) {
 						AircraftClass * aircraft = Aircraft[index];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (aircraft->House != House || aircraft->Team == this) continue;
+#endif
 						if (group == -2 || aircraft->Group == group || Class->IsRecruiter) {
 							int d = aircraft->Relative_Distance(center);
 
@@ -927,6 +946,9 @@ int TeamClass::Recruit(int typeindex)
 
 					for (int index = 0; index < Units.Count(); index++) {
 						UnitClass * unit = Units[index];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (unit->House != House || unit->Team == this || unit->Class != Class->TaskForce->Members[typeindex].Class) continue;
+#endif
 						if (group == -2 || unit->Group == group || Class->IsRecruiter) {
 							int d = unit->Relative_Distance(center);
 

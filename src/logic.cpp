@@ -48,6 +48,9 @@
 
 #include <math.h>
 #include "geometry.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/frame_cost.h"
+#endif
 
 ULONG COMRefCount;
 
@@ -134,6 +137,9 @@ void LogicClass::AI(void)
 {
 	int index;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Timer logic_cost(FrameCost::Logic);
+#endif
 	FramesThisSecond++;
 
 	for (LogicTriggerID = 0; LogicTriggerID < LogicTags.Count(); LogicTriggerID++) {
@@ -179,6 +185,9 @@ void LogicClass::AI(void)
 	}
 
 	if (Frame % 120 == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		FrameCost::Timer shroud_cost(FrameCost::Shroud);
+#endif
 		Map.FUN_00578100();
 	}
 
@@ -217,15 +226,30 @@ void LogicClass::AI(void)
 	BombListInstance.Update();
 	KamikazeInstance.Update();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Timer team_cost(FrameCost::Teams);
+	// Snapshot first: TeamClass::AI can mutate Teams. Small games stay on the stack.
+	TeamClass* local[128];
+	const int count = Teams.Count();
+	DynamicVectorClass<TeamClass *> teams(count, count <= 128 ? local : nullptr);
+	if (count) {
+		memcpy(&teams[0], &Teams[0], sizeof(TeamClass*) * count);
+		teams.Set_Active(count);
+	}
+#else
 	DynamicVectorClass<TeamClass *> teams;
 	for (index = 0; index < Teams.Count(); index++) {
 		teams.Add(Teams[index]);
 	}
+#endif
 
 	for (index = 0; index < teams.Count(); index++) {
 		teams[index]->AI();
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	team_cost.Stop();
+#endif
 	for (index = DiskLasers.Count() - 1; index >= 0; index--) {
 		DiskLasers[index]->AI();
 	}
@@ -238,7 +262,14 @@ void LogicClass::AI(void)
 		RadSites[index]->AI();
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Timer lighting_cost(FrameCost::Lighting);
+#endif
 	LightSourceClass::Process_Lighting(6);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	lighting_cost.Stop();
+	FrameCost::Timer object_cost(FrameCost::Objects);
+#endif
 	EMPulseClass::Update_All();
 
 	for (index = 0; index < Count(); index++) {
@@ -251,6 +282,9 @@ void LogicClass::AI(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	object_cost.Stop();
+#endif
 	IonBlastClass::Update_All();
 	AlphaShapeClass::Update_All();
 
@@ -262,6 +296,9 @@ void LogicClass::AI(void)
 		Factories[index]->AI();
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FrameCost::Timer house_cost(FrameCost::Houses);
+#endif
 	for (HousesType house = HOUSE_FIRST; house < Houses.Count(); house++) {
 		HouseClass * hptr = Houses[house];
 		if (hptr) {
@@ -269,6 +306,9 @@ void LogicClass::AI(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	house_cost.Stop();
+#endif
 	if (Map.Object_To_Follow() != NULL) {
 		TacticalMap->Set_Tactical_Position(Coord(Map.Object_To_Follow()->Position));
 	}

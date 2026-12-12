@@ -5,6 +5,9 @@
 
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/shroud_changes.h"
+#endif
 #include "geometry.h"
 #include "mouse.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -243,6 +246,9 @@ static HRESULT Read_Cell(IStream * stream, Cell & cell)
 // FUNCTION: GAMEMD 0x005BDF70
 HRESULT MouseClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ShroudChanges::state.Invalidate();
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	AresSW::ResetHover();
 	MiniBlocked = false;

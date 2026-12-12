@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/anim_attachment.h"
+#endif
 #include "anim.h"
 #include "_bench.h"
 #include "_convert.h"
@@ -83,6 +86,15 @@ inline AnimClass::AnimClass(NoInitClass const & x) : BASECLASS(x), Animation(x),
 // SYNTHETIC: GAMEMD 0x00421C90 SYMBOL
 // _$E2
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static AnimAttachmentIndex<ObjectClass, AnimClass> AnimAttachments;
+
+void Clear_Anim_Attachments()
+{
+	AnimAttachments.Clear();
+}
+
+#endif
 extern DynamicVectorClass<AnimClass *> MoveFlashes;
 namespace Game { extern bool bDirect3DIsUseable; }
 void __fastcall Set_Palette(PaletteClass const & palette, int rate, void (* callback)(void));
@@ -332,15 +344,22 @@ AnimClass::~AnimClass(void)
 		if (OwnerObject != NULL) {
 			ObjectClass * to = OwnerObject;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!AnimAttachments.HasOther(this, Anims)) {
+#else
 			int index;
 			for (index = 0; index < Anims.Count(); index++) {
 				if (Anims[index] != this && Anims[index]->OwnerObject == OwnerObject) break;
 			}
 
 			if (index == Anims.Count()) {
+#endif
 				to->Fire_Out();
 				to->IsAnimAttached = false;
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			AnimAttachments.Remove(this);
+#endif
 			OwnerObject = NULL;
 		}
 		AnimClass::Limbo();
@@ -357,6 +376,9 @@ AnimClass::~AnimClass(void)
 	StartSoundAudioController.FUN_00405C00();
 	StopSoundAudioController.FUN_00405C00();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AnimAttachments.Remove(this);
+#endif
 	OwnerObject = NULL;
 	Type = NULL;
 
@@ -386,6 +408,9 @@ AnimType Anim_From_Name(char const * name)
 void Shorten_Attached_Anims(ObjectClass * obj)
 {
 	if (obj != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AnimAttachments.Shorten(obj, Anims);
+#else
 		for (int index = 0; index < Anims.Count(); index++) {
 			AnimClass * anim = Anims[index];
 
@@ -393,6 +418,7 @@ void Shorten_Attached_Anims(ObjectClass * obj)
 				anim->RemainingIterations = 0;
 			}
 		}
+#endif
 	}
 }
 
@@ -1007,17 +1033,24 @@ void AnimClass::Attach_To(ObjectClass * owner)
 			Map.Remove(this);
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!AnimAttachments.HasOther(this, Anims)) {
+#else
 		int index;
 		for (index = 0; index < Anims.Count(); index++) {
 			if (Anims[index] != this && Anims[index]->OwnerObject == OwnerObject) break;
 		}
 
 		if (index == Anims.Count()) {
+#endif
 			to->Fire_Out();
 			to->IsAnimAttached = false;
 		}
 
 		Coord center = Center_Coord();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AnimAttachments.Remove(this);
+#endif
 		OwnerObject = NULL;
 
 		Set_Coord(center);
@@ -1033,6 +1066,9 @@ void AnimClass::Attach_To(ObjectClass * owner)
 	Map.Remove(this);
 	owner->IsAnimAttached = true;
 	OwnerObject = owner;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AnimAttachments.Add(this);
+#endif
 	Set_Coord(center - owner->Center_Coord());
 	Map.Submit(this);
 }
@@ -1173,6 +1209,9 @@ void AnimClass::Detach(AbstractClass const * target, bool all)
 	if (OwnerObject == target && target != NULL) {
 		Map.Remove(this);
 		OwnerObject->AnimPointerExpired(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AnimAttachments.Remove(this);
+#endif
 		OwnerObject = NULL;
 		UnableToContinue = true;
 		Mark(MARK_UP);
@@ -1217,6 +1256,9 @@ HRESULT STDMETHODCALLTYPE AnimClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AnimAttachments.BeginLoad();
+#endif
 		new (this) AnimClass(NoInitClass());
 		StartSoundAudioController.Init();
 		StopSoundAudioController.Init();
@@ -1537,8 +1579,14 @@ bool AnimClass::Is_Valid_Flaming_Guy_Cell(Cell const & cell)
 // FUNCTION: GAMEMD 0x004261D0
 void AnimClass::Post_Load_Game(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AnimAttachments.Clear();
+#endif
 	for (int i = 0; i < Anims.Count(); i++) {
 		AnimClass * anim = Anims[i];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AnimAttachments.Add(anim);
+#endif
 		if (anim->Type->IsAnimatedTiberium) {
 			CellClass * cptr = &Map[anim->Get_Coord()];
 			TiberiumType tib = cptr->Tiberium_Type_Here();

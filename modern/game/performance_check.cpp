@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 ra2-decomp contributors
+#include "frame_cost.h"
+#include "path_edges.h"
+#include "shroud_changes.h"
+#include <cstdio>
+#include <vector>
+#include <algorithm>
+#include <windows.h>
+#include <string>
+
+#define CHECK(expr) do { if (!(expr)) { std::fprintf(stderr, "failed line %d: %s\n", __LINE__, #expr); return 1; } } while (false)
+struct Edges : std::vector<unsigned> {
+    int Count() const { return int(size()); }
+    void Insert(int index, unsigned edge) { insert(begin() + index, edge); }
+};
+struct XY { int X, Y; };
+int main() {
+    using namespace FrameCost;
+    CHECK(Group(0) == 2 && Group(8) == 1 && Group(119) == 0 && Group(120) == 2);
+    Distribution d;
+    for (unsigned i = 1; i <= 100; ++i) d.Record(i * 100);
+    CHECK(d.Percentile(95) == 9500 && d.Percentile(99) == 9900);
+    d.Record(123456);
+    CHECK(d.worst == 123456 && d.Percentile(100) == 100000);
+    Edges edges;
+    for (unsigned edge : {5u,1u,8u,0xffffffffu,1u,0u,8u}) PathEdges::Ban(edges, edge);
+    CHECK(edges.size() == 5 && std::is_sorted(edges.begin(), edges.end()));
+    CHECK(PathEdges::Contains(edges, 0xffffffffu) && !PathEdges::Contains(edges, 7));
+    edges.clear();
+    CHECK(!PathEdges::Contains(edges, 0u));
+
+    auto& s = ShroudChanges::state;
+    s.BeginMap();
+    for (int y = 0; y < 512; ++y)
+        for (int x = 0; x < 512; ++x) s.Include(x,y,x == y);
+    int count = 0;
+    s.ForEach(s.pending,[&](int x, int y) { count += x == y; });
+    CHECK(count == 512);
+    std::vector<unsigned> actual;
+    auto collect = [&](int x, int y) { actual.push_back(s.Key(x,y)); };
+    s.ForEach(s.shadow,collect);
+    CHECK(actual.size() == 512*512 && std::is_sorted(actual.begin(), actual.end()));
+    actual.clear();
+    s.ForEach(s.shadow,collect);
+    CHECK(actual.empty());
+    for (int i = 0; i < 10; ++i) s.Changed(XY{63,65});
+    s.Changed(XY{511,511});
+    s.Changed(XY{0,0});
+    s.ForEach(s.shadow,collect);
+    CHECK(actual.size() == 17 && std::is_sorted(actual.begin(), actual.end()));
+    s.Pending(XY{63,65});
+    actual.clear();
+    s.ForEach(s.pending,[&](int x,int y) {
+        collect(x,y);
+        if (x == 63) {
+            s.Pending(XY{62,66});
+            s.Pending(XY{64,64});
+            s.Pending(XY{511,511});
+        }
+    });
+    CHECK(actual.size() == 3 && actual.back() == s.Key(511,511));
+    actual.clear();
+    s.ForEach(s.pending,collect);
+    CHECK(actual.size() == 1 && actual.front() == s.Key(62,66));
+    s.Pending(XY{63,65});
+    s.Invalidate();
+    s.BeginMap();
+    s.Include(1,1,false);
+    actual.clear();
+    s.ForEach(s.pending,collect);
+    s.Changed(XY{1,1});
+    s.ForEach(s.shadow,collect);
+    CHECK(actual.size() == 1 && actual[0] == s.Key(1,1));
+    // Compare changing visibility with a complete eight-neighbour sweep.
+    constexpr int side = 64;
+    bool mapped[side][side]{};
+    int last[side][side]{};
+    auto frame = [&](int x, int y) {
+        if (!mapped[x][y]) return -2;
+        int result = 0;
+        for (int i = x-1; i <= x+1; ++i) for (int j = y-1; j <= y+1; ++j)
+            result = result * 2 + (unsigned(i) < side && unsigned(j) < side && mapped[i][j]);
+        return result;
+    };
+    s.BeginMap();
+    for (int x=0; x<side; ++x) for (int y=0; y<side; ++y) s.Include(x,y,false);
+    unsigned seed = 371;
+    auto next = [&] { seed = seed * 1664525u + 1013904223u; return int(seed >> 26); };
+    unsigned visits = 0;
+    for (int tick = 0; tick < 100; ++tick) {
+        for (int change = 0; change < 20; ++change) {
+            int x = next(), y = next();
+            if (change % 3) { mapped[x][y] = true; s.Changed(XY{x,y}); }
+            else s.Pending(XY{x,y});
+        }
+        s.ForEach(s.pending, [&](int x,int y) { mapped[x][y] = false; s.Changed(XY{x,y}); });
+        s.ForEach(s.shadow, [&](int x,int y) { last[x][y] = frame(x,y); ++visits; });
+        for (int x=0; x<side; ++x) for (int y=0; y<side; ++y) CHECK(last[x][y] == frame(x,y));
+    }
+    std::printf("shroud visits %u / %d, index %zu bytes\n", visits, 100*side*side, sizeof(s));
+    CHECK(visits < 25000);
+    wchar_t dir[MAX_PATH], file[MAX_PATH];
+    CHECK(GetTempPathW(MAX_PATH, dir) && GetTempFileNameW(dir, L"yrc", 0, file));
+    CHECK(SetEnvironmentVariableW(L"YR_X64_FRAME_COST", file));
+    for (int n = 0; n < 2; ++n) {
+        for (unsigned f = 0; f < 120; ++f) {
+            Begin(f);
+            { Timer logic(Logic); }
+            Finish();
+        }
+        Flush();
+        Flush();
+    }
+    FILE* in = nullptr;
+    CHECK(!_wfopen_s(&in, file, L"r"));
+    std::string report;
+    char line[256];
+    while (std::fgets(line, sizeof line, in)) report += line;
+    std::fclose(in);
+    CHECK(DeleteFileW(file));
+    CHECK(std::count(report.begin(),report.end(),'\n') == 13);
+    CHECK(report.find(",1,ordinary,work,105,") != std::string::npos);
+    CHECK(report.find(",2,interval8,logic,14,") != std::string::npos);
+    CHECK(report.find(",2,interval120,logic,1,") != std::string::npos);
+    return 0;
+}

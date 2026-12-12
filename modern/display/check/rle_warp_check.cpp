@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#define INCLUDE_COM
+#include "always.h"
+#include "blit.h"
+#include "bsurface.h"
+#include "dsurface.h"
+#include "rlerle.h"
+
+#include "game/gpu_sprite_batch.cpp"
+
+#include <d3d11sdklayers.h>
+
+namespace {
+using namespace YR::Display;
+using Microsoft::WRL::ComPtr;
+
+constexpr int Width = 160, Height = 24;
+constexpr int ShapeWidth = 20, ShapeHeight = 6;
+constexpr int IncomingDepth = 12000;
+constexpr unsigned short HalfMask = 0x7bef, QuarterMask = 0x39e7;
+const Rect Screen(0, 0, Width, Height);
+const Rect Shape(0, 0, ShapeWidth, ShapeHeight);
+const Rect TopLeftClip(118, 8, 42, 12);
+const Rect RightEdge(143, 7, ShapeWidth, ShapeHeight);
+const Rect LeftClipped(-2, -1, ShapeWidth, ShapeHeight);
+using Frame = std::array<unsigned, Width * Height>;
+
+enum class Delivery { Gpu, PendingReplay, PublishedReplay, NeighborWrite, CroppedCopy, WarpFirst, ConsecutiveWarp };
+
+bool Require(bool ok, const char* message)
+{
+    if (!ok) std::fprintf(stderr, "%s\n", message);
+    return ok;
+}
+
+bool Compare(const Frame& expected, const Frame& actual)
+{
+    for (unsigned i = 0; i < expected.size(); ++i) {
+        if (expected[i] == actual[i]) continue;
+        std::fprintf(stderr, "(%u,%u) expected Z/RGB565 %08X, got %08X\n",
+            i % Width, i / Width, expected[i], actual[i]);
+        return false;
+    }
+    return true;
+}
+
+struct Fixture {
+    std::unique_ptr<DSurface> target{DSurface::Create_Memory_Surface(Width, Height)};
+    std::unique_ptr<DSurface> visible{DSurface::Create_Memory_Surface(Width, Height)};
+    ZBuffer depth{Screen};
+    ABuffer alpha{Screen};
+    alignas(unsigned short) std::array<std::array<unsigned char, 20>, ShapeHeight> encoded;
+    std::array<signed char, ShapeWidth * ShapeHeight> zShape;
+    BSurface source{ShapeWidth, ShapeHeight, 1, encoded.data()};
+    BSurface signedDepth{ShapeWidth, ShapeHeight, 1, zShape.data()};
+    Dx11SpriteRaster raster;
+
+    Fixture()
+    {
+        encoded.fill({20, 0, 2, 0, 4, 3, 4, 5, 0, 2, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15});
+        for (unsigned i = 0; i < zShape.size(); ++i) zShape[i] = static_cast<int>(i % 7) * 23 - 69;
+        depth.Pan(-3, 0, 0);
+        alpha.Pan(-1, 0, 0);
+        DepthBuffer = &depth;
+        AlphaBuffer = &alpha;
+        VisibleSurface = visible.get();
+        CompositeSurface = target.get();
+    }
+
+    ~Fixture()
+    {
+        batch.frameActive = false;
+        Clear_Batch();
+        published.commands.clear();
+        published.surface = nullptr;
+        VisibleSurface = CompositeSurface = nullptr;
+        AlphaBuffer = nullptr;
+        DepthBuffer = nullptr;
+    }
+
+    bool Reset(bool markTransparentColumn)
+    {
+        batch.frameActive = false;
+        Clear_Batch();
+        published.commands.clear();
+        if (!target || !visible || target->Stride() != Width * 2) return false;
+        for (auto* surface : {target.get(), visible.get()}) {
+            auto* pixels = static_cast<unsigned short*>(surface->Lock());
+            if (!pixels) return false;
+            for (int i = 0; i < Width * Height; ++i) pixels[i] = 0x3186u ^ (i * 7919u);
+            surface->Unlock();
+        }
+        for (int y = 0; y < Height; ++y) {
+            for (int x = 0; x < Width; ++x) {
+                const auto z = x >= Width - 2 && y == RightEdge.Y ? 0xffff
+                    : IncomingDepth + ((x + y) % 5 - 2) * 45;
+                depth.Set(depth.Get_Buffer_Offset({x, y}), 1, z);
+                const auto a = markTransparentColumn && x == RightEdge.X + 1 ? 0xffff : (x % 4) * 85;
+                alpha.Set(alpha.Get_Buffer_Offset({x, y}), 1, a);
+            }
+        }
+        return true;
+    }
+
+    bool Draw_Warp(const RLEBlitter& blitter, const Rect& clip, const Rect& dest, bool shaped)
+    {
+        return RLE_Blit(*target, clip, dest, source, Shape, Shape, blitter,
+            IncomingDepth - depth.Get_Scroll_Delta(clip.Y + (std::max)(0, dest.Y)),
+            ZGRAD_GROUND, 1000, 0, shaped ? &signedDepth : nullptr, {0, 0}, 0x001f);
+    }
+
+    bool Fill(const Rect& area, unsigned short color, bool capture)
+    {
+        return capture ? Try_Queue_Fill(*target, area, color) : target->Fill_Rect(area, color);
+    }
+
+    bool Readback(ID3D11Device& device, ID3D11DeviceContext& context, Frame& result)
+    {
+        const SpriteLockScope suppress(visible.get());
+        const void* pixels = visible->Lock();
+        if (!pixels) return false;
+        auto* view = raster.Render(device, context, {Width, Height, {}, {}, published.commands,
+            published.rows, published.bytes, published.tables, {},
+            {pixels, static_cast<std::size_t>(visible->Stride()), published.depth, published.alpha}});
+        visible->Unlock();
+        if (!view) return false;
+
+        ComPtr<ID3D11Resource> resource;
+        view->GetResource(&resource);
+        ComPtr<ID3D11Buffer> buffer;
+        if (FAILED(resource.As(&buffer))) return false;
+        D3D11_BUFFER_DESC desc{};
+        buffer->GetDesc(&desc);
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        desc.BindFlags = desc.MiscFlags = desc.StructureByteStride = 0;
+        ComPtr<ID3D11Buffer> staging;
+        if (FAILED(device.CreateBuffer(&desc, nullptr, &staging))) return false;
+        context.CopyResource(staging.Get(), buffer.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+        std::memcpy(result.data(), mapped.pData, sizeof(result));
+        context.Unmap(staging.Get(), 0);
+        return true;
+    }
+
+    bool Draw(ID3D11Device& device, ID3D11DeviceContext& context, const RLEBlitter& blitter,
+        SceneRasterMode mode, Delivery delivery, bool capture, Frame& frame)
+    {
+        const bool consecutive = delivery == Delivery::ConsecutiveWarp;
+        if (!Reset(!consecutive)) return false;
+        batch.frameActive = capture;
+        const SpriteBatchScope batchScope(target.get());
+        const Rect neighbor(0, 8, 2, 1);
+        const bool crop = delivery == Delivery::CroppedCopy;
+        const bool warpFirst = delivery == Delivery::WarpFirst;
+        if ((!warpFirst && !Fill(neighbor, 0xffdf, capture))
+            || !Draw_Warp(blitter, Screen, RightEdge, false)) return false;
+        if (capture && !Require(!batch.pending.empty() && batch.pending.back().command.mode == mode
+                && batch.pending.back().command.depthWrite == 0, "RLE Warp did not queue in the expected mode")) return false;
+        if (delivery == Delivery::NeighborWrite) {
+            const SpriteAccessScope access(target.get(), neighbor);
+            if (capture && !Require(batch.pending.empty(), "neighbor write left its Warp pending")) return false;
+            auto* pixel = static_cast<unsigned short*>(target->Lock(neighbor.Top_Left()));
+            if (!pixel) return false;
+            *pixel = 0xf800;
+            target->Unlock();
+        }
+
+        if (consecutive) {
+            if (!Draw_Warp(blitter, Rect(135, 8, 25, 12), LeftClipped, true)) return false;
+        } else if (!crop && !warpFirst) {
+            // A normal operation between two Warp commands and another after them.
+            if (!Fill(Rect(126, 9, 22, 3), 0x7fff, capture)
+                || !Draw_Warp(blitter, TopLeftClip, LeftClipped, true)
+                || !Fill(Rect(119, 11, 6, 3), 0xfd00, capture)) return false;
+        }
+        if (delivery == Delivery::PendingReplay) Flush_Sprite_Batch();
+        const Rect copyArea = crop ? Rect(0, 0, Width, 13) : Screen;
+        {
+            SpriteCopyScope copy(visible.get(), copyArea, target.get(), copyArea);
+            if (!visible->Blit_From(copyArea, *target, copyArea)) return false;
+            copy.Commit();
+        }
+        if (capture && crop && !Require(batch.pending.empty() && published.commands.empty(),
+                "copy split the Warp from its last sampled row")) return false;
+        if (capture && !crop && delivery != Delivery::PendingReplay) {
+            const auto expected = warpFirst ? 1u : consecutive || delivery == Delivery::NeighborWrite ? 3u : 5u;
+            if (!Require(published.commands.size() == expected, "unexpected published Warp batch size")) return false;
+            if (delivery != Delivery::PublishedReplay) return Readback(device, context, frame);
+            // Access a sampled pixel outside the original draw rectangle.
+            const SpriteAccessScope access(visible.get(), Rect(0, 10, 2, 1));
+            if (!Require(published.commands.empty(), "published neighbor access did not materialize Warp")) return false;
+        }
+
+        const auto* pixels = static_cast<const unsigned short*>(visible->Lock());
+        if (!pixels) return false;
+        for (int y = 0; y < Height; ++y) {
+            for (int x = 0; x < Width; ++x) {
+                const auto z = *reinterpret_cast<const unsigned short*>(depth.Get_Buffer_Offset({x, y}));
+                frame[y * Width + x] = (static_cast<unsigned>(z) << 16) | pixels[y * Width + x];
+            }
+        }
+        visible->Unlock();
+        return true;
+    }
+};
+} // namespace
+
+int main(int argc, char** argv)
+{
+    if (argc != 2 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
+    SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
+    const bool software = !std::strcmp(argv[1], "warp");
+    const auto driver = software ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE;
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    auto create = [&](UINT flags) {
+        return D3D11CreateDevice(nullptr, driver, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context);
+    };
+    HRESULT result = create(D3D11_CREATE_DEVICE_DEBUG);
+    if (result == DXGI_ERROR_SDK_COMPONENT_MISSING) result = create(0);
+    if (FAILED(result) || device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) return software ? 1 : 77;
+
+    Fixture fixture;
+    std::array<unsigned short, 512> palette;
+    for (unsigned i = 0; i < 256; ++i) {
+        palette[i] = i * 1979u;
+        palette[256 + i] = 0xffffu ^ (i * 1979u);
+    }
+    RLEBlitTransLucent25AlphaZReadWarp<unsigned short> lit25(palette.data(), 2, QuarterMask);
+    RLEBlitTransLucent50AlphaZReadWarp<unsigned short> lit50(palette.data(), 2, HalfMask);
+    RLEBlitTransLucent75AlphaZReadWarp<unsigned short> lit75(palette.data(), 2, QuarterMask);
+    RLEBlitTransLucent25ZReadWarp<unsigned short> unlit25(palette.data(), QuarterMask);
+    RLEBlitTransLucent50ZReadWarp<unsigned short> unlit50(palette.data(), HalfMask);
+    RLEBlitTransLucent75ZReadWarp<unsigned short> unlit75(palette.data(), QuarterMask);
+    struct Case { SceneRasterMode mode; const RLEBlitter* blitter; };
+    const Case cases[]{{SceneRasterMode::Warp25, &lit25}, {SceneRasterMode::Warp50, &lit50},
+        {SceneRasterMode::Warp75, &lit75}, {SceneRasterMode::Warp25Unlit, &unlit25},
+        {SceneRasterMode::Warp50Unlit, &unlit50}, {SceneRasterMode::Warp75Unlit, &unlit75}};
+    for (const auto& test : cases) {
+        for (const auto delivery : {Delivery::Gpu, Delivery::PendingReplay, Delivery::PublishedReplay,
+                 Delivery::NeighborWrite, Delivery::CroppedCopy, Delivery::WarpFirst, Delivery::ConsecutiveWarp}) {
+            Frame expected{}, actual{};
+            if (!fixture.Draw(*device.Get(), *context.Get(), *test.blitter, test.mode, delivery, false, expected)
+                || !fixture.Draw(*device.Get(), *context.Get(), *test.blitter, test.mode, delivery, true, actual)
+                || !Compare(expected, actual)) {
+                std::fprintf(stderr, "Warp mode %u, delivery %d\n", static_cast<unsigned>(test.mode),
+                    static_cast<int>(delivery));
+                return 1;
+            }
+        }
+    }
+
+    ComPtr<ID3D11InfoQueue> debug;
+    if (SUCCEEDED(device.As(&debug))) {
+        const auto count = debug->GetNumStoredMessages();
+        for (UINT64 i = 0; i < count; ++i) {
+            SIZE_T size = 0;
+            if (FAILED(debug->GetMessage(i, nullptr, &size))) return 1;
+            const auto storage = std::make_unique<std::byte[]>(size);
+            auto* message = reinterpret_cast<D3D11_MESSAGE*>(storage.get());
+            if (FAILED(debug->GetMessage(i, message, &size))) return 1;
+            if (message->Severity <= D3D11_MESSAGE_SEVERITY_WARNING) {
+                std::fprintf(stderr, "D3D11: %s\n", message->pDescription);
+                return 1;
+            }
+        }
+    }
+    std::printf("PASS: six production RLE Warp variants, native GPU, both replays, neighbor write and cropped copy (%s, debug %s).\n",
+        argv[1], debug ? "on" : "unavailable");
+    return 0;
+}

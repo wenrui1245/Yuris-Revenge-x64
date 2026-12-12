@@ -203,6 +203,37 @@ Rect Bounds_On(const PendingDraw& pending, const Surface* surface)
     return {0, 0, 0, 0};
 }
 
+unsigned Max_Warp_Offset(unsigned first, int height)
+{
+    return height == 1 ? first : (std::max)(first, first ^ 3u);
+}
+
+Rect Warp_Access(Rect bounds, const Surface& surface, unsigned distance)
+{
+    const int width = surface.Get_Width();
+    const int right = bounds.X + bounds.Width + static_cast<int>(distance);
+    if (right <= width) {
+        bounds.Width += distance;
+        return bounds;
+    }
+    // A sample spills into the start of a later scanline. Bound both
+    // ends of the scanline for the existing region-based replay checks.
+    return {0, bounds.Y, width,
+        (std::min)(bounds.Height + (right - 1) / width, surface.Get_Height() - bounds.Y)};
+}
+
+bool Can_Copy_Warp(const PendingDraw& pending, const Surface& source, const Rect& sourceRect,
+    const Surface& dest, const Rect& destRect)
+{
+    const auto bounds = Bounds_On(pending, &source);
+    const auto distance = Max_Warp_Offset(batch.rows[pending.command.firstRow].firstColumn, bounds.Height);
+    if (!Contains(sourceRect, Warp_Access(bounds, source, distance))) return false;
+    // Only an identical horizontal mapping preserves linear row-wrap samples.
+    return bounds.X + bounds.Width + static_cast<int>(distance) <= source.Get_Width()
+        || (source.Get_Width() == dest.Get_Width() && sourceRect.X == destRect.X
+            && dest.Stride() == dest.Get_Width() * static_cast<int>(sizeof(unsigned short)));
+}
+
 template<class Row>
 struct Coverage {
     TerrainRect bounds;
@@ -216,7 +247,12 @@ Coverage<SpriteRasterRow> Rect_Coverage(const Rect& area)
 
 Coverage<SpriteRasterRow> Coverage_On(const PendingDraw& pending, const Surface* surface)
 {
-    auto coverage = Rect_Coverage(Bounds_On(pending, surface));
+    const auto bounds = Bounds_On(pending, surface);
+    if (Is_Warp(pending.command.mode) && bounds.Is_Valid()) {
+        const auto phase = batch.rows[pending.command.firstRow].firstColumn;
+        return Rect_Coverage(Warp_Access(bounds, *surface, Max_Warp_Offset(phase, bounds.Height)));
+    }
+    auto coverage = Rect_Coverage(bounds);
     if (Is_Terrain(pending.command.mode)) coverage.rows = batch.rows.data() + pending.command.firstRow;
     return coverage;
 }
@@ -341,18 +377,37 @@ void Advance_Row_Depth(const SpriteDraw& draw, int& baseZ, int& zFraction)
 bool Can_Queue(const SpriteDraw& draw)
 {
     const bool shadow = draw.mode == SceneRasterMode::ShadowSprite;
+    const bool warp = Is_Warp(draw.mode);
+    const bool unlitWarp = Is_Unlit_Warp(draw.mode);
     if (draw.mode == SceneRasterMode::IndexedSprite) {
         if (draw.indexStride < draw.width || draw.zShape || draw.depthWrite || draw.leadSkip) return false;
-    } else if (!shadow && draw.mode != SceneRasterMode::LitSprite && !Is_Blend(draw.mode)) return false;
+    } else if (!shadow && !warp && draw.mode != SceneRasterMode::LitSprite && !Is_Blend(draw.mode)) return false;
     if (!batch.capturing || draw.dest != batch.surface || !draw.destPixels ||
-        !draw.alpha || !draw.depth || (!shadow && (!draw.shadeTable || !draw.palette || draw.paletteSize < 256)) ||
+        !draw.alpha || !draw.depth ||
+        (!shadow && ((!draw.shadeTable && !unlitWarp) || !draw.palette || draw.paletteSize < 256)) ||
         draw.width <= 0 || draw.height <= 0 || draw.x < 0 || draw.y < 0 || draw.leadSkip < 0 ||
         (draw.zShape && draw.width > draw.zStride) ||
         draw.width > draw.dest->Get_Width() - draw.x || draw.height > draw.dest->Get_Height() - draw.y ||
         draw.pitch < 2 * draw.dest->Get_Width()) return false;
     if (draw.depthStride != DepthBuffer->Get_Buffer_Width() ||
         draw.alphaStride != AlphaBuffer->Get_Buffer_Width()) return false;
-    if (!shadow) {
+    if (warp) {
+        if (draw.depthWrite || draw.warpOffset > 3) return false;
+        const int width = draw.dest->Get_Width();
+        const int right = draw.x + draw.width;
+        if (right + static_cast<int>(Max_Warp_Offset(draw.warpOffset, draw.height)) > width) {
+            // Native planes contain the visible pixels of each row. A padded
+            // source can sample storage outside those pixels at the right edge.
+            if (draw.pitch != 2 * width) return false;
+            const auto last = static_cast<std::int64_t>(draw.y + draw.height - 1) * width + right;
+            const auto limit = static_cast<std::int64_t>(draw.dest->Get_Height()) * width;
+            const auto lastPhase = draw.warpOffset ^ ((draw.height & 1) ? 0u : 3u);
+            if (last + lastPhase > limit
+                || (draw.height > 1 && last - width + (lastPhase ^ 3u) > limit)) return false;
+        }
+    }
+    // Warp checks alpha at opaque, depth-passing pixels during raster or replay.
+    if (!shadow && !warp) {
         for (int y = 0; y < draw.height; ++y) {
             auto* alpha = Alpha_Row(draw.alpha, draw.alphaStride, y);
             for (int x = 0; x < draw.width; ++x) {
@@ -490,14 +545,18 @@ unsigned short Resolve_Color(const SpriteRasterCommand& command, const std::vect
         };
         return static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(channel(16), channel(8), channel(0)));
     }
-    const unsigned shade = tables[command.shadeOffset + alpha];
+    const unsigned shade = Is_Unlit_Warp(command.mode) ? 0 : tables[command.shadeOffset + alpha];
     const unsigned color = tables[command.paletteOffset + (shade | index)];
-    if (Is_Blend(command.mode)) {
-        const unsigned shift = command.mode == SceneRasterMode::Blend50 ? 1 : 2;
+    const auto mode = Is_Warp(command.mode)
+        ? static_cast<SceneRasterMode>(static_cast<unsigned>(SceneRasterMode::Blend25)
+            + (static_cast<unsigned>(command.mode) - static_cast<unsigned>(SceneRasterMode::Warp25)) % 3)
+        : command.mode;
+    if (Is_Blend(mode)) {
+        const unsigned shift = mode == SceneRasterMode::Blend50 ? 1 : 2;
         const unsigned src = (color >> shift) & command.tint;
         const unsigned dst = (before >> shift) & command.tint;
         return static_cast<unsigned short>(src + dst +
-            (command.mode == SceneRasterMode::Blend25 ? 2 * src : command.mode == SceneRasterMode::Blend75 ? 2 * dst : 0));
+            (mode == SceneRasterMode::Blend25 ? 2 * src : mode == SceneRasterMode::Blend75 ? 2 * dst : 0));
     }
     return static_cast<unsigned short>(color | command.tint);
 }
@@ -529,6 +588,8 @@ void Replay(const PendingDraw& pending)
         stride = copy->Stride() / 2;
     }
     const auto* bytes = reinterpret_cast<const unsigned char*>(batch.bytes.data());
+    const bool warp = Is_Warp(command.mode);
+    const bool readsAlpha = command.mode != SceneRasterMode::ShadowSprite && !Is_Unlit_Warp(command.mode);
     VoxelPixels voxelPixels;
     const auto* voxel = Replay_Voxel(pending.voxel.get(), voxelPixels);
     for (int y = 0; y < command.height; ++y) {
@@ -536,11 +597,14 @@ void Replay(const PendingDraw& pending)
         auto* depth = pending.depth ? Depth_Row(pending.depth, pending.depthStride, y) : nullptr;
         auto* alpha = Alpha_Row(pending.alpha, pending.alphaStride, y);
         const auto* voxelRow = voxel ? voxel + Dx11VoxelRaster::Width * y : nullptr;
-        Decode_Row(command, batch.rows[command.firstRow + y], bytes, voxelRow, [&](int x, unsigned index, int incoming) {
+        const auto& row = batch.rows[command.firstRow + y];
+        const unsigned distance = warp ? row.firstColumn : 0;
+        Decode_Row(command, row, bytes, voxelRow, [&](int x, unsigned index, int incoming) {
             auto* z = depth ? Blit_Wrap_Z_Buffer(depth + x) : nullptr;
             if (z && !Passes_Depth(command.mode, incoming, *z)) return;
-            const unsigned a = command.mode == SceneRasterMode::ShadowSprite ? 0 : *Blit_Wrap_A_Buffer(alpha + x);
-            dest[x] = Resolve_Color(command, batch.tables, index, a, dest[x]);
+            const unsigned a = readsAlpha ? *Blit_Wrap_A_Buffer(alpha + x) : 0;
+            if (warp && a >= 256) return;
+            dest[x] = Resolve_Color(command, batch.tables, index, a, dest[x + distance]);
             if (copyPixels) copyPixels[stride * y + x] = dest[x];
             if (command.depthWrite) *z = static_cast<unsigned short>(incoming);
         });
@@ -577,6 +641,8 @@ void Replay_Published(unsigned short* pixels, int pitch)
 {
     auto* bytes = reinterpret_cast<unsigned char*>(published.bytes.data());
     for (const auto& command : published.commands) {
+        const bool warp = Is_Warp(command.mode);
+        const bool checkAlpha = warp && !Is_Unlit_Warp(command.mode);
         VoxelPixels voxelPixels;
         const auto* voxel = command.voxelSlot == SpriteRasterCommand::NoVoxel ? nullptr
             : Replay_Voxel(published.voxels[command.voxelSlot].get(), voxelPixels);
@@ -590,11 +656,14 @@ void Replay_Published(unsigned short* pixels, int pitch)
                 continue;
             }
             const auto* voxelRow = voxel ? voxel + Dx11VoxelRaster::Width * y : nullptr;
+            const unsigned distance = warp ? data.firstColumn : 0;
             Decode_Row(command, data, bytes, voxelRow, [&](int x, unsigned index, int z) {
                 auto& depth = published.depth[offset + x];
                 if ((!Is_Terrain(command.mode) || Has_Terrain_Depth(command.mode)) &&
                     !Passes_Depth(command.mode, z, depth)) return;
-                dest[x] = Resolve_Color(command, published.tables, index, published.alpha[offset + x], dest[x]);
+                const unsigned a = published.alpha[offset + x];
+                if (checkAlpha && a >= 256) return;
+                dest[x] = Resolve_Color(command, published.tables, index, a, dest[x + distance]);
                 if (command.depthWrite) depth = static_cast<unsigned short>(z);
             });
         }
@@ -618,6 +687,11 @@ void Materialize_Published(const Surface* surface, const Coverage<Row>* region)
         }
     }
     if (region && std::none_of(published.commands.begin(), published.commands.end(), [&](const auto& command) {
+            if (Is_Warp(command.mode)) {
+                const auto phase = published.rows[command.firstRow].firstColumn;
+                return Overlaps(Rect_Coverage(Warp_Access(Bounds(command), *surface,
+                    Max_Warp_Offset(phase, command.height))), *region);
+            }
             auto coverage = Rect_Coverage(Bounds(command));
             if (Is_Terrain(command.mode)) coverage.rows = published.rows.data() + command.firstRow;
             return Overlaps(coverage, *region);
@@ -861,7 +935,10 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
     }
     for (auto& pending : batch.pending) {
         const Rect area = Bounds_On(pending, source);
-        if (!Contains(sourceRect, area) && Overlaps(Coverage_On(pending, source), Rect_Coverage(sourceRect))) {
+        if (Is_Warp(pending.command.mode) && area.Is_Valid()) {
+            if (Overlaps(Rect_Coverage(area), Rect_Coverage(sourceRect))
+                && !Can_Copy_Warp(pending, *source, sourceRect, *dest, destRect)) pending.replay = true;
+        } else if (!Contains(sourceRect, area) && Overlaps(Coverage_On(pending, source), Rect_Coverage(sourceRect))) {
             pending.replay = true;
         }
     }
@@ -1178,6 +1255,7 @@ bool Try_Queue_Sprite(const SpriteDraw& draw)
         auto* source = draw.encoded;
         int baseZ = draw.baseZ;
         int zFraction = draw.zFraction;
+        const bool warp = Is_Warp(draw.mode);
         for (int row = 0; row < draw.height; ++row) {
             if (draw.mode == SceneRasterMode::IndexedSprite) {
                 // The next object reuses the source. Preserve only the clipped indices.
@@ -1191,14 +1269,15 @@ bool Try_Queue_Sprite(const SpriteDraw& draw)
             const auto encodedOffset = Store_Bytes(source + 2, length - 2);
             const auto depthOffset = draw.zShape ? Store_Bytes(draw.zShape + row * draw.zStride, draw.width)
                                                 : SpriteRasterRow::FlatDepth;
-            batch.rows.push_back({encodedOffset, length - 2, depthOffset, baseZ, draw.leadSkip});
+            batch.rows.push_back({encodedOffset, length - 2, depthOffset, baseZ, draw.leadSkip,
+                warp ? draw.warpOffset ^ (3u * (row & 1)) : 0u});
             source += length;
             if (!draw.zShape) Advance_Row_Depth(draw, baseZ, zFraction);
         }
         unsigned shade = 0;
         unsigned palette = 0;
         if (draw.mode != SceneRasterMode::ShadowSprite) {
-            shade = Store_Table(draw.shadeTable, 256);
+            if (!Is_Unlit_Warp(draw.mode)) shade = Store_Table(draw.shadeTable, 256);
             palette = Store_Table(draw.palette, draw.paletteSize);
         }
         const SpriteRasterCommand command{draw.x, draw.y, draw.width, draw.height, append.firstRow, shade, palette,

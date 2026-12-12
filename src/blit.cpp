@@ -240,16 +240,19 @@ static bool Configure_Sprite(YR::Display::SpriteDraw& draw, RLEBlitter const& bl
 		draw.mode = mode;
 		draw.depthWrite = write;
 		if constexpr (requires { format.Gpu_Palette(); }) {
-			draw.shadeTable = format.Gpu_Alpha_Table(alpha);
 			draw.palette = format.Gpu_Palette();
-			draw.paletteSize = format.Gpu_Palette_Size();
+			if constexpr (requires { format.Gpu_Alpha_Table(alpha); }) {
+				draw.shadeTable = format.Gpu_Alpha_Table(alpha);
+				draw.paletteSize = format.Gpu_Palette_Size();
+			} else {
+				draw.paletteSize = 256;
+			}
 		}
 		if constexpr (requires { format.Gpu_Mask(); }) draw.tint = format.Gpu_Mask();
 		else draw.tint = tint;
 		return true;
 	};
 
-	// Warp blitters sample neighbours and must retain the ordered CPU access path.
 	return match.operator()<RLEBlitTransXlatAlphaZReadWrite>(SceneRasterMode::LitSprite, true)
 		|| match.operator()<RLEBlitTransXlatAlphaZRead>(SceneRasterMode::LitSprite, false)
 		|| match.operator()<RLEBlitTransDarkenZReadWrite>(SceneRasterMode::ShadowSprite, true)
@@ -259,7 +262,13 @@ static bool Configure_Sprite(YR::Display::SpriteDraw& draw, RLEBlitter const& bl
 		|| match.operator()<RLEBlitTransLucent25AlphaZReadWrite>(SceneRasterMode::Blend25, true)
 		|| match.operator()<RLEBlitTransLucent25AlphaZRead>(SceneRasterMode::Blend25, false)
 		|| match.operator()<RLEBlitTransLucent75AlphaZReadWrite>(SceneRasterMode::Blend75, true)
-		|| match.operator()<RLEBlitTransLucent75AlphaZRead>(SceneRasterMode::Blend75, false);
+		|| match.operator()<RLEBlitTransLucent75AlphaZRead>(SceneRasterMode::Blend75, false)
+		|| match.operator()<RLEBlitTransLucent25AlphaZReadWarp>(SceneRasterMode::Warp25, false)
+		|| match.operator()<RLEBlitTransLucent50AlphaZReadWarp>(SceneRasterMode::Warp50, false)
+		|| match.operator()<RLEBlitTransLucent75AlphaZReadWarp>(SceneRasterMode::Warp75, false)
+		|| match.operator()<RLEBlitTransLucent25ZReadWarp>(SceneRasterMode::Warp25Unlit, false)
+		|| match.operator()<RLEBlitTransLucent50ZReadWarp>(SceneRasterMode::Warp50Unlit, false)
+		|| match.operator()<RLEBlitTransLucent75ZReadWarp>(SceneRasterMode::Warp75Unlit, false);
 }
 
 static bool RLE_Reads_Neighbor_Pixels(RLEBlitter const & blitter)
@@ -413,7 +422,7 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 	const Point2D origin = dcliprect.Top_Left() + drect.Top_Left();
 	Rect destAccess = sharedSurface ? dest.Get_Rect()
 		: Rect(origin.X, origin.Y, srect.Width, MIN(srect.Height, drect.Height));
-	if (!capture && !sharedSurface && RLE_Reads_Neighbor_Pixels(blitter)) {
+	if (!sharedSurface && (capture ? YR::Display::Is_Warp(sprite.mode) : RLE_Reads_Neighbor_Pixels(blitter))) {
 		// Warp samples up to three pixels later in memory, possibly on the next row.
 		constexpr int neighbors = 3;
 		if (destAccess.X + destAccess.Width <= dest.Get_Width() - neighbors) {
@@ -526,6 +535,7 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 		sprite.zStepDenominator = z_step_denominator;
 		sprite.zStepNumerator = z_step_numerator;
 		sprite.zWrapIncrement = grad->WrapIncrement;
+		sprite.warpOffset = warp_offset;
 		if (YR::Display::Try_Queue_Sprite(sprite)) {
 			if (zshape) zshape->Unlock();
 			dest.Unlock();

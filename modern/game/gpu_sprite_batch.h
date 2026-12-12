@@ -185,6 +185,7 @@ struct SpriteDraw {
     int zWrapIncrement;
     bool depthWrite;
     int indexStride = 0; // Raw index rows use encoded as the first clipped source pixel.
+    unsigned warpOffset = 0; // Actual first-row phase, including any top clipping.
 };
 
 bool Is_Sprite_Capture_Active(const Surface* surface);

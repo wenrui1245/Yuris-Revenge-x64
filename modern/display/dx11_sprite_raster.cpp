@@ -57,6 +57,8 @@ static const uint SparkMode = 11u;
 static const uint GlyphMode = 12u;
 static const uint IndexedMode = 13u;
 static const uint SolidMode = 14u;
+static const uint Warp25Mode = 15u;
+static const uint Warp25UnlitMode = 18u;
 
 struct Row {
     uint rleOffset;
@@ -74,7 +76,11 @@ cbuffer Batch : register(b0) {
     uint byteCount;
     uint tableCount;
     uint nativePlanes;
-    uint2 padding;
+    uint commandBegin;
+    uint commandEnd;
+    uint2 threadOrigin;
+    uint initializeScene;
+    uint padding;
 };
 
 StructuredBuffer<uint> alphas : register(t0);
@@ -88,7 +94,10 @@ StructuredBuffer<uint> projected : register(t7);
 Texture2D<uint> baseColor : register(t8);
 Texture2D<uint> baseDepth : register(t9);
 Texture2D<uint> baseAlpha : register(t10);
+StructuredBuffer<uint> warpSamples : register(t11);
+StructuredBuffer<uint> sceneForWarp : register(t12);
 RWStructuredBuffer<uint> colorDepth : register(u0);
+RWStructuredBuffer<uint> warpSnapshot : register(u1);
 
 uint SceneAlpha(uint offset) {
     if (nativePlanes != 0u) return baseAlpha.Load(int3(offset % width, offset / width, 0));
@@ -107,7 +116,7 @@ uint Brighten565(uint pixel, uint mask) {
     return (red << 11u) | (green << 5u) | blue;
 }
 
-bool Composite(Command command, uint offset, uint index, int z) {
+bool Composite(Command command, uint offset, uint index, int z, uint warpIndex) {
     uint packed = colorDepth[offset];
     if (z >= int(packed >> 16)) return true;
 
@@ -115,19 +124,28 @@ bool Composite(Command command, uint offset, uint index, int z) {
     if (command.mode == ShadowMode) {
         color = ((packed & 65535u) >> 1) & command.tint;
     } else {
-        uint alpha = SceneAlpha(offset);
-        if (alpha >= 256u) return false;
-        uint tableIndex = index | tables[command.shadeOffset + alpha];
+        uint tableIndex = index;
+        if (command.mode < Warp25UnlitMode) {
+            uint alpha = SceneAlpha(offset);
+            if (alpha >= 256u) return command.mode >= Warp25Mode;
+            tableIndex |= tables[command.shadeOffset + alpha];
+        }
         if (tableIndex >= tableCount - command.paletteOffset) return false;
         uint source = tables[command.paletteOffset + tableIndex];
-        if (command.mode >= Blend25Mode && command.mode <= Blend75Mode) {
+        uint blendMode = command.mode;
+        uint background = packed & 65535u;
+        if (command.mode >= Warp25Mode) {
+            blendMode = Blend25Mode + (command.mode - Warp25Mode) % 3u;
+            background = warpSamples[warpIndex] & 65535u;
+        }
+        if (blendMode >= Blend25Mode && blendMode <= Blend75Mode) {
             // Match the RLE blitters' per-channel truncation before weighting.
-            uint shift = command.mode == Blend50Mode ? 1u : 2u;
+            uint shift = blendMode == Blend50Mode ? 1u : 2u;
             uint src = (source >> shift) & command.tint;
-            uint dst = ((packed & 65535u) >> shift) & command.tint;
+            uint dst = (background >> shift) & command.tint;
             color = src + dst;
-            if (command.mode == Blend25Mode) color += 2u * src;
-            if (command.mode == Blend75Mode) color += 2u * dst;
+            if (blendMode == Blend25Mode) color += 2u * src;
+            if (blendMode == Blend75Mode) color += 2u * dst;
         } else {
             color = source | command.tint;
         }
@@ -139,7 +157,18 @@ bool Composite(Command command, uint offset, uint index, int z) {
 }
 
 [numthreads(8, 8, 1)]
+void CaptureWarp(uint3 thread : SV_DispatchThreadID) {
+    const Command command = commands[commandBegin];
+    const uint columns = uint(command.width);
+    if (thread.x >= columns || thread.y >= uint(command.height)) return;
+    uint distance = rows[command.firstRow + thread.y].firstColumn;
+    uint offset = (uint(command.y) + thread.y) * width + uint(command.x) + thread.x + distance;
+    warpSnapshot[thread.y * columns + thread.x] = sceneForWarp[offset];
+}
+
+[numthreads(8, 8, 1)]
 void Rasterize(uint3 thread : SV_DispatchThreadID) {
+    thread.xy += threadOrigin;
     uint firstX = thread.x * 16u;
     if (firstX >= width || thread.y >= height) return;
 
@@ -147,15 +176,26 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
     uint scanline = thread.y * width;
     // Each thread owns its entire span, even when its command bin is empty.
     // Restore the new frame under moving sprites before any depth tests.
-    if (nativePlanes != 0u) {
+    if (initializeScene != 0u) {
         for (uint column = firstX; column < lastX; ++column) {
             int3 pos = int3(column, thread.y, 0);
             colorDepth[scanline + column] = baseColor.Load(pos) | (baseDepth.Load(pos) << 16);
         }
     }
     const uint2 bin = bins[(thread.y / 8u) * binsX + thread.x];
-    for (uint i = 0; i < bin.y; ++i) {
-        const Command command = commands[binIndices[bin.x + i]];
+    uint begin = 0u;
+    if (commandBegin != 0u) {
+        uint end = bin.y;
+        while (begin < end) {
+            uint middle = (begin + end) >> 1u;
+            if (binIndices[bin.x + middle] < commandBegin) begin = middle + 1u;
+            else end = middle;
+        }
+    }
+    for (uint i = begin; i < bin.y; ++i) {
+        uint commandIndex = binIndices[bin.x + i];
+        if (commandIndex >= commandEnd) break;
+        const Command command = commands[commandIndex];
         uint row = thread.y - uint(command.y);
         uint x = uint(command.x);
         uint end = min(x + uint(command.width), lastX);
@@ -223,7 +263,7 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
                     index = projected[source + column - x] & 255u;
                 }
                 if (index == 0u) continue;
-                if (!Composite(command, scanline + column, index, data.baseZ)) return;
+                if (!Composite(command, scanline + column, index, data.baseZ, 0u)) return;
             }
             continue;
         }
@@ -268,7 +308,7 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
                     if (depth >= 128) depth -= 256;
                     z = command.baseZ - depth;
                 }
-                if (!Composite(command, scanline + column, index, z)) return;
+                if (!Composite(command, scanline + column, index, z, row * uint(command.width) + column - x)) return;
             }
             ++column;
         }
@@ -283,7 +323,11 @@ struct BatchConstants {
     unsigned byteCount;
     unsigned tableCount;
     unsigned nativePlanes;
-    unsigned padding[2];
+    unsigned commandBegin;
+    unsigned commandEnd;
+    unsigned threadOrigin[2];
+    unsigned initializeScene;
+    unsigned padding;
 };
 
 static_assert(sizeof(unsigned) == 4 && sizeof(int) == 4);
@@ -303,8 +347,14 @@ static_assert(static_cast<unsigned>(SceneRasterMode::Spark) == 11);
 static_assert(static_cast<unsigned>(SceneRasterMode::GlyphMask) == 12);
 static_assert(static_cast<unsigned>(SceneRasterMode::IndexedSprite) == 13);
 static_assert(static_cast<unsigned>(SceneRasterMode::Solid) == 14);
+static_assert(static_cast<unsigned>(SceneRasterMode::Warp25) == 15);
+static_assert(static_cast<unsigned>(SceneRasterMode::Warp50) == 16);
+static_assert(static_cast<unsigned>(SceneRasterMode::Warp75) == 17);
+static_assert(static_cast<unsigned>(SceneRasterMode::Warp25Unlit) == 18);
+static_assert(static_cast<unsigned>(SceneRasterMode::Warp50Unlit) == 19);
+static_assert(static_cast<unsigned>(SceneRasterMode::Warp75Unlit) == 20);
 static_assert(sizeof(SpriteRasterRow) == 28);
-static_assert(sizeof(BatchConstants) == 32);
+static_assert(sizeof(BatchConstants) == 48);
 
 UINT RoundUpGroups(UINT count, UINT groupSize)
 {
@@ -490,8 +540,18 @@ struct CommandBin {
     unsigned count;
 };
 
+struct WarpPass {
+    UINT command;
+    RECT precedingCoverage;
+};
+
+RECT CommandRect(const SpriteRasterCommand& command)
+{
+    return {command.x, command.y, command.x + command.width, command.y + command.height};
+}
+
 bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& bins,
-    std::vector<unsigned>& indices)
+    std::vector<unsigned>& indices, std::vector<WarpPass>* warpPasses, RECT& trailingCoverage)
 {
     const auto across = RoundUpGroups(input.width, PixelsPerThread);
     const auto down = RoundUpGroups(input.height, GroupHeight);
@@ -516,14 +576,32 @@ bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& b
         bin.count = 0;
     }
     indices.resize(count);
+    const RECT empty{static_cast<LONG>(input.width), static_cast<LONG>(input.height), 0, 0};
+    if (warpPasses) {
+        warpPasses->clear();
+        trailingCoverage = empty;
+    }
     // Every bin traverses commands in original draw order.
     for (unsigned i = 0; i < input.commands.size(); ++i) {
-        visit(input.commands[i], [&](CommandBin& bin) { indices[bin.first + bin.count++] = i; });
+        const auto& command = input.commands[i];
+        visit(command, [&](CommandBin& bin) { indices[bin.first + bin.count++] = i; });
+        if (!warpPasses) continue;
+        // Record the dispatch boundaries in the existing ordered command walk.
+        if (Is_Warp(command.mode)) {
+            warpPasses->push_back({i, trailingCoverage});
+            trailingCoverage = empty;
+            continue;
+        }
+        const auto bounds = CommandRect(command);
+        trailingCoverage.left = (std::min)(trailingCoverage.left, bounds.left);
+        trailingCoverage.top = (std::min)(trailingCoverage.top, bounds.top);
+        trailingCoverage.right = (std::max)(trailingCoverage.right, bounds.right);
+        trailingCoverage.bottom = (std::max)(trailingCoverage.bottom, bounds.bottom);
     }
     return true;
 }
 
-bool IsValid(const SpriteRasterInput& input)
+bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
 {
     if (!input.width || !input.height
         || input.width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION
@@ -557,7 +635,7 @@ bool IsValid(const SpriteRasterInput& input)
             || command.firstRow >= input.rows.size()
             || (command.mode != SceneRasterMode::Solid &&
                 static_cast<unsigned>(command.height) > input.rows.size() - command.firstRow)
-            || command.mode > SceneRasterMode::Solid || command.depthWrite > 1) return false;
+            || command.mode > SceneRasterMode::Warp75Unlit || command.depthWrite > 1) return false;
         if (command.mode == SceneRasterMode::Solid) {
             const auto& row = input.rows[command.firstRow];
             if (command.voxelSlot != SpriteRasterCommand::NoVoxel || command.depthWrite ||
@@ -568,14 +646,19 @@ bool IsValid(const SpriteRasterInput& input)
         const bool isSpotlight = command.mode == SceneRasterMode::Spotlight;
         const bool isGlyph = command.mode == SceneRasterMode::GlyphMask;
         const bool isIndexed = command.mode == SceneRasterMode::IndexedSprite;
-        if ((isSpotlight || isGlyph || isIndexed) && command.depthWrite != 0) return false;
+        const bool warp = Is_Warp(command.mode);
+        const bool unlitWarp = Is_Unlit_Warp(command.mode);
+        if ((isSpotlight || isGlyph || isIndexed || warp) && command.depthWrite != 0) return false;
         if (isGlyph && command.tint > 0xffffu) return false;
-        if ((command.mode == SceneRasterMode::LitSprite || isIndexed || Is_Blend(command.mode) || Is_Terrain(command.mode)
-            || command.mode == SceneRasterMode::Voxel) && ((!planes.color && input.alpha.empty())
-            || command.shadeOffset >= input.tables.size()
-            || input.tables.size() - command.shadeOffset < 256
-            || command.paletteOffset >= input.tables.size()
-            || input.tables.size() - command.paletteOffset < 256)) return false;
+        if (command.mode == SceneRasterMode::LitSprite || isIndexed || Is_Blend(command.mode)
+            || Is_Terrain(command.mode) || warp || command.mode == SceneRasterMode::Voxel) {
+            if (command.paletteOffset >= input.tables.size()
+                || input.tables.size() - command.paletteOffset < 256) return false;
+            if (!unlitWarp && ((!planes.color && input.alpha.empty())
+                || command.shadeOffset >= input.tables.size()
+                || input.tables.size() - command.shadeOffset < 256)) return false;
+        }
+        if (warp) warpPixels = (std::max)(warpPixels, static_cast<unsigned>(command.width * command.height));
         if (command.mode == SceneRasterMode::Voxel) {
             if (command.voxelSlot >= input.voxels.size() || command.depthWrite
                 || command.voxelX >= Dx11VoxelRaster::Width || command.voxelY >= Dx11VoxelRaster::Height
@@ -590,7 +673,12 @@ bool IsValid(const SpriteRasterInput& input)
             continue;
         }
         const auto commandRows = input.rows.subspan(command.firstRow, command.height);
+        auto warpRowEnd = static_cast<std::size_t>(command.y) * input.width + command.x + command.width;
         for (const auto& row : commandRows) {
+            if (warp) {
+                if (row.firstColumn > 3 || warpRowEnd + row.firstColumn > count) return false;
+                warpRowEnd += input.width;
+            }
             if (Is_Terrain(command.mode)) {
                 if (!row.pixelCount) continue;
                 if (row.firstColumn >= static_cast<unsigned>(command.width)
@@ -616,6 +704,21 @@ bool IsValid(const SpriteRasterInput& input)
     return true;
 }
 
+bool CreateSpriteShader(ID3D11Device& device, const char* entry, ID3D11ComputeShader** shader)
+{
+    std::string source;
+    try {
+        source = TerrainPixelHlsl;
+        source += SpriteShader;
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+    ComPtr<ID3DBlob> bytecode;
+    return SUCCEEDED(D3DCompile(source.data(), source.size(), "DX11 scene raster", nullptr, nullptr,
+               entry, "cs_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, bytecode.GetAddressOf(), nullptr))
+        && SUCCEEDED(device.CreateComputeShader(bytecode->GetBufferPointer(), bytecode->GetBufferSize(), nullptr, shader));
+}
+
 } // namespace
 
 #ifndef YR_MODERN_BUILD
@@ -634,6 +737,12 @@ void Set_Native_Scene_Plane_Checks(void (*upload)(unsigned bytes) noexcept, bool
 struct Dx11SpriteRaster::State {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11ComputeShader> shader;
+    ComPtr<ID3D11ComputeShader> warpShader;
+    ComPtr<ID3D11UnorderedAccessView> warpOutput;
+    ComPtr<ID3D11ShaderResourceView> warpInput;
+    UINT warpCapacity = 0;
+    std::vector<WarpPass> warpPasses;
+    RECT warpTrailingCoverage{};
     ComPtr<ID3D11Buffer> constants;
     InputBuffer alpha;
     ScenePlane baseColor, baseDepth, baseAlpha;
@@ -659,19 +768,7 @@ struct Dx11SpriteRaster::State {
 
     bool Initialize(ID3D11Device& owner)
     {
-        std::string source;
-        try {
-            source = TerrainPixelHlsl;
-            source += SpriteShader;
-        } catch (const std::bad_alloc&) {
-            return false;
-        }
-        ComPtr<ID3DBlob> shaderBytecode;
-        if (FAILED(D3DCompile(source.data(), source.size(), "DX11 scene raster",
-                nullptr, nullptr, "Rasterize", "cs_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0,
-                shaderBytecode.GetAddressOf(), nullptr))
-            || FAILED(owner.CreateComputeShader(shaderBytecode->GetBufferPointer(),
-                shaderBytecode->GetBufferSize(), nullptr, shader.GetAddressOf()))) return false;
+        if (!CreateSpriteShader(owner, "Rasterize", shader.GetAddressOf())) return false;
 
         D3D11_BUFFER_DESC constantDesc{};
         constantDesc.ByteWidth = sizeof(BatchConstants);
@@ -679,6 +776,37 @@ struct Dx11SpriteRaster::State {
         constantDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (FAILED(owner.CreateBuffer(&constantDesc, nullptr, constants.GetAddressOf()))) return false;
         device = &owner;
+        return true;
+    }
+
+    bool EnsureWarpSnapshot(UINT pixels)
+    {
+        if (pixels <= warpCapacity) return true;
+        if (!warpShader && !CreateSpriteShader(*device.Get(), "CaptureWarp", warpShader.GetAddressOf())) return false;
+
+        D3D11_BUFFER_DESC desc{};
+        const UINT capacity = NextCapacity(warpCapacity, pixels,
+            (std::numeric_limits<UINT>::max)() / sizeof(unsigned));
+        desc.ByteWidth = capacity * sizeof(unsigned);
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+        desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        desc.StructureByteStride = sizeof(unsigned);
+        D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};
+        uav.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+        uav.Buffer.NumElements = capacity;
+        D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+        srv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        srv.Buffer.NumElements = capacity;
+        ComPtr<ID3D11Buffer> snapshot;
+        ComPtr<ID3D11UnorderedAccessView> output;
+        ComPtr<ID3D11ShaderResourceView> input;
+        if (FAILED(device->CreateBuffer(&desc, nullptr, &snapshot))
+            || FAILED(device->CreateUnorderedAccessView(snapshot.Get(), &uav, &output))
+            || FAILED(device->CreateShaderResourceView(snapshot.Get(), &srv, &input))) return false;
+        warpOutput = std::move(output);
+        warpInput = std::move(input);
+        warpCapacity = capacity;
         return true;
     }
 
@@ -725,10 +853,11 @@ struct Dx11SpriteRaster::State {
         return true;
     }
 
-    bool EnsureInputs(const SpriteRasterInput& input)
+    bool EnsureInputs(const SpriteRasterInput& input, bool hasWarp)
     {
         try {
-            if (!BuildCommandBins(input, cpuBins, cpuBinIndices)) return false;
+            if (!BuildCommandBins(input, cpuBins, cpuBinIndices,
+                    hasWarp ? &warpPasses : nullptr, warpTrailingCoverage)) return false;
         } catch (const std::bad_alloc&) {
             return false;
         }
@@ -813,9 +942,10 @@ Dx11SpriteRaster::~Dx11SpriteRaster() = default;
 ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11DeviceContext& context,
     const SpriteRasterInput& input)
 {
+    UINT warpPixels = 0;
     if (device.GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0
         || context.GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE
-        || !IsValid(input)) return nullptr;
+        || !IsValid(input, warpPixels)) return nullptr;
 
     ComPtr<ID3D11Device> contextDevice;
     context.GetDevice(contextDevice.GetAddressOf());
@@ -827,7 +957,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
         state = std::move(next);
     }
     auto& batch = *state;
-    if (!batch.EnsureInputs(input)) return nullptr;
+    if (!batch.EnsureInputs(input, warpPixels != 0) || !batch.EnsureWarpSnapshot(warpPixels)) return nullptr;
 
     ID3D11ShaderResourceView* projected = nullptr;
     if (!input.voxels.empty()) {
@@ -854,10 +984,10 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
     UploadBuffer(context, *batch.binIndices.buffer.Get(), 0, batch.cpuBinIndices.data(),
         static_cast<UINT>(batch.cpuBinIndices.size() * sizeof(unsigned)));
 
-    const BatchConstants constants{input.width, input.height,
+    BatchConstants constants{input.width, input.height,
         RoundUpGroups(input.width, PixelsPerThread), static_cast<UINT>(input.bytes.size_bytes()),
-        static_cast<UINT>(input.tables.size()), input.planes.color ? 1u : 0u, {}};
-    context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
+        static_cast<UINT>(input.tables.size()), input.planes.color ? 1u : 0u, 0, 0, {},
+        input.planes.color ? 1u : 0u, 0};
 
     ID3D11ShaderResourceView* views[] = {
         input.alpha.empty() ? nullptr : batch.alpha.srv.Get(), batch.commands.srv.Get(), batch.rows.srv.Get(),
@@ -867,15 +997,62 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
         input.planes.color ? batch.baseColor.view.Get() : nullptr,
         input.planes.color ? batch.baseDepth.view.Get() : nullptr,
         input.planes.color ? batch.baseAlpha.view.Get() : nullptr,
+        nullptr, nullptr,
     };
     context.CSSetShader(batch.shader.Get(), nullptr, 0);
     context.CSSetConstantBuffers(0, 1, batch.constants.GetAddressOf());
     context.CSSetShaderResources(0, ARRAYSIZE(views), views);
     context.CSSetUnorderedAccessViews(0, 1, batch.colorDepthView.GetAddressOf(), nullptr);
-    context.Dispatch(RoundUpGroups(input.width, GroupWidth * PixelsPerThread),
-        RoundUpGroups(input.height, GroupHeight), 1);
 
     ID3D11UnorderedAccessView* nullUav = nullptr;
+    ID3D11ShaderResourceView* nullView = nullptr;
+    const RECT full{0, 0, static_cast<LONG>(input.width), static_cast<LONG>(input.height)};
+    const auto dispatch = [&](UINT first, UINT last, const RECT& coverage) {
+        if (first == last && !constants.initializeScene) return;
+        const RECT& area = constants.initializeScene ? full : coverage;
+        constexpr UINT GroupPixels = GroupWidth * PixelsPerThread;
+        const UINT groupX = area.left / GroupPixels;
+        const UINT groupY = area.top / GroupHeight;
+        constants.commandBegin = first;
+        constants.commandEnd = last;
+        constants.threadOrigin[0] = groupX * GroupWidth;
+        constants.threadOrigin[1] = groupY * GroupHeight;
+        context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
+        context.Dispatch(RoundUpGroups(area.right, GroupPixels) - groupX,
+            RoundUpGroups(area.bottom, GroupHeight) - groupY, 1);
+        constants.initializeScene = 0;
+    };
+    const auto count = static_cast<UINT>(input.commands.size());
+    if (!warpPixels) {
+        dispatch(0, count, full);
+    } else {
+        UINT first = 0;
+        for (const auto& pass : batch.warpPasses) {
+            const UINT i = pass.command;
+            const auto& command = input.commands[i];
+            dispatch(first, i, pass.precedingCoverage);
+            // A Warp samples the scene after its predecessors. Because the
+            // legacy walk is forward and every sample is at or after the
+            // current pixel, all those values can be captured before it writes.
+            constants.commandBegin = i;
+            context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
+            context.CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
+            context.CSSetShaderResources(12, 1, batch.sceneView.GetAddressOf());
+            context.CSSetUnorderedAccessViews(1, 1, batch.warpOutput.GetAddressOf(), nullptr);
+            context.CSSetShader(batch.warpShader.Get(), nullptr, 0);
+            context.Dispatch(RoundUpGroups(command.width, GroupWidth), RoundUpGroups(command.height, GroupHeight), 1);
+            context.CSSetUnorderedAccessViews(1, 1, &nullUav, nullptr);
+            context.CSSetShaderResources(12, 1, &nullView);
+            context.CSSetShaderResources(11, 1, batch.warpInput.GetAddressOf());
+            context.CSSetUnorderedAccessViews(0, 1, batch.colorDepthView.GetAddressOf(), nullptr);
+            context.CSSetShader(batch.shader.Get(), nullptr, 0);
+            dispatch(i, i + 1, CommandRect(command));
+            context.CSSetShaderResources(11, 1, &nullView);
+            first = i + 1;
+        }
+        dispatch(first, count, batch.warpTrailingCoverage);
+    }
+
     ID3D11ShaderResourceView* nullViews[ARRAYSIZE(views)]{};
     ID3D11Buffer* nullBuffer = nullptr;
     context.CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);

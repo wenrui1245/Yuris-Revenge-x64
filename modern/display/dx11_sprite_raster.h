@@ -30,11 +30,27 @@ enum class SceneRasterMode : unsigned {
     GlyphMask = 12, // MSB-first text mask with RGB565 ink in tint.
     IndexedSprite = 13, // Raw 8-bit indices, zero transparent, lit and depth-tested.
     Solid = 14, // RGB565 rectangle or point; all rows share one empty descriptor.
+    Warp25 = 15,
+    Warp50 = 16,
+    Warp75 = 17,
+    Warp25Unlit = 18,
+    Warp50Unlit = 19,
+    Warp75Unlit = 20,
 };
 
 constexpr bool Is_Blend(SceneRasterMode mode)
 {
     return mode >= SceneRasterMode::Blend25 && mode <= SceneRasterMode::Blend75;
+}
+
+constexpr bool Is_Warp(SceneRasterMode mode)
+{
+    return mode >= SceneRasterMode::Warp25 && mode <= SceneRasterMode::Warp75Unlit;
+}
+
+constexpr bool Is_Unlit_Warp(SceneRasterMode mode)
+{
+    return mode >= SceneRasterMode::Warp25Unlit && mode <= SceneRasterMode::Warp75Unlit;
 }
 
 constexpr bool Is_Terrain_Extra(SceneRasterMode mode)
@@ -79,7 +95,7 @@ struct SpriteRasterRow {
     unsigned depthOffset;
     int baseZ = 0; // Absolute row depth when depthOffset is FlatDepth.
     int leadSkip = 0; // Source pixels clipped from the left, or first glyph bit within a byte.
-    unsigned firstColumn = 0; // A TMP row has an explicit opaque span.
+    unsigned firstColumn = 0; // TMP span start, or the forward sample distance for Warp.
     unsigned pixelCount = 0;
 };
 

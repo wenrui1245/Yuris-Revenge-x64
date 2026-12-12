@@ -328,7 +328,9 @@ int main(int argc, char** argv)
     if (!draw({&warp.anim}, false, {}, warpOnly)
         || !draw({&first.anim, &warp.anim}, false, {}, cpuWarp)
         || !Require(cpuWarp[9 * Width + 11] != warpOnly[9 * Width + 11], "warp did not sample its neighbor")
-        || !draw({&first.anim, &warp.anim}, true, {}, fallback) || !Compare(cpuWarp, fallback)) return 1;
+        || !draw({&first.anim, &warp.anim}, true, {{true}, {false, SceneRasterMode::Warp50}}, gpu) || !Compare(cpuWarp, gpu)
+        || !draw({&first.anim, &warp.anim}, true, {{true}, {false, SceneRasterMode::Warp50}}, fallback, true)
+        || !Compare(cpuWarp, fallback)) return 1;
     std::puts("PASS: RLE warp samples the preceding sprite outside its own rectangle.");
 
     if (!draw({&building.anim}, false, {}, cpu) || !Require(cpu != empty, "building fixture did not draw")

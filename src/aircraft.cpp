@@ -463,7 +463,12 @@ void AircraftClass::AI(void)
 	}
 
 	if (TarCom != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto *slot = TarCom->In_Air() ? Get_Class_Weapon_Data(What_Weapon_Should_I_Use(TarCom)) : nullptr;
+		if (TarCom->In_Air() && !(slot && slot->Weapon && slot->Weapon->Bullet && slot->Weapon->Bullet->IsAntiAircraft)) {
+#else
 		if (TarCom->In_Air()) {
+#endif
 			Assign_Target(NULL);
 		} else if (TarCom->Is_Techno() && !House->CanOverpower(TarCom) && ((TechnoClass *)TarCom)->Cloak == CLOAKED && !((TechnoClass *)TarCom)->Is_Sensed_By_House(House)) {
 			Assign_Target(NULL);
@@ -1736,10 +1741,18 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 
 				case FIRE_OK:
 					IsToSpendAmmo = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					for (burst = 0; TarCom && burst < Get_Class_Weapon_Data(What_Weapon_Should_I_Use(TarCom))->Weapon->Burst; burst++) {
+#else
 					for (burst = 0; burst < Get_Class_Weapon_Data(What_Weapon_Should_I_Use(TarCom))->Weapon->Burst; burst++) {
+#endif
 						Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (TarCom) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+#else
 					Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+#endif
 					if (Is_Strafe()) {
 						Status = STRAFE_SHOT2;
 						IsLockedStraight = true;
@@ -1799,7 +1812,11 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 
 				case FIRE_OK:
 					Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (TarCom) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+#else
 					Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+#endif
 					if (Ammo) {
 						Status = Rule->IsCurleyShuffle ? PICK_ATTACK_LOCATION : FIRE_AT_TARGET;
 					} else {
@@ -1846,7 +1863,11 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 			}
 
 			Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (TarCom) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+#else
 			Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+#endif
 			Assign_Destination(TarCom, true);
 			Status = STRAFE_SHOT3;
 			return(Get_Class_Weapon_Data(0)->Weapon->ROF);
@@ -1876,7 +1897,11 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 			}
 
 			Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (TarCom) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+#else
 			Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+#endif
 			Assign_Destination(TarCom, true);
 			Status = STRAFE_SHOT4;
 			return(Get_Class_Weapon_Data(0)->Weapon->ROF);
@@ -1906,7 +1931,11 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 			}
 
 			Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (TarCom) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+#else
 			Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+#endif
 			Assign_Destination(TarCom, true);
 			Status = STRAFE_LAST_SHOT;
 			return(Get_Class_Weapon_Data(0)->Weapon->ROF);
@@ -1923,7 +1952,11 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 				case FIRE_RANGE:
 				case FIRE_CLOAKED:
 					Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (TarCom) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+#else
 					Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+#endif
 					Status = FLY_TO_POSITION;
 					return((Get_Class_Weapon_Data(0)->Weapon->Range + 4 * CELL_LEPTON_W) / Class->MaxSpeed);
 

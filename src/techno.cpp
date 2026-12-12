@@ -4087,7 +4087,14 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 					ParticleSystems[1] = new ParticleSystemClass(weapon->AttachedParticleSystem, fire_coord, target, this);
 				}
 				if (weapon->IsRailgun && ParticleSystems[4] == NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					const bool tracked = target == TarCom;
 					Coord end = Railgun_Beam_Damage(fire_coord, target, weapon);
+					// A synchronous hit may detach the target before the remaining effects are built.
+					if (tracked && target != TarCom) target = &Map[end];
+#else
+					Coord end = Railgun_Beam_Damage(fire_coord, target, weapon);
+#endif
 					ParticleSystems[4] = new ParticleSystemClass(weapon->AttachedParticleSystem, fire_coord, NULL, this, end);
 				}
 
@@ -8414,6 +8421,9 @@ bool TechnoClass::Is_On_Elevation(void) const
 Coord TechnoClass::Railgun_Beam_Damage(Coord & coord, AbstractClass *abstract, WeaponTypeClass *weapon)
 {
 	Coord center = abstract->Center_Coord();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!weapon->AmbientDamage) return center;
+#endif
 
 	bool target_found = false;
 
@@ -8478,7 +8488,11 @@ Coord TechnoClass::Railgun_Beam_Damage(Coord & coord, AbstractClass *abstract, W
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CellClass *cptr = abstract->Fetch_RTTI() == RTTI_CELL ? static_cast<CellClass *>(abstract) : nullptr;
+#else
 	CellClass *cptr = (CellClass *)abstract;
+#endif
 
 	if (!target_found) {
 		ObjectClass *obj = As_Object(abstract);
@@ -8496,7 +8510,11 @@ Coord TechnoClass::Railgun_Beam_Damage(Coord & coord, AbstractClass *abstract, W
 	}
 
 	// If the impact was a cell and contains a collapseable cliff, try to collapse it.
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (cptr && cptr->Is_Tile_Destroyable_Cliff()) {
+#else
 	if (cptr->Fetch_RTTI() == RTTI_CELL && cptr->Is_Tile_Destroyable_Cliff()) {
+#endif
 		if (Percent_Chance(Rule->CollapseChance)) {
 			Map.Collapse_Cliff(cptr);
 		}

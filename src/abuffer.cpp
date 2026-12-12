@@ -8,6 +8,7 @@
 #include "assert.h"
 #include "bsurface.h"
 #if defined(YR_X64_DX11)
+#include "game/gpu_alpha_surface.h"
 #include "game/gpu_sprite_batch.h"
 #include "game/gpu_shroud.h"
 #endif
@@ -29,7 +30,11 @@ ABuffer::ABuffer(Rect rect) :
 {
 	Bounds = rect;
 	BufferSize = BufferWidth * BufferHeight * ABUFFER_BPP;
+#if defined(YR_X64_DX11)
+	SurfacePtr = YR::Display::AlphaSurface::Create(BufferWidth, BufferHeight, BufferSize);
+#else
 	SurfacePtr = new BSurface(BufferWidth, BufferHeight, ABUFFER_BPP);
+#endif
 
 	Fill(ABUFFER_COLOR);
 

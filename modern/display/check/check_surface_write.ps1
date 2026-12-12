@@ -2,7 +2,8 @@
 # Use an x64 developer shell and a matching Release DX11 build.
 param(
     [Parameter(Mandatory)][string]$BuildDirectory,
-    [Parameter(Mandatory)][string]$OutputDirectory
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [ValidateSet('surface_write_check', 'alpha_surface_check')][string]$Fixture = 'surface_write_check'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,8 +19,8 @@ $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/D
 Push-Location -LiteralPath $out
 try {
     # The fixture includes the production batch for queue and replay assertions.
-    $sources = "$PSScriptRoot/surface_write_check.cpp", "$repo/src/xsurface.cpp", "$repo/src/dsurface.cpp",
-        "$repo/modern/display/dx11_sprite_raster.cpp"
+    $sources = "$PSScriptRoot/$Fixture.cpp", "$repo/src/xsurface.cpp", "$repo/src/dsurface.cpp",
+        "$repo/src/abuffer.cpp", "$repo/modern/display/dx11_sprite_raster.cpp"
     & cl.exe @flags @sources
     if ($LASTEXITCODE) { throw 'Surface write compilation failed.' }
     $local = $sources | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) + '.obj' }
@@ -27,13 +28,13 @@ try {
         if ($object.Name -ne 'gpu_sprite_batch.obj' -and $object.Name -notin $local) { '"' + $object.FullName + '"' }
     }
     $argsList = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO',
-        '/OUT:surface_write_check.exe') + $local + $inputs +
+        "/OUT:$Fixture.exe") + $local + $inputs +
         @('"' + "$build/Release/yr_modern_core.lib" + '"') + $dependencies.Libraries
     [IO.File]::WriteAllLines("$out/surface_write.rsp", $argsList, [Text.Encoding]::Unicode)
     & link.exe '@surface_write.rsp'
     if ($LASTEXITCODE) { throw 'Surface write link failed.' }
-    foreach ($device in 'warp', 'hardware') {
-        Invoke-X64RegressionFixture "$out/surface_write_check.exe" $dependencies.RuntimeDirectory @($device)
+    foreach ($device in 'hardware', 'warp') {
+        Invoke-X64RegressionFixture "$out/$Fixture.exe" $dependencies.RuntimeDirectory @($device)
         if ($LASTEXITCODE) { throw "Surface write failed on $device (exit $LASTEXITCODE)." }
     }
 } finally {

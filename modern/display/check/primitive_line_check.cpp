@@ -182,9 +182,23 @@ bool Compare_Frame(ID3D11Device& device, ID3D11DeviceContext& context, Surface& 
         if (!copy.Copy_Visible_Base()) return false;
         copy.Commit();
     }
-    if (!Check(published.commands.size() == count, "publication lost commands")
-        || !Render(device, context, visible, expected)
-        || !Read(visible, actual) || !Check(actual == expected, "published replay mismatch")) return false;
+    if (!Check(published.commands.size() == count && published.fallback.empty(),
+            "publication lost commands or preallocated a recovery frame")
+        || !Render(device, context, visible, expected)) return false;
+    {
+        SpriteLockScope inspect(&visible);
+        const auto* pixels = visible.Lock();
+        if (!pixels) return false;
+        Rgb565FrameView frame{pixels, Width, Height, static_cast<std::size_t>(visible.Stride())};
+        Dx11Presenter unavailable;
+        long result = S_OK;
+        const bool fallback = !Try_Present_Sprites(unavailable, frame, true, result) && FAILED(result) &&
+            frame.pixels == pixels && published.fallback.empty() && published.commands.empty() &&
+            visible.Is_Locked() && !std::memcmp(pixels, expected.data(), sizeof(expected));
+        visible.Unlock();
+        if (!Check(fallback, "failed presentation did not reuse the borrowed view")) return false;
+    }
+    if (!Read(visible, actual) || !Check(actual == expected, "published replay mismatch")) return false;
     Flush_Sprite_Batch();
     if (!Read(target, actual) || !Check(actual == expected, "pending replay mismatch")) return false;
     Clear_Batch();

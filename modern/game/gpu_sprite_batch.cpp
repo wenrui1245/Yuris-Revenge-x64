@@ -1317,7 +1317,6 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
     published.uploaded = false;
     published.worldCopy = destRect;
     const auto area = static_cast<std::size_t>(width) * height;
-    published.fallback.resize(area);
 
     // Keep a complete snapshot for replay and device recovery. Only changed
     // spans are replaced, relative to the last submission (not the last tick).
@@ -1967,7 +1966,7 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
     } else {
         result = presenter.Redraw();
     }
-    published.uploaded = SUCCEEDED(result);
+    published.uploaded = result == S_OK;
     Trace_Gpu_Path("scene", changed ? "submit" : "redraw", count, area, result);
     if (file) {
         QueryPerformanceCounter(&end);
@@ -1995,20 +1994,41 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
     }
     if (SUCCEEDED(result)) return true;
 
-    // The copied paint buffer and the legacy visible surface must both
-    // retain the scene if device recovery falls back to normal Upload.
+    // Read_Window_Frame normally borrows these same pixels under an outer
+    // lock. Only a detached paint view needs an independent recovery buffer.
     auto* surface = published.surface;
     const SpriteLockScope suppress(surface);
+    const bool borrowed = surface->Is_Locked();
     if (auto* pixels = static_cast<unsigned short*>(surface->Lock())) {
-        Replay_Published(pixels, surface->Stride() / 2, "submit_failed");
+        const int pitch = surface->Stride() / 2;
+        const bool shared = borrowed && frame.pixels == pixels &&
+            frame.pitch == static_cast<std::size_t>(surface->Stride());
+        if (!shared) {
+            // Reserve before replay modifies the depth snapshot. On failure
+            // keep the intact published scene available for the next attempt.
+            try {
+                published.fallback.resize(static_cast<std::size_t>(frame.width) * frame.height);
+            } catch (const std::bad_alloc&) {
+                surface->Unlock();
+                result = E_OUTOFMEMORY;
+                Trace_Gpu_Path("resource", "fallback_failed", 0, 0, result);
+                return true;
+            }
+        }
+        Replay_Published(pixels, pitch, "submit_failed");
         published.chrono.reset();
-        for (unsigned y = 0; y < frame.height; ++y) {
-            std::copy_n(pixels + y * (surface->Stride() / 2), frame.width,
-                published.fallback.data() + static_cast<std::size_t>(y) * frame.width);
+        if (!shared) {
+            // A detached caller cannot keep the surface lock past this call.
+            // Copy each active row once on failure, excluding stride padding.
+            for (unsigned y = 0; y < frame.height; ++y) {
+                std::copy_n(pixels + std::size_t(y) * pitch, frame.width,
+                    published.fallback.data() + std::size_t(y) * frame.width);
+            }
+            frame.pixels = published.fallback.data();
+            frame.pitch = static_cast<std::size_t>(frame.width) * sizeof(*pixels);
         }
         surface->Unlock();
-        frame.pixels = published.fallback.data();
-        frame.pitch = static_cast<std::size_t>(frame.width) * sizeof(*pixels);
+        Trace_Gpu_Path("recovery", shared ? "borrowed" : "detached", published.commands.size(), area, result);
         published.commands.clear();
         published.voxels.clear();
         published.projections.clear();

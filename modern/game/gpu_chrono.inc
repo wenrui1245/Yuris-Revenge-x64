@@ -54,10 +54,11 @@ bool Freeze_Chrono(Surface& source, int reservedRows)
         // A CPU lock without this scope would first paint every pending sprite.
         Publish(&source, bounds, &source, bounds, false, image);
         const auto count = std::size_t(bounds.Width) * bounds.Height;
+        // Unlike a borrowed paint view, a frozen cut always owns its underlay.
+        image.fallback.resize(count);
         if (image.commands.empty()) {
             image.width = bounds.Width;
             image.height = bounds.Height;
-            image.fallback.resize(count);
             image.depth.assign(count, 0xffff);
             image.alpha.assign(count, 127);
             image.commands.push_back({0, 0, 1, 1, 0, 0, 0, 0, 0, SceneRasterMode::WhiteBlend, 0});

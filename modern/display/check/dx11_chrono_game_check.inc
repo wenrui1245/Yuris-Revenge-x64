@@ -35,6 +35,7 @@ int CheckChronoGame(Device& owner, D3D_DRIVER_TYPE driver)
     if (!Try_Queue_Fill(*source, {18, 20, 84, 46}, 0x07e0) ||
         !Freeze_Chrono(*source, reserved) || batch.pending.size() != 1 ||
         chronoCue.frozen->scene.commands.size() != 1 ||
+        chronoCue.frozen->scene.fallback.size() != w * h ||
         chronoCue.frozen->scene.fallback[20 * w + 18] != static_cast<unsigned short>((20 * w + 18) * 3571))
         return Fail("chrono game", "freeze materialized or lost queued content");
 

@@ -6,18 +6,24 @@
 #include "_convert.h"
 #include "_map.h"
 #include "_rect.h"
+#include "_rules.h"
 #include "_tactica.h"
 #include "anim.h"
 #include "convert.h"
 #include "display.h"
 #include "dsurface.h"
 #include "globals.h"
+#include "goptions.h"
 #include "msanim.h"
+#include "particle.h"
+#include "ptype.h"
+#include "rules.h"
 #include "tactical.h"
 
 #include "game/gpu_sprite_batch.cpp"
 
 extern Rect TacticalDimensions;
+namespace FPSCounter { extern unsigned CurrentFrameRate; }
 
 namespace {
 using namespace YR::Display;
@@ -242,6 +248,8 @@ int main(int argc, char** argv)
         return warpDevice ? 1 : 77;
     }
 
+    RulesClass rules;
+    Rule = &rules;
     Map.MapClass::One_Time();
     ColorSetup::Set_RGB565();
     Scene scene;
@@ -310,6 +318,46 @@ int main(int argc, char** argv)
         || !draw({&building.anim, &delayed.anim, &fogged.anim, &offscreen.anim}, true, {}, fallback)
         || !Compare(cpu, fallback) || !Require(!offscreen.anim.IsVisible, "offscreen animation marked visible")) return 1;
     std::puts("PASS: Building animations remain on CPU; delayed, fogged and offscreen animations do not queue.");
+
+    // Scene::Draw replaces only the ground layer. Keep the same particle above it on the air layer.
+    Shape smokeFrame(3);
+    ParticleTypeClass smokeType("SMOKE");
+    smokeType.BehavesLike = BEHAVIOR_SMOKE;
+    smokeType.ImageData = &smokeFrame.file;
+    ParticleClass smoke;
+    smoke.Class = &smokeType;
+    smoke.PositionCoord = Coord(640, 640, 0);
+    smoke.IsInLimbo = false;
+    smoke.Height = 0;
+    smoke.HeightAGL = 0;
+    auto& air = DisplayClass::Layer[LAYER_AIR];
+    if (smoke.In_Which_Layer() != LAYER_AIR || !air.Submit(&smoke, false)) return 1;
+
+    FPSCounter::CurrentFrameRate = 60;
+    Options.DetailLevel = 0;
+    if (!draw({}, true, {}, gpu) || !Compare(empty, gpu) || !draw({&first.anim}, false, {}, cpu)) return 1;
+    Options.DetailLevel = 2;
+    for (const auto [percent, mode] : {std::pair{0, SceneRasterMode::LitSprite},
+            std::pair{25, SceneRasterMode::Blend25}, std::pair{50, SceneRasterMode::Blend50},
+            std::pair{75, SceneRasterMode::Blend75}}) {
+        smoke.Translucency = static_cast<signed char>(percent);
+        const std::initializer_list<ExpectedSprite> expected{{true}, {false, mode}};
+        if (!draw({&first.anim}, false, {}, blended)
+            || !Require(blended != cpu, "airborne smoke did not affect the ground sprite")
+            || !draw({&first.anim}, true, expected, gpu) || !Compare(blended, gpu)
+            || !draw({&first.anim}, true, expected, fallback, true) || !Compare(blended, fallback)) return 1;
+    }
+    Options.DetailLevel = 1;
+    if (!draw({}, true, {{false}}, gpu) || !Require(gpu != empty, "low-detail smoke disappeared")) return 1;
+    Options.DetailLevel = 2;
+    FPSCounter::CurrentFrameRate = 0;
+    if (!draw({}, true, {}, gpu) || !Compare(empty, gpu)) return 1;
+    FPSCounter::CurrentFrameRate = 60;
+    smoke.PositionCoord = Coord(30000, 30000, 0);
+    if (!draw({}, true, {}, gpu) || !Compare(empty, gpu)) return 1;
+    air.Clear();
+    smokeType.ImageData = nullptr;
+    std::puts("PASS: Airborne smoke preserves layer order, blending, replay, detail and visibility gates.");
     AnimDrawer = nullptr;
     return 0;
 }

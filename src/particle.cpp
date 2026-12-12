@@ -471,6 +471,9 @@ void ParticleClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 							flags = ShapeFlags_Type(SHAPE_TRANSLUCENT75|SHAPE_ALPHA|SHAPE_ZGRAD);
 						}
 					}
+#if defined(YR_X64_DX11)
+					YR::Display::SpriteBatchScope sprites(LogicalSurface);
+#endif
 					Draw_Shape(*LogicalSurface, *AnimDrawer, shape, shapenum, point, cliprect, (ShapeFlags_Type)(flags|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA), 0, height_offset, ZGRAD_90DEG);
 				}
 			} else {

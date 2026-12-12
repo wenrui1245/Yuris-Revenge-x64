@@ -28,7 +28,6 @@
 #include <cstring>
 #include <memory>
 #include <new>
-#include <type_traits>
 #include <vector>
 
 extern HANDLE DAT_00B78168;
@@ -158,6 +157,7 @@ struct PublishedScene {
     NativeSceneChanges changes{};
     ScenePlanePatches colorPatches;
     ScenePlanePatches depthPatches;
+    ScenePlanePatches alphaPatches;
     ScenePlaneRect depthContent{};
     PublishedShroud shroud;
     Rect mapped{0, 0, 0, 0};
@@ -214,23 +214,11 @@ thread_local bool sidebarHudUsed = false;
 // The published placement is protected by the same mouse mutex as the scene.
 SidebarHudCopy sidebarCopy;
 
-void Extend_Damage(ScenePlaneRect& dirty, unsigned left, unsigned top, unsigned right, unsigned bottom)
-{
-    if (left >= right || top >= bottom) return;
-    if (dirty.right == 0) {
-        dirty = {left, top, right, bottom};
-        return;
-    }
-    dirty = {(std::min)(left, dirty.left), (std::min)(top, dirty.top),
-        (std::max)(right, dirty.right), (std::max)(bottom, dirty.bottom)};
-}
-
 // This replaces an existing CPU copy, never an additional pass over the frame.
 // Legacy clients can change arbitrary spans through borrowed pixel pointers.
 // Equal rows need neither a write nor a transfer. Trim changed rows in cache lines.
-template<class Damage>
 void Replace_Span(unsigned short* dest, const unsigned short* src, unsigned count,
-    unsigned x, unsigned y, Damage& dirty, ScenePlanePatches* patches = nullptr,
+    unsigned x, unsigned y, ScenePlaneDamage& dirty, ScenePlanePatches& patches,
     ScenePlaneRect* content = nullptr)
 {
     if (!count || !std::memcmp(dest, src, count * sizeof(*dest))) return;
@@ -242,14 +230,10 @@ void Replace_Span(unsigned short* dest, const unsigned short* src, unsigned coun
     while (dest[count - 1] == src[count - 1]) --count;
     const auto replace = [&](unsigned end) {
         std::memcpy(dest + left, src + left, (end - left) * sizeof(*dest));
-        if constexpr (std::is_same_v<Damage, ScenePlaneDamage>) {
-            patches->Add(dirty, {x + left, y, x + end, y + 1});
-            if (content) content->Include({x + left, y, x + end, y + 1});
-        } else {
-            Extend_Damage(dirty, x + left, y, x + end, y + 1);
-        }
+        patches.Add(dirty, {x + left, y, x + end, y + 1});
+        if (content) content->Include({x + left, y, x + end, y + 1});
     };
-    if constexpr (std::is_same_v<Damage, ScenePlaneDamage>) {
+    if (!dirty.right || dirty.patches) {
         // A row can have two distant CPU edits. Inspect only the interior
         // that would otherwise be copied, skipping equal cache lines in bulk.
         for (unsigned i = left + 1; count - i >= block; ) {
@@ -971,9 +955,9 @@ void Materialize(const Surface* surface, const Rect* region)
 
 // A scanline fits within one revolution. The two rings can wrap at
 // different pixels, so copy each one as at most two contiguous spans.
-template<class Buffer, class Damage>
+template<class Buffer>
 void Copy_Plane_Row(unsigned short* out, const Buffer& ring, const unsigned short* row, unsigned width,
-    unsigned x, unsigned y, Damage& dirty, ScenePlanePatches* patches = nullptr, ScenePlaneRect* content = nullptr)
+    unsigned x, unsigned y, ScenePlaneDamage& dirty, ScenePlanePatches& patches, ScenePlaneRect* content = nullptr)
 {
     const auto end = ring.Get_Buffer_End();
     const auto available = (end - reinterpret_cast<RasterBufferAddress>(row)) / sizeof(*row);
@@ -1055,11 +1039,12 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         planes.Width, planes.Height);
     const bool mask = published.shroud.Capture(planes, mapped);
     auto& content = published.depthContent;
-    RasterBufferAddress mappedZ = 0;
+    RasterBufferAddress mappedZ = 0, mappedA = 0;
     if (!retained) {
         changes = {};
         published.colorPatches.SetSize(width, height);
         published.depthPatches.SetSize(width, height);
+        published.alphaPatches.SetSize(width, height);
     }
     if (!trackedColor || !retained) changes.color = {0, 0, width, height};
     if (!retained || published.outsideMapping || !planes.Is_Valid() ||
@@ -1079,6 +1064,7 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         const auto firstA = mask ? 0 : AlphaBuffer->Get_Buffer_Offset({planes.X, planes.Y - aBounds.Y});
         if (firstZ && (mask || firstA)) {
             mappedZ = firstZ;
+            mappedA = firstA;
             const int clearRows = Clear_Depth_Rows(firstZ, planes);
             const int oldTop = content.right ? int(content.top) - top : clearRows;
             const int oldBottom = int(content.bottom) - top;
@@ -1087,11 +1073,12 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
                 if (y >= clearRows || (y >= oldTop && y < oldBottom)) {
                     auto* depth = Depth_Row(reinterpret_cast<unsigned short*>(firstZ), zBounds.Width, y);
                     Copy_Plane_Row(published.depth.data() + start, *DepthBuffer, depth, planes.Width,
-                        left, top + y, changes.depth, &published.depthPatches, &content);
+                        left, top + y, changes.depth, published.depthPatches, &content);
                 }
                 if (!mask) {
                     auto* alpha = Alpha_Row(reinterpret_cast<unsigned short*>(firstA), aBounds.Width, y);
-                    Copy_Plane_Row(published.alpha.data() + start, *AlphaBuffer, alpha, planes.Width, left, top + y, changes.alpha);
+                    Copy_Plane_Row(published.alpha.data() + start, *AlphaBuffer, alpha, planes.Width,
+                        left, top + y, changes.alpha, published.alphaPatches);
                 }
             }
             // Old occluders in the verified prefix are damage but no longer content.
@@ -1143,18 +1130,23 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
                 (std::size_t(command.y - mapped.Y) * zBounds.Width + command.x - mapped.X) * sizeof(unsigned short)))) {
             mappedZ = 0;
         }
-        if (mappedZ && mask) continue;
+        if (mappedA && (!inside || pending.alphaStride != aBounds.Width ||
+            reinterpret_cast<RasterBufferAddress>(pending.alpha) != AlphaBuffer->Wrap_Overflow(mappedA +
+                (std::size_t(command.y - mapped.Y) * aBounds.Width + command.x - mapped.X) * sizeof(unsigned short)))) {
+            mappedA = 0;
+        }
+        if (mappedZ && (mask || mappedA)) continue;
         for (int y = 0; y < command.height; ++y) {
             const auto start = static_cast<std::size_t>(command.y + y) * width + command.x;
             if (!mappedZ) {
                 auto* depth = Depth_Row(pending.depth, pending.depthStride, y);
                 Copy_Plane_Row(published.depth.data() + start, *DepthBuffer, depth, command.width,
-                    command.x, command.y + y, changes.depth, &published.depthPatches, &content);
+                    command.x, command.y + y, changes.depth, published.depthPatches, &content);
             }
-            if (!mask) {
+            if (!mask && !mappedA) {
                 auto* alpha = Alpha_Row(pending.alpha, pending.alphaStride, y);
                 Copy_Plane_Row(published.alpha.data() + start, *AlphaBuffer, alpha, command.width,
-                    command.x, command.y + y, changes.alpha);
+                    command.x, command.y + y, changes.alpha, published.alphaPatches);
             }
         }
     }
@@ -1464,7 +1456,7 @@ static bool Copy_Visible_Rows(Surface* dest, const Rect& destRect, const Surface
                 x = static_cast<int>(packed ? equal % destRect.Width : equal);
             }
             Replace_Span(out + y * toPitch + x, in + y * fromPitch + x, destRect.Width - x,
-                destRect.X + x, destRect.Y + y, published.changes.color, &published.colorPatches);
+                destRect.X + x, destRect.Y + y, published.changes.color, published.colorPatches);
         }
         source->Unlock();
     }

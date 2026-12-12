@@ -122,7 +122,7 @@ struct NativeSceneChanges {
     // requests a full upload for a new revision.
     ScenePlaneDamage color;
     ScenePlaneDamage depth;
-    ScenePlaneRect alpha;
+    ScenePlaneDamage alpha;
 };
 
 // A deferred alpha plane can rebuild its view on the actual rendering device.

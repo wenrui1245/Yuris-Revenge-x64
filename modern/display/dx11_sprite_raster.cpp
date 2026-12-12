@@ -1080,37 +1080,39 @@ struct Dx11SpriteRaster::State {
     bool RestoreNativeScene(ID3D11DeviceContext& context, const SpriteRasterInput& input)
     {
         const bool external = input.planes.alphaSource != nullptr;
-        if (external != externalAlpha) {
-            // A dirty rectangle relative to a GPU-generated plane cannot update the old CPU texture.
-            nativeSceneRevision = 0;
-            externalAlpha = external;
-        }
-        if (!baseColor.Matches(input.width, input.height) || !baseDepth.Matches(input.width, input.height)
-            || (!external && !baseAlpha.Matches(input.width, input.height))) {
+        if (!baseColor.Matches(input.width, input.height) || !baseDepth.Matches(input.width, input.height)) {
             // Invalidate before replacing any member. A failed resize can leave
             // a mix of texture sizes, and the retry may reuse successful allocations.
             nativeSceneRevision = 0;
             if (!baseColor.Ensure(*device.Get(), input.width, input.height, true)
-                || !baseDepth.Ensure(*device.Get(), input.width, input.height, true)
-                || (!external && !baseAlpha.Ensure(*device.Get(), input.width, input.height))) return false;
+                || !baseDepth.Ensure(*device.Get(), input.width, input.height, true)) return false;
         }
+        // A shroud source replaces only alpha. Do not discard the two other
+        // resident textures if CPU alpha is needed again or allocation fails.
+        if (!external && !baseAlpha.Ensure(*device.Get(), input.width, input.height)) return false;
         const auto& planes = input.planes;
         const auto& changes = planes.changes;
-        if (changes.revision && changes.revision == nativeSceneRevision) return true;
-
-        const bool incremental = changes.revision && nativeSceneRevision
-            && changes.previousRevision == nativeSceneRevision;
         const ScenePlaneRect full{0, 0, input.width, input.height};
         const UINT stride = input.width * sizeof(unsigned short);
-        const auto& color = changes.color;
-        if (!incremental || !color.patches || !color.patches->SubmitSparse(color, [&](ScenePlaneRect box) {
-                baseColor.Upload(context, planes.color, static_cast<UINT>(planes.pitch), box);
-            })) {
-            baseColor.RestoreColor(context, clearContext.Get(), planes, incremental ? ScenePlaneRect(color) : full);
+        const bool same = changes.revision && changes.revision == nativeSceneRevision;
+        const bool incremental = changes.revision && nativeSceneRevision
+            && changes.previousRevision == nativeSceneRevision;
+        if (!same) {
+            const auto& color = changes.color;
+            if (!incremental || !color.patches || !color.patches->SubmitSparse(color, [&](ScenePlaneRect box) {
+                    baseColor.Upload(context, planes.color, static_cast<UINT>(planes.pitch), box);
+                })) {
+                baseColor.RestoreColor(context, clearContext.Get(), planes, incremental ? ScenePlaneRect(color) : full);
+            }
+            baseDepth.RestoreDepth(context, clearContext.Get(), planes,
+                incremental ? changes.depth : ScenePlaneDamage(full));
         }
-        baseDepth.RestoreDepth(context, clearContext.Get(), planes,
-            incremental ? changes.depth : ScenePlaneDamage(full));
-        if (!external) baseAlpha.Upload(context, planes.alpha.data(), stride, incremental ? changes.alpha : full);
+        if (!external && (!same || externalAlpha)) {
+            const auto damage = incremental && !externalAlpha ? changes.alpha : ScenePlaneDamage(full);
+            const auto upload = [&](ScenePlaneRect box) { baseAlpha.Upload(context, planes.alpha.data(), stride, box); };
+            if (!damage.patches || !damage.patches->SubmitSparse(damage, upload)) upload(damage);
+        }
+        externalAlpha = external;
         nativeSceneRevision = changes.revision;
         return true;
     }

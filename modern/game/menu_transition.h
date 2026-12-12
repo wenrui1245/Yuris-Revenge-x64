@@ -2,6 +2,7 @@
 #pragma once
 
 #include "game/menu_shapes.h"
+#include "game/gpu_sprite_batch.h"
 #include "draw.h"
 
 namespace YR::Display {
@@ -50,7 +51,7 @@ struct MenuTransition {
         const auto clip = [](Rect r) { return RECT{r.X, r.Y, r.X + r.Width, r.Y + r.Height}; };
         const RECT side = clip(strip);
         const unsigned limit = count + (steps - 1) * 9 + steps * 4;
-        paint.quads.reserve(limit);
+        paint.quads.reserve(2 * limit);
         writes.reserve(limit);
         paint.bytes.reserve(layout.animateMain ? MenuPaint::MaxBytes : layout.animateTitle ? 512 * 1024 : 128 * 1024);
 
@@ -107,6 +108,19 @@ struct MenuTransition {
             }
             ends[step] = unsigned(paint.quads.size());
         }
+        prepared = steps;
+        finalPrefix = unsigned(paint.quads.size());
+        // Append the settled list to the same upload. Only this bounded
+        // preparation pass needs the ordered writes (at most 32 rows, 41
+        // steps). Keep transparent history and the row below the strip:
+        // DefaultHandler exposes it only when it publishes the new page.
+        for (const auto& w : writes) {
+            const auto& end = writes[last[w.track]];
+            if (&w != &end && Contains(end, w) && (w.art == end.art || end.art->Opaque(paint))) continue;
+            const auto area = clip(w.art->bounds + w.at);
+            UnionRect(&bounds, &bounds, &area);
+            w.art->Draw(paint, w.at, area);
+        }
     }
 
     // Submit one immutable buffer. A missing batch on a later step is a
@@ -123,8 +137,9 @@ struct MenuTransition {
     template<class Submit, class Seed, class Present>
     int Play(int first, int end, Submit submit, Seed seed, Present present)
     {
+        completed = false;
         int step = first;
-        if (!paint.failed) {
+        if (!paint.failed && first >= 0 && first < end && end <= prepared) {
             try {
                 for (; step < end; ++step) {
                     if (!submit(Step(step, step == first)) || (step == first && !seed())) break;
@@ -133,25 +148,79 @@ struct MenuTransition {
             } catch (const std::bad_alloc&) {
             }
         }
+        completed = first >= 0 && first < end && step == end && end == prepared;
         return step;
     }
 
-    // DefaultHandler copies the completed dialog immediately after the
-    // slide. One bounded pass over the recorded writes drops exact repeats
-    // and writes hidden by a later opaque frame on the same track. Keep the
-    // whole-window clip here, including the shifted row outside the strip.
-    unsigned Finish(Surface& surface) const
+    // Seal only the exact prefix that survived the last presentation.
+    // Retain the decoded indices by move, without borrowing MIX references.
+    template<class Submit>
+    bool Finish(Surface& surface, HWND dialog, HWND item, Submit submit)
     {
-        unsigned draws = 0;
-        const Rect window = surface.Get_Rect();
-        for (const auto& w : writes) {
-            const auto& end = writes[last[w.track]];
-            if (&w != &end && Contains(end, w) && (w.art == end.art || end.art->Opaque(paint))) continue;
-            Draw_Shape(surface, *w.source.drawer, reinterpret_cast<const ShapeSet*>(w.source.shape),
-                w.frame, w.at, window, SHAPE_WIN_REL);
-            ++draws;
+        if (!completed || paint.failed || !finalPrefix || finalPrefix >= paint.quads.size()
+            || !dialog || !item || dialog == item || surface.Bytes_Per_Pixel() != 2) return false;
+        MenuHandoff next;
+        next.dialog = dialog;
+        next.item = item;
+        next.surface = &surface;
+        next.size = {surface.Get_Width(), surface.Get_Height()};
+        next.first = finalPrefix;
+        const RECT window{0, 0, next.size.cx, next.size.cy};
+        if (!IntersectRect(&next.bounds, &bounds, &window)) return false;
+        next.source = std::move(paint);
+        MenuPaint seal;
+        seal.transitionCount = next.first;
+        seal.finish = &next;
+        return submit(seal);
+    }
+
+    // Only actual software consumers need RGB565. Walk the compact
+    // command tail front to back, resolving nonzero indices once. A
+    // tooltip cache instead samples the currently visible prefix/tail
+    // over its own copy of the base, without altering either game surface.
+    static bool Read(Surface& surface, RECT area, Surface* visibleCache = nullptr)
+    {
+        auto* end = MenuHandoff::current;
+        if (!end || !end->Matches(&surface, surface.Get_Width(), surface.Get_Height())) return true;
+        Surface& dest = visibleCache ? *visibleCache : surface;
+        const LONG x0 = visibleCache ? area.left : 0, y0 = visibleCache ? area.top : 0;
+        const RECT clip{x0, y0, x0 + dest.Get_Width(), y0 + dest.Get_Height()};
+        if (!IntersectRect(&area, &area, &end->bounds) || !IntersectRect(&area, &area, &clip)) return true;
+        if (!visibleCache && end->lastRead.left <= area.left && end->lastRead.top <= area.top
+            && end->lastRead.right >= area.right && end->lastRead.bottom >= area.bottom) return true;
+        if (dest.Bytes_Per_Pixel() != 2) return false;
+        const Rect patch(area.left - x0, area.top - y0, area.right - area.left, area.bottom - area.top);
+        SpriteAccessScope access(&dest, patch);
+        auto* pixels = static_cast<std::uint8_t*>(dest.Lock(patch.Top_Left()));
+        if (!pixels) return false;
+        const auto& src = end->source;
+        const int stride = dest.Stride();
+        const bool prefix = visibleCache && !end->published;
+        const unsigned first = prefix ? 0 : end->first;
+        const unsigned last = prefix ? end->first : unsigned(src.quads.size());
+        for (unsigned i = first; i < last; ++i) {
+            const auto& q = src.quads[visibleCache ? i : last - 1 - (i - first)];
+            RECT part;
+            if (!IntersectRect(&part, &area, &q.rect)) continue;
+            const auto* palette = src.bytes.data() + q.offset - q.first;
+            for (LONG y = part.top; y < part.bottom; ++y) {
+                auto* dst = pixels + (y - area.top) * stride;
+                const auto* row = src.bytes.data() + q.offset + (y - q.rect.top) * q.pitch;
+                auto* mask = end->released.data() + (y - end->bounds.top) * end->pitch;
+                for (LONG x = part.left; x < part.right; ++x) {
+                    const unsigned index = row[x - q.rect.left];
+                    const unsigned local = x - end->bounds.left;
+                    const unsigned bit = (visibleCache ? 65536u : 1u) << (local & 15);
+                    if (!index || (mask[local >> 4] & bit)) continue;
+                    std::memcpy(dst + (x - area.left) * 2, palette + index * 2, 2);
+                    if (!visibleCache) mask[local >> 4] |= bit;
+                }
+            }
+            if (!visibleCache) UnionRect(&end->changed, &end->changed, &part);
         }
-        return draws;
+        if (!dest.Unlock()) return false;
+        if (!visibleCache) end->lastRead = area;
+        return true;
     }
 
 private:
@@ -171,15 +240,18 @@ private:
         }
     } buttons[17], rails[7], titles[2], lids[6], screens[7];
     struct Write {
-        Source source;
         Frame* art;
         Point2D at;
-        int track, frame;
+        int track;
     };
     MenuPaint advance;
     std::vector<Write> writes;
     unsigned last[Screen + 1]{};
     int firstRowY{}, rowHeight{};
+    RECT bounds{};
+    unsigned finalPrefix{};
+    int prepared{};
+    bool completed{};
 
     static bool Contains(const Write& outer, const Write& inner)
     {
@@ -202,7 +274,7 @@ private:
             return;
         }
         last[track] = unsigned(writes.size());
-        writes.push_back({source, &art, at, track, frame});
+        writes.push_back({&art, at, track});
         art.Draw(paint, at, clip);
     }
 };

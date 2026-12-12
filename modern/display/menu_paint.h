@@ -19,6 +19,8 @@ struct MenuStripOnly {
     ~MenuStripOnly() { current = previous; }
 };
 
+struct MenuHandoff;
+
 // One ordered list per WM_PAINT. Rectangles are half-open in logical pixels.
 // Keep FNT rows packed, including any padding. No font or surface pointers
 // survive the synchronous upload, including when a dialog replaces its font.
@@ -38,6 +40,7 @@ struct MenuPaint {
     // Submit the complete slide once. Subsequent steps carry only the
     // length of the ordered prefix, including any hidden lead-in frames.
     unsigned transitionCount{};
+    MenuHandoff* finish{}; // Synchronous transfer of a completed slide only.
 
     void Reset() noexcept
     {
@@ -47,6 +50,7 @@ struct MenuPaint {
         dim = {};
         alpha = -1;
         transitionCount = 0;
+        finish = nullptr;
     }
 
     void Fill(RECT rect, unsigned color)
@@ -144,6 +148,56 @@ struct MenuPaint {
     {
         if (quads.size() == MaxQuads) failed = true;
         if (!failed) quads.push_back(quad);
+    }
+};
+
+// The device batch owns the decoded source as well as the GPU buffer.
+// No MIX, HWND property or surface is dereferenced after a layer change.
+// The window thread can look up the sole live handoff without a map walk.
+struct MenuHandoff {
+    static inline thread_local MenuHandoff* current{};
+    HWND dialog{}, item{};
+    const void* surface{};
+    SIZE size{};
+    MenuPaint source;
+    unsigned first{};
+    RECT bounds{}, changed{}, upload{}, lastRead{};
+    bool published{}, masked{};
+    unsigned pitch{};
+    std::vector<std::uint32_t> released;
+
+    // A cache read and the corresponding visible blit need not be
+    // adjacent. Each word describes 16 logical pixels: low bits belong
+    // to AlternateSurface, high bits to the already published RGB565 base.
+    bool Publish(const void* target, RECT area) noexcept
+    {
+        if (target != surface) return false;
+        if (area.left <= bounds.left && area.top <= bounds.top
+            && area.right >= bounds.right && area.bottom >= bounds.bottom) published = true;
+        RECT part;
+        if (!IntersectRect(&part, &area, &changed)) return true;
+        const unsigned left = part.left - bounds.left, right = part.right - bounds.left;
+        // Transfer only touched words on a software publish. Edge masks
+        // keep adjacent, not-yet-copied controls on the GPU.
+        for (LONG y = part.top; y < part.bottom; ++y) {
+            auto* row = released.data() + (y - bounds.top) * pitch;
+            for (unsigned i = left >> 4; i <= (right - 1) >> 4; ++i) {
+                unsigned bits = row[i];
+                if (i == left >> 4) bits &= 0xffffu << (left & 15);
+                if (i == (right - 1) >> 4) bits &= 0xffffu >> ((-right) & 15);
+                row[i] |= bits << 16;
+            }
+        }
+        UnionRect(&upload, &upload, &part);
+        // Trim a published edge in constant time. A cut through the
+        // middle keeps a conservative box, never a list of fragments.
+        SubtractRect(&changed, &changed, &part);
+        return true;
+    }
+
+    bool Matches(const void* target, int width, int height) const noexcept
+    {
+        return surface == target && size.cx == width && size.cy == height;
     }
 };
 

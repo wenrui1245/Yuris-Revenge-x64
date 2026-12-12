@@ -102,7 +102,17 @@ void TestMenuTransitions(ID3D11Device& device, ID3D11DeviceContext& context, Dx1
     auto* button = OwnerDraw::GetSmallButtonAnimConvert();
     auto* campaign = FUN_0072D450();
     std::unique_ptr<DSurface> expected(DSurface::Create_Memory_Surface(size.cx, size.cy));
-    std::unique_ptr<DSurface> alternate(DSurface::Create_Memory_Surface(size.cx, size.cy));
+    struct Probe : DSurface {
+        using DSurface::DSurface;
+        mutable unsigned locks{};
+        bool fail{};
+        void* Lock(Point2D at = Point2D(0, 0)) const override
+        {
+            ++locks;
+            return fail ? nullptr : DSurface::Lock(at);
+        }
+    };
+    auto alternate = std::make_unique<Probe>(size.cx, size.cy);
     std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(size.cx, size.cy));
     Check(expected && alternate && visible, "transition surfaces");
     const auto upload = [&](FrameDamage damage) {
@@ -117,7 +127,7 @@ void TestMenuTransitions(ID3D11Device& device, ID3D11DeviceContext& context, Dx1
     label.Fill(caption, 0xABCD);
     const RECT clear[2]{};
     const RECT popup[2]{{row.X, row.Y + 1, row.X + 41, row.Y + 22}, {7, 8, 59, 47}};
-    unsigned original = 0, handoff = 0, shown = 0, peak = 0;
+    unsigned original = 0, handoff = 0, shown = 0, peak = 0, prior = 0, maskBytes = 0;
     for (bool reverse : {false, true}) {
         // Title only, co-op with an overlapping exit, shifted last row
         // without exit, campaign, plain settings and an exit-only rail.
@@ -145,8 +155,7 @@ void TestMenuTransitions(ID3D11Device& device, ID3D11DeviceContext& context, Dx1
             peak = (std::max)(peak, unsigned(slide.paint.bytes.size()));
             Check(visible->Fill(BaseColor) && alternate->Fill(0x5761) && expected->Fill(0x5761),
                 "different outgoing and incoming dialogs");
-            // First present the outgoing page. Both the incoming seed and the
-            // final software handoff must reuse that texture, including the gap.
+            // Reuse the outgoing texture, including the gap between regions.
             PendingFrameDamage pending;
             Check(upload(pending.Take()) == unsigned(size.cx * size.cy), "outgoing transition base");
             const auto copy = [&] {
@@ -211,10 +220,19 @@ void TestMenuTransitions(ID3D11Device& device, ID3D11DeviceContext& context, Dx1
                 });
                 Check(next == first + 2 && !layer.Has_Items() && !submit(slide.Step(next, false)),
                     "lost slide stops before the next presentation");
+                Check(!slide.Finish(*alternate, dialog, item, submit) && !MenuHandoff::current,
+                    "interrupted playback cannot be sealed");
                 Check(layer.Set_Paint(context, dialog, control, label), "restore caption after loss");
                 Check(slide.Play(first, end, submit, [] { return false; }, [](int) {
                     Check(false, "present without seed");
                 }) == first && layer.Remove(item), "failed seed does not advance playback");
+                MenuTransition lost;
+                lost.Build(layout, strip, count, active, exitButton, reverse, order, end);
+                Check(lost.Play(first, end, submit, [] { return true; }, [&](int step) {
+                    if (step == end - 1) layer = {};
+                }) == end && !lost.Finish(*alternate, dialog, item, submit) && !MenuHandoff::current,
+                    "device reset during final presentation rejects the handoff");
+                Check(layer.Set_Paint(context, dialog, control, label), "restore controls after final reset");
                 MenuPaint invalid;
                 invalid.transitionCount = unsigned(slide.paint.quads.size()) + 1;
                 Check(submit(slide.Step(first, true)) && !submit(invalid) && layer.Remove(item),
@@ -246,45 +264,121 @@ void TestMenuTransitions(ID3D11Device& device, ID3D11DeviceContext& context, Dx1
                 ++shown;
             });
             Check(next == end && step == end && uploads == 1, "one upload for the complete slide");
-            Check(layer.Remove(item) && layer.Has_Items() && !submit(slide.Step(first, false)), "retire slide only");
             Check(!MenuStripOnly::current, "restore settings visibility");
-            // Reveal the seed even where opaque animation quads hid it.
-            ComparePixels(device, context, frame, layer, size, size, dialog, clear, MenuPaintDrawn,
-                [&](POINT p) -> std::uint16_t {
-                    if (Contains(caption, p)) return 0xABCD;
-                    return Contains(Menu_Rect(strip), p) || (screen && Contains(Menu_Rect(main), p))
-                        ? 0x5761 : BaseColor;
-                });
-            handoff += slide.Finish(*alternate);
-            Check(copy(), "transition handoff");
+            alternate->locks = 0;
+            Check(slide.Finish(*alternate, dialog, item, submit) && MenuHandoff::current
+                && !layer.Has_Backdrop(dialog) && !submit(slide.Step(first, false)), "seal slide only");
+            handoff += alternate->locks;
+            auto* held = MenuHandoff::current;
+            prior += unsigned(held->source.quads.size()) - held->first;
+            maskBytes = (std::max)(maskBytes, unsigned(held->released.size() * 4));
+            Check(!held->Matches(alternate.get(), size.cx + 1, size.cy)
+                && !held->Matches(visible.get(), size.cx, size.cy), "resolution or surface change");
+            Check(!held->Publish(visible.get(), Menu_Rect(window)) && !held->published, "wrong surface");
             const auto* ref = static_cast<const std::uint16_t*>(expected->Lock());
+            const int pitch = expected->Stride() / 2;
+            const auto at = [&](POINT p) { return ref[p.y * pitch + p.x]; };
+            // Retire and re-add controls without losing the final step. The
+            // shifted row must not appear until the surrounding page arrives.
+            Check(layer.Remove(control) && layer.Has_Items(), "keep final step after child removal");
+            ComparePixels(device, context, frame, layer, size, size, dialog, clear, MenuPaintDrawn,
+                [&](POINT p) { return Contains(Menu_Rect(strip), p) || (screen && Contains(Menu_Rect(main), p))
+                    ? at(p) : BaseColor; });
+            const auto checkCache = [&](Rect source, auto pixel) {
+                DSurface cache(source.Width, source.Height);
+                Check(cache.Blit_From(cache.Get_Rect(), *visible, source, false, true)
+                    && MenuTransition::Read(*alternate, Menu_Rect(source), &cache), "read visible background");
+                const auto* result = static_cast<const std::uint16_t*>(cache.Lock());
+                Check(result, "borrow visible background cache");
+                for (int y = 0; y < source.Height; ++y)
+                    for (int x = 0; x < source.Width; ++x)
+                        Check(result[y * cache.Stride() / 2 + x] == pixel(POINT{x + source.X, y + source.Y}),
+                            "cache contains visible final pixels");
+                cache.Unlock();
+            };
+            checkCache({row.X - 5, row.Y, row.Width + 5, row.Height * 2}, [&](POINT p) {
+                return Contains(Menu_Rect(strip), p) ? at(p) : BaseColor;
+            });
+            Check(layer.Set_Paint(context, dialog, control, label), "new caption over retained slide");
+            upload(Copy_Menu_Frame(*visible, *alternate, true, window, window));
+            Check(held->Publish(alternate.get(), Menu_Rect(window)), "publish surrounding page");
+            ComparePixels(device, context, frame, layer, size, {971, 683}, dialog, clear, MenuPaintDrawn,
+                [&](POINT p) { return Contains(caption, p) ? std::uint16_t(0xABCD) : at(p); });
+            Check(layer.Remove(control), "remove new caption");
+            // Exercise a genuine subsequent read and a second overlapping
+            // access after an edit. No pixel outside the requested area may
+            // have been touched, even in the independent campaign panel.
+            const Rect patch = screen ? Rect(main.X + 108, main.Y + 35, 69, 39)
+                : Rect(row.X + 14, row.Y + (rail ? row.Height : 0) + 2, 72, 31);
+            const RECT area = Menu_Rect(patch);
+            alternate->locks = 0;
+            Check(MenuTransition::Read(*alternate, {-10,-10,0,0}) && !alternate->locks, "outside read");
+            alternate->fail = true;
+            Check(!MenuTransition::Read(*alternate, area) && IsRectEmpty(&held->changed), "failed read is retryable");
+            alternate->fail = false;
+            Check(MenuTransition::Read(*alternate, area), "resolve requested pixels");
             const auto* alt = static_cast<const std::uint16_t*>(alternate->Lock());
-            const auto* result = static_cast<const std::uint16_t*>(visible->Lock());
+            Check(alt, "borrow recovered patch");
             for (int y = 0; y < size.cy; ++y) {
-                const auto* line = ref + y * expected->Stride() / 2;
-                Check(!std::memcmp(line, alt + y * alternate->Stride() / 2, 2 * size.cx), "whole alternate handoff");
                 for (int x = 0; x < size.cx; ++x) {
-                    const bool copied = Contains(Menu_Rect(strip), {x,y}) || (screen && Contains(Menu_Rect(main), {x,y}));
-                    Check(result[y * visible->Stride() / 2 + x] == (copied ? line[x] : BaseColor), "visible handoff");
+                    const POINT p{x,y};
+                    Check(alt[y * alternate->Stride() / 2 + x] == (Contains(area, p) ? at(p) : 0x5761),
+                        "read only the requested patch");
                 }
             }
-            expected->Unlock();
             alternate->Unlock();
-            Check(layer.Remove(control) && !layer.Has_Items(), "release transition caption");
-            // With both overlays retired, verify every transferred RGB565
-            // pixel against the CPU result checked above, including the caption.
-            const int stride = visible->Stride() / 2;
-            ComparePixels(device, context, frame, layer, size, size, dialog, clear, 0,
-                [&](POINT p) { return result[p.y * stride + p.x]; });
-            visible->Unlock();
+            Check(alternate->Fill_Rect(patch, 0x139E), "software patch edit");
+            alternate->locks = 0;
+            Check(MenuTransition::Read(*alternate, area) && !alternate->locks, "same patch needs no second borrow");
+            ComparePixels(device, context, frame, layer, size, size, dialog, clear, MenuPaintDrawn, at);
+            checkCache(patch, at);
+            const Rect left(patch.X, patch.Y, 11, patch.Height);
+            const Rect right(patch.X + 11, patch.Y, patch.Width - 11, patch.Height);
+            upload(Copy_Menu_Frame(*visible, *alternate, true, left, left));
+            Check(held->Publish(alternate.get(), Menu_Rect(left)), "publish first part of edit");
+            ComparePixels(device, context, frame, layer, size, size, dialog, clear, MenuPaintDrawn,
+                [&](POINT p) { return Contains(Menu_Rect(left), p) ? std::uint16_t(0x139E) : at(p); });
+            upload(Copy_Menu_Frame(*visible, *alternate, true, right, right));
+            Check(held->Publish(alternate.get(), Menu_Rect(right)), "publish rest of edit");
+            const auto edited = [&](POINT p) { return Contains(area, p) ? std::uint16_t(0x139E) : at(p); };
+            ComparePixels(device, context, frame, layer, size, size, dialog, clear, MenuPaintDrawn, edited);
+            checkCache(patch, edited);
+            // Only the fixture asks for all remaining pixels. This exposes
+            // hidden lead-in frames, transparency and any extra shifted row.
+            Check(MenuTransition::Read(*alternate, Menu_Rect(window)), "read remaining pixels");
+            alt = static_cast<const std::uint16_t*>(alternate->Lock());
+            Check(alt, "borrow complete recovery");
+            for (int y = 0; y < size.cy; ++y)
+                for (int x = 0; x < size.cx; ++x)
+                    Check(alt[y * alternate->Stride() / 2 + x] == edited({x,y}), "alternate after deferred recovery");
+            alternate->Unlock();
+            upload(Copy_Menu_Frame(*visible, *alternate, true, window, window));
+            if (mode == 0) {
+                MenuPaint page;
+                page.Fill(Menu_Rect(window), 0x7259);
+                Check(layer.Set_Paint(context, dialog, dialog, page, MenuPlane::Backdrop)
+                    && !MenuHandoff::current && !layer.Remove(item), "page retires only the transition");
+                ComparePixels(device, context, frame, layer, size, size, dialog, clear, MenuBackdropDrawn,
+                    [](POINT) { return 0x7259; });
+                Check(layer.Remove(dialog), "clear replacement page");
+            } else if (mode == 1) {
+                layer = {};
+            } else if (mode == 2) {
+                Check(layer.Set_Paint(context, control, dialog, label) && layer.Remove(control), "switch dialog");
+            } else Check(layer.Remove(item), "retire handoff");
+            Check(!MenuHandoff::current && !layer.Has_Items(), "release decoded sources and mask");
+            ComparePixels(device, context, frame, layer, size, size, dialog, clear, 0, edited);
+            expected->Unlock();
         }
     }
-    Check(handoff < original, "fewer software shape draws");
+    Check(!handoff && prior && prior < original, "no software access at handoff");
     Check(visible->Fill(BaseColor), "restore base");
     upload(FrameDamage::Full());
-    std::printf("PASS partial transition seed and GPU handoff %ldx%ld\n", size.cx, size.cy);
-    std::printf("PASS independent slides %ldx%ld, %u frames, Draw_Shape %u -> %u, peak indexed bytes %u\n",
-        size.cx, size.cy, shown, original, handoff, peak);
+    std::printf("PASS partial transition seed, GPU handoff, clipped reads, reset and replacement %ldx%ld\n",
+        size.cx, size.cy);
+    std::printf("PASS independent slides %ldx%ld, %u frames, reference draws %u, prior final draws %u, "
+        "handoff CPU locks %u, peak indexed bytes %u, mask bytes %u\n",
+        size.cx, size.cy, shown, original, prior, handoff, peak, maskBytes);
 }
 
 void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRenderer& frame,

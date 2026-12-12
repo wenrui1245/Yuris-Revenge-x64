@@ -39,6 +39,7 @@ public:
         const MenuPaint& list, MenuPlane plane = MenuPlane::Control)
     {
         if (!dialog || !window || list.failed || (plane == MenuPlane::Backdrop && dialog != window)) return false;
+        if (list.finish && (plane != MenuPlane::Transition || list.finish->dialog != dialog)) return false;
         if (dialog == owner) return paint.Set(context, window, list, plane);
         if (list.quads.empty()) return plane != MenuPlane::Transition;
         // Commit an owner change only after its first upload succeeds.

@@ -6,27 +6,77 @@
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <bit>
+#include <memory>
 #include <unordered_map>
 
 namespace YR::Display {
 
 class Dx11MenuPaint {
     template<class T> using Ptr = Microsoft::WRL::ComPtr<T>;
+    struct Settled : MenuHandoff {
+        Ptr<ID3D11Texture2D> mask;
+        Ptr<ID3D11ShaderResourceView> view;
+
+        ~Settled()
+        {
+            if (current == this) current = nullptr;
+        }
+
+        bool Attach(ID3D11DeviceContext& context, MenuHandoff& end)
+        {
+            if (!end.surface || IsRectEmpty(&end.bounds) || end.bounds.left < 0 || end.bounds.top < 0
+                || end.bounds.right > end.size.cx || end.bounds.bottom > end.size.cy
+                || end.size.cx > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION
+                || end.size.cy > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) return false;
+            // Two bits per covered pixel. Allocate once at handoff so the
+            // software fallback remains available if the device refuses it.
+            end.pitch = (end.bounds.right - end.bounds.left + 15) / 16;
+            const auto height = UINT(end.bounds.bottom - end.bounds.top);
+            end.released.resize(end.pitch * height);
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width = end.pitch;
+            desc.Height = height;
+            desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+            desc.Format = DXGI_FORMAT_R32_UINT;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            const D3D11_SUBRESOURCE_DATA zero{end.released.data(), end.pitch * 4, 0};
+            Ptr<ID3D11Device> device;
+            context.GetDevice(device.GetAddressOf());
+            if (FAILED(device->CreateTexture2D(&desc, &zero, mask.GetAddressOf()))
+                || FAILED(device->CreateShaderResourceView(mask.Get(), nullptr, view.GetAddressOf()))) return false;
+            static_cast<MenuHandoff&>(*this) = std::move(end);
+            current = this;
+            return true;
+        }
+
+        void Bind(ID3D11DeviceContext& context)
+        {
+            if (!IsRectEmpty(&upload)) {
+                const D3D11_BOX box{UINT(upload.left - bounds.left) / 16, UINT(upload.top - bounds.top), 0,
+                    (UINT(upload.right - bounds.left) + 15) / 16, UINT(upload.bottom - bounds.top), 1};
+                context.UpdateSubresource(mask.Get(), 0, &box, released.data() + box.top * pitch + box.left, pitch * 4, 0);
+                upload = {};
+                masked = true;
+            }
+            if (masked) context.PSSetShaderResources(1, 1, view.GetAddressOf());
+        }
+    };
     struct Batch {
         Ptr<ID3D11Buffer> data;
         Ptr<ID3D11ShaderResourceView> view;
         unsigned capacity{}, count{}, uploaded{};
         Batch *prev{}, *next{};
         MenuPlane plane{};
+        std::unique_ptr<Settled> settled;
     };
     struct Chain { Batch *head{}, *tail{}; };
     struct Geometry {
         SIZE logical, extent;
         POINT origin;
-        unsigned plane, padding;
-        RECT cover[2];
+        unsigned plane, first;
+        RECT cover[2], mask;
     };
-    static_assert(sizeof(Geometry) == 64);
+    static_assert(sizeof(Geometry) == 80);
 
     std::unordered_map<HWND, Batch> batches;
     Chain controls[5]{};
@@ -113,11 +163,25 @@ public:
                 // trigger software recovery, never a successful empty draw.
                 auto it = batches.find(window);
                 if (it == batches.end() || it->second.plane != plane
-                    || paint.transitionCount > it->second.uploaded) return false;
+                    || it->second.settled || paint.transitionCount > it->second.uploaded) return false;
+                if (paint.finish) {
+                    auto& batch = it->second;
+                    auto& end = *paint.finish;
+                    if (end.item != window || end.first != batch.count || end.first != paint.transitionCount
+                        || end.first >= batch.uploaded || end.source.quads.size() != batch.uploaded) return false;
+                    auto next = std::make_unique<Settled>();
+                    if (!next->Attach(context, end)) return false;
+                    batch.settled = std::move(next);
+                    return true;
+                }
                 it->second.count = paint.transitionCount;
                 return true;
             }
-            if (paint.transitionCount > paint.quads.size()) return false;
+            if (paint.finish || paint.transitionCount > paint.quads.size()) return false;
+            if (Has_Transition()) {
+                const auto it = batches.find(window);
+                if (it == batches.end() || it->second.plane != plane) return false;
+            }
         }
         if (paint.quads.empty()) {
             Remove(window);
@@ -159,6 +223,7 @@ public:
         else Unlink(it->second);
         auto& batch = it->second;
         if (&upload == &fresh) batch = std::move(fresh);
+        batch.settled.reset();
         batch.uploaded = UINT(paint.quads.size());
         batch.count = plane == MenuPlane::Transition ? paint.transitionCount : batch.uploaded;
         batch.plane = plane;
@@ -168,6 +233,9 @@ public:
         if (batch.prev) batch.prev->next = &batch;
         else chain.head = &batch;
         chain.tail = &batch;
+        // A successful new page supersedes just the transient background.
+        if (plane == MenuPlane::Backdrop && controls[4].head && controls[4].head->settled)
+            Remove(controls[4].head->settled->item);
         return true;
     }
 
@@ -190,12 +258,25 @@ public:
         auto draw = [&](unsigned plane) {
             if (!controls[plane].head) return;
             g.plane = backdrop ? 0 : plane;
+            auto* end = controls[plane].head->settled.get();
+            if (end) {
+                if (end->size.cx != logical.cx || end->size.cy != logical.cy) return;
+                end->Bind(context);
+                if (end->masked) g.mask = end->bounds;
+                if (end->published) g.first = end->first;
+            }
             context.UpdateSubresource(geometry.Get(), 0, nullptr, &g, 0, 0);
             for (auto* b = controls[plane].head; b; b = b->next) {
                 context.VSSetShaderResources(0, 1, b->view.GetAddressOf());
                 context.PSSetShaderResources(0, 1, b->view.GetAddressOf());
-                context.DrawInstanced(6, b->count, 0, 0);
+                context.DrawInstanced(6, g.first ? b->uploaded - g.first : b->count, 0, 0);
             }
+            if (end && end->masked) {
+                ID3D11ShaderResourceView* none{};
+                context.PSSetShaderResources(1, 1, &none);
+                g.mask = {};
+            }
+            g.first = 0;
         };
         if (backdrop) {
             draw(3);
@@ -218,11 +299,12 @@ public:
 private:
     static constexpr char Shader[] = R"(
 Buffer<uint> src : register(t0);
+Texture2D<uint> released : register(t1);
 cbuffer Geometry : register(b0) {
     uint2 logical, extent;
     uint2 origin;
-    uint plane, padding;
-    int4 drop, tip;
+    uint plane, first;
+    int4 drop, tip, maskBounds;
 };
 struct Vertex {
     float4 position : SV_POSITION;
@@ -232,7 +314,7 @@ struct Vertex {
 };
 Vertex VS(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     Vertex o;
-    uint i = 6 + 12 * instance;
+    uint i = 6 + 12 * (instance + first);
     o.bounds = int4(src[i], src[i+1], src[i+2], src[i+3]);
     o.image = uint4(src[i+4], src[0] + src[i+5], src[i+6], src[i+7]);
     o.style = uint4(src[i+8], src[i+9], src[i+10], src[i+11]);
@@ -300,6 +382,10 @@ float4 PS(Vertex v) : SV_TARGET {
             color = Tint(under,color,((255u * (q.x + 1u)) / 32u) & 255u);
         }
     } else if (v.image.x == 8) {
+        [branch] if (maskBounds.z) {
+            int2 m = p - maskBounds.xy;
+            if (released.Load(int3(m.x >> 4, m.y, 0)) & (65536u << (m.x & 15))) discard;
+        }
         uint index = ByteAt(v.image.y + q.y * v.image.z + q.x);
         if (!index) discard;
         uint address = v.image.y - v.image.w + index * 2u;

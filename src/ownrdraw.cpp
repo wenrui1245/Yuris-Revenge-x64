@@ -3197,6 +3197,28 @@ extern int DAT_007F5BE4;
 bool __fastcall Is_Web_Browser_Visible(void);
 static bool Is_Pause_Slider_Dialog(int id);
 
+// The batch may outlive DrawCampaignMenuTransition. Its key must not
+// alias the next slide's stack frame or a real child HWND.
+static HWND Transition_Item()
+{
+	return reinterpret_cast<HWND>(&YR::Display::MenuHandoff::current);
+}
+
+static void Read_Menu_Transition(const Rect &area, Surface *visibleCache = nullptr)
+{
+	const auto* end = YR::Display::MenuHandoff::current;
+	if (!end || !AlternateSurface) return;
+	if (!end->Matches(AlternateSurface, AlternateSurface->Get_Width(), AlternateSurface->Get_Height())) {
+		YR::Display::Remove_Game_Menu_Item(end->item);
+		return;
+	}
+	const HWND dialog = end->dialog;
+	if (!YR::Display::MenuTransition::Read(*AlternateSurface,
+		{area.X, area.Y, area.X + area.Width, area.Y + area.Height}, visibleCache)) {
+		InvalidateRect(dialog, NULL, FALSE);
+	}
+}
+
 static bool Opening_Settings_Strip(HWND dialog, int id)
 {
 	if ((id == IDD_OPT_MAIN || id == IDD_SOUND_OPTIONS_DIALOG_LITE || Is_Pause_Slider_Dialog(id))
@@ -3335,6 +3357,7 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 		&& static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()
 		&& WS_Top_Window() == dialog && IsWindowVisible(dialog) && !Is_Web_Browser_Visible();
 	int replayUntil = -1;
+	int recoverLast = -1;
 	if (record && record->DialogID != IDD_MAIN_MENU && record->LayoutBand == 1
 		&& YR::Display::Game_Menu_Enabled() && GameInFocus && !ScenarioActive && !Session.FUN_0069BBE0()
 		&& VisibleSurface && static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()
@@ -3355,17 +3378,20 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 			button_row, button_panel, top_background, top_panel, main_screen,
 			any ? DAT_00B0FC28->Y - button_row.Height : 0, VideoModeWidth >= DAT_007F5BE4 ? 0x50 : 0,
 			animate_buttons, animate_top_panel, animate_main_screen};
+		auto* const target = AlternateSurface;
+		auto* const visible = VisibleSurface;
 		const auto copy = [&] {
 			return YR::Display::Copy_Menu_Frame(*VisibleSurface, *AlternateSurface, true,
 				to, from, animate_main_screen ? &main_destination : nullptr, animate_main_screen ? &main_source : nullptr);
 		};
+		const auto submit = [&](const YR::Display::MenuPaint &list) {
+			return YR::Display::Set_Menu_Paint(dialog, Transition_Item(), list, YR::Display::MenuPlane::Transition);
+		};
 		int next = begin;
+		bool retained = false;
 		try {
 			transition.Build(layout, from, count, buttons, any, reverse, order, end);
-			next = transition.Play(begin, end,
-				[&](const YR::Display::MenuPaint &list) {
-					return YR::Display::Set_Menu_Paint(dialog, slideItem, list, YR::Display::MenuPlane::Transition);
-				},
+			next = transition.Play(begin, end, submit,
 				[&] { return copy().edges != YR::Display::FrameDamage::Full().edges; },
 				[&](int) {
 					{
@@ -3375,16 +3401,21 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 					Audio_Update();
 					Sleep(30);
 				});
+			if (next == end && begin < end && WS_Top_Window() == dialog
+				&& AlternateSurface == target && VisibleSurface == visible
+				&& AlternateSurface->Get_Rect() == window && VisibleSurface->Get_Rect() == window) {
+				retained = transition.Finish(*AlternateSurface, dialog, Transition_Item(), submit);
+			}
 		} catch (const std::bad_alloc &) {
 		}
-		YR::Display::Remove_Game_Menu_Item(slideItem);
-		if (next == end && begin < end) {
-			transition.Finish(*AlternateSurface);
-			copy();
+		if (retained) {
 			steps = 0;
 		} else {
-			// Rebuild transparent history without presenting completed steps.
+			YR::Display::Remove_Game_Menu_Item(Transition_Item());
+			// A reset in the final present also needs the last copy, but
+			// must not repeat presentation, audio, delays or notifications.
 			replayUntil = next;
+			if (next == end) recoverLast = end - 1;
 		}
 	}
 	if (gpuSlide && !YR::Display::Menu_Backdrop_Ready(dialog)) {
@@ -3522,12 +3553,13 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (reverse && step < first_visible_step) continue;
 #if defined(YR_X64_DX11)
-		if (step < replayUntil) continue;
+		if (step < replayUntil && step != recoverLast) continue;
 #endif
 #endif
 #if defined(YR_X64_DX11)
 		YR::Display::Copy_Menu_Frame(*VisibleSurface, *AlternateSurface, !ScenarioActive && !Session.FUN_0069BBE0(),
 			to, from, animate_main_screen ? &main_destination : nullptr, animate_main_screen ? &main_source : nullptr);
+		if (step == recoverLast) continue;
 #else
 		VisibleSurface->Lock();
 		AlternateSurface->Lock();
@@ -5901,6 +5933,9 @@ bool OwnerDraw::DrawTooltip(bool save_background)
 
 		Rect drect(0, 0, ODTooltip.bounds.Width, ODTooltip.bounds.Height);
 		backgd->Blit_From(drect, *VisibleSurface, ODTooltip.bounds, false, true);
+#if defined(YR_X64_DX11)
+		Read_Menu_Transition(ODTooltip.bounds, backgd);
+#endif
 	}
 
 	ODTooltip.isHidden = false;
@@ -6039,6 +6074,27 @@ static HWND Menu_Paint_Dialog(HWND control, bool pauseSlider = false)
 	return dialog;
 }
 
+// During the slide the outgoing page is still visible outside its two
+// rectangles. Only the enclosing dialog paint may reveal the shifted row.
+// Child blits continue to publish software edits under the retained layer.
+static void Publish_Menu_Frame(const Rect &to, const Rect &from)
+{
+	using namespace YR::Display;
+	const HWND dialog = WS_Top_Window();
+	if (Menu_Backdrop_Ready(dialog)) return;
+	const auto damage = Copy_Menu_Frame(*VisibleSurface, *AlternateSurface,
+		!ScenarioActive && !Session.FUN_0069BBE0(), to, from);
+	if (auto* end = MenuHandoff::current; end && end->dialog == dialog) {
+		if (damage.edges == FrameDamage::Full().edges) {
+			// A failed borrow did not publish the requested software pixels.
+			InvalidateRect(dialog, nullptr, FALSE);
+		} else if (!(to == from) || !end->Matches(AlternateSurface, AlternateSurface->Get_Width(), AlternateSurface->Get_Height())
+			|| !end->Publish(AlternateSurface, {from.X, from.Y, from.X + from.Width, from.Y + from.Height})) {
+			Remove_Game_Menu_Item(end->item);
+		}
+	}
+}
+
 static thread_local YR::Display::MenuPaint MenuCommands;
 
 template<class Paint>
@@ -6057,6 +6113,11 @@ static bool Try_Menu_Paint(HWND window, HWND dialog, Surface *surface, Paint dra
 		} catch (const std::bad_alloc &) {
 			// No captured command has modified the software backing surface.
 		}
+	}
+	if (MenuHandoff::current && surface == AlternateSurface && plane == MenuPlane::Control) {
+		RECT area;
+		if (Get_Display_Rect(window, &area))
+			Read_Menu_Transition({area.left, area.top, area.right - area.left, area.bottom - area.top});
 	}
 	Remove_Game_Menu_Item(window);
 	if (window != dialog && plane == MenuPlane::Control) Fail_Menu_Backdrop(dialog);
@@ -6663,10 +6724,7 @@ LRESULT CALLBACK OwnerDraw::DefaultHandler(HWND window, UINT message, WPARAM wpa
 					screen_rect.X += offset_x;
 					screen_rect.Y += offset_y;
 #if defined(YR_X64_DX11)
-					if (!YR::Display::Menu_Backdrop_Ready(WS_Top_Window())) {
-						YR::Display::Copy_Menu_Frame(*VisibleSurface, *AlternateSurface,
-							!ScenarioActive && !Session.FUN_0069BBE0(), screen_rect, whole_rect);
-					}
+					Publish_Menu_Frame(screen_rect, whole_rect);
 #else
 						VisibleSurface->Lock();
 						AlternateSurface->Lock();
@@ -6695,10 +6753,7 @@ LRESULT CALLBACK OwnerDraw::DefaultHandler(HWND window, UINT message, WPARAM wpa
 						FUN_0072AA10(&screen_rect, -1, -1);
 					}
 #if defined(YR_X64_DX11)
-					if (!YR::Display::Menu_Backdrop_Ready(WS_Top_Window())) {
-						YR::Display::Copy_Menu_Frame(*VisibleSurface, *AlternateSurface,
-							!ScenarioActive && !Session.FUN_0069BBE0(), screen_rect, rect2);
-					}
+					Publish_Menu_Frame(screen_rect, rect2);
 #else
 						VisibleSurface->Lock();
 						AlternateSurface->Lock();
@@ -6900,6 +6955,9 @@ LRESULT CALLBACK OwnerDraw::OwnerDrawButtonHandler(HWND window, UINT message, WP
 			Rect dest(0, 0, crect.right + 1, crect.bottom + 1);
 			Rect src(drect.left, drect.top, crect.right + 1, crect.bottom + 1);
 
+#if defined(YR_X64_DX11)
+			Read_Menu_Transition(src);
+#endif
 			surface->Blit_From(dest, *AlternateSurface, src);
 		}
 
@@ -7981,6 +8039,9 @@ LRESULT CALLBACK OwnerDraw::AutoRadioButtonHandler(HWND window, UINT message, WP
 			Rect dest(0, 0, crect.right + 1, crect.bottom + 1);
 			Rect src(drect.left, drect.top, crect.right + 1, crect.bottom + 1);
 
+#if defined(YR_X64_DX11)
+			Read_Menu_Transition(src);
+#endif
 			surface->Blit_From(dest, *AlternateSurface, src);
 		}
 
@@ -9255,6 +9316,9 @@ LRESULT CALLBACK OwnerDraw::ProgressHandler(HWND window, UINT message, WPARAM wp
 				Surface *surf = new BSurface(rect.right - rect.left + 1, rect.bottom - rect.top + 1, 2);
 				data->cachedSurface = surf;
 				OwnerDraw::CachedSurfaceCount++;
+#if defined(YR_X64_DX11)
+				Read_Menu_Transition(destrect);
+#endif
 				surf->Blit_From(sourcerect, *AlternateSurface, destrect);
 			}
 
@@ -9369,6 +9433,7 @@ static bool Try_Draw_Menu_Track(HWND control, const OwnerDraw::WinData &data, co
 	const Point2D start = data.cachedSurface ? Point2D(0, 0) : Point2D(rect.X, rect.Y);
 	if (!source || source->Bytes_Per_Pixel() != 2 || start.X < 0 || start.Y < 0
 		|| rect.Width > source->Get_Width() - start.X || rect.Height > source->Get_Height() - start.Y) return false;
+	if (source == AlternateSurface) Read_Menu_Transition(rect);
 	const void *pixels = source->Lock(start);
 	if (!pixels) return false;
 	const int pitch = source->Stride();
@@ -9578,6 +9643,9 @@ LRESULT CALLBACK OwnerDraw::TrackBarHandler(HWND window, UINT message, WPARAM wp
 
 				Rect src_rect(0, 0, client_copy.right + 1, client_copy.bottom + 1);
 				Rect dst_rect(disp_copy.left, disp_copy.top, client_copy.right + 1, client_copy.bottom + 1);
+#if defined(YR_X64_DX11)
+				Read_Menu_Transition(dst_rect);
+#endif
 				surf->Blit_From(src_rect, *AlternateSurface, dst_rect);
 				ODFillRectTrans(&src_rect, surf, 0, data->alpha);
 			}
@@ -9942,6 +10010,9 @@ LRESULT CALLBACK OwnerDraw::HotkeyHandler(HWND window, UINT message, WPARAM wpar
 				Surface *surf = new BSurface(alt_rect.Width, alt_rect.Height, 2);
 				data->cachedSurface = surf;
 				OwnerDraw::CachedSurfaceCount++;
+#if defined(YR_X64_DX11)
+				Read_Menu_Transition(alt_rect);
+#endif
 				surf->Blit_From(win_rect, *AlternateSurface, alt_rect);
 			}
 			wchar_t text[64];
@@ -10731,6 +10802,9 @@ void __fastcall OwnerDraw::CopyDimmedBackground(Rect const & rect, HWND hWnd, in
 			srcAbs.Height = dispChild.bottom - dispChild.top + 1;
 			if (srcSurf) {
 				surface->Blit_From(dstFull, *srcSurf, srcAbs, false, true);
+#if defined(YR_X64_DX11)
+				Read_Menu_Transition(srcAbs, surface);
+#endif
 			}
 		}
 
@@ -11188,6 +11262,10 @@ void __fastcall OwnerDraw::Paint(HWND window)
 	if (entry->paintDisabled == 0) {
 #if defined(YR_X64_DX11)
 		if (Try_Menu_Backdrop(window, *entry, rFull)) return;
+		if (auto* end = YR::Display::MenuHandoff::current; end && end->dialog == window) {
+			// The parent is about to overwrite this page with fresh artwork.
+			YR::Display::Remove_Game_Menu_Item(end->item);
+		}
 		if (YR::Display::Menu_Backdrop_Ready(window)) YR::Display::Remove_Game_Menu_Item(window);
 #endif
 		Surface * surf = entry->cachedSurface;
@@ -11226,6 +11304,9 @@ void __fastcall OwnerDraw::Paint(HWND window)
 			Rect dst = rFull;
 			dst.X = 0;
 			dst.Y = 0;
+#if defined(YR_X64_DX11)
+			Read_Menu_Transition(rFull);
+#endif
 			surf->Blit_From(dst, *AlternateSurface, rFull, false, true);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -13192,6 +13273,9 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 			src_rect.Y = drect.top;
 			src_rect.Width = crect.right + 1;
 			src_rect.Height = crect.bottom + 1;
+#if defined(YR_X64_DX11)
+			Read_Menu_Transition(src_rect);
+#endif
 			surf->Blit_From(dst_rect, *AlternateSurface, src_rect);
 		}
 		Get_Display_Rect(window, &text_rect);

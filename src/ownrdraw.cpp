@@ -13893,6 +13893,10 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 						Get_Item_Text(window, index, string, 512);
 						ArrayList<ColumnData> * columns = data->ListBox.columns;
 						if (columns != NULL) {
+#if defined(YR_X64_DX11)
+							int occupied = item_rect.left + display_rect.left;
+							int selected = -1;
+#endif
 							if (SendMessage(window, LB_GETSEL, index, 0) > 0) {
 								Rect fill;
 								fill.X = item_rect.left + display_rect.left;
@@ -13900,7 +13904,10 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 								fill.Width = item_rect.right - item_rect.left;
 								fill.Height = item_rect.bottom - item_rect.top;
 #if defined(YR_X64_DX11)
-								if (paint) paint->Fill(YR::Display::Menu_Rect(fill), fill_color);
+								if (paint) {
+									selected = fill_color & 0xffff;
+									paint->Fill(YR::Display::Menu_Rect(fill), fill_color);
+								}
 								else
 #endif
 								AlternateSurface->Fill_Rect(fill, fill_color);
@@ -13950,7 +13957,13 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 										wcscat(string, L"...");
 										font->GetTextDimension(string, &dim.X, &dim.Y, 0);
 									}
+#if defined(YR_X64_DX11)
+									const int advance =
+#endif
 									PrintTextFixedLength(color, font, area, string, wcslen(string), 0, 0, 0, 0);
+#if defined(YR_X64_DX11)
+									if (paint && advance > 0) occupied = (std::max)(occupied, area.X + advance);
+#endif
 								} else if (cell->type == CellData::SURFACE) {
 									if (cell->surf) {
 										height = cell->surf->Get_Height();
@@ -13958,6 +13971,7 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 										Rect image(column->xPos + item_rect.left + display_rect.left, (item_rect.bottom - item_rect.top - height) / 2 + item_rect.top + display_rect.top, width, height);
 #if defined(YR_X64_DX11)
 										if (paint) {
+											occupied = (std::max)(occupied, image.X + width);
 											YR::Display::Menu_Image(*paint, YR::Display::Menu_Rect(image), cell->surf,
 												false, {}, {}, -1, 0, 0xf81f);
 										} else
@@ -13965,10 +13979,6 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 										SurfaceCache.DrawTrans(image, *AlternateSurface, *cell->surf, DSurface::Build_Hicolor_Pixel(0xff, 0, 0xff));
 									}
 								} else if (cell->type == CellData::PING) {
-#if defined(YR_X64_DX11)
-									// The gradient reads earlier, potentially overlapping cells.
-									if (paint) { paint->failed = true; return; }
-#endif
 									Rect bar;
 									bar.X = column->xPos + item_rect.left + display_rect.left;
 									bar.Y = item_rect.top + display_rect.top;
@@ -13986,6 +13996,19 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 									} else {
 										color = DSurface::Build_Hicolor_Pixel(0xc0, 0, 0);
 									}
+#if defined(YR_X64_DX11)
+									if (paint) {
+										// The ends blend with the row. Overlapping custom
+										// columns need the exact already-painted destination.
+										if (bar.X < occupied || bar.Height > item_rect.bottom - item_rect.top
+											|| ping > 1000 || bar.X + bar.Width > display_rect.left + item_rect.right) {
+											paint->failed = true;
+											return;
+										}
+										paint->Ping({bar.X, bar.Y}, (ping << 16) / 1000, color, selected);
+										occupied = bar.X + bar.Width;
+									} else
+#endif
 									BlendGradientRect(bar, *AlternateSurface, color, (ping << 16) / 1000);
 								}
 							}

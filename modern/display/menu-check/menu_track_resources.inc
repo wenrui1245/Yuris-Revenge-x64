@@ -45,6 +45,7 @@ extern SHPStruct* SmallButtonAnimShape;
 ConvertClass* GetSmallButtonAnimConvert();
 extern int DefaultBorderColor;
 extern int ScrollButtonBevelAlpha;
+void __fastcall BlendGradientRect(const Rect&, Surface&, int, int);
 int __fastcall PrintTextFixedLength(unsigned, BitFont*, const Rect&, const wchar_t*, int, int, int, Surface*, int);
 extern int BevelLightColor, BevelShadowColor, PrimaryTextColor, DisabledTextColor, DisabledOverlayAlpha;
 void DrawBeveledBorder(Surface&, const Rect&, int, int);
@@ -361,6 +362,26 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
         }, pressed);
     }
     std::puts("PASS scroll grip, end caps, arrows and combo dimming");
+    for (int ms : {0, 299, 300, 499, 500, 1000}) {
+        comparePaint([&] {
+            Rect bar(53, 6, 32, 12);
+            Rect row(9, 4, 187, 20);
+            const int amount = (ms << 16) / 1000;
+            const unsigned color = ms < 300 ? 0x600 : ms < 500 ? 0xc600 : 0xc000;
+            const int selected = ms % 2 ? 0x16ae : -1;
+            if (MenuCapture::current) {
+                Menu_Image(paint, Menu_Rect(row), parent.get(), false, {187, 20}, {3, 1}, 63);
+                if (selected >= 0) paint.Fill(Menu_Rect(row), selected);
+                paint.Ping({bar.X, bar.Y}, amount, color, selected);
+            } else {
+                reference->Blit_From(row, *parent, Rect(3, 1, 187, 20));
+                ODFillRectTrans(&row, reference.get(), 0, 63);
+                if (selected >= 0) reference->Fill_Rect(row, selected);
+                OwnerDraw::BlendGradientRect(bar, *reference, color, amount);
+            }
+        }, ms % 2 != 0);
+    }
+    std::puts("PASS ping gradients over highlighted and dimmed rows");
     const HWND drop = reinterpret_cast<HWND>(79);
     paint.Reset();
     paint.Fill({0, 0, logical.cx, logical.cy}, 0x48f7);

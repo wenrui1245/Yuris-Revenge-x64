@@ -93,6 +93,28 @@ struct MenuPaint {
         Append({outer, 4, 0, gapLeft, gapRight, light & 65535u, shadow & 65535u, middle & 65535u, 0});
     }
 
+    // ListBoxHandler emits its background first. Reference those same
+    // bytes for the translucent ends of a ping bar, or the selected fill.
+    void Ping(POINT start, int amount, unsigned color, int selection)
+    {
+        const int count = (32 * amount) >> 16;
+        if (count < 0) return;
+        const RECT bar{start.x, start.y, start.x + (count ? count : 1), start.y + 12};
+        if (failed || quads.empty() || quads.front().mode != 2) {
+            failed = true;
+            return;
+        }
+        const auto& base = quads.front();
+        if (bar.left < base.rect.left || bar.top < base.rect.top || bar.right > base.rect.right
+            || bar.bottom > base.rect.bottom || base.width != unsigned(base.rect.right - base.rect.left)
+            || base.height != unsigned(base.rect.bottom - base.rect.top)) {
+            failed = true;
+            return;
+        }
+        const unsigned offset = base.offset + (bar.top - base.rect.top) * base.pitch + (bar.left - base.rect.left) * 2;
+        Append({bar, 9, offset, base.pitch, base.first, color & 65535u, 0, 0, unsigned(selection)});
+    }
+
     unsigned Copy(const void* data, unsigned size)
     {
         const auto offset = unsigned(bytes.size());

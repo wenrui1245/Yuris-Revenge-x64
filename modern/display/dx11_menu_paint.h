@@ -249,6 +249,16 @@ float4 PS(Vertex v) : SV_TARGET {
             if (v.style.w > 1) color = Tint(color,0,v.image.w - 1u);
             if (v.style.w > 2) color = Tint(color,0,v.image.w - 1u);
         }
+    } else if (v.image.x == 9) {
+        if (q.y < 3u || q.y >= 9u) {
+            uint under = v.style.w;
+            if (under == 0xffffffffu) {
+                uint address = v.image.y + q.y * v.image.z + 2u * q.x;
+                under = ByteAt(address) | (ByteAt(address + 1u) << 8);
+                if (v.image.w != 0) under = Tint(under,0,v.image.w - 1u);
+            }
+            color = Tint(under,color,((255u * (q.x + 1u)) / 32u) & 255u);
+        }
     } else if (v.image.x == 8) {
         uint index = ByteAt(v.image.y + q.y * v.image.z + q.x);
         if (!index) discard;

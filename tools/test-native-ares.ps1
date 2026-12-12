@@ -55,7 +55,7 @@ foreach ($fixture in $fixtures) {
         '@echo off',
         "call `"$devCmd`" -no_logo -arch=x64 -host_arch=x64",
         'if errorlevel 1 exit /b %errorlevel%',
-        "cl /nologo /c /O2 /EHsc /MD /std:c++20 /Zc:strictStrings- /DNDEBUG /DWIN32 /DYR_MODERN_BUILD /DNO_BLOWFISH_DLL /I`"$headers`" /I`"$modern`" /Fo`"$testObject`" `"$testSource`"",
+        "cl /nologo /c /O2 /EHsc /MD /std:c++20 /Zc:strictStrings- /DNDEBUG /DWIN32 /DYR_MODERN_BUILD /DYR_X64_DX11 /DNO_BLOWFISH_DLL /I`"$headers`" /I`"$modern`" /Fo`"$testObject`" `"$testSource`"",
         'if errorlevel 1 exit /b %errorlevel%',
         "link @`"$responseFile`"",
         'exit /b %errorlevel%'

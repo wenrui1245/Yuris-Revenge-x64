@@ -2,6 +2,12 @@
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "always.h"
 #include "geometry.h"
+#include "preview.h"
+#include "dsurface.h"
+#include "sidebar.h"
+#include "lzopipe.h"
+#include "xpipe.h"
+#include <memory>
 #include "airctype.h"
 #include "builtype.h"
 #include "building.h"
@@ -470,6 +476,70 @@ void HijackerAudit(HouseClass& owner, HouseTypeClass& country)
 }
 }
 
+static void PreviewChanges()
+{
+    MapPreviewClass preview;
+    auto load = [&](int width, unsigned char shade) {
+        CCINIClass ini;
+        ini.Put_String("Map", "Theater", "TEMPERATE");
+        ini.Put_Rect("Preview", "Size", Rect(0, 0, width, 1));
+        unsigned char data[1024] = {};
+        BufferPipe output(data, sizeof(data));
+        LZOPipe encoder(LZOPipe::COMPRESS);
+        encoder.Put_To(&output);
+        unsigned char rgb[6] = {shade, shade, shade, shade, shade, shade};
+        const int body = encoder.Put(rgb, width * 3);
+        const int bytes = body + encoder.End();
+        ini.Put_UUBlock("PreviewPack", data, bytes);
+        if (!preview.Read_INI(ini)) return false;
+        auto *surface = preview.Get_Preview_Surface();
+        return surface && surface->Get_Width() == width &&
+            surface->Get_Pixel(Point2D(width - 1, 0)) == DSurface::Build_Hicolor_Pixel(shade, shade, shade);
+    };
+    Check(load(1, 0), "decode a preview following the Map section without a live menu");
+    Check(load(2, 255), "another map replaces the dimensions and pixels of the previous preview");
+    CCINIClass empty;
+    Check(!preview.Read_INI(empty) && !preview.Get_Preview_Surface(), "missing map preview clears the previous image");
+    empty.Put_Rect("Preview", "Size", Rect(0, 0, 9000, 1));
+    empty.Put_String("PreviewPack", "1", "AAAA");
+    Check(!preview.Read_INI(empty) && !preview.Get_Preview_Surface(), "oversized previews stay blank");
+}
+
+static void SidebarChanges(HouseClass &owner, HouseTypeClass &country)
+{
+    auto *saved = PlayerPtr;
+    PlayerPtr = &owner;
+    ++ScenarioInit;
+    SidebarClass::StripClass tab{InitClass()};
+    std::vector<std::unique_ptr<UnitTypeClass>> units;
+    for (int i = 0; i < 96; ++i) {
+        char name[24];
+        sprintf_s(name, "TAB%03d", i);
+        auto &type = *units.emplace_back(std::make_unique<UnitTypeClass>(name));
+        type.Cost = 500 - i;
+        type.Naval = false;
+    }
+    auto *factoryCount = owner.Factory_Counter(RTTI_UNITTYPE, false);
+    const int previousCount = *factoryCount;
+    *factoryCount = 0;
+    Check(!tab.Add(RTTI_UNITTYPE, units[0]->HeapID), "no land factory means no construction option");
+    *factoryCount = 1;
+    country.VeteranUnits.Add(units.back().get());
+    for (auto &unit : units) tab.Add(RTTI_UNITTYPE, unit->HeapID);
+    Check(tab.BuildableCount == 96 && tab.Buildables.size() == 96, "sidebar grows beyond the legacy 75 entries");
+    int veterans = 0;
+    for (auto &entry : tab.Buildables)
+        if (entry.InitialVeteran) veterans += entry.BuildableID == units.back()->HeapID ? 1 : 100;
+    Check(veterans == 1, "only the designated starting veteran has the alternate cameo");
+    Check(!tab.Add(RTTI_UNITTYPE, units[0]->HeapID), "duplicate entries remain suppressed after growth");
+    tab.Init_Clear();
+    Check(tab.Buildables.empty() && tab.BuildableCount == 0, "scenario reset drops all tab entries");
+    country.VeteranUnits.Clear();
+    *factoryCount = previousCount;
+    --ScenarioInit;
+    PlayerPtr = saved;
+}
+
 int main()
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -587,6 +657,8 @@ int main()
     DeploymentLimits(owner, country);
     HijackerAudit(owner, country);
     CounterReads();
+    PreviewChanges();
+    SidebarChanges(owner, country);
     std::printf("production failures=%d\n", failures);
     return failures ? 1 : 0;
 }

@@ -42,8 +42,7 @@ struct SidebarHudShapes {
     unsigned Palette(const unsigned short* colors)
     {
         if (!colors) return 0;
-        if (tables.empty()) tables.resize(256, 0);
-        if (tables.size() < 512 || !std::equal(colors, colors + 256, tables.end() - 256))
+        if (tables.empty() || !std::equal(colors, colors + 256, tables.end() - 256))
             tables.insert(tables.end(), colors, colors + 256);
         return static_cast<unsigned>(tables.size() - 256);
     }
@@ -61,7 +60,10 @@ struct SidebarHudShapes {
         };
         try {
             if (Append_Hud_Shape_Rows(draw, store, [&](auto row) { rows.push_back(row); })) {
-                commands.push_back(Hud_Shape_Command(draw, firstRow, 0, Palette(draw.palette)));
+                // Sidebar artwork has no world lighting. Reuse the unlit
+                // scene path even while a deferred shroud owns the A plane.
+                const auto shade = draw.palette ? SpriteRasterCommand::NoShade : 0u;
+                commands.push_back(Hud_Shape_Command(draw, firstRow, shade, Palette(draw.palette)));
                 bounds = Hud_Union(bounds, draw.dest);
                 return true;
             }
@@ -99,7 +101,7 @@ struct SidebarHudShapes {
         // Rebase once per publication since the preceding tactical packet can change size.
         const auto rowOffset = static_cast<unsigned>(outRows.size());
         const auto byteOffset = static_cast<unsigned>(outBytes.size() * sizeof(unsigned));
-        const auto shade = static_cast<unsigned>(tables.size());
+        const auto tableOffset = static_cast<unsigned>(tables.size());
         tables.insert(tables.end(), this->tables.begin(), this->tables.end());
         outBytes.insert(outBytes.end(), bytes.begin(), bytes.end());
         for (auto row : rows) {
@@ -110,12 +112,8 @@ struct SidebarHudShapes {
             command.x += shift.X;
             command.y += shift.Y;
             command.firstRow += rowOffset;
-            // Palette() reserves offset zero for draws without a table.
-            // Solid rectangles keep their opacity even after indexed draws.
-            if (command.paletteOffset) {
-                command.shadeOffset = shade;
-                command.paletteOffset += shade;
-            }
+            // The first palette starts at zero. Solid rectangles keep their opacity.
+            if (command.shadeOffset == SpriteRasterCommand::NoShade) command.paletteOffset += tableOffset;
             outCommands.push_back(command);
         }
     }

@@ -88,7 +88,7 @@ inline std::optional<HudShapeDraw> Describe_Hud_Shape(const Surface& surface, co
 }
 
 // The caller owns packet storage, palette deduplication and rollback on a
-// rejected append. ShadeOffset must select an all-zero 256-entry table.
+// rejected append. Unlit SHPs use NoShade or an all-zero 256-entry table.
 // Signed depth -1 passes any RGB565 scene depth without changing it.
 template<class StoreBytes, class AppendRow>
 bool Append_Hud_Shape_Rows(const HudShapeDraw& draw, StoreBytes storeBytes, AppendRow appendRow)

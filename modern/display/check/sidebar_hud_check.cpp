@@ -590,7 +590,7 @@ bool Check_Panels(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sprite
             target.Put_Pixel({41, 384}, 0xffe0) && target.Put_Pixel({43, 384}, 0xffe0) &&
             target.Put_Pixel({42, 385}, 0xffe0);
     };
-    std::vector<unsigned> base(w*h), expected(w*h), light(w*h, 80);
+    std::vector<unsigned> base(w*h), expected(w*h);
     const auto submit = [&](std::size_t count) {
         if (!Blit_Sidebar_Hud(*visible, bounds, *side, bounds) || !sidebarCopy.pending ||
             !Read(*ref, expected)) return false;
@@ -603,7 +603,7 @@ bool Check_Panels(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sprite
             std::fprintf(stderr, "Expected %zu queued panel commands, got %zu.\n", count, commands.size());
             return false;
         }
-        return Compare(device, context, raster, {w, h, base, light, commands, rows, bytes, tables}, expected);
+        return Compare(device, context, raster, {w, h, base, {}, commands, rows, bytes, tables}, expected);
     };
     bool ok = paint(*ref) && paint(*side) && image->Fill(0) && submit(10);
     if (ok) {
@@ -656,7 +656,7 @@ bool Check_Cameos(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sprite
     ODBComponentMask = 0x001f;
     ConvertClass ui(palette, palette, *side, 1, false);
     Shape raw(false);
-    std::vector<unsigned> base(w*h), expected(w*h), light(w*h, 127);
+    std::vector<unsigned> base(w*h), expected(w*h);
     const auto label = [&](Surface& target, int x) {
         Rect box(x, 6, 12, 9);
         const unsigned char digit[] = {0xe0, 0x20, 0xe0, 0x80, 0xe0};
@@ -702,7 +702,7 @@ bool Check_Cameos(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sprite
             commands[2].mode == SceneRasterMode::Solid && commands[2].shadeOffset == 0 &&
             commands[6].mode == SceneRasterMode::ShadowSprite && commands[7].mode == SceneRasterMode::Blend50 &&
             commands[8].mode == SceneRasterMode::HudShade && commands[9].mode == SceneRasterMode::GlyphMask &&
-            Compare(device, context, raster, {w, h, base, light, commands, rows, bytes, tables}, expected);
+            Compare(device, context, raster, {w, h, base, {}, commands, rows, bytes, tables}, expected);
         if (!ok) std::fprintf(stderr, "Frame %d, %zu commands.\n", frame, commands.size());
     }
     Hide_Sidebar_Hud();

@@ -259,10 +259,23 @@ HRESULT MouseClass::Load(IStream * stream)
 
 		Array.Clear();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Do not leave serialized vector pointers in a live object on short reads.
+		std::vector<unsigned char> image(sizeof(*this));
+		ULONG loadedBytes = 0;
+		if (stream->Read(image.data(), sizeof(*this), &loadedBytes) != S_OK || loadedBytes != sizeof(*this))
+			return STG_E_READFAULT;
+		for (auto &strip : Column) {
+			using Entries = decltype(strip.Buildables);
+			strip.Buildables.~Entries();
+		}
+		memcpy(this, image.data(), sizeof(*this));
+#else
 		result = stream->Read(this, sizeof(*this), NULL);
 		if (FAILED(result)) {
 			return(result);
 		}
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
         // NoInit still default-constructs the Crates array, resetting every Location.
@@ -276,7 +289,20 @@ HRESULT MouseClass::Load(IStream * stream)
 #endif
 
 		for (i = 0; i < SidebarClass::STRIPS; i++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			auto &strip = Column[i];
+			// Bound corrupt save lengths before allocating. This is not a UI limit.
+			if (strip.BuildableCount < 0 || strip.BuildableCount > (1 << 20)) return STG_E_READFAULT;
+			if (!strip.BuildableCount) continue;
+			strip.Buildables.resize(strip.BuildableCount);
+			const ULONG bytes = static_cast<ULONG>(strip.Buildables.size() * sizeof(strip.Buildables[0]));
+			ULONG loaded = 0;
+			if (stream->Read(strip.Buildables.data(), bytes, &loaded) != S_OK || loaded != bytes)
+				return STG_E_READFAULT;
+			for (int j = 0; j < strip.BuildableCount; j++) {
+#else
 			for (int j = 0; j < SidebarClass::StripClass::MAX_BUILDABLES; j++) {
+#endif
 				Swizzle_Pointer(&Column[i].Buildables[j].Factory);
 			}
 		}
@@ -429,6 +455,15 @@ HRESULT MouseClass::Save(IStream * stream)
 			return(result);
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		for (const auto &strip : Column) {
+			if (strip.Buildables.empty()) continue;
+			const ULONG bytes = static_cast<ULONG>(strip.Buildables.size() * sizeof(strip.Buildables[0]));
+			ULONG written = 0;
+			if (stream->Write(strip.Buildables.data(), bytes, &written) != S_OK || written != bytes)
+				return STG_E_WRITEFAULT;
+		}
+#endif
 		result = stream->Write(CellZones, sizeof(*CellZones) * CellZoneCount, NULL);
 		if (FAILED(result)) {
 			return(result);

@@ -282,7 +282,11 @@ BuildingClass * ObjectTypeClass::Who_Can_Build_Me(bool intheory, bool needsnopow
 			(!needsnopower || building->IsOn) &&
 			building->Mission != MISSION_DECONSTRUCTION && building->MissionQueue != MISSION_DECONSTRUCTION &&
 			(!legal || building->House->Can_Build(this, true, true) > 0) &&
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			(house->IsHuman || (building->Class->Get_Ownable() & ownable))) {
+#else
 			(building->Class->Get_Ownable() & ownable)) {
+#endif
 
 			if (!intheory && building->HasAnyLink() && RTTI == RTTI_AIRCRAFTTYPE) {
 				if (RTTI == RTTI_AIRCRAFTTYPE && building->HasFreeLink()) {

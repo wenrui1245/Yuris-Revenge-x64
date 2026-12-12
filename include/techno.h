@@ -545,7 +545,11 @@ class TechnoClass : public RadioClass
 		bool FUN_005F6C70(void) const;
 		EBolt * CreateEBolt(AbstractClass * target, WeaponTypeClass * weapon, Coord const & source_coord);
 		EBolt * FireEBolt(ObjectClass * target);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		RadBeam * CreateRadBeam(ObjectClass * target, int type, int slot);
+#else
 		RadBeam * CreateRadBeam(ObjectClass * target, int type);
+#endif
 		void CreateRadBeams(int spread);
 		void FUN_006FF950(void);
 		int Estimate_Damage(TechnoClass * target, WeaponTypeClass const * weapon) const;

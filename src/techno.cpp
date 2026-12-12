@@ -3655,11 +3655,19 @@ EBolt * TechnoClass::FireEBolt(ObjectClass * target)
 }
 
 // FUNCTION: GAMEMD 0x006FD620
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+RadBeam * TechnoClass::CreateRadBeam(ObjectClass * target, int type, int slot)
+#else
 RadBeam * TechnoClass::CreateRadBeam(ObjectClass * target, int type)
+#endif
 {
 	RadBeam * beam = RadBeam::Allocate(1);
 	int zadjust = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Coord source = Fire_Coord(slot, Coord(0, 0, 0));
+#else
 	Coord source = Fire_Coord(0, Coord(0, 0, 0));
+#endif
 	Coord render = Render_Coord();
 	if (source.Y != render.Y) {
 		Point2D p1 = TacticalMap->Coord_To_Pixel_Absolute(source);
@@ -4139,7 +4147,11 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 				}
 
 				if (weapon->IsSonic) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					Wave = new WaveClass(target_coord, fire_coord, this, WAVE_SONIC, (TechnoClass *)target, which, weapon);
+#else
 					Wave = new WaveClass(target_coord, fire_coord, this, WAVE_SONIC, (TechnoClass *)target);
+#endif
 				}
 
 				if (Techno_Type_Class()->IsTargetLaser && House->Is_Player_Control()) {
@@ -4167,15 +4179,27 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 					FireEBolt((ObjectClass *)target);
 				} else if (weapon->IsRadBeam) {
 					if (weapon->WarheadPtr != NULL && weapon->WarheadPtr->Temporal) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						CreateRadBeam((ObjectClass *)target, 1, which);
+#else
 						CreateRadBeam((ObjectClass *)target, 1);
+#endif
 					} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						CreateRadBeam((ObjectClass *)target, 0, which);
+#else
 						CreateRadBeam((ObjectClass *)target, 0);
+#endif
 					}
 				} else if (weapon->IsRadEruption) {
 					CreateRadBeams(weapon->WarheadPtr->SpreadFactor);
 				} else if (weapon->IsMagBeam) {
 					if (Wave == NULL || (As_Building(target) == NULL && Wave == NULL)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						Wave = new WaveClass(target_coord, fire_coord, this, WaveType(3), (TechnoClass *)target, which, weapon);
+#else
 						Wave = new WaveClass(target_coord, fire_coord, this, WaveType(3), (TechnoClass *)target);
+#endif
 					}
 				}
 

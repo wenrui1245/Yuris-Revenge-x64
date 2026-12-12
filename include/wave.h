@@ -11,13 +11,20 @@
 
 #include "wave.hh"
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+class WeaponTypeClass;
+#endif
 class WaveClass : public ObjectClass
 {
 		typedef ObjectClass BASECLASS;
 
 	public:
 		WaveClass(NoInitClass const & x) : BASECLASS(x), WaveShape(x), DrawData(x), AffectedCells() {}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		WaveClass(Coord const & source_coord, Coord const & target_coord, TechnoClass * source, WaveType type, TechnoClass * target, int slot, WeaponTypeClass *weapon);
+#else
 		WaveClass(Coord const & source_coord, Coord const & target_coord, TechnoClass * source, WaveType type, TechnoClass * target);
+#endif
 		WaveClass(void);
 		virtual ~WaveClass(void) override;
 
@@ -124,6 +131,10 @@ class WaveClass : public ObjectClass
 		int LaserEC;
 
 		TechnoClass * Source;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int WeaponSlot;
+		WeaponTypeClass *FiringWeapon;
+#endif
 
 		FacingClass Facing;
 

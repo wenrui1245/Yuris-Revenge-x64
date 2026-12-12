@@ -201,9 +201,7 @@ void RadSiteClass::Activate(void)
 	int green = Rule->RadColor.Get_Green();
 	int blue = Rule->RadColor.Get_Blue();
 	int red = Rule->RadColor.Get_Red();
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-
-#else
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	if (Scen->Theater == THEATER_SNOW) {
 		red = blue = -128;
 	}

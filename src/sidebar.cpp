@@ -1223,9 +1223,7 @@ SidebarClass::StripClass::StripClass(InitClass const &) :
 	LastSlid(0),
 	BuildableCount(0)
 {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-
-#else
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	for (int index = 0; index < MAX_BUILDABLES; index++) {
 		Buildables[index].BuildableID = 0;
 		Buildables[index].BuildableType = RTTI_NONE;

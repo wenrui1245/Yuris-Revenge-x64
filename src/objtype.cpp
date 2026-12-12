@@ -126,6 +126,9 @@ ObjectTypeClass::ObjectTypeClass(NoInitClass const & x) :
 	Voxel(x),
 	AuxVoxel(x),
 	AuxVoxel2(x),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	SpawnAltVoxel(x),
+#endif
 	LineTrailColor(x),
 	ImageData(NULL)
 {
@@ -538,9 +541,7 @@ void ObjectTypeClass::Fetch_Voxel_Image(void)
 		}
 		}
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-
-#else
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		if (NoSpawnAlt) {
 			sprintf(buffer, "%sWO", (const char *)GraphicName);
 			_makepath(name, 0, 0, buffer, ".VXL");
@@ -893,6 +894,9 @@ HRESULT STDMETHODCALLTYPE ObjectTypeClass::Load(IStream * stream)
 		new (&AuxVoxel2Index) VoxelIndexClass;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		new (&SpawnAltIndex) VoxelIndexClass;
+		// These libraries belong to the previous process. Fetch_Voxel_Image loads the pair again.
+		SpawnAltVoxel.VoxLib = nullptr;
+		SpawnAltVoxel.MotLib = nullptr;
 #endif
 
 		Voxel.VoxLib = NULL;

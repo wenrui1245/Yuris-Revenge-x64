@@ -36,6 +36,7 @@
 
 #include "game/gpu_sprite_batch.cpp"
 #include "game/unit_voxel_projection.h"
+#include "game/voxel_shadow.h"
 
 extern const char Keys[];
 extern "C" unsigned char VoxelPaletteTranslateTable[MAX_PALETTE_LOOKUP_ENTRIES][VOXEL_PALETTE_SIZE];
@@ -289,12 +290,19 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
             partsExpected, bodyLayers, withShadow, batch.pending.size());
         return false;
     }
+    const bool gpuShadow = withShadow && bool(batch.pending.back().voxel);
+    if (gpuShadow && (!batch.pending.back().voxel->projection.shadow
+        || !batch.pending.back().voxel->projection.shadow->contour)) return false;
+    if (withShadow && (start == CacheStart::Cold || start == CacheStart::ShadowMiss) && !gpuShadow) {
+        std::fputs("First ground shadow did not project the contour on the GPU\n", stderr);
+        return false;
+    }
     if (unit.SinkingYOffset != expectedOffset || !Check_Bands(unit, bands)) return false;
     if (start != CacheStart::Current) {
         const int entries = unit.Class->DisableVoxelCache ? 0 : 1;
         const int auxiliary = unit.Class->IsTurretEquipped ? entries : 0;
         if (unit.Class->VoxelIndex.Count() != entries || unit.Class->AuxVoxelIndex.Count() != auxiliary
-            || unit.Class->AuxVoxel2Index.Count() != auxiliary || unit.Class->ShadowVoxelIndex.Count() != int(withShadow)) {
+            || unit.Class->AuxVoxel2Index.Count() != auxiliary || unit.Class->ShadowVoxelIndex.Count() != int(withShadow && !gpuShadow)) {
             std::fputs("First-use projection changed the original RLE cache population\n", stderr);
             return false;
         }
@@ -317,7 +325,7 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
         }
         if (barrelPixels) Replay_Voxel_Projection(barrel, *barrelPixels);
     }
-    return Check_Submission(device, context, raster, blank, expected, 1);
+    return Check_Submission(device, context, raster, blank, expected, 1 + unsigned(gpuShadow));
 }
 
 bool Check_Shadow_Z_State(HouseClass& owner)
@@ -362,6 +370,50 @@ bool Check_Shadow_Z_State(HouseClass& owner)
     Clear_Batch();
     ObjectTypeClass::Clear_Voxel_Indexes();
     return queued;
+}
+
+bool Check_Shadow_Reuse(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, Vehicle& unit)
+{
+    auto& type = *unit.Class;
+    const auto draw = [&](int step) {
+        if (step == 2) type.ShadowVoxelIndex.Clear();
+        type.DisableShadowCache = step == 3;
+        unit.SecondaryFacing.Set(DirType((step ? DIR_S : DIR_N) << 8));
+        SpriteBatchScope sprites(LogicalSurface);
+        unit.Unit_Draw_Voxel({43, 38}, step == 1 ? Rect(3, 4, 80, 44) : Area, 1200, 0, &type);
+    };
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    auto storage = std::make_unique<std::array<Pixels, 4>>();
+    auto& expected = *storage;
+    Pixels blank;
+    for (int step = 0; step < 4; ++step) {
+        LogicalSurface->Fill_Rect(Area, Background);
+        draw(step);
+        if (!Read(*LogicalSurface, expected[step])) return false;
+    }
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    std::shared_ptr<const VoxelShadowProjection> first;
+    for (int step = 0; step < 4; ++step) {
+        LogicalSurface->Fill_Rect(Area, Background);
+        if (!Read(*LogicalSurface, blank)) return false;
+        auto& center = VoxelDrawSystem::Get_Surface_Buffer()[128 * 256 + 128];
+        const auto previous = center;
+        center = 0x9b;
+        batch.frameActive = true;
+        draw(step);
+        const bool untouched = center == 0x9b;
+        center = previous;
+        if (!untouched || batch.pending.size() != 2 || !batch.pending.back().voxel
+            || type.ShadowVoxelIndex.Count()) return false;
+        const auto& pose = batch.pending.back().voxel->projection.shadow;
+        if (!pose || !pose->contour || pose->reusable != (step != 3)) return false;
+        if (step == 0) first = pose;
+        if ((step < 2) != (first == pose)) return false;
+        if (!Check_Submission(device, context, raster, blank, expected[step], 2)) return false;
+    }
+    type.DisableShadowCache = false;
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    return true;
 }
 
 bool Check_Full_Batch(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, Vehicle& unit)
@@ -589,6 +641,30 @@ bool Check_World_Voxels(ID3D11Device& device, ID3D11DeviceContext& context,
     building.Cloak = UNCLOAKED;
     building.PositionCoord = plane.PositionCoord;
     buildingType.IsTurretAnimAVoxel = true;
+    airType.NoShadow = false;
+    airType.ConsideredAircraft = true;
+    const auto airShadow = [&](int key) {
+        plane.Techno_Draw_Voxel_Shadow(airType.Voxel, 0, key, &airType.ShadowVoxelIndex,
+            {3, 4, 80, 45}, {44, 38}, Get_Isometric_View_Matrix(), true, nullptr, 0, 0);
+    };
+    for (int key : {-1, 0}) {
+        auto buffers = std::make_unique<std::array<Pixels, 2>>();
+        auto& [blank, expected] = *buffers;
+        ObjectTypeClass::Clear_Voxel_Indexes();
+        LogicalSurface->Fill_Rect(Area, Background);
+        if (!Read(*LogicalSurface, blank)) return false;
+        airShadow(key);
+        if (!Read(*LogicalSurface, expected) || blank == expected) return false;
+        ObjectTypeClass::Clear_Voxel_Indexes();
+        LogicalSurface->Fill_Rect(Area, Background);
+        batch.frameActive = true;
+        airShadow(key);
+        if (batch.pending.size() != 1 || !batch.pending.front().voxel
+            || !batch.pending.front().voxel->projection.shadow
+            || batch.pending.front().voxel->projection.shadow->contour || airType.ShadowVoxelIndex.Count()
+            || !Check_Submission(device, context, raster, blank, expected, 1)) return false;
+    }
+    std::puts("PASS aircraft shadows with and without a cache key, half scale, clipping and replay.");
     UseVoxelCache = true;
     return Check_World_Model(device, context, raster, plane, airType.Voxel, airType.VoxelIndex)
         && Check_World_Model(device, context, raster, building, buildingType.AuxVoxel, buildingType.AuxVoxelIndex)
@@ -732,6 +808,11 @@ int main(int argc, char** argv)
         || unshadowed == shadowed
         || !Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, warmPose, true)
         || warmPose != shadowed) return 1;
+    if (!Check_Shadow_Reuse(*device.Get(), *context.Get(), raster, unit)) {
+        std::fputs("Shadow contour reuse, clear or cache bypass failed\n", stderr);
+        return 1;
+    }
+    std::puts("PASS first ground contour, hot key across turret changes, single-index clear and cache bypass.");
     type.DisableVoxelCache = false;
     if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, coldPose,
             true, nullptr, nullptr, Bands::Normal, CacheStart::Cold) || coldPose != shadowed

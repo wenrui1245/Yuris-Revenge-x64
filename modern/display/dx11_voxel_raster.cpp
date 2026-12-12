@@ -76,10 +76,30 @@ uint SkipStep(uint count) {
 [numthreads(64, 1, 1)]
 void Project(uint3 dispatch : SV_DispatchThreadID) {
     uint lane = dispatch.x;
+    if ((flags & 16u) != 0) {
+        if (lane >= xCount * yCount || Word(4 * lane) == 0xffffffffu) return;
+        uint2 cell = uint2(lane % xCount, lane / xCount);
+        // Two independent wrapping 8.8 components. Unlike the body, a
+        // carry out of X must never advance Y.
+        uint2 xy = (uint2(origin, origin >> 16)
+            + cell.x * uint2(stepX, stepX >> 16)
+            + cell.y * uint2(stepY, stepY >> 16)) >> 8 & 255u;
+        uint index = xy.y * 256 + xy.x;
+        uint2 sampleXY = uint2(int2(xy) + int2(strideX, strideY)) & 65535u;
+        uint sampleAt = sampleXY.y * 256 + sampleXY.x;
+        [unroll] for (uint k = 0; k < 2; ++k) {
+            if (index + k >= 65536u) continue;
+            uint visible = 1u;
+            if ((flags & 32u) && sampleAt + k < 65536u)
+                visible = (projected[uint(startIndex) * 65536 + sampleAt + k] & 255u) == 0u;
+            InterlockedMax(projected[slot * 65536 + index + k], ((lane + 1u) << 8) | visible);
+        }
+        return;
+    }
     // A later layer must win even if the accumulated order needs more
     // than 24 bits. Keep all indices, including explicit zero overwrites.
     if ((flags & 8u) != 0) {
-        projected[slot * 65536 + lane] &= 255u;
+        projected[slot * 65536 + lane] &= (flags & 64u) ? 0u : 255u;
         return;
     }
     if (lane >= xCount * yCount) return;
@@ -217,6 +237,14 @@ unsigned LayerVolume(const VoxelProjectionInput& layer)
 bool Is_Valid_Voxel_Projection(const VoxelProjectionInput& input, unsigned* layers)
 {
     if (layers) *layers = 1;
+    if (input.shadow) {
+        const auto& s = *input.shadow;
+        return !input.lighting && input.parts.empty() && input.indexTranslation.empty() && input.bytes.empty()
+            && s.columns && s.columns <= 255 && s.rows && s.rows <= 255
+            && s.endOffsets.size() == 4 * s.columns * s.rows
+            && (!s.contour || (!s.contour->shadow && !s.contour->indexTranslation.empty()
+                && Is_Valid_Voxel_Projection(*s.contour)));
+    }
     if (input.parts.empty()) return input.indexTranslation.empty() && IsValidLayer(input);
     if (input.parts.size() > Dx11VoxelRaster::MaxParts
         || input.lighting || !input.bytes.empty() || !input.normalShades.empty() || !input.palette.empty()) return false;
@@ -231,7 +259,7 @@ bool Is_Valid_Voxel_Projection(const VoxelProjectionInput& input, unsigned* laye
     };
     unsigned count = static_cast<unsigned>(input.parts.size());
     for (const auto& part : input.parts) {
-        if (!part.layer.parts.empty() || !part.layer.indexTranslation.empty() || !IsValidLayer(part.layer)
+        if (part.layer.shadow || !part.layer.parts.empty() || !part.layer.indexTranslation.empty() || !IsValidLayer(part.layer)
             || !fits(part.sourceX, part.sourceY, part.width, part.height)
             || !fits(part.destX, part.destY, part.width, part.height)) return false;
         if (part.remapIndex && input.indexTranslation.size() != 512) return false;
@@ -309,11 +337,38 @@ static void Replay_Part(const VoxelProjectionPart& part,
     for (const auto& transform : part.extra.View()) Replay_Layer(transform.View(part.layer), pixels, false);
 }
 
+static void Replay_Shadow(const VoxelShadowProjection& s,
+    std::span<std::uint8_t, Dx11VoxelRaster::Pixels> pixels)
+{
+    std::array<std::uint8_t, Dx11VoxelRaster::Pixels> contour;
+    if (s.contour) Replay_Voxel_Projection(*s.contour, contour);
+    std::ranges::fill(pixels, 0);
+    // Only for CPU consumers and device failure. Visit each VXL column
+    // once in original order, preserving the linear second-pixel write.
+    for (unsigned y = 0; y < s.rows; ++y) {
+        for (unsigned x = 0; x < s.columns; ++x) {
+            std::uint32_t end;
+            std::memcpy(&end, s.endOffsets.data() + 4 * (y * s.columns + x), 4);
+            if (end == 0xffffffffu) continue;
+            const unsigned u = ((s.origin + x * s.stepX + y * s.stepY) >> 8) & 255u;
+            const unsigned v = (((s.origin >> 16) + x * (s.stepX >> 16) + y * (s.stepY >> 16)) >> 8) & 255u;
+            const unsigned at = v * 256 + u;
+            const unsigned sample = ((v + s.top) & 65535u) * 256 + ((u + s.left) & 65535u);
+            pixels[at] = !s.contour || sample >= contour.size() || !contour[sample];
+            if (at + 1 < pixels.size()) pixels[at + 1] = !s.contour || sample + 1 >= contour.size() || !contour[sample + 1];
+        }
+    }
+}
+
 void Replay_Voxel_Projection(const VoxelProjectionInput& input,
     std::span<std::uint8_t, Dx11VoxelRaster::Pixels> pixels)
 {
     if (!Is_Valid_Voxel_Projection(input)) {
         std::ranges::fill(pixels, 0);
+        return;
+    }
+    if (input.shadow) {
+        Replay_Shadow(*input.shadow, pixels);
         return;
     }
     if (input.parts.empty()) {
@@ -357,6 +412,9 @@ struct Dx11VoxelRaster::State {
     ComPtr<ID3D11ComputeShader> composeKernel;
     ComPtr<ID3D11Buffer> composeConstants;
     ComPtr<ID3D11UnorderedAccessView> scratch;
+    static constexpr unsigned ShadowSlots = 32;
+    ComPtr<ID3D11Buffer> shadows;
+    std::array<std::weak_ptr<const VoxelShadowProjection>, ShadowSlots> shadowKeys;
     std::list<Model> models; // Most recently dispatched model first.
     std::array<std::uint8_t, lightingBytes> lightingData{};
     unsigned modelBytes = 0;
@@ -365,6 +423,7 @@ struct Dx11VoxelRaster::State {
 #ifdef YR_DX11_VOXEL_CHECK
     std::uint64_t modelUploads = 0;
     std::uint64_t uploadedModelBytes = 0;
+    std::uint64_t shadowProjections{}, shadowHits{}, contourReuses{};
 #endif
 
     bool Initialize(ID3D11Device& owner)
@@ -572,6 +631,90 @@ struct Dx11VoxelRaster::State {
         return true;
     }
 
+    bool ProjectShadow(ID3D11DeviceContext& context, const std::shared_ptr<const VoxelShadowProjection>& shadow,
+        unsigned slot, unsigned spare, const VoxelProjectionInput* previous, bool& scratchCleared, bool& spareDirty)
+    {
+        const auto& s = *shadow;
+        const auto key = (reinterpret_cast<std::uintptr_t>(&s) >> 5) % ShadowSlots;
+        constexpr unsigned bytes = Pixels * sizeof(unsigned);
+        if (s.reusable && !shadows) {
+            D3D11_BUFFER_DESC desc{};
+            desc.ByteWidth = ShadowSlots * bytes;
+            desc.Usage = D3D11_USAGE_DEFAULT;
+            // A failed optional cache allocation must not drop the draw.
+            device->CreateBuffer(&desc, nullptr, shadows.GetAddressOf());
+        }
+        const auto transfer = [&](bool store) {
+            ComPtr<ID3D11Resource> atlas;
+            output->GetResource(atlas.GetAddressOf());
+            ID3D11UnorderedAccessView* none = nullptr;
+            context.CSSetUnorderedAccessViews(0, 1, &none, nullptr);
+            const UINT start = static_cast<UINT>(store ? slot : key) * bytes;
+            const D3D11_BOX box{start, 0, 0, start + bytes, 1, 1};
+            if (store) context.CopySubresourceRegion(shadows.Get(), 0, UINT(key) * bytes, 0, 0, atlas.Get(), 0, &box);
+            else context.CopySubresourceRegion(atlas.Get(), 0, slot * bytes, 0, 0, shadows.Get(), 0, &box);
+            context.CSSetUnorderedAccessViews(0, 1, output.GetAddressOf(), nullptr);
+        };
+        if (s.reusable && shadows && shadowKeys[key].lock() == shadow) {
+            transfer(false);
+#ifdef YR_DX11_VOXEL_CHECK
+            ++shadowHits;
+#endif
+            return true;
+        }
+
+        Constants params{};
+        params.slot = slot;
+        params.flags = 16u;
+        if (s.contour) {
+            params.flags |= 32u;
+            if (previous && previous->parts.data() == s.contour->parts.data()
+                && previous->parts.size() == s.contour->parts.size()
+                && previous->indexTranslation.data() == s.contour->indexTranslation.data()) {
+                params.startIndex = slot - 1;
+#ifdef YR_DX11_VOXEL_CHECK
+                ++contourReuses;
+#endif
+            } else {
+                // Crossing a batch or rebuilding on another device. A spare
+                // slot receives the original body, including its first turret.
+                if (spareDirty) {
+                    Constants reset{};
+                    reset.slot = spare;
+                    reset.flags = 8u | 64u;
+                    context.UpdateSubresource(constants.Get(), 0, nullptr, &reset, 0, 0);
+                    context.Dispatch(Pixels / 64, 1, 1);
+                }
+                if (!ProjectComposite(context, *s.contour, spare, scratchCleared)) return false;
+                spareDirty = true;
+                params.startIndex = spare;
+            }
+        }
+
+        auto* model = ModelView(s.endOffsets);
+        if (!model) return false;
+        params.origin = s.origin;
+        params.stepX = s.stepX;
+        params.stepY = s.stepY;
+        params.strideX = s.left;
+        params.strideY = s.top;
+        params.xCount = s.columns;
+        params.yCount = s.rows;
+        context.CSSetShaderResources(0, 1, &model);
+        context.UpdateSubresource(constants.Get(), 0, nullptr, &params, 0, 0);
+        context.Dispatch((s.columns * s.rows + 63) / 64, 1, 1);
+        ID3D11ShaderResourceView* none = nullptr;
+        context.CSSetShaderResources(0, 1, &none);
+#ifdef YR_DX11_VOXEL_CHECK
+        ++shadowProjections;
+#endif
+        if (s.reusable && shadows) {
+            transfer(true);
+            shadowKeys[key] = shadow;
+        }
+        return true;
+    }
+
     bool ProjectComposite(ID3D11DeviceContext& context, const VoxelProjectionInput& input, unsigned slot,
         bool& scratchCleared)
     {
@@ -628,7 +771,8 @@ Dx11VoxelRaster::ResidencyStats Dx11VoxelRaster::Get_Residency_Stats() const
 {
     if (!state) return {};
     return {static_cast<unsigned>(state->models.size()), state->modelBytes,
-        state->modelUploads, state->uploadedModelBytes};
+        state->modelUploads, state->uploadedModelBytes,
+        state->shadowProjections, state->shadowHits, state->contourReuses};
 }
 #endif
 
@@ -636,9 +780,11 @@ ID3D11ShaderResourceView* Dx11VoxelRaster::Project(ID3D11Device& device,
     ID3D11DeviceContext& context, std::span<const VoxelProjectionInput> projections)
 {
     unsigned layers = 0;
+    bool needsSpare = false;
     const auto valid = [&](const VoxelProjectionInput& input) {
         unsigned count;
         if (!Is_Valid_Voxel_Projection(input, &count)) return false;
+        needsSpare |= input.shadow && input.shadow->contour;
         layers += count;
         // A single vehicle can have up to three 64-layer parts. It uses one
         // final slot and streams each part into its existing scratch plane.
@@ -659,7 +805,8 @@ ID3D11ShaderResourceView* Dx11VoxelRaster::Project(ID3D11Device& device,
         state = std::move(next);
     }
 
-    if (!state->MakeOutput(static_cast<unsigned>(projections.size()) * Pixels)) return nullptr;
+    const auto spare = static_cast<unsigned>(projections.size());
+    if (!state->MakeOutput((spare + unsigned(needsSpare)) * Pixels)) return nullptr;
     constexpr unsigned clear[4]{};
     context.ClearUnorderedAccessViewUint(state->output.Get(), clear);
     ID3D11Buffer* constants[] = {state->constants.Get()};
@@ -669,9 +816,12 @@ ID3D11ShaderResourceView* Dx11VoxelRaster::Project(ID3D11Device& device,
     context.CSSetUnorderedAccessViews(0, 1, output, nullptr);
 
     unsigned slot = 0;
-    bool scratchCleared = false;
+    bool scratchCleared = false, spareDirty = false;
     for (const auto& input : projections) {
-        if (input.parts.empty()) {
+        if (input.shadow) {
+            if (!state->ProjectShadow(context, input.shadow, slot, spare,
+                    slot ? &projections[slot - 1] : nullptr, scratchCleared, spareDirty)) break;
+        } else if (input.parts.empty()) {
             if (!state->ProjectLayer(context, input, slot)) break;
         } else if (input.indexTranslation.empty()) {
             // One shared VXL and lighting table. Order all layers directly in

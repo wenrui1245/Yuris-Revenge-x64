@@ -132,6 +132,7 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #include "display/dx11_voxel_raster.h"
 #include "game/gpu_sprite_batch.h"
 #include "game/world_voxel_projection.h"
+#include "game/voxel_shadow.h"
 #include "motlib.h"
 #endif
 
@@ -7334,11 +7335,52 @@ void TechnoClass::Techno_Draw_Voxel_Shadow(VoxelDataStruct const & voxeldata, in
 				Techno_Blit_Voxel(*entry, point, cliprect, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_ZGRAD), NORMAL_LIGHT, 0);
 				return;
 			}
+#if !defined(YR_X64_DX11)
 			if (!force_cache) {
 				return;
 			}
+#endif
 		}
 	}
+
+#if defined(YR_X64_DX11)
+	{
+		using namespace YR::Display;
+		const auto* cached = key == -1 ? nullptr : ShadowPoses.Find(*cache, key, *voxeldata.VoxLib);
+		if (!cached && key != -1 && !force_cache) return;
+		auto* contour = surface ? UnitShadowScope::current : nullptr;
+		const bool eligible = LogicalSurface && LogicalSurface == CompositeSurface
+			&& (cached || !surface || (contour && contour->body && surface == EightBitSurface));
+		SpriteBatchScope sprites(eligible ? LogicalSurface : nullptr);
+		const auto flags = ShapeFlags_Type(SHAPE_DARKEN | SHAPE_ZGRAD);
+		if (eligible && Is_Sprite_Capture_Active(LogicalSurface)) {
+			try {
+				ShadowPose fresh;
+				if (!cached && Prepare_Shadow(fresh, voxeldata, layer_index, matrix,
+					Techno_Type_Class()->ConsideredAircraft, shadow_x, shadow_y, key != -1,
+					contour ? contour->body : nullptr)) {
+					if (key == -1) cached = &fresh;
+					else if (ShadowPoses.Remember(*cache, key, *voxeldata.VoxLib, fresh))
+						cached = ShadowPoses.Find(*cache, key, *voxeldata.VoxLib);
+				}
+				if (cached) {
+					auto* converter = key == -1 ? NormalDrawer : GetRemapColour();
+					if (converter && Queue_Shadow(*cached, *LogicalSurface, cliprect, point,
+						converter->RLEBlitter_From_Flags(flags), Get_Z_Adjust(), Get_Z_Gradient())) return;
+				}
+			} catch (const std::bad_alloc&) {
+				// Recover the original first pose or the current contour below.
+			}
+		}
+		if (key != -1 && cached) {
+			if (auto* entry = Materialize_Shadow(*cached, *cache, key)) {
+				Techno_Blit_Voxel(*entry, point, cliprect, flags, NORMAL_LIGHT, 0);
+				return;
+			}
+		}
+		if (contour && surface == EightBitSurface) contour->Restore(*surface);
+	}
+#endif
 
 	SurfaceRegion region = Techno_Render_Voxel_Shadow(voxeldata, matrix, point, cliprect, layer_index, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_ZGRAD), key != -1, surface, shadow_x, shadow_y);
 	if (key != -1) {

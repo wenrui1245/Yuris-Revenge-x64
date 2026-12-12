@@ -52,6 +52,7 @@ struct OwnedVoxelProjection {
         : projection(input), x(static_cast<unsigned>(source.X)), y(static_cast<unsigned>(source.Y)),
           rawSize(rawBytes), layerCount(input.parts.empty() ? 1 : static_cast<unsigned>(input.parts.size()))
     {
+        if (input.shadow) return; // Already immutable, including the first contour.
         auto size = rawBytes + input.indexTranslation.size();
         const std::uint8_t* lastPalette = nullptr;
         const auto countLighting = [&](const VoxelProjectionInput& layer) {
@@ -2541,13 +2542,23 @@ bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,
     return true;
 }
 
+std::shared_ptr<const VoxelProjectionInput> Last_Unit_Projection()
+{
+    if (batch.pending.empty()) return {};
+    const auto& owner = batch.pending.back().voxel;
+    if (!owner || owner->projection.indexTranslation.empty()) return {};
+    return {owner, &owner->projection};
+}
+
 bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& projection, const Rect& sourceBounds)
 {
     const Rect atlas{0, 0, Dx11VoxelRaster::Width, Dx11VoxelRaster::Height};
     // Projected blends require the lighting table. Unlit RLE stays on the original blitter.
     if (draw.unlitBlend) return false;
     unsigned newLayers;
-    if (draw.zShape || (draw.mode != SceneRasterMode::LitSprite && !Is_Blend(draw.mode)
+    const bool shadow = draw.mode == SceneRasterMode::ShadowSprite;
+    if (shadow != bool(projection.shadow)) return false;
+    if (draw.zShape || (!shadow && draw.mode != SceneRasterMode::LitSprite && !Is_Blend(draw.mode)
         && (!Is_Warp(draw.mode) || Is_Unlit_Warp(draw.mode))) || draw.depthWrite || draw.leadSkip ||
         draw.width != sourceBounds.Width || draw.height != sourceBounds.Height ||
         projection.groundRows < 0 || projection.groundRows > draw.height ||
@@ -2585,8 +2596,8 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
             pushRow(y, baseZ);
             Advance_Row_Depth(draw, baseZ, zFraction);
         }
-        const auto shade = Store_Table(draw.shadeTable, 256);
-        const auto palette = Store_Table(draw.palette, draw.paletteSize);
+        const auto shade = shadow ? 0 : Store_Table(draw.shadeTable, 256);
+        const auto palette = shadow ? 0 : Store_Table(draw.palette, draw.paletteSize);
         const SpriteRasterCommand command{draw.x, draw.y, draw.width, draw.height,
             append.firstRow, shade, palette, draw.baseZ, draw.tint,
             draw.mode == SceneRasterMode::LitSprite ? SceneRasterMode::Voxel : draw.mode, 0};

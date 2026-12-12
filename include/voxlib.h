@@ -68,6 +68,13 @@ class VoxelLibrary
 		int Memory_Used(void);
 		void Render_Object(VoxelRenderStruct & voxel, Vector3 & center);
 #if defined(YR_X64_DX11)
+		bool Has_Dx11_Shadow_Columns(const LayerInfoStruct& layer) const
+		{
+			const auto begin = reinterpret_cast<UINT_PTR>(Data);
+			const auto end = reinterpret_cast<UINT_PTR>(layer.EndOffset);
+			return Data && DataSize > 0 && layer.XSize && layer.YSize && end >= begin
+				&& end - begin + 4u * layer.XSize * layer.YSize <= static_cast<unsigned>(DataSize);
+		}
 		// Input spans borrow this VXL library and the current lighting tables.
 		bool Prepare_Dx11_Projection(VoxelRenderStruct& voxel, Vector3& center,
 			YR::Display::VoxelProjectionInput& projection);

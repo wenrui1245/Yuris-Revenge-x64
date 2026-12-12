@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][string]$BuildDirectory,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [Parameter(Mandatory)][string]$MixDirectory
+    [Parameter(Mandatory)][string]$MixDirectory,
+    [string]$HeaderDirectory = "$BuildDirectory/legacy-headers"
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,8 +14,8 @@ $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
 $output = (New-Item -ItemType Directory -Force -Path $OutputDirectory).FullName
 $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/DWIN32', '/D_WINDOWS',
     '/DYR_MODERN_BUILD', '/DYR_X64_DX11', '/DNO_BLOWFISH_DLL', '/D_CRT_SECURE_NO_WARNINGS',
-    '/D_CRT_NONSTDC_NO_WARNINGS', '/Zc:strictStrings-', "/I$build/legacy-headers",
-    "/I$build/legacy-headers/vqalib", "/I$repo/src/resources", "/I$repo/modern")
+    '/D_CRT_NONSTDC_NO_WARNINGS', '/Zc:strictStrings-', "/I$HeaderDirectory",
+    "/I$HeaderDirectory/vqalib", "/I$repo/src/resources", "/I$repo/modern")
 
 # The batch is compiled into this fixture. Rebuild its HUD caller as well
 # when linking against a donor predating the inline sidebar pip wrapper.

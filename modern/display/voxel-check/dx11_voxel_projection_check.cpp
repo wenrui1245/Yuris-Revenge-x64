@@ -565,6 +565,70 @@ bool CheckLayeredPart(ID3D11Device& device, ID3D11DeviceContext& context)
     return replay == expected && view && Compare(device, context, *view, {&expected, 1});
 }
 
+bool CheckShadows(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    using namespace YR::Display;
+    Fixture hull{1, 1, 3, false, false};
+    hull.input.origin = FixedXY(20 << 8, 70 << 8);
+    hull.input.stepZ = FixedXY(0x100, 0);
+    hull.AddColumn(0, {0, 3, 11, 0, 0, 0, 13, 0, 3});
+    VoxelProjectionPart part{hull.View(), 20, 70, 3, 1, 129, 125};
+    std::array<std::uint8_t, 256> colors{};
+    colors[11] = 45;
+    colors[13] = 46;
+    auto body = std::make_shared<VoxelProjectionInput>();
+    body->parts = {&part, 1};
+    body->indexTranslation = colors;
+    auto mask = std::make_shared<VoxelShadowProjection>();
+    mask->origin = FixedXY(0xff80, 0x7fff);
+    mask->stepX = FixedXY(0x0100, 0);
+    mask->stepY = FixedXY(0, 0x0100);
+    mask->columns = 3;
+    mask->rows = 2;
+    mask->endOffsets.resize(24);
+    std::fill_n(mask->endOffsets.begin() + 12, 8, 0xff);
+    mask->left = 129;
+    mask->top = -2;
+    mask->contour = body;
+    mask->reusable = true;
+    VoxelProjectionInput shadow{};
+    shadow.shadow = mask;
+    Output expected{}, replay;
+    expected[127 * 256 + 255] = 1;
+    expected[128 * 256] = 1; // Linear second pixel wraps onto the next row.
+    expected[127 * 256 + 1] = 1; // The hole in the body remains shadowed.
+    expected[128 * 256 + 1] = expected[128 * 256 + 2] = 1;
+    Replay_Voxel_Projection(shadow, replay);
+    if (expected != replay) return false;
+    Dx11VoxelRaster raster;
+    const std::array pair{*body, shadow};
+    std::array<Output, 2> pairExpected{};
+    pairExpected[0][125 * 256 + 129] = 45;
+    pairExpected[0][125 * 256 + 131] = 46;
+    pairExpected[1] = expected;
+    auto* view = raster.Project(device, context, pair);
+    if (!view || !Compare(device, context, *view, pairExpected)) return false;
+    view = raster.Project(device, context, {&shadow, 1});
+    const auto stats = raster.Get_Residency_Stats();
+    if (!view || !Compare(device, context, *view, {&expected, 1})
+        || stats.shadowProjections != 1 || stats.shadowHits != 1 || stats.contourReuses != 1) return false;
+
+    auto plain = std::make_shared<VoxelShadowProjection>(*mask);
+    plain->contour.reset();
+    plain->reusable = false;
+    VoxelProjectionInput plainInput{};
+    plainInput.shadow = plain;
+    auto filled = expected;
+    filled[127 * 256] = filled[127 * 256 + 2] = 1;
+    Dx11VoxelRaster rebuilt;
+    const std::array separate{plainInput, shadow};
+    const std::array detachedExpected{filled, expected};
+    view = rebuilt.Project(device, context, separate);
+    if (!view || !Compare(device, context, *view, detachedExpected)) return false;
+    plain->endOffsets.pop_back();
+    return !Is_Valid_Voxel_Projection(plainInput);
+}
+
 bool CheckVehicleParts(ID3D11Device& device, ID3D11DeviceContext& context)
 {
     Fixture hull{1, 1, 6, false, false};
@@ -641,6 +705,10 @@ int main(int argc, char** argv)
     }
     if (!CheckProjection(*device.Get(), *context.Get())) return 1;
     if (!CheckModelReuse(*device.Get(), *context.Get(), type)) return 1;
+    if (!CheckShadows(*device.Get(), *context.Get())) {
+        std::fputs("Voxel contour, cached shadow or detached shadow mismatch\n", stderr);
+        return 1;
+    }
     if (!CheckModelCountLimit(*device.Get(), *context.Get())) return 1;
     if (!CheckModelByteLimit(*device.Get(), *context.Get())) return 1;
     if (!CheckScene(*device.Get(), *context.Get())) return 1;

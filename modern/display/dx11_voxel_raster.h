@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <vector>
 
 struct ID3D11Device;
 struct ID3D11DeviceContext;
@@ -14,6 +15,7 @@ struct ID3D11ShaderResourceView;
 namespace YR::Display {
 
 struct VoxelProjectionPart;
+struct VoxelShadowProjection;
 
 struct VoxelProjectionInput {
     std::span<const std::uint8_t> bytes;
@@ -33,6 +35,18 @@ struct VoxelProjectionInput {
     // rows keep their bottom-anchored 90-degree gradient in the same draw.
     int groundRows{};
     int groundZAdjust{};
+    std::shared_ptr<const VoxelShadowProjection> shadow{};
+};
+
+// A first shadow owns its original mask inputs, including the pose that
+// excluded body pixels. The current turret direction need not match that pose.
+struct VoxelShadowProjection {
+    std::vector<std::uint8_t> endOffsets;
+    std::uint32_t origin{}, stepX{}, stepY{};
+    unsigned columns{}, rows{};
+    int left{}, top{};
+    bool reusable{};
+    std::shared_ptr<const VoxelProjectionInput> contour;
 };
 
 // All layers of a part share its VXL blob, light tables and crop. Store only
@@ -128,6 +142,7 @@ public:
         unsigned bytes{};
         std::uint64_t uploads{};
         std::uint64_t uploadedBytes{};
+        std::uint64_t shadowProjections{}, shadowHits{}, contourReuses{};
     };
     ResidencyStats Get_Residency_Stats() const;
 #endif

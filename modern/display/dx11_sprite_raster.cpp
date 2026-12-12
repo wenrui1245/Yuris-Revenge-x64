@@ -1058,7 +1058,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA)
         }
         if (warp) warpPixels = (std::max)(warpPixels, static_cast<unsigned>(command.width * command.height));
         if (command.mode == SceneRasterMode::Voxel || (command.voxelSlot != SpriteRasterCommand::NoVoxel
-            && !command.Unlit() && (Is_Blend(command.mode) || warp))) {
+            && !command.Unlit() && (command.mode == SceneRasterMode::ShadowSprite || Is_Blend(command.mode) || warp))) {
             if (command.voxelSlot >= input.voxels.size() || command.depthWrite
                 || command.voxelX >= Dx11VoxelRaster::Width || command.voxelY >= Dx11VoxelRaster::Height
                 || static_cast<unsigned>(command.width) > Dx11VoxelRaster::Width - command.voxelX

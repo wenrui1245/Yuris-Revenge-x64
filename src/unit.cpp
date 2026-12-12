@@ -98,10 +98,12 @@ namespace Unsorted { }
 #include "game/gpu_sprite_batch.h"
 #include "game/unit_voxel_projection.h"
 #include "game/voxel_blit.h"
+#include "game/voxel_shadow.h"
 #include "xsurface.h"
 
 namespace YR::Display {
 UnitVoxelPoseCache UnitVoxelPoses{};
+ShadowPoseCache ShadowPoses{};
 
 // Overflow transforms have shared ownership. Asset destructors in other
 // translation units can outlive the cache during process teardown.
@@ -113,12 +115,23 @@ static struct UnitVoxelLifetime {
 
 void Invalidate_Unit_Voxel_Poses()
 {
-	if (posesLive) UnitVoxelPoses.Invalidate();
+	if (posesLive) {
+		UnitVoxelPoses.Invalidate();
+		ShadowPoses.Reset();
+	}
 }
 
 void Invalidate_Unit_Voxel_Model(const VoxelLibrary& model)
 {
-	if (posesLive) UnitVoxelPoses.Invalidate_Model(model);
+	if (posesLive) {
+		UnitVoxelPoses.Invalidate_Model(model);
+		ShadowPoses.Forget(model);
+	}
+}
+
+void Invalidate_Voxel_Shadow_Index(const void* index)
+{
+	if (posesLive) ShadowPoses.Forget(index);
 }
 }
 #endif
@@ -2283,21 +2296,6 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	};
 	bool canProject = canCapture;
 	bool composited = false;
-	bool preparedShadow = false;
-	Matrix3D shadowMatrix;
-	int preparedShadowKey = -1;
-	if (canCapture && !IsSinking && !In_Air() && Cloak == UNCLOAKED && !Class->NoShadow && Locomotion->Is_To_Have_Shadow()) {
-		canProject = !Class->DisableShadowCache;
-		if (canProject) {
-			shadowMatrix = shadow_transform(preparedShadowKey);
-			preparedShadow = true;
-			const int shadowKey = ground_shadow_key(preparedShadowKey, Get_Height_AGL());
-			canProject = shadowKey != -1;
-			// The first shadow samples the actual indexed silhouette. Preserve
-			// it until Draw_Voxel_Shadow has built the original RLE entry.
-			composited = !Is_Cached(&drawclass->ShadowVoxelIndex, shadowKey);
-		}
-	}
 
 	struct PartDraw {
 		const VoxelDataStruct* voxel;
@@ -2580,12 +2578,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	if (!IsSinking) {
 		Point2D shadow_drawpoint = xdrawpoint;
 #if defined(YR_X64_DX11)
-		if (preparedShadow) {
-			key = preparedShadowKey;
-			main_matrix = shadowMatrix;
-		} else {
-			main_matrix = shadow_transform(key);
-		}
+		main_matrix = shadow_transform(key);
 #else
 		if (Class->BalloonHover) goto plain;
 		if (Class->Speed == SPEED_TRACK) goto plain;
@@ -2640,6 +2633,9 @@ plain:
 #endif
 		}
 
+#if defined(YR_X64_DX11)
+		YR::Display::UnitShadowScope contour(projected && shadow_surface, composited);
+#endif
 		if (Get_Height_AGL() > 0) {
 			Draw_Voxel_Shadow(drawclass->Voxel, drawclass->ShadowIndex, key, &drawclass->ShadowVoxelIndex, xcliprect, shadow_drawpoint, Get_Isometric_View_Matrix() * main_matrix, true, shadow_surface, Locomotion->Shadow_Point().X, Locomotion->Shadow_Point().Y + 1);
 		} else {

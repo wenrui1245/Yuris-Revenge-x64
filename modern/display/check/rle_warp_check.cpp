@@ -23,7 +23,7 @@ const Rect Shape(0, 0, ShapeWidth, ShapeHeight);
 const Rect TopLeftClip(118, 8, 42, 12);
 const Rect RightEdge(143, 7, ShapeWidth, ShapeHeight);
 const Rect LeftClipped(-2, -1, ShapeWidth, ShapeHeight);
-using Frame = std::array<unsigned, Width * Height>;
+using RleFramePixels = std::array<unsigned, Width * Height>;
 
 enum class Delivery { Gpu, PendingReplay, PublishedReplay, NeighborWrite, CroppedCopy, WarpFirst, ConsecutiveWarp };
 
@@ -33,7 +33,7 @@ bool Require(bool ok, const char* message)
     return ok;
 }
 
-bool Compare(const Frame& expected, const Frame& actual)
+bool Compare(const RleFramePixels& expected, const RleFramePixels& actual)
 {
     for (unsigned i = 0; i < expected.size(); ++i) {
         if (expected[i] == actual[i]) continue;
@@ -114,7 +114,7 @@ struct Fixture {
         return capture ? Try_Queue_Fill(*target, area, color) : target->Fill_Rect(area, color);
     }
 
-    bool Readback(ID3D11Device& device, ID3D11DeviceContext& context, Frame& result)
+    bool Readback(ID3D11Device& device, ID3D11DeviceContext& context, RleFramePixels& result)
     {
         const SpriteLockScope suppress(visible.get());
         const void* pixels = visible->Lock();
@@ -145,7 +145,7 @@ struct Fixture {
     }
 
     bool Draw(ID3D11Device& device, ID3D11DeviceContext& context, const RLEBlitter& blitter,
-        SceneRasterMode mode, Delivery delivery, bool capture, Frame& frame, bool writes = false)
+        SceneRasterMode mode, Delivery delivery, bool capture, RleFramePixels& frame, bool writes = false)
     {
         const bool consecutive = delivery == Delivery::ConsecutiveWarp;
         if (!Reset(!consecutive)) return false;
@@ -251,7 +251,7 @@ int main(int argc, char** argv)
         for (const auto delivery : {Delivery::Gpu, Delivery::PendingReplay, Delivery::PublishedReplay,
                  Delivery::NeighborWrite, Delivery::CroppedCopy, Delivery::WarpFirst, Delivery::ConsecutiveWarp}) {
             if (Is_Blend(test.mode) && (delivery == Delivery::NeighborWrite || delivery == Delivery::CroppedCopy)) continue;
-            Frame expected{}, actual{};
+            RleFramePixels expected{}, actual{};
             if (!fixture.Draw(*device.Get(), *context.Get(), *test.blitter, test.mode, delivery, false, expected)
                 || !fixture.Draw(*device.Get(), *context.Get(), *test.blitter, test.mode, delivery, true, actual, test.write)
                 || !Compare(expected, actual)) {

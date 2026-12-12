@@ -17,6 +17,9 @@
 #include "draw.h"
 #include "movies.h"
 #include "shapeset.h"
+#if defined(YR_X64_DX11)
+#include "game/menu_shapes.h"
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "dialog_data.h"
@@ -6748,9 +6751,6 @@ LRESULT CALLBACK OwnerDraw::OwnerDrawButtonHandler(HWND window, UINT message, WP
 		}
 
 		if (data->LayoutBand != 0) {
-#if defined(YR_X64_DX11)
-			YR::Display::Remove_Game_Menu_Item(window);
-#endif
 			ConvertClass *convert = NULL;
 			ShapeSet const *shape = NULL;
 			int frame = 0;
@@ -6807,6 +6807,20 @@ LRESULT CALLBACK OwnerDraw::OwnerDrawButtonHandler(HWND window, UINT message, WP
 
 			Point2D point = FUN_0072A9C0(&rect);
 			Rect window_rect = AlternateSurface->Get_Rect();
+#if defined(YR_X64_DX11)
+			if (Try_Menu_Paint(window, Menu_Paint_Dialog(window), AlternateSurface, [&](YR::Display::MenuPaint &paint) {
+				YR::Display::Menu_Shape(paint, reinterpret_cast<const SHPStruct *>(shape), convert, frame,
+					point, YR::Display::Menu_Rect(window_rect));
+				if (!data->image && data->text) {
+					RECT clip{origin.X + ((state & 1) ? 2 : 0), origin.Y + ((state & 1) ? 5 : 1),
+						origin.X + origin.Width - 2, origin.Y + origin.Height};
+					DrawWideText(AlternateSurface, data->text, (LTRBStruct *)&clip, data->Font, color, 5, 12, 0, 0, 0);
+				}
+			})) {
+				ValidateRect(window, NULL);
+				return 0;
+			}
+#endif
 			if (convert && shape) {
 				Draw_Shape(*AlternateSurface, *convert, shape, frame, point, window_rect, SHAPE_WIN_REL);
 			}

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Optional off-screen comparison with the game's resource and drawing code.
 #include "bitfont.h"
+#include "ccfile.h"
+#include "draw.h"
+#include "game/menu_shapes.h"
 #include "cd.h"
 #include "dsurface.h"
 #include "ini.h"
@@ -60,6 +63,7 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
     MixFileClass md((dir + "/RA2MD.MIX").c_str(), &key), ra2((dir + "/RA2.MIX").c_str(), &key);
     MixFileClass cachemd("CACHEMD.MIX", &key), cache("CACHE.MIX", &key);
     MixFileClass localmd("LOCALMD.MIX", &key), local("LOCAL.MIX", &key);
+    MixFileClass ntrlmd("NTRLMD.MIX", &key), neutral("NEUTRAL.MIX", &key);
     TrackColors::Init();
     BitText text;
     BitText::Instance = &text;
@@ -347,6 +351,35 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
         [](POINT) { return 0x48f7; }, MenuPlane::Drop);
     Check(layer.Remove(drop), "close dropdown");
     std::puts("PASS multi-column rows, selections, icons, dropdown and tooltip occlusion");
+    auto palette = [](const char* name) {
+        CCFileClass file(name);
+        unsigned char data[768];
+        Check(file.Is_Available(), name);
+        Check(file.Read(data, sizeof data) == sizeof data, "read palette");
+        PaletteClass result;
+        for (int i = 0; i < 256; ++i)
+            result[i] = RGBClass(data[i*3] << 2, data[i*3+1] << 2, data[i*3+2] << 2);
+        return result;
+    };
+    const auto buttonColors = palette("SDBTNANM.PAL");
+    ConvertClass buttonDrawer(buttonColors, buttonColors, *reference);
+    SHPReference button("SDBTNANM.SHP");
+    Check(button.Get_Count() == 17, "SDBTNANM.SHP frame count");
+    for (int i = 0; i < button.Get_Count(); ++i) {
+        comparePaint([&] {
+            const Point2D at(i % 2 ? -10 : 8, 5);
+            Rect clip = reference->Get_Rect();
+            if (MenuCapture::current) Menu_Shape(paint, &button, &buttonDrawer, i, at, Menu_Rect(clip));
+            else Draw_Shape(*reference, buttonDrawer, reinterpret_cast<const ShapeSet*>(&button), i, at, clip, SHAPE_WIN_REL);
+            if (i >= 2 && i <= 4) {
+                LTRBStruct caption{at.X, 6, at.X + button.Get_Width() - 2, 5 + button.Get_Height()};
+                OwnerDraw::DrawWideText(reference.get(), L"Menu \u4e2d\u6587", &caption, font,
+                    OwnerDraw::PrimaryTextColor, 5, 12, 0, 0, 0);
+            }
+        }, i % 2 != 0);
+    }
+    std::printf("PASS SDBTNANM.SHP %dx%d, %d frames against Draw_Shape\n",
+        button.Get_Width(), button.Get_Height(), button.Get_Count());
     const HWND tip = reinterpret_cast<HWND>(78);
     constexpr RECT tooltipCover[2]{{10, 12, 65, 36}, {125, 5, 182, 27}};
     paint.Reset();

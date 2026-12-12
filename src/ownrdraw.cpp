@@ -8396,13 +8396,20 @@ LRESULT CALLBACK OwnerDraw::ScrollBarHandler(HWND window, UINT message, WPARAM w
 	}
 
 	if (message < WM_USER || message == OD_REFRESHNOPAINT) {
+#if defined(YR_X64_DX11)
+		POINT cursor;
+		if (!dragging || !YR::Display::Get_Dialog_Cursor(window, cursor)) {
+#else
 		if (!dragging) {
+#endif
 			grip_top = position * travel / range + client_rect.top + 22;
 			grip_bottom = grip_top + grip_height;
 		} else {
+#if !defined(YR_X64_DX11)
 			POINT cursor;
 			GetCursorPos(&cursor);
 			ScreenToClient(window, &cursor);
+#endif
 
 			grip_top = cursor.y - grip_height / 2;
 			if (grip_top < 22) {
@@ -8584,8 +8591,12 @@ LRESULT CALLBACK OwnerDraw::ScrollBarHandler(HWND window, UINT message, WPARAM w
 
 		case WM_TIMER: {
 			POINT cursor;
+#if defined(YR_X64_DX11)
+			if (!YR::Display::Get_Dialog_Cursor(window, cursor)) return 0;
+#else
 			GetCursorPos(&cursor);
 			ScreenToClient(window, &cursor);
+#endif
 
 			up_pressed = 0;
 			down_pressed = 0;
@@ -8882,7 +8893,11 @@ LRESULT CALLBACK OwnerDraw::TrackBarHandler(HWND window, UINT message, WPARAM wp
 	const int number_width = layout.numberWidth;
 	if (dragging) {
 		POINT point;
+#if defined(YR_X64_DX11)
+		if (YR::Display::Get_Dialog_Cursor(window, point)) {
+#else
 		if (GetCursorPos(&point) && ScreenToClient(window, &point)) {
+#endif
 			const int idx = layout.IndexAt(point.x, range);
 			value = step * ((minimum + idx) / step) - minimum;
 		}

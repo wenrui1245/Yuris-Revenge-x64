@@ -15,5 +15,7 @@ void Request_Game_Present() noexcept;
 void Present_Game_Window(HWND window);
 bool Handle_Game_Present_Timer(HWND window, WPARAM timer);
 void Prepare_Game_Dialog_Window();
+bool Route_Game_Dialog_Mouse(MSG& msg);
+bool Get_Dialog_Cursor(HWND control, POINT& point);
 
 } // namespace YR::Display

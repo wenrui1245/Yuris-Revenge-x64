@@ -8,6 +8,9 @@
 #include "_tooltip.h"
 #include "cctooltip.h"
 #include "vector.h"
+#if defined(YR_X64_DX11)
+#include "display/game_display.h"
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "dialog_paint_budget.h"
 #include "globals.h"
@@ -84,6 +87,9 @@ void Windows_Message_Handler(void)
 		CopyProtection::DispatchLauncherMessage(&msg);
 #endif
 
+#if defined(YR_X64_DX11)
+		if (_ModelessDialogs.Count() && !YR::Display::Route_Game_Dialog_Mouse(msg)) continue;
+#endif
 		if (ToolTips != NULL) {
 			ToolTips->Message_Handler(&msg);
 		}

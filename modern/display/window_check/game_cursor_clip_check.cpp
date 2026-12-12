@@ -76,8 +76,13 @@ void Check()
     Require(EqualRect(&Cursor::client, &Cursor::clip), "resize after restore");
     state.Update(window, game, false);
     Require(empty(), "pause or end of match");
+    const int pausedWrites = Cursor::writes;
+    Cursor::client = {233, 227, 873, 747};
+    if (state.On_Message(window, WM_MOVE, 0)) state.Update(window, game, false);
+    Require(empty() && Cursor::writes == pausedWrites, "moving a paused match must not recapture");
     update();
-    Require(!empty(), "resume gameplay");
+    const RECT resumed{233, 247, 873, 727};
+    Require(EqualRect(&Cursor::clip, &resumed), "resume at the new position without the top and bottom bars");
     Cursor::clip = {32, 32, 120, 120};
     const RECT foreign = Cursor::clip;
     message(WM_ACTIVATE, WA_INACTIVE);

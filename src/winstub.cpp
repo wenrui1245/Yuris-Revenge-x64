@@ -43,6 +43,7 @@
 #include "geometry.h"
 #if defined(YR_X64_DX11)
 #include "display/game_cursor_clip.h"
+#include "display/game_dialog_viewport.h"
 #include "display/game_display.h"
 #include "game/gpu_sprite_batch.h"
 #endif
@@ -210,24 +211,39 @@ void WindowPresentation::Update_Game_Cursor_Clip(HWND window, bool captured, boo
 	GameCursor.Update(window, logical, gameplay && GameWindow.Is_Attached(window));
 }
 
+static bool In_Windowed_Match()
+{
+	return WindowedMode && GameActive && ScenarioActive;
+}
+
 static bool Can_Scale_Game_Window()
 {
-	return WindowedMode && GameActive && ScenarioActive && !SpecialDialog && !WS_Top_Window();
+	return In_Windowed_Match() && !SpecialDialog && !WS_Top_Window();
+}
+
+bool YR::Display::Route_Game_Dialog_Mouse(MSG& msg)
+{
+	if (!In_Windowed_Match()) return true;
+	return WindowPresentation::Route_Dialog_Mouse(MainWindow, WS_Top_Window(), {VideoModeWidth, VideoModeHeight}, msg);
+}
+
+bool YR::Display::Get_Dialog_Cursor(HWND control, POINT& point)
+{
+	if (!GetCursorPos(&point)) return false;
+	if (In_Windowed_Match() && IsChild(MainWindow, control)
+		&& WindowPresentation::GameWindow.Map_Screen_Point(MainWindow, point)) {
+		MapWindowPoints(MainWindow, control, &point, 1);
+		return true;
+	}
+	return ScreenToClient(control, &point) != FALSE;
 }
 
 void YR::Display::Prepare_Game_Dialog_Window()
 {
 	const HWND window = MainWindow;
 	WindowPresentation::Update_Game_Cursor_Clip(window, false);
-	if (!window || !WindowedMode || IsIconic(window)) return;
-	if (VideoModeWidth <= 0 || VideoModeHeight <= 0) return;
-
-	// Native child controls are laid out in game pixels. Use that same client
-	// size before presenting a menu or dialog after a scaled game frame.
-	RECT client{};
-	if (GetClientRect(window, &client)
-		&& (client.right != VideoModeWidth || client.bottom != VideoModeHeight)) {
-		WindowData::Resize_Centered(window, VideoModeWidth, VideoModeHeight);
+	if (WindowedMode) {
+		WindowPresentation::Prepare_Dialog_Client(window, {VideoModeWidth, VideoModeHeight}, In_Windowed_Match());
 	}
 }
 #endif

@@ -124,7 +124,14 @@ static void Movie_Blit_Radar_Vqa()
 	if (YR::Display::Try_Upload_Radar_Vqa(CurrentVQ, plane, rect.X, rect.Y)) {
 		CurrentVQ->VQA->Movie_Palette_Uploaded();
 	} else {
-		YR::Display::Copy_Vqa_Pixels(*CurrentVQ->DrawSurface, Rect(rect.X, rect.Y, plane.width, plane.height), plane);
+		auto& target = *CurrentVQ->DrawSurface;
+		const int h = plane.height < YR::Display::RadarMovieHeight ? plane.height : YR::Display::RadarMovieHeight;
+		const auto clip = Intersect(target.Get_Rect(), Rect(rect.X, rect.Y, plane.width, h));
+		if (clip.Is_Valid()) {
+			const int bpp = plane.format == YR::Display::VqaPlane::Format::Indexed ? 1 : 2;
+			plane.pixels += (clip.Y - rect.Y) * plane.pitch + (clip.X - rect.X) * bpp;
+			YR::Display::Copy_Vqa_Pixels(target, clip, plane);
+		}
 	}
 }
 

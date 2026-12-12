@@ -188,6 +188,17 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                 ? logical : SIZE{};
             if (screen.active) screen.backdrop = result == S_OK ? logical : SIZE{};
             if (result == S_OK) {
+                // A paused settings panel may use GPU controls. Keep the
+                // uncovered portion of the movie below those controls.
+                if (!page && game.radar.visible && !screen.owner && !screen.vqa && !game.movie.dialog) {
+                    ID3D11Device* device;
+                    ID3D11DeviceContext* renderContext;
+                    if (game.presenter.Get_Device(device, renderContext)
+                        && game.radar.Draw(*device, *renderContext, client, logical) && !game.radar.traced) {
+                        Trace_Startup("DX11 radar movie", S_OK);
+                        game.radar.traced = true;
+                    }
+                }
                 if (screen.active) {
                     ID3D11Device* device;
                     ID3D11DeviceContext* renderContext;
@@ -225,15 +236,6 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                         if (menu == game.menu.Owner()) {
                             menuDrawn |= game.menu.Draw(*renderContext, menu, client, logical, occlusion);
                         }
-                    }
-                }
-                if (!page && game.radar.visible && !screen.owner && !screen.vqa && !game.Show_Menu()) {
-                    ID3D11Device* device;
-                    ID3D11DeviceContext* renderContext;
-                    if (game.presenter.Get_Device(device, renderContext)
-                        && game.radar.Draw(*device, *renderContext, client, logical) && !game.radar.traced) {
-                        Trace_Startup("DX11 radar movie", S_OK);
-                        game.radar.traced = true;
                     }
                 }
                 const HRESULT overlay = game.presenter.Draw_Cursor(Get_Game_Cursor(), logical);

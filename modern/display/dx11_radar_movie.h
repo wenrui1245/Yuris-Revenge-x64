@@ -18,6 +18,7 @@ struct Dx11RadarMovie {
     RECT bounds{}, tooltip{}, clip{}, cover[2]{};
     POINT shift{};
     bool visible{}, restore{}, traced{};
+    std::uint64_t serial{};
 
     bool Upload(ID3D11Device& device, ID3D11DeviceContext& context, BinkInfo* movie, POINT origin)
     {
@@ -26,9 +27,14 @@ struct Dx11RadarMovie {
         // A new decoder starts its own serial sequence at one.
         if (movie != owner) *this = {};
         if (!layer.Upload(device, context, frame, origin)) return false;
+        // Focus redraw can submit the same paused frame without a new
+        // sidebar copy. Its published position and tooltip remain valid.
+        visible = visible && serial == frame.serial && bounds.left == origin.x && bounds.top == origin.y;
+        serial = frame.serial;
         owner = movie;
-        bounds = {origin.x, origin.y, origin.x + frame.width, origin.y + frame.height};
-        visible = restore = false;
+        bounds = {origin.x, origin.y, origin.x + frame.width,
+            origin.y + (std::min)(frame.height, RadarMovieHeight)};
+        restore = false;
         return true;
     }
 
@@ -38,7 +44,8 @@ struct Dx11RadarMovie {
         if (vqa != movie) *this = {};
         if (!layer.Upload_Vqa(device, context, frame, origin, {frame.width, frame.height})) return false;
         vqa = movie;
-        bounds = {origin.x, origin.y, origin.x + frame.width, origin.y + frame.height};
+        bounds = {origin.x, origin.y, origin.x + frame.width,
+            origin.y + (std::min)(frame.height, RadarMovieHeight)};
         visible = restore = false;
         return true;
     }
@@ -47,9 +54,11 @@ struct Dx11RadarMovie {
     {
         RECT overlap{};
         if (!IntersectRect(&overlap, &bounds, &source)) return; // e.g. credits-only refresh
+        OffsetRect(&overlap, offset.x, offset.y);
+        if (!visible || shift.x != offset.x || shift.y != offset.y ||
+            overlap.left < clip.left || overlap.top < clip.top ||
+            overlap.right > clip.right || overlap.bottom > clip.bottom) clip = overlap;
         shift = offset;
-        clip = overlap;
-        OffsetRect(&clip, shift.x, shift.y);
         cover[0] = tooltip;
         OffsetRect(&cover[0], shift.x, shift.y);
         visible = true;
@@ -120,7 +129,11 @@ struct Dx11RadarMovie {
             }
             restore = false;
         }
-        return layer.Draw(context, client, logical, cover, shift, &clip);
+        RECT extra[2]{};
+        cover[1] = {};
+        Radar_Dialog_Cover(cover[1], extra[0], extra[1]);
+        return layer.Draw(context, client, logical, cover, shift, &clip,
+            extra[0].right || extra[1].right ? &extra : nullptr);
     }
 
 private:

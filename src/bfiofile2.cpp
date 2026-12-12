@@ -29,6 +29,24 @@
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "ccfile.h"
+#if defined(YR_X64_DX11)
+#include "ownrdraw.h"
+#include "windlg.h"
+extern OwnerDraw::Tooltip ODTooltip;
+namespace OwnerDraw { extern HWND ComboDropActiveDropHwnd; }
+
+void YR::Display::Radar_Dialog_Cover(RECT& dialog, RECT& tooltip, RECT& dropdown) noexcept
+{
+	// Paused scenario dialogs can paint directly onto VisibleSurface even
+	// when GPU menu controls are disabled. Use the same coordinates as OD.
+	if (const HWND top = WS_Top_Window(); top && IsWindowVisible(top)) Get_Display_Rect(top, &dialog);
+	if (ODTooltip.isActive && !ODTooltip.isHidden) {
+		const auto& r = ODTooltip.bounds;
+		tooltip = {r.X, r.Y, r.X + r.Width, r.Y + r.Height};
+	}
+	if (OwnerDraw::ComboDropActiveDropHwnd) Get_Display_Rect(OwnerDraw::ComboDropActiveDropHwnd, &dropdown);
+}
+#endif
 
 using LegacyBink::BinkClose;
 using LegacyBink::BinkDoFrame;
@@ -52,8 +70,12 @@ static unsigned int Bink_Surface_Format()
 static bool Copy_Native_Bink_Frame(BinkInfo * movie, Surface * surface, int x, int y, unsigned int format)
 {
 	if (!movie || !surface || surface->Bytes_Per_Pixel() != 2) return false;
-	const Rect clip = Intersect(Rect(0, 0, surface->Get_Width(), surface->Get_Height()),
+	Rect clip = Intersect(Rect(0, 0, surface->Get_Width(), surface->Get_Height()),
 		Rect(x, y, movie->Width, movie->Height));
+#if defined(YR_X64_DX11)
+	if (surface == SidebarSurface && clip.Height > YR::Display::RadarMovieHeight)
+		clip.Height = YR::Display::RadarMovieHeight;
+#endif
 	if (clip.Width <= 0 || clip.Height <= 0) {
 #if defined(YR_X64_DX11)
 		if (surface == VisibleSurface) YR::Display::Discard_Fullscreen_Frame(movie);

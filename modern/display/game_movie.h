@@ -7,6 +7,7 @@ class MovieSubtitles;
 struct VQHandle;
 struct ID3D11Device;
 struct ID3D11DeviceContext;
+struct tagRECT;
 
 namespace YR::Display {
 
@@ -42,6 +43,9 @@ bool Repaint_Vqa_Frame(VQHandle* movie);
 void Forget_Vqa_Backdrop(VQHandle* movie) noexcept;
 
 // Sidebar coordinates until the corresponding sidebar copy succeeds.
+// Same vertical aperture as RadarClass::Play_Movie's sidebar patch.
+inline constexpr int RadarMovieHeight = 110;
+void Radar_Dialog_Cover(tagRECT& dialog, tagRECT& tooltip, tagRECT& dropdown) noexcept;
 bool Try_Upload_Radar_Movie(BinkInfo* movie, int x, int y);
 bool Try_Upload_Radar_Vqa(VQHandle* movie, const VqaPlane& plane, int x, int y);
 bool Get_Radar_Vqa_Plane(VQHandle* movie, VqaPlane& plane);

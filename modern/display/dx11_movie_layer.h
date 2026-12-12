@@ -30,10 +30,11 @@ class Dx11MovieLayer {
         SIZE source;
         SIZE destination;
         UINT transparent;
-        UINT padding;
+        UINT hasOverlay;
         RECT caption;
+        RECT overlay[2];
     };
-    static_assert(sizeof(Geometry) == 112);
+    static_assert(sizeof(Geometry) == 144);
     static constexpr char PixelShader[] = R"(
 Texture2D<uint> luma : register(t0);
 Texture2D<uint> cb : register(t1);
@@ -50,8 +51,9 @@ cbuffer Geometry : register(b0) {
     uint2 sourceSize;
     uint2 destinationSize;
     uint transparent;
-    uint padding;
+    uint hasOverlay;
     int4 caption;
+    int4 overlay[2];
 };
 bool Inside(int2 p, int4 rect) {
     return all(p >= rect.xy) && all(p < rect.zw);
@@ -60,6 +62,7 @@ float4 PS(float4 position : SV_POSITION) : SV_TARGET {
     uint2 client = uint2(position.xy) - origin;
     int2 screen = int2(((2u * client + 1u) * logical) / (2u * extent));
     if (Inside(screen, cover[0]) || Inside(screen, cover[1])) discard;
+    [branch] if (hasOverlay && (Inside(screen, overlay[0]) || Inside(screen, overlay[1]))) discard;
     uint2 p = uint2(screen - topLeft);
     uint color;
     bool hole = false;
@@ -226,7 +229,7 @@ public:
     }
 
     bool Draw(ID3D11DeviceContext& context, SIZE client, SIZE logical, const RECT (&cover)[2],
-        POINT shift = {}, const RECT* clip = nullptr) const
+        POINT shift = {}, const RECT* clip = nullptr, const RECT (*overlay)[2] = nullptr) const
     {
         const RECT viewport = WindowPresentation::Fit_Viewport(client, logical);
         if (!ready || IsRectEmpty(&viewport)) return false;
@@ -241,7 +244,8 @@ public:
         if (left >= right || top >= bottom) return false;
         const D3D11_VIEWPORT area{float(left), float(top), float(right - left), float(bottom - top), 0, 1};
         const Geometry data{logical, {viewport.left, viewport.top}, extent, origin,
-            {cover[0], cover[1]}, UINT(fullRange), format, size, destination, UINT(transparent), 0, caption};
+            {cover[0], cover[1]}, UINT(fullRange), format, size, destination, UINT(transparent),
+            UINT(overlay != nullptr), caption, {overlay ? (*overlay)[0] : RECT{}, overlay ? (*overlay)[1] : RECT{}}};
         context.UpdateSubresource(geometry.Get(), 0, nullptr, &data, 0, 0);
         ID3D11ShaderResourceView* sources[]{views[0].Get(), views[1].Get(), views[2].Get(), subtitleView.Get()};
         context.PSSetShader(shader.Get(), nullptr, 0);

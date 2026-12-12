@@ -15,6 +15,8 @@
 #include "keyboard.h"
 #include "mixfile.h"
 #include "movies.h"
+#include "ownrdraw.h"
+extern OwnerDraw::Tooltip ODTooltip;
 #include "pk.h"
 #include "ramfile.h"
 #include "subtitle.h"
@@ -294,13 +296,20 @@ void Check_Radar(Dx11Driver driver)
         Check(Blit_Sidebar_Hud(*VisibleSurface, Rect(x, 48, width, 110), *sidebar, dirty), "sidebar blit");
         Copy_Radar_Movie(0, 48, width, 110, x, 0);
         Copy_Radar_Movie(0, 0, width, 16, 0, 0); // unrelated credits patch
+        Copy_Radar_Movie(16, 49, 2, 3, x, 0); // small refresh inside a retained frame
+        ODTooltip.isActive = true;
+        ODTooltip.isHidden = false;
+        ODTooltip.bounds = Rect(x + 110, 91, 9, 6);
+        Check(VisibleSurface->Fill_Rect(ODTooltip.bounds, 0xffe0), "owner-drawn tooltip");
         Compare_Pixels(client, 0, false, [&](POINT p) -> unsigned {
             const int u = p.x - x, v = p.y - 48;
             if (u < 0 || u >= width || v < 0 || v >= 110) return 0x634d;
             if (tooltip && u >= 30 && u < 38 && v >= 2 && v < 6) return Caption;
+            if (u >= 110 && u < 119 && v >= 43 && v < 49) return 0xffe0;
             if (u < 13 || u >= 153) return Base;
             return reference[v * 140 + u - 13];
         });
+        ODTooltip.isActive = false;
         Check(display.radar.traced && !display.radar.restore, "GPU radar presented");
     };
     {
@@ -324,6 +333,8 @@ void Check_Radar(Dx11Driver driver)
             Check(rgb != nullptr, "radar reference");
             for (int y = 0; y < 110; ++y) std::memcpy(&reference[y * 140], rgb + y * pitch, 280);
             publish(0, true, Logical);
+            player.Redraw();
+            Check(display.radar.visible, "paused redraw keeps published image");
             Begin_Radar_Movie(true);
             display.radar.Release_Device();
             Check(SUCCEEDED(display.presenter.Initialize(MainWindow, driver)), "replace radar device");
@@ -337,6 +348,15 @@ void Check_Radar(Dx11Driver driver)
     Begin_Radar_Movie(false);
     Check(!display.radar.visible, "radar transition clears last frame");
 
+    {
+        BinkHandle large("A01_F00E.BIK", SidebarSurface);
+        large.Set_Position(13, 48);
+        Check(large.Bink && large.Render_Frame() && display.radar.owner == large.Bink, "oversize radar");
+        Copy_Radar_Movie(0, 0, width, Logical.cy, 0, 0);
+        Check(display.radar.clip.top == 48 && display.radar.clip.bottom == 158
+            && display.radar.clip.left == 13 && display.radar.clip.right == width, "full sidebar clips oversized movie");
+        Clear_Radar_Movie();
+    }
     SetEnvironmentVariableW(L"YR_X64_GPU_MOVIE", L"0");
     Check(sidebar->Fill(Base), "software sidebar");
     {

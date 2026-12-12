@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# VS x64 developer shell, matching Release objects and a read-only MIX directory.
+param(
+    [Parameter(Mandatory)][string]$BuildDirectory,
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [Parameter(Mandatory)][string]$MixDirectory,
+    [string[]]$ReplacementObjects = @()
+)
+
+$ErrorActionPreference = 'Stop'
+$repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
+$build = (Resolve-Path -LiteralPath $BuildDirectory).Path
+$output = (New-Item -ItemType Directory -Force -Path $OutputDirectory).FullName
+$mix = (Resolve-Path -LiteralPath $MixDirectory).Path
+. (Join-Path $repo 'modern/game/x64_regression_dependencies.ps1')
+$dependencies = Get-X64RegressionDependencies $build
+$overrides = @{}
+foreach ($file in $ReplacementObjects) {
+    $item = Get-Item -LiteralPath $file
+    $overrides[$item.Name] = $item.FullName
+}
+
+Push-Location -LiteralPath $output
+try {
+    $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/DWIN32',
+        '/DYR_MODERN_BUILD', '/DYR_X64_DX11', '/DNO_BLOWFISH_DLL', '/D_CRT_SECURE_NO_WARNINGS',
+        '/D_CRT_NONSTDC_NO_WARNINGS', '/Zc:strictStrings-', "/I$build/legacy-headers",
+        "/I$build/legacy-headers/vqalib", "/I$repo/modern")
+    & cl.exe @flags "$PSScriptRoot/dx11_menu_check.cpp"
+    if ($LASTEXITCODE) { throw 'Menu track compilation failed.' }
+    $objects = Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj'
+    $inputs = foreach ($file in $objects) {
+        $path = $file.FullName
+        if ($overrides.ContainsKey($file.Name)) { $path = $overrides[$file.Name] }
+        '"' + $path + '"'
+    }
+    $arguments = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO',
+        '/OUT:menu_tracks.exe', 'dx11_menu_check.obj') + $inputs +
+        @('"' + "$build/Release/yr_modern_core.lib" + '"') + $dependencies.Libraries
+    $response = Join-Path $output 'menu_tracks.rsp'
+    [IO.File]::WriteAllLines($response, $arguments, [Text.Encoding]::Unicode)
+    & link.exe "@$response"
+    if ($LASTEXITCODE) { throw 'Menu track link failed.' }
+    foreach ($device in 'warp', 'hardware') {
+        Invoke-X64RegressionFixture "$output/menu_tracks.exe" $dependencies.RuntimeDirectory @($device, $mix)
+        if ($device -eq 'hardware' -and $LASTEXITCODE -eq 77) {
+            Write-Host 'SKIP hardware (D3D11 unavailable)'
+        } elseif ($LASTEXITCODE) { throw "Menu track check failed on $device ($LASTEXITCODE)." }
+    }
+} finally {
+    Pop-Location
+}

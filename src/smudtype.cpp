@@ -30,6 +30,10 @@
 #include "rect.h"
 #include "geometry.h"
 #include "tracker.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_sprite_batch.h"
+#include <climits>
+#endif
 
 #include <math.h>
 
@@ -160,6 +164,19 @@ void SmudgeTypeClass::Draw_It(Point2D const & point, Rect const & cliprect, int 
 		}
 		CellClass * cellptr = &Map[cell];
 		int brightness = cellptr->TileBrightness;
+#if defined(YR_X64_DX11)
+		if (YR::Display::Is_Sprite_Capture_Active(LogicalSurface)) {
+			// SHAPE_ALPHA alone ignores Z. Use the queue's read-only lit blitters
+			// with an always-passing signed depth, including on software replay.
+			// The first row starts at a 16-bit scroll delta and ZGRAD_GROUND
+			// decreases it each row, so even a stored depth of zero passes.
+			constexpr int always_pass = -1 - USHRT_MAX;
+			Draw_Shape(*LogicalSurface, *cellptr->Drawer, ptr, 0, drawpoint, cliprect,
+				ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZREAD),
+				nullptr, always_pass, ZGRAD_GROUND, brightness);
+			return;
+		}
+#endif
 		Draw_Shape(*LogicalSurface, *cellptr->Drawer, ptr, 0, drawpoint, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA), NULL, -1 - TacticalMap->Z_Lepton_To_Pixel(z), ZGRAD_GROUND, brightness);
 	}
 }

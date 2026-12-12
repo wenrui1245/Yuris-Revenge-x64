@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// check_fullscreen_movie.ps1 links the game objects, without starting the game.
+#define INCLUDE_COM
+#include "../game_display.cpp"
+#include "bink/bridge.h"
+#include "always.h"
+#include "geometry.h"
+#include "_keyboar.h"
+#include "_surface.h"
+#include "cd.h"
+#include "dsurface.h"
+#include "ini.h"
+#include "keyboard.h"
+#include "mixfile.h"
+#include "movies.h"
+#include "pk.h"
+#include "ramfile.h"
+#include "subtitle.h"
+#include "vector.h"
+#include "wwmous.h"
+#include "game/gpu_hud_shape.h"
+
+extern "C" {
+#include <libavutil/cpu.h>
+}
+
+extern const char Keys[];
+
+namespace {
+using namespace YR::Display;
+using Microsoft::WRL::ComPtr;
+constexpr SIZE Logical{864, 624};
+constexpr unsigned short Base = 0x39e7;
+constexpr unsigned short Caption = 0x07e0;
+
+void Check(bool ok, const char* what)
+{
+    if (ok) return;
+    std::fprintf(stderr, "FAIL %s (%s)\n", what, LegacyBink::BinkGetError());
+    std::exit(1);
+}
+
+unsigned Bgra(unsigned color)
+{
+    const auto r = color >> 11, g = (color >> 5) & 63, b = color & 31;
+    return 0xff000000u | ((r << 3 | r >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (b << 3 | b >> 2);
+}
+
+// Capture the real swap-chain target inside the frame callback, before flip-discard.
+// swscale is called only here, after checking the player left the RGB565 base alone.
+void Compare(BinkHandle& player, SIZE client, unsigned short backdrop, bool software = false)
+{
+    ID3D11Device* device;
+    ID3D11DeviceContext* context;
+    Check(display.presenter.Get_Device(device, context), "get device");
+    ComPtr<ID3D11Texture2D> staging;
+    const auto logical = Present_Game_Frame(&display, MainWindow, client, [&](const auto& consume) {
+        return Read_Window_Frame([&](const WindowPresentation::FrameView& frame) {
+            for (int y = 0; !software && y < frame.height; ++y) {
+                const auto* row = frame.pixels + y * (frame.pitch / 2);
+                for (int x = 0; x < frame.width; ++x) Check(row[x] == backdrop, "CPU backdrop changed");
+            }
+            consume(frame);
+            ComPtr<ID3D11RenderTargetView> view;
+            context->OMGetRenderTargets(1, &view, nullptr);
+            Check(view != nullptr, "render target");
+            ComPtr<ID3D11Resource> resource;
+            view->GetResource(&resource);
+            ComPtr<ID3D11Texture2D> target;
+            Check(SUCCEEDED(resource.As(&target)), "back buffer");
+            D3D11_TEXTURE2D_DESC desc{};
+            target->GetDesc(&desc);
+            Check(desc.Width == client.cx && desc.Height == client.cy &&
+                desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM, "back buffer dimensions");
+            desc.BindFlags = desc.MiscFlags = 0;
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            Check(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &staging)), "staging");
+            context->CopyResource(staging.Get(), target.Get());
+        });
+    });
+    Check(logical.cx == VisibleSurface->Get_Width() && logical.cy == VisibleSurface->Get_Height()
+        && display.fullscreen.active == !software && (software || display.fullscreen.traced), "present movie");
+    int pitch = 0;
+    const auto* rgb = LegacyBink::Frame_Pixels(player.Bink, LegacyBink::rgb565, pitch);
+    Check(rgb != nullptr, "software reference");
+    const auto viewport = WindowPresentation::Fit_Viewport(client, logical);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    Check(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "readback");
+    for (LONG y = 0; y < client.cy; ++y) {
+        const auto* row = reinterpret_cast<const unsigned*>(static_cast<const unsigned char*>(mapped.pData)
+            + y * mapped.RowPitch);
+        for (LONG x = 0; x < client.cx; ++x) {
+            const auto point = WindowPresentation::Map_Viewport_Point(viewport, logical, {x, y});
+            const auto sx = point.logical.x - player.DestRect.X, sy = point.logical.y - player.DestRect.Y;
+            unsigned expected = point.inside ? backdrop : 0;
+            if (point.inside && sx >= 0 && sy >= 0 && sx < player.Bink->Width && sy < player.Bink->Height) {
+                expected = reinterpret_cast<const unsigned short*>(rgb + sy * pitch)[sx];
+            }
+            if (row[x] != Bgra(expected)) {
+                std::fprintf(stderr, "%ldx%ld at (%ld,%ld) got %08X expected %08X\n",
+                    client.cx, client.cy, x, y, row[x], Bgra(expected));
+                std::exit(1);
+            }
+        }
+    }
+    context->Unmap(staging.Get(), 0);
+}
+
+BinkHandle* playing;
+bool seen;
+
+void CALLBACK Inspect(HWND window, UINT, UINT_PTR timer, DWORD)
+{
+    if (!playing->Bink->LastFrameNum) return;
+    KillTimer(window, timer);
+    seen = true;
+    Check(display.fullscreen.active && display.fullscreen.owner == playing->Bink, "blocking player selected");
+    Compare(*playing, {1365, 769}, Base);
+    playing->Pause(true);
+    playing->Redraw();
+    Compare(*playing, {517, 481}, Base);
+    Check(VisibleSurface->Fill(0x634d), "change backdrop");
+    Compare(*playing, Logical, 0x634d);
+    playing->Pause(false);
+    Check(Keyboard->Put(KN_ESC | KN_RLSE_BIT), "queue skip");
+}
+
+void Run(const char* name)
+{
+    Check(VisibleSurface->Fill(Base), "clear base");
+    BinkHandle player(name);
+    Check(player.Bink && player.Bink->Width == 800 && player.Bink->Height == 600, name);
+    Check(player.DrawSurface == VisibleSurface && player.DestRect.X == 32 && player.DestRect.Y == 12,
+        "logical centering");
+    player.FUN_00432BD0(31);
+    playing = &player;
+    seen = false;
+    Check(SetTimer(MainWindow, 1, 20, Inspect) != 0, "timer");
+    player.FUN_00432C70();
+    KillTimer(MainWindow, 1);
+    playing = nullptr;
+    Check(seen && !display.fullscreen.owner && !display.fullscreen.active && !player.FUN_00432C50(),
+        "skip releases layer");
+
+    // Exercise the same seek and redraw paths used when the player regains focus.
+    Register_Fullscreen_Movie(player.Bink);
+    player.Redraw();
+    Check(display.fullscreen.active, "resume");
+    player.FUN_00432BD0(5);
+    Check(!display.fullscreen.active, "seek invalidates old image");
+    player.Pause(false);
+    Check(player.Render_Frame(), "decode after seek");
+    Compare(player, {801, 601}, 0x634d);
+    player.Close();
+    Check(!display.fullscreen.owner && !display.fullscreen.active, "close releases owner");
+    std::printf("PASS %s: native MIX, blocking playback, skip, pause, seek, resize and RGB565 reference.\n", name);
+}
+
+void Check_Recovery(Dx11Driver driver)
+{
+    constexpr SIZE cropped{640, 480};
+    auto primary = std::unique_ptr<DSurface>(DSurface::Create_Memory_Surface(cropped.cx, cropped.cy));
+    Check(primary != nullptr, "small primary");
+    auto* previous = static_cast<DSurface*>(VisibleSurface);
+    VisibleSurface = primary.get();
+    primary->Set_As_Window_Surface();
+    Check(primary->Fill(Base), "clear small primary");
+    BinkHandle player("A01_F00E.BIK");
+    Check(player.Bink && player.DestRect.X == -80 && player.DestRect.Y == -60, "signed centered crop");
+    Register_Fullscreen_Movie(player.Bink);
+    player.FUN_00432BD0(31);
+    Check(player.Render_Frame(), "oversize movie");
+    player.Pause(true);
+    Compare(player, {1193, 661}, Base);
+
+    // Exercise both recovery outcomes on an actual replacement D3D device.
+    display.fullscreen.Release_Device();
+    Check(SUCCEEDED(display.presenter.Initialize(MainWindow, driver)), "recreate device");
+    Check(primary->Lock() != nullptr, "hold primary");
+    Check(!Present_Game_Frame(&display, MainWindow, cropped, Read_Window_Frame).cx
+        && display.fullscreen.restore, "locked recovery defers presentation");
+    primary->Unlock();
+    Compare(player, cropped, Base);
+
+    // Replay that exact frame through the software copy. Both draws must
+    // match the same RGB565 rows starting at source (80, 60).
+    Unregister_Movie(player.Bink);
+    SetEnvironmentVariableW(L"YR_X64_GPU_MOVIE", L"0");
+    Register_Fullscreen_Movie(player.Bink);
+    player.Redraw();
+    Compare(player, cropped, Base, true);
+    Unregister_Movie(player.Bink);
+    SetEnvironmentVariableW(L"YR_X64_GPU_MOVIE", L"1");
+    Register_Fullscreen_Movie(player.Bink);
+    Check(primary->Fill(Base), "reset crop backdrop");
+
+    // Decode a new YUV-only frame. Disable the SSSE3 matching path just
+    // during recovery to force Frame_Planes to reject the paused frame.
+    player.FUN_00432BD0(37);
+    player.Pause(false);
+    Check(player.Render_Frame(), "fresh YUV frame");
+    player.Pause(true);
+    const auto next = player.Bink->FrameNum;
+    LegacyBink::VideoPlanes before{}, after{};
+    Check(LegacyBink::Frame_Planes(player.Bink, before), "planes before reset");
+    display.fullscreen.Release_Device();
+    Check(SUCCEEDED(display.presenter.Initialize(MainWindow, driver)), "recreate before failure");
+    const auto flags = av_get_cpu_flags();
+    av_force_cpu_flags(flags & ~AV_CPU_FLAG_SSSE3);
+    Compare(player, cropped, Base, true);
+    av_force_cpu_flags(flags);
+    Check(!display.fullscreen.restore && player.Bink->FrameNum == next
+        && LegacyBink::Frame_Planes(player.Bink, after) && before.serial == after.serial,
+        "repaint did not advance playback");
+    player.Close();
+    VisibleSurface = previous;
+    previous->Set_As_Window_Surface();
+}
+
+void Check_Menu_Ownership()
+{
+    BinkInfo menu{};
+    display.movie.owner = &menu;
+    display.movie.dialog = MainWindow;
+    Check(display.Show_Menu(), "retained menu");
+    BinkHandle player("A01_F00E.BIK");
+    Check(player.Bink != nullptr, "menu transition player");
+    Register_Fullscreen_Movie(player.Bink);
+    Check(!display.Show_Menu(), "before first frame");
+    const auto flags = av_get_cpu_flags();
+    av_force_cpu_flags(flags & ~AV_CPU_FLAG_SSSE3);
+    Check(player.Render_Frame() && !display.fullscreen.active && !display.Show_Menu(), "first upload failure");
+    av_force_cpu_flags(flags);
+    player.Redraw();
+    Check(display.fullscreen.active && !display.Show_Menu(), "GPU redraw");
+    player.FUN_00432BD0(2);
+    Check(!display.fullscreen.active && !display.Show_Menu(), "menu hidden during seek");
+    player.Close();
+    Check(display.movie.owner == &menu && display.Show_Menu(), "reveal retained menu");
+    BinkHandle end("A01_F00E.BIK");
+    Check(end.Bink && VisibleSurface->Fill(Base), "natural end setup");
+    end.Bink->Frames = 1;
+    end.Flag = true;
+    end.FUN_00432C70();
+    Check(end.FUN_00432C50() && end.Bink->LastFrameNum == 1 && display.Show_Menu()
+        && VisibleSurface->Get_Pixel({32, 12}) == Base, "natural end releases GPU movie");
+    Unregister_Movie(&menu);
+}
+
+void Check_Radar()
+{
+    constexpr int width = 168;
+    auto sidebar = std::unique_ptr<DSurface>(DSurface::Create_Memory_Surface(width, Logical.cy));
+    Check(sidebar && sidebar->Fill(Base), "sidebar");
+    SidebarSurface = sidebar.get();
+    {
+        BinkHandle player("A01_P01E.BIK", SidebarSurface);
+        Check(player.Bink && player.Bink->Width == 140 && player.Bink->Height == 110, "radar movie");
+        player.Set_Position(13, 48);
+        Check(player.Render_Frame() && !display.fullscreen.owner && !display.movie.owner, "sidebar only");
+        int pitch = 0;
+        const auto* rgb = LegacyBink::Frame_Pixels(player.Bink, LegacyBink::rgb565, pitch);
+        Check(rgb && sidebar->Get_Pixel({13, 48}) == *reinterpret_cast<const unsigned short*>(rgb)
+            && sidebar->Get_Pixel({152, 157}) == reinterpret_cast<const unsigned short*>(rgb + 109 * pitch)[139]
+            && sidebar->Get_Pixel({12, 48}) == Base && sidebar->Get_Pixel({153, 157}) == Base,
+            "radar source boundaries");
+    }
+    // Radar can close its last player before tooltip drawing and the partial sidebar copy.
+    const Rect dirty(0, 48, width, 110);
+    Check(sidebar->Fill_Rect(Rect(30, 50, 8, 4), Caption), "later tooltip");
+    for (int x : {0, int(Logical.cx) - width}) {
+        Check(VisibleSurface->Fill(0x634d) &&
+            Blit_Sidebar_Hud(*VisibleSurface, Rect(x, 48, width, 110), *sidebar, dirty), "sidebar copy");
+        Check(VisibleSurface->Get_Pixel({x + 30, 50}) == Caption
+            && VisibleSurface->Get_Pixel({x + 13, 48}) == sidebar->Get_Pixel({13, 48})
+            && VisibleSurface->Get_Pixel({x + 152, 157}) == sidebar->Get_Pixel({152, 157})
+            && VisibleSurface->Get_Pixel({x, 47}) == 0x634d && VisibleSurface->Get_Pixel({x, 158}) == 0x634d,
+            "partial blit boundaries and overlay order");
+    }
+    SidebarSurface = nullptr;
+}
+
+void Check_Fallback(bool captions, bool hidden = false)
+{
+    SetEnvironmentVariableW(L"YR_X64_GPU_MOVIE", captions ? L"1" : L"0");
+    Check(VisibleSurface->Fill(Base), "clear for fallback");
+    auto offscreen = std::unique_ptr<DSurface>(hidden ? DSurface::Create_Memory_Surface(Logical.cx, Logical.cy) : nullptr);
+    BinkHandle player("A01_F00E.BIK");
+    Check(player.Bink && player.Subtitles, "fallback player");
+    if (captions) {
+        if (hidden) {
+            Check(offscreen != nullptr, "subtitle buffer");
+            HiddenSurface = player.DrawSurface = offscreen.get();
+        }
+        // A pre-rendered subtitle tests composition without requiring the game font.
+        auto& subs = *player.Subtitles;
+        subs.mSubTitles = new DynamicVectorClass<SubTitle*>;
+        subs.SubSurface = DSurface::Create_Memory_Surface(8, 4);
+        Check(subs.SubSurface && subs.SubSurface->Fill(Caption), "caption surface");
+        subs.CaptionRect = Rect(0, 0, 8, 4);
+    }
+    player.Bink->Frames = 1; // natural completion without waiting through the campaign movie
+    player.FUN_00432C70();
+    const Point2D p(player.DestRect.X + 396, player.DestRect.Y + 596);
+    int pitch = 0;
+    const auto* rgb = LegacyBink::Frame_Pixels(player.Bink, LegacyBink::rgb565, pitch);
+    Check(rgb && !display.fullscreen.owner, "software frame");
+    const auto expected = captions ? Caption : reinterpret_cast<const unsigned short*>(rgb + 596 * pitch)[396];
+    Check(VisibleSurface->Get_Pixel(p) == expected, captions ? "subtitle overlay" : "GPU disabled");
+    HiddenSurface = nullptr;
+}
+} // namespace
+
+int main(int argc, char** argv)
+{
+    if ((argc != 3 && argc != 4) || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
+    if (!(av_get_cpu_flags() & AV_CPU_FLAG_SSSE3)) return 77;
+    CD::Override_Swap(true);
+    RAMFileClass keys(const_cast<char*>(Keys), static_cast<int>(std::strlen(Keys)));
+    INIClass ini;
+    ini.Load(keys);
+    const auto key = ini.Get_PKey(true);
+    MixFileClass movies(argv[2], &key);
+    KeyboardClass keyboard;
+    Keyboard = &keyboard;
+    GameInFocus = true;
+    // Only a hidden swap-chain host. No game startup, mouse capture or audio device.
+    MainWindow = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 401, 301, nullptr, nullptr, nullptr, nullptr);
+    Check(MainWindow != nullptr, "hidden window");
+    const bool warp = std::strcmp(argv[1], "warp") == 0;
+    const auto driver = warp ? Dx11Driver::WarpOnly : Dx11Driver::HardwareOnly;
+    const auto hr = display.presenter.Initialize(MainWindow, driver);
+    if (!warp && FAILED(hr)) return 77;
+    Check(SUCCEEDED(hr), "presenter");
+    display.window = MainWindow;
+    auto primary = std::unique_ptr<DSurface>(DSurface::Create_Memory_Surface(Logical.cx, Logical.cy));
+    Check(primary != nullptr, "primary");
+    VisibleSurface = primary.get();
+    primary->Set_As_Window_Surface();
+    SetEnvironmentVariableW(L"YR_X64_GPU_MOVIE", L"1");
+    Run("A00_F00E.BIK");
+    Run("A01_F00E.BIK");
+    Check_Recovery(driver);
+    Check_Menu_Ownership();
+    Check_Radar();
+    Check_Fallback(false);
+    Check_Fallback(true);
+    Check_Fallback(true, true);
+    if (argc == 4) {
+        MixFileClass language(argv[3], &key);
+        if (MixFileClass::Offset("EA_WWLOGO.BIK")) Run("EA_WWLOGO.BIK");
+    }
+    Stop_Game_Display();
+    VisibleSurface = nullptr;
+    primary.reset();
+    DestroyWindow(MainWindow);
+    MainWindow = nullptr;
+    Keyboard = nullptr;
+    std::printf("PASS %s: centered crop, device recovery and fallback, menu, radar, opt-out and captions.\n", argv[1]);
+    return 0;
+}

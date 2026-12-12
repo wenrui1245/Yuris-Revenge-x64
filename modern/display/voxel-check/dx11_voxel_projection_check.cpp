@@ -457,6 +457,28 @@ bool CheckLayeredPart(ID3D11Device& device, ID3D11DeviceContext& context)
     auto* view = raster.Project(device, context, {&input, 1});
     if (replay != expected || !view || !Compare(device, context, *view, {&expected, 1})) return false;
 
+    // A direct VXL keeps the same zero overwrite but has no vehicle behind
+    // it and no extra translation. Switch targets within the same batch.
+    VoxelProjectionPart directPart{part.layer, 0, 0, Dx11VoxelRaster::Width, Dx11VoxelRaster::Height,
+        0, 0, part.extra};
+    VoxelProjectionInput direct{};
+    direct.parts = {&directPart, 1};
+    unsigned layers{};
+    if (!Is_Valid_Voxel_Projection(direct, &layers) || layers != 2) return false;
+    Output directExpected{};
+    constexpr std::array<std::uint8_t, 5> directRow{11, 22, 0, 44, 44};
+    std::ranges::copy(directRow, directExpected.begin() + 70 * Dx11VoxelRaster::Width + 19);
+    Replay_Voxel_Projection(direct, replay);
+    const std::array mixed{direct, input, direct};
+    const std::array mixedExpected{directExpected, expected, directExpected};
+    view = raster.Project(device, context, mixed);
+    if (replay != directExpected || !view || !Compare(device, context, *view, mixedExpected)
+        || raster.Get_Residency_Stats().uploads != 2) return false;
+    directPart.width--;
+    if (Is_Valid_Voxel_Projection(direct)) return false;
+    direct.parts = parts;
+    if (Is_Valid_Voxel_Projection(direct)) return false;
+
     // Layer count, rather than the number of separately copied blobs, limits the batch.
     std::array<VoxelProjectionInput, Dx11VoxelRaster::MaxLayers / 3 + 1> tooMany;
     tooMany.fill(input);
@@ -563,6 +585,6 @@ int main(int argc, char** argv)
     std::printf("%s VXL compute matched x64 production raster across 4 layers and atlas clearing\n",
         hardware ? "Hardware D3D11" : "WARP D3D11");
     std::puts("Mixed SHP and VXL composition and VXL-only composition matched expected color and depth");
-    std::puts("Vehicle layer overwrite, order limits, crop, index translation, residency and replay matched");
+    std::puts("Direct and composite VXL layer overwrite, order limits, crop, index translation, residency and replay matched");
     return 0;
 }

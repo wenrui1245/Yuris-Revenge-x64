@@ -23,7 +23,9 @@ struct VoxelProjectionInput {
     std::uint32_t xCount, yCount, zCount;
     std::int32_t startIndex, strideX, strideY;
     bool reverse, lighting;
-    // A vehicle uses one scene slot, with parts in painter's order.
+    // A vehicle uses one scene slot, with parts in painter's order. A direct
+    // multi-layer VXL has one full-size part and no index translation. Its
+    // scene command already carries the clipped sampling rectangle.
     std::span<const VoxelProjectionPart> parts{};
     std::span<const std::uint8_t> indexTranslation{};
     // Optional ground-gradient prefix of the clipped vehicle. The remaining

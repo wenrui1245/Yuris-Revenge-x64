@@ -54,6 +54,12 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #include "dialog.h"
 #include "draw.h"
 #include "dsurface.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_hud_shape.h"
+#include "game/gpu_shroud.h"
+#include <memory>
+#include <new>
+#endif
 #include "_rect.h"
 #include "ebolt.h"
 #include "event.h"
@@ -125,7 +131,7 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #if defined(YR_X64_DX11)
 #include "display/dx11_voxel_raster.h"
 #include "game/gpu_sprite_batch.h"
-#include "game/unit_voxel_projection.h"
+#include "game/world_voxel_projection.h"
 #include "motlib.h"
 #endif
 
@@ -1223,6 +1229,131 @@ void TechnoClass::Per_Cell_Process(PCPType why)
 	}
 }
 
+#if defined(YR_X64_DX11)
+// The shadow shader accepts RLE only. For a flashing uncompressed self-heal
+// icon, encode just its clipped source indices once per submission. This
+// avoids a CPU read/modify/write of the scene and needs no persistent cache.
+static bool Queue_Raw_Marker_Shadow(YR::Display::SpriteDraw draw)
+{
+	// A zero index needs two bytes. Keep small icons on the stack and
+	// reserve the larger scratch buffer only for oversized custom artwork.
+	unsigned char local[2 * 32 * (32 + 1)];
+	const size_t capacity = size_t(draw.height) * (2 * draw.width + 2);
+	std::unique_ptr<unsigned char[]> large;
+	if (capacity > sizeof(local)) {
+		large.reset(new (std::nothrow) unsigned char[capacity]);
+		if (!large) return false;
+	}
+	auto * rows = large ? large.get() : local;
+	auto * out = rows;
+	for (int y = 0; y < draw.height; ++y) {
+		const auto * source = draw.encoded + y * draw.indexStride;
+		auto * row = out;
+		out += 2;
+		for (int x = 0; x < draw.width; ++x) {
+			*out++ = source[x];
+			if (!source[x]) *out++ = 1;
+		}
+		if (out - row > 0xffff) return false;
+		row[0] = static_cast<unsigned char>(out - row);
+		row[1] = static_cast<unsigned char>((out - row) >> 8);
+	}
+	draw.encoded = rows;
+	draw.indexStride = 0;
+	return YR::Display::Try_Queue_Sprite(draw);
+}
+
+static bool Queue_Unit_Marker(Surface & target, ConvertClass & convert, ShapeSet const * shape,
+	int frame, Point2D const & point, Rect const & window, ShapeFlags_Type effect)
+{
+	using namespace YR::Display;
+	if (&target != CompositeSurface || !Is_Sprite_Capture_Active(&target) || !DepthBuffer || !AlphaBuffer ||
+		target.Is_Direct_Draw() || (target.Is_Locked() && !PrimitiveBatchScope::Covers(&target))) return false;
+
+	// Draw_Shape normally resolves lazy references. Load before taking any
+	// surface lock so a first-use icon also participates in the GPU pass.
+	auto * shp = reinterpret_cast<SHPStruct *>(const_cast<ShapeSet *>(shape));
+	if (shp && shp->Flags == -1) {
+		auto * ref = static_cast<SHPReference *>(shp);
+		if (!ref->Loaded) ref->Load();
+		if (!ref->Data) return true;
+	}
+	const auto marker = Describe_Hud_Shape(target, convert, shape, frame, point, window,
+		ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL));
+	if (!marker) return false;
+	const auto & area = marker->dest;
+	const auto & zb = DepthBuffer->Get_Bounds();
+	const auto & ab = AlphaBuffer->Get_Bounds();
+	if (Intersect(area, Rect(0, zb.Y, zb.Width, zb.Height)) != area ||
+		Intersect(area, Rect(0, ab.Y, ab.Width, ab.Height)) != area) return false;
+
+	// HUD shapes never test or write world depth. Signed -1 passes even Z=0
+	// on both the GPU and ordered replay. Plain pips ignore the light plane.
+	static constexpr unsigned short unlit[256] = {};
+	SpriteDraw draw{};
+	draw.mode = marker->mode;
+	draw.baseZ = -1;
+	draw.zStepNumerator = 1;
+	draw.shadeTable = unlit;
+	draw.palette = marker->palette;
+	draw.paletteSize = 256;
+	if (effect == SHAPE_ALPHA) {
+		// Both raw and RLE alpha blitters use this converter's intensity
+		// palette and lighting remap. Only the Z-read variant exposes them.
+		const auto * lit = dynamic_cast<BlitTransXlatAlphaZRead<unsigned short> const *>(
+			convert.Blitter_From_Flags(ShapeFlags_Type(SHAPE_ALPHA | SHAPE_ZREAD)));
+		if (!lit) return false;
+		draw.shadeTable = lit->Gpu_Alpha_Table(1000);
+		draw.palette = lit->Gpu_Palette();
+		draw.paletteSize = lit->Gpu_Palette_Size();
+	} else if (effect == SHAPE_DARKEN) {
+		draw.mode = SceneRasterMode::ShadowSprite;
+		draw.tint = DSurface::Get_Halfbright_Mask();
+	} else if (effect != SHAPE_NORMAL) {
+		return false;
+	}
+	draw.encoded = marker->pixels;
+	draw.indexStride = marker->sourceStride;
+	draw.leadSkip = marker->leadSkip;
+	// Only top-clipped RLE frames need a walk: SHP stores a length per
+	// row, with no row index. Stop at the first visible row, as RLE_Blit does.
+	for (int skip = marker->topSkip; skip > 0; --skip) {
+		const int size = draw.encoded[0] | (draw.encoded[1] << 8);
+		if (size < 3) return false;
+		draw.encoded += size;
+	}
+
+	SpriteCaptureGuard capture(target, true);
+	if (!capture) return false;
+	draw.dest = &target;
+	draw.destPixels = static_cast<unsigned short *>(target.Lock(area.Top_Left()));
+	if (!draw.destPixels) return false;
+	draw.pitch = target.Stride();
+	draw.x = area.X;
+	draw.y = area.Y;
+	draw.width = area.Width;
+	draw.height = area.Height;
+	draw.depth = reinterpret_cast<unsigned short *>(DepthBuffer->Get_Buffer_Offset({area.X, area.Y - zb.Y}));
+	draw.depthStride = DepthBuffer->Get_Buffer_Width();
+	draw.alpha = reinterpret_cast<unsigned short *>(Shroud_Offset(*AlphaBuffer, {area.X, area.Y - ab.Y},
+		area.Width, area.Height, true));
+	draw.alphaStride = AlphaBuffer->Get_Buffer_Width();
+	const bool queued = effect == SHAPE_DARKEN && draw.indexStride
+		? Queue_Raw_Marker_Shadow(draw) : Try_Queue_Sprite(draw);
+	target.Unlock();
+	if (queued) convert.Set_Remap(nullptr);
+	return queued;
+}
+
+static void Draw_Unit_Marker(ConvertClass & convert, ShapeSet const * shape, int frame, Point2D const & point,
+	Rect const & window, ShapeFlags_Type effect = SHAPE_NORMAL, int height_offset = 0)
+{
+	if (Queue_Unit_Marker(*LogicalSurface, convert, shape, frame, point, window, effect)) return;
+	Draw_Shape(*LogicalSurface, convert, shape, frame, point, window,
+		ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | effect), NULL, height_offset, ZGRAD_GROUND, 1000);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006F5190
 void TechnoClass::Draw_Post_Render(Point2D const & point, Rect const & cliprect) const
 {
@@ -1236,7 +1367,11 @@ void TechnoClass::Draw_Post_Render(Point2D const & point, Rect const & cliprect)
 			TacticalMap->Coord_To_Pixel(Render_Coord(), pixel);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (auto *icon = AttachedBomb->Icon(); icon && icon->Get_Count() > 0)
+#if defined(YR_X64_DX11)
+				Draw_Unit_Marker(*MouseDrawer, icon, AttachedBomb->Get_Current_Flicker_Frame(), pixel, TacticalRect, SHAPE_ALPHA);
+#else
 				Draw_Shape(*LogicalSurface, *MouseDrawer, icon, AttachedBomb->Get_Current_Flicker_Frame(), pixel, TacticalRect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA));
+#endif
 #else
 			Draw_Shape(*LogicalSurface, *MouseDrawer, Rule->BOMBCURS_SHP, AttachedBomb->Get_Current_Flicker_Frame(), pixel, TacticalRect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA));
 #endif
@@ -1254,7 +1389,11 @@ void TechnoClass::Draw_Post_Render(Point2D const & point, Rect const & cliprect)
 			TacticalMap->Coord_To_Pixel(Render_Coord(), pixel);
 			int frame = Options.Normalize_Delay(14) / 4;
 			if (frame < 2) frame = 2;
+#if defined(YR_X64_DX11)
+			Draw_Unit_Marker(*MouseDrawer, (ShapeSet const *)BuildingTypeClass::WrenchShapes, 6 * (Frame % frame) / (frame - 1), pixel, cliprect, SHAPE_ALPHA);
+#else
 			Draw_Shape(*LogicalSurface, *MouseDrawer, (ShapeSet const *)BuildingTypeClass::WrenchShapes, 6 * (Frame % frame) / (frame - 1), pixel, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA));
+#endif
 		}
 	}
 
@@ -1313,7 +1452,11 @@ void TechnoClass::Draw_Post_Render(Point2D const & point, Rect const & cliprect)
 	}
 
 	if (TalkBubbleOwner == this && TalkBubbleType > 0 && (int)TalkBubbleTimer > 0) {
+#if defined(YR_X64_DX11)
+		Draw_Unit_Marker(*NormalDrawer, (ShapeSet const *)ObjectTypeClass::TalkBubbleShapes, TalkBubbleType - 1, point, cliprect);
+#else
 		Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet const *)ObjectTypeClass::TalkBubbleShapes, TalkBubbleType - 1, point, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL));
+#endif
 	}
 }
 
@@ -1424,11 +1567,19 @@ void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect,
 		int index;
 
 		for (index = 0; index < n; index++) {
+#if defined(YR_X64_DX11)
+			Draw_Unit_Marker(*NormalDrawer, (ShapeSet const *)ObjectTypeClass::PipShapes, condcolor, xpoint + p0 + bar + Point2D(3, 2) - Point2D(4 * index, -2 * index), cliprect);
+#else
 			Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet const *)ObjectTypeClass::PipShapes, condcolor, xpoint + p0 + bar + Point2D(3, 2) - Point2D(4 * index, -2 * index), cliprect, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER));
+#endif
 		}
 
 		for (index = n; index < barlen; index++) {
+#if defined(YR_X64_DX11)
+			Draw_Unit_Marker(*NormalDrawer, (ShapeSet const *)ObjectTypeClass::PipShapes, 0, xpoint + p0 + bar + Point2D(3, 2) - Point2D(4 * index, -2 * index), cliprect);
+#else
 			Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet const *)ObjectTypeClass::PipShapes, 0, xpoint + p0 + bar + Point2D(3, 2) - Point2D(4 * index, -2 * index), cliprect, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER));
+#endif
 		}
 
 		bool showpips = false;
@@ -1456,7 +1607,11 @@ void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect,
 		if (RTTI == RTTI_INFANTRY) {
 			if (IsSelected) {
 				Point2D adjust(11, TClass->PixelSelectionBracketDelta - 25);
+#if defined(YR_X64_DX11)
+				Draw_Unit_Marker(*NormalDrawer, (ShapeSet const *)ObjectTypeClass::SelectShapes, 1, xpoint + adjust, cliprect, SHAPE_ALPHA);
+#else
 				Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet const *)ObjectTypeClass::SelectShapes, 1, xpoint + adjust, cliprect, ShapeFlags_Type(SHAPE_ALPHA|SHAPE_WIN_REL|SHAPE_CENTER));
+#endif
 			}
 			offset = Point2D(-5, -24);
 			offset.Y += TClass->PixelSelectionBracketDelta;
@@ -1464,7 +1619,11 @@ void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect,
 		} else {
 			if (IsSelected) {
 				Point2D adjust(1, TClass->PixelSelectionBracketDelta - 26);
+#if defined(YR_X64_DX11)
+				Draw_Unit_Marker(*NormalDrawer, (ShapeSet const *)ObjectTypeClass::SelectShapes, 0, xpoint + adjust, cliprect, SHAPE_ALPHA);
+#else
 				Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet const *)ObjectTypeClass::SelectShapes, 0, xpoint + adjust, cliprect, ShapeFlags_Type(SHAPE_ALPHA|SHAPE_WIN_REL|SHAPE_CENTER));
+#endif
 			}
 			offset = Point2D(-15, -25);
 			offset.Y += TClass->PixelSelectionBracketDelta;
@@ -1488,7 +1647,11 @@ void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect,
 		}
 
 		for (int index = 0; index < n; index++) {
+#if defined(YR_X64_DX11)
+			Draw_Unit_Marker(*NormalDrawer, (ShapeSet const *)ObjectTypeClass::PipShapes, shapenum, xpoint + offset + Point2D(2 * index, 0), cliprect);
+#else
 			Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet const *)ObjectTypeClass::PipShapes, shapenum, xpoint + offset + Point2D(2 * index, 0), cliprect, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER));
+#endif
 		}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -7077,37 +7240,35 @@ void TechnoClass::Draw_Voxel(VoxelDataStruct const & voxeldata, int frame, int k
 	}
 
 #if defined(YR_X64_DX11)
-	const bool directWorldVoxel = (RTTI == RTTI_AIRCRAFT || RTTI == RTTI_BUILDING)
+	if (key != -1 && (!cache || Techno_Type_Class()->DisableVoxelCache)) key = -1;
+	auto* entry = key != -1 ? (*cache)[key] : nullptr;
+	const bool worldVoxel = RTTI == RTTI_AIRCRAFT || RTTI == RTTI_BUILDING;
+	const auto* pose = worldVoxel && key != -1
+		? (entry ? YR::Display::UnitVoxelPoses.Find(*entry, voxeldata.VoxLib)
+		         : YR::Display::UnitVoxelPoses.Find_Direct(*cache, key, voxeldata.VoxLib))
+		: nullptr;
+	const bool directWorldVoxel = worldVoxel
+		&& (!entry || pose)
 		&& LogicalSurface && LogicalSurface == CompositeSurface
 		&& negflags == SHAPE_NORMAL && flags == (SHAPE_ZGRAD | SHAPE_ALPHA)
 		&& !IsBeingWarpedOut() && !IsWarpingIn() && !IsSinking && SinkingYOffset <= 0
 		&& !(House->Is_Player_Control() && IsDisguised())
 		&& !Techno_Type_Class()->UseBuffer && !VoxelDrawSystem::EnableZBuffer;
 	if (YR::Display::SpriteBatchScope sprites(directWorldVoxel ? LogicalSurface : nullptr);
-		directWorldVoxel && YR::Display::Is_Sprite_Capture_Active(LogicalSurface)) {
-		VoxelLibrary* voxlib = voxeldata.VoxLib;
-		MotionLibrary* motlib = voxeldata.MotLib;
-		if (voxlib && !voxlib->Load_Failed() && voxlib->Get_Layer_Count() == 1
-			&& static_cast<unsigned>(voxlib->Get_Layer(0).InfoIndex) < voxlib->Get_Layer_Info_Count()
-			&& motlib && !motlib->Load_Failed() && motlib->Get_Layer_Count() > 0 && motlib->Get_Frame_Count() > 0) {
-			VoxelDrawSystem::Begin_Dx11_Projection();
-			VoxelDrawSystem::Prep_For_Object(voxlib, 0, 0, VoxelCameraMatrix * (matrix * motlib->Get_Layer_Matrix(0, frame)));
-
-			YR::Display::VoxelProjectionInput projection{};
-			SurfaceRegion region;
-			if (VoxelDrawSystem::Prepare_Dx11_Projection(projection, region)) {
-				VoxelDrawSystem::Precalculate_Light(voxlib, 0, 0, matrix, VoxelCameraMatrix, VoxelLightSource, 3.0f);
-				auto* converter = GetRemapColour();
-				if (converter && Try_Queue_Voxel_Blit(*LogicalSurface, cliprect, region.Point + point, region.Bounds,
-					projection, converter->Blitter_From_Flags(flags), Get_Z_Adjust(), Get_Z_Gradient(), brightness, tint)) {
-					converter->Set_Remap(nullptr);
-					return;
-				}
-			}
-		}
+		directWorldVoxel && YR::Display::Is_Sprite_Capture_Active(LogicalSurface)
+		&& YR::Display::Try_Queue_World_Voxel(*this, *LogicalSurface, voxeldata, frame, matrix,
+			pose, cache, key, cliprect, point, flags, brightness, tint)) {
+		return;
 	}
-#endif
 
+	if (!entry && pose) {
+		entry = YR::Display::Materialize_World_Voxel(*pose, *voxeldata.VoxLib, *cache, key);
+	}
+	if (entry != NULL) {
+		Techno_Blit_Voxel(*entry, point, cliprect, flags, brightness, tint);
+		return;
+	}
+#else
 	if (key != -1) {
 		if (cache != NULL && !Techno_Type_Class()->DisableVoxelCache) {
 			StaticBufferClass::Entry * entry = (*cache)[key];
@@ -7119,6 +7280,7 @@ void TechnoClass::Draw_Voxel(VoxelDataStruct const & voxeldata, int frame, int k
 			key = -1;
 		}
 	}
+#endif
 
 	if (voxeldata.VoxLib != NULL && voxeldata.MotLib != NULL) {
 		SurfaceRegion region = Techno_Render_Voxel_Object(voxeldata, matrix, point, cliprect, frame, flags, brightness, tint);
@@ -7148,7 +7310,7 @@ void TechnoClass::Draw_Voxel(VoxelDataStruct const & voxeldata, int frame, int k
 #endif
 			}
 #if defined(YR_X64_DX11)
-			if (added && data && RTTI == RTTI_UNIT && static_cast<const UnitClass*>(this)->TerrainPalette
+			if (added && data && (worldVoxel || (RTTI == RTTI_UNIT && static_cast<const UnitClass*>(this)->TerrainPalette))
 				&& !Techno_Type_Class()->UseBuffer
 				&& voxeldata.VoxLib->Get_Layer_Count() <= YR::Display::VoxelExtraLayers::Max + 1) {
 				YR::Display::UnitVoxelPoses.Remember(*data, *voxeldata.VoxLib, region);
@@ -7272,6 +7434,9 @@ SurfaceRegion TechnoClass::Techno_Render_Voxel_Shadow(VoxelDataStruct const & vo
 	Matrix3D mtx3;
 	Matrix3D mtx2 = matrix * Matrix3D(voxeldata.MotLib->Get_Layer_Matrix(layer_index, 0));
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const BOOL previousZBuffer = VoxelDrawSystem::EnableZBuffer;
+#endif
 	if (Techno_Type_Class()->UseBuffer) {
 		VoxelDrawSystem::EnableZBuffer = 1;
 	}
@@ -7290,9 +7455,14 @@ SurfaceRegion TechnoClass::Techno_Render_Voxel_Shadow(VoxelDataStruct const & vo
 		Blit_Block(*LogicalSurface, *NormalDrawer, *VoxelDrawSystem::Get_Surface(), region.Bounds, region.Point + point, cliprect, NULL, NormalDrawer->Blitter_From_Flags(flags), Get_Z_Adjust(), Get_Z_Gradient());
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A cached body may skip Techno_Render_Voxel_Object entirely.
+	VoxelDrawSystem::EnableZBuffer = previousZBuffer;
+#else
 	if (Techno_Type_Class()->UseBuffer) {
 		VoxelDrawSystem::EnableZBuffer = 1;
 	}
+#endif
 
 	return(region);
 }
@@ -8496,7 +8666,11 @@ void TechnoClass::Draw_Pips(Point2D const &point, Point2D const &center, Rect co
 		for (i = 0; i < spawns; i++) {
 			int full = 1;
 			int empty = 0;
+#if defined(YR_X64_DX11)
+			Draw_Unit_Marker(*NormalDrawer, pip_shapes, i < docked ? full : empty, xy + offset * i, window);
+#else
 			Draw_Shape(*LogicalSurface, *NormalDrawer, pip_shapes, i < docked ? full : empty, xy + offset * i, window, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL));
+#endif
 		}
 	}
 	if (building) {
@@ -8508,7 +8682,11 @@ void TechnoClass::Draw_Pips(Point2D const &point, Point2D const &center, Rect co
 				int frame;
 				if (i < count && self->Occupants[i] != NULL) frame = self->Occupants[i]->Class->OccupyPip;
 				else frame = 6;
+#if defined(YR_X64_DX11)
+				Draw_Unit_Marker(*NormalDrawer, pip_shapes, frame, xy + offset * i, window);
+#else
 				Draw_Shape(*LogicalSurface, *NormalDrawer, pip_shapes, frame, xy + offset * i, window, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL));
+#endif
 			}
 		}
 	}
@@ -8575,7 +8753,11 @@ void TechnoClass::Draw_Pips(Point2D const &point, Point2D const &center, Rect co
 		int start = 0;
 		if (Techno_Type_Class()->Gunner) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+			Draw_Unit_Marker(*NormalDrawer, pip_shapes, used ? colors[0] : 0, xy, window);
+#else
 			Draw_Shape(*LogicalSurface, *NormalDrawer, pip_shapes, used ? colors[0] : 0, xy, window, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL));
+#endif
 #else
 			Draw_Shape(*LogicalSurface, *NormalDrawer, pip_shapes, colors[0], xy, window, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL));
 #endif
@@ -8584,7 +8766,11 @@ void TechnoClass::Draw_Pips(Point2D const &point, Point2D const &center, Rect co
 		}
 		for (int j = start; j < pips; j++) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+			Draw_Unit_Marker(*NormalDrawer, pip_shapes, j < used ? colors[j] : 0, xy + shift + offset * j, window);
+#else
 			Draw_Shape(*LogicalSurface, *NormalDrawer, pip_shapes, j < used ? colors[j] : 0, xy + shift + offset * j, window, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL));
+#endif
 #else
 			Draw_Shape(*LogicalSurface, *NormalDrawer, pip_shapes, colors[j], xy + shift + offset * j, window, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL));
 #endif
@@ -8601,14 +8787,22 @@ void TechnoClass::Draw_Pips(Point2D const &point, Point2D const &center, Rect co
 			for (i = 0; i < maximum; i++) {
 				int frame = 0;
 				if (i < pips) frame = 1;
+#if defined(YR_X64_DX11)
+				Draw_Unit_Marker(*NormalDrawer, pip_shapes, frame, xy + offset * i, window);
+#else
 				Draw_Shape(*LogicalSurface, *NormalDrawer, pip_shapes, frame, xy + offset * i, window, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL));
+#endif
 			}
 			bool flag = false;
 			if (CaptureManager && CaptureManager->IsOverloading(&flag)) {
 				int overload_frame = 3;
 				int ordinary_frame = 4;
 				int frame = flag ? overload_frame : ordinary_frame;
+#if defined(YR_X64_DX11)
+				Draw_Unit_Marker(*NormalDrawer, pip_shapes, frame, xy + offset * i, window);
+#else
 				Draw_Shape(*LogicalSurface, *NormalDrawer, pip_shapes, frame, xy + offset * i, window, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL));
+#endif
 			}
 		}
 		if (Techno_Type_Class()->PipScale == PIPSCALE_TIBERIUM) {
@@ -8630,7 +8824,11 @@ void TechnoClass::Draw_Pips(Point2D const &point, Point2D const &center, Rect co
 					shape = 2;
 					greenpips--;
 				}
+#if defined(YR_X64_DX11)
+				Draw_Unit_Marker(*NormalDrawer, pip_shapes, shape, xy + offset * i, window);
+#else
 				Draw_Shape(*LogicalSurface, *NormalDrawer, pip_shapes, shape, xy + offset * i, window, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL));
+#endif
 			}
 		} else if (Techno_Type_Class()->PipScale == PIPSCALE_AMMO) {
 			int wrap = Techno_Type_Class()->PipWrap;
@@ -8639,7 +8837,11 @@ void TechnoClass::Draw_Pips(Point2D const &point, Point2D const &center, Rect co
 				for (int i = 0; i < maximum; i++) {
 					if (left > 0) {
 						left--;
+#if defined(YR_X64_DX11)
+						Draw_Unit_Marker(*NormalDrawer, pips2, 13, xy + offset * i - Point2D(0, 3), window);
+#else
 						Draw_Shape(*LogicalSurface, *NormalDrawer, pips2, 13, xy + offset * i - Point2D(0, 3), window, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL));
+#endif
 					}
 				}
 			} else {
@@ -8652,7 +8854,11 @@ void TechnoClass::Draw_Pips(Point2D const &point, Point2D const &center, Rect co
 							break;
 						}
 					}
+#if defined(YR_X64_DX11)
+					Draw_Unit_Marker(*NormalDrawer, pips2, frame, xy + offset * i - Point2D(0, 3), window);
+#else
 					Draw_Shape(*LogicalSurface, *NormalDrawer, pips2, frame, xy + offset * i - Point2D(0, 3), window, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL));
+#endif
 				}
 			}
 		}
@@ -8678,8 +8884,13 @@ void TechnoClass::Draw_Pips(Point2D const &point, Point2D const &center, Rect co
 	if (Fetch_RTTI() == RTTI_UNIT) { heal_offset = Point2D(38, -32); }
 	else if (Fetch_RTTI() == RTTI_INFANTRY) { heal_offset = Point2D(19, -35); }
 	if (selfheal) {
+#if defined(YR_X64_DX11)
+		if (flash) Draw_Unit_Marker(*NormalDrawer, pips1, healframe, heal_offset + xy, window, SHAPE_DARKEN);
+		else Draw_Unit_Marker(*NormalDrawer, pips1, healframe, heal_offset + xy, window);
+#else
 		if (flash) Draw_Shape(*LogicalSurface, *NormalDrawer, pips1, healframe, heal_offset + xy, window, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_DARKEN));
 		else Draw_Shape(*LogicalSurface, *NormalDrawer, pips1, healframe, heal_offset + xy, window, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL));
+#endif
 	}
 	if (Fetch_RTTI() != RTTI_BUILDING) Draw_Text_Overlay(point + Point2D(-10, 10), point, window);
 	if (Group >= 0 && Group < 10) {
@@ -8740,7 +8951,11 @@ void TechnoClass::DrawVeterancyPips(Point2D const & point, Rect const & rect) co
 		xy.X += 5;
 		xy.Y += 4;
 	}
+#if defined(YR_X64_DX11)
+	Draw_Unit_Marker(*NormalDrawer, shapes, frame, xy, rect, SHAPE_ALPHA, -2);
+#else
 	Draw_Shape(*LogicalSurface, *NormalDrawer, shapes, frame, xy, rect, ShapeFlags_Type(0xE00), NULL, -2, ZGRAD_GROUND, 1000);
+#endif
 }
 
 Point2D Simple_Text_Print_Wide(wchar_t const * text, Surface * surface, Rect const * bounds, Point2D const * pt, unsigned fore, unsigned back, TextPrintType flags, int unused);

@@ -13,7 +13,7 @@
 
 namespace YR::Display {
 
-// A menu movie has exactly one live frame. Upload raw decoder planes only
+// Each movie has exactly one live frame. Upload raw decoder planes only
 // when the frame changes. The PS samples at the same pixel centres as the UI.
 class Dx11MovieLayer {
     using Texture = Microsoft::WRL::ComPtr<ID3D11Texture2D>;
@@ -67,7 +67,7 @@ float4 PS(float4 position : SV_POSITION) : SV_TARGET {
             return joined;
         }();
         Microsoft::WRL::ComPtr<ID3DBlob> code;
-        if (FAILED(D3DCompile(source.data(), source.size() - 1, "Menu movie", nullptr, nullptr,
+        if (FAILED(D3DCompile(source.data(), source.size() - 1, "Bink movie", nullptr, nullptr,
                 "PS", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, code.GetAddressOf(), nullptr)) ||
             FAILED(device.CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(),
                 nullptr, shader.GetAddressOf()))) return false;

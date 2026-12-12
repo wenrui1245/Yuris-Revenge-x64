@@ -60,6 +60,7 @@ static const uint IndexedMode = 13u;
 static const uint SolidMode = 14u;
 static const uint Warp25Mode = 15u;
 static const uint Warp25UnlitMode = 18u;
+static const uint MaskedLineMode = 21u;
 
 struct Row {
     uint rleOffset;
@@ -202,6 +203,35 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
         uint end = min(x + uint(command.width), lastX);
         if (row >= uint(command.height) || x >= lastX || end <= firstX) continue;
 
+        if (command.mode == MaskedLineMode) {
+            const Row slope = rows[command.firstRow];
+            const bool steep = (command.paletteOffset & 1u) != 0u;
+            const bool up = (command.paletteOffset & 2u) != 0u;
+            const bool onZero = (command.paletteOffset & 4u) != 0u;
+            const uint v = up ? uint(command.height) - 1u - row : row;
+            const uint minor = slope.firstColumn, major = slope.pixelCount;
+            const uint remainder = uint(command.baseZ);
+            uint left = max(x, firstX);
+            // One column on a steep line. Otherwise invert the integer step
+            // formula at the two row boundaries, visiting only covered pixels.
+            if (steep && minor != 0u) {
+                const uint column = x + (v * minor + remainder) / major;
+                left = max(left, column);
+                end = min(end, column + 1u);
+            } else if (minor != 0u) {
+                if (v != 0u) left = max(left, x + (v * major - remainder + minor - 1u) / minor);
+                if (v + 1u < uint(command.height))
+                    end = min(end, x + ((v + 1u) * major - remainder + minor - 1u) / minor);
+            }
+            for (uint column = left; column < end; ++column) {
+                const uint step = steep ? v : column - x;
+                if ((command.shadeOffset & (1u << (step & 15u))) == 0u) continue;
+                const uint offset = scanline + column;
+                if ((SceneAlpha(offset) == 0u) != onZero) continue;
+                colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | command.tint;
+            }
+            continue;
+        }
         const Row data = rows[command.firstRow + (command.mode == SolidMode ? 0u : row)];
         if (data.rleOffset > byteCount || data.rleSize > byteCount - data.rleOffset) return;
 
@@ -354,6 +384,8 @@ static_assert(static_cast<unsigned>(SceneRasterMode::Warp75) == 17);
 static_assert(static_cast<unsigned>(SceneRasterMode::Warp25Unlit) == 18);
 static_assert(static_cast<unsigned>(SceneRasterMode::Warp50Unlit) == 19);
 static_assert(static_cast<unsigned>(SceneRasterMode::Warp75Unlit) == 20);
+static_assert(static_cast<unsigned>(SceneRasterMode::MaskedLine) == 21);
+static_assert(MaskedLineFlags::Steep == 1 && MaskedLineFlags::Up == 2 && MaskedLineFlags::OnZero == 4);
 static_assert(sizeof(SpriteRasterRow) == 28);
 static_assert(sizeof(BatchConstants) == 48);
 
@@ -694,9 +726,23 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
             || static_cast<unsigned>(command.width) > input.width - command.x
             || static_cast<unsigned>(command.height) > input.height - command.y
             || command.firstRow >= input.rows.size()
-            || (command.mode != SceneRasterMode::Solid &&
+            || (command.mode != SceneRasterMode::Solid && command.mode != SceneRasterMode::MaskedLine &&
                 static_cast<unsigned>(command.height) > input.rows.size() - command.firstRow)
-            || command.mode > SceneRasterMode::Warp75Unlit || command.depthWrite > 1) return false;
+            || command.mode > SceneRasterMode::MaskedLine || command.depthWrite > 1) return false;
+        if (command.mode == SceneRasterMode::MaskedLine) {
+            const auto& slope = input.rows[command.firstRow];
+            const bool steep = command.paletteOffset & MaskedLineFlags::Steep;
+            const unsigned steps = steep ? command.height : command.width;
+            const unsigned levels = steep ? command.width : command.height;
+            const unsigned last = (steps - 1) * slope.firstColumn + command.baseZ;
+            if ((!planes.color && input.alpha.empty()) || command.voxelSlot != SpriteRasterCommand::NoVoxel ||
+                command.depthWrite || command.tint > 0xffffu || command.shadeOffset > 0xffffu ||
+                command.paletteOffset > 7u || slope.rleOffset || slope.rleSize ||
+                slope.pixelCount > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || slope.firstColumn > slope.pixelCount ||
+                static_cast<unsigned>(command.baseZ) >= slope.pixelCount ||
+                last - (levels - 1) * slope.pixelCount >= slope.pixelCount) return false;
+            continue;
+        }
         if (command.mode == SceneRasterMode::Solid) {
             const auto& row = input.rows[command.firstRow];
             if (command.voxelSlot != SpriteRasterCommand::NoVoxel || command.depthWrite ||

@@ -600,6 +600,54 @@ void Replay_Mask(Surface& surface, const Rect& bounds, const SpriteRasterCommand
     surface.Unlock();
 }
 
+// Only software access or presentation failure needs these samples. Walk the
+// major steps in the affected block, never its entire bounding rectangle.
+template<class ReadAlpha>
+void Replay_Masked_Line(const SpriteRasterCommand& command, const SpriteRasterRow& slope,
+    unsigned short* pixels, int pitch, ReadAlpha readAlpha, unsigned short* copy = nullptr, int copyPitch = 0)
+{
+    const bool steep = command.paletteOffset & MaskedLineFlags::Steep;
+    const bool up = command.paletteOffset & MaskedLineFlags::Up;
+    const bool onZero = command.paletteOffset & MaskedLineFlags::OnZero;
+    const int steps = steep ? command.height : command.width;
+    unsigned remainder = command.baseZ;
+    int level = 0;
+    for (int step = 0; step < steps; ++step) {
+        if (command.shadeOffset & (1u << (step & 15))) {
+            const int x = steep ? level : step;
+            const int row = steep ? step : level;
+            const int y = up ? command.height - 1 - row : row;
+            if ((readAlpha(x, y) == 0) == onZero) {
+                if (pixels) pixels[y * pitch + x] = static_cast<unsigned short>(command.tint);
+                if (copy) copy[y * copyPitch + x] = static_cast<unsigned short>(command.tint);
+            }
+        }
+        remainder += slope.firstColumn;
+        if (remainder >= slope.pixelCount) {
+            remainder -= slope.pixelCount;
+            ++level;
+        }
+    }
+}
+
+void Replay_Pending_Line(const PendingDraw& pending)
+{
+    const auto& command = pending.command;
+    const SpriteLockScope suppress(pending.dest, pending.copy);
+    auto* pixels = static_cast<unsigned short*>(pending.dest->Lock({command.x, command.y}));
+    auto* copy = pending.copy ? static_cast<unsigned short*>(pending.copy->Lock({pending.copyX, pending.copyY})) : nullptr;
+    if (!pixels && !copy) return;
+    const auto first = Shroud_Offset(*AlphaBuffer, {command.x, command.y - AlphaBuffer->Get_Bounds().Y},
+        command.width, command.height, false);
+    const auto stride = AlphaBuffer->Get_Buffer_Width();
+    Replay_Masked_Line(command, batch.rows[command.firstRow], pixels, pending.dest->Stride() / 2, [&](int x, int y) {
+        const auto address = AlphaBuffer->Wrap_Overflow(first + (y * stride + x) * sizeof(unsigned short));
+        return *reinterpret_cast<const unsigned short*>(address);
+    }, copy, copy ? pending.copy->Stride() / 2 : 0);
+    if (copy) pending.copy->Unlock();
+    if (pixels) pending.dest->Unlock();
+}
+
 bool Passes_Depth(SceneRasterMode mode, int incoming, unsigned short previous)
 {
     return Has_Terrain_Depth(mode) ? incoming <= previous : incoming < previous;
@@ -642,6 +690,10 @@ void Replay(const PendingDraw& pending)
         Shroud_Read(Bounds(command));
     }
     auto* copy = pending.copy;
+    if (command.mode == SceneRasterMode::MaskedLine) {
+        Replay_Pending_Line(pending);
+        return;
+    }
     if (command.mode == SceneRasterMode::Spark) {
         if (command.baseZ < *pending.depth && *pending.alpha) {
             const SpriteLockScope suppress(pending.dest, copy);
@@ -719,6 +771,12 @@ void Replay_Published(unsigned short* pixels, int pitch)
     published.shroud.Replay(published.alpha, published.width);
     auto* bytes = reinterpret_cast<unsigned char*>(published.bytes.data());
     for (const auto& command : published.commands) {
+        if (command.mode == SceneRasterMode::MaskedLine) {
+            const auto* alpha = published.alpha.data() + command.y * published.width + command.x;
+            Replay_Masked_Line(command, published.rows[command.firstRow], pixels + command.y * pitch + command.x,
+                pitch, [&](int x, int y) { return alpha[y * published.width + x]; });
+            continue;
+        }
         const bool warp = Is_Warp(command.mode);
         const bool checkAlpha = warp && !Is_Unlit_Warp(command.mode);
         VoxelPixels voxelPixels;
@@ -1030,7 +1088,8 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
             ++published.foreground;
             if (command.mode == SceneRasterMode::LitSprite) ++published.foregroundLit;
         }
-        if (Is_Color_Mask(command.mode)) continue;
+        // Masked lines use the mapped scene alpha directly and never own a Z span.
+        if (Is_Color_Mask(command.mode) || command.mode == SceneRasterMode::MaskedLine) continue;
         const bool inside = Contains(mapped, Bounds(command));
         if (!inside) published.outsideMapping = true;
         // A standard command already has its exact ring spans in the snapshot.
@@ -1309,7 +1368,11 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
     }
     for (auto& pending : batch.pending) {
         const Rect area = Bounds_On(pending, source);
-        if (Is_Warp(pending.command.mode) && area.Is_Valid()) {
+        if (pending.command.mode == SceneRasterMode::MaskedLine && dest != VisibleSurface &&
+            (destRect.X != sourceRect.X || destRect.Y != sourceRect.Y) && area.Is_Overlapping(sourceRect)) {
+            // Only the final visible copy translates the scene alpha with the color.
+            pending.replay = true;
+        } else if (Is_Warp(pending.command.mode) && area.Is_Valid()) {
             if (Overlaps(Rect_Coverage(area), Rect_Coverage(sourceRect))
                 && !Can_Copy_Warp(pending, *source, sourceRect, *dest, destRect)) pending.replay = true;
         } else if (!Contains(sourceRect, area) && Overlaps(Coverage_On(pending, source), Rect_Coverage(sourceRect))) {
@@ -1883,6 +1946,68 @@ bool Try_Queue_Line(Surface& dest, const Point2D& start, const Point2D& end, uns
                 });
             }
             first = past;
+        }
+        append.committed = true;
+        return true;
+    } catch (const std::bad_alloc&) {
+        batch.pending.resize(pendingBefore);
+        return false;
+    }
+}
+
+bool Try_Queue_Masked_Line(Surface& dest, const Point2D& start, const Point2D& end, unsigned short color,
+    bool drawOnZeroAlpha, const bool* pattern, int phase, int direction)
+{
+    if (!Can_Queue_Glyphs(&dest) || start.X < 0 || start.X > end.X || end.X >= dest.Get_Width() ||
+        start.Y < 0 || end.Y < 0 || start.Y >= dest.Get_Height() || end.Y >= dest.Get_Height()) return false;
+    const int dx = end.X - start.X;
+    const int dy = std::abs(end.Y - start.Y);
+    const bool up = end.Y < start.Y;
+    const bool steep = dy >= dx;
+    const int major = steep ? dy : dx;
+    const int minor = steep ? dx : dy;
+    const int steps = major + (minor == 0);
+    // Publish maps the intersection of both scene planes. DSurface indexes
+    // the ring by absolute X and by Y relative to the top of the viewport.
+    const auto& a = AlphaBuffer->Get_Bounds();
+    const auto& z = DepthBuffer->Get_Bounds();
+    const Rect bounds(start.X, up ? end.Y : start.Y, dx + 1, dy + 1);
+    if (major >= D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || !Contains(a, bounds) || end.X >= a.Width ||
+        !Contains({0, z.Y, z.Width, z.Height}, bounds) || a.Width != AlphaBuffer->Get_Buffer_Width()) return false;
+
+    unsigned dashes = 0xffffu;
+    if (pattern) {
+        // Decode at most one period of the caller's borrowed array. Even an
+        // empty period consumes every step for the caller's return phase.
+        dashes = 0;
+        for (int i = 0; i < (std::min)(steps, 16); ++i) {
+            if (pattern[(phase + i * direction) & 15]) dashes |= 1u << i;
+        }
+        if (!dashes) return true;
+    }
+    const unsigned flags = (steep ? MaskedLineFlags::Steep : 0u) | (up ? MaskedLineFlags::Up : 0u) |
+        (drawOnZeroAlpha ? MaskedLineFlags::OnZero : 0u);
+    const int divisor = (std::max)(major, 1);
+    const int bias = (divisor - 1) / 2; // Strict delta > 0 in DSurface, ties round down.
+    BatchAppend append;
+    const auto pendingBefore = batch.pending.size();
+    try {
+        batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth, 0, 0, unsigned(minor), unsigned(divisor)});
+        // One command per axis line. Split diagonals every two periods so
+        // binning and local replay stay linear, without CPU pixel masks.
+        const int block = minor ? 32 : steps;
+        for (int first = 0; first < steps; first += block) {
+            const int count = (std::min)(block, steps - first);
+            const int numerator = first * minor + bias;
+            const int low = numerator / divisor;
+            const int high = (numerator + (count - 1) * minor) / divisor;
+            const int x = start.X + (steep ? low : first);
+            const int y = up ? start.Y - (steep ? first + count - 1 : high) : start.Y + (steep ? first : low);
+            const int width = steep ? high - low + 1 : count;
+            const int height = steep ? count : high - low + 1;
+            const SpriteRasterCommand command{x, y, width, height, append.firstRow, dashes, flags,
+                numerator - low * divisor, color, SceneRasterMode::MaskedLine, 0};
+            batch.pending.push_back({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
         }
         append.committed = true;
         return true;

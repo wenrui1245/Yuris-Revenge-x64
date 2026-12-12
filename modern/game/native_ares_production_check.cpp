@@ -7,6 +7,7 @@
 #include "sidebar.h"
 #include "side.h"
 #include "game/start_roster.h"
+#include "game/building_index.h"
 #include "animtype.h"
 #include "infantry.h"
 #include "lzopipe.h"
@@ -815,6 +816,10 @@ static void CountriesChecks()
     Check(pick == a.House || pick == b.House || pick == c.House, "large combined country weights stay in range");
 }
 
+#include "requirements_check.inc"
+#include "factories_check.inc"
+#include "income_check.inc"
+
 int main()
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -937,6 +942,9 @@ int main()
     BuildTiming(rules, owner);
     FactionDefaults(rules);
     CountriesChecks();
+    RequirementsChecks(rules);
+    FactoriesChecks(rules);
+    IncomeChecks(rules);
     std::printf("production failures=%d\n", failures);
     return failures ? 1 : 0;
 }

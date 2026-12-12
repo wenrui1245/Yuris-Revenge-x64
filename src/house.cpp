@@ -272,6 +272,10 @@ HouseClass::HouseClass(HouseTypeClass const * type) :
 	Side2TechInfiltrated(false),
 	Side1TechInfiltrated(false),
 	Side0TechInfiltrated(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	PermanentPlans(AresRequirements::NativePlans(type)),
+	StolenTechs(0),
+#endif
 	BarracksInfiltrated(false),
 	WarFactoryInfiltrated(false),
 	InfantryAltOwner(0),
@@ -290,6 +294,11 @@ HouseClass::HouseClass(HouseTypeClass const * type) :
 	CurAircraft(0),
 	Tiberium(),
 	Credits(0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	StorageSpace(nullptr),
+	StorageSupply(nullptr),
+	StorageRefineries(0),
+#endif
 	Capacity(0),
 	Weed(),
 	AircraftTotals(),
@@ -1017,6 +1026,11 @@ int HouseClass::Check_Build_Options(ObjectTypeClass const *type, bool forced, bo
 		if (ttype->IsUnbuildable) return(0);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!AresRequirements::Allowed(*this, *ttype)) return 0;
+		if (AresRequirements::Reversed(*this, *ttype)) {
+			if (!FUN_00500910(ttype->Fetch_RTTI(), ttype->Naval)) return 0;
+			goto classify;
+		}
 		TypeList<int> const & over = ttype->PrerequisiteOverride;
 #else
 		TypeList<int> over = ttype->PrerequisiteOverride;
@@ -1024,7 +1038,7 @@ int HouseClass::Check_Build_Options(ObjectTypeClass const *type, bool forced, bo
 		for (int ov = 0; ov < over.Count(); ov++) {
 			int building = over[ov];
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (Has_Building_Prerequisite(building)) goto classify;
+			if (AresRequirements::Owns(*this, building)) goto classify;
 #else
 			if (ABQuantity.Value(building) > 0) goto classify;
 #endif
@@ -1036,7 +1050,7 @@ int HouseClass::Check_Build_Options(ObjectTypeClass const *type, bool forced, bo
 		if (ttype->Level == -1) return(0);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		TypeList<int> const & pre = ttype->Prerequisite;
+		if (!AresRequirements::FactoryAllowed(*this, *ttype)) return 0;
 #else
 		TypeList<int> pre = ttype->Prerequisite;
 #endif
@@ -1071,30 +1085,7 @@ int HouseClass::Check_Build_Options(ObjectTypeClass const *type, bool forced, bo
 		if (!Is_Human_Player()) return(1);
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		for (int i = 0; i < pre.Count(); ++i) {
-			if (pre[i] >= 0) {
-				if (!Has_Building_Prerequisite(pre[i])) return 0;
-				continue;
-			}
-			TypeList<int> const * group = NULL;
-			switch (pre[i]) {
-				case -1: group = &Rule->PrerequisitePower; break;
-				case -2: group = &Rule->PrerequisiteFactory; break;
-				case -3: group = &Rule->PrerequisiteBarracks; break;
-				case -4: group = &Rule->PrerequisiteRadar; break;
-				case -5: group = &Rule->PrerequisiteTech; break;
-				case -6: group = &Rule->PrerequisiteProc; break;
-				default: return 0;
-			}
-			bool found = false;
-			for (int j = 0; j < group->Count(); ++j) {
-				if (Has_Building_Prerequisite((*group)[j])) { found = true; break; }
-			}
-			if (!found && pre[i] == -6 && Rule->PrerequisiteProcAlternate != NULL) {
-				found = AUQuantity.Value(Rule->PrerequisiteProcAlternate->HeapID) > 0;
-			}
-			if (!found) return 0;
-		}
+		if (!AresRequirements::Satisfied(*this, *ttype)) return 0;
 #else
 		for (int i = 0; i < pre.Count(); i++) {
 			switch (pre[i]) {
@@ -1466,8 +1457,18 @@ void HouseClass::AI()
 				SpeakMaxedDelay = CDTimerClass<FrameTimerClass>(Options.Normalize_Delay((int)(Rule->SpeakDelay * 900.0)));
 			}
 			if (SpeakMaxedDelay.Value() == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (AresIncome::NeedsSilos(*this)) {
+					VoxClass::Play("EVA_SilosNeeded", -1, -1);
+					if (Rule->SilosNeededMessage[0]) {
+						const auto *text = StringTable::LoadString(Rule->SilosNeededMessage, nullptr, __FILE__, __LINE__);
+						if (text && *text) Session.Messages.Add_Message(nullptr, 0, text, Scheme,
+							TextPrintType(0x4046), int(Rule->MessageDelay * TICKS_PER_MINUTE), false);
+					}
+#else
 				int capacity = Capacity;
 				if (capacity - (int)Tiberium.Get_Total_Amount() < 30 && capacity > 50) {
+#endif
 					SpeakMaxedDelay =
 					    CDTimerClass<FrameTimerClass>(Options.Normalize_Delay((int)(Rule->SpeakDelay * 900.0)));
 				}
@@ -1714,8 +1715,10 @@ double HouseClass::Weed_Fraction(void) const
 // FUNCTION: GAMEMD 0x004F9790
 void HouseClass::Spend_Money(int money)
 {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	float old_amount = Tiberium.Get_Total_Amount();
 	int old_capacity = Capacity;
+#endif
 	int spent;
 	int remaining = money;
 	if (money > Credits) {
@@ -1727,6 +1730,9 @@ void HouseClass::Spend_Money(int money)
 		spent = money;
 		remaining = 0;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (remaining > 0 && StorageSupply) spent += AresIncome::Withdraw(*this, remaining);
+#else
 	if (remaining > 0 && Tiberium.Get_Total_Amount() > 0.0f) {
 		int count = Buildings.Count();
 		for (int index = 0; index < count; ++index) {
@@ -1757,6 +1763,7 @@ void HouseClass::Spend_Money(int money)
 		}
 	}
 	Silo_Redraw_Check((int)old_amount, old_capacity);
+#endif
 	CreditsSpent += spent;
 }
 
@@ -2563,6 +2570,9 @@ void HouseClass::Just_Built(TechnoClass * product)
 	IsBuiltSomething = true;
 
 	TechnoTypeClass const * ttype = product->Techno_Type_Class();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AresFactories::Clone(*this, *ttype);
+#endif
 
 	switch (product->Fetch_RTTI()) {
 		case RTTI_UNIT:
@@ -5083,6 +5093,9 @@ void HouseClass::Tracking_Active_Remove(TechnoClass * techno, bool keeptiberium)
 					CountWarfactories--;
 				}
 				RecalcPower = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				AresIncome::Remove(*this, *bptr, keeptiberium);
+#else
 				Capacity -= bptr->Class->Capacity;
 				if (keeptiberium) {
 					int slot = bptr->Storage.First_Used_Slot();
@@ -5094,6 +5107,7 @@ void HouseClass::Tracking_Active_Remove(TechnoClass * techno, bool keeptiberium)
 				} else {
 					Tiberium -= bptr->Storage;
 				}
+#endif
 			}
 			break;
 
@@ -5155,8 +5169,12 @@ void HouseClass::Tracking_Active_Add(TechnoClass * techno, bool ownerchange)
 					CountWarfactories++;
 				}
 				Adjust_Drain(bptr->Power_Drain());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				AresIncome::Register(*this, *bptr);
+#else
 				Capacity += bptr->Class->Capacity;
 				Tiberium += bptr->Storage;
+#endif
 			}
 			break;
 
@@ -5208,6 +5226,12 @@ HouseClass * HouseClass::FindByCountryIndex(int index)
 void HouseClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(static_cast<int>(PermanentPlans));
+	crc(static_cast<int>(StolenTechs));
+	crc(ReversedTypes.Count());
+	for (int i = 0; i < ReversedTypes.Count(); ++i) crc(static_cast<int>(ReversedTypes[i]));
+#endif
 	crc(Difficulty);
 	crc(Class->House);
 	crc(FirepowerBias);
@@ -5236,6 +5260,11 @@ void HouseClass::Compute_CRC(CRCEngine & crc) const
 	crc(CurAircraft);
 	crc((int)Credits);
 	crc((int)Capacity);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(StorageRefineries);
+	crc(StorageSpace ? StorageSpace->ID : 0);
+	crc(StorageSupply ? StorageSupply->ID : 0);
+#endif
 	crc(AircraftFactories);
 	crc(InfantryFactories);
 	crc(UnitFactories);
@@ -5266,6 +5295,9 @@ HRESULT STDMETHODCALLTYPE HouseClass::Load(IStream * stream)
 	SecretLabs.Clear();
 	PsychicDetectionBuildings.Clear();
 	FactoryPlants.Clear();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ReversedTypes.Clear();
+#endif
 
 	for (index = StartingUnits.Count() - 1; index >= 0; index--) {
 		delete StartingUnits[index];
@@ -5301,6 +5333,9 @@ HRESULT STDMETHODCALLTYPE HouseClass::Load(IStream * stream)
 		AUQuantity.Load(stream);
 		AIQuantity.Load(stream);
 		AAQuantity.Load(stream);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (FAILED(result = ReversedTypes.Load(stream))) return result;
+#endif
 
 		PBQuantity.Load(stream);
 		PUQuantity.Load(stream);
@@ -5309,6 +5344,10 @@ HRESULT STDMETHODCALLTYPE HouseClass::Load(IStream * stream)
 
 		Swizzle_Pointer(&Class);
 		Swizzle_Pointer(&InfantryFactory);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&StorageSpace);
+		Swizzle_Pointer(&StorageSupply);
+#endif
 		Swizzle_Pointer(&UnitFactory);
 		Swizzle_Pointer(&AircraftFactory);
 		Swizzle_Pointer(&Primary_ForShips);
@@ -5662,6 +5701,9 @@ HRESULT STDMETHODCALLTYPE HouseClass::Save(IStream * stream, BOOL cleardirty)
 		AUQuantity.Save(stream);
 		AIQuantity.Save(stream);
 		AAQuantity.Save(stream);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (FAILED(result = ReversedTypes.Save(stream))) return result;
+#endif
 
 		PBQuantity.Save(stream);
 		PUQuantity.Save(stream);
@@ -6152,13 +6194,17 @@ UnitTypeClass const * HouseClass::Get_First_Ownable(DynamicVectorClass<UnitTypeC
 // FUNCTION: GAMEMD 0x00505360
 bool HouseClass::AI_Has_Prerequisites(TechnoTypeClass const * type, DynamicVectorClass<BuildingTypeClass const *> & owned, int ownedcount) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!type || !AresRequirements::Allowed(*this, *type)) return false;
+	if (AresRequirements::Reversed(*this, *type)) return true;
+	for (int i = 0; i < type->PrerequisiteOverride.Count(); ++i)
+		if (AresRequirements::Owns(*this, type->PrerequisiteOverride[i])) return true;
+	return AresRequirements::FactoryAllowed(*this, *type) &&
+		AresRequirements::Satisfied(*this, *type, &owned, ownedcount);
+#else
 	for (int i = 0; i < type->Prerequisite.Count(); i++) {
 		int pre = type->Prerequisite[i];
 		if (pre >= 0) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (pre >= BuildingTypes.Count() || BuildingTypes[pre] == NULL) return false;
-			if (BuildingTypes[pre]->PowersUpBuilding[0] && Has_Building_Prerequisite(pre)) continue;
-#endif
 			bool found = false;
 			for (int j = 0; j < ownedcount; j++) {
 				if (owned[j] == BuildingTypes[pre]) {
@@ -6180,18 +6226,9 @@ bool HouseClass::AI_Has_Prerequisites(TechnoTypeClass const * type, DynamicVecto
 				case -6: group = &Rule->BuildRefinery; break;
 				default: break;
 			}
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (group == NULL) return false;
-#endif
 			bool found = false;
 			for (int k = 0; k < group->Count(); k++) {
 				BuildingTypeClass const * entry = group->GetItem(k);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (entry != NULL && entry->PowersUpBuilding[0] && Has_Building_Prerequisite(entry->HeapID)) {
-					found = true;
-					break;
-				}
-#endif
 				for (int j = 0; j < ownedcount; j++) {
 					if (owned[j] == entry) {
 						found = true;
@@ -6208,6 +6245,7 @@ bool HouseClass::AI_Has_Prerequisites(TechnoTypeClass const * type, DynamicVecto
 		}
 	}
 	return(true);
+#endif
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -6517,7 +6555,11 @@ Cell HouseClass::Where_To_Place_Building(BuildingTypeClass *buildingtype, int (*
 	for (i = 0; i < Base.InnerCells.Count(); i++) {
 		Cell cell = Base.InnerCells[i];
 		int score;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!buildingtype->FactoryRules.PrefersCenter(buildingtype->IsCloakGenerator)) {
+#else
 		if (!buildingtype->IsCloakGenerator) {
+#endif
 			score = func(*this, cell, i, context);
 		} else {
 			score = i + 1000 * (FUN_0050DF30() - Coord(cell)).Length();

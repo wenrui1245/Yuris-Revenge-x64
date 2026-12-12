@@ -1,0 +1,394 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 Yuri's Revenge x64 contributors
+#include "always.h"
+#include "geometry.h"
+#include "ares_requirements.h"
+#include "building_index.h"
+#include "_rules.h"
+#include "airctype.h"
+#include "building.h"
+#include "builtype.h"
+#include "ccini.h"
+#include "crc.h"
+#include "globals.h"
+#include "house.h"
+#include "houstype.h"
+#include "infatype.h"
+#include "rules.h"
+#include "scenario.h"
+#include "unittype.h"
+#include "vox.h"
+#include <climits>
+#include <cctype>
+#include <cstdlib>
+#include <cstdio>
+#include <cstring>
+
+namespace AresRequirements {
+namespace {
+constexpr char const *Names[] = {"Power", "Factory", "Barracks", "Radar", "Tech", "Proc"};
+constexpr int End = INT_MIN, Unknown = INT_MAX;
+constexpr int Unit = 0x10000000, Infantry = 0x20000000, Aircraft = 0x30000000;
+unsigned Bit(int id) { return static_cast<unsigned>(id) < 32 ? 1u << id : 0; }
+template<class F>
+void Tokens(CCINIClass const &ini, char const *section, char const *key, F emit)
+{
+    char line[2048], *context = nullptr;
+    if (!ini.Get_String(section, key, "", line, sizeof(line))) return;
+    for (auto *s = strtok_s(line, ", \t", &context); s; s = strtok_s(nullptr, ", \t", &context)) {
+        if (_stricmp(s, "none") && _stricmp(s, "<none>")) emit(s);
+    }
+}
+template<class F>
+void Mask(CCINIClass const &ini, char const *section, char const *key, unsigned &result, F id)
+{
+    if (!ini.Is_Present(section, key)) return;
+    result = 0;
+    Tokens(ini, section, key, [&](char const *s) { result |= Bit(id(s)); });
+}
+int Technology(char const *name)
+{
+    char *end = nullptr;
+    const auto id = std::strtol(name, &end, 10);
+    return end && !*end && id >= 0 && id < 32 ? int(id) : -1;
+}
+int Theater(char const *name)
+{
+    constexpr char const *names[] = {"TEMPERATE", "SNOW", "URBAN", "DESERT", "NEWURBAN", "LUNAR"};
+    for (int i = 0; i < THEATER_COUNT; ++i) if (!_stricmp(name, names[i])) return i;
+    return -1;
+}
+
+int FindGroup(RulesClass const &rules, char const *name)
+{
+    for (int i = 0; i < 6; ++i) if (!_stricmp(name, Names[i])) return i;
+    for (int i = 6; i < rules.RequirementGroups.Count(); ++i)
+        if (!_stricmp(name, rules.RequirementGroups[i].Name)) return i;
+    return -1;
+}
+
+void List(CCINIClass const &ini, char const *section, char const *key, TypeList<int> &result)
+{
+    if (!ini.Is_Present(section, key)) return;
+    result.Clear();
+    Tokens(ini, section, key, [&](char const *name) {
+        const int group = FindGroup(*Rule, name);
+        if (group >= 0) result.Add(-1 - group);
+        else {
+            const int id = BuildingTypeClass::From_Name(name);
+            result.Add(id < 0 ? Unknown : id);
+        }
+    });
+}
+bool ActualOrPlanned(HouseClass const &owner, int id,
+    DynamicVectorClass<BuildingTypeClass const *> const *planned, int count)
+{
+    if (id < 0 || id >= BuildingTypes.Count() || !BuildingTypes[id]) return false;
+    if (!planned) return owner.Has_Building_Prerequisite(id);
+    if (BuildingTypes[id]->PowersUpBuilding[0] && owner.Has_Building_Prerequisite(id)) return true;
+    for (int i = 0; i < count; ++i) if ((*planned)[i] == BuildingTypes[id]) return true;
+    return false;
+}
+bool Test(HouseClass const &owner, int value, DynamicVectorClass<BuildingTypeClass const *> const *planned, int count)
+{
+    if (value >= 0) return ActualOrPlanned(owner, value, planned, count);
+    const int index = -(value + 1);
+    auto *group = index < Rule->RequirementGroups.Count() ? &Rule->RequirementGroups[index] : nullptr;
+    if (group) {
+        auto &data = Rule->RequirementMembers;
+        if (group->Start < 0 || group->Count < 0 || group->Start > data.Count() - group->Count) return false;
+        for (int i = 0; i < group->Count; ++i) {
+            const int member = data[group->Start + i];
+            const int id = member & 0x0fffffff;
+            switch (member & 0x70000000) {
+                case Unit: if (owner.AUQuantity.Peek(id) > 0) return true; break;
+                case Infantry: if (owner.AIQuantity.Peek(id) > 0) return true; break;
+                case Aircraft: if (owner.AAQuantity.Peek(id) > 0) return true; break;
+                case 0: if (ActualOrPlanned(owner, id, planned, count)) return true; break;
+            }
+        }
+    }
+    if (index >= 6) return false;
+    if (index == 5 && (!group || !group->OverrideAlternates) && Rule->PrerequisiteProcAlternate &&
+        owner.AUQuantity.Peek(Rule->PrerequisiteProcAlternate->HeapID) > 0) return true;
+    if (group && group->OverrideBuildings) return false;
+    TypeList<int> const *defaults[] = {&Rule->PrerequisitePower, &Rule->PrerequisiteFactory, &Rule->PrerequisiteBarracks,
+        &Rule->PrerequisiteRadar, &Rule->PrerequisiteTech, &Rule->PrerequisiteProc};
+    auto &members = *defaults[index];
+    for (int i = 0; i < members.Count(); ++i)
+        if (ActualOrPlanned(owner, members[i], planned, count)) return true;
+    if (planned && !members.Count()) {
+        TypeList<BuildingTypeClass const *> const *fallback[] = {&Rule->BuildPower, &Rule->BuildWeapons,
+            &Rule->BuildBarracks, &Rule->BuildRadar, &Rule->BuildTech, &Rule->BuildRefinery};
+        auto &types = *fallback[index];
+        for (int i = 0; i < types.Count(); ++i)
+            if (types[i] && ActualOrPlanned(owner, types[i]->HeapID, planned, count)) return true;
+    }
+    return false;
+}
+}
+
+void ReadGroups(RulesClass &rules, CCINIClass const &ini)
+{
+    constexpr char section[] = "GenericPrerequisites";
+    auto &groups = rules.RequirementGroups;
+    auto &data = rules.RequirementMembers;
+    auto define = [&](char const *key) {
+        Group group{};
+        if (!key || !*key || strlen(key) >= sizeof(group.Name)) return;
+        strcpy_s(group.Name, key);
+        groups.Add(group);
+    };
+    if (!groups.Count()) for (auto *name : Names) define(name);
+    const int count = ini.Entry_Count(section);
+    for (int n = 0; n < count; ++n) {
+        auto *key = ini.Get_Entry(section, n);
+        if (!key) continue;
+        const int index = FindGroup(rules, key);
+        // INI lookups are case-sensitive, even though group references aren't.
+        if (index < 0) define(key);
+        else strcpy_s(groups[index].Name, key);
+    }
+    TypeList<int> merged;
+    for (int i = 0; i < groups.Count(); ++i) {
+        auto &group = groups[i];
+        group.Name[sizeof(group.Name) - 1] = 0;
+        char key[112];
+        char title[sizeof(group.Name)];
+        strcpy_s(title, group.Name);
+        for (int j = 0; title[j]; ++j) {
+            auto c = static_cast<unsigned char>(title[j]);
+            title[j] = char(j ? std::tolower(c) : std::toupper(c));
+        }
+        sprintf_s(key, "Prerequisite%sAlternate", title);
+        const bool buildings = ini.Is_Present(section, group.Name);
+        const bool alternates = ini.Is_Present("General", key);
+        const int start = merged.Count();
+        for (int j = 0; j < group.Count; ++j) {
+            const int value = data[group.Start + j];
+            if (!(value >= Unit ? alternates : buildings)) merged.Add(value);
+        }
+        if (buildings) {
+            group.OverrideBuildings = true;
+            Tokens(ini, section, group.Name, [&](char const *name) {
+                int id = BuildingTypeClass::From_Name(name);
+                if (id >= 0) merged.Add(id);
+            });
+        }
+        if (alternates) {
+            group.OverrideAlternates = true;
+            Tokens(ini, "General", key, [&](char const *name) {
+                int id = UnitTypeClass::From_Name(name);
+                if (id >= 0) merged.Add(Unit | id);
+                else if ((id = InfantryTypeClass::From_Name(name)) >= 0) merged.Add(Infantry | id);
+                else if ((id = AircraftTypeClass::From_Name(name)) >= 0) merged.Add(Aircraft | id);
+            });
+        }
+        group.Start = start;
+        group.Count = merged.Count() - start;
+    }
+    data = merged;
+}
+
+void Config::Read(CCINIClass const &ini, TechnoTypeClass &type)
+{
+    const char *key = type.Name();
+    Mask(ini, key, "Prerequisite.RequiredTheaters", Theaters, Theater);
+    Mask(ini, key, "Prerequisite.StolenTechs", Stolen, Technology);
+    Mask(ini, key, "SpyEffect.StolenTechIndex", SpyTech, Technology);
+    Mask(ini, key, "FactoryOwners", Owners, HouseTypeClass::From_Name);
+    Mask(ini, key, "FactoryOwners.Forbidden", Forbidden, HouseTypeClass::From_Name);
+    AllPlans = ini.Get_Bool(key, "FactoryOwners.HasAllPlans", AllPlans);
+    Permanent = ini.Get_Bool(key, "FactoryOwners.Permanent", Permanent);
+    CustomSpy = ini.Get_Bool(key, "SpyEffect.Custom", CustomSpy);
+    ReverseVictims = ini.Get_Bool(key, "ReverseEngineersVictims", ReverseVictims);
+    Reversible = ini.Get_Bool(key, "CanBeReversed", Reversible);
+    UndoReverse = ini.Get_Bool(key, "SpyEffect.UndoReverseEngineer", UndoReverse);
+    char name[128];
+    if (ini.Get_String(key, "ReversedAs", "", name, sizeof(name))) {
+        int id;
+        if (!_stricmp(name, "none") || !_stricmp(name, "<none>")) ReversedAs = nullptr;
+        else if ((id = InfantryTypeClass::From_Name(name)) >= 0) ReversedAs = InfantryTypes[id];
+        else if ((id = UnitTypeClass::From_Name(name)) >= 0) ReversedAs = UnitTypes[id];
+        else if ((id = BuildingTypeClass::From_Name(name)) >= 0) ReversedAs = BuildingTypes[id];
+        else if ((id = AircraftTypeClass::From_Name(name)) >= 0) ReversedAs = AircraftTypes[id];
+    }
+    List(ini, key, "Prerequisite.Negative", Negative);
+    List(ini, key, "PrerequisiteOverride", type.PrerequisiteOverride);
+    List(ini, key, "Prerequisite", type.Prerequisite);
+    List(ini, key, "Prerequisite.List0", type.Prerequisite);
+
+    // Each INT_MIN ends one conjunction, including a deliberately empty one.
+    int previous = 0;
+    for (int i = 0; i < Alternatives.Count(); ++i) if (Alternatives[i] == End) ++previous;
+    const int requested = ini.Get_Int(key, "Prerequisite.Lists", previous);
+    if (requested <= 0) { Alternatives.Clear(); return; }
+    TypeList<int> merged;
+    int cursor = 0;
+    // More lists than declared keys imply an empty (satisfied) list. No need to allocate arbitrary padding.
+    const int bound = previous + ini.Entry_Count(key) + 1;
+    for (int index = 1; index <= requested && index <= bound; ++index) {
+        char entry[64];
+        sprintf_s(entry, "Prerequisite.List%d", index);
+        const bool override = ini.Is_Present(key, entry);
+        if (override) {
+            TypeList<int> list;
+            List(ini, key, entry, list);
+            for (int i = 0; i < list.Count(); ++i) merged.Add(list[i]);
+        }
+        while (cursor < Alternatives.Count()) {
+            const int item = Alternatives[cursor++];
+            if (item == End) break;
+            if (!override) merged.Add(item);
+        }
+        merged.Add(End);
+    }
+    Alternatives = merged;
+}
+
+void Config::CRC(CRCEngine &crc) const
+{
+    crc(int(Theaters)); crc(int(Stolen)); crc(int(Owners)); crc(int(Forbidden)); crc(int(SpyTech));
+    crc(AllPlans); crc(Permanent); crc(CustomSpy);
+    crc(ReverseVictims); crc(Reversible); crc(UndoReverse);
+    crc(ReversedAs ? int(ReversedAs->Fetch_RTTI()) : -1);
+    crc(ReversedAs ? ReversedAs->Fetch_Heap_ID() : -1);
+    crc(Negative.Count()); crc(Alternatives.Count());
+    for (int i = 0; i < Negative.Count(); ++i) crc(Negative[i]);
+    for (int i = 0; i < Alternatives.Count(); ++i) crc(Alternatives[i]);
+}
+
+bool Owns(HouseClass const &owner, int value) { return Test(owner, value, nullptr, 0); }
+
+bool Allowed(HouseClass const &owner, TechnoTypeClass const &type)
+{
+    const auto &cfg = type.Requirements;
+    if (cfg.Theaters != ~0u && (!Scen || !(cfg.Theaters & Bit(Scen->Theater)))) return false;
+    if ((cfg.Stolen & owner.StolenTechs) != cfg.Stolen && !Reversed(owner, type)) return false;
+    for (int i = 0; i < cfg.Negative.Count(); ++i) if (Owns(owner, cfg.Negative[i])) return false;
+    return true;
+}
+
+bool Satisfied(HouseClass const &owner, TechnoTypeClass const &type,
+    DynamicVectorClass<BuildingTypeClass const *> const *planned, int count)
+{
+    if (planned && (count < 0 || count > planned->Count())) return false;
+    const auto &primary = type.Prerequisite;
+    bool ok = true;
+    for (int i = 0; i < primary.Count(); ++i)
+        if (!Test(owner, primary[i], planned, count)) { ok = false; break; }
+    if (ok) return true;
+    const auto &extra = type.Requirements.Alternatives;
+    ok = true;
+    for (int i = 0; i < extra.Count(); ++i) {
+        if (extra[i] == End) {
+            if (ok) return true;
+            ok = true;
+        } else if (ok) ok = Test(owner, extra[i], planned, count);
+    }
+    return false;
+}
+
+// Four independent type registries share a sparse, house-local bit vector.
+static int ReverseKey(TechnoTypeClass const &type)
+{
+    const int id = type.Fetch_Heap_ID();
+    if (id < 0 || id >= INT_MAX / 4) return -1;
+    switch (type.Fetch_RTTI()) {
+        case RTTI_INFANTRYTYPE: return 4 * id;
+        case RTTI_UNITTYPE: return 4 * id + 1;
+        case RTTI_AIRCRAFTTYPE: return 4 * id + 2;
+        case RTTI_BUILDINGTYPE: return 4 * id + 3;
+        default: return -1;
+    }
+}
+
+bool Reversed(HouseClass const &owner, TechnoTypeClass const &type)
+{
+    if (!owner.ReversedTypes.Count()) return false;
+    const int key = ReverseKey(type);
+    return key >= 0 && key / 32 < owner.ReversedTypes.Count() && (owner.ReversedTypes[key / 32] & Bit(key & 31));
+}
+
+bool Reverse(BuildingClass const &building, TechnoTypeClass const &victim)
+{
+    const auto kind = victim.Fetch_RTTI();
+    if (!building.House || !building.Class || !building.Class->Grinding ||
+        !building.Class->Requirements.ReverseVictims || !victim.Requirements.Reversible ||
+        (kind != RTTI_UNITTYPE && kind != RTTI_INFANTRYTYPE)) return false;
+    auto &owner = *building.House;
+    const auto &target = victim.Requirements.ReversedAs ? *victim.Requirements.ReversedAs : victim;
+    const int key = ReverseKey(target);
+    if (key < 0 || Reversed(owner, target)) return false;
+    auto &bits = owner.ReversedTypes;
+    if (bits.Length() <= key / 32 && !bits.Resize(key / 32 + 1)) return false;
+    while (bits.Count() <= key / 32) if (!bits.Add(0u)) return false;
+    bits[key / 32] |= Bit(key & 31);
+    owner.Production_Status_Changed();
+    if (owner.Is_Player_Control()) {
+        VoxClass::Play(kind == RTTI_UNITTYPE ? "EVA_ReverseEngineeredVehicle" : "EVA_ReverseEngineeredInfantry", -1, -1);
+        VoxClass::Play("EVA_NewTechnologyAcquired", -1, -1);
+    }
+    return true;
+}
+
+void Undo(HouseClass &owner)
+{
+    if (!owner.ReversedTypes.Count()) return;
+    owner.ReversedTypes.Clear();
+    owner.Production_Status_Changed();
+    if (owner.Is_Player_Control()) VoxClass::Play("EVA_TechnologyStolen", -1, -1);
+}
+
+unsigned NativePlans(HouseTypeClass const *country)
+{
+    if (!country) return 0;
+    const int parent = country->ParentCountry.Buffer[0] ? HouseTypeClass::From_Name(country->ParentCountry) : -1;
+    return Bit(parent >= 0 ? parent : int(country->House));
+}
+
+Provider Source(BuildingClass const &building, int slot)
+{
+    const bool all = building.Class->Requirements.AllPlans;
+    if (!all && slot < 0) return {};
+    auto *owner = building.InitialOwner;
+    if (!owner || !owner->Class || !Bit(owner->Class->House)) return {};
+    return {int(owner->Class->House), all};
+}
+
+void OwnerPlans::Adjust(Provider source, int slot, bool add)
+{
+    auto change = [&](int category) {
+        auto &count = Sources[category][source.Country];
+        const unsigned bit = Bit(source.Country);
+        if (add) { if (!count++) Masks[category] |= bit; }
+        else if (count && !--count) Masks[category] &= ~bit;
+    };
+    if (source.All) change(8);
+    else if (slot >= 0) change(slot);
+}
+
+void Capture(BuildingClass const &building, HouseClass &owner)
+{
+    if (!building.InitialOwner || !building.InitialOwner->Class) return;
+    bool permanent = building.Class->Requirements.Permanent;
+    for (int i = 0; !permanent && i < building.UpgradeLevel && i < BUILDING_UPGRADE_MAX; ++i)
+        if (building.Upgrades[i]) permanent = building.Upgrades[i]->Requirements.Permanent;
+    if (permanent) {
+        owner.PermanentPlans |= Bit(building.InitialOwner->Class->House);
+        owner.Production_Status_Changed();
+    }
+}
+
+bool FactoryAllowed(HouseClass const &owner, TechnoTypeClass const &type)
+{
+    const auto &cfg = type.Requirements;
+    if (!(cfg.Owners | cfg.Forbidden)) return true;
+    const auto kind = type.Fetch_RTTI();
+    if (kind == RTTI_BUILDINGTYPE && !owner.Is_Human_Player()) return true;
+    const unsigned allowed = (cfg.Owners ? cfg.Owners : ~0u) & ~cfg.Forbidden;
+    if (allowed & owner.PermanentPlans) return true;
+    return (allowed & (BuildingIndex::FactoryCountries(&owner, kind, false) |
+                       BuildingIndex::FactoryCountries(&owner, kind, true))) != 0;
+}
+}

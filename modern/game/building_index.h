@@ -18,7 +18,9 @@ void Remove(BuildingClass const* building);
 void Forget(HouseClass const* owner);
 void Clear();
 void Rebuild();
+unsigned FactoryCountries(HouseClass const* owner, RTTIType type, bool naval);
 bool HasUpgrade(HouseClass const* owner, int type);
+Candidate NextProvider(HouseClass const* owner, bool academy, std::uint64_t after);
 std::uint64_t LastToken();
 Candidate NextFactory(HouseClass const* owner, RTTIType type, bool naval, std::uint64_t after);
 }

@@ -7,6 +7,9 @@
 #include "builtype.h"
 #include "rect.h"
 #include "techno.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_income.h"
+#endif
 
 #include "banim.hh"
 #include "bstate.hh"
@@ -109,6 +112,10 @@ class BuildingClass : public TechnoClass
 		bool IsToRepair;
 		bool HasEngineer;
 		CDTimerClass<FrameTimerClass> CashProductionTimer;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AresIncome::Stock Stock;
+		AresIncome::Cash Cash;
+#endif
 		bool IsAllowedToSell;
 		bool IsReadyToCommence;
 		bool IsWrenchVisible;

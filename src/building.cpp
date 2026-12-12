@@ -298,6 +298,10 @@ BuildingClass::BuildingClass(BuildingTypeClass const * type, HouseClass * house)
 	IsToRepair(false),
 	HasEngineer(false),
 	CashProductionTimer(0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Stock{},
+	Cash{},
+#endif
 	IsAllowedToSell(true),
 	IsReadyToCommence(false),
 	IsWrenchVisible(false),
@@ -697,6 +701,9 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 }
 
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+Point2D Simple_Text_Print_Wide(wchar_t const *, Surface *, Rect const *, Point2D const *, unsigned, unsigned, TextPrintType, int);
+#endif
 // FUNCTION: GAMEMD 0x0043CEA0
 bool BuildingClass::Render(Rect & rect, bool forced, bool extras_only) const
 {
@@ -718,6 +725,20 @@ bool BuildingClass::Render(Rect & rect, bool forced, bool extras_only) const
 			if (extras_only) {
 				if (!IsFogged) {
 					((BuildingClass *)this)->Draw_Extras(point, rect);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (Cash.Shown && (House == PlayerPtr || Session.MultiplayerObserver)) {
+						const int age = Frame - Cash.Since;
+						if (age >= 0 && age < 30) {
+							wchar_t text[32];
+							const bool gain = Cash.Shown > 0;
+							const auto value = static_cast<long long>(Cash.Shown);
+							swprintf_s(text, L"%lc$%lld", gain ? L'+' : L'-', gain ? value : -value);
+							Point2D pos = point - Point2D(0, Class->ZHeight * 12 + 8 + age / 2);
+							const auto color = DSurface::Build_Hicolor_Pixel(gain ? RGBClass(0, 255, 0) : RGBClass(255, 0, 0));
+							Simple_Text_Print_Wide(text, LogicalSurface, &rect, &pos, color, 0, (TextPrintType)0x149, 1);
+						}
+					}
+#endif
 				}
 			} else {
 				Draw_It(point, rect);
@@ -1561,13 +1582,13 @@ void BuildingClass::AI(void)
 
 	if (!IsBeingWarpedOut() && !IsWarpingIn()) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (Class->ProduceCashDelay > 0 && CashProductionTimer == 0) {
+		if (Class->ProduceCashDelay > 0 || Cash.Next || Cash.Pending || Cash.Shown) AresIncome::Tick(*this);
 #else
 		if (CashProductionTimer == 1) {
 			CashProductionTimer = 0;
-#endif
 			Produce_Cash();
 		}
+#endif
 
 		if (Airstrike != NULL && Airstrike->Target == this) {
 			Mark(MARK_CHANGE);
@@ -1628,8 +1649,15 @@ void BuildingClass::AI(void)
 			if (BState != QueueBState) {
 				BState = QueueBState;
 				BuildingTypeClass::AnimControlType const * ctrl = &Class->Anims[BState];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (BState == BSTATE_CONSTRUCTION) {
+					Animation.Set_Rate(Class->FactoryRules.FrameDelay(ctrl->Count, Get_Mission() == MISSION_DECONSTRUCTION, Rule->BuildupTime));
+				} else if (BState == BSTATE_IDLE) {
+					Animation.Set_Rate(Options.Normalize_Delay(ctrl->Rate));
+#else
 				if (BState == BSTATE_CONSTRUCTION || BState == BSTATE_IDLE) {
 					Animation.Set_Rate(Options.Normalize_Delay(ctrl->Rate));
+#endif
 				} else {
 					Animation.Set_Rate(ctrl->Rate);
 				}
@@ -1840,6 +1868,10 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 				}
 				building->Upgrades[building->UpgradeLevel - 1] = Class;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				AresIncome::Install(*building, building->UpgradeLevel - 1);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (Class->Requirements.Permanent && building->House) AresRequirements::Capture(*building, *building->House);
 				BuildingIndex::Synchronize(building);
 #endif
 				House->AISupers();
@@ -1891,8 +1923,13 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 			}
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Class->FactoryRules.ExtendsBase((Class->UndeploysInto == NULL || !Class->ResourceGatherer) && !IsStrange())) {
+			Reserve_Base_Area();
+#else
 		if ((Class->UndeploysInto == NULL || !Class->ResourceGatherer) && !IsStrange()) {
 			Reserve_Base_Area();
+#endif
 		}
 
 		int width = Class->Width();
@@ -2104,6 +2141,9 @@ void BuildingClass::Do_Destruction(TechnoClass * last_contact, TechnoClass * sou
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AresIncome::DestroyStock(*this);
+#else
 	while (Storage.Get_Total_Amount() >= 1.0f) {
 		int slot = Storage.First_Used_Slot();
 		Storage.Decrease_Amount(1.0f, slot);
@@ -2111,6 +2151,7 @@ void BuildingClass::Do_Destruction(TechnoClass * last_contact, TechnoClass * sou
 		Coord coord = Coord_Scatter(PositionCoord, Random_Pick(CELL_LEPTON, 3 * CELL_LEPTON), true);
 		Map[coord].Place_Tiberium((TiberiumType)slot, 1);
 	}
+#endif
 
 	int shakes = Class->Cost_Of(House) / Rule->ShakeScreen;
 	if (shakes > 0) {
@@ -2402,6 +2443,9 @@ void BuildingClass::Init(void)
 	if (Class != NULL && Class->SecretLab) {
 		DAT_008B41E0.Add(this);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class && House) AresFactories::Promote(*this, *Class);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00442D90
@@ -2736,8 +2780,13 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 				return(1);
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!Class->IsHospital && !Class->IsArmory && !AresFactories::IsCloner(*Class)) {
+				House->Update_Production_Mode(base->Fetch_RTTI());
+#else
 			if (!Class->IsHospital && !Class->IsArmory) {
 				House->Update_Production_Mode(base->Fetch_RTTI());
+#endif
 
 				if (base->Fetch_RTTI() == RTTI_UNIT) {
 					House->BuildUnit = UNIT_NONE;
@@ -2812,6 +2861,7 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 							BuildingClass * bldg = candidate.Building;
 							if (bldg != this && bldg->House == House && bldg->IsActive && !bldg->IsInLimbo &&
 								bldg->IsOn && bldg->Strength > 0 && bldg->Get_Mission() == MISSION_GUARD &&
+								AresFactories::Allows(*bldg->Class, *base->Techno_Type_Class()) &&
 								bldg->MissionQueue != MISSION_DECONSTRUCTION && bldg->MissionQueue != MISSION_CONSTRUCTION && !bldg->Factory) {
 								FactoryClass * temp = Factory;
 								bldg->Factory = temp;
@@ -2861,6 +2911,9 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 						return(0);
 					}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					// Normal production creates clones only after successful placement, in Just_Built.
+#else
 					if (Class->ToBuild == RTTI_INFANTRYTYPE && !Class->Cloning) {
 						TechnoTypeClass const * ttype = base->Techno_Type_Class();
 						for (int i = 0; i < House->CloningVats.Count(); i++) {
@@ -2869,6 +2922,7 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 							vat->Exit_Object(clone, CELL_NONE);
 						}
 					}
+#endif
 
 					Coord exitcellcoord(cell);
 					Dir256 dir = ::Direction(Center_Coord(), exitcellcoord).As_Dir256();
@@ -3244,8 +3298,13 @@ bool BuildingClass::Limbo(void)
 			if (Class->DetectDisguise) {
 				DisguiseDetectorDeactivate(CELL_NONE);
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Class->FactoryRules.ExtendsBase((Class->UndeploysInto == NULL || !Class->ResourceGatherer) && !IsStrange())) {
+				Release_Base_Area();
+#else
 			if ((Class->UndeploysInto == NULL || !Class->ResourceGatherer) && !IsStrange()) {
 				Release_Base_Area();
+#endif
 			}
 		}
 
@@ -3848,6 +3907,10 @@ void BuildingClass::Begin_Mode(BStateType bstate)
 		}
 
 		int rate = ctrl->Rate;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (bstate == BSTATE_CONSTRUCTION)
+			rate = Class->FactoryRules.FrameDelay(ctrl->Count, Get_Mission() == MISSION_DECONSTRUCTION, Rule->BuildupTime);
+#endif
 		if (Class->Normalized && bstate != BSTATE_CONSTRUCTION) {
 			rate = Options.Normalize_Delay(rate);
 		}
@@ -4041,18 +4104,17 @@ bool BuildingClass::Captured(HouseClass * newowner, bool announce)
 		if (Class->IsCloakGenerator) {
 			newowner->HasCloakGenerator = true;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AresIncome::Capture(*this, *newowner);
+#else
 		if (House->Class->IsMultiplayPassive) {
 			int startup_cash = Class->ProduceCashStartup;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (startup_cash) newowner->Refund_Money(startup_cash);
-			CashProductionTimer = Class->ProduceCashDelay;
-#else
 			if (startup_cash) {
 				newowner->Refund_Money(startup_cash);
 				CashProductionTimer = Class->ProduceCashDelay;
 			}
-#endif
 		}
+#endif
 		if (SpiedBy & (1 << newowner->Class->House)) {
 			SpiedBy -= (1 << newowner->Class->House);
 			if (Class->IsRadar) {
@@ -4184,6 +4246,9 @@ bool BuildingClass::Captured(HouseClass * newowner, bool announce)
 		}
 		vt_entry_48C(false, false, false, NULL);
 		BASECLASS::Captured(newowner);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AresRequirements::Capture(*this, *newowner);
+#endif
 		if (Class->IsCloakGenerator && IsPowerOnline()) {
 			Enable_Cloak_Generator();
 		}
@@ -4716,6 +4781,10 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 				RegisterDestruction(NULL);
 				if (LightSource != NULL) LightSource->Disable(false);
 				House->Refund_Money(Refund_Amount());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				AresIncome::Remove(*House, *this, true);
+				Limbo();
+#else
 				Limbo();
 				StorageClass * storage = &Storage;
 				int slot = storage->First_Used_Slot();
@@ -4724,6 +4793,7 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 					House->Give_Tiberium(amount, slot);
 					slot = storage->First_Used_Slot();
 				}
+#endif
 				Delete_Me();
 				if (Class->IsCloakGenerator) {
 					Disable_Cloak_Generator();
@@ -5549,6 +5619,9 @@ int BuildingClass::Pip_Count(void) const
 			if (Class->IsWeeder) {
 				return(int(Class->Max_Pips() * House->Weed_Fraction()));
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (AresIncome::CanStore(*Class)) return BASECLASS::Pip_Count();
+#endif
 			return(0);
 	}
 	return(BASECLASS::Pip_Count());
@@ -5972,6 +6045,9 @@ void BuildingClass::Detach(AbstractClass const * target, bool all)
 #endif
 	for (int j = 0; j < BUILDING_UPGRADE_MAX; j++) {
 		if (Upgrades[j] == target) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			AresIncome::Uninstall(*this, j);
+#endif
 			Upgrades[j] = NULL;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			changed_upgrades = true;
@@ -6515,6 +6591,9 @@ void BuildingClass::Factory_AI(void)
 				}
 #endif
 				TechnoTypeClass const * techno = House->Suggest_New_Object(Class->ToBuild, false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (techno && !AresFactories::Allows(*Class, *techno)) return;
+#endif
 				if (techno != NULL) {
 					if (techno->Fetch_RTTI() == RTTI_UNITTYPE) {
 						if (Class->Naval) {
@@ -6837,8 +6916,15 @@ void BuildingClass::Animation_AI(void)
 
 	if (toloop) {
 		BuildingTypeClass::AnimControlType const * ctrl = Fetch_Anim_Control();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (BState == BSTATE_CONSTRUCTION) {
+			Animation.Set_Rate(Class->FactoryRules.FrameDelay(ctrl->Count, Get_Mission() == MISSION_DECONSTRUCTION, Rule->BuildupTime));
+		} else if (BState == BSTATE_IDLE) {
+			Animation.Set_Rate(Options.Normalize_Delay(ctrl->Rate));
+#else
 		if (BState == BSTATE_CONSTRUCTION || BState == BSTATE_IDLE) {
 			Animation.Set_Rate(Options.Normalize_Delay(ctrl->Rate));
+#endif
 		} else {
 			Animation.Set_Rate(ctrl->Rate);
 		}
@@ -6936,6 +7022,10 @@ bool BuildingClass::Remove_Upgrade(void)
 
 	if (Upgrades[UpgradeLevel-1] != NULL && Upgrades[UpgradeLevel-1]->IsTurretEquipped) {
 		End_Anim(BANIM_TURRET);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Cash.Next = 0;
+		Cash.Due[0] = Cash.Due[1] = Cash.Due[2] = 0;
+#endif
 		Upgrades[UpgradeLevel-1] = NULL;
 		UpgradeLevel = 0;
 		TurretIndex = -1;
@@ -6948,6 +7038,9 @@ bool BuildingClass::Remove_Upgrade(void)
 
 	End_Anim((BAnimType)(UpgradeLevel-1));
 	Upgrades[--UpgradeLevel] = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AresIncome::Uninstall(*this, UpgradeLevel);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	BuildingIndex::Synchronize(this);
 #endif
@@ -7923,6 +8016,12 @@ HRESULT STDMETHODCALLTYPE BuildingClass::Load(IStream * stream)
 		Swizzle_Pointer(&Class);
 		Swizzle_Pointer(&Factory);
 		Swizzle_Pointer(&WhomToRepay);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&Stock.Space.Prev);
+		Swizzle_Pointer(&Stock.Space.Next);
+		Swizzle_Pointer(&Stock.Supply.Prev);
+		Swizzle_Pointer(&Stock.Supply.Next);
+#endif
 		Swizzle_Pointer(&AnimToTrack);
 		Swizzle_Pointer(&PsiWarnAnim);
 		Swizzle_Pointer(&BuildingLight);
@@ -8043,6 +8142,15 @@ void BuildingClass::Compute_CRC(CRCEngine & crc) const
 	BASECLASS::Compute_CRC(crc);
 	crc((int)CountDown);
 	crc((int)CashProductionTimer);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(Cash.Next);
+	crc(Cash.Due[0]); crc(Cash.Due[1]); crc(Cash.Due[2]);
+	crc(Stock.Registered);
+	crc(Stock.Space.Next ? Stock.Space.Next->ID : 0);
+	crc(Stock.Supply.Next ? Stock.Supply.Next->ID : 0);
+	crc(Storage.Get_Amount(0)); crc(Storage.Get_Amount(1));
+	crc(Storage.Get_Amount(2)); crc(Storage.Get_Amount(3));
+#endif
 	crc(BState);
 	crc(QueueBState);
 	crc(WhoLastHurtMe);
@@ -8599,7 +8707,11 @@ void BuildingClass::Assign_Destination(AbstractClass * target, bool immediate)
 // FUNCTION: GAMEMD 0x00455DA0
 bool BuildingClass::Is_Move_Override(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->ToBuild != RTTI_UNITTYPE && Class->ToBuild != RTTI_INFANTRYTYPE && !AresFactories::IsCloner(*Class) && !Class->IsCanUnitRepair) {
+#else
 	if (Class->ToBuild != RTTI_UNITTYPE && Class->ToBuild != RTTI_INFANTRYTYPE && !Class->Cloning && !Class->IsCanUnitRepair) {
+#endif
 		return(false);
 	}
 	return(true);
@@ -8706,11 +8818,18 @@ void BuildingClass::Release_Base_Area(void)
 		for (y = top_left.Y - spacing; y < top_left.Y + height + spacing * 2; y++) {
 			BuildingClass * building = Map[Cell(x, y)].Cell_Building();
 			if (building != NULL && building != this) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (building->Class->FactoryRules.ExtendsBase(
+					(!building->Class->UndeploysInto || !building->Class->ResourceGatherer) && !building->IsStrange())) {
+					building->Reserve_Base_Area(true);
+				}
+#else
 				if (building->Class->UndeploysInto == NULL || !building->Class->ResourceGatherer) {
 					if (!building->IsStrange()) {
 						building->Reserve_Base_Area(true);
 					}
 				}
+#endif
 			}
 		}
 	}
@@ -8942,6 +9061,12 @@ void BuildingClass::Infiltrate(HouseClass * house)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (house == NULL || House->Is_Ally(house)) return;
+	if (Class->Requirements.CustomSpy) {
+		house->StolenTechs |= Class->Requirements.SpyTech;
+		if (Class->Requirements.UndoReverse) AresRequirements::Undo(*House);
+		house->Production_Status_Changed();
+		return;
+	}
 #endif
 	bool announce = false;
 	if (House != house) {

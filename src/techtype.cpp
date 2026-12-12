@@ -266,6 +266,9 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	RefinerySmokeOffsetFour(0, 0, 0),
 	ShadowIndex(0),
 	Capacity(0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	TiberiumSpill(false),
+#endif
 	TurretNotExportedOnGround(false),
 	Gunner(false),
 	HasTurretTooltips(false),
@@ -428,6 +431,9 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 // FUNCTION: GAMEMD 0x00711840
 TechnoTypeClass::TechnoTypeClass(NoInitClass const & x) :
 	BASECLASS(x),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ProductionRules(x),
+#endif
 	VeteranAbilities(x),
 	EliteAbilities(x),
 	DebrisTypes(x),
@@ -446,6 +452,9 @@ TechnoTypeClass::TechnoTypeClass(NoInitClass const & x) :
 	DebrisAnims(x),
 	Prerequisite(x),
 	PrerequisiteOverride(x),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Requirements(x),
+#endif
 	CameoFilename(NULL),
 	AltCameoFilename(NULL),
 	Explosion(x),
@@ -573,7 +582,11 @@ int TechnoTypeClass::Cost_Of(HouseClass * house) const
 {
 	if (house != NULL) {
 		float a = house->FUN_0050BDF0(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		float b = AresFactories::CostFactor(*this, house->FUN_0050BEB0(this));
+#else
 		float b = house->FUN_0050BEB0(this);
+#endif
 		return(Raw_Cost() * b * a);
 	}
 	return(Raw_Cost());
@@ -588,7 +601,11 @@ int TechnoTypeClass::GetRefund(HouseClass * house, bool unknown) const
 	}
 	if (house != NULL) {
 		float a = house->FUN_0050BDF0(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		float b = AresFactories::CostFactor(*this, house->FUN_0050BEB0(this));
+#else
 		float b = house->FUN_0050BEB0(this);
+#endif
 		if (Soylent != 0) {
 			return(Soylent * a);
 		}
@@ -783,6 +800,9 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		VoiceCapture = Read_Sound(ini, IniName, "VoiceCapture", VoiceCapture);
 		IsCloakStop = ini.Get_Bool(IniName, "CloakStop", IsCloakStop);
 		Capacity = ini.Get_Int(IniName, "Storage", Capacity);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		TiberiumSpill = ini.Get_Bool(IniName, "TiberiumSpill", TiberiumSpill);
+#endif
 		BuildLimit = ini.Get_Int(IniName, "BuildLimit", BuildLimit);
 		Category = ini.Get_CategoryType(IniName, "Category", Category);
 
@@ -869,8 +889,12 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		LeptonMindControlOffset = ini.Get_Int(IniName, "LeptonMindControlOffset", LeptonMindControlOffset);
 		PixelSelectionBracketDelta = ini.Get_Int(IniName, "PixelSelectionBracketDelta", PixelSelectionBracketDelta);
 		PipWrap = ini.Get_Int(IniName, "PipWrap", PipWrap);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Requirements.Read(ini, *this);
+#else
 		Prerequisite = ini.Get_BuildingType_List(ini, IniName, "Prerequisite", Prerequisite);
 		PrerequisiteOverride = ini.Get_BuildingType_List(ini, IniName, "PrerequisiteOverride", PrerequisiteOverride);
+#endif
 
 		SightRange = ini.Get_Int(IniName, "Sight", SightRange);
 		ReselectIfLimboed = ini.Get_Bool(IniName, "ReselectIfLimboed", ReselectIfLimboed);
@@ -882,6 +906,7 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		MindControlRingOffset = ini.Get_Int(IniName, "MindControlRingOffset", MindControlRingOffset);
 		BuildTimeMultiplier = ini.Get_Float(IniName, "BuildTimeMultiplier", BuildTimeMultiplier);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ProductionRules.Read(ini, *this);
 		ParachuteAnim = AresDrop::ReadChute(ini, IniName, ParachuteAnim);
 		Harvest.LongScan = ini.Get_Int(IniName, "Harvester.LongScan", Harvest.LongScan);
 		Harvest.ShortScan = ini.Get_Int(IniName, "Harvester.ShortScan", Harvest.ShortScan);
@@ -1240,11 +1265,22 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Load(IStream * stream)
 	Explosion.Clear();
 	DestroyAnim.Clear();
 	Prerequisite.Clear();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ProductionRules.BuiltAt.Words.Clear();
+	ProductionRules.ClonedAt.Words.Clear();
+#endif
 	PrerequisiteOverride.Clear();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Requirements.Negative.Clear();
+	Requirements.Alternatives.Clear();
+#endif
 	DebrisMaximums.Clear();
 
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (FAILED(result = ProductionRules.Load(stream))) return result;
+#endif
 		Swizzle_Pointer(&DeploysInto);
 		Swizzle_Pointer(&UndeploysInto);
 		Swizzle_Pointer(&PowersUnit);
@@ -1279,6 +1315,11 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Load(IStream * stream)
 		DebrisMaximums.Load(stream);
 		Prerequisite.Load(stream);
 		PrerequisiteOverride.Load(stream);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&Requirements.ReversedAs);
+		if (FAILED(result = Requirements.Negative.Load(stream)) ||
+			FAILED(result = Requirements.Alternatives.Load(stream))) return result;
+#endif
 		DamageParticleSystems.Load(stream);
 		DestroyParticleSystems.Load(stream);
 
@@ -1347,6 +1388,9 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Save(IStream *stream, BOOL cleardirty
 {
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (FAILED(result = ProductionRules.Save(stream))) return result;
+#endif
 		Dock.Save(stream);
 		DebrisTypes.Save(stream);
 		DebrisAnims.Save(stream);
@@ -1365,6 +1409,10 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Save(IStream *stream, BOOL cleardirty
 		DebrisMaximums.Save(stream);
 		Prerequisite.Save(stream);
 		PrerequisiteOverride.Save(stream);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (FAILED(result = Requirements.Negative.Save(stream)) ||
+			FAILED(result = Requirements.Alternatives.Save(stream))) return result;
+#endif
 		DamageParticleSystems.Save(stream);
 		DestroyParticleSystems.Save(stream);
 
@@ -1469,8 +1517,14 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 #endif
 	crc(Soylent);
 	crc(Level);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ProductionRules.CRC(crc);
+#endif
 	crc(Prerequisite.Count());
 	crc(PrerequisiteOverride.Count());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Requirements.CRC(crc);
+#endif
 	crc(Risk);
 	crc(Reward);
 	crc(MaxSpeed);
@@ -1487,6 +1541,9 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(DestroyAnim.Count());
 	crc(ShadowIndex);
 	crc(Capacity);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(TiberiumSpill);
+#endif
 	crc(IsTrain);
 	crc(IsDropship);
 	crc(IsToProtect);
@@ -1698,6 +1755,8 @@ bool FUN_00717AE0(VoxelLibrary * library)
 void TechnoTypeClass::Detach(AbstractClass const *target, bool all)
 {
 	BASECLASS::Detach(target, all);
+	if (all && target) ProductionRules.Detach(target);
+	if (all && target == Requirements.ReversedAs) Requirements.ReversedAs = nullptr;
 	if (all && target == ParachuteAnim) ParachuteAnim = nullptr;
 }
 #endif

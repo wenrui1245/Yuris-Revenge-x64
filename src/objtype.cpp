@@ -287,6 +287,17 @@ BuildingClass * ObjectTypeClass::Who_Can_Build_Me(bool intheory, bool needsnopow
 			(!legal || building->House->Can_Build(this, true, true) > 0) &&
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			(house->IsHuman || (building->Class->Get_Ownable() & ownable))) {
+			if (RTTI == RTTI_UNITTYPE || RTTI == RTTI_INFANTRYTYPE) {
+				auto &product = *static_cast<TechnoTypeClass const *>(this);
+				if (!AresFactories::Allows(*building->Class, product)) continue;
+				if (product.ProductionRules.BuiltAt.Any()) {
+					if (building->Class->Naval != (RTTI == RTTI_UNITTYPE && product.Naval)) continue;
+					if (intheory || (building->Get_Mission() != MISSION_UNLOAD &&
+						building->MissionQueue != MISSION_UNLOAD && building->Get_Mission() != MISSION_CONSTRUCTION &&
+						(building->Class->IsWeaponsFactory || building->HasFreeLink()))) return building;
+					continue;
+				}
+			}
 #else
 			(building->Class->Get_Ownable() & ownable)) {
 #endif

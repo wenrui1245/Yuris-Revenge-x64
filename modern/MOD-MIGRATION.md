@@ -124,6 +124,220 @@ StartInMultiplayerUnitCost=500
 - `RandomSelectionWeight` 默认 1，设为 0 可排除玩家随机抽取。`AIRandomSelectionWeight` 省略或为负时继承玩家权重。所有候选权重都为零时回退到首个多人国家。
 - 保留现有多人协议的槽位约束，候选来自注册索引 0 至 15 内的 `Multiplay=yes` 国家。仅在创建选择框和开局抽取时读取候选，使用定长临时表，避免逐帧维护排序和权重缓存。参见 Ares 3.0p1 的 `sidescountries`。
 
+## x64 生产前置条件与逆向工程
+
+依据 Ares 3.0p1 的 `new/prerequisites.html`、`new/reverseengineerlogic.html` 和 `new/buildings/spyeffects.html`。以下类型与国家名仅为示例，须先在对应类型表中注册。
+
+### 前置条件
+
+```ini
+[GenericPrerequisites]
+NAVALYARD=GAYARD,NAYARD,YAYARD
+POWER=GAPOWR,NAPOWR,YAPOWR
+
+[General]
+PrerequisiteNavalyardAlternate=MCV,ENGINEER
+
+[EXAMPLE]
+Prerequisite=NAVALYARD,POWER
+Prerequisite.Lists=1
+Prerequisite.List1=GAPILE,GATECH
+Prerequisite.Negative=GASPYSAT
+Prerequisite.RequiredTheaters=SNOW,NEWURBAN
+Prerequisite.StolenTechs=0,31
+
+[LAB]
+SpyEffect.Custom=yes
+SpyEffect.StolenTechIndex=0,31
+```
+
+- 同一列表中的各项需全部满足，任一列表满足即可。额外列表从 1 编号，`Prerequisite.List0` 会覆盖主列表。空列表恒成立，漏写主列表或声明过多列表会意外开放生产。未知建筑名无法满足该项。
+- 每个组只需满足一个成员。重定义 POWER、FACTORY、BARRACKS、RADAR、TECH 或 PROC 只替换该组的建筑成员。已装升级也可作条件。备用项接受已注册的步兵、车辆和飞机，键名中的组名仅首字母大写。分层读取时，替换建筑成员不会清掉备用项。
+- 战区默认全部允许，可填 TEMPERATE、SNOW、URBAN、DESERT、NEWURBAN 和 LUNAR。拥有任一禁止建筑会阻止生产。`PrerequisiteOverride` 不能绕过战区、禁止建筑和新式被盗科技要求。
+- 科技编号为 0 至 31，要求的编号必须全部获得。成功渗透启用自定义效果的敌方建筑后，渗透方累积该建筑授予的编号。自定义效果替代原版渗透行为，本模块只接入科技授予与逆向工程重置。
+- AI 建造规划仅检查已完成的计划前缀，已安装升级与非建筑备用项使用实际持有数。普通生产判断保留原版对 AI 正向建筑前置条件的豁免。
+
+### 国家与图纸
+
+```ini
+[EXAMPLE]
+FactoryOwners=Americans,French
+FactoryOwners.Forbidden=French
+
+[INTEL]
+FactoryOwners.HasAllPlans=yes
+
+[ANNEX]
+FactoryOwners.Permanent=yes
+```
+
+工厂按最初建造者或预置建筑最初所有者的国家计算。允许与禁止名单必须由同一个候选来源同时满足。每家自带本国图纸，有父国家时使用父国家。持有 `HasAllPlans` 建筑期间可获得其原属国全部工厂类别的图纸。占领 `Permanent` 建筑或带该标记升级的建筑可永久取得原属国图纸。AI 仅对建筑产品忽略国家名单。国家位集沿用引擎的 32 位表示。
+
+### 逆向工程
+
+```ini
+[GRINDER]
+Grinding=yes
+ReverseEngineersVictims=yes
+SpyEffect.Custom=yes
+SpyEffect.UndoReverseEngineer=yes
+
+[DONOR]
+CanBeReversed=yes
+ReversedAs=EXAMPLE
+```
+
+回收步兵或车辆时，建筑所属玩家获得被回收类型的生产权限。`CanBeReversed` 默认为 yes，`ReversedAs` 可改为另一个已注册的类型，包括建筑。首次获得时刷新生产状态并通知本地玩家。逆向工程可以跨过常规科技、国家、被盗科技及正向条件，仍检查战区、禁止建筑、生产设施类别、海陆条件和建造上限。自定义渗透可清除被渗透方的逆向记录，不清除其普通科技或永久图纸。
+
+### 生命周期、成本和测试
+
+- 规则层加载时枚举本层组名，按名称合并到稳定编号，重建组成员及替代列表。每个组名最多 63 字节，列表读取缓冲区为 2048 字节。运行期按编号取组，仅读取当前产品涉及的列表和成员，找到满足项即短路。计划中的建筑没有实有计数，因此 AI 按需在已完成的计划前缀中查找。上述检查都不扫描全图对象。
+- 复用建筑生命周期索引，按屋主、工厂类别和原属国家计数，最后一个来源失去时清位。永久图纸只需在占领或安装升级时检查本建筑最多三个升级槽。生产判断使用位掩码和现有持有量计数。
+- 逆向记录按类型类别和注册序号定位到玩家位集，首次触及高编号时扩容并清零新增字。同步校验按已使用的字数及配置列表长度计算。组、列表、科技和图纸随当前版存档保存，`ReversedAs` 通过指针恢复机制重新绑定。读取时检查组成员范围，临时图纸随建筑索引恢复。
+- `tools/test-native-ares.ps1 -Suite production` 中的 `requirements_check.inc` 覆盖玩家与 AI 条件、科技首尾位、备用组、升级授权、逆向与渗透重置、组与列表序列化。仍需实机验证侧栏刷新、回收动作及完整对局存读档。
+
+## x64 工厂、克隆、学院与建筑规则
+
+规则对照 Ares 3.0p1 的 Factories and Cloning、Academies、Factory Plant Effect、Buildup and Sell Time 和 Extending Base Space of the AI。以下节名用于演示，需替换为已注册的类型。示例只列出相关字段。
+
+### 指定生产地点
+
+```ini
+[KENN]
+Factory=InfantryType
+Factory.ExplicitOnly=yes
+
+[DOG]
+Prerequisite=KENN
+BuiltAt=KENN
+```
+
+步兵和载具可在 `BuiltAt` 中指定多个建筑类型。出厂时按所属方已有建筑的顺序，选取首个符合条件且空闲的工厂。原有生产类别、陆海区分和所属方检查仍适用。省略列表时沿用原有主工厂选择，但跳过 `Factory.ExplicitOnly=yes` 的工厂。设置专用工厂时请同时检查生产前提，`BuiltAt` 不会自动补充 `Prerequisite`。
+
+### 克隆
+
+```ini
+[COPYBAY]
+CloningFacility=yes
+WeaponsFactory=yes
+Naval=no
+
+[TRUCK]
+Cloneable=yes
+ClonedAt=COPYBAY
+ClonedAs=TRUCK2
+```
+
+- 生产成功后，同一所属方的每座可用克隆设施各尝试免费提供一份副本。出入口被堵时丢弃该副本，不退款。副本不会触发下一轮克隆。
+- 默认允许克隆。未指定 `ClonedAt` 时，步兵使用 `Cloning=yes`，载具使用 `CloningFacility=yes` 且 `Naval` 相同的建筑。显式列表会替换这两条默认规则。`Cloneable=no` 会禁止所有克隆。
+- 克隆设施不能同时配置生产类别 `Factory`。请按建筑的出口类型设置 `WeaponsFactory` 或相应兵营标记。正在建造、出售、离场、卸载或断电的设施暂不提供副本。
+- `ClonedAs` 仅支持步兵替换为步兵、载具替换为载具。省略或类型不符时使用原类型。
+
+### 学院
+
+```ini
+[SCHOOL]
+Academy.InfantryVeterancy=0.5
+Academy.AircraftVeterancy=2
+Academy.VehicleVeterancy=1.25
+Academy.BuildingVeterancy=1
+Academy.Types=DOG,TRUCK,TRUCK2,PLANE,TOWER
+Academy.Ignore=TRUCK2
+```
+
+新对象初始化时，只有 `Trainable=yes` 才能获得经验。多个学院取最高值，保留已有的更高经验。1 为老兵，2 为精英，允许小数。未指定的经验默认 0。载具先检查 `ConsideredAircraft=yes` 并使用飞机经验，其次检查 `Organic=yes` 并使用步兵经验，其余使用载具经验。`Academy.Types` 为空时适用所有类型，`Academy.Ignore` 优先排除。
+
+### 工业工厂与建筑选址
+
+```ini
+[TRUCK]
+FactoryPlant.Multiplier=0.5
+
+[SCHOOL]
+AIBaseNormal=no
+AIInnerBase=yes
+BuildupTime=0.1
+SellTime=0.05
+```
+
+- 各类可生产对象均可调节工业工厂的折扣。新价格系数为 `max(0, 1 + (原工业系数 - 1) × 倍率)`。例如原系数为 0.6，设置 0.5 后为 0.8。默认倍率 1，0 取消折扣，-1 反转折扣。按造价计算的退款同步调整，显式 `Soylent` 保留原有计算方式。
+- `AIBaseNormal` 控制 AI 是否依靠该建筑扩展基地空间。缺省时沿用引擎判断，包括可反部署的资源采集建筑例外。`AIInnerBase` 控制 AI 是否优先选择靠近基地中心的合适位置，默认跟随 `CloakGenerator`。玩家的 `BaseNormal` 不变。
+- 建造和出售动画时长按游戏分钟填写。`SellTime` 缺省时使用建筑的 `BuildupTime`，后者缺省时使用 `[General]` 的全局设置。按帧数换算为整数逻辑帧间隔，最小为 1，避免过短的时长造成跳帧。
+
+### 性能与验证
+
+工厂分流复用原有工厂选择和改道流程。INI 加载时解析列表，按类型编号生成位集，运行时每次成员判断只查一个字。加载规则和生成校验值时需分别处理配置项及其位集，以保留全部有效内容。存档保存位集并恢复克隆替换类型的引用。读档后通过已有建筑索引重建各方的设施集合。
+
+学院只在可训练对象初始化时检查所属方的学院，达到精英即停止。克隆只在步兵或载具生产成功时检查所属方的候选设施。每座建筑的经验过滤规则、出口和运行状态可能不同，单一计数无法替代逐设施判定。索引随建筑入场、离场和易主更新，克隆回调后按序号继续，避免迭代器失效。没有新增每帧全场扫描。
+
+自动测试见 [factories_check.inc](game/factories_check.inc)，由生产规则测试入口调用。实机可用两个专用工厂验证第一座忙碌时的分流，堵住克隆出口核对资金，再占领学院检查双方新生产单位的经验。建售动画和 AI 实际落点仍需在有对应素材与地图的游戏中确认。
+
+## 矿石仓储与建筑产钱
+
+对应 [Ares 原生集成计划](ARES-INTEGRATION.md) 的 3.2。配置依据为 Ares 3.0p1 的 `new/tiberium/storage.html`、`new/tiberium/spill.html` 和 `new/buildings/producecash.html`。以下为 `rulesmd.ini` 或地图中的示例，节名换成 MOD 现有类型。
+
+### 仓储和溢出
+
+```ini
+[General]
+Message.SilosNeeded=TXT:SILOSNEEDED
+
+[MYREF]
+Refinery=yes
+Refinery.UseStorage=yes
+Storage=40
+PipScale=Tiberium
+TiberiumSpill=yes
+
+[MYSILO]
+Storage=100
+PipScale=Tiberium
+TiberiumSpill=yes
+
+[MYMINER]
+Storage=20
+TiberiumSpill=yes
+```
+
+- `Refinery.UseStorage` 默认 `no`，卸矿直接入账。启用后，矿石进入所属方可用仓库，超出容量的部分丢弃。净化器奖励始终直接入账。非战役电脑玩家仍直接获得资金。能反部署的矿厂（如奴隶矿厂）和处理藤蔓的建筑不参与矿石仓储。
+- 储存建筑需要正数 `Storage`。有 `Refinery=yes` 或 `ResourceDestination=yes` 的建筑还需要 `Refinery.UseStorage=yes`，纯仓库无需此项。`PipScale=Tiberium` 按该建筑自身的库存绘制，普通矿石为黄色，宝石为蓝色。
+- 消费先扣现金，再按所属方收益倍率扣除库存，整份矿石的找零退回现金。占领时库存随建筑转移，出售时按库存折现一次，销毁时立即移除对应容量与余额。处于销毁动画中的仓库不再接收矿石。
+- 本方有启用仓储的矿厂时，容量超过 50 且剩余不足 30，或容量不超过 50 且已满（含零容量），会触发 `EVA_SilosNeeded`。提示复用原有 EVA 冷却。MOD 需要提供该事件及音频。`Message.SilosNeeded` 默认无文字，填写 CSF 标签后，地图若要隐藏提示，可改用内容为空的 CSF 标签。
+- `TiberiumSpill` 默认 `no`。启用且 `Storage` 为正时，建筑被毁会按实际库存种类逐份尝试散落。移动单位按装载比例在自身格与周围八格尝试散落第一种资源，最多为 9 份和自身容量中的较小值，空载时不生成。免疫矿车规则下跳过移动单位散落。格子是否能接收资源由地图判定。
+
+### 建筑与升级的独立收入
+
+```ini
+[AudioVisual]
+DisplayCreditsDelay=0.02
+
+[MYDERRICK]
+ProduceCashStartup=-100
+ProduceCashDelay=60
+ProduceCashAmount=20
+ProduceCashDisplay=yes
+
+[MYUPGRADE]
+ProduceCashStartup=10
+ProduceCashDelay=90
+ProduceCashAmount=35
+```
+
+`ProduceCashDelay` 使用逻辑帧，正数启用周期结算。`ProduceCashAmount` 可以为负。主体和已安装的各升级单独计时，主体没有启动金或没有周期收入也能使用升级的收入。断电等导致建筑无法运作时，跳过到期结算。移除升级会取消对应计时。
+
+安装升级时结算该升级的 `ProduceCashStartup`。占领建筑时合并主体和在场升级的启动金，向新所属方结算，并重置计时。负数最多扣至余额为零，余额不足不阻止占领或安装。`MultiplayPassive=yes` 的所属方不参与收支。
+
+`ProduceCashDisplay` 默认 `no`，只读取主体的显示开关。本方和观察者可以看见上浮的收支数字，绿色表示收入，红色表示支出。`DisplayCreditsDelay` 单位为分钟，默认 0.02，相邻显示之间合并实际收支。
+
+### 性能和存档
+
+- 每个所属方保留可用仓库与有货仓库两个表头和一个矿厂计数。每座建筑内嵌两组双向链接及登记标志。激活、离场、占领和库存状态切换只需修改相邻链接，无堆分配。每次卸货和消费只访问本次实际存取的仓库及其至多四个资源槽。一次操作跨仓时必须修改所涉及的每座建筑，才能保持各仓库的显示、转移和损失一致。逐份扣款或扫描所有建筑的开销更高。
+- 散落仅在销毁时执行。建筑每份库存需要独立的同步随机落点及地图判定，合并落点会改变结果与随机序列。移动单位最多尝试九格，耗尽可散落数量后提前停止。
+- 每座建筑的产钱状态使用八个整数，包含三个升级期限和最近到期帧。仅在安装、移除、占领或到期时检查至多三个升级槽，避免每帧重复检查各升级。维护单独的任务队列还需要处理删除、所有权转移与读档定位。显示文本使用栈缓冲区。
+- x64 存档随对象保存库存、计时和显示状态，读档时通过 Swizzle 恢复表头及相邻链接。游戏校验包含库存、索引顺序与计时数据。沿用项目存档版本检查，旧版存档不兼容。
+
+自动检查见 [income_check.inc](game/income_check.inc)。实机核对时可分别检查满仓提示、混合矿石的颜色、销毁散落、占领和出售，再叠加周期不同的两个升级，确认浮字汇总及存读档后的下一次收入。
+
 ## 存档
 
-本批修改涉及建造时间、阵营默认值和国家建筑配置。x64 存档布局更新为 `0x64000011`。请重新开局。游戏只加载格式和布局版本均与当前程序一致的存档，旧档不做转换。
+本批修改涉及国家与阵营、前置条件、生产设施、逆向工程、矿石库存和建筑收入。x64 存档布局更新为 `0x64000012`。请重新开局。游戏只加载格式和布局版本均与当前程序一致的存档，旧档不做转换。

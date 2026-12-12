@@ -700,6 +700,10 @@ RulesClass::RulesClass(void) :
 	AllyChangeAllowed(true),
 	DropZoneRadius(1024),
 	MessageDelay(0.6),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	DisplayCreditsDelay(0.02),
+	SilosNeededMessage{},
+#endif
 	SavourDelay(0.03),
 	MaxPlayers(8),
 	BaseDefenseDelay(0.25),
@@ -1298,6 +1302,9 @@ bool RulesClass::Audio_Visual_Rules(CCINIClass const & ini)
 		RandomAnimateTime = idle_action_frequency;
 		double message_delay = ini.Get_Float(AUDIOVISUAL, "MessageDelay", MessageDelay);
 		MessageDelay = message_delay;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		DisplayCreditsDelay = ini.Get_Float(AUDIOVISUAL, "DisplayCreditsDelay", DisplayCreditsDelay);
+#endif
 		double movie_time = ini.Get_Float(AUDIOVISUAL, "MovieTime", MovieTime);
 		MovieTime = movie_time;
 		IsNamed = ini.Get_Bool(AUDIOVISUAL, "NamedCivilians", IsNamed);
@@ -1577,6 +1584,9 @@ bool RulesClass::General(CCINIClass const & ini)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	char controls[128];
+	char label[sizeof(SilosNeededMessage)];
+	if (ini.Get_String("General", "Message.SilosNeeded", "", label, sizeof(label)))
+		strcpy_s(SilosNeededMessage, label);
 	AllowParallelAIQueues = ini.Get_Bool("GlobalControls", "AllowParallelAIQueues", AllowParallelAIQueues);
 	if (ini.Get_String("GlobalControls", "AllowBypassBuildLimit", "", controls, sizeof(controls))) {
 		// Keep omitted or malformed slots unchanged, including empty middle slots.
@@ -1733,7 +1743,9 @@ bool RulesClass::General(CCINIClass const & ini)
 		NodRegularPower = TGet_Class(ini, GENERAL, "NodRegularPower", NodRegularPower);
 		NodAdvancedPower = TGet_Class(ini, GENERAL, "NodAdvancedPower", NodAdvancedPower);
 		ThirdPowerPlant = TGet_Class(ini, GENERAL, "ThirdPowerPlant", ThirdPowerPlant);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		PrerequisiteProcAlternate = TGet_Class(ini, GENERAL, "PrerequisiteProcAlternate", PrerequisiteProcAlternate);
+#endif
 
 		BaseUnit = TGet_TypeList<UnitTypeClass>(ini, GENERAL, "BaseUnit", BaseUnit);
 		HarvesterUnit = TGet_TypeList<UnitTypeClass>(ini, GENERAL, "HarvesterUnit", HarvesterUnit);
@@ -2589,7 +2601,7 @@ void RulesClass::Save(IStream * stream)
 		BridgeExplosions, IceCrackSounds, AmerParaDropInf, AmerParaDropNum,
 		AllyParaDropInf, AllyParaDropNum, SovParaDropInf, SovParaDropNum,
 		YuriParaDropInf, YuriParaDropNum, AnimToInfantry, DamageFireTypes,
-		WeatherConClouds, WeatherConBolts);
+		WeatherConClouds, WeatherConBolts, RequirementGroups, RequirementMembers);
 	if (FAILED(result)) return result;
 	for (const auto &color : ColorAdd) {
 		static_assert(sizeof(color) == 3);
@@ -2748,7 +2760,7 @@ void RulesClass::Load(IStream * stream)
 		BridgeExplosions, IceCrackSounds, AmerParaDropInf, AmerParaDropNum,
 		AllyParaDropInf, AllyParaDropNum, SovParaDropInf, SovParaDropNum,
 		YuriParaDropInf, YuriParaDropNum, AnimToInfantry, DamageFireTypes,
-		WeatherConClouds, WeatherConBolts);
+		WeatherConClouds, WeatherConBolts, RequirementGroups, RequirementMembers);
 	HRESULT result = Read_Object_Image(stream, this, sizeof(*this));
 	if (FAILED(result)) return result;
 	new(this) RulesClass(NoInitClass());
@@ -2782,8 +2794,13 @@ void RulesClass::Load(IStream * stream)
 		BridgeExplosions, IceCrackSounds, AmerParaDropInf, AmerParaDropNum,
 		AllyParaDropInf, AllyParaDropNum, SovParaDropInf, SovParaDropNum,
 		YuriParaDropInf, YuriParaDropNum, AnimToInfantry, DamageFireTypes,
-		WeatherConClouds, WeatherConBolts);
+		WeatherConClouds, WeatherConBolts, RequirementGroups, RequirementMembers);
 	if (FAILED(result)) return result;
+	for (int i = 0; i < RequirementGroups.Count(); ++i) {
+		auto const &group = RequirementGroups[i];
+		if (group.Name[sizeof(group.Name) - 1] || group.Start < 0 || group.Count < 0 ||
+			group.Start > RequirementMembers.Count() - group.Count) return E_FAIL;
+	}
 	for (auto &color : ColorAdd) {
 		result = Read_Object_Image(stream, &color, sizeof(color));
 		if (FAILED(result)) return result;
@@ -3294,7 +3311,11 @@ void RulesClass::Detach(AbstractClass const * target, bool all)
 	if (target == NodRegularPower) NodRegularPower = NULL;
 	if (target == NodAdvancedPower) NodAdvancedPower = NULL;
 	if (target == ThirdPowerPlant) ThirdPowerPlant = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (target == PrerequisiteProcAlternate) PrerequisiteProcAlternate = nullptr;
+#else
 	if (target == PrerequisiteProcAlternate) ThirdPowerPlant = NULL;
+#endif
 	if (target == NukeProjectile) NukeProjectile = NULL;
 	if (target == NukeDown) NukeDown = NULL;
 	if (target == EMPulseProjectile) EMPulseProjectile = NULL;
@@ -3377,6 +3398,9 @@ void RulesClass::Detach(AbstractClass const * target, bool all)
 // FUNCTION: GAMEMD 0x00679A10
 bool RulesClass::Objects(CCINIClass & ini)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AresRequirements::ReadGroups(*this, ini);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const int plane = AircraftTypeClass::From_Name("PDPLANE");
 	DefaultDropPlane = plane >= 0 && plane < AircraftTypes.Count() ? AircraftTypes[plane] : nullptr;

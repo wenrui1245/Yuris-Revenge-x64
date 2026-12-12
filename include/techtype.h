@@ -6,7 +6,13 @@
 
 #include "_weapon.h"
 #include "objtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_factories.h"
+#endif
 #include "typelist.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_requirements.h"
+#endif
 
 #include "category.hh"
 #include "mission.hh"
@@ -219,6 +225,7 @@ class TechnoTypeClass : public ObjectTypeClass
 			int Cost;
 		} BuildTime;
 		AnimTypeClass const *ParachuteAnim;
+		AresFactories::Product ProductionRules;
 		struct HarvestSettings {
 			int LongScan, ShortScan, ScanCorrection, TooFarDistance, KickDelay;
 			int Long(int fallback) const { return LongScan >= 0 ? LongScan : fallback; }
@@ -249,6 +256,9 @@ class TechnoTypeClass : public ObjectTypeClass
 
 		TypeList<int> Prerequisite;
 		TypeList<int> PrerequisiteOverride;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AresRequirements::Config Requirements;
+#endif
 
 		int Risk;
 		int Reward;
@@ -328,6 +338,9 @@ class TechnoTypeClass : public ObjectTypeClass
 		int ShadowIndex;
 
 		int Capacity;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool TiberiumSpill;
+#endif
 
 		bool TurretNotExportedOnGround;
 		bool Gunner;

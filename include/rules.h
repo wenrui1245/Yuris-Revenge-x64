@@ -5,6 +5,9 @@
 #pragma once
 
 #include "ccini.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_requirements.h"
+#endif
 #include "face.h"
 #include "rgb.h"
 
@@ -297,6 +300,10 @@ class RulesClass
 		AnimTypeClass const * WeaponNullifyAnim;
 		AnimTypeClass const * AtmosphereEntry;
 		TypeList<int> PrerequisitePower;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		TypeList<AresRequirements::Group> RequirementGroups;
+		TypeList<int> RequirementMembers;
+#endif
 		TypeList<int> PrerequisiteFactory;
 		TypeList<int> PrerequisiteBarracks;
 		TypeList<int> PrerequisiteRadar;
@@ -720,6 +727,10 @@ class RulesClass
 		bool AllyChangeAllowed;
 		LEPTON DropZoneRadius;
 		double MessageDelay;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		double DisplayCreditsDelay;
+		char SilosNeededMessage[128];
+#endif
 		double SavourDelay;
 		int MaxPlayers;
 		double BaseDefenseDelay;

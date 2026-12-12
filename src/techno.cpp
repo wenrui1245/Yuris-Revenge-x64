@@ -86,6 +86,9 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #include "tag.h"
 #include "team.h"
 #include "techtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "tiberium.h"
+#endif
 #include "temporal.h"
 #include "tracker.h"
 #include "unit.h"
@@ -5139,6 +5142,24 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 
 	switch (result) {
 		case RESULT_DESTROYED:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Fetch_RTTI() != RTTI_BUILDING && Techno_Type_Class()->TiberiumSpill &&
+				!Scen->Special.IsHarvesterImmune && !IsInLimbo && Tiberiums.Count() &&
+				Tiberiums[0] && Tiberiums[0]->Overlay && Map.In_Local_Radar(PositionCoord)) {
+				int left = AresIncome::SpillBails(Techno_Type_Class()->Capacity, Storage.Get_Total_Amount());
+				CellClass &center = Map[PositionCoord];
+				constexpr int offsets[] = {-1, 2, 7, 1, 4, 3, 0, 5, 6};
+				for (int offset : offsets) {
+					if (left <= 0) break;
+					int amount = Random_Pick(0, 2);
+					if (!amount) continue;
+					if (amount > left) amount = left;
+					auto &cell = offset < 0 ? center : center.Adjacent_Cell(static_cast<FacingType>(offset));
+					if (&cell != &InvalidCell) cell.Place_Tiberium(static_cast<TiberiumType>(0), amount);
+					left -= amount;
+				}
+			}
+#endif
 			if (SlaveManager != NULL) {
 				SlaveManager->Killed(source);
 			}
@@ -7697,7 +7718,12 @@ void TechnoClass::Draw_Pips(Point2D const &point, Point2D const &center, Rect co
 		pip_shapes = pips2;
 	}
 	if (Fetch_RTTI() == RTTI_INFANTRY) xy = xy + Point2D(11, 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (building && Techno_Type_Class()->PipScale == PIPSCALE_TIBERIUM &&
+		!AresIncome::CanStore(*static_cast<BuildingClass const *>(this)->Class)) return;
+#else
 	if (building && Techno_Type_Class()->PipScale == PIPSCALE_TIBERIUM) return;
+#endif
 	int spawns = Techno_Type_Class()->SpawnsNumber;
 	if (spawns > 0) {
 		int docked = SpawnManager->CountDockedSpawns();
@@ -7783,6 +7809,9 @@ void TechnoClass::Draw_Pips(Point2D const &point, Point2D const &center, Rect co
 			}
 		}
 		if (Techno_Type_Class()->PipScale == PIPSCALE_TIBERIUM) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Techno_Type_Class()->Capacity <= 0) return;
+#endif
 			float gold = Storage.Get_Amount(0);
 			float gems = Storage.Get_Amount(2);
 			float ore = Storage.Get_Amount(3);

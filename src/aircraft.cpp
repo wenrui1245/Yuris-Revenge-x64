@@ -186,6 +186,9 @@ void AircraftClass::Init(void)
 	if (House != NULL) {
 		House->Tracking_Add(this);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class && House) AresFactories::Promote(*this, *Class);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00414080

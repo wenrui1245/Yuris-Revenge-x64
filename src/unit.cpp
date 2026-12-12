@@ -1699,6 +1699,9 @@ void UnitClass::Per_Cell_Process(PCPType why)
 			}
 
 			if (building->Class->Grinding) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				AresRequirements::Reverse(*building, *Class);
+#endif
 				VocClass::PlayAt(Rule->EnterGrinderSound, Center_Coord(), NULL);
 				if (building->Anims[BANIM_ACTIVE_ONE] != NULL) {
 					building->End_Anim(BANIM_ACTIVE_ONE);
@@ -2835,7 +2838,11 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 							House->Harvested_Weed((int)removed, slot);
 							Animation.Set_Stage(0);
 						} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							AresIncome::Deposit(*owner, *building, removed, slot);
+#else
 							owner->Give_Tiberium(removed, slot);
+#endif
 							if (bonus > 0.0f) owner->Give_Tiberium(bonus, slot);
 							Animation.Set_Stage(0);
 						}
@@ -5490,6 +5497,9 @@ inline void UnitClass::Init(void)
 			Set_Current_Weapon(0);
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class && House) AresFactories::Promote(*this, *Class);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x007468C0

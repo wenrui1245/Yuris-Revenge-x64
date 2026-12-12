@@ -220,6 +220,11 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		bool Side2TechInfiltrated;
 		bool Side1TechInfiltrated;
 		bool Side0TechInfiltrated;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		unsigned PermanentPlans;
+		unsigned StolenTechs;
+		TypeList<unsigned> ReversedTypes;
+#endif
 		bool BarracksInfiltrated;
 		bool WarFactoryInfiltrated;
 
@@ -243,6 +248,11 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 
 		StorageClass Tiberium;
 		int Credits;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		BuildingClass *StorageSpace;
+		BuildingClass *StorageSupply;
+		int StorageRefineries;
+#endif
 		int Capacity;
 		StorageClass Weed;
 

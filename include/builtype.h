@@ -196,6 +196,10 @@ class BuildingTypeClass : public TechnoTypeClass
 		int ProduceCashStartup;
 		int ProduceCashAmount;
 		int ProduceCashDelay;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool UseStorage;
+		bool ProduceCashDisplay;
+#endif
 		int InfantryGainSelfHeal;
 		int UnitsGainSelfHeal;
 		int RefinerySmokeFrames;
@@ -259,6 +263,10 @@ class BuildingTypeClass : public TechnoTypeClass
 		bool Bunker;
 
 		bool Cloning;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AresFactories::Facility FactoryRules;
+		void Detach(AbstractClass const *target, bool all = true) override;
+#endif
 
 		bool Grinding;
 

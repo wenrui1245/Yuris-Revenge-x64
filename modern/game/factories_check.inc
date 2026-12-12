@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 Yuri's Revenge x64 contributors
+
+static void FactoriesChecks(RulesClass &)
+{
+    struct Site final : BuildingClass {
+        using BuildingClass::BuildingClass;
+        int Calls = 0;
+        TechnoTypeClass const *Last = nullptr;
+        int Exit_Object(TechnoClass *obj, Cell) override
+        {
+            ++Calls;
+            Last = obj->Techno_Type_Class();
+            return 0; // blocked: caller must discard the unpaid copy
+        }
+    };
+    HouseTypeClass country("FCOUNTRY");
+    HouseClass owner(&country), rival(&country);
+    VehicleOrder car("FCAR"), replacement("FREPLACE");
+    InfantryOrder soldier("FSOLDIER");
+    AircraftOrder plane("FPLANE");
+    BuildingTypeClass yard("FYARD"), garage("FGARAGE"), vat("FVAT"), college("FCOLLEGE");
+    garage.ToBuild = yard.ToBuild = RTTI_UNITTYPE;
+    garage.IsWeaponsFactory = yard.IsWeaponsFactory = true;
+    CCINIClass ini;
+    ini.Put_String(garage.Name(), "Factory.ExplicitOnly", "yes");
+    ini.Put_String(car.Name(), "BuiltAt", garage.Name());
+    ini.Put_String(car.Name(), "FactoryPlant.Multiplier", "0.5");
+    ini.Put_String(car.Name(), "ClonedAt", vat.Name());
+    ini.Put_String(car.Name(), "ClonedAs", replacement.Name());
+    ini.Put_String(college.Name(), "Academy.VehicleVeterancy", "1.5");
+    ini.Put_String(college.Name(), "Academy.InfantryVeterancy", "0.75");
+    ini.Put_String(college.Name(), "Academy.AircraftVeterancy", "2");
+    ini.Put_String(college.Name(), "Academy.BuildingVeterancy", "1");
+    ini.Put_String(college.Name(), "Academy.Types", "FCAR,FSOLDIER,FPLANE,FYARD");
+    ini.Put_String(college.Name(), "Academy.Ignore", "FSOLDIER");
+    ini.Put_String(vat.Name(), "Academy.VehicleVeterancy", "0.5");
+    ini.Put_String(vat.Name(), "CloningFacility", "yes");
+    Check(garage.FactoryRules.ExtendsBase(true) && !garage.FactoryRules.ExtendsBase(false) &&
+        garage.FactoryRules.PrefersCenter(true) && !garage.FactoryRules.PrefersCenter(false) &&
+        garage.FactoryRules.FrameDelay(10, true, 1.0f) == TICKS_PER_MINUTE / 10,
+        "base expansion, center preference and sell animation inherit legacy defaults");
+    ini.Put_String(garage.Name(), "BuildupTime", "0.5");
+    ini.Put_String(garage.Name(), "AIBaseNormal", "no");
+    ini.Put_String(garage.Name(), "AIInnerBase", "yes");
+    garage.FactoryRules.Read(ini, garage.Name());
+    Check(!garage.FactoryRules.ExtendsBase(true) && garage.FactoryRules.PrefersCenter(false) &&
+        garage.FactoryRules.FrameDelay(10, true, 1.0f) == TICKS_PER_MINUTE / 20,
+        "explicit AI placement and sell-time fallback use the building rules");
+    ini.Put_String(garage.Name(), "SellTime", "0");
+    garage.FactoryRules.Read(ini, garage.Name());
+    Check(garage.FactoryRules.FrameDelay(10, false, 1) == TICKS_PER_MINUTE / 20 &&
+        garage.FactoryRules.FrameDelay(10, true, 1) == 1 && garage.FactoryRules.FrameDelay(0, false, 1) == 1,
+        "buildup and sale durations differ and preserve every animation frame");
+    college.FactoryRules.Read(ini, college.Name());
+    vat.FactoryRules.Read(ini, vat.Name());
+    Check(car.TechnoTypeClass::Read_INI(ini) && AresFactories::Allows(garage, car) &&
+        !AresFactories::Allows(yard, car) && !AresFactories::Allows(garage, replacement) &&
+        AresFactories::Allows(yard, replacement), "explicit factories and per-product factory masks intersect");
+    car.Cost = 1000;
+    owner.CostUnitsMult = 0.6f;
+    country.CostUnitsMult = 1;
+    Check(car.Cost_Of(&owner) == 800 && car.GetRefund(&owner, true) == 800,
+        "per-type industrial multiplier scales the bonus in prices and refunds");
+    car.ProductionRules.PlantMultiplier = -1;
+    Check(AresFactories::CostFactor(car, 0.5f) == 1.5f, "negative industrial multiplier reverses the bonus");
+    car.ProductionRules.PlantMultiplier = 0;
+    Check(AresFactories::CostFactor(car, 0.5f) == 1, "zero industrial multiplier cancels the bonus");
+    Check(college.FactoryRules.Bonus(soldier) == 0 && college.FactoryRules.Bonus(plane) == 2 &&
+        college.FactoryRules.Bonus(yard) == 1 && college.FactoryRules.Bonus(replacement) == 0,
+        "academy type and ignore filters respect independent registry IDs");
+    car.Organic = true;
+    Check(college.FactoryRules.Bonus(car) == 0.75f, "organic vehicles receive the infantry bonus");
+    car.Organic = false;
+    car.ConsideredAircraft = true;
+    Check(college.FactoryRules.Bonus(car) == 2, "considered-aircraft vehicles receive the aircraft bonus");
+    car.ConsideredAircraft = false;
+    car.IsTrainable = true;
+    Site source(&vat, &owner), academy(&college, &owner);
+    auto activate = [](Site &building) {
+        building.IsOn = building.IsActive = true;
+        building.IsInLimbo = false;
+        building.Strength = 100;
+        building.CurrentMission = MISSION_GUARD;
+        building.MissionQueue = MISSION_NONE;
+        BuildingIndex::Synchronize(&building);
+    };
+    {
+        Site busy(&garage, &owner), ready(&garage, &owner), primary(&yard, &owner);
+        activate(busy); activate(ready); activate(primary);
+        owner.IsHuman = true;
+        owner.Buildings.Add(&primary); owner.Buildings.Add(&busy); owner.Buildings.Add(&ready);
+        primary.IsLeader = true;
+        busy.CurrentMission = MISSION_UNLOAD;
+        Check(car.Who_Can_Build_Me(false, true, false, &owner) == &ready &&
+            replacement.Who_Can_Build_Me(false, true, false, &owner) == &primary,
+            "built-at production skips busy and incompatible primary factories");
+        owner.Buildings.Clear();
+        owner.IsHuman = false;
+        busy.IsInLimbo = ready.IsInLimbo = primary.IsInLimbo = true;
+    }
+    activate(source);
+    activate(academy);
+    Product product(car, owner, RTTI_UNIT);
+    AresFactories::Promote(product, car);
+    Check(product.Veterancy.Experience == 1.5f, "academies select the highest fractional bonus without stacking");
+    product.Veterancy.Experience = 2;
+    AresFactories::Promote(product, car);
+    Check(product.Veterancy.Experience == 2, "existing elite training is never reduced");
+    academy.House = &rival;
+    BuildingIndex::Synchronize(&academy);
+    product.Veterancy.Experience = 0;
+    AresFactories::Promote(product, car);
+    Check(product.Veterancy.Experience == 0.5f, "captured academy stops training for its old owner");
+    academy.House = &owner;
+    academy.IsInLimbo = true;
+    BuildingIndex::Synchronize(&academy);
+    car.IsTrainable = false;
+    product.Veterancy.Experience = 0;
+    AresFactories::Promote(product, car);
+    Check(product.Veterancy.Experience == 0, "nontrainable units ignore all academies");
+    const int credits = owner.Credits;
+    const int before = owner.UQuantity.Peek(replacement.HeapID);
+    AresFactories::Clone(owner, car);
+    Check(source.Calls == 1 && source.Last == &replacement && owner.Credits == credits &&
+        owner.UQuantity.Peek(replacement.HeapID) == before, "blocked substitution clone is discarded without a refund");
+    car.ProductionRules.Cloneable = false;
+    AresFactories::Clone(owner, car);
+    Check(source.Calls == 1, "cloneable=no blocks custom and default clones");
+    replacement.Naval = true;
+    Check(!AresFactories::CanClone(vat, replacement), "default vehicle cloners distinguish naval factories");
+    replacement.Naval = false;
+    Check(AresFactories::CanClone(vat, replacement), "default vehicle cloner accepts the matching production line");
+    garage.FactoryRules.VehicleCloning = true;
+    Check(!AresFactories::CanClone(garage, replacement), "production factories never supply clones");
+    {
+        IStream *stream = nullptr;
+        LARGE_INTEGER zero{};
+        AresFactories::Product saved;
+        AresFactories::Facility savedAcademy;
+        // The scalar reference lives in the type image, the masks in the trailing stream.
+        saved.ClonedAs = car.ProductionRules.ClonedAs;
+        bool ok = SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
+            SUCCEEDED(car.ProductionRules.Save(stream)) && SUCCEEDED(college.FactoryRules.Save(stream)) &&
+            SUCCEEDED(stream->Seek(zero, STREAM_SEEK_SET, nullptr)) &&
+            SUCCEEDED(saved.Load(stream)) && SUCCEEDED(savedAcademy.Load(stream)) &&
+            SUCCEEDED(Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(&replacement), &replacement)) &&
+            SUCCEEDED(Swizzler.Reset());
+        Check(ok && saved.BuiltAt.Contains(garage.HeapID) && saved.ClonedAt.Contains(vat.HeapID) &&
+            saved.ClonedAs == &replacement && savedAcademy.Types.Contains(4 * car.HeapID + 1) &&
+            savedAcademy.Ignore.Contains(4 * soldier.HeapID), "factory masks and clone identity survive stream round trip");
+        Swizzler.Discard();
+        if (stream) stream->Release();
+    }
+    CCINIClass overrideIni;
+    overrideIni.Put_String(car.Name(), "ClonedAs", soldier.Name());
+    overrideIni.Put_String(car.Name(), "BuiltAt", "<none>");
+    car.ProductionRules.Read(overrideIni, car);
+    Check(!car.ProductionRules.ClonedAs && AresFactories::Allows(yard, car) &&
+        !AresFactories::Allows(garage, car), "map layer rejects cross-category cloning and clears factory restrictions");
+    source.IsInLimbo = true;
+    BuildingIndex::Synchronize(&source);
+    Check(!BuildingIndex::NextProvider(&owner, true, 0) && !BuildingIndex::NextProvider(&owner, false, 0),
+        "temporary removal clears both provider indexes");
+}

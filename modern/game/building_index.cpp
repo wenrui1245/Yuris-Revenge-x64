@@ -3,6 +3,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "building_index.h"
+#include "ares_requirements.h"
 #include "building.h"
 #include "builtype.h"
 #include "house.h"
@@ -18,12 +19,16 @@ namespace {
 struct Record {
     HouseClass* Owner = nullptr;
     std::array<int, BUILDING_UPGRADE_MAX> Upgrades{-1, -1, -1};
+    AresRequirements::Provider Plans;
+    bool Academy = false, Cloner = false;
     int FactorySlot = -1;
     std::uint64_t Token = 0;
 };
 struct OwnerState {
+    AresRequirements::OwnerPlans Plans;
     std::vector<unsigned> Upgrades;
     std::array<std::map<std::uint64_t, BuildingClass*>, 8> Factories;
+    std::map<std::uint64_t, BuildingClass*> Academies, Cloners;
     std::unordered_set<BuildingClass const*> Buildings;
 };
 struct Index {
@@ -46,6 +51,10 @@ int FactorySlot(RTTIType type, bool naval)
 }
 void Adjust(OwnerState& state, Record const& record, bool add)
 {
+    if (record.Plans.Country >= 0) {
+        state.Plans.Adjust(record.Plans, record.FactorySlot, add);
+        record.Owner->Production_Status_Changed();
+    }
     // Every installed slot contributes once; the engine has exactly three slots.
     for (int type : record.Upgrades) {
         if (type < 0) continue;
@@ -69,6 +78,8 @@ void Remove(BuildingClass const* building)
     if (owner != index.Owners.end()) {
         Adjust(owner->second, record->second, false);
         if (record->second.FactorySlot >= 0) owner->second.Factories[record->second.FactorySlot].erase(record->second.Token);
+        if (record->second.Academy) owner->second.Academies.erase(record->second.Token);
+        if (record->second.Cloner) owner->second.Cloners.erase(record->second.Token);
         owner->second.Buildings.erase(building);
         if (owner->second.Buildings.empty()) index.Owners.erase(owner);
     }
@@ -84,6 +95,9 @@ void Synchronize(BuildingClass* building)
     Record next;
     next.Owner = building->House;
     next.FactorySlot = FactorySlot(building->Class->ToBuild, building->Class->Naval);
+    next.Plans = AresRequirements::Source(*building, next.FactorySlot);
+    next.Academy = building->Class->FactoryRules.IsAcademy();
+    next.Cloner = AresFactories::IsCloner(*building->Class);
     bool upgraded = false;
     // Read only the installed slots when an upgrade or presence event changes them.
     for (int slot = 0; slot < BUILDING_UPGRADE_MAX && slot < building->UpgradeLevel; ++slot) {
@@ -92,27 +106,38 @@ void Synchronize(BuildingClass* building)
             if (id >= 0 && id < BuildingTypes.Count()) { next.Upgrades[slot] = id; upgraded = true; }
         }
     }
-    if (next.FactorySlot < 0 && !upgraded) { Remove(building); return; }
+    if (!next.Academy && !next.Cloner && next.FactorySlot < 0 && !upgraded && next.Plans.Country < 0) { Remove(building); return; }
     auto& index = State();
     auto previous = index.Buildings.find(building);
     if (previous != index.Buildings.end() && previous->second.Owner == next.Owner &&
+        previous->second.Academy == next.Academy && previous->second.Cloner == next.Cloner &&
         previous->second.FactorySlot == next.FactorySlot) {
-        if (previous->second.Upgrades == next.Upgrades) return;
+        if (previous->second.Upgrades == next.Upgrades && previous->second.Plans == next.Plans) return;
         auto& owner = index.Owners.at(next.Owner);
         Adjust(owner, previous->second, false);
         Adjust(owner, next, true);
         previous->second.Upgrades = next.Upgrades;
+        previous->second.Plans = next.Plans;
         return;
     }
     Remove(building);
     auto& owner = index.Owners[next.Owner];
     Adjust(owner, next, true);
+    if (next.FactorySlot >= 0 || next.Academy || next.Cloner) next.Token = ++index.Sequence;
+    if (next.Academy) owner.Academies.emplace(next.Token, building);
+    if (next.Cloner) owner.Cloners.emplace(next.Token, building);
     if (next.FactorySlot >= 0) {
-        next.Token = ++index.Sequence;
         owner.Factories[next.FactorySlot].emplace(next.Token, building);
     }
     owner.Buildings.insert(building);
     index.Buildings.emplace(building, next);
+}
+
+unsigned FactoryCountries(HouseClass const* owner, RTTIType type, bool naval)
+{
+    const int slot = FactorySlot(type, naval);
+    auto found = State().Owners.find(owner);
+    return found == State().Owners.end() || slot < 0 ? 0u : found->second.Plans.Countries(slot);
 }
 
 bool HasUpgrade(HouseClass const* owner, int type)
@@ -130,6 +155,14 @@ Candidate NextFactory(HouseClass const* owner, RTTIType type, bool naval, std::u
     auto const& factories = found->second.Factories[slot];
     auto next = factories.upper_bound(after);
     return next == factories.end() ? Candidate{} : Candidate{next->second, next->first};
+}
+Candidate NextProvider(HouseClass const* owner, bool academy, std::uint64_t after)
+{
+    auto found = State().Owners.find(owner);
+    if (found == State().Owners.end()) return {};
+    auto const& providers = academy ? found->second.Academies : found->second.Cloners;
+    auto next = providers.upper_bound(after);
+    return next == providers.end() ? Candidate{} : Candidate{next->second, next->first};
 }
 std::uint64_t LastToken() { return State().Sequence; }
 

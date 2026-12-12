@@ -205,6 +205,9 @@ void InfantryClass::Init(void)
 		}
 		IsCloakable = Class->IsCloakable;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class && House) AresFactories::Promote(*this, *Class);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00517D90
@@ -660,6 +663,9 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 					Tag->Spring(TEVENT_DESTROYED_ANY, this);
 				}
 				if (building->Class->Grinding) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					AresRequirements::Reverse(*building, *Class);
+#endif
 					VocClass::PlayAt(Rule->EnterGrinderSound, Center_Coord(), 0);
 					if (building->Anim_Active(BANIM_ACTIVE_ONE)) {
 						building->End_Anim(BANIM_ACTIVE_ONE);
@@ -4055,7 +4061,11 @@ void InfantryClass::FUN_00522D50(TechnoClass * building)
 			float removed = Storage.Decrease_Amount(amount, slot);
 			if (removed > 0) {
 				unloaded = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				AresIncome::Deposit(*house, *building, removed, slot);
+#else
 				house->Give_Tiberium(removed, slot);
+#endif
 				if (bonus > 0) {
 					house->Give_Tiberium(bonus, slot);
 				}

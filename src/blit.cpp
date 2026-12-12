@@ -14,6 +14,10 @@
 #include "display/dx11_sprite_raster.h"
 #include "game/gpu_sprite_batch.h"
 #include <typeinfo>
+
+static bool Queue_Lit_Blit(Surface& dest, const Rect& clip, const Point2D& point, const Rect& source,
+	const YR::Display::VoxelProjectionInput* projection, const Surface* indices, const Blitter* blitter,
+	int zdepth, ZGradientType zgrad, int alpha, unsigned short tint);
 #endif
 
 // SYNTHETIC: GAMEMD 0x00437190 SYMBOL
@@ -74,6 +78,17 @@ bool Bit_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 	ZGradStruct * gradient = &ZGradients[zgrad];
 	Rect origdrect = ddrect;
 
+#if defined(YR_X64_DX11)
+	// Capture before Prep_For_Blit requests CPU access to overlapping draws.
+	if (YR::Display::Is_Sprite_Capture_Active(&dest) && source.Bytes_Per_Pixel() == 1
+		&& typeid(blitter) == typeid(BlitTransXlatAlphaZRead<unsigned short>)) {
+		Rect clippedDest = ddrect;
+		Rect clippedSource = ssrect;
+		if (XSurface::Clip_Software_Copy(clippedDest, dcliprect, dest.Get_Rect(), clippedSource, scliprect, source.Get_Rect())
+			&& Queue_Lit_Blit(dest, dcliprect, clippedDest.Top_Left(), clippedSource + scliprect.Top_Left(),
+				nullptr, &source, &blitter, zdepth, zgrad, alpha, tint)) return true;
+	}
+#endif
 	if (!XSurface::Prep_For_Blit(dest, dcliprect, drect, source, scliprect, srect, overlapped, dbuffer, sbuffer)) {
 		return(false);
 	}
@@ -262,6 +277,13 @@ bool Try_Queue_Voxel_Blit(Surface& dest, const Rect& clip, const Point2D& point,
 	const YR::Display::VoxelProjectionInput& projection, const Blitter* blitter,
 	int zdepth, ZGradientType zgrad, int alpha, unsigned short tint)
 {
+	return Queue_Lit_Blit(dest, clip, point, source, &projection, nullptr, blitter, zdepth, zgrad, alpha, tint);
+}
+
+static bool Queue_Lit_Blit(Surface& dest, const Rect& clip, const Point2D& point, const Rect& source,
+	const YR::Display::VoxelProjectionInput* projection, const Surface* indices, const Blitter* blitter,
+	int zdepth, ZGradientType zgrad, int alpha, unsigned short tint)
+{
 	const auto* lit = dynamic_cast<const BlitTransXlatAlphaZRead<unsigned short>*>(blitter);
 	if (!lit || !DepthBuffer || !AlphaBuffer || dest.Bytes_Per_Pixel() != sizeof(unsigned short)
 		|| !YR::Display::Is_Sprite_Capture_Active(&dest) || !source.Is_Valid()) return false;
@@ -302,7 +324,7 @@ bool Try_Queue_Voxel_Blit(Surface& dest, const Rect& clip, const Point2D& point,
 	draw.zStepNumerator = grad.StepNumerator;
 	draw.zWrapIncrement = grad.WrapIncrement;
 
-	// Match the flat scanline Z used by Bit_Blit for an uncut destination.
+	// Match Bit_Blit after clipping the source and destination together.
 	if (grad.IsTopDown) {
 		draw.baseZ = static_cast<unsigned short>(DepthBuffer->Get_Scroll_Delta(zPoint.Y)) + zdepth;
 		draw.baseZ = (draw.baseZ / grad.LineIncrement) * grad.LineIncrement;
@@ -317,7 +339,18 @@ bool Try_Queue_Voxel_Blit(Surface& dest, const Rect& clip, const Point2D& point,
 		}
 	}
 
-	const bool queued = YR::Display::Try_Queue_Voxel(draw, projection, source);
+	bool queued = false;
+	if (projection) {
+		queued = YR::Display::Try_Queue_Voxel(draw, *projection, source);
+	} else if (indices) {
+		draw.mode = YR::Display::SceneRasterMode::IndexedSprite;
+		draw.encoded = static_cast<const unsigned char*>(indices->Lock(source.Top_Left()));
+		if (draw.encoded) {
+			draw.indexStride = indices->Stride();
+			queued = YR::Display::Try_Queue_Sprite(draw);
+			indices->Unlock();
+		}
+	}
 	dest.Unlock();
 	return queued;
 }

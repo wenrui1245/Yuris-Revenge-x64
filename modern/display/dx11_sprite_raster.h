@@ -27,6 +27,7 @@ enum class SceneRasterMode : unsigned {
     Blend75 = 10,
     Spark = 11, // One RGB888 point in tint, read-only scene depth.
     GlyphMask = 12, // MSB-first text mask with RGB565 ink in tint.
+    IndexedSprite = 13, // Raw 8-bit indices, zero transparent, lit and depth-tested.
 };
 
 constexpr bool Is_Blend(SceneRasterMode mode)

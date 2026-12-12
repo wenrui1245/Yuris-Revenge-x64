@@ -55,6 +55,7 @@ static const uint Blend50Mode = 9u;
 static const uint Blend75Mode = 10u;
 static const uint SparkMode = 11u;
 static const uint GlyphMode = 12u;
+static const uint IndexedMode = 13u;
 
 struct Row {
     uint rleOffset;
@@ -208,10 +209,15 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
             }
             continue;
         }
-        if (command.mode == VoxelMode) {
-            uint source = command.voxelSlot * 65536u + (command.voxelY + row) * 256u + command.voxelX;
+        if (command.mode == VoxelMode || command.mode == IndexedMode) {
             for (uint column = max(x, firstX); column < end; ++column) {
-                uint index = projected[source + column - x] & 255u;
+                uint index;
+                if (command.mode == IndexedMode) {
+                    index = ReadByte(data.rleOffset + (column - x));
+                } else {
+                    uint source = command.voxelSlot * 65536u + (command.voxelY + row) * 256u + command.voxelX;
+                    index = projected[source + column - x] & 255u;
+                }
                 if (index == 0u) continue;
                 if (!Composite(command, scanline + column, index, data.baseZ)) return;
             }
@@ -291,6 +297,7 @@ static_assert(static_cast<unsigned>(SceneRasterMode::Blend50) == 9);
 static_assert(static_cast<unsigned>(SceneRasterMode::Blend75) == 10);
 static_assert(static_cast<unsigned>(SceneRasterMode::Spark) == 11);
 static_assert(static_cast<unsigned>(SceneRasterMode::GlyphMask) == 12);
+static_assert(static_cast<unsigned>(SceneRasterMode::IndexedSprite) == 13);
 static_assert(sizeof(SpriteRasterRow) == 28);
 static_assert(sizeof(BatchConstants) == 32);
 
@@ -504,13 +511,14 @@ bool IsValid(const SpriteRasterInput& input)
             || static_cast<unsigned>(command.height) > input.height - command.y
             || command.firstRow >= input.rows.size()
             || static_cast<unsigned>(command.height) > input.rows.size() - command.firstRow
-            || command.mode > SceneRasterMode::GlyphMask || command.depthWrite > 1) return false;
+            || command.mode > SceneRasterMode::IndexedSprite || command.depthWrite > 1) return false;
         if (Is_Terrain(command.mode) && ((command.depthWrite != 0) != Has_Terrain_Depth(command.mode))) return false;
         const bool isSpotlight = command.mode == SceneRasterMode::Spotlight;
         const bool isGlyph = command.mode == SceneRasterMode::GlyphMask;
-        if ((isSpotlight || isGlyph) && command.depthWrite != 0) return false;
+        const bool isIndexed = command.mode == SceneRasterMode::IndexedSprite;
+        if ((isSpotlight || isGlyph || isIndexed) && command.depthWrite != 0) return false;
         if (isGlyph && command.tint > 0xffffu) return false;
-        if ((command.mode == SceneRasterMode::LitSprite || Is_Blend(command.mode) || Is_Terrain(command.mode)
+        if ((command.mode == SceneRasterMode::LitSprite || isIndexed || Is_Blend(command.mode) || Is_Terrain(command.mode)
             || command.mode == SceneRasterMode::Voxel) && ((!planes.color && input.alpha.empty())
             || command.shadeOffset >= input.tables.size()
             || input.tables.size() - command.shadeOffset < 256
@@ -542,7 +550,7 @@ bool IsValid(const SpriteRasterInput& input)
             }
             if (row.rleOffset >= byteCount || !row.rleSize || row.rleSize > byteCount - row.rleOffset
                 || row.leadSkip < 0) return false;
-            if (isSpotlight && (row.rleSize != static_cast<unsigned>(command.width)
+            if ((isSpotlight || isIndexed) && (row.rleSize != static_cast<unsigned>(command.width)
                 || row.depthOffset != SpriteRasterRow::FlatDepth || row.leadSkip != 0)) return false;
             if (isGlyph && (row.leadSkip > 7 || row.depthOffset != SpriteRasterRow::FlatDepth ||
                 row.rleSize != (static_cast<unsigned>(command.width) + row.leadSkip + 7u) / 8u)) return false;

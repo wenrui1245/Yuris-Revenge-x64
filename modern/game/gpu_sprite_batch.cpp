@@ -255,7 +255,7 @@ FILE* Trace()
         const DWORD length = GetEnvironmentVariableW(L"YR_X64_GPU_SPRITE_TRACE", path, 1024);
         FILE* file = nullptr;
         if (length && length < 1024 && _wfopen_s(&file, path, L"wt") == 0) {
-            std::fputs("mode,draws,pixels,cpu_us,lit,shadow,foreground,foreground_lit,spotlight,terrain,voxel,blend,spark,glyph\n", file);
+            std::fputs("mode,draws,pixels,cpu_us,lit,shadow,foreground,foreground_lit,spotlight,terrain,voxel,blend,spark,glyph,indexed\n", file);
         }
         return std::unique_ptr<FILE, decltype(&std::fclose)>{file, &std::fclose};
     }();
@@ -310,7 +310,9 @@ void Advance_Row_Depth(const SpriteDraw& draw, int& baseZ, int& zFraction)
 bool Can_Queue(const SpriteDraw& draw)
 {
     const bool shadow = draw.mode == SceneRasterMode::ShadowSprite;
-    if (!shadow && draw.mode != SceneRasterMode::LitSprite && !Is_Blend(draw.mode)) return false;
+    if (draw.mode == SceneRasterMode::IndexedSprite) {
+        if (draw.indexStride < draw.width || draw.zShape || draw.depthWrite || draw.leadSkip) return false;
+    } else if (!shadow && draw.mode != SceneRasterMode::LitSprite && !Is_Blend(draw.mode)) return false;
     if (!batch.capturing || draw.dest != batch.surface || !draw.destPixels ||
         !draw.alpha || !draw.depth || (!shadow && (!draw.shadeTable || !draw.palette || draw.paletteSize < 256)) ||
         draw.width <= 0 || draw.height <= 0 || draw.x < 0 || draw.y < 0 || draw.leadSkip < 0 ||
@@ -359,6 +361,7 @@ void Decode_Row(const SpriteRasterCommand& command, const SpriteRasterRow& row,
         return;
     }
 
+    if (command.mode == SceneRasterMode::IndexedSprite) voxelRow = bytes + row.rleOffset;
     if (voxelRow) {
         for (int x = 0; x < command.width; ++x) {
             if (const unsigned index = voxelRow[x]) drawPixel(x, index, row.baseZ);
@@ -860,7 +863,7 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
         QueryPerformanceCounter(&end);
         QueryPerformanceFrequency(&frequency);
         const double elapsed = 1000000.0 * (end.QuadPart - start.QuadPart) / frequency.QuadPart;
-        std::size_t lit = 0, shadow = 0, spotlight = 0, blend = 0, spark = 0, glyph = 0;
+        std::size_t lit = 0, shadow = 0, spotlight = 0, blend = 0, spark = 0, glyph = 0, indexed = 0;
         for (const auto& command : published.commands) {
             lit += command.mode == SceneRasterMode::LitSprite;
             shadow += command.mode == SceneRasterMode::ShadowSprite;
@@ -868,11 +871,12 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
             blend += Is_Blend(command.mode);
             spark += command.mode == SceneRasterMode::Spark;
             glyph += command.mode == SceneRasterMode::GlyphMask;
+            indexed += command.mode == SceneRasterMode::IndexedSprite;
         }
         const char* mode = FAILED(result) ? "cpu" : changed ? "gpu" : "gpu_reuse";
-        std::fprintf(file, "%s,%zu,%zu,%.3f,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu\n", mode, count, area, elapsed,
+        std::fprintf(file, "%s,%zu,%zu,%.3f,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu\n", mode, count, area, elapsed,
             lit, shadow, published.foreground, published.foregroundLit,
-            spotlight, published.terrain, published.voxels.size(), blend, spark, glyph);
+            spotlight, published.terrain, published.voxels.size(), blend, spark, glyph, indexed);
         std::fflush(file);
     }
     if (SUCCEEDED(result)) return true;
@@ -1067,6 +1071,13 @@ bool Try_Queue_Sprite(const SpriteDraw& draw)
         int baseZ = draw.baseZ;
         int zFraction = draw.zFraction;
         for (int row = 0; row < draw.height; ++row) {
+            if (draw.mode == SceneRasterMode::IndexedSprite) {
+                // The next object reuses the source. Preserve only the clipped indices.
+                const auto offset = Store_Bytes(source + static_cast<std::size_t>(row) * draw.indexStride, draw.width);
+                batch.rows.push_back({offset, static_cast<unsigned>(draw.width), SpriteRasterRow::FlatDepth, baseZ});
+                Advance_Row_Depth(draw, baseZ, zFraction);
+                continue;
+            }
             const unsigned length = source[0] | (static_cast<unsigned>(source[1]) << 8);
             if (length < 3) return false;
             const auto encodedOffset = Store_Bytes(source + 2, length - 2);

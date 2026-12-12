@@ -181,6 +181,7 @@ struct SpriteDraw {
     int zStepNumerator;
     int zWrapIncrement;
     bool depthWrite;
+    int indexStride = 0; // Raw index rows use encoded as the first clipped source pixel.
 };
 
 bool Is_Sprite_Capture_Active(const Surface* surface);

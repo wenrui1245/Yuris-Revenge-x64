@@ -6,7 +6,7 @@ param(
     # An object snapshot can use link metadata from an equivalent x64 configuration.
     [string]$LinkMetadataDirectory = $BuildDirectory,
     [ValidateSet('battlefield_anim_check', 'terrain_sprite_check', 'game_cursor_check', 'airborne_sprite_check',
-        'overlay_sprite_check', 'glyph_mask_check')]
+        'overlay_sprite_check', 'glyph_mask_check', 'indexed_sprite_check')]
     [string]$Fixture = 'battlefield_anim_check'
 )
 

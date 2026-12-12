@@ -65,6 +65,22 @@ public:
         return true;
     }
 
+    // Hover targets must not snap to the nearest edge when the pointer is in a black bar.
+    bool Map_Hover_Point(HWND window, POINT& point) const
+    {
+        POINT client = point;
+        if (!ScreenToClient(window, &client)) return false;
+        MappedPoint mapped{};
+        if (Map_Client_Point(window, client, mapped)) {
+            if (!mapped.inside) return false;
+            point = mapped.logical;
+        } else {
+            if (Is_Attached(window)) return false;
+            point = client;
+        }
+        return true;
+    }
+
     bool Map_Screen_Point(HWND window, POINT& point) const
     {
         POINT client = point;

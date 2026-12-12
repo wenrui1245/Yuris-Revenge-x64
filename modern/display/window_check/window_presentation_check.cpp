@@ -124,6 +124,12 @@ void Check_Window()
     Require(ClientToScreen(window, &screen) && fixture.host.Map_Screen_Point(window, screen)
         && screen.x == 319 && screen.y == 199, "screen polling reaches the last logical pixel");
 
+    POINT hover{783, 479};
+    Require(ClientToScreen(window, &hover) && fixture.host.Map_Hover_Point(window, hover)
+        && hover.x == 319 && hover.y == 199, "tooltips share the scaled mouse coordinates");
+    POINT border{15, 100};
+    Require(ClientToScreen(window, &border) && !fixture.host.Map_Hover_Point(window, border),
+        "black bars do not trigger tooltips");
     SendMessageW(window, WM_SIZE, SIZE_MINIMIZED, 0);
     Require(!GetUpdateRect(window, nullptr, FALSE), "minimizing does not schedule a redraw");
     Require(SetWindowPos(window, nullptr, 0, 0, 640, 480, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE),

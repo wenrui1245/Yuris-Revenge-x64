@@ -3,6 +3,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "preview.h"
+#include "tooltip.h"
 #include "dsurface.h"
 #include "sidebar.h"
 #include "side.h"
@@ -781,6 +782,27 @@ static void SidebarChanges(HouseClass &owner, HouseTypeClass &country)
     PlayerPtr = saved;
 }
 
+static void TooltipBounds()
+{
+    ToolTipManager tips(nullptr);
+    ToolTip area;
+    area.ID = 500;
+    area.Region = Rect(0, 0, 1752, 1048);
+    tips.Add(&area);
+    area.ID = 1000;
+    area.Region = Rect(1752, 160, 60, 48);
+    tips.Add(&area);
+    area.ID = 1001;
+    area.Region = Rect(1812, 160, 60, 48);
+    tips.Add(&area);
+    Point2D map(1751, 164), first(1752, 164), second(1812, 164), past(1812, 208);
+    const auto *terrain = tips.Find_From_Pos(map);
+    const auto *left = tips.Find_From_Pos(first);
+    const auto *right = tips.Find_From_Pos(second);
+    Check(terrain && terrain->ID == 500 && left && left->ID == 1000 && right && right->ID == 1001 &&
+        !tips.Find_From_Pos(past), "sidebar and map tooltip regions do not share edge pixels");
+}
+
 static void CountriesChecks()
 {
     HouseTypeClass a("SEL_A"), b("SEL_B"), c("SEL_C");
@@ -819,7 +841,6 @@ static void CountriesChecks()
 #include "requirements_check.inc"
 #include "factories_check.inc"
 #include "income_check.inc"
-
 int main()
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -941,6 +962,7 @@ int main()
     SidebarChanges(owner, country);
     BuildTiming(rules, owner);
     FactionDefaults(rules);
+    TooltipBounds();
     CountriesChecks();
     RequirementsChecks(rules);
     FactoriesChecks(rules);

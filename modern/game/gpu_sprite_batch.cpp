@@ -1643,11 +1643,26 @@ TerrainCaptureGuard::~TerrainCaptureGuard()
     if (capturing) batch.capturingTerrain = false;
 }
 
-void Flush_Before_Surface_Access(const Surface* surface)
+static bool Requires_Access(const Surface* surface)
 {
     if ((batch.capturing && surface == batch.surface) ||
-        (batch.capturingTerrain && surface == batch.terrainSurface)) return;
-    if (!lockScope || !lockScope->Covers(surface)) Materialize(surface, nullptr);
+        (batch.capturingTerrain && surface == batch.terrainSurface)) return false;
+    return !lockScope || !lockScope->Covers(surface);
+}
+
+void Flush_Before_Surface_Access(const Surface* surface)
+{
+    if (Requires_Access(surface)) Materialize(surface, nullptr);
+}
+
+void* Lock_Sprite_Pixel(const Surface& surface, const Point2D& point)
+{
+    // Respect a base-only inspection or a replay already in progress.
+    if (!Requires_Access(&surface) || !surface.Get_Rect().Is_Point_Within(point)) return surface.Lock(point);
+    const Rect area(point.X, point.Y, 1, 1);
+    const SpriteLockScope suppress(&surface);
+    Materialize(&surface, &area);
+    return surface.Lock(point);
 }
 
 bool Is_Sprite_Capture_Active(const Surface* surface)

@@ -54,32 +54,58 @@ std::int64_t Source_Coordinate(const BlitAxis & dest, const BlitAxis & source, i
 	return source.origin + (position - dest.origin) * source.length / dest.length;
 }
 
+// Invert the nearest-neighbor floor without changing either sampling origin.
+// Clip both lock regions once, even when downsampling skips the entire source clip.
+bool Clip_Scaled_Axis(BlitAxis & dest, BlitAxis & source)
+{
+	if (dest.first == dest.past || source.first == source.past) return false;
+	const auto boundary = [&](int sample) {
+		return dest.origin + ((sample - source.origin) * dest.length + source.length - 1) / source.length;
+	};
+	const auto first = (std::max<std::int64_t>)(dest.first, boundary(source.first));
+	const auto past = (std::min<std::int64_t>)(dest.past, boundary(source.past));
+	if (first >= past) return false;
+	dest.first = static_cast<int>(first);
+	dest.past = static_cast<int>(past);
+	source.first = static_cast<int>(Source_Coordinate(dest, source, dest.first));
+	source.past = static_cast<int>(Source_Coordinate(dest, source, dest.past - 1)) + 1;
+	return true;
+}
+
 bool Blit_Scaled_Hicolor(Surface & dest, const Rect & dest_clip, const Rect & dest_rect,
 	const Surface & source, const Rect & source_clip, const Rect & source_rect, bool transparent)
 {
 	constexpr int bytes_per_pixel = sizeof(unsigned short);
 	if (dest.Bytes_Per_Pixel() != bytes_per_pixel || source.Bytes_Per_Pixel() != bytes_per_pixel) return false;
 
-	const auto dx = Limit_Blit_Axis(dest.Get_Width(), dest_clip.X, dest_clip.Width, dest_rect.X, dest_rect.Width);
-	const auto dy = Limit_Blit_Axis(dest.Get_Height(), dest_clip.Y, dest_clip.Height, dest_rect.Y, dest_rect.Height);
-	const auto sx = Limit_Blit_Axis(source.Get_Width(), source_clip.X, source_clip.Width, source_rect.X, source_rect.Width);
-	const auto sy = Limit_Blit_Axis(source.Get_Height(), source_clip.Y, source_clip.Height, source_rect.Y, source_rect.Height);
-	if (dx.first == dx.past || dy.first == dy.past || sx.first == sx.past || sy.first == sy.past) return false;
-
-	const auto * pixels = static_cast<const unsigned char *>(source.Lock());
+	auto dx = Limit_Blit_Axis(dest.Get_Width(), dest_clip.X, dest_clip.Width, dest_rect.X, dest_rect.Width);
+	auto dy = Limit_Blit_Axis(dest.Get_Height(), dest_clip.Y, dest_clip.Height, dest_rect.Y, dest_rect.Height);
+	auto sx = Limit_Blit_Axis(source.Get_Width(), source_clip.X, source_clip.Width, source_rect.X, source_rect.Width);
+	auto sy = Limit_Blit_Axis(source.Get_Height(), source_clip.Y, source_clip.Height, source_rect.Y, source_rect.Height);
+	if (!Clip_Scaled_Axis(dx, sx) || !Clip_Scaled_Axis(dy, sy)) return false;
+	const Rect target(dx.first, dy.first, dx.past - dx.first, dy.past - dy.first);
+	const Rect samples(sx.first, sy.first, sx.past - sx.first, sy.past - sy.first);
+#if defined(YR_X64_DX11)
+	YR::Display::SpriteAccessScope access(&dest, target, &source, &samples);
+#endif
+	const auto * pixels = static_cast<const unsigned char *>(source.Lock(samples.Top_Left()));
 	if (!pixels) return false;
-	const int source_pitch = source.Stride();
+	std::ptrdiff_t source_pitch = source.Stride();
 	std::unique_ptr<unsigned char[]> snapshot;
-	if (&source == &dest) {
+	if (&source == &dest && samples.Is_Overlapping(target)) {
 		// A scaled in-place copy may sample a pixel after its destination has overwritten it.
-		const auto size = static_cast<std::size_t>(source_pitch) * source.Get_Height();
+		const auto row = static_cast<std::ptrdiff_t>(samples.Width) * bytes_per_pixel;
+		const auto size = static_cast<std::size_t>(row) * samples.Height;
 		snapshot.reset(new (std::nothrow) unsigned char[size]);
 		if (!snapshot) {
 			source.Unlock();
 			return false;
 		}
-		std::memcpy(snapshot.get(), pixels, size);
+		// Only overlapping self-copies need a snapshot. Its packed rows exclude padding.
+		for (int y = 0; y < samples.Height; ++y)
+			std::memcpy(snapshot.get() + y * row, pixels + y * source_pitch, row);
 		pixels = snapshot.get();
+		source_pitch = row;
 	}
 
 	auto * dest_pixels = static_cast<unsigned char *>(dest.Lock());
@@ -88,26 +114,22 @@ bool Blit_Scaled_Hicolor(Surface & dest, const Rect & dest_clip, const Rect & de
 		return false;
 	}
 	const int dest_pitch = dest.Stride();
-	bool copied = false;
 	for (int y = dy.first; y < dy.past; ++y) {
-		const auto source_y = Source_Coordinate(dy, sy, y);
-		if (source_y < sy.first || source_y >= sy.past) continue;
+		const auto source_y = Source_Coordinate(dy, sy, y) - sy.first;
 		const auto * source_row = pixels + static_cast<std::ptrdiff_t>(source_y) * source_pitch;
 		auto * dest_row = dest_pixels + static_cast<std::ptrdiff_t>(y) * dest_pitch;
 		for (int x = dx.first; x < dx.past; ++x) {
-			const auto source_x = Source_Coordinate(dx, sx, x);
-			if (source_x < sx.first || source_x >= sx.past) continue;
+			const auto source_x = Source_Coordinate(dx, sx, x) - sx.first;
 			unsigned short color;
 			std::memcpy(&color, source_row + source_x * bytes_per_pixel, bytes_per_pixel);
 			if (!transparent || color != 0) {
 				std::memcpy(dest_row + x * bytes_per_pixel, &color, bytes_per_pixel);
 			}
-			copied = true;
 		}
 	}
 	const bool dest_unlocked = dest.Unlock();
 	const bool source_unlocked = source.Unlock();
-	return copied && dest_unlocked && source_unlocked;
+	return dest_unlocked && source_unlocked;
 }
 
 } // namespace

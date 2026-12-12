@@ -211,6 +211,37 @@ bool Check_Access(Surface& target)
     return Check(immediate && !PrimitiveBatchScope::Covers(&target), "ordinary lock deferred a line");
 }
 
+bool Check_Local_Blit(DSurface& target)
+{
+    Clear_Batch();
+    batch.frameActive = false;
+    if (!target.Fill_Rect(Area, Background)) return false;
+    batch.frameActive = true;
+    if (!target.Fill_Rect({256, 100, 4, 4}, Ink) || !target.Fill_Rect({8, 6, 4, 2}, Ink)
+        || !target.Fill_Rect({10, 6, 1, 1}, 0) || !target.Fill_Rect({6, 6, 1, 1}, Z)
+        || batch.pending.size() != 4) return false;
+    // Clipping the left four destination pixels skips the first two source pixels.
+    // The overlapping transparent stretch needs the pre-write source, including zero.
+    if (!Check(target.Blit_From({9, 6, 8, 4}, {-4, 0, 12, 4}, target, Area, {6, 6, 6, 2}, true)
+            && batch.pending.size() == 2, "stretch replayed unrelated commands")) return false;
+    if (!Check(target.Get_Pixel({9, 6}) == Ink && target.Get_Pixel_Clip({10, 6}, Area) == Ink
+            && target.Get_Pixel({13, 6}) == Background && target.Get_Pixel({16, 6}) == Ink
+            && target.Put_Pixel({15, 7}, Z) && target.Put_Pixel_Clip({16, 7}, Z, Area)
+            && batch.pending.size() == 2, "point access lost the pending batch or changed the sampling phase")) return false;
+    {
+        SpriteLockScope inspect(&target);
+        if (target.Get_Pixel({6, 6}) != Background || batch.pending.size() != 2) return false;
+    }
+    if (!target.Blit_From({90, 70, 1, 1}, target, {6, 6, 1, 1}) ||
+        target.Get_Pixel({90, 70}) != Z || batch.pending.size() != 1) return false;
+    auto* held = static_cast<unsigned short*>(target.Lock());
+    if (!held) return false;
+    const bool ok = batch.pending.empty() && held[100 * Width + 256] == Ink &&
+        target.Fill_Rect({15, 7, 2, 1}, Ink) && held[7 * Width + 16] == Ink && batch.pending.empty();
+    target.Unlock();
+    return Check(ok, "ordinary lock or nested fill failed to materialize");
+}
+
 bool Draw_Masked(Surface& target)
 {
     bool pattern[16] = {true, true, false, true, false, true, false, false, true, false, true, true, true};
@@ -548,7 +579,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     LogicalSurface = CompositeSurface = target.get();
     VisibleSurface = visible.get();
     const bool ok = Compare_Frame(device, context, *target, *visible) && Check_Access(*target) &&
-        Compare_Masked(device, context, *target, *visible) &&
+        Check_Local_Blit(*target) && Compare_Masked(device, context, *target, *visible) &&
         Check_Effects(*target) && Check_Panned_Alpha(*target) && Check_Masked_Copies(*target, *reference) &&
         Sweep(*target, *reference) && Check_Ellipses(*target, *reference);
     batch.frameActive = false;

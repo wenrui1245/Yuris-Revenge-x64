@@ -473,7 +473,11 @@ bool XSurface::Draw_Rect(Rect const & cliprect, Rect const & crect, int color)
 int XSurface::Get_Pixel(Point2D const & point) const
 {
 	int color = 0;
+#if defined(YR_X64_DX11)
+	void * pointer = YR::Display::Lock_Sprite_Pixel(*this, point);
+#else
 	void * pointer = ((Surface*)this)->Lock(point);
+#endif
 	if (pointer != NULL) {
 		if (Bytes_Per_Pixel() == 2) {
 			color = *((unsigned short*)pointer);
@@ -488,7 +492,11 @@ int XSurface::Get_Pixel(Point2D const & point) const
 // FUNCTION: GAMEMD 0x007BAEB0
 bool XSurface::Put_Pixel(Point2D const & point, int color)
 {
+#if defined(YR_X64_DX11)
+	void * pointer = YR::Display::Lock_Sprite_Pixel(*this, point);
+#else
 	void * pointer = Lock(point);
+#endif
 	if (pointer != NULL) {
 		if (Bytes_Per_Pixel() == 2) {
 			*((unsigned short*)pointer) = (unsigned short)color;
@@ -504,6 +512,9 @@ bool XSurface::Put_Pixel(Point2D const & point, int color)
 // FUNCTION: GAMEMD 0x007BAF10
 int XSurface::Get_Pixel_Clip(Point2D const & point, Rect const & rect) const
 {
+#if defined(YR_X64_DX11)
+	return rect.Is_Point_Within(point) ? XSurface::Get_Pixel(point) : 0;
+#else
 	unsigned pixel = 0;
 
 	if (rect.Is_Point_Within(point)) {
@@ -519,11 +530,15 @@ int XSurface::Get_Pixel_Clip(Point2D const & point, Rect const & rect) const
 		}
 	}
 	return(pixel);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x007BAF90
 bool XSurface::Put_Pixel_Clip(Point2D const & point, int color, Rect const & rect)
 {
+#if defined(YR_X64_DX11)
+	return rect.Is_Point_Within(point) && XSurface::Put_Pixel(point, color);
+#else
 	if (rect.Is_Point_Within(point)) {
 		void *buffptr = Lock(point);
 
@@ -538,6 +553,7 @@ bool XSurface::Put_Pixel_Clip(Point2D const & point, int color, Rect const & rec
 		}
 	}
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x007BB020

@@ -6,6 +6,9 @@
 #include "always.h"
 #include "geometry.h"
 #include "foot.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_ore.h"
+#endif
 #include "_astar.h"
 #include "_bench.h"
 #include "_convert.h"
@@ -140,6 +143,7 @@ FootClass::FootClass(HouseClass * house) :
 	LastPathingCell(0,0),
 	LastAdjacencyCell(0,0),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	LastOreX(0), LastOreY(0),
 	LastFlightMapCoords(CELL_NONE),
 #else
 	LastFlightMapCoords(0,0),
@@ -1313,6 +1317,10 @@ bool FootClass::Unlimbo(Coord const & coord, Dir256 dir)
 		Path[0] = FACING_NONE;
 
 		Cell cell = Get_Cell();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		LastOreX = cell.X;
+		LastOreY = cell.Y;
+#endif
 		for (int face = FACING_FIRST; face < FACING_COUNT; face++) {
 			Cell c = ::Adjacent_Cell(cell, FacingType(face));
 			CellClass * cptr = &Map[c];
@@ -2544,6 +2552,9 @@ void FootClass::AI(void)
 	if (IsActive) {
 		IsIdle = false;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if ((Rule->TiberiumDamageEnabled || Rule->TiberiumHealEnabled) && !IsInLimbo && AresOre::Tick(*this)) return;
+#endif
 		if (Frame % Rule->RadApplicationDelay == 0 && !Techno_Type_Class()->ImmuneToRadiation && !In_Air() && !IsInLimbo) {
 			Cell cell = Center_Coord();
 			int rad = Map[cell].GetRadLevel();
@@ -2993,6 +3004,10 @@ void FootClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
 	crc(ThreatAvoidanceCoefficient);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(int(LastOreX));
+	crc(int(LastOreY));
+#endif
 	crc(LastPathingCell.Length());
 	crc(LastTubeCoord.Length());
 	crc(Speed);

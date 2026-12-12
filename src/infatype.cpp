@@ -123,7 +123,9 @@ InfantryTypeClass::InfantryTypeClass(char const * ininame) :
 	IsCrawling(true),
 	IsCapture(false),
 	IsFraidyCat(false),
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	IsTiberiumProof(false),
+#endif
 	IsCivilian(false),
 	IsBomber(false),
 	IsEngineer(false),
@@ -138,6 +140,9 @@ InfantryTypeClass::InfantryTypeClass(char const * ininame) :
 {
 	Create_ID();
 	InfantryTypes.Add(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	IsTiberiumProof = false;
+#endif
 	HeapID = (InfantryType)InfantryTypes.ID(this);
 
 	OccupyWeapon.Weapon = NULL;
@@ -336,7 +341,9 @@ bool InfantryTypeClass::Read_INI(CCINIClass & ini)
 		IsBomber = ini.Get_Bool(IniName, "C4", IsBomber);
 		IsCivilian = ini.Get_Bool(IniName, "Civilian", IsCivilian);
 		IsEngineer = ini.Get_Bool(IniName, "Engineer", IsEngineer);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		IsTiberiumProof = ini.Get_Bool(IniName, "TiberiumProof", IsTiberiumProof);
+#endif
 		IsAgent = ini.Get_Bool(IniName, "Agent", IsAgent);
 		IsThief = ini.Get_Bool(IniName, "Thief", IsThief);
 		IsVehicleThief = ini.Get_Bool(IniName, "VehicleThief", IsVehicleThief);
@@ -414,7 +421,9 @@ void InfantryTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsCrawling);
 	crc(IsCapture);
 	crc(IsFraidyCat);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	crc(IsTiberiumProof);
+#endif
 	crc(IsCivilian);
 	crc(IsBomber);
 	crc(IsEngineer);

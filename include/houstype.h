@@ -75,6 +75,7 @@ class HouseTypeClass : public AbstractTypeClass
 		AresDrop::Units StartingUnits;
 		bool HasStartingUnits, StartWithConstructionYard;
 		int ListIndex, RandomWeight, AIRandomWeight;
+		bool GivesBounty;
 		char MenuStatus[64], FlagFile[128];
 		static int Pick_Country(bool ai);
 		static int Menu_Countries(HouseTypeClass *(&items)[16]);

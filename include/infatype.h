@@ -43,7 +43,9 @@ class InfantryTypeClass : public TechnoTypeClass
 		bool IsCrawling;
 		bool IsCapture;
 		bool IsFraidyCat;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		bool IsTiberiumProof;
+#endif
 		bool IsCivilian;
 		bool IsBomber;
 		bool IsEngineer;

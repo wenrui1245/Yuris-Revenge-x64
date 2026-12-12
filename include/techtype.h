@@ -8,6 +8,7 @@
 #include "objtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_factories.h"
+#include "game/ares_payload.h"
 #endif
 #include "typelist.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -226,6 +227,7 @@ class TechnoTypeClass : public ObjectTypeClass
 		} BuildTime;
 		AnimTypeClass const *ParachuteAnim;
 		AresFactories::Product ProductionRules;
+		AresPayload::Manifest InitialPayload;
 		struct HarvestSettings {
 			int LongScan, ShortScan, ScanCorrection, TooFarDistance, KickDelay;
 			int Long(int fallback) const { return LongScan >= 0 ? LongScan : fallback; }
@@ -279,6 +281,17 @@ class TechnoTypeClass : public ObjectTypeClass
 		bool CloseRange;
 		int Reload;
 		int EmptyReload;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int ReloadAmount;
+		int EmptyReloadAmount;
+		bool HasEmptyReloadAmount;
+		int NoAmmoWeapon;
+		int NoAmmoAmount;
+
+		int LowAmmoSlot(int current) const {
+			return MaxAmmo >= 0 && current >= 0 && current <= NoAmmoAmount ? NoAmmoWeapon : -1;
+		}
+#endif
 		int ReloadIncrement;
 		int RadialFireSegments;
 		int DeployFireWeapon;
@@ -340,6 +353,9 @@ class TechnoTypeClass : public ObjectTypeClass
 		int Capacity;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		bool TiberiumSpill;
+		bool Bounty;
+		signed char BountyDisplay;
+		int BountyValues[3];
 #endif
 
 		bool TurretNotExportedOnGround;
@@ -368,6 +384,11 @@ class TechnoTypeClass : public ObjectTypeClass
 		bool IsImmuneToVeins;
 
 		bool IsTiberiumHeal;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool IsTiberiumProof;
+		signed char TiberiumRemains;
+		int TiberiumTransmogrify;
+#endif
 
 		bool IsCloakStop;
 

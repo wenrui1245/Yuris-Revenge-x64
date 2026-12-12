@@ -88,6 +88,7 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #include "techtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "tiberium.h"
+#include "game/ares_ore.h"
 #endif
 #include "temporal.h"
 #include "tracker.h"
@@ -165,6 +166,9 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	BehindAnim(NULL),
 	DeployAnim(NULL),
 	InAir(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	InitialPayloadApplied(false),
+#endif
 	CurrentWeaponNumber(0),
 	CurrentRanking(-1),
 	CurrentGattlingStage(0),
@@ -258,6 +262,9 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	TargetingLaserTimer(0),
 	SinkingYOffset(0),
 	CountedAsOwned(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	BountyAwarded(false),
+#endif
 	IsSinking(false),
 	WasSinkingAlready(false),
 	IsNeedingRescue(false),
@@ -372,8 +379,16 @@ bool TechnoClass::Is_Players_Army(void) const
 // FUNCTION: GAMEMD 0x006F3330
 int TechnoClass::What_Weapon_Should_I_Use(AbstractClass * target) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto *ammoType = TClass;
+	const int lowAmmo = ammoType->LowAmmoSlot(Ammo);
+	if (lowAmmo >= 0 && Get_Class_Weapon_Data(lowAmmo)->Weapon) return lowAmmo;
+	bool inwater;
+	if (ammoType->HasMultipleTurrets() && !ammoType->IsGattling) {
+#else
 	bool inwater;
 	if (TClass->HasMultipleTurrets() && !TClass->IsGattling) {
+#endif
 		return(CurrentWeaponNumber == -1 ? 0 : CurrentWeaponNumber);
 	}
 
@@ -1489,6 +1504,9 @@ bool TechnoClass::Unlimbo(Coord const & coord, Dir256 dir)
 			Commence();
 		}
 		SightIncrease = Get_Sight_Bonus(coord);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!InitialPayloadApplied) TClass->InitialPayload.Apply(*this);
+#endif
 		if (!Map.In_Local_Radar(coord.As_Cell())) {
 			IsDiscoveredByPlayer = false;
 		}
@@ -2786,9 +2804,19 @@ void TechnoClass::Reload(void)
 	int max = TClass->MaxAmmo;
 	if (max != -1 && Ammo < max) {
 		if (ReloadTimer == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const int amount = RTTI == RTTI_AIRCRAFT ? 1 :
+				(Ammo == 0 && TClass->HasEmptyReloadAmount ? TClass->EmptyReloadAmount : TClass->ReloadAmount);
+			if (Ammo < 0 || !amount || (Ammo == 0 && amount < 0)) return;
+			const auto next = static_cast<long long>(Ammo) + amount;
+			Ammo = next <= 0 ? 0 : next >= max ? max : static_cast<int>(next);
+			Mark(MARK_CHANGE);
+			StartReloading();
+#else
 			Ammo++;
 			Mark(MARK_CHANGE);
 			StartReloading();
+#endif
 		}
 	}
 }
@@ -3353,9 +3381,13 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 	if (weapon->IsSonic && Wave) {
 		return FIRE_REARM;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (RTTI == RTTI_AIRCRAFT ? Ammo == 0 : !weapon->HasAmmo(Ammo)) return FIRE_AMMO;
+#else
 	if (Ammo == 0) {
 		return FIRE_AMMO;
 	}
+#endif
 	if (weapon->DecloakToFire && Cloak != UNCLOAKED && (Fetch_RTTI() != RTTI_AIRCRAFT || Cloak == CLOAKED)) {
 		return FIRE_CLOAKED;
 	}
@@ -3823,6 +3855,9 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 	if (weapon == NULL) {
 		return(NULL);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (RTTI != RTTI_AIRCRAFT && !weapon->HasAmmo(Ammo)) return nullptr;
+#endif
 
 	ObjectClass * object = As_Object(target);
 	BulletTypeClass const * btype = weapon->Bullet;
@@ -4218,7 +4253,12 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				if (InOpenToppedTransport && Transporter && weapon->DecloakToFire) Transporter->Do_Uncloak();
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (weapon->AmmoCost == 1) Reduce_Ammunition();
+				else if (RTTI != RTTI_AIRCRAFT) Spend_Ammo(weapon->AmmoCost);
+#else
 				Reduce_Ammunition();
+#endif
 				Mark(MARK_CHANGE);
 
 				if ((!IsOwnedByPlayer && !IsDiscoveredByPlayer) || ((Map.Is_Shrouded(Center_Coord()) || Map.Is_Fogged(Center_Coord())) && (Fetch_RTTI() != RTTI_AIRCRAFT || !IsOwnedByPlayer))) {
@@ -5143,6 +5183,8 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 	switch (result) {
 		case RESULT_DESTROYED:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Fetch_RTTI() != RTTI_BUILDING && AresOre::LeavesRemains(*Techno_Type_Class()))
+				AresOre::Scatter(*this);
 			if (Fetch_RTTI() != RTTI_BUILDING && Techno_Type_Class()->TiberiumSpill &&
 				!Scen->Special.IsHarvesterImmune && !IsInLimbo && Tiberiums.Count() &&
 				Tiberiums[0] && Tiberiums[0]->Overlay && Map.In_Local_Radar(PositionCoord)) {
@@ -5326,6 +5368,9 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 // FUNCTION: GAMEMD 0x00702D40
 void TechnoClass::RegisterDestruction(TechnoClass * destroyer)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (destroyer && !BountyAwarded) AresBounty::Award(*this, *destroyer);
+#endif
 	int total_recorded = 0;
 	int points = Techno_Type_Class()->Cost_Of(House);
 	if (IsActive && Tag && destroyer) Tag->Spring(TEVENT_ATTACKED, this);
@@ -8406,7 +8451,13 @@ HRESULT STDMETHODCALLTYPE TechnoClass::Save(IStream * stream, BOOL cleardirty)
 void TechnoClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(BountyAwarded);
+#endif
 	crc(Group);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(InitialPayloadApplied);
+#endif
 	crc(ArmorBias);
 	crc(FirepowerBias);
 	crc((int)IdleTimer);
@@ -8865,17 +8916,27 @@ bool TechnoClass::Should_Use_High_Arc(int which) const
 // FUNCTION: GAMEMD 0x0070D670
 void TechnoClass::Reduce_Ammunition(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Spend_Ammo(1);
+#else
 	if (Ammo > 0) {
 		Ammo--;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (!TClass->IsManualReload && (RTTI == RTTI_INFANTRY ||
-			(RTTI == RTTI_BUILDING && !static_cast<BuildingClass *>(this)->Class->IsHospital &&
-			 !static_cast<BuildingClass *>(this)->Class->IsArmory))) {
-			StartReloading();
-		}
+	}
 #endif
+}
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void TechnoClass::Spend_Ammo(int rounds)
+{
+	if (rounds <= 0 || Ammo < rounds) return;
+	Ammo -= rounds;
+	if (!TClass->IsManualReload && (RTTI == RTTI_INFANTRY || RTTI == RTTI_UNIT ||
+		(RTTI == RTTI_BUILDING && !static_cast<BuildingClass *>(this)->Class->IsHospital &&
+		 !static_cast<BuildingClass *>(this)->Class->IsArmory))) {
+		StartReloading();
 	}
 }
+#endif
 
 extern BulletClass * __fastcall Create_Bullet(BulletTypeClass const * type, AbstractClass * target, TechnoClass * payback, int strength, WarheadTypeClass const * warhead, int max_speed, bool bright);
 

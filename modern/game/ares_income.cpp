@@ -83,18 +83,9 @@ int Date(int delay)
 
 void Adjust(HouseClass &owner, BuildingClass &b, long long delta)
 {
-    if (owner.Class->IsMultiplayPassive || !delta) return;
-    const int before = owner.Available_Money();
-    if (delta > 0) {
-        const int grant = Clamp(delta > INT_MAX - static_cast<long long>(before) ?
-            INT_MAX - static_cast<long long>(before) : delta);
-        owner.Refund_Money(grant);
-    } else if (before > 0) {
-        owner.Spend_Money(-delta > before ? before : int(-delta));
-    }
-    if (b.Class->ProduceCashDisplay) {
-        b.Cash.Pending = Clamp(static_cast<long long>(b.Cash.Pending) + owner.Available_Money() - before);
-    }
+    const int actual = AdjustCredits(owner, delta);
+    if (b.Class->ProduceCashDisplay)
+        b.Cash.Pending = Clamp(static_cast<long long>(b.Cash.Pending) + actual);
 }
 
 void Schedule(Cash &cash)
@@ -103,6 +94,25 @@ void Schedule(Cash &cash)
     for (int due : cash.Due)
         if (due && (!cash.Next || due < cash.Next)) cash.Next = due;
 }
+}
+
+int AdjustCredits(HouseClass &owner, long long delta)
+{
+    if (!delta || owner.Class->IsMultiplayPassive) return 0;
+    const int before = owner.Available_Money();
+    if (delta > 0) {
+        // The original balance is evaluated as float. INT_MAX rounds up to 2^31.
+        constexpr int safeMax = 0x7fffff80;
+        const int ceiling = before > owner.Credits ? before : owner.Credits;
+        if (ceiling >= safeMax) return 0;
+        const long long room = static_cast<long long>(safeMax) - ceiling;
+        const int grant = Clamp(delta < room ? delta : room);
+        owner.Refund_Money(grant);
+        return grant;
+    }
+    if (before <= 0) return 0;
+    owner.Spend_Money(delta <= -static_cast<long long>(before) ? before : int(-delta));
+    return owner.Available_Money() - before;
 }
 
 bool CanStore(BuildingTypeClass const &type)

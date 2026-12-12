@@ -7,6 +7,7 @@
 #include "ccini.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_requirements.h"
+#include "game/ares_bounty.h"
 #endif
 #include "face.h"
 #include "rgb.h"
@@ -148,6 +149,11 @@ class RulesClass
 #endif
 		double TunnelSpeed;
 		double TiberiumHeal;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool TiberiumDamageEnabled, TiberiumHealEnabled;
+		int URepairStep;
+		int OreHealFrames;
+#endif
 		int SelfHealInfantryFrames;
 		int SelfHealInfantryAmount;
 		int SelfHealUnitFrames;
@@ -303,6 +309,8 @@ class RulesClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		TypeList<AresRequirements::Group> RequirementGroups;
 		TypeList<int> RequirementMembers;
+		TypeList<int> BountyEnablers;
+		bool BountyDisplay;
 #endif
 		TypeList<int> PrerequisiteFactory;
 		TypeList<int> PrerequisiteBarracks;

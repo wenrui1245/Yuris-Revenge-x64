@@ -323,7 +323,11 @@ void ScenarioClass::Reset(void)
 	InitTime = 10000;
 	Stage = 0;
 	IsInputLocked = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	IsTiberiumDeathToVisceroid = false;
+#else
 	IsTiberiumDeathToVisceroid = true;
+#endif
 	ParTimeEasy = 3600;
 	ParTimeMedium = 3600;
 	ParTimeDifficult = 3600;
@@ -1009,6 +1013,7 @@ void Clear_Scenario(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	BuildingIndex::Clear();
+	AresBounty::Clear();
 #endif
 	int index;
 

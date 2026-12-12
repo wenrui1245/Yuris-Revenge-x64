@@ -57,6 +57,9 @@
 WeaponTypeClass::WeaponTypeClass(char const * ininame) :
 	BASECLASS(ininame),
 	AmbientDamage(0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AmmoCost(1),
+#endif
 	Burst(1),
 	Bullet(NULL),
 	Attack(0),
@@ -152,6 +155,10 @@ bool WeaponTypeClass::Read_INI(CCINIClass & ini)
 	ini.Reset();
 	if (ini.Is_Present(IniName)) {
 		AmbientDamage = ini.Get_Int(IniName, "AmbientDamage", AmbientDamage);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AmmoCost = ini.Get_Int(IniName, "Ammo", AmmoCost);
+		if (AmmoCost < 0) AmmoCost = 1;
+#endif
 		IsSonic = ini.Get_Bool(IniName, "IsSonic", IsSonic);
 		Spawner = ini.Get_Bool(IniName, "Spawner", Spawner);
 		LimboLaunch = ini.Get_Bool(IniName, "LimboLaunch", LimboLaunch);
@@ -286,6 +293,9 @@ void WeaponTypeClass::Compute_CRC(CRCEngine &crc) const
 {
 	BASECLASS::Compute_CRC(crc);
 	crc(AmbientDamage);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(AmmoCost);
+#endif
 	crc(IsSonic);
 	crc(IsTurboBoosted);
 	crc(IsSupressed);

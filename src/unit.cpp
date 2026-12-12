@@ -10,6 +10,7 @@
 #include "rect.h"
 #include "unit.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_ore.h"
 #include "bomb.h"
 #endif
 #include "_bench.h"
@@ -566,6 +567,9 @@ bool UnitClass::Edge_Of_World_AI(void)
 // FUNCTION: GAMEMD 0x00736CA0
 void UnitClass::Reload(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->IsManualReload) return;
+#endif
 	if (!Class->MobileFire && Locomotion->Is_Moving()) {
 		if (ReloadTimer > 0) {
 			ReloadTimer = ReloadTimer + 1;
@@ -1639,6 +1643,9 @@ void UnitClass::Per_Cell_Process(PCPType why)
 
 	if (why == PCP_END) {
 		TechnoClass * whom = FUN_0065AD30(0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Class->SmallVisceroid && Rule->LargeVisceroid && AresOre::Merge(*this)) return;
+#endif
 
 		if (Class->PoweredUnit && !House->GainedPoweredCenter(Class) && Get_Cell_Ptr()->Cell_Building() == NULL) {
 			Deactivate();
@@ -3975,9 +3982,11 @@ BulletClass * UnitClass::Fire_At(AbstractClass * target, int which)
 		bullet = BASECLASS::Fire_At(target, which);
 
 		if (bullet != NULL) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			if (Class->MaxAmmo > 0 && Ammo < Class->MaxAmmo && !Class->IsManualReload) {
 				StartReloading();
 			}
+#endif
 
 			if (!sync && Class->FiringFrames > 0) {
 				FiringSyncDelay = 2 * Class->FiringFrames - 1;

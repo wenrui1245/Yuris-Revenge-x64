@@ -3485,6 +3485,10 @@ int InfantryClass::What_Weapon_Should_I_Use(AbstractClass * target) const
 deploy_weapon:
 			return(Class->DeployFireWeapon);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int lowAmmo = Class->LowAmmoSlot(Ammo);
+		if (lowAmmo >= 0 && Get_Class_Weapon_Data(lowAmmo)->Weapon) return lowAmmo;
+#endif
 		if (InOpenToppedTransport && Techno_Type_Class()->OpenTransportWeapon != -1) {
 			return(Techno_Type_Class()->OpenTransportWeapon);
 		}

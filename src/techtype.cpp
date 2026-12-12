@@ -219,6 +219,13 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	CloseRange(false),
 	Reload(0),
 	EmptyReload(-1),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ReloadAmount(1),
+	EmptyReloadAmount(0),
+	HasEmptyReloadAmount(false),
+	NoAmmoWeapon(-1),
+	NoAmmoAmount(0),
+#endif
 	ReloadIncrement(0),
 	RadialFireSegments(0),
 	DeployFireWeapon(1),
@@ -268,6 +275,7 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	Capacity(0),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	TiberiumSpill(false),
+	Bounty(false), BountyDisplay(-1), BountyValues{},
 #endif
 	TurretNotExportedOnGround(false),
 	Gunner(false),
@@ -282,6 +290,11 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	IsTargetLaser(false),
 	IsImmuneToVeins(false),
 	IsTiberiumHeal(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	IsTiberiumProof(true),
+	TiberiumRemains(-1),
+	TiberiumTransmogrify(-1),
+#endif
 	IsCloakStop(false),
 	IsTrain(false),
 	IsDropship(false),
@@ -433,6 +446,7 @@ TechnoTypeClass::TechnoTypeClass(NoInitClass const & x) :
 	BASECLASS(x),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ProductionRules(x),
+	InitialPayload(x),
 #endif
 	VeteranAbilities(x),
 	EliteAbilities(x),
@@ -802,6 +816,14 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		Capacity = ini.Get_Int(IniName, "Storage", Capacity);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		TiberiumSpill = ini.Get_Bool(IniName, "TiberiumSpill", TiberiumSpill);
+		Bounty = ini.Get_Bool(IniName, "Bounty", Bounty);
+		if (ini.Is_Present(IniName, "Bounty.Display"))
+			BountyDisplay = ini.Get_Bool(IniName, "Bounty.Display", false);
+		if (ini.Is_Present(IniName, "Bounty.Value"))
+			BountyValues[0] = BountyValues[1] = BountyValues[2] = ini.Get_Int(IniName, "Bounty.Value", 0);
+		BountyValues[0] = ini.Get_Int(IniName, "Bounty.RookieValue", BountyValues[0]);
+		BountyValues[1] = ini.Get_Int(IniName, "Bounty.VeteranValue", BountyValues[1]);
+		BountyValues[2] = ini.Get_Int(IniName, "Bounty.EliteValue", BountyValues[2]);
 #endif
 		BuildLimit = ini.Get_Int(IniName, "BuildLimit", BuildLimit);
 		Category = ini.Get_CategoryType(IniName, "Category", Category);
@@ -907,6 +929,7 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		BuildTimeMultiplier = ini.Get_Float(IniName, "BuildTimeMultiplier", BuildTimeMultiplier);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		ProductionRules.Read(ini, *this);
+		InitialPayload.Read(ini, *this);
 		ParachuteAnim = AresDrop::ReadChute(ini, IniName, ParachuteAnim);
 		Harvest.LongScan = ini.Get_Int(IniName, "Harvester.LongScan", Harvest.LongScan);
 		Harvest.ShortScan = ini.Get_Int(IniName, "Harvester.ShortScan", Harvest.ShortScan);
@@ -967,6 +990,16 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		DistributedFire = ini.Get_Bool(IniName, "DistributedFire", DistributedFire);
 		Reload = ini.Get_Int(IniName, "Reload", Reload);
 		EmptyReload = ini.Get_Int(IniName, "EmptyReload", EmptyReload);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ReloadAmount = ini.Get_Int(IniName, "ReloadAmount", ReloadAmount);
+		if (ini.Is_Present(IniName, "EmptyReloadAmount")) {
+			EmptyReloadAmount = ini.Get_Int(IniName, "EmptyReloadAmount", ReloadAmount);
+			HasEmptyReloadAmount = true;
+		}
+		NoAmmoWeapon = ini.Get_Int(IniName, "NoAmmoWeapon", NoAmmoWeapon);
+		if (NoAmmoWeapon < -1 || NoAmmoWeapon > 1) NoAmmoWeapon = -1;
+		NoAmmoAmount = ini.Get_Int(IniName, "NoAmmoAmount", NoAmmoAmount);
+#endif
 		ReloadIncrement = ini.Get_Int(IniName, "ReloadIncrement", ReloadIncrement);
 		DamageReducesReadiness = ini.Get_Bool(IniName, "DamageReducesReadiness", DamageReducesReadiness);
 		ReadinessReductionMultiplier = ini.Get_Float(IniName, "ReadinessReductionMultiplier", ReadinessReductionMultiplier);
@@ -998,6 +1031,12 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		IsDisableable = ini.Get_Bool(IniName, "Disableable", IsDisableable);
 		IsToProtect = ini.Get_Bool(IniName, "ToProtect", IsToProtect);
 		IsTiberiumHeal = ini.Get_Bool(IniName, "TiberiumHeal", IsTiberiumHeal);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		IsTiberiumProof = ini.Get_Bool(IniName, "TiberiumProof", IsTiberiumProof);
+		if (ini.Is_Present(IniName, "TiberiumRemains"))
+			TiberiumRemains = ini.Get_Bool(IniName, "TiberiumRemains", TiberiumRemains > 0);
+		TiberiumTransmogrify = ini.Get_Int(IniName, "TiberiumTransmogrify", TiberiumTransmogrify);
+#endif
 		IsImmuneToVeins = ini.Get_Bool(IniName, "ImmuneToVeins", IsImmuneToVeins);
 		IsAllowedToStartInMultiplayer = ini.Get_Bool(IniName, "AllowedToStartInMultiplayer", IsAllowedToStartInMultiplayer);
 		StupidHunt = ini.Get_Bool(IniName, "StupidHunt", StupidHunt);
@@ -1268,6 +1307,8 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Load(IStream * stream)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ProductionRules.BuiltAt.Words.Clear();
 	ProductionRules.ClonedAt.Words.Clear();
+	InitialPayload.Types.Clear();
+	InitialPayload.Counts.Clear();
 #endif
 	PrerequisiteOverride.Clear();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1279,7 +1320,10 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Load(IStream * stream)
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Discard raw list addresses before any nested read can fail.
+		new (&InitialPayload) AresPayload::Manifest();
 		if (FAILED(result = ProductionRules.Load(stream))) return result;
+		if (FAILED(result = InitialPayload.Load(stream))) return result;
 #endif
 		Swizzle_Pointer(&DeploysInto);
 		Swizzle_Pointer(&UndeploysInto);
@@ -1390,6 +1434,7 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Save(IStream *stream, BOOL cleardirty
 	if (SUCCEEDED(result)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (FAILED(result = ProductionRules.Save(stream))) return result;
+		if (FAILED(result = InitialPayload.Save(stream))) return result;
 #endif
 		Dock.Save(stream);
 		DebrisTypes.Save(stream);
@@ -1473,6 +1518,11 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(InitialMission);
 	crc(IsImmuneToVeins);
 	crc(IsTiberiumHeal);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(IsTiberiumProof);
+	crc(int(TiberiumRemains));
+	crc(TiberiumTransmogrify);
+#endif
 	crc(IsTargetLaser);
 	crc(RollAngle);
 	crc(PitchAngle);
@@ -1519,6 +1569,7 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(Level);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ProductionRules.CRC(crc);
+	InitialPayload.CRC(crc);
 #endif
 	crc(Prerequisite.Count());
 	crc(PrerequisiteOverride.Count());
@@ -1530,6 +1581,13 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(MaxSpeed);
 	crc(Speed);
 	crc(MaxAmmo);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(ReloadAmount);
+	crc(HasEmptyReloadAmount);
+	crc(EmptyReloadAmount);
+	crc(NoAmmoWeapon);
+	crc(NoAmmoAmount);
+#endif
 	crc(AirRangeBonus);
 	crc((int)Ownable);
 	crc(AIBasePlanningSide);
@@ -1543,6 +1601,10 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(Capacity);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(TiberiumSpill);
+	crc(Bounty);
+	crc(BountyValues[0]);
+	crc(BountyValues[1]);
+	crc(BountyValues[2]);
 #endif
 	crc(IsTrain);
 	crc(IsDropship);
@@ -1756,6 +1818,7 @@ void TechnoTypeClass::Detach(AbstractClass const *target, bool all)
 {
 	BASECLASS::Detach(target, all);
 	if (all && target) ProductionRules.Detach(target);
+	if (all && target) InitialPayload.Detach(target);
 	if (all && target == Requirements.ReversedAs) Requirements.ReversedAs = nullptr;
 	if (all && target == ParachuteAnim) ParachuteAnim = nullptr;
 }

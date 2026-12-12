@@ -6,6 +6,9 @@
 #include "always.h"
 #include "geometry.h"
 #include "rules.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_ore.h"
+#endif
 #include "_palette.h"
 #include "_rules.h"
 #include "_warhead.h"
@@ -130,7 +133,15 @@ RulesClass::RulesClass(void) :
 	AllowParallelAIQueues(true),
 #endif
 	TunnelSpeed(1.0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	TiberiumHeal(68.0/60.0),
+	TiberiumDamageEnabled(false),
+	TiberiumHealEnabled(false),
+	URepairStep(5),
+	OreHealFrames(68 * TICKS_PER_SECOND),
+#else
 	TiberiumHeal(1.0/60.0),
+#endif
 	SelfHealInfantryFrames(1000),
 	SelfHealInfantryAmount(1),
 	SelfHealUnitFrames(1000),
@@ -282,6 +293,9 @@ RulesClass::RulesClass(void) :
 	WeaponNullifyAnim(NULL),
 	AtmosphereEntry(NULL),
 	PrerequisitePower(),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	BountyDisplay(false),
+#endif
 	PrerequisiteFactory(),
 	PrerequisiteBarracks(),
 	PrerequisiteRadar(),
@@ -842,6 +856,9 @@ RulesClass::RulesClass(void) :
 	DirectRockingCoefficient(1.0f),
 	FallBackCoefficient(1.0f)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	TiberiumTransmogrify = 0;
+#endif
 	V3Rocket.PauseFrames = 0;
 	V3Rocket.TiltFrames = 60;
 	V3Rocket.PitchInitial = 0.0f;
@@ -1661,6 +1678,12 @@ bool RulesClass::General(CCINIClass const & ini)
 		SmallVisceroid = TGet_Class(ini, GENERAL, "SmallVisceroid", SmallVisceroid);
 
 		TiberiumHeal = ini.Get_Float(GENERAL, "TiberiumHeal", TiberiumHeal);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		TiberiumDamageEnabled = ini.Get_Bool(GENERAL, "TiberiumDamageEnabled", TiberiumDamageEnabled);
+		TiberiumHealEnabled = ini.Get_Bool(GENERAL, "TiberiumHealEnabled", TiberiumHealEnabled);
+		URepairStep = ini.Get_Int(GENERAL, "URepairStep", URepairStep);
+		OreHealFrames = AresOre::Frames(TiberiumHeal);
+#endif
 		SelfHealInfantryFrames = ini.Get_Int(GENERAL, "SelfHealInfantryFrames", SelfHealInfantryFrames);
 		SelfHealInfantryAmount = ini.Get_Int(GENERAL, "SelfHealInfantryAmount", SelfHealInfantryAmount);
 		SelfHealUnitFrames = ini.Get_Int(GENERAL, "SelfHealUnitFrames", SelfHealUnitFrames);
@@ -2601,7 +2624,7 @@ void RulesClass::Save(IStream * stream)
 		BridgeExplosions, IceCrackSounds, AmerParaDropInf, AmerParaDropNum,
 		AllyParaDropInf, AllyParaDropNum, SovParaDropInf, SovParaDropNum,
 		YuriParaDropInf, YuriParaDropNum, AnimToInfantry, DamageFireTypes,
-		WeatherConClouds, WeatherConBolts, RequirementGroups, RequirementMembers);
+		WeatherConClouds, WeatherConBolts, RequirementGroups, RequirementMembers, BountyEnablers);
 	if (FAILED(result)) return result;
 	for (const auto &color : ColorAdd) {
 		static_assert(sizeof(color) == 3);
@@ -2760,7 +2783,7 @@ void RulesClass::Load(IStream * stream)
 		BridgeExplosions, IceCrackSounds, AmerParaDropInf, AmerParaDropNum,
 		AllyParaDropInf, AllyParaDropNum, SovParaDropInf, SovParaDropNum,
 		YuriParaDropInf, YuriParaDropNum, AnimToInfantry, DamageFireTypes,
-		WeatherConClouds, WeatherConBolts, RequirementGroups, RequirementMembers);
+		WeatherConClouds, WeatherConBolts, RequirementGroups, RequirementMembers, BountyEnablers);
 	HRESULT result = Read_Object_Image(stream, this, sizeof(*this));
 	if (FAILED(result)) return result;
 	new(this) RulesClass(NoInitClass());
@@ -2794,7 +2817,7 @@ void RulesClass::Load(IStream * stream)
 		BridgeExplosions, IceCrackSounds, AmerParaDropInf, AmerParaDropNum,
 		AllyParaDropInf, AllyParaDropNum, SovParaDropInf, SovParaDropNum,
 		YuriParaDropInf, YuriParaDropNum, AnimToInfantry, DamageFireTypes,
-		WeatherConClouds, WeatherConBolts, RequirementGroups, RequirementMembers);
+		WeatherConClouds, WeatherConBolts, RequirementGroups, RequirementMembers, BountyEnablers);
 	if (FAILED(result)) return result;
 	for (int i = 0; i < RequirementGroups.Count(); ++i) {
 		auto const &group = RequirementGroups[i];
@@ -3400,6 +3423,7 @@ bool RulesClass::Objects(CCINIClass & ini)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	AresRequirements::ReadGroups(*this, ini);
+	AresBounty::Read(*this, ini);
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const int plane = AircraftTypeClass::From_Name("PDPLANE");

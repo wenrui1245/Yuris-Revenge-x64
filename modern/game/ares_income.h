@@ -25,6 +25,7 @@ struct Cash {
     int Since;
     int NextDisplay;
 };
+int AdjustCredits(HouseClass &owner, long long delta);
 bool CanStore(BuildingTypeClass const &type);
 bool NeedsSilos(HouseClass const &owner);
 void Register(HouseClass &owner, BuildingClass &building);

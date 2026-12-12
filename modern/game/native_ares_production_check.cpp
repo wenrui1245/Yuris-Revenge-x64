@@ -841,6 +841,11 @@ static void CountriesChecks()
 #include "requirements_check.inc"
 #include "factories_check.inc"
 #include "income_check.inc"
+#include "ore_check.inc"
+#include "payload_check.inc"
+#include "ammo_check.inc"
+#include "bounty_check.inc"
+
 int main()
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -967,6 +972,10 @@ int main()
     RequirementsChecks(rules);
     FactoriesChecks(rules);
     IncomeChecks(rules);
+    OreChecks(rules);
+    PayloadChecks(rules);
+    AmmoChecks(rules);
+    BountyChecks(rules);
     std::printf("production failures=%d\n", failures);
     return failures ? 1 : 0;
 }

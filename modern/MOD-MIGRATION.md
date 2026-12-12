@@ -338,6 +338,56 @@ ProduceCashAmount=35
 
 自动检查见 [income_check.inc](game/income_check.inc)。实机核对时可分别检查满仓提示、混合矿石的颜色、销毁散落、占领和出售，再叠加周期不同的两个升级，确认浮字汇总及存读档后的下一次收入。
 
+## 初始载员
+
+在载具、飞机或建筑节设置 `InitialPayload.Types=GI,E1` 和 `InitialPayload.Nums=2,1`。类型允许重复，数量省略时每项 1 个，短列表重复最后一个数，非正数跳过。仅首次成功入场时按剩余空位生成，卸客、重新入场或读档不会再次补充。
+
+- 普通运输工具可装步兵或载具。初始配置按人数限制，需由 MOD 作者核对 `Size` 与 `SizeLimit`。禁止把本身配置了初始载员的类型作为乘员。
+- 驻军建筑按 `CanBeOccupied` 与 `MaxNumberOccupants` 处理，吸收建筑按 `InfantryAbsorb` 与 `Passengers` 处理。两种建筑仅接收步兵。
+- 读取配置、引用移除、校验和存档只处理本清单。首次入场必须逐个创建乘员，普通乘员一次连接整条链，避免每添加一人都重新计数。
+
+## 弹药和机场装填
+
+- 步兵、载具和建筑的武器节可用 `Ammo` 指定每次消耗，默认 1。设为 0 不消耗也不重启装填计时，负值回退 1。弹药不足时禁止发射。
+- 在单位节设置 `ReloadAmount`、`EmptyReloadAmount` 指定单次和空仓装填量。前者默认 1，后者默认继承前者。可为负数，空仓时非正值无法恢复。
+- `NoAmmoAmount` 默认 0。弹药小于等于该值时，`NoAmmoWeapon=0` 或 `1` 指定主、副槽，默认 -1 关闭。部署开火槽优先。
+- 飞机沿用原扣弹规则。飞机节 `ReloadRate` 以分钟为单位，省略或负值继承全局，最短一帧。复用各机装填计时和原有泊位服务，在已连接的泊位中取最近期限，避免另建计时表或逐帧扫描全场飞机。
+
+## 矿石伤害与治疗
+
+- `[General]` 的 `TiberiumDamageEnabled` 和 `TiberiumHealEnabled` 默认均为 no。全局 `TiberiumHeal` 以分钟填写，默认相当于 68 秒。`URepairStep` 默认 5。
+- 单位节 `TiberiumProof` 仅步兵默认 no，`TiberiumHeal` 默认 no。支持老兵能力 `TIBERIUM_PROOF`、`TIBERIUM_HEAL`。未指定 `TiberiumRemains` 时，全局和单位均启用治疗才在死亡时留下矿石。
+- 矿种节 `Damage` 默认取 `Power/10` 与 1 中较大者，填 0 禁用。`Warhead` 默认使用全局 C4 弹头。`Heal.Delay` 单位为分钟，`Heal.Step`、`Heal.IStep`、`Heal.UStep` 分别设置飞机、步兵、载具的恢复量。
+- 全局 `TiberiumTransmogrify` 默认 0，单位可覆盖该概率。地图需在 `[Basic]` 明确指定 `TiberiumDeathToVisceroid=yes` 才会变异。
+- 关闭两个总开关时跳过处理。不同移动方式的进入格通知不一致，因此在已有单位更新中以两个短整数记录上个格子，跨格才检查伤害，治疗按帧间隔计算。残矿仅在死亡时检查至多八个邻格。合并只查询同格占用链，避免全场搜索。
+
+## 击毁奖励
+
+```ini
+[General]
+BountyEnablers=REWARDHQ
+
+[AudioVisual]
+BountyDisplay=yes
+
+[HUNTER]
+Bounty=yes
+Bounty.Display=yes
+
+[TARGET]
+Bounty.Value=100
+Bounty.VeteranValue=150
+Bounty.EliteValue=200
+
+[COUNTRY]
+GivesBounty=yes
+```
+
+- 在破坏登记入口按击毁者与受害者结算，包含碾压。友军不结算，同一目标不会重复结算。国家 `GivesBounty=no` 使其所属目标不提供奖励。负数最多扣至可用余额为零。
+- `Bounty.Value` 重置三个等级，然后应用同层的 `Bounty.RookieValue`、`Bounty.VeteranValue` 和 `Bounty.EliteValue`。金额默认 0。
+- `BountyEnablers` 留空无需特定建筑。非空时须拥有至少一种所列建筑。只有满足奖励条件时才按清单查询已有持有量和升级索引，找到即停，不额外维护全局缓存。
+- `Bounty.Display` 继承全局 `BountyDisplay`，默认关闭。仅本方或观察者显示实际收支。画面只保留最近 64 条、每条 30 帧，绘制时只投影存活的文字。浮字不引用已销毁对象，不写入存档。
+
 ## 存档
 
-本批修改涉及国家与阵营、前置条件、生产设施、逆向工程、矿石库存和建筑收入。x64 存档布局更新为 `0x64000012`。请重新开局。游戏只加载格式和布局版本均与当前程序一致的存档，旧档不做转换。
+本批修改涉及初始载员、弹药、矿石效果和击毁奖励。x64 存档布局更新为 `0x64000013`。请重新开局。游戏只加载格式和布局版本均与当前程序一致的存档，旧档不做转换。

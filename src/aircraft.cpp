@@ -177,6 +177,10 @@ void AircraftClass::Init(void)
 		SecondaryFacing.Set(PrimaryFacing.Current());
 		Set_Height_AGL(Class->GetFlightLevel());
 		Ammo = (Class->InitialAmmo == -1) ? Class->MaxAmmo : Class->InitialAmmo;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A fresh aircraft can spawn directly on a dock without RADIO_IM_IN.
+		ReloadTimer.Stop();
+#endif
 		EstimatedHealth = Strength = Class->MaxStrength;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		IsCloakable = Class->IsCloakable;

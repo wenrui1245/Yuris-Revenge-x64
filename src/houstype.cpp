@@ -104,6 +104,7 @@ HouseTypeClass::HouseTypeClass(char const * ininame) :
 	ListIndex = 100;
 	RandomWeight = 1;
 	AIRandomWeight = -1;
+	GivesBounty = true;
 	MenuStatus[0] = FlagFile[0] = 0;
 	Drop.Aircraft = nullptr;
 	Drop.Animation = nullptr;
@@ -215,6 +216,7 @@ bool HouseTypeClass::Read_INI(CCINIClass & ini)
 		ListIndex = ini.Get_Int(Name(), "ListIndex", ListIndex);
 		RandomWeight = ini.Get_Int(Name(), "RandomSelectionWeight", RandomWeight);
 		AIRandomWeight = ini.Get_Int(Name(), "AIRandomSelectionWeight", AIRandomWeight);
+		GivesBounty = ini.Get_Bool(Name(), "GivesBounty", GivesBounty);
 		if (ini.Is_Present(Name(), "MenuText.Status"))
 			ini.Get_String(Name(), "MenuText.Status", "", MenuStatus, sizeof(MenuStatus));
 		if (ini.Is_Present(Name(), "File.Flag"))
@@ -291,6 +293,7 @@ void HouseTypeClass::Compute_CRC(CRCEngine & crc) const
 	Drop.CRC(crc);
 	crc(RandomWeight);
 	crc(AIRandomWeight);
+	crc(GivesBounty);
 	crc(HasStartingUnits);
 	crc(StartWithConstructionYard);
 	for (int i = 0; i < StartingUnits.Count(); ++i) {

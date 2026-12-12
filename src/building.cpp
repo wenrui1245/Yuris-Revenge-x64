@@ -545,6 +545,14 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 				goto roger;
 			}
 			if (Class->IsCanUnitRepair || Class->IsCanUnitReload || Class->IsHospital || Class->IsArmory) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (Class->IsCanUnitReload && from && from->Fetch_RTTI() == RTTI_AIRCRAFT) {
+					auto *air = static_cast<TechnoClass *>(from);
+					air->ReloadTimer = static_cast<AircraftTypeClass const *>(air->Techno_Type_Class())->Dock_Reload_Delay();
+					// A new arrival may need service before the previous earliest deadline.
+					Shorten_Mission_Timer();
+				}
+#endif
 				IsReadyToCommence = true;
 				QueueMission(MISSION_REPAIR, false);
 				from->QueueMission(MISSION_SLEEP, false);
@@ -674,6 +682,11 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 
 		case RADIO_OVER_OUT:
 			Begin_Mode(BSTATE_IDLE);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Class->IsCanUnitReload && from && from->Fetch_RTTI() == RTTI_AIRCRAFT) {
+				static_cast<TechnoClass *>(from)->ReloadTimer.Stop();
+			}
+#endif
 			BASECLASS::Receive_Message(from, message, param);
 			return(RADIO_ROGER);
 
@@ -5202,7 +5215,14 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 		return(Current_Mission_Control().Normal_Delay());
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A dual-purpose airport still needs the per-aircraft service path.
+	const auto *firstDock = Class->IsCanUnitRepair && Class->IsCanUnitReload && RadioLinks.Length()
+		? FUN_0065AD30(0) : nullptr;
+	if (Class->IsCanUnitRepair && (!Class->IsCanUnitReload || (firstDock && firstDock->Fetch_RTTI() != RTTI_AIRCRAFT))) {
+#else
 	if (Class->IsCanUnitRepair) {
+#endif
 		switch (Status) {
 			case 0:
 				{
@@ -5407,6 +5427,13 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 
 	if (Class->IsCanUnitReload) {
 		bool reloading = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int nextService = 0;
+		auto wakeIn = [&](int ticks) {
+			if (ticks < 1) ticks = 1;
+			if (!nextService || ticks < nextService) nextService = ticks;
+		};
+#endif
 		for (int index = 0; index < RadioLinks.Length(); index++) {
 			TechnoClass * techno = FUN_0065AD30(index);
 			if (techno != NULL) {
@@ -5414,12 +5441,40 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 					if (techno->Get_Mission() == MISSION_ENTER) continue;
 					if (Transmit_Message(RADIO_NEED_TO_MOVE, techno) != RADIO_ROGER) continue;
 					reloading = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					// Reuse the existing per-port visit and sleep until the earliest deadline.
+					const bool aircraft = techno->Fetch_RTTI() == RTTI_AIRCRAFT;
+					auto interval = [&]() {
+						if (aircraft && techno->Ammo < techno->Techno_Type_Class()->MaxAmmo) {
+							return static_cast<AircraftTypeClass const *>(techno->Techno_Type_Class())->Dock_Reload_Delay();
+						}
+						return int(Rule->ReloadRate * TICKS_PER_MINUTE);
+					};
+					if (aircraft && !techno->ReloadTimer.Is_Active()) techno->ReloadTimer = interval();
+					if (techno->Get_Mission() != MISSION_SLEEP) {
+						techno->QueueMission(MISSION_SLEEP, false);
+						wakeIn(aircraft ? 1 : interval());
+						continue;
+					}
+					if (aircraft && techno->ReloadTimer.Value() > 0) {
+						wakeIn(techno->ReloadTimer.Value());
+						continue;
+					}
+					if (Transmit_Message(RADIO_RELOAD, techno) == RADIO_ROGER ||
+						Transmit_Message(RADIO_REPAIR, techno) == RADIO_ROGER) {
+						const int delay = interval();
+						if (aircraft) techno->ReloadTimer = delay;
+						wakeIn(delay);
+						continue;
+					}
+#else
 					if (techno->Get_Mission() != MISSION_SLEEP) {
 						techno->QueueMission(MISSION_SLEEP, false);
 						continue;
 					}
 					if (Transmit_Message(RADIO_RELOAD, techno) == RADIO_ROGER) continue;
 					if (Transmit_Message(RADIO_REPAIR, techno) == RADIO_ROGER) continue;
+#endif
 				}
 				techno->Enter_Idle_Mode(false, true);
 				techno->Set_Mission(MISSION_GUARD);
@@ -5427,6 +5482,9 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 			}
 		}
 		if (reloading) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (nextService) return nextService;
+#endif
 			return(int(Rule->ReloadRate * TICKS_PER_MINUTE));
 		}
 		QueueMission(MISSION_GUARD, false);

@@ -66,6 +66,7 @@ static const uint Warp25Mode = 15u;
 static const uint Warp25UnlitMode = 18u;
 static const uint MaskedLineMode = 21u;
 static const uint HudImageMode = 22u;
+static const uint HudShadeMode = 23u;
 static const uint ParametricLineMode = 0x300u;
 static const uint MidpointEllipseMode = 0x301u;
 static const uint PingPongGradientMode = 0x307u;
@@ -341,13 +342,14 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
             else DrawIntegerLine(command, row, firstX, end, scanline);
             continue;
         }
-        const Row data = rows[command.firstRow + (command.mode == SolidMode ? 0u : row)];
+        const bool constantRect = command.mode == SolidMode || command.mode == HudShadeMode;
+        const Row data = rows[command.firstRow + (constantRect ? 0u : row)];
         if (data.rleOffset > byteCount || data.rleSize > byteCount - data.rleOffset) return;
 
         // Direct RGB565 effects and text preserve depth. A point owns one
         // column, while the light and glyph supply masks at 8 and 1 bpp.
         if (command.mode == SpotlightMode || command.mode == SparkMode || command.mode == GlyphMode
-            || command.mode == SolidMode || command.mode == HudImageMode) {
+            || constantRect || command.mode == HudImageMode) {
             for (uint column = max(x, firstX); column < end; ++column) {
                 uint offset = scanline + column;
                 uint packed = colorDepth[offset];
@@ -360,6 +362,10 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
                     color = ((rgb.x >> 3u) << 11u) | ((rgb.y >> 2u) << 5u) | (rgb.z >> 3u);
                 } else if (command.mode == SolidMode) {
                     color = command.tint;
+                } else if (command.mode == HudShadeMode) {
+                    uint3 masks = uint3(0xf800u, 0x07e0u, 0x001fu);
+                    uint3 result = (((packed & masks) * command.tint) >> 8u) & masks;
+                    color = result.x | result.y | result.z;
                 } else if (command.mode == HudImageMode) {
                     uint address = data.rleOffset + (column - x) * 2u;
                     color = ReadByte(address) | (ReadByte(address + 1u) << 8u);
@@ -397,10 +403,12 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
             }
             continue;
         }
-        if (command.mode == VoxelMode || command.mode == IndexedMode) {
+        const bool rawEffect = data.pixelCount != 0u && (command.mode == ShadowMode ||
+            (command.mode >= Blend25Mode && command.mode <= Blend75Mode));
+        if (command.mode == VoxelMode || command.mode == IndexedMode || rawEffect) {
             for (uint column = max(x, firstX); column < end; ++column) {
                 uint index;
-                if (command.mode == IndexedMode) {
+                if (command.mode != VoxelMode) {
                     index = ReadByte(data.rleOffset + (column - x));
                 } else {
                     uint source = (command.voxelSlot - voxelBase) * 65536u + (command.voxelY + row) * 256u + command.voxelX;
@@ -501,6 +509,7 @@ static_assert(static_cast<unsigned>(SceneRasterMode::Warp50Unlit) == 19);
 static_assert(static_cast<unsigned>(SceneRasterMode::Warp75Unlit) == 20);
 static_assert(static_cast<unsigned>(SceneRasterMode::MaskedLine) == 21);
 static_assert(static_cast<unsigned>(SceneRasterMode::HudImage) == 22);
+static_assert(static_cast<unsigned>(SceneRasterMode::HudShade) == 23);
 static_assert(static_cast<unsigned>(SceneRasterMode::ParametricLine) == 0x300);
 static_assert(static_cast<unsigned>(SceneRasterMode::MidpointEllipse) == 0x301);
 static_assert(static_cast<unsigned>(SceneRasterMode::DepthGlowLine) == 0x302);
@@ -956,9 +965,10 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA)
             hasRadar = true;
             continue;
         }
-        if ((command.mode != SceneRasterMode::Solid && !line && !ellipse && !depthLine &&
+        if ((command.mode != SceneRasterMode::Solid && command.mode != SceneRasterMode::HudShade &&
+                !line && !ellipse && !depthLine &&
                 static_cast<unsigned>(command.height) > input.rows.size() - command.firstRow)
-            || (!line && !ellipse && !depthLine && command.mode > SceneRasterMode::HudImage) || command.depthWrite > 1) return false;
+            || (!line && !ellipse && !depthLine && command.mode > SceneRasterMode::HudShade) || command.depthWrite > 1) return false;
         if (depthLine) {
             if (command.mode != SceneRasterMode::DepthGlowLine && !planes.color && input.alpha.empty()) return false;
             if (!Valid_Depth_Line(command, input.rows[command.firstRow])) return false;
@@ -994,8 +1004,9 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA)
                 last - (levels - 1) * slope.pixelCount >= slope.pixelCount) return false;
             continue;
         }
-        if (command.mode == SceneRasterMode::Solid) {
+        if (command.mode == SceneRasterMode::Solid || command.mode == SceneRasterMode::HudShade) {
             const auto& row = input.rows[command.firstRow];
+            if (command.mode == SceneRasterMode::HudShade && command.tint > 255u) return false;
             if (command.voxelSlot != SpriteRasterCommand::NoVoxel || command.depthWrite ||
                 command.tint > 0xffffu || row.rleOffset || row.rleSize) return false;
             continue;
@@ -1049,7 +1060,10 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA)
             }
             if (row.rleOffset >= byteCount || !row.rleSize || row.rleSize > byteCount - row.rleOffset
                 || row.leadSkip < 0) return false;
-            if ((isSpotlight || isIndexed) && (row.rleSize != static_cast<unsigned>(command.width)
+            const bool rawEffect = row.pixelCount && (command.mode == SceneRasterMode::ShadowSprite ||
+                Is_Blend(command.mode));
+            if (rawEffect && (row.pixelCount != row.rleSize || command.depthWrite)) return false;
+            if ((isSpotlight || isIndexed || rawEffect) && (row.rleSize != static_cast<unsigned>(command.width)
                 || row.depthOffset != SpriteRasterRow::FlatDepth || row.leadSkip != 0)) return false;
             if (isImage && (row.rleSize != 2u * command.width || row.depthOffset != SpriteRasterRow::FlatDepth ||
                 row.leadSkip != 0)) return false;

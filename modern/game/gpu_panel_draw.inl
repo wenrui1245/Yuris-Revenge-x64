@@ -56,6 +56,7 @@ static bool Queue_Panel_Draw(Surface& target, const HudShapeDraw& draw)
 // Keep scene order without testing or writing world depth.
 static bool Queue_Bar_Art(Surface& target, const HudShapeDraw& art)
 {
+    if (art.sourceStride && art.mode != SceneRasterMode::IndexedSprite) return false;
     if (&target != CompositeSurface || target.Is_Locked() || target.Is_Direct_Draw() ||
         !DepthBuffer || !AlphaBuffer) return false;
     SpriteBatchScope scope(&target);
@@ -109,6 +110,14 @@ bool Try_Queue_Panel_Art(Surface& target, ConvertClass& convert, const ShapeSet*
     if (!bar && !Can_Queue_Sidebar(target)) return false;
     const auto draw = Describe_Hud_Shape(target, convert, shape, frame, point, window, flags);
     return draw && (bar ? Queue_Bar_Art(target, *draw) : Queue_Panel_Draw(target, *draw));
+}
+
+bool Try_Queue_Cameo_Backdrop(Surface& target, Rect box)
+{
+    if (!Can_Queue_Sidebar(target) || target.Bytes_Per_Pixel() != 2) return false;
+    box = Intersect(target.Get_Rect(), box);
+    return !box.Is_Valid() || Queue_Panel_Draw(target,
+        {box, nullptr, nullptr, 0, 0, 0, SceneRasterMode::HudShade, 255u - 0xafu});
 }
 
 bool Try_Queue_Panel_Image(Surface& target, const Surface& image, Rect dest, bool transparent)

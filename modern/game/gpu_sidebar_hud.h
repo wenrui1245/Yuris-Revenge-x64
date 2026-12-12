@@ -128,7 +128,7 @@ struct SidebarHudShapes {
 // An update copies the small list of references only if the last successful
 // blit still owns it. Preserve insertion order even for overlapping skins.
 struct SidebarPanels {
-    static constexpr unsigned Limit = SidebarPanelScope::Count * 3;
+    static constexpr unsigned Limit = SidebarPanelScope::Count + 16;
     std::vector<std::shared_ptr<SidebarHudShapes>> runs;
     std::array<unsigned, SidebarPanelScope::Count> latest{}; // one-based
     Rect bounds{0, 0, 0, 0};

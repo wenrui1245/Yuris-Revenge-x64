@@ -1890,6 +1890,19 @@ ConvertClass * FUN_0072F4D0(void);
 void __fastcall Print_Cameo_Text(wchar_t const * text, Point2D const & point, Rect const & window, int width);
 void __fastcall ODFillRectTrans(Rect * rect, Surface * surface, unsigned short color, int alpha);
 
+#if defined(YR_X64_DX11)
+extern unsigned short ODRComponentMask, ODGComponentMask, ODBComponentMask;
+
+static void Draw_Cameo_Backdrop(Rect box)
+{
+	if (ODRComponentMask == 0xf800 && ODGComponentMask == 0x07e0 && ODBComponentMask == 0x001f &&
+		YR::Display::Try_Queue_Cameo_Backdrop(*SidebarSurface, box)) return;
+	// Long translated labels and partially scrolled rows can straddle the edge.
+	box = Intersect(box, SidebarSurface->Get_Rect());
+	if (box.Is_Valid()) ODFillRectTrans(&box, SidebarSurface, 0, 0xaf);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006A9540
 void SidebarClass::StripClass::Draw_It(bool complete)
 {
@@ -2058,12 +2071,18 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 						continue;
 					}
 
+#if defined(YR_X64_DX11)
+					YR::Display::SidebarPanelScope cameo(YR::Display::SidebarPanelScope::Cameo(row * columns + col));
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					Surface* image = icon && alternate ? AresUI::Picture(icon->veteran) : nullptr;
 					if (icon && (!image || image->Get_Width() != 60 || image->Get_Height() != 48))
 						image = AresUI::Picture(icon->pcx);
 					if (image && image->Get_Width() == 60 && image->Get_Height() == 48) {
-						SidebarSurface->Blit_From(Rect(x, y, 60, 48), *image, image->Get_Rect(), false, true);
+#if defined(YR_X64_DX11)
+						if (!YR::Display::Try_Queue_Panel_Image(*SidebarSurface, *image, Rect(x, y, 60, 48), false))
+#endif
+							SidebarSurface->Blit_From(Rect(x, y, 60, 48), *image, image->Get_Rect(), false, true);
 					} else if (shapefile) {
 						auto drawer = icon ? AresUI::Palette(icon->palette, CameoDrawer) : CameoDrawer;
 						Draw_Shape(*SidebarSurface, *drawer, shapefile, 0, Point2D(x, y), rect, SHAPE_WIN_REL);
@@ -2109,7 +2128,11 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 								TextPrintType style = TextPrintType(0x242);
 								Point2D pt(x + 60, y + 1);
 								Rect box = Drawing_GetTextDimensions(buffer, pt, style, 2, 1);
+#if defined(YR_X64_DX11)
+								Draw_Cameo_Backdrop(box);
+#else
 								ODFillRectTrans(&box, SidebarSurface, 0, 0xaf);
+#endif
 								Fancy_Text_Print_Wide(L"%d", SidebarSurface, &cliprect, &pt, color, 0, style, total);
 								hasqueuecount = true;
 							}
@@ -2121,7 +2144,11 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 							TextPrintType style = TextPrintType(0x142);
 							Point2D pt(x + 30, y + 1);
 							Rect box = Drawing_GetTextDimensions(state, pt, style, 2, 1);
+#if defined(YR_X64_DX11)
+							Draw_Cameo_Backdrop(box);
+#else
 							ODFillRectTrans(&box, SidebarSurface, 0, 0xaf);
+#endif
 							Fancy_Text_Print_Wide(state, SidebarSurface, &cliprect, &pt, color, 0, style);
 						}
 
@@ -2138,13 +2165,21 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 									TextPrintType style = TextPrintType(0x42);
 									Point2D pt(x + 2, y + 1);
 									Rect box = Drawing_GetTextDimensions(hold, pt, style, 2, 1);
+#if defined(YR_X64_DX11)
+									Draw_Cameo_Backdrop(box);
+#else
 									ODFillRectTrans(&box, SidebarSurface, 0, 0xaf);
+#endif
 									Fancy_Text_Print_Wide(hold, SidebarSurface, &cliprect, &pt, color, 0, style);
 								} else {
 									TextPrintType style = TextPrintType(0x142);
 									Point2D pt(x + 30, y + 1);
 									Rect box = Drawing_GetTextDimensions(hold, pt, style, 2, 1);
+#if defined(YR_X64_DX11)
+									Draw_Cameo_Backdrop(box);
+#else
 									ODFillRectTrans(&box, SidebarSurface, 0, 0xaf);
+#endif
 									Fancy_Text_Print_Wide(hold, SidebarSurface, &cliprect, &pt, color, 0, style);
 								}
 							}

@@ -544,7 +544,9 @@ void Decode_Row(const SpriteRasterCommand& command, const SpriteRasterRow& row,
         return;
     }
 
-    if (command.mode == SceneRasterMode::IndexedSprite) voxelRow = bytes + row.rleOffset;
+    if (command.mode == SceneRasterMode::IndexedSprite ||
+        (row.pixelCount && (command.mode == SceneRasterMode::ShadowSprite || Is_Blend(command.mode))))
+        voxelRow = bytes + row.rleOffset;
     if (voxelRow) {
         for (int x = 0; x < command.width; ++x) {
             if (const unsigned index = voxelRow[x]) drawPixel(x, index, row.baseZ);
@@ -584,7 +586,7 @@ void Decode_Row(const SpriteRasterCommand& command, const SpriteRasterRow& row,
 bool Is_Color_Mask(SceneRasterMode mode)
 {
     return mode == SceneRasterMode::Spotlight || mode == SceneRasterMode::GlyphMask ||
-        mode == SceneRasterMode::Solid || mode == SceneRasterMode::HudImage;
+        mode == SceneRasterMode::Solid || mode == SceneRasterMode::HudImage || mode == SceneRasterMode::HudShade;
 }
 
 bool Is_Integer_Primitive(SceneRasterMode mode)
@@ -595,7 +597,7 @@ bool Is_Integer_Primitive(SceneRasterMode mode)
 
 unsigned Row_Index(const SpriteRasterCommand& command, unsigned y)
 {
-    return command.firstRow + (command.mode == SceneRasterMode::Solid ? 0 : y);
+    return command.firstRow + (command.mode == SceneRasterMode::Solid || command.mode == SceneRasterMode::HudShade ? 0 : y);
 }
 
 void Replay_Mask_Row(unsigned short* dest, const unsigned char* bytes, const SpriteRasterRow& row,
@@ -603,6 +605,13 @@ void Replay_Mask_Row(unsigned short* dest, const unsigned char* bytes, const Spr
 {
     if (command.mode == SceneRasterMode::Solid) {
         std::fill_n(dest, command.width, static_cast<unsigned short>(command.tint));
+        return;
+    }
+    if (command.mode == SceneRasterMode::HudShade) {
+        for (int x = 0; x < command.width; ++x) {
+            const auto channel = [&](unsigned mask) { return (((dest[x] & mask) * command.tint) >> 8) & mask; };
+            dest[x] = static_cast<unsigned short>(channel(0xf800) | channel(0x07e0) | channel(0x001f));
+        }
         return;
     }
     auto* mask = bytes + row.rleOffset;
@@ -2244,6 +2253,12 @@ static bool Queue_Integer_Line(bool masked, Surface& dest, const Point2D& start,
 bool Try_Queue_Line(Surface& dest, const Point2D& start, const Point2D& end, unsigned short color,
     const bool* pattern, int phase, int direction)
 {
+    if (&dest == SidebarSurface && SidebarPanelScope::current && !pattern && Can_Queue_Sidebar(dest) &&
+        (start.X == end.X || start.Y == end.Y)) {
+        const Rect edge(start.X, (std::min)(start.Y, end.Y), end.X - start.X + 1, std::abs(end.Y - start.Y) + 1);
+        return Contains(dest.Get_Rect(), edge) && Queue_Panel_Draw(dest,
+            {edge, nullptr, nullptr, 0, 0, 0, SceneRasterMode::Solid, color});
+    }
     return Queue_Integer_Line(false, dest, start, end, color, false, pattern, phase, direction);
 }
 

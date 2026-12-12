@@ -29,6 +29,8 @@
 #include "game/gpu_sprite_batch.cpp"
 
 extern const char Keys[];
+extern unsigned short ODRComponentMask, ODGComponentMask, ODBComponentMask;
+void __fastcall ODFillRectTrans(Rect*, Surface*, unsigned short, int);
 
 namespace {
 using namespace YR::Display;
@@ -259,6 +261,24 @@ bool Check_Publication(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
         partialCopy, noDeferred, sourceColor, destColor, ui.Convert_Pixel(1));
     ok = replayed;
 
+    // A visible CPU read after publication must apply a non-idempotent
+    // overlay exactly once, including the source replay on hide.
+    if (ok) {
+        SidebarPanelScope panel(SidebarPanelScope::Cameo(0));
+        Rect shade(2, 3, 4, 3);
+        ODRComponentMask = 0xf800;
+        ODGComponentMask = 0x07e0;
+        ODBComponentMask = 0x001f;
+        ODFillRectTrans(&shade, reference.get(), 0, 0xaf);
+        const auto value = reference->Get_Pixel(shade.Top_Left());
+        ok = Try_Queue_Cameo_Backdrop(sidebar, shade) &&
+            Blit_Sidebar_Hud(visible, sideRect, sidebar, bounds) && publishWorld() &&
+            published.commands.size() == 2 && visible.Get_Pixel(shade.Top_Left() + sideRect.Top_Left()) == value &&
+            !sidebarCopy.pass;
+        Hide_Sidebar_Hud();
+        ok = ok && sidebar.Get_Pixel(shade.Top_Left()) == value;
+        if (!ok) std::fprintf(stderr, "Visible shade replay mismatch.\n");
+    }
     // Losing the frame after the sidebar copy must finish the software destination.
     Begin_Sidebar_Pips(sidebar);
     ok = ok && Try_Queue_Sidebar_Pip(sidebar, ui, rle.Get(), 0, second, bounds) &&
@@ -562,6 +582,91 @@ bool Check_Panels(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sprite
     return ok;
 }
 
+bool Check_Cameos(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
+    PaletteClass& palette, const ShapeSet* dark, const ShapeSet* clock)
+{
+    constexpr unsigned w = 140, h = 64;
+    const Rect bounds(0, 0, w, h), slot(8, 5, 60, 48), other(70, 5, 60, 48);
+    const Point2D at = slot.Top_Left();
+    std::unique_ptr<DSurface> side(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> ref(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> pcx(DSurface::Create_Memory_Surface(60, 48));
+    if (!side || !ref || !visible || !pcx || !ref->Fill(Sidebar) || !side->Fill(Sidebar) ||
+        !pcx->Fill(0xdef7) || !pcx->Put_Pixel({2, 3}, 0)) return false;
+    ZBuffer depth(bounds);
+    ABuffer alpha(bounds);
+    DepthBuffer = &depth;
+    AlphaBuffer = &alpha;
+    SidebarSurface = side.get();
+    VisibleSurface = visible.get();
+    batch.frameActive = true;
+    ODRComponentMask = 0xf800;
+    ODGComponentMask = 0x07e0;
+    ODBComponentMask = 0x001f;
+    ConvertClass ui(palette, palette, *side, 1, false);
+    Shape raw(false);
+    std::vector<unsigned> base(w*h), expected(w*h), light(w*h, 127);
+    const auto label = [&](Surface& target, int x) {
+        Rect box(x, 6, 12, 9);
+        const unsigned char digit[] = {0xe0, 0x20, 0xe0, 0x80, 0xe0};
+        if (&target == side.get()) {
+            return Try_Queue_Cameo_Backdrop(target, box) &&
+                Try_Queue_Glyph(target, x + 3, 8, 3, 5, digit, 1, 0, 0xfee0);
+        }
+        ODFillRectTrans(&box, &target, 0, 0xaf);
+        for (int y = 0; y < 5; ++y) for (int i = 0; i < 3; ++i)
+            if (digit[y] & (128 >> i)) target.Put_Pixel({x + 3 + i, 8 + y}, 0xfee0);
+        return true;
+    };
+    const auto paint = [&](Surface& target, int frame) {
+        SidebarPanelScope panel(SidebarPanelScope::Cameo(0));
+        if (&target == side.get()) {
+            if (!Try_Queue_Panel_Image(target, *pcx, slot, false)) return false;
+        } else if (!target.Blit_From(slot, *pcx, pcx->Get_Rect(), false, true)) return false;
+        target.Draw_Rect(bounds, slot, 0x1234);
+        Draw_Shape(target, ui, dark, 0, at, bounds, SHAPE_DARKEN);
+        Draw_Shape(target, ui, dark, 0, at, bounds, SHAPE_TRANSLUCENT50);
+        if (!label(target, 55)) return false;
+        Draw_Shape(target, ui, clock, frame, at, bounds, SHAPE_TRANSLUCENT50);
+        return label(target, 12);
+    };
+    bool ok = clock->Get_Count() > 1;
+    {
+        SidebarPanelScope panel(SidebarPanelScope::Cameo(1));
+        Draw_Shape(*side, ui, raw.Get(), 0, other.Top_Left(), bounds);
+        Draw_Shape(*ref, ui, raw.Get(), 0, other.Top_Left(), bounds);
+    }
+    for (int frame = 1; ok && frame < clock->Get_Count(); ++frame) {
+        const Rect update = frame == 1 ? bounds : slot;
+        ok = paint(*ref, frame) && paint(*side, frame) &&
+            Blit_Sidebar_Hud(*visible, update, *side, update) && sidebarCopy.pending && Read(*ref, expected);
+        if (!ok) break;
+        std::vector<SpriteRasterCommand> commands;
+        std::vector<SpriteRasterRow> rows;
+        std::vector<unsigned> bytes, tables;
+        sidebarCopy.pass->Publish({0, 0}, commands, rows, bytes, tables);
+        SpriteLockScope suppress(visible.get());
+        ok = Read(*visible, base) && (base[5*w+8] & 0xffff) == Sidebar &&
+            commands.size() >= 12 && commands.size() <= 13 && commands[1].mode == SceneRasterMode::HudImage &&
+            commands[6].mode == SceneRasterMode::ShadowSprite && commands[7].mode == SceneRasterMode::Blend50 &&
+            commands[8].mode == SceneRasterMode::HudShade && commands[9].mode == SceneRasterMode::GlyphMask &&
+            Compare(device, context, raster, {w, h, base, light, commands, rows, bytes, tables}, expected);
+        if (!ok) std::fprintf(stderr, "Frame %d, %zu commands.\n", frame, commands.size());
+    }
+    Hide_Sidebar_Hud();
+    ok = ok && Read(*side, base) && base == expected && Read(*visible, base) && base == expected;
+    batch.frameActive = false;
+    Forget_Sprite_Surface(visible.get());
+    VisibleSurface = SidebarSurface = nullptr;
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+    if (ok) std::printf("PASS %d clock frames, hover, opaque PCX, darken, flash, label shade, digit, slot refresh and recovery.\n",
+        clock->Get_Count() - 1);
+    else std::fprintf(stderr, "Production ordering or fallback failed.\n");
+    return ok;
+}
+
 bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
     Dx11SpriteRaster& raster, const std::string& dir)
 {
@@ -573,6 +678,8 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
     MixFileClass md((dir + "/RA2MD.MIX").c_str(), &key), base((dir + "/RA2.MIX").c_str(), &key);
     MixFileClass sideMD("SIDEC01MD.MIX", &key), side("SIDEC01.MIX", &key);
     MixFileClass localmd("LOCALMD.MIX", &key), local("LOCAL.MIX", &key);
+    MixFileClass cachemd("CACHEMD.MIX", &key), cache("CACHE.MIX", &key);
+    MixFileClass cameomd("CAMEOMD.MIX", &key), cameo("CAMEO.MIX", &key);
     MixFileClass conqmd("CONQMD.MIX", &key), conquer("CONQUER.MIX", &key);
     MixFileClass genermd("GENERMD.MIX", &key), generic("GENERIC.MIX", &key);
     const auto load = [](const char* name) {
@@ -603,6 +710,13 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
         shapes[i] = reinterpret_cast<const ShapeSet*>(art[i].data());
     }
     if (!Check_Panels(device, context, raster, ui, shapes)) return false;
+    const auto clock = load("GCLOCK2.SHP");
+    const auto dark = CCFileClass("DARKEN.SHP").Is_Available() ? load("DARKEN.SHP") : std::vector<unsigned char>{};
+    Shape mask(true);
+    std::printf("Darken mask: %s\n", dark.empty() ? "synthetic RLE" : "DARKEN.SHP");
+    if (clock.empty() || !Check_Cameos(device, context, raster, ui,
+        dark.empty() ? mask.Get() : reinterpret_cast<const ShapeSet*>(dark.data()),
+        reinterpret_cast<const ShapeSet*>(clock.data()))) return false;
     std::printf("PASS original REPAIR.SHP (%dx%d, %d frames), SELL.SHP (%dx%d, %d frames), SIDEBAR.PAL.\n",
         a->Get_Width(), a->Get_Height(), a->Get_Count(), b->Get_Width(), b->Get_Height(), b->Get_Count());
     return true;
@@ -648,10 +762,11 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix)
             !layer(rle, ui, 256, {-2, -2}, clippedWindow, SHAPE_WIN_REL) ||
             !layer(rle, ui, 256, {0, 3}, bounds, SHAPE_DARKEN) ||
             !layer(rle, clocks, 512, {0, 2}, bounds, SHAPE_TRANSLUCENT50) ||
+            !layer(raw, ui, 256, {-2, -1}, clippedWindow, SHAPE_DARKEN) ||
+            !layer(raw, ui, 256, {0, 1}, bounds, SHAPE_TRANSLUCENT50) ||
             !layer(raw, ui, 256, {9, 12}, bounds, SHAPE_CENTER)) return false;
 
-        if (Describe_Hud_Shape(*sidebar, ui, raw.Get(), 0, {0, 1}, bounds, SHAPE_TRANSLUCENT50) ||
-            Describe_Hud_Shape(*sidebar, ui, rle.Get(), 0, {0, 1}, bounds, SHAPE_ALPHA) ||
+        if (Describe_Hud_Shape(*sidebar, ui, rle.Get(), 0, {0, 1}, bounds, SHAPE_ALPHA) ||
             Describe_Hud_Shape(*sidebar, ui, rle.Get(), 1, {0, 1}, bounds, SHAPE_NORMAL) ||
             Describe_Hud_Shape(*sidebar, ui, rle.Get(), 0, {0, Height}, bounds, SHAPE_NORMAL)) return false;
 

@@ -9,7 +9,10 @@ namespace YR::Display {
 // Power, repair, sell and the map keep their own update and copy boundaries.
 class SidebarPanelScope {
 public:
-    enum Part : unsigned { Credits, Head, Body, Tabs, Observer, CommandBar, Count };
+    // Match the 60 on-screen SelectButton positions per strip. Production
+    // updates only touch the specific visible slot chosen by Draw_It.
+    enum Part : unsigned { Credits, Head, Body, Tabs, Observer, CommandBar, FirstCameo, Count = FirstCameo + 60 };
+    static Part Cameo(unsigned position) { return static_cast<Part>(FirstCameo + position % 60); }
     explicit SidebarPanelScope(Part part) : previous(current), part(part) { current = this; }
     ~SidebarPanelScope() { current = previous; }
     SidebarPanelScope(const SidebarPanelScope&) = delete;
@@ -24,5 +27,6 @@ public:
 bool Try_Queue_Panel_Art(Surface& target, ConvertClass& convert, const ShapeSet* shape, int frame,
     const Point2D& point, const Rect& window, ShapeFlags_Type flags);
 bool Try_Queue_Panel_Image(Surface& target, const Surface& image, Rect dest, bool transparent);
+bool Try_Queue_Cameo_Backdrop(Surface& target, Rect box);
 
 } // namespace YR::Display

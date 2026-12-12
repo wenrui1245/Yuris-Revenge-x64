@@ -50,8 +50,6 @@ inline std::optional<HudShapeDraw> Describe_Hud_Shape(const Surface& surface, co
     const bool compressed = shape->HasCompression(frame);
     const bool blend = flags & SHAPE_TRANSLUCENT50;
     const bool darken = (flags & SHAPE_DARKEN) && !blend;
-    // The current rasterizer has no raw-index variant of the darken or blend modes.
-    if (!compressed && (blend || darken)) return {};
     auto mode = compressed ? SceneRasterMode::LitSprite : SceneRasterMode::IndexedSprite;
     if (blend) mode = SceneRasterMode::Blend50;
     if (darken) mode = SceneRasterMode::ShadowSprite;
@@ -70,7 +68,7 @@ inline std::optional<HudShapeDraw> Describe_Hud_Shape(const Surface& surface, co
     const auto tint = blend || darken ? static_cast<unsigned>(DSurface::Get_Halfbright_Mask()) : 0u;
     if (!compressed) {
         pixels += static_cast<std::size_t>(src.Y) * image.Width + src.X;
-        return HudShapeDraw{dest, pixels, palette, image.Width, 0, 0, mode, tint};
+        return HudShapeDraw{dest, pixels, darken ? nullptr : palette, image.Width, 0, 0, mode, tint};
     }
     return HudShapeDraw{dest, pixels, darken ? nullptr : palette, 0, src.Y, src.X, mode, tint};
 }
@@ -82,12 +80,18 @@ template<class StoreBytes, class AppendRow>
 bool Append_Hud_Shape_Rows(const HudShapeDraw& draw, StoreBytes storeBytes, AppendRow appendRow)
 {
     const auto* source = draw.pixels;
+    if (draw.mode == SceneRasterMode::HudShade || draw.mode == SceneRasterMode::Solid) {
+        appendRow(SpriteRasterRow{0, 0, SpriteRasterRow::FlatDepth});
+        return true;
+    }
     for (int y = -draw.topSkip; y < draw.dest.Height; ++y) {
         if (draw.sourceStride) {
             auto width = static_cast<unsigned>(draw.dest.Width);
             if (draw.mode == SceneRasterMode::HudImage) width *= 2;
             if (draw.mode == SceneRasterMode::GlyphMask) width = (width + draw.leadSkip + 7) / 8;
-            appendRow(SpriteRasterRow{storeBytes(source, width), width, SpriteRasterRow::FlatDepth, -1, draw.leadSkip});
+            const bool raw = draw.mode == SceneRasterMode::ShadowSprite || Is_Blend(draw.mode);
+            appendRow(SpriteRasterRow{storeBytes(source, width), width, SpriteRasterRow::FlatDepth,
+                -1, draw.leadSkip, 0, raw ? width : 0u});
             if (y + 1 < draw.dest.Height) source += draw.sourceStride;
             continue;
         }

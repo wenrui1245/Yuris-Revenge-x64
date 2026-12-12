@@ -50,6 +50,7 @@ enum class SceneRasterMode : unsigned {
     ParametricLine = 0x300, // Ordinary XSurface lines share the integer slope and dash representation.
     MaskedLine = 21, // RGB565 line gated by zero/nonzero scene alpha, no Z test or write.
     HudImage = 22, // Direct RGB565 rows. Tint 1 skips zero pixels (observer art).
+    HudShade = 23, // Owner-draw black backdrop. Tint = 255 - alpha, one empty row.
     Wave = 0x400, // Ordered scene samples, read-only depth.
     Ripple = 0x401, // Mirrored ion-blast displacement mask.
     Radar = 0x403, // Retained terrain and visibility/house data, no scene depth access.
@@ -116,7 +117,7 @@ struct SpriteRasterRow {
     int baseZ = 0; // Absolute row depth when depthOffset is FlatDepth.
     int leadSkip = 0; // Source pixels clipped from the left, or first glyph bit within a byte.
     unsigned firstColumn = 0; // TMP span start, or the forward sample distance for Warp.
-    unsigned pixelCount = 0;
+    unsigned pixelCount = 0; // Also the raw index count for uncompressed shadow/blend rows.
 };
 
 // MaskedLine shares one slope row across all blocks (firstColumn = minor,

@@ -314,21 +314,25 @@ static bool RLE_Reads_Neighbor_Pixels(RLEBlitter const & blitter)
 
 // Only the packed memory surface guarantees that nested locks name the same
 // storage. Resolve prior writes to the input before copying any RLE or Z bytes.
+struct SharedRleInput {
+	Rect area;
+	std::size_t prefix = 0;
+	std::size_t capacity = 0;
+};
+
 static bool Shared_RLE_Input(Surface& dest, Surface const& source, Surface const* zshape,
-	Point2D origin, int width, int height, Point2D zpoint, int left, int top, Rect& input)
+	Point2D origin, int width, int height, Point2D zpoint, int left, int top, SharedRleInput& input)
 {
-	if (typeid(dest) != typeid(DSurface) || dest.Is_Direct_Draw() || dest.Is_Locked()
-		|| origin.X < 0 || origin.Y < 0 || width > dest.Get_Width() - origin.X
+	if (origin.X < 0 || origin.Y < 0 || width > dest.Get_Width() - origin.X
 		|| height > dest.Get_Height() - origin.Y) return false;
 	const int pitch = dest.Stride();
-	if (pitch <= 0 || pitch != 2LL * dest.Get_Width()) return false;
+	const auto capacity = std::int64_t(dest.Get_Height()) * pitch;
 	if (&source == &dest) {
-		// Lock() starts at byte zero. The queue bounds each variable-size
-		// row by this prefix. A skipped header or second alias needs replay.
-		if (top > 0 || zshape == &dest) return false;
-		input = origin.Y ? Rect(0, 0, dest.Get_Width(), origin.Y) : Rect(0, 0, origin.X, 1);
-		return input.Is_Valid();
+		input.capacity = capacity;
+		input.area = origin.Y ? Rect(0, 0, dest.Get_Width(), origin.Y) : Rect(0, 0, origin.X, 1);
+		input.prefix = std::size_t(input.area.Width) * input.area.Height * 2;
 	}
+	if (zshape != &dest) return true;
 
 	// Lock uses RGB565 coordinates, then the native blitter steps by one
 	// signed byte per sample and Get_Width() bytes per row, even here.
@@ -339,10 +343,17 @@ static bool Shared_RLE_Input(Surface& dest, Surface const& source, Surface const
 	const auto end = begin + std::int64_t(height - 1) * dest.Get_Width() + width;
 	const auto write = std::int64_t(origin.Y) * pitch + 2 * origin.X;
 	const auto writtenEnd = write + std::int64_t(height - 1) * pitch + 2LL * width;
-	if (end > std::int64_t(dest.Get_Height()) * pitch || (begin < writtenEnd && write < end)) return false;
+	if (end > capacity) return false;
 	const int last = int((end - 1) / pitch);
-	input = last == y ? Rect(int(x), int(y), int((end - begin + 1) / 2), 1)
-		: Rect(0, int(y), dest.Get_Width(), last - int(y) + 1);
+	if (&source == &dest) {
+		// One resolution for both inputs. The extra Z rows do not extend
+		// the prefix that is safe for the variable-length SHP stream.
+		input.area = Rect(0, 0, dest.Get_Width(), MAX(input.area.Height, last + 1));
+	} else {
+		input.area = last == y ? Rect(int(x), int(y), int((end - begin + 1) / 2), 1)
+			: Rect(0, int(y), dest.Get_Width(), last - int(y) + 1);
+	}
+	if (begin < writtenEnd && write < end) input.area = Rect(0, 0, 0, 0);
 	return true;
 }
 
@@ -480,12 +491,15 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 #if defined(YR_X64_DX11)
 	const Point2D origin = dcliprect.Top_Left() + drect.Top_Left();
 	const bool sharedSurface = &source == &dest || zshape == &dest;
-	Rect sharedInput;
+	SharedRleInput shared;
+	const bool packed = sharedSurface && typeid(dest) == typeid(DSurface) && !dest.Is_Direct_Draw()
+		&& dest.Stride() > 0 && dest.Stride() == 2LL * dest.Get_Width();
+	if (packed && !Shared_RLE_Input(dest, source, zshape, origin, srect.Width,
+		MIN(srect.Height, drect.Height), zpoint, leftmargin, topmargin, shared)) return false;
 	const bool canCapture = DepthBuffer && AlphaBuffer
 		&& (zshape || srect.Width <= static_cast<int>(sizeof(_temp_buf)))
 		&& dest.Bytes_Per_Pixel() == sizeof(unsigned short) && YR::Display::Is_Sprite_Capture_Active(&dest)
-		&& (!sharedSurface || Shared_RLE_Input(dest, source, zshape, origin, srect.Width,
-			MIN(srect.Height, drect.Height), zpoint, leftmargin, topmargin, sharedInput));
+		&& (!sharedSurface || (packed && !dest.Is_Locked() && shared.area.Is_Valid()));
 	YR::Display::SpriteDraw sprite{};
 	YR::Display::SpriteCaptureGuard capture(dest, canCapture && Configure_Sprite(sprite, blitter, alpha, tint));
 	if (!capture && YR::Display::Is_Sprite_Capture_Active(&dest))
@@ -502,7 +516,7 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 		}
 	}
 	YR::Display::SpriteAccessScope cpuAccess(capture ? nullptr : &dest, destAccess,
-		capture && sharedSurface ? &dest : nullptr, &sharedInput);
+		capture && sharedSurface ? &dest : nullptr, &shared.area);
 	bool gpuShapeFits = capture && zshape == &dest;
 #endif
 
@@ -597,7 +611,36 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 		return(false);
 	}
 
+#if defined(YR_X64_DX11)
+	const auto finish = [&](bool ok) {
+		if (zshape && zshapelock) zshape->Unlock();
+		dest.Unlock();
+		source.Unlock();
+		return ok;
+	};
+	const auto* start = static_cast<const unsigned char*>(sbuffer);
+	const auto fits = [&]() {
+		const auto* row = static_cast<const unsigned char*>(sbuffer);
+		const auto offset = std::size_t(row - start);
+		if (offset + 2 > shared.capacity) return false;
+		const unsigned length = row[0] | (unsigned(row[1]) << 8);
+		return length >= 3 && length <= shared.capacity - offset;
+	};
+	bool resolved = !capture;
+#endif
 	while (topmargin > 0) {
+#if defined(YR_X64_DX11)
+		if (shared.capacity) {
+			const auto offset = std::size_t(static_cast<const unsigned char*>(sbuffer) - start);
+			if (!resolved && offset + 2 > shared.prefix) {
+				// A skipped row ran beyond the captured prefix. Resolve the
+				// rest once before reading even the next length word.
+				YR::Display::SpriteAccessScope access(nullptr, destAccess, &dest, &destAccess);
+				resolved = true;
+			}
+			if (!fits()) return finish(false);
+		}
+#endif
 		warp_offset ^= 3;
 		sbuffer = ((unsigned char *)sbuffer) + (*(unsigned short *)sbuffer);
 		topmargin--;
@@ -632,15 +675,11 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 		sprite.zStepNumerator = z_step_numerator;
 		sprite.zWrapIncrement = grad->WrapIncrement;
 		sprite.warpOffset = warp_offset;
+		const auto skipped = std::size_t(sprite.encoded - start);
 		const bool queued = &source == &dest
-			? YR::Display::Try_Queue_Shared_RLE(sprite, std::size_t(sharedInput.Width) * sharedInput.Height * 2)
+			? skipped < shared.prefix && YR::Display::Try_Queue_Shared_RLE(sprite, shared.prefix - skipped)
 			: YR::Display::Try_Queue_Sprite(sprite);
-		if (queued) {
-			if (zshape) zshape->Unlock();
-			dest.Unlock();
-			source.Unlock();
-			return true;
-		}
+		if (queued) return finish(true);
 	}
 	YR::Display::SpriteAccessScope captureFallback(capture ? &dest : nullptr, destAccess);
 	if (capture) {
@@ -650,6 +689,9 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 #endif
 
 	for (int y = 0; y < height; y++) {
+#if defined(YR_X64_DX11)
+		if (shared.capacity && !fits()) return finish(false);
+#endif
 		if (tint) {
 			blitter.Blit_Copy_Tinted(dbuffer, ((unsigned short *)sbuffer) + 1, srect.Width, leftmargin, current_z, (void *)zbuffer_offset, (void *)abuffer_offset, alpha, warp_offset, (void *)zshapelock, tint);
 		} else {
@@ -677,12 +719,13 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 	}
 
 #if defined(YR_X64_DX11)
-	if (zshape && zshapelock) zshape->Unlock();
-#endif
+	return finish(true);
+#else
 	dest.Unlock();
 	source.Unlock();
 
 	return(true);
+#endif
 }
 
 // TEMPLATE: GAMEMD 0x00437F10

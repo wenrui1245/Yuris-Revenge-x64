@@ -170,6 +170,76 @@ struct Fixture {
         return true;
     }
 
+    bool Shared_Crop(ID3D11Device& device, ID3D11DeviceContext& context, const RLEBlitter& blitter,
+        bool doubleAlias)
+    {
+        // Clip all four sides. The odd top skip flips Warp, and the leading
+        // transparent run carries three extra columns past the left edge.
+        const Rect clip(62, 8, 15, 4);
+        const Rect header(0, 0, 1, 1), sample(2, 1, 1, 1);
+        RleFramePixels expected{}, actual{};
+        for (bool capture : {false, true}) {
+            if (!Reset(false, Height)) return false;
+            auto* data = static_cast<unsigned short*>(target->Lock());
+            if (!data) return false;
+            std::memcpy(data, encoded.data(), sizeof(encoded));
+            data[0] = 0xffff; // Only the preceding fill supplies the real skip length.
+            target->Unlock();
+            batch.frameActive = capture;
+            const SpriteBatchScope scope(target.get());
+            if (!Fill({121, 21, 3, 1}, 0x7345, capture)
+                || !Fill(header, sizeof(encoded[0]), capture)
+                || (doubleAlias && !Fill(sample, 0x807f, capture))) return false;
+            Surface& shape = doubleAlias ? static_cast<Surface&>(*target) : signedDepth;
+            if (!RLE_Blit(*target, clip, LeftClipped, *target, Shape, Shape, blitter,
+                    IncomingDepth - depth.Get_Scroll_Delta(clip.Y), ZGRAD_GROUND, 1000, 0, &shape, {0, 0})
+                || target->Is_Locked() || shape.Is_Locked()) return false;
+            if (capture && !Require(batch.pending.size() == 2 && batch.rows.size() >= 4
+                && batch.pending.back().command.width == clip.Width
+                && batch.pending.back().command.height == clip.Height, "shared cropped RLE was replayed")) return false;
+            // Overwrite both borrowed inputs before publication.
+            if (!Fill({10, 0, 10, 1}, 0xdead, capture)
+                || (doubleAlias && !Fill(sample, 0xffff, capture))) return false;
+            if (!capture) {
+                if (!Read_CPU(*target, expected)) return false;
+                continue;
+            }
+            {
+                SpriteCopyScope copy(visible.get(), Screen, target.get(), Screen);
+                if (!visible->Blit_From(Screen, *target, Screen)) return false;
+                copy.Commit();
+            }
+            if (published.commands.size() != (doubleAlias ? 4u : 3u)
+                || !Readback(device, context, actual) || !Compare(expected, actual)
+                || !Read_CPU(*visible, actual, true) || !Compare(expected, actual)
+                || !Read_CPU(*target, actual) || !Compare(expected, actual)) return false;
+        }
+        return true;
+    }
+
+    bool Invalid_Shared(const RLEBlitter& blitter)
+    {
+        if (!Reset(false, Height)) return false;
+        batch.frameActive = true;
+        const SpriteBatchScope scope(target.get());
+        const Rect clip(0, 8, Width, Height - 8);
+        const auto rejected = [&](Surface& from, Point2D point) {
+            return !RLE_Blit(*target, clip, LeftClipped, from, Shape, Shape, blitter,
+                    0, ZGRAD_GROUND, 1000, 0, target.get(), point)
+                && !target->Is_Locked() && !from.Is_Locked() && !batch.capturing && batch.pending.empty()
+                && batch.rows.empty() && batch.bytes.empty();
+        };
+        const auto badSkip = [&](unsigned short bytes) {
+            auto* header = static_cast<unsigned short*>(target->Lock());
+            if (!header) return false;
+            *header = bytes;
+            target->Unlock();
+            return rejected(*target, {0, 0});
+        };
+        return rejected(source, {-3, 0}) && rejected(source, {0, Height - 2})
+            && badSkip(0xffff) && badSkip(Width * Height * 2 - 1);
+    }
+
     bool Failed_Lock(const RLEBlitter& blitter)
     {
         struct Unavailable : BSurface {
@@ -420,6 +490,12 @@ int main(int argc, char** argv)
         }
     }
     if (!Require(fixture.Failed_Lock(write50), "shared RLE lock cleanup failed")) return 1;
+    for (bool both : {false, true}) {
+        if (!Require(fixture.Shared_Crop(*device.Get(), *context.Get(), write50, both)
+            && fixture.Shared_Crop(*device.Get(), *context.Get(), lit50, both),
+            "shared RLE four-edge crop failed")) return 1;
+    }
+    if (!Require(fixture.Invalid_Shared(write50), "out-of-bounds shared input accepted")) return 1;
     struct Case { SceneRasterMode mode; const RLEBlitter* blitter; bool write = false; };
     const Case cases[]{{SceneRasterMode::Warp25, &lit25}, {SceneRasterMode::Warp50, &lit50},
         {SceneRasterMode::Warp75, &lit75}, {SceneRasterMode::Warp25Unlit, &unlit25},
@@ -466,7 +542,7 @@ int main(int argc, char** argv)
         }
     }
     std::printf("PASS: six RLE Warp and four unlit blends, native GPU, both replays, signed terrain pans, "
-        "shared inputs, overlap rollback, lock failures, neighbor write and both cropped phases (%s, debug %s).\n",
+        "shared top skip, double alias, overlap rollback, bounds, lock failures and cropped phases (%s, debug %s).\n",
         argv[1], debug ? "on" : "unavailable");
     return 0;
 }

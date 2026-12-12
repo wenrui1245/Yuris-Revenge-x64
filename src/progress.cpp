@@ -47,6 +47,14 @@ extern Surface * AlternateSurface;
 extern wchar_t DAT_00887734[];
 
 #include "srfcache.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_page_art.h"
+#include "bsurface.h"
+#include "_map.h"
+#include "_tactica.h"
+#include "tactical.h"
+extern bool TacticalActive;
+#endif
 
 // SYNTHETIC: GAMEMD 0x00642790 SYMBOL
 // _$E5
@@ -433,6 +441,18 @@ void ProgressScreenClass::Draw_Bar(Point2D pos, double ratio, Surface * surface,
 	if (GraphicDrawer != 0) {
 		drawer = GraphicDrawer;
 	}
+#if defined(YR_X64_DX11)
+	if (auto* page = YR::Display::PageCapture::For(surface)) {
+		if (Field71) {
+			RGBClass color = scheme->HSV;
+			YR::Display::Page_Box(*page, fill, DSurface::Build_Hicolor_Pixel(color), YR::Display::PageCommands::Outline);
+		}
+		Rect clip = shape;
+		clip.Width = int(shape.Width * ratio);
+		if (YR::Display::Page_Shape(*page, *drawer, static_cast<SHPStruct*>(Buffer), shape.Top_Left(), clip)) return;
+		YR::Display::Fall_Back_Page(*surface);
+	}
+#endif
 	if (Field71) {
 		RGBClass color = scheme->HSV;
 		surface->Draw_Rect(fill, ((color.Get_Red() >> (unsigned char)DSurface::RedLeft) << DSurface::RedRight)
@@ -454,6 +474,12 @@ void ProgressScreenClass::Draw_Flag(int x, int y, Surface * flag)
 	Rect rect(x, y, width, height);
 	int color = DSurface::Build_Hicolor_Pixel(255, 0, 255);
 	if (HiddenSurface != 0 && !((DSurface *)HiddenSurface)->Is_Lost()) {
+#if defined(YR_X64_DX11)
+		if (auto* page = YR::Display::PageCapture::For(HiddenSurface)) {
+			if (YR::Display::Page_Bitmap(*page, Rect(x, y, flag->Get_Width(), flag->Get_Height()), *flag, color)) return;
+			YR::Display::Fall_Back_Page(*HiddenSurface);
+		}
+#endif
 		SurfaceCache.DrawTrans(rect, *HiddenSurface, *flag, color);
 	}
 }
@@ -543,6 +569,18 @@ void ProgressScreenClass::Display_Progress(Point2D xpt)
 		if (pt.X == -1 && pt.Y == -1) {
 			pt = Pos;
 		}
+#if defined(YR_X64_DX11)
+		using namespace YR::Display;
+		if (Callback && Loading_Page() && (Map.ScreenX || Map.ScreenY || TacticalActive
+				|| (TacticalMap && TacticalMap->ZoomFactor != 1.0)
+				|| !VisibleSurface || VisibleSurface->Get_Width() != gamePage.size.cx || VisibleSurface->Get_Height() != gamePage.size.cy)) {
+			Replay_Page(*Callback->ProgressSurface, gamePage.background);
+			Close_Game_Page();
+			Callback->On_Progress_Changed();
+		}
+		PageCapture capture(HiddenSurface, Callback && Loading_Page() ? &gamePage.overlay : nullptr);
+		if (capture.list) capture.list->Clear();
+#endif
 		wchar_t const * name = String;
 		if (PlayerCount == 1) {
 			ColorScheme * scheme;
@@ -565,6 +603,16 @@ void ProgressScreenClass::Display_Progress(Point2D xpt)
 			}
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+		if (capture.list) {
+			if (Show_Game_Page()) {
+				capture.list = nullptr;
+				static_cast<DSurface*>(VisibleSurface)->Present_Window_Frame();
+				return;
+			}
+			Fall_Back_Page(*HiddenSurface);
+		}
+#endif
 		Update_Visible_Surface(true, HiddenSurface, nullptr);
 		// The window-backed surface queues a paint, but scenario loading can
 		// finish without pumping the window's messages.

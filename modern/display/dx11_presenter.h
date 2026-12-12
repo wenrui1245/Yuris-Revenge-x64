@@ -10,6 +10,7 @@
 
 struct ID3D11Device;
 struct ID3D11DeviceContext;
+struct ID3D11ShaderResourceView;
 struct IDXGIAdapter;
 
 namespace YR::Display {
@@ -50,6 +51,7 @@ public:
     // The source is native-endian RGB565, top down, and borrowed only for the call.
     HRESULT Submit(Rgb565FrameView frame);
     HRESULT Submit_Sprite_Scene(const SpriteRasterInput& scene);
+    HRESULT Submit_Page(ID3D11ShaderResourceView& pixels, SIZE logical);
     // Overlay the borrowed cursor after a successful submission inside Draw_Then_Present.
     HRESULT Draw_Cursor(const CursorView& cursor, SIZE logical);
     bool Retains_Sprite_Scene() const noexcept;

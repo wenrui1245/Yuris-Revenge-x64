@@ -49,6 +49,9 @@
 #include "_surface.h"
 #include "bsurface.h"
 #include "rgb.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_page_art.h"
+#endif
 
 extern int VideoModeWidth;
 extern int VideoModeHeight;
@@ -281,6 +284,12 @@ inline void __fastcall FUN_005541C0(wchar_t const * text, Surface * surface, Poi
 		rect.X = point.X - width + max_width;
 	}
 	FUN_0072A9E0(&rect, -4);
+#if defined(YR_X64_DX11)
+	if (auto* page = YR::Display::PageCapture::For(surface)) {
+		page->Box(rect.X, rect.Y, rect.Width, rect.Height, 0x9f, YR::Display::PageCommands::Shade);
+		return;
+	}
+#endif
 	ODFillRectTrans(&rect, surface, 0, 0x9f);
 }
 
@@ -476,6 +485,10 @@ static Rect Brief_Rect(void)
 void LoadProgressMgr::Draw(void)
 {
 	bool low_res = (VideoModeWidth == DAT_007F5BE0);
+#if defined(YR_X64_DX11)
+	// A scenario preview can be followed by a second Draw on the same manager.
+	delete ProgressSurface;
+#endif
 	ProgressSurface = new BSurface(VideoModeWidth, VideoModeHeight, 2);
 	if (ProgressSurface == NULL) {
 		return;
@@ -484,7 +497,27 @@ void LoadProgressMgr::Draw(void)
 	Rect rect(0, 0, 0, 0);
 	rect.Width = VideoModeWidth;
 	rect.Height = VideoModeHeight;
+#if defined(YR_X64_DX11)
+	using namespace YR::Display;
+	const bool gpu = Progress.Callback == this && !Progress.Has_Dialog()
+		&& Begin_Game_Page(PageType::Loading, VideoModeWidth, VideoModeHeight);
+	PageCapture capture(ProgressSurface, gpu ? &gamePage.background : nullptr);
+	auto fill = [&](const Rect& area) {
+		if (capture.list) Page_Box(*capture.list, area, color);
+		else ProgressSurface->Fill_Rect(rect, area, color);
+	};
+	auto art = [&](ConvertClass* drawer, SHPStruct* shape, Point2D position) {
+		if (!drawer || !shape) return;
+		if (capture.list) {
+			if (Page_Shape(*capture.list, *drawer, shape, position, rect)) return;
+			Fall_Back_Page(*ProgressSurface);
+		}
+		Draw_Shape(*ProgressSurface, *drawer, (ShapeSet*)shape, 0, position, rect, SHAPE_WIN_REL);
+	};
+	fill(rect);
+#else
 	ProgressSurface->Fill_Rect(rect, rect, color);
+#endif
 
 	if (Session.Type == GAME_NORMAL) {
 		char const * background;
@@ -516,6 +549,15 @@ void LoadProgressMgr::Draw(void)
 		ConvertClass * loadbar_drawer = FUN_0072B380();
 
 		Point2D pt(TitleBarRect.X, TitleBarRect.Y);
+#if defined(YR_X64_DX11)
+		if (TitleBarSHP) art(titlebar_drawer, TitleBarSHP, pt);
+		else fill(TitleBarRect);
+		pt.Y = LoadBarSHPRect.Y;
+		art(screen_drawer, LoadScreenSHP, pt);
+		pt.Y = LoadScreenSHPRect.Y;
+		if (LoadBarSHP) art(loadbar_drawer, LoadBarSHP, pt);
+		else fill(LoadScreenSHPRect);
+#else
 		if (TitleBarSHP != NULL) {
 			Draw_Shape(*ProgressSurface, *titlebar_drawer, (ShapeSet *)TitleBarSHP, 0, pt, rect, SHAPE_WIN_REL);
 		} else {
@@ -529,6 +571,7 @@ void LoadProgressMgr::Draw(void)
 		} else {
 			ProgressSurface->Fill_Rect(rect, LoadScreenSHPRect, color);
 		}
+#endif
 
 		pt.X = TitleBarRect.X + 10;
 		pt.Y = TitleBarRect.Y + 10;
@@ -615,7 +658,11 @@ void LoadProgressMgr::Draw(void)
 		}
 		Point2D origin = FUN_0072A9C0(&LoadBarSHPRect);
 		if (drawer != NULL && LoadScreenSHP != NULL) {
+#if defined(YR_X64_DX11)
+			art(drawer, LoadScreenSHP, origin);
+#else
 			Draw_Shape(*ProgressSurface, *drawer, (ShapeSet *)LoadScreenSHP, 0, origin, rect, SHAPE_WIN_REL);
+#endif
 		}
 		ColorScheme * scheme = Progress.Loading_Scheme();
 		RGBClass rgb = scheme->HSV;
@@ -695,6 +742,9 @@ void LoadProgressMgr::FUN_00554350(Surface * target)
 // FUNCTION: GAMEMD 0x00554370
 void LoadProgressMgr::FUN_00554370(void)
 {
+#if defined(YR_X64_DX11)
+	if (YR::Display::Loading_Page()) YR::Display::Close_Game_Page();
+#endif
 	if (TitleBarSHP_loaded && TitleBarSHP != NULL) {
 		operator delete(TitleBarSHP);
 	}
@@ -726,6 +776,9 @@ void LoadProgressMgr::FUN_00554370(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 void LoadProgressMgr::On_Progress_Changed(void)
 {
+#if defined(YR_X64_DX11)
+	if (YR::Display::Loading_Page()) return;
+#endif
 	FUN_00554350(HiddenSurface);
 }
 #endif

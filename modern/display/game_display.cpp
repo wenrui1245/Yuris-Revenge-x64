@@ -5,6 +5,7 @@
 #include "dx11_menu_layer.h"
 #include "dx11_movie_layer.h"
 #include "dx11_radar_movie.h"
+#include "dx11_page.h"
 #include "game_movie.h"
 #include "window_presentation.h"
 #include "game/gpu_sprite_batch.h"
@@ -56,6 +57,8 @@ struct GameDisplay {
     MenuMovie movie;
     FullscreenMovie fullscreen;
     Dx11RadarMovie radar;
+    Dx11Page page;
+    bool pageTraced = false;
     HWND window = nullptr;
     HRESULT lastFailure = S_OK;
     HRESULT lastCursorFailure = S_OK;
@@ -135,7 +138,25 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
             const bool changed = baseDirty.exchange(false, std::memory_order_relaxed);
             // The blocking player only invalidates the window. Keep its unchanged
             // RGB565 backdrop on the device between YUV uploads and resizes.
-            if (screen.active && !changed && screen.backdrop.cx == logical.cx && screen.backdrop.cy == logical.cy) {
+            if (changed) gamePage.visible = false;
+            const bool page = gamePage.visible && !screen.owner
+                && gamePage.size.cx == logical.cx && gamePage.size.cy == logical.cy;
+            if (page) {
+                if (!game.page.View()) {
+                    ID3D11Device* device;
+                    ID3D11DeviceContext* gpu;
+                    if (!game.presenter.Get_Device(device, gpu) || !game.page.Begin(*device, logical)
+                        || !game.page.Render(*device, *gpu, gamePage)) {
+                        result = E_FAIL;
+                        return;
+                    }
+                }
+                result = game.presenter.Submit_Page(*game.page.View(), logical);
+                if (result == S_OK && !game.pageTraced) {
+                    Trace_Startup("DX11 loading page", S_OK);
+                    game.pageTraced = true;
+                }
+            } else if (screen.active && !changed && screen.backdrop.cx == logical.cx && screen.backdrop.cy == logical.cy) {
                 result = game.presenter.Redraw();
             } else if (!Try_Present_Sprites(game.presenter, rgb565, changed, result)) {
                 result = game.presenter.Submit(rgb565);
@@ -151,7 +172,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                         Trace_Startup("DX11 fullscreen movie", S_OK);
                         screen.traced = true;
                     }
-                } else if (game.Show_Menu()) {
+                } else if (!page && game.Show_Menu()) {
                     RECT occlusion[2]{};
                     ID3D11Device* device;
                     ID3D11DeviceContext* renderContext;
@@ -168,7 +189,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                         }
                     }
                 }
-                if (game.radar.visible && !screen.owner && !game.Show_Menu()) {
+                if (!page && game.radar.visible && !screen.owner && !game.Show_Menu()) {
                     ID3D11Device* device;
                     ID3D11DeviceContext* renderContext;
                     if (game.presenter.Get_Device(device, renderContext)
@@ -198,6 +219,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
         game.movie.dialog = nullptr;
         game.fullscreen.Release_Device();
         game.radar.Release_Device();
+        game.page = {};
         game.menu = {};
         result = Initialize_Presenter(game.presenter, window);
         if (result == S_OK && menu && IsWindowVisible(menu)) {
@@ -461,6 +483,36 @@ bool Get_Game_D3D11_Device(ID3D11Device*& device, ID3D11DeviceContext*& context)
     return display.presenter.Get_Device(device, context);
 }
 
+void Close_Game_Page() noexcept
+{
+    gamePage = {};
+    display.page.Reset_Page();
+    display.pageTraced = false;
+}
+
+bool Begin_Game_Page(PageType type, int width, int height)
+{
+    Close_Game_Page();
+    ID3D11Device* device;
+    ID3D11DeviceContext* gpu;
+    if (!display.gpuMenu || !display.presenter.Get_Device(device, gpu)
+        || !display.page.Begin(*device, {width, height})) return false;
+    gamePage.type = type;
+    gamePage.size = {width, height};
+    return true;
+}
+
+bool Show_Game_Page()
+{
+    ID3D11Device* device;
+    ID3D11DeviceContext* gpu;
+    if (!display.presenter.Get_Device(device, gpu) || !display.page.Render(*device, *gpu, gamePage)) return false;
+    baseDirty.store(false, std::memory_order_relaxed);
+    gamePage.visible = true;
+    Request_Cursor_Present();
+    return true;
+}
+
 void Stop_Game_Display() noexcept
 {
     if (display.window) {
@@ -471,6 +523,8 @@ void Stop_Game_Display() noexcept
     display.movie = {};
     display.fullscreen = {};
     display.radar = {};
+    Close_Game_Page();
+    display.page = {};
     display.presenter.Reset();
     display.window = nullptr;
     display.lastFailure = S_OK;

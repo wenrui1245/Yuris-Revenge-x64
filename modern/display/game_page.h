@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "game_menu.h"
+
+#include <algorithm>
+#include <vector>
+
+namespace YR::Display {
+
+// Source pixels and clipped drawing instructions survive MIX unload, closing
+// a preview and device replacement. There are no borrowed assets on replay.
+struct PageCommands {
+    enum Kind : unsigned { Fill, Outline, Shade, Image, Indexed, Glyph };
+    struct Op {
+        int x, y, w, h;
+        unsigned kind, ink, offset, pitch;
+        unsigned sourceWidth, sourceHeight, palette, skip;
+    };
+    static_assert(sizeof(Op) == 48);
+    struct Run { unsigned first, count, width, height; };
+
+    std::vector<Op> ops;
+    std::vector<unsigned> storage;
+    std::vector<Run> runs;
+
+    void Clear()
+    {
+        ops.clear();
+        storage.clear();
+        runs.clear();
+    }
+
+    void Box(int x, int y, int w, int h, unsigned ink, Kind kind = Fill)
+    {
+        if (w > 0 && h > 0) Push({x, y, w, h, kind, ink});
+    }
+
+    void Letter(int x, int y, int w, int h, const void* bits, unsigned pitch, unsigned skip, unsigned color)
+    {
+        if (w > 0 && h > 0) Push({x, y, w, h, Glyph, color, Store(bits, pitch * h), pitch, 0, 0, 0, skip});
+    }
+
+    void Bitmap(int x, int y, int w, int h, const void* pixels, unsigned pitch, unsigned sw,
+        unsigned sh, unsigned key = 65536)
+    {
+        if (w > 0 && h > 0) Push({x, y, w, h, Image, key, Store(pixels, pitch * sh), pitch, sw, sh});
+    }
+
+    bool Shape(int x, int y, int w, int h, int right, int bottom, const unsigned char* indices,
+        bool rle, const void* colors, int left = 0, int top = 0)
+    {
+        const int width = (std::min)(w, right - x);
+        const int height = (std::min)(h, bottom - y);
+        const int dx = (std::max)(0, left - x), dy = (std::max)(0, top - y);
+        if (width <= dx || height <= dy) return true;
+        if (!indices || !colors || w > 8192 || h > 8192) return false;
+        const unsigned offset = Store(rle ? nullptr : indices, w * h);
+        if (rle && !Decode_Menu_Shp_Rows(indices, w, h,
+            reinterpret_cast<unsigned char*>(storage.data()) + offset)) return false;
+        Push({x + dx, y + dy, width - dx, height - dy, Indexed, 0, offset + dy * w + dx,
+            unsigned(w), 0, 0, Store(colors, 512)});
+        return true;
+    }
+
+    // Emergency materialization only. Replays the same ordered commands
+    // after a resource failure, never reading GPU memory or old MIX data.
+    void Replay(void* pixels, unsigned pitch, int width, int height) const
+    {
+        const auto* base = reinterpret_cast<const unsigned char*>(storage.data());
+        for (const auto& op : ops) {
+            const int right = (std::min)(op.w, width - op.x);
+            const int bottom = (std::min)(op.h, height - op.y);
+            for (int y = (std::max)(0, -op.y); y < bottom; ++y) {
+                auto* row = reinterpret_cast<unsigned short*>(static_cast<unsigned char*>(pixels) + (op.y + y) * pitch);
+                for (int x = (std::max)(0, -op.x); x < right; ++x) {
+                    auto& out = row[op.x + x];
+                    switch (op.kind) {
+                    case Fill: out = static_cast<unsigned short>(op.ink); break;
+                    case Outline:
+                        if (!x || !y || x == op.w - 1 || y == op.h - 1) out = static_cast<unsigned short>(op.ink);
+                        break;
+                    case Shade: {
+                        const unsigned keep = 255 - op.ink;
+                        out = static_cast<unsigned short>(((out >> 11) * keep >> 8 << 11)
+                            | (((out >> 5) & 63) * keep >> 8 << 5) | ((out & 31) * keep >> 8));
+                        break;
+                    }
+                    case Image: {
+                        const auto* src = base + op.offset + (y * op.sourceHeight / op.h) * op.pitch;
+                        const unsigned short value = reinterpret_cast<const unsigned short*>(src)[x * op.sourceWidth / op.w];
+                        if (value != op.ink) out = value;
+                        break;
+                    }
+                    case Indexed: {
+                        const unsigned index = base[op.offset + y * op.pitch + x];
+                        if (index) out = reinterpret_cast<const unsigned short*>(base + op.palette)[index];
+                        break;
+                    }
+                    case Glyph: {
+                        const unsigned bit = x + op.skip;
+                        if (base[op.offset + y * op.pitch + bit / 8] & (128 >> (bit % 8)))
+                            out = static_cast<unsigned short>(op.ink);
+                        break;
+                    }
+                    }
+                }
+            }
+        }
+    }
+
+private:
+    unsigned Store(const void* data, unsigned size)
+    {
+        const auto start = storage.size();
+        storage.resize(start + (size + 3) / 4);
+        if (data) std::memcpy(storage.data() + start, data, size);
+        return unsigned(start * 4);
+    }
+
+    void Push(Op op)
+    {
+        // Adjacent nonoverlapping letters share one dispatch. A new line,
+        // overstrike or non-text command starts a new ordered run.
+        if (op.kind == Glyph && !ops.empty() && ops.back().kind == Glyph && ops.back().y == op.y
+            && ops.back().x + ops.back().w <= op.x && runs.back().count < 65535) {
+            auto& run = runs.back();
+            ++run.count;
+            run.width = (std::max)(run.width, unsigned(op.w));
+            run.height = (std::max)(run.height, unsigned(op.h));
+        } else {
+            runs.push_back({unsigned(ops.size()), 1, unsigned(op.w), unsigned(op.h)});
+        }
+        ops.push_back(op);
+    }
+};
+
+// Only active within the scoped calls which use the game's BitText layout.
+struct PageCapture {
+    const void* surface;
+    PageCommands* list;
+    inline static thread_local PageCapture* current = nullptr;
+    PageCapture* previous;
+
+    PageCapture(const void* target, PageCommands* commands)
+        : surface(target), list(commands), previous(current) { current = commands ? this : nullptr; }
+    ~PageCapture() { current = previous; }
+    static PageCommands* For(const void* target)
+    {
+        return current && current->surface == target ? current->list : nullptr;
+    }
+};
+
+enum class PageType { Loading };
+struct GamePage {
+    PageType type{};
+    SIZE size{};
+    PageCommands background, overlay;
+    bool visible{};
+};
+
+inline GamePage gamePage;
+bool Begin_Game_Page(PageType type, int width, int height);
+bool Show_Game_Page();
+void Close_Game_Page() noexcept;
+
+} // namespace YR::Display

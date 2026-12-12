@@ -14,6 +14,7 @@
 #if defined(YR_X64_DX11)
 #include "game/gpu_sprite_batch.h"
 #include "display/menu_paint.h"
+#include "display/game_page.h"
 
 namespace {
 // Bind only the current borrowed pixel lock. Other surfaces and nested fonts
@@ -476,6 +477,11 @@ int BitFont::Blit(unsigned short ch, int x, int y, int unknown)
 		const Rect area(clipped.Left, clipped.Top, clipped.Right - clipped.Left + 1,
 			clipped.Bottom - clipped.Top + 1);
 		if (area.Width <= 0 || area.Height <= 0) return State_2C + width + x;
+		if (auto* page = YR::Display::PageCapture::For(target)) {
+			page->Letter(area.X, area.Y, area.Width, area.Height, data + field_18 * (area.Y - y),
+				field_18, area.X - x, color);
+			return State_2C + width + x;
+		}
 		if (YR::Display::Try_Queue_Glyph(*target, area.X, area.Y, area.Width, area.Height,
 			data + field_18 * (area.Y - y), field_18, area.X - x, color)) return State_2C + width + x;
 		// The lock skipped materialization. Replay overlapping draws before
@@ -693,7 +699,7 @@ void BitFont::Lock(Surface * surface)
 	if (glyphLock.font == this) glyphLock = {};
 	if (auto* capture = YR::Display::MenuCapture::current; capture && capture->surface == surface) {
 		capture->font = this;
-	} else if (!glyphLock.font && YR::Display::Can_Queue_Glyphs(surface)) {
+	} else if (!glyphLock.font && (YR::Display::PageCapture::For(surface) || YR::Display::Can_Queue_Glyphs(surface))) {
 		YR::Display::SpriteLockScope borrow(surface);
 		pGraphBuffer = (short *)surface->Lock(Point2D(0, 0));
 		if (pGraphBuffer) glyphLock = {this, surface};

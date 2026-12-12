@@ -185,6 +185,17 @@ HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene)
     return Redraw();
 }
 
+HRESULT Dx11Presenter::Submit_Page(ID3D11ShaderResourceView& pixels, SIZE logical)
+{
+    if (!state || !deferredPresent || !state->target) return E_UNEXPECTED;
+    // This borrowed view must never replace the retained tactical scene.
+    if (!state->renderer.Draw_Sprite_Scene(*state->context.Get(), *state->target.Get(),
+            state->bufferWidth, state->bufferHeight, pixels, logical.cx, logical.cy)) return E_FAIL;
+    const HRESULT result = state->device->GetDeviceRemovedReason();
+    *deferredPresent = SUCCEEDED(result);
+    return result;
+}
+
 HRESULT Dx11Presenter::Draw_Cursor(const CursorView& cursor, SIZE logical)
 {
     if (!state || !deferredPresent || !*deferredPresent || !state->target) return E_UNEXPECTED;

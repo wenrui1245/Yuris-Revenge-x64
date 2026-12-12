@@ -17,6 +17,9 @@
 class CCINIClass;
 class OverlayTypeClass;
 class AnimTypeClass;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+class WarheadTypeClass;
+#endif
 
 class TiberiumClass : public AbstractTypeClass
 {
@@ -79,6 +82,12 @@ class TiberiumClass : public AbstractTypeClass
 		int CreditValue;
 
 		int Power;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int ContactDamage;
+		WarheadTypeClass const *ContactWarhead;
+		int HealFrames;
+		int HealStep, HealIStep, HealUStep;
+#endif
 
 		int Color;
 

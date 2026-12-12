@@ -1829,9 +1829,42 @@ static inline void Save_Scenario_Name(void)
 	DAT_00AC0EC8[0] = 0;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// The transparent frame can repaint after its parent, including on tooltip restore.
+bool Paint_Scenario_Preview_Control(HWND control)
+{
+	if (!DAT_00AC0D40 || GetParent(control) != DAT_00AC0D40 || !MultiplayerMapPreview) return false;
+	MultiplayerMapPreview->Blit_Preview(DAT_00AC0D40);
+	return true;
+}
+
+// Preview the highlighted item without temporarily committing it as the lobby map.
+static void Refresh_Scenario_Preview(HWND window)
+{
+	const LRESULT row = SendDlgItemMessage(window, 0x553, LB_GETCURSEL, 0, 0);
+	const LRESULT item = row == LB_ERR ? LB_ERR : SendDlgItemMessage(window, 0x553, LB_GETITEMDATA, row, 0);
+	const auto *map = item == LB_ERR ? nullptr : reinterpret_cast<const MultiMission *>(item);
+	auto *preview = new MapPreviewClass;
+	if (map) {
+		if (map->Is_Random_Map()) {
+			if (preview->Read_PCX_Preview("RandMap.img")) FUN_0058BB30();
+		} else {
+			preview->Read_INI_Preview(map->Get_Filename());
+		}
+		wcsncpy_s(DAT_00AC0EC8, map->Description(), _TRUNCATE);
+	} else {
+		DAT_00AC0EC8[0] = 0;
+	}
+	delete MultiplayerMapPreview;
+	MultiplayerMapPreview = preview;
+	// The parent composites the preview. Invalidate it even if the list repaints itself.
+	RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+#endif
 // FUNCTION: GAMEMD 0x005E66F0
 bool Scenario_Select_Callback(void)
 {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	int index = SendDlgItemMessage(DAT_00AC0D40, 0x553, LB_GETCURSEL, 0, 0);
 	if (index != -1) {
 		MultiMission * data = (MultiMission *)SendDlgItemMessage(DAT_00AC0D40, 0x553, 0x199, index, 0);
@@ -1862,6 +1895,7 @@ bool Scenario_Select_Callback(void)
 		}
 	}
 	Save_Scenario_Name();
+#endif
 	if (Session.Type == GAME_IPX) {
 		return(Net2Callback());
 	}
@@ -1891,6 +1925,9 @@ int Scenario_Dialog(HWND top)
 	SendMessage(DAT_00AC0D40, 0x4a9, 0, 1);
 	ShowWindow(DAT_00AC0D40, SW_NORMAL);
 	int result = WS_Wait_Dialog(DAT_00AC0D40, Scenario_Select_Callback, 0, 1, 1);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	DAT_00AC0D40 = nullptr;
+#endif
 	FUN_0072D170();
 	return(result);
 }
@@ -1998,8 +2035,15 @@ int CALLBACK Scenario_DlgProc(HWND window, UINT message, WPARAM wparam, LPARAM l
 					Populate_Scenario_List(window, mode);
 				}
 				Select_Scenario_Index(window, scenario);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Refresh_Scenario_Preview(window);
+#endif
 				Set_Scenario_Info_From_Index(scenario);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!MultiplayerMapPreview || !MultiplayerMapPreview->Get_Preview_Surface()) Update_Network_Dialog_Preview(window);
+#else
 				if (!MultiplayerMapPreview->Get_Preview_Surface()) Update_Network_Dialog_Preview(window);
+#endif
 				Session.Options.ScenarioIndex = DAT_00AC10E0;
 				Set_Scenario_Info_From_Index(DAT_00AC10E0);
 				bool accepted = FUN_005E7160(window);
@@ -2010,6 +2054,13 @@ int CALLBACK Scenario_DlgProc(HWND window, UINT message, WPARAM wparam, LPARAM l
 			ShowWindow(window, SW_SHOW);
 			break;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		case 0x553:
+			if (!DAT_00AC11C8 && HIWORD(wparam) == LBN_SELCHANGE) {
+				Refresh_Scenario_Preview(window);
+			}
+			break;
+#endif
 		case 0x6c5:
 			FUN_005E7160(window);
 			break;
@@ -2026,7 +2077,11 @@ int CALLBACK Scenario_DlgProc(HWND window, UINT message, WPARAM wparam, LPARAM l
 							Populate_Scenario_List(window, mode);
 							Enable_Random_Scenario(window, mode);
 							Select_Scenario_By_Name(window, DAT_00AC0EC8);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							Refresh_Scenario_Preview(window);
+#else
 							Save_Scenario_Name();
+#endif
 							DAT_00AC11C9 = false;
 						} else {
 							if (!DAT_00AC11C9) {
@@ -2071,7 +2126,11 @@ int CALLBACK Scenario_DlgProc(HWND window, UINT message, WPARAM wparam, LPARAM l
 			Select_Scenario_Index(window, Session.Options.ScenarioIndex);
 		}
 		DAT_00AC10E0 = Session.Options.ScenarioIndex;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Refresh_Scenario_Preview(window);
+#else
 		DAT_00AC0D30 = -1;
+#endif
 		DAT_00AC11C8 = false;
 		break;
 	}

@@ -8,6 +8,9 @@
 #include "ilocos.h"
 #include "rect.h"
 #include "geometry.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_drop.h"
+#endif
 #include "super.h"
 #include "_map.h"
 #include "_rules.h"
@@ -292,7 +295,16 @@ bool SuperClass::Discharged(bool player, Cell const & cell)
 		return(false);
 	}
 	Launch(cell, player);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	for (int index = Houses.Count() - 1; index >= 0; --index) {
+		if (Houses[index] != NULL) Houses[index]->FUN_004FAF00(this, &cell);
+	}
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Class->PostClick && !Class->PreClick) IsReady = false;
+#else
 	if (!Class->PostClick) IsReady = false;
+#endif
 	if (IsOneTime) {
 		IsOneTime = false;
 		return(Lose());
@@ -787,7 +799,9 @@ void SuperClass::Launch(Cell const & cell, bool player)
 
 		case SUPER_PARA_DROP:
 			if (Is_Ready()) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 				AircraftType plane = AircraftTypeClass::From_Name("PDPLANE");
+#endif
 				CellClass * cellptr = &Map[cell];
 				if (cellptr != NULL && cellptr != &InvalidCell) {
 					if (cellptr->Is_Tile_Water()) {
@@ -799,6 +813,9 @@ void SuperClass::Launch(Cell const & cell, bool player)
 							}
 						}
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					AresDrop::Send(*House, *cellptr, false);
+#else
 					if (House->ActLike == 0) {
 						if (Rule->AllyParaDropInf.Count() == Rule->AllyParaDropNum.Count()) {
 							for (int index = 0; index < Rule->AllyParaDropInf.Count(); index++) {
@@ -829,6 +846,7 @@ void SuperClass::Launch(Cell const & cell, bool player)
 							}
 						}
 					}
+#endif
 				}
 				if (player) {
 					Ready_Voice("EVA_ReinforcementsReady");
@@ -839,7 +857,9 @@ void SuperClass::Launch(Cell const & cell, bool player)
 
 		case SUPER_AMER_PARA_DROP:
 			if (Is_Ready()) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 				AircraftType plane = AircraftTypeClass::From_Name("PDPLANE");
+#endif
 				CellClass * cellptr = &Map[cell];
 				if (cellptr != NULL && cellptr != &InvalidCell) {
 					if (cellptr->Is_Tile_Water()) {
@@ -851,6 +871,9 @@ void SuperClass::Launch(Cell const & cell, bool player)
 							}
 						}
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					AresDrop::Send(*House, *cellptr, true);
+#else
 					if (Rule->AmerParaDropInf.Count() == Rule->AmerParaDropNum.Count()) {
 						for (int index = 0; index < Rule->AmerParaDropInf.Count(); index++) {
 							int infantry = Rule->AmerParaDropInf[index]->HeapID;
@@ -859,6 +882,7 @@ void SuperClass::Launch(Cell const & cell, bool player)
 							}
 						}
 					}
+#endif
 				}
 				if (player) {
 					Ready_Voice("EVA_ReinforcementsReady");
@@ -871,6 +895,11 @@ void SuperClass::Launch(Cell const & cell, bool player)
 				AircraftType plane = AircraftTypeClass::From_Name("SPYP");
 				CellClass * cellptr = &Map[cell];
 				if (cellptr != NULL && cellptr != &InvalidCell) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (plane != -1 && Class->SpyPlaneCount > 0) {
+						Create_Spy_Planes(House, plane, Class->SpyPlaneCount, MISSION_SPYPLANE_APPROACH, cellptr, NULL);
+					}
+#else
 					if (Rule->AllyParaDropInf.Count() == Rule->AllyParaDropNum.Count()) {
 						for (int index = 0; index < Rule->AllyParaDropInf.Count(); index++) {
 							if (plane != -1) {
@@ -878,6 +907,7 @@ void SuperClass::Launch(Cell const & cell, bool player)
 							}
 						}
 					}
+#endif
 				}
 				if (player) {
 					Ready_Voice("EVA_SpyPlaneReady");
@@ -956,7 +986,12 @@ void SuperClass::Launch(Cell const & cell, bool player)
 						if (!Session.MultiplayerObserver) {
 							VoxClass::Play("EVA_NuclearMissileLaunched");
 						}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						const int activation = Class->ActivationSound == -2 ? Rule->DigSound : Class->ActivationSound;
+						if (activation >= 0) VocClass::PlayIndexAtPos(activation, sound, 0);
+#else
 						VocClass::PlayIndexAtPos(Rule->DigSound, sound, 0);
+#endif
 					}
 					if (player) {
 						Ready_Voice("EVA_NuclearMissileReady");
@@ -976,7 +1011,12 @@ void SuperClass::Launch(Cell const & cell, bool player)
 								launchsite->Commence();
 								House->NukeDest = cell;
 								launchsite->LastSuperWeaponIndex = Class->Type;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								const int activation = Class->ActivationSound == -2 ? Rule->DigSound : Class->ActivationSound;
+								if (activation >= 0) VocClass::PlayIndexAtPos(activation, sound, 0);
+#else
 								VocClass::PlayIndexAtPos(Rule->DigSound, sound, 0);
+#endif
 								if (!Session.MultiplayerObserver) {
 									VoxClass::Play("EVA_NuclearMissileLaunched");
 								}

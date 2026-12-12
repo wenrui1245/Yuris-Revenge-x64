@@ -188,7 +188,11 @@ bool AITriggerTypeClass::ConditionMet(HouseClass *house, HouseClass *enemy, bool
 		return(false);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (enemy == NULL || (Rule->UseMinDefenseRule && house->BaseDefenseTeamCount < house->AI_Rule_Value(Rule->MinimumAIDefensiveTeams))) {
+#else
 	if (enemy == NULL || (Rule->UseMinDefenseRule && house->BaseDefenseTeamCount < Rule->MinimumAIDefensiveTeams[house->Difficulty])) {
+#endif
 		if (!basedefense) {
 			return(false);
 		}
@@ -210,6 +214,14 @@ bool AITriggerTypeClass::ConditionMet(HouseClass *house, HouseClass *enemy, bool
 		return(false);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	switch (house->AI_Difficulty()) {
+		case DIFF_EASY:   if (!IsEnabledInEasy) return false; break;
+		case DIFF_NORMAL: if (!IsEnabledInMedium) return false; break;
+		case DIFF_HARD:   if (!IsEnabledInHard) return false; break;
+		default: return false;
+	}
+#else
 	int diff;
 	if (Session.Type == GAME_NORMAL) {
 
@@ -246,6 +258,7 @@ bool AITriggerTypeClass::ConditionMet(HouseClass *house, HouseClass *enemy, bool
 		}
 	}
 
+#endif
 	if (TrigHouse == AITRIG_HOUSE_NONE) {
 		return(false);
 	}

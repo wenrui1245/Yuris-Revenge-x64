@@ -1,0 +1,981 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 Yuri's Revenge x64 contributors
+#include "always.h"
+#include "geometry.h"
+#include "preview.h"
+#include "tooltip.h"
+#include "dsurface.h"
+#include "sidebar.h"
+#include "side.h"
+#include "game/start_roster.h"
+#include "game/building_index.h"
+#include "animtype.h"
+#include "infantry.h"
+#include "lzopipe.h"
+#include "xpipe.h"
+#include <memory>
+#include "airctype.h"
+#include "builtype.h"
+#include "building.h"
+#include "ccini.h"
+#include "factory.h"
+#include "globals.h"
+#include "house.h"
+#include "houstype.h"
+#include "infatype.h"
+#include "rules.h"
+#include "_rules.h"
+#include "scenario.h"
+#include "session.h"
+#include "swizzle.h"
+#include "taskforc.h"
+#include "teamtype.h"
+#include "unittype.h"
+#include "unit.h"
+#include <cstdio>
+#include <climits>
+#include <new>
+#include <objidl.h>
+#include <vector>
+
+namespace {
+int failures = 0;
+void Check(bool result, const char* name)
+{
+    std::printf("%s %s\n", result ? "PASS" : "FAIL", name);
+    failures += !result;
+}
+
+class Product final : public TechnoClass {
+public:
+    Product(TechnoTypeClass const& type, HouseClass& owner, RTTIType kind)
+        : TechnoClass(&owner), type_(&type), kind_(kind)
+    {
+        owner.Tracking_Add(this);
+    }
+    ~Product() override { if (CountedAsOwned && House) House->Tracking_Remove(this); }
+    HRESULT STDMETHODCALLTYPE GetClassID(CLSID*) override { return E_NOTIMPL; }
+    RTTIType Fetch_RTTI() const override { return kind_; }
+    int Fetch_Object_Size() const override { return sizeof(*this); }
+    ObjectTypeClass const* Class_Of() const override { return type_; }
+    void Death_Announcement(TechnoClass const*) const override {}
+    bool ForceCreate(Coord&, unsigned) override { return false; }
+private:
+    TechnoTypeClass const* type_;
+    RTTIType kind_;
+};
+
+template<class Base, RTTIType Kind> class Order final : public Base {
+public:
+    explicit Order(const char* name) : Base(name) { this->Cost = 100; }
+    ObjectClass* Create_One_Of(HouseClass* owner) const override { return new Product(*this, *owner, Kind); }
+};
+using VehicleOrder = Order<UnitTypeClass, RTTI_UNIT>;
+using InfantryOrder = Order<InfantryTypeClass, RTTI_INFANTRY>;
+using AircraftOrder = Order<AircraftTypeClass, RTTI_AIRCRAFT>;
+
+class Queue {
+public:
+    Queue(HouseClass& owner, TechnoTypeClass const& type) : owner_(owner), type_(type)
+    {
+        owner_.Set_Factory(&factory, type_.Fetch_RTTI(), type_.Naval, 0);
+        Check(factory.Set(type_, owner_, false), "create current production object");
+    }
+    ~Queue()
+    {
+        factory.Abandon();
+        owner_.Set_Factory(nullptr, type_.Fetch_RTTI(), type_.Naval, 0);
+    }
+    bool Add(TechnoTypeClass const& type) { return factory.Set(type, owner_, false); }
+    FactoryClass factory;
+private:
+    HouseClass& owner_;
+    TechnoTypeClass const& type_;
+};
+
+void PositiveLimit(HouseClass& owner, TechnoTypeClass& type, const char* name)
+{
+    std::printf("CASE %s\n", name);
+    type.BuildLimit = 3;
+    Queue queue(owner, type);
+    Check(queue.Add(type), "positive limit accepts the second order");
+    Check(queue.Add(type), "positive limit accepts the last permitted order");
+    Check(!queue.Add(type) && queue.factory.Total(&type) == 3,
+        "positive limit rejects the first excess order");
+    Check(queue.factory.Remove_From_Queue(&type) && !owner.FUN_0050B370(&type),
+        "cancelling a waiting order restores exactly one slot");
+    Check(queue.Add(type) && !queue.Add(type), "refill the cancelled slot without exceeding the limit");
+}
+
+void NegativeLimit(HouseClass& owner, TechnoTypeClass& type)
+{
+    type.BuildLimit = -3;
+    Queue queue(owner, type);
+    Check(queue.Add(type) && queue.Add(type), "negative lifetime limit accepts three pending orders");
+    Check(!queue.Add(type) && queue.factory.Total(&type) == 3,
+        "negative lifetime limit still counts the current object in the queue");
+}
+
+void UncountedObject(HouseClass& owner, VehicleOrder& type)
+{
+    type.BuildLimit = 2;
+    Queue queue(owner, type);
+    Check(queue.Add(type) && !queue.Add(type) && queue.factory.Total(&type) == 2,
+        "objects absent from ownership counters remain counted by the queue");
+}
+
+bool CopyCounter(CounterClass& from, CounterClass& to)
+{
+    IStream* stream = nullptr;
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream))) return false;
+    const auto saved = from.Save(stream);
+    LARGE_INTEGER zero{};
+    const auto seek = stream->Seek(zero, STREAM_SEEK_SET, nullptr);
+    const auto loaded = SUCCEEDED(saved) && SUCCEEDED(seek) ? to.Load(stream) : E_FAIL;
+    stream->Release();
+    return SUCCEEDED(loaded);
+}
+
+bool LoadCounterValue(CounterClass& counter, int id, int value)
+{
+    std::vector<int> words(static_cast<std::size_t>(id) + 3);
+    words[0] = value; words[1] = id + 1; words[id + 2] = value;
+    IStream* stream = nullptr;
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream))) return false;
+    const auto written = stream->Write(words.data(), static_cast<ULONG>(words.size() * sizeof(int)), nullptr);
+    LARGE_INTEGER zero{};
+    const auto seek = stream->Seek(zero, STREAM_SEEK_SET, nullptr);
+    const auto loaded = SUCCEEDED(written) && SUCCEEDED(seek) ? counter.Load(stream) : E_FAIL;
+    stream->Release();
+    return SUCCEEDED(loaded);
+}
+
+class CounterProbe : public CounterClass {
+public:
+    int Capacity() const { return VectorMax; }
+};
+
+void CounterReads()
+{
+    CounterProbe counter;
+    const int empty = counter.Capacity();
+    Check(counter.Peek(-1) == 0 && counter.Peek(INT_MAX) == 0 && counter.Capacity() == empty,
+        "missing counter reads do not reserve or traverse unseen index ranges");
+    counter.Increment(3);
+    const int capacity = counter.Capacity();
+    Check(counter.Peek(3) == 1 && counter.Peek(INT_MAX) == 0 && counter.Capacity() == capacity,
+        "existing counter reads preserve quantities and allocated capacity");
+}
+
+void DeploymentLimits(HouseClass& owner, HouseTypeClass& country)
+{
+    VehicleOrder core("LIMITCORE"), unrelated("LIMITUNRELATED");
+    BuildingTypeClass deployed("LIMITDEPLOYED");
+    CCINIClass links;
+    links.Put_String(core.Name(), "DeploysInto", deployed.Name());
+    links.Put_String(deployed.Name(), "UndeploysInto", core.Name());
+    Check(core.TechnoTypeClass::Read_INI(links) && deployed.TechnoTypeClass::Read_INI(links) &&
+        core.DeploysInto == &deployed && deployed.UndeploysInto == &core,
+        "native INI loading resolves both transformation type references");
+    CCINIClass overlay;
+    overlay.Put_String(core.Name(), "Name", "Deployment overlay fixture");
+    Check(core.TechnoTypeClass::Read_INI(overlay) && core.DeploysInto == &deployed,
+        "an unrelated map overlay preserves the deployed type reference");
+    core.BuildLimit = deployed.BuildLimit = 1;
+    // A NoInit building provides the real building type without loading map art.
+    auto* building = new (new unsigned char[sizeof(BuildingClass)]{}) BuildingClass(NoInitClass());
+    building->Class = &deployed; building->House = &owner;
+    owner.Tracking_Add(building);
+    Check(owner.Can_Build(&core, true, false) == -1 && owner.FUN_0050B370(&core),
+        "a deployed core exhausts the mobile type's current build limit");
+    Check(owner.Can_Build(&deployed, true, false) == -1 && owner.FUN_0050B370(&deployed),
+        "a deployed core still counts normally towards its building limit");
+    Check(owner.Can_Build(&unrelated, true, false) == 1 && !owner.FUN_0050B370(&unrelated),
+        "unrelated types retain their independent limits");
+    owner.Tracking_Remove(building);
+    Check(owner.Can_Build(&core, true, false) == 1 && !owner.FUN_0050B370(&core),
+        "destroying the deployed form restores the mobile build slot");
+    {
+        Product mobile(core, owner, RTTI_UNIT);
+        Check(owner.Can_Build(&deployed, true, false) == -1 && owner.FUN_0050B370(&deployed),
+            "a mobile core exhausts its undeployable building's limit");
+        core.BuildLimit = 2; deployed.BuildLimit = 1;
+        Check(owner.Can_Build(&core, true, false) == 1 && owner.Can_Build(&deployed, true, false) == -1,
+            "each form keeps its own configured limit against the combined count");
+        owner.Tracking_Add(building);
+        Check(owner.Can_Build(&core, true, false) == -1 && owner.FUN_0050B370(&core),
+            "mixed mobile and deployed forms both consume the limit");
+        core.BuildLimit = deployed.BuildLimit = -2;
+        Check(owner.Can_Build(&core, true, false) == 1 && owner.Can_Build(&deployed, true, false) == 1,
+            "negative limits do not substitute current quantities for production history");
+        owner.PUQuantity.Increment(core.HeapID); owner.PUQuantity.Increment(core.HeapID);
+        Check(owner.Can_Build(&core, true, false) == 0 && owner.FUN_0050B370(&core) &&
+            owner.Can_Build(&deployed, true, false) == 1,
+            "negative lifetime counters remain specific to the original product type");
+        owner.PUQuantity.Clear(); owner.Tracking_Remove(building);
+    }
+    Check(owner.Can_Build(&deployed, true, false) == 1 && !owner.FUN_0050B370(&deployed),
+        "removing the last mobile form restores building availability");
+    core.BuildLimit = 3; deployed.BuildLimit = 3; owner.Tracking_Add(building);
+    {
+        Queue queue(owner, core);
+        Check(queue.Add(core) && !queue.Add(core) && queue.factory.Total(&core) == 2,
+            "a deployed form reserves one slot while mobile orders use the remaining slots");
+        core.BuildLimit = 2;
+        Check(owner.Can_Build(&core, true, true) == 1 && owner.Can_Build(&core, true, false) == -1,
+            "in-progress production remains visible when the combined limit is reached");
+        HouseClass restored(&country);
+        Check(CopyCounter(owner.UQuantity, restored.UQuantity) && CopyCounter(owner.BQuantity, restored.BQuantity) &&
+            restored.Can_Build(&core, true, false) == -1 && restored.FUN_0050B370(&core),
+            "native counter save/load preserves the combined deployment limit");
+        core.BuildLimit = 3;
+        Check(queue.factory.Remove_From_Queue(&core) && !owner.FUN_0050B370(&core),
+            "cancelling a queued mobile order restores one combined-count slot");
+    }
+    core.BuildLimit = deployed.BuildLimit = 1;
+    HouseClass capturedBy(&country);
+    owner.Tracking_Remove(building); building->House = &capturedBy; capturedBy.Tracking_Add(building);
+    Check(!owner.FUN_0050B370(&core) && capturedBy.FUN_0050B370(&core),
+        "capture moves the deployed contribution between house counters");
+    capturedBy.Tracking_Remove(building); building->House = &owner;
+    core.DeploysInto = nullptr;
+    {
+        Product mobile(core, owner, RTTI_UNIT);
+        Check(owner.FUN_0050B370(&deployed), "the building uses its own UndeploysInto link independently");
+    }
+    deployed.UndeploysInto = nullptr; core.DeploysInto = &deployed; owner.Tracking_Add(building);
+    Check(owner.FUN_0050B370(&core), "the vehicle uses its own DeploysInto link independently");
+    owner.Tracking_Remove(building);
+    core.DeploysInto = nullptr;
+    Check(!owner.FUN_0050B370(&core) && !owner.FUN_0050B370(&deployed),
+        "missing transformation links fall back to ordinary type counts");
+    core.DeploysInto = &deployed; deployed.UndeploysInto = &core;
+    core.BuildLimit = deployed.BuildLimit = INT_MAX;
+    {
+        HouseClass huge(&country);
+        Check(LoadCounterValue(huge.UQuantity, core.HeapID, INT_MAX) &&
+            LoadCounterValue(huge.BQuantity, deployed.HeapID, INT_MAX) &&
+            huge.Can_Build(&core, true, false) == -1 && huge.Can_Build(&deployed, true, false) == -1 &&
+            huge.FUN_0050B370(&core) && huge.FUN_0050B370(&deployed),
+            "combined counters cannot wrap a large positive limit into availability");
+    }
+    core.BuildLimit = deployed.BuildLimit = INT_MIN;
+    {
+        HouseClass huge(&country);
+        Check(LoadCounterValue(huge.PBQuantity, deployed.HeapID, INT_MAX) &&
+            huge.Can_Build(&deployed, true, false) == 1 && !huge.FUN_0050B370(&deployed),
+            "the minimum signed building limit uses a wide lifetime magnitude");
+        Check(LoadCounterValue(huge.PUQuantity, core.HeapID, INT_MAX), "prepare the last mobile lifetime reservation");
+        Queue queue(huge, core);
+        Check(huge.Can_Build(&core, true, false) == 1 && !queue.Add(core),
+            "the last pending order reaches the wide mobile lifetime limit without overflow");
+    }
+}
+
+void ParallelQueues(RulesClass& rules, HouseTypeClass& country)
+{
+    Session.Type = GAME_SKIRMISH;
+    HouseClass ai(&country), rival(&country);
+    ai.Credits = rival.Credits = 2000;
+    ai.IsStarted = rival.IsStarted = true;
+    VehicleOrder tank("AIQUEUE");
+    BuildingTypeClass plant("AIWAR");
+    plant.ToBuild = RTTI_UNITTYPE;
+    BuildingClass first(&plant, &ai), second(&plant, &ai), third(&plant, &rival);
+    const auto start = [&](BuildingClass& b) {
+        b.CurrentMission = MISSION_GUARD;
+        b.House->BuildUnit = tank.HeapID;
+        b.Factory_AI();
+        return b.Factory != nullptr;
+    };
+    const auto cancel = [](BuildingClass& b) {
+        if (b.Factory) {
+            b.Factory->Abandon();
+            delete b.Factory;
+            b.Factory = nullptr;
+        }
+    };
+    Check(rules.AllowParallelAIQueues && start(first) && start(second), "parallel AI queues default on");
+    cancel(first); cancel(second);
+    CCINIClass config;
+    config.Put_String("GlobalControls", "AllowParallelAIQueues", "no");
+    rules.General(config);
+    Check(!rules.AllowParallelAIQueues && start(first) && !start(second), "two AI factories cannot duplicate one order");
+    Check(start(third), "a rival can still produce");
+    Check(*ai.AI_Production_Slot(RTTI_UNITTYPE, false) == first.Factory &&
+        !*ai.AI_Production_Slot(RTTI_UNITTYPE, true) && !*ai.AI_Production_Slot(RTTI_INFANTRYTYPE, false) &&
+        !*ai.AI_Production_Slot(RTTI_AIRCRAFTTYPE, false) && !*ai.AI_Production_Slot(RTTI_BUILDINGTYPE, false),
+        "land, naval, infantry, aircraft and construction queues are independent");
+    cancel(first);
+    Check(start(second), "cancellation frees the next factory");
+    ai.Detach(second.Factory, true);
+    Check(!*ai.AI_Production_Slot(RTTI_UNITTYPE, false), "order invalidation releases the slot");
+    cancel(second); cancel(third);
+    tank.Naval = true;
+    Check(!start(first) && !*ai.AI_Production_Slot(RTTI_UNITTYPE, false), "mismatched factories cannot reserve a queue");
+    tank.Naval = false;
+    ai.IsHuman = true;
+    Check(start(first) && start(second), "AI queue setting leaves player orders alone");
+    cancel(first); cancel(second);
+}
+void TeamLimits(RulesClass& rules, ScenarioClass& scenario, HouseTypeClass& country)
+{
+    Session.Type = GAME_SKIRMISH;
+    HouseClass ai(&country);
+    ai.IsHuman = false;
+    ai.Difficulty = DIFF_NORMAL;
+    UnitTypeClass tank("TEAMTANK");
+    BuildingTypeClass plant("TEAMPLANT"), deployed("TEAMDEPLOYED");
+    plant.ToBuild = RTTI_UNITTYPE;
+    plant.Ownable = tank.Ownable = 1;
+    BuildingClass factory(&plant, &ai);
+    factory.IsInLimbo = false;
+    ai.Buildings.Add(&factory);
+    TaskForceClass force("LIMITFORCE");
+    TeamTypeClass team("LIMITTEAM");
+    team.TaskForce = &force;
+    force.ClassCount = 1;
+    force.Members[0] = EnlistedMemberClass(2, &tank);
+    const auto allowed = [&] { return ai.Can_Create_Team(&team); };
+
+    Check(allowed(), "unlimited team production remains available");
+    tank.BuildLimit = 2;
+    Check(allowed(), "an exact team limit is usable");
+    ai.UQuantity.Increment(tank.HeapID);
+    Check(!allowed(), "team creation checks the full requested quantity");
+    ai.UQuantity.Clear();
+    tank.DeploysInto = &deployed;
+    ai.BQuantity.Increment(deployed.HeapID);
+    Check(!allowed(), "team availability counts deployed forms");
+    tank.BuildLimit = -2;
+    Check(allowed(), "lifetime team limit ignores the deployed form");
+    ai.PUQuantity.Increment(tank.HeapID);
+    Check(!allowed(), "lifetime production reduces remaining team slots");
+    tank.BuildLimit = INT_MIN;
+    Check(allowed(), "lifetime team limit handles INT_MIN");
+    tank.DeploysInto = nullptr;
+    tank.BuildLimit = 2;
+    force.ClassCount = 2;
+    force.Members[1] = EnlistedMemberClass(1, &tank);
+    Check(!allowed(), "duplicate rows share a single limit");
+    tank.BuildLimit = 3;
+    Check(allowed(), "duplicate rows at the exact limit fit");
+    force.Members[1] = EnlistedMemberClass(1, nullptr);
+    Check(!allowed(), "missing member references are rejected");
+    force.ClassCount = 1;
+    tank.BuildLimit = 0;
+    Check(!allowed(), "zero disables new production");
+    InfantryTypeClass infantry("TEAMINF");
+    infantry.Ownable = 1;
+    plant.ToBuild = RTTI_INFANTRYTYPE;
+    force.Members[0] = EnlistedMemberClass(1, &infantry);
+    infantry.BuildLimit = 1;
+    Check(allowed(), "infantry slots use a barracks");
+    ai.IQuantity.Increment(infantry.HeapID);
+    Check(!allowed(), "owned infantry occupy team slots");
+    infantry.BuildLimit = -1;
+    ai.PIQuantity.Increment(infantry.HeapID);
+    Check(!allowed(), "infantry lifetime production occupies team slots");
+    AircraftTypeClass aircraft("TEAMAIR");
+    aircraft.Ownable = 1;
+    plant.ToBuild = RTTI_AIRCRAFTTYPE;
+    force.Members[0] = EnlistedMemberClass(1, &aircraft);
+    aircraft.BuildLimit = 1;
+    Check(allowed(), "aircraft slots use an aircraft factory");
+    ai.AQuantity.Increment(aircraft.HeapID);
+    Check(!allowed(), "owned aircraft occupy team slots");
+    aircraft.BuildLimit = -1;
+    ai.PAQuantity.Increment(aircraft.HeapID);
+    Check(!allowed(), "aircraft lifetime production occupies team slots");
+    aircraft.BuildLimit = INT_MIN;
+    Check(allowed() && ai.Can_Build(&aircraft, true, false) == 1 && !ai.FUN_0050B370(&aircraft),
+        "aircraft team, factory and queue agree at the minimum signed limit");
+    plant.ToBuild = RTTI_UNITTYPE;
+    force.Members[0] = EnlistedMemberClass(2, &tank);
+
+    CCINIClass config;
+    config.Put_String("GlobalControls", "AllowBypassBuildLimit", "yes, no, 0");
+    rules.General(config);
+    ai.Difficulty = DIFF_HARD;
+    Check(ai.AI_Difficulty() == DIFF_EASY && allowed(), "easy opponent reads the first switch");
+    ai.IsHuman = true;
+    Check(!allowed(), "human houses cannot use the AI bypass");
+    ai.IsHuman = false;
+    factory.IsInLimbo = true;
+    Check(!allowed(), "bypass cannot supply a missing factory");
+    factory.IsInLimbo = false;
+    ai.Difficulty = DIFF_NORMAL;
+    Check(ai.AI_Difficulty() == DIFF_NORMAL && !allowed(), "normal opponent reads the second switch");
+    ai.Difficulty = DIFF_EASY;
+    Check(ai.AI_Difficulty() == DIFF_HARD && !allowed(), "hard opponent reads the third switch");
+    CCINIClass overlay;
+    overlay.Put_String("GlobalControls", "AllowBypassBuildLimit", "false,,TRUE");
+    rules.General(overlay);
+    Check(allowed(), "map-only override selects hard");
+    CCINIClass partial;
+    partial.Put_String("GlobalControls", "AllowBypassBuildLimit", "invalid,1");
+    rules.General(partial);
+    CCINIClass absent;
+    rules.General(absent);
+    Check(!rules.AllowBypassBuildLimit[0] && rules.AllowBypassBuildLimit[1] && rules.AllowBypassBuildLimit[2],
+        "missing and invalid slots retain prior settings without shifting indices");
+    IStream* stream = nullptr;
+    RulesClass restored;
+    const bool loaded = SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
+        SUCCEEDED(rules.Save(stream)) && SUCCEEDED(stream->Seek({}, STREAM_SEEK_SET, nullptr)) &&
+        SUCCEEDED(restored.Load(stream)) && SUCCEEDED(Swizzler.Reset());
+    Check(loaded && !restored.AllowParallelAIQueues && !restored.AllowBypassBuildLimit[0] && restored.AllowBypassBuildLimit[1] &&
+        restored.AllowBypassBuildLimit[2], "native rules round trip keeps AI controls");
+    if (stream) stream->Release();
+
+    Session.Type = GAME_NORMAL;
+    scenario.Difficulty = DIFF_HARD;
+    Check(ai.AI_Difficulty() == DIFF_HARD && allowed(), "campaign uses the selected scenario difficulty");
+    scenario.Difficulty = DIFF_EASY;
+    Check(!allowed(), "campaign ignores the skirmish handicap for AI switches");
+    auto* recruit = new (new unsigned char[sizeof(UnitClass)]{}) UnitClass(NoInitClass());
+    recruit->Class = &tank;
+    recruit->House = &ai;
+    recruit->CurrentMission = recruit->MissionQueue = MISSION_NONE;
+    recruit->Strength = 10;
+    recruit->IsActive = true;
+    recruit->IsTeamRecruitable = recruit->IsAutocreateRecruitable = true;
+    Feet.Add(recruit);
+    Check(!allowed(), "one recruit cannot satisfy two slots");
+    tank.BuildLimit = 2;
+    ai.UQuantity.Increment(tank.HeapID);
+    Check(allowed(), "one recruit plus one build slot can fill a campaign team");
+    recruit->IsInLimbo = true;
+    Check(!allowed(), "limbo members cannot cover the missing slot");
+    recruit->IsInLimbo = false;
+    factory.IsInLimbo = true;
+    Check(!allowed(), "no factory requires enough existing recruits");
+    force.Members[0].Quantity = 1;
+    Check(allowed(), "fully recruitable campaign team needs no factory");
+    Feet.Delete(recruit);
+    delete[] reinterpret_cast<unsigned char*>(recruit);
+    ai.Buildings.Delete(&factory);
+    scenario.Difficulty = DIFF_NORMAL;
+}
+
+void HijackerAudit(HouseClass& owner, HouseTypeClass& country)
+{
+    InfantryOrder thief("LIMITTHIEF"); VehicleOrder stolenType("LIMITSTOLEN");
+    thief.IsVehicleThief = true; thief.BuildLimit = 1;
+    auto* stolen = new (new unsigned char[sizeof(UnitClass)]{}) UnitClass(NoInitClass());
+    stolen->Class = &stolenType; stolen->House = &owner;
+    stolen->EnteredByInfType = static_cast<InfantryType>(thief.HeapID);
+    Units.Add(stolen);
+    Check(owner.Can_Build(&thief, true, false) == -1 && owner.FUN_0050B370(&thief),
+        "the existing hijacker behavior counts passengers hidden inside stolen vehicles");
+    HouseClass other(&country); stolen->House = &other;
+    Check(owner.Can_Build(&thief, true, false) == 1 && !owner.FUN_0050B370(&thief) && other.FUN_0050B370(&thief),
+        "hijacker ownership follows the current stolen vehicle owner");
+    stolen->House = &owner; thief.BuildLimit = 2;
+    {
+        Product infantry(thief, owner, RTTI_INFANTRY);
+        Check(owner.Can_Build(&thief, true, false) == -1 && owner.FUN_0050B370(&thief),
+            "visible and hidden hijackers both consume their shared type limit");
+    }
+    Units.Delete(stolen);
+    Check(!owner.FUN_0050B370(&thief), "removing a stolen vehicle releases its hidden hijacker contribution");
+}
+}
+
+static void BuildTiming(RulesClass &rules, HouseClass &owner)
+{
+    VehicleOrder type("BTTANK");
+    CCINIClass ini;
+    ini.Put_Int(type.Name(), "Cost", 1000);
+    rules.BuildSpeedBias = 1;
+    rules.MultipleFactory = 0.5f;
+    rules.LowPowerPenaltyModifier = 1;
+    rules.MinLowPowerProductionSpeed = 0.25f;
+    rules.MaxLowPowerProductionSpeed = 0.75f;
+    owner.Power = owner.Drain = 100;
+    owner.UnitFactories = 1;
+    owner.NumShipyards = 4;
+    Check(type.TechnoTypeClass::Read_INI(ini) && type.Time_To_Build() == TICKS_PER_MINUTE,
+        "unconfigured timing uses real cost and global build speed");
+    Product product(type, owner, RTTI_UNIT);
+    Check(product.Time_To_Build() == TICKS_PER_MINUTE, "shipyards never accelerate land units");
+    ini.Put_Int(type.Name(), "BuildTime.Cost", 500);
+    ini.Put_String(type.Name(), "BuildTime.Speed", "2.0");
+    ini.Put_String(type.Name(), "BuildTime.MultipleFactory", "0.75");
+    ini.Put_String(type.Name(), "BuildTime.LowPowerPenalty", "0.5");
+    ini.Put_String(type.Name(), "BuildTime.MinLowPower", "0.625");
+    ini.Put_String(type.Name(), "BuildTime.MaxLowPower", "0.875");
+    Check(type.TechnoTypeClass::Read_INI(ini) && type.Cost == 1000 && type.Time_To_Build() == TICKS_PER_MINUTE,
+        "per-type build speed and nominal cost do not change the purchase price");
+    owner.Power = 0;
+    Check(product.Time_To_Build() == int(TICKS_PER_MINUTE / 0.625), "low power uses local minimum speed");
+    owner.Power = 50;
+    Check(product.Time_To_Build() == int(TICKS_PER_MINUTE / 0.75), "local penalty scales missing power");
+    owner.Power = 99;
+    Check(product.Time_To_Build() == int(TICKS_PER_MINUTE / 0.875), "local maximum applies only below full power");
+    owner.Power = 100;
+    owner.UnitFactories = 3;
+    Check(product.Time_To_Build() == int(int(TICKS_PER_MINUTE * 0.75) * 0.75),
+        "multiple factories truncate once per extra factory");
+    CCINIClass layer;
+    layer.Put_Int(type.Name(), "BuildTime.Cost", 0);
+    Check(type.TechnoTypeClass::Read_INI(layer) && product.Time_To_Build() == 0 && type.BuildTime.Speed == 2,
+        "explicit zero and absent overrides survive a second rules layer");
+    BuildingTypeClass wall("BTWALL");
+    wall.IsWall = true;
+    wall.Cost = 1000;
+    rules.WallBuildSpeedCoefficient = 0.5f;
+    owner.BuildingFactories = 1;
+    Check(wall.Build_Time_For(owner) == TICKS_PER_MINUTE / 2, "walls inherit the global coefficient");
+    wall.BuildTime.Speed = 1;
+    Check(wall.Build_Time_For(owner) == TICKS_PER_MINUTE, "explicit wall speed is final");
+}
+
+static void FactionDefaults(RulesClass &rules)
+{
+    SideClass first("BTFIRST"), second("BTSECOND"), third("BTTHIRD"), side("BTFOURTH");
+    InfantryTypeClass crew("BTCREW"), engineer("BTENG");
+    BuildingTypeClass plant("BTPWR"), yard("BTYARD");
+    HouseTypeClass country("BTNATION");
+    AircraftTypeClass aircraft("BTAIR"), other("BTOTHER");
+    UnitTypeClass tank("BTTANK2");
+    AnimTypeClass canopy("BTCHUTE"), alternate("BTPARA");
+    tank.Cost = 600;
+    crew.Cost = 200;
+    CCINIClass ini;
+    ini.Put_String(country.Name(), "Side", side.Name());
+    ini.Put_String(country.Name(), "AI.PowerPlants", "UNKNOWN,BTPWR");
+    ini.Put_String(country.Name(), "VeteranBuildings", "BTPWR,BTPWR");
+    Check(country.Read_INI(ini) && country.Side == Sides.ID(&side), "country resolves the fourth side");
+    HouseClass owner(&country);
+    rules.AlliedCrew = &engineer;
+    rules.AlliedSurvivorDivisor = 320;
+    rules.Technician = &crew;
+    Check(owner.Default_Crew() == &engineer && owner.Survivor_Divisor() == 320,
+        "additional sides inherit the fallback personnel and divisor");
+    ini.Put_String(side.Name(), "Crew", crew.Name());
+    ini.Put_String(side.Name(), "Engineer", engineer.Name());
+    ini.Put_String(side.Name(), "Technician", "<none>");
+    ini.Put_String(side.Name(), "DefaultDisguise", crew.Name());
+    ini.Put_Int(side.Name(), "SurvivorDivisor", 450);
+    ini.Put_String(side.Name(), "AI.BaseDefenses", "BTYARD,UNKNOWN,BTPWR");
+    ini.Put_String(side.Name(), "AI.BaseDefenseCounts", "2,4,7");
+    ini.Put_String(side.Name(), "ParaDrop.Types", "BTCREW,INVALID,BTTANK2");
+    ini.Put_String(side.Name(), "ParaDrop.Num", "2,9,1");
+    ini.Put_String(side.Name(), "ParaDrop.Aircraft", aircraft.Name());
+    ini.Put_String(side.Name(), "Parachute.Anim", canopy.Name());
+    side.Read_Defaults(ini);
+    auto drop = AresDrop::Resolve(owner, false);
+    Check(drop.Size() == 3 && drop.At(0) == &crew && !drop.At(1) && drop.At(2) == &tank &&
+        (*drop.Counts)[2] == 1 && AresDrop::Plane(owner) == &aircraft &&
+        AresDrop::Chute(&owner, &tank) == &canopy, "side drop keeps mixed cargo aligned across missing IDs");
+    CCINIClass variant;
+    variant.Put_String(country.Name(), "ParaDrop.Aircraft", other.Name());
+    variant.Put_String(country.Name(), "ParaDrop.Types", "BTTANK2");
+    variant.Put_String(country.Name(), "StartInMultiplayer.Types", "BTTANK2");
+    variant.Put_String(country.Name(), "StartInMultiplayer.WithConst", "yes");
+    variant.Put_String(tank.Name(), "Parachute.Anim", alternate.Name());
+    Check(country.Read_INI(variant) && tank.TechnoTypeClass::Read_INI(variant) &&
+        AresDrop::Plane(owner) == &other && AresDrop::Resolve(owner, false).At(0) == &crew &&
+        !AresDrop::Resolve(owner, true).Size() && AresDrop::Chute(&owner, &tank) == &alternate,
+        "aircraft, paired cargo, American defaults and unit chute resolve independently");
+    tank.Cost = 600;
+    std::vector<StartRoster> rosters(2);
+    rosters[0].Collect(owner);
+    Check(rosters[0].Pick(99, 100) == &tank && StartRoster::Average(rosters, -1) == 600 &&
+        StartRoster::Average(rosters, 240) == 240, "vehicle-only starts and fixed multiplayer budget");
+    variant.Put_String(country.Name(), "StartInMultiplayer.Types", "BTCREW,BTTANK2");
+    country.Read_INI(variant);
+    rosters[1].Collect(owner);
+    Check(StartRoster::Average(rosters, -1) == 400 && rosters[1].Pick(99, 100) == &crew,
+        "participating rosters count each eligible type once");
+    variant.Put_String(country.Name(), "StartInMultiplayer.Types", "<none>");
+    country.Read_INI(variant);
+    rosters[1].Collect(owner);
+    Check(!rosters[1].Pick(0, 100), "explicit none disables starting units without selecting empty lists");
+    Check(owner.Default_Crew() == &crew && owner.Default_Engineer() == &engineer &&
+        !owner.Default_Technician() && owner.Default_Disguise() == &crew && owner.Survivor_Divisor() == 450,
+        "side personnel, explicit none, disguise and survivor divisor override global defaults");
+    Check(owner.Base_Defenses().Count() == 2 && owner.Base_Defenses()[0] == &yard &&
+        owner.Base_Defenses()[1] == &plant, "defenses preserve order and skip missing types");
+    Scen->Difficulty = DIFF_EASY;
+    const int easy = owner.Base_Defense_Count();
+    Scen->Difficulty = DIFF_NORMAL;
+    const int normal = owner.Base_Defense_Count();
+    Scen->Difficulty = DIFF_HARD;
+    Check(easy == 2 && normal == 4 && owner.Base_Defense_Count() == 7,
+        "base defense counts use easy, normal, hard order");
+    Check(country.Starts_Veteran(plant.HeapID) && !country.Starts_Veteran(yard.HeapID) &&
+        !country.Starts_Veteran(-1) && !country.Starts_Veteran(INT_MAX), "veteran building membership is bounded");
+    {
+        BuildingClass building(&plant, &owner);
+        Check(building.Veterancy.Is_Veteran(), "a listed building starts at veteran rank");
+        auto *saved = PlayerPtr;
+        PlayerPtr = &owner;
+        ++ScenarioInit;
+        SidebarClass::StripClass tab{InitClass()};
+        owner.BuildingFactories = 1;
+        Check(tab.Add(RTTI_BUILDINGTYPE, plant.HeapID) && tab.BuildableCount == 1 &&
+            tab.Buildables[0].InitialVeteran, "a listed building selects its veteran sidebar cameo");
+        tab.Init_Clear();
+        --ScenarioInit;
+        PlayerPtr = saved;
+        // The fixture runs outside a live match, so destruction skips this accounting.
+        if (!GameActive && building.CountedAsOwned) owner.Tracking_Remove(&building);
+    }
+    owner.Control.TechLevel = 10;
+    plant.CanAIBuildThis = false;
+    yard.CanAIBuildThis = true;
+    yard.AIBasePlanningSide = -1;
+    yard.Ownable = 1u << country.House;
+    yard.Level = 1;
+    rules.BuildConst.Add(&yard);
+    Check(StartRoster::Base(owner) == &yard, "pre-deployed start selects the first eligible yard");
+    owner.Make_Base_Nodes();
+    Check(owner.Base.Nodes.Count() == 8 && owner.Base.Nodes[0].Type == yard.HeapID &&
+        int(owner.Base.Nodes[7].Type) == -1, "a one-building AI plan accepts the side defense markers");
+    CCINIClass extra;
+    extra.Put_String(yard.Name(), "AIBuildCounts", "1,2,3");
+    extra.Put_String(yard.Name(), "AIExtraCounts", "0,0,0");
+    yard.Read_AI_Counts(extra);
+    owner.Make_Base_Nodes();
+    Check(owner.Base.Nodes.Count() == 10 && owner.Base.Nodes[2].Type == yard.HeapID,
+        "hard base plan includes two more copies of the first structure");
+    Scen->Difficulty = DIFF_EASY;
+    Check(yard.AI_Additional_Buildings(owner) == 0, "easy base plan uses the first count");
+    Scen->Difficulty = DIFF_HARD;
+    rules.BuildConst.Clear();
+    CCINIClass art;
+    art.Put_String("IMAGETEST", "DockUnloadCell", "-1, 2");
+    art.Put_Int("IMAGETEST", "DockUnloadFacing", 19);
+    yard.Read_Dock(art, "IMAGETEST");
+    Check(yard.DockUnloadCell.X == -1 && yard.DockUnloadCell.Y == 2 && yard.DockUnloadFacing == 19,
+        "refinery docking uses the image offset and 32-way facing");
+    art.Put_String("IMAGETEST", "DockUnloadCell", "5");
+    art.Put_Int("IMAGETEST", "DockUnloadFacing", 32);
+    yard.Read_Dock(art, "IMAGETEST");
+    Check(yard.DockUnloadCell.X == -1 && yard.DockUnloadFacing == 19, "invalid dock fields preserve previous art");
+    CCINIClass harvest;
+    harvest.Put_Int(tank.Name(), "Harvester.LongScan", 12);
+    harvest.Put_Int(tank.Name(), "Harvester.ShortScan", 2);
+    harvest.Put_Int(tank.Name(), "Harvester.TooFarDistance", 0);
+    harvest.Put_Int(tank.Name(), "Harvester.KickDelay", -1);
+    Check(tank.TechnoTypeClass::Read_INI(harvest) && tank.Harvest.Long(8) == 12 &&
+        tank.Harvest.Short(9) == 2 && tank.Harvest.TooFarDistance == 0 && !tank.Harvest.Due(80, 10, 2),
+        "harvester range overrides preserve zero distance and disable periodic wakeup");
+    Check(crew.Harvest.Due(8, 5, 2) && !crew.Harvest.Due(7, 5, 2) &&
+        !crew.Harvest.Due(10, 5, INT_MAX), "inherited wake interval avoids signed overflow");
+    plant.Level = 1;
+    plant.IsUnbuildable = false;
+    plant.BuildLimit = 1;
+    plant.Prerequisite.Add(yard.HeapID);
+    Check(!owner.Choose_Power_Plant(), "power selection enforces prerequisites for AI");
+    owner.ABQuantity.Increment(yard.HeapID);
+    Check(owner.Choose_Power_Plant() == &plant, "power selection uses the active building counter");
+    owner.BQuantity.Increment(plant.HeapID);
+    Check(!owner.Choose_Power_Plant(), "power selection respects exhausted build limits");
+    owner.BQuantity.Clear();
+
+    IStream *stream = nullptr;
+    LARGE_INTEGER zero{};
+    bool loaded = SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
+        SUCCEEDED(side.Save(stream, FALSE)) && SUCCEEDED(country.Save(stream, FALSE)) &&
+        SUCCEEDED(stream->Seek(zero, STREAM_SEEK_SET, nullptr)) &&
+        SUCCEEDED(side.Load(stream)) && SUCCEEDED(country.Load(stream));
+    if (loaded) {
+        AbstractClass *types[] = {&crew, &engineer, &plant, &yard, &tank, &aircraft, &other, &canopy};
+        for (auto *type : types)
+            loaded = loaded && SUCCEEDED(Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(type), type));
+        loaded = loaded && SUCCEEDED(Swizzler.Reset());
+    }
+    if (stream) stream->Release();
+    Swizzler.Discard();
+    Check(loaded && AresDrop::Plane(owner) == &other && AresDrop::Resolve(owner, false).At(2) == &tank &&
+        AresDrop::Chute(&owner, &crew) == &canopy && country.StartWithConstructionYard && country.HasStartingUnits,
+        "save restores aircraft, mixed payload, chute and initial base");
+    country.Detach(&other);
+    side.Detach(&tank);
+    Check(AresDrop::Plane(owner) == &aircraft && !AresDrop::Resolve(owner, false).At(2),
+        "removed transport falls back and detached cargo leaves its slot vacant");
+    Check(loaded && owner.Default_Crew() == &crew && owner.Default_Engineer() == &engineer &&
+        !owner.Default_Technician() && country.Starts_Veteran(plant.HeapID) &&
+        owner.Base_Defenses().Count() == 2 && owner.Base_Defenses()[0] == &yard &&
+        owner.Base_Defense_Count() == 7 && owner.Choose_Power_Plant() == &plant,
+        "side and country save round trip restores type references, counts and veteran bits");
+
+    CCINIClass layer;
+    layer.Put_Int(side.Name(), "SurvivorDivisor", 0);
+    layer.Put_String(side.Name(), "AI.BaseDefenseCounts", "5");
+    layer.Put_String(country.Name(), "VeteranBuildings", "<none>");
+    side.Read_Defaults(layer);
+    Check(country.Read_INI(layer) && !country.Starts_Veteran(plant.HeapID) && owner.Survivor_Divisor() == 0 &&
+        owner.Default_Crew() == &crew && owner.Base_Defense_Count() == 5 && owner.Choose_Power_Plant() == &plant,
+        "map layer clears veteran membership, preserves other defaults and repeats a short difficulty list");
+    side.Detach(&yard);
+    country.Detach(&plant);
+    Check(owner.Base_Defenses().Count() == 1 && owner.Base_Defenses()[0] == &plant && !owner.Choose_Power_Plant(),
+        "detached types leave no stale defense or power references");
+    rules.AlliedCrew = rules.Technician = nullptr;
+}
+
+static void PreviewChanges()
+{
+    MapPreviewClass preview;
+    auto load = [&](int width, unsigned char shade) {
+        CCINIClass ini;
+        ini.Put_String("Map", "Theater", "TEMPERATE");
+        ini.Put_Rect("Preview", "Size", Rect(0, 0, width, 1));
+        unsigned char data[1024] = {};
+        BufferPipe output(data, sizeof(data));
+        LZOPipe encoder(LZOPipe::COMPRESS);
+        encoder.Put_To(&output);
+        unsigned char rgb[6] = {shade, shade, shade, shade, shade, shade};
+        const int body = encoder.Put(rgb, width * 3);
+        const int bytes = body + encoder.End();
+        ini.Put_UUBlock("PreviewPack", data, bytes);
+        if (!preview.Read_INI(ini)) return false;
+        auto *surface = preview.Get_Preview_Surface();
+        return surface && surface->Get_Width() == width &&
+            surface->Get_Pixel(Point2D(width - 1, 0)) == DSurface::Build_Hicolor_Pixel(shade, shade, shade);
+    };
+    Check(load(1, 0), "decode a preview following the Map section without a live menu");
+    Check(load(2, 255), "another map replaces the dimensions and pixels of the previous preview");
+    CCINIClass empty;
+    Check(!preview.Read_INI(empty) && !preview.Get_Preview_Surface(), "missing map preview clears the previous image");
+    empty.Put_Rect("Preview", "Size", Rect(0, 0, 9000, 1));
+    empty.Put_String("PreviewPack", "1", "AAAA");
+    Check(!preview.Read_INI(empty) && !preview.Get_Preview_Surface(), "oversized previews stay blank");
+}
+
+static void SidebarChanges(HouseClass &owner, HouseTypeClass &country)
+{
+    auto *saved = PlayerPtr;
+    PlayerPtr = &owner;
+    ++ScenarioInit;
+    SidebarClass::StripClass tab{InitClass()};
+    std::vector<std::unique_ptr<UnitTypeClass>> units;
+    for (int i = 0; i < 96; ++i) {
+        char name[24];
+        sprintf_s(name, "TAB%03d", i);
+        auto &type = *units.emplace_back(std::make_unique<UnitTypeClass>(name));
+        type.Cost = 500 - i;
+        type.Naval = false;
+    }
+    auto *factoryCount = owner.Factory_Counter(RTTI_UNITTYPE, false);
+    const int previousCount = *factoryCount;
+    *factoryCount = 0;
+    Check(!tab.Add(RTTI_UNITTYPE, units[0]->HeapID), "no land factory means no construction option");
+    *factoryCount = 1;
+    country.VeteranUnits.Add(units.back().get());
+    for (auto &unit : units) tab.Add(RTTI_UNITTYPE, unit->HeapID);
+    Check(tab.BuildableCount == 96 && tab.Buildables.size() == 96, "sidebar grows beyond the legacy 75 entries");
+    int veterans = 0;
+    for (auto &entry : tab.Buildables)
+        if (entry.InitialVeteran) veterans += entry.BuildableID == units.back()->HeapID ? 1 : 100;
+    Check(veterans == 1, "only the designated starting veteran has the alternate cameo");
+    Check(!tab.Add(RTTI_UNITTYPE, units[0]->HeapID), "duplicate entries remain suppressed after growth");
+    tab.Init_Clear();
+    Check(tab.Buildables.empty() && tab.BuildableCount == 0, "scenario reset drops all tab entries");
+    country.VeteranUnits.Clear();
+    *factoryCount = previousCount;
+    --ScenarioInit;
+    PlayerPtr = saved;
+}
+
+static void TooltipBounds()
+{
+    ToolTipManager tips(nullptr);
+    ToolTip area;
+    area.ID = 500;
+    area.Region = Rect(0, 0, 1752, 1048);
+    tips.Add(&area);
+    area.ID = 1000;
+    area.Region = Rect(1752, 160, 60, 48);
+    tips.Add(&area);
+    area.ID = 1001;
+    area.Region = Rect(1812, 160, 60, 48);
+    tips.Add(&area);
+    Point2D map(1751, 164), first(1752, 164), second(1812, 164), past(1812, 208);
+    const auto *terrain = tips.Find_From_Pos(map);
+    const auto *left = tips.Find_From_Pos(first);
+    const auto *right = tips.Find_From_Pos(second);
+    Check(terrain && terrain->ID == 500 && left && left->ID == 1000 && right && right->ID == 1001 &&
+        !tips.Find_From_Pos(past), "sidebar and map tooltip regions do not share edge pixels");
+}
+
+static void CountriesChecks()
+{
+    HouseTypeClass a("SEL_A"), b("SEL_B"), c("SEL_C");
+    CCINIClass config;
+    config.Put_String(a.Name(), "Multiplay", "yes");
+    config.Put_String(b.Name(), "Multiplay", "yes");
+    config.Put_String(c.Name(), "Multiplay", "yes");
+    config.Put_Int(a.Name(), "ListIndex", 10);
+    config.Put_Int(b.Name(), "ListIndex", -1);
+    config.Put_Int(c.Name(), "ListIndex", 5);
+    config.Put_Int(a.Name(), "RandomSelectionWeight", 0);
+    config.Put_Int(b.Name(), "RandomSelectionWeight", 1);
+    config.Put_Int(c.Name(), "RandomSelectionWeight", 0);
+    config.Put_Int(b.Name(), "AIRandomSelectionWeight", 0);
+    config.Put_Int(c.Name(), "AIRandomSelectionWeight", 1);
+    config.Put_String(c.Name(), "MenuText.Status", "STT:MyCountry");
+    config.Put_String(c.Name(), "File.Flag", "testflag.pcx");
+    a.Read_INI(config);
+    b.Read_INI(config);
+    c.Read_INI(config);
+    a.UIName = b.UIName = c.UIName = L"Selection";
+    HouseTypeClass *pool[16];
+    Check(HouseTypeClass::Menu_Countries(pool) == 2 && pool[0] == &c && pool[1] == &a &&
+        !strcmp(c.MenuStatus, "STT:MyCountry") && !strcmp(c.FlagFile, "testflag.pcx"),
+        "country order, status label and flag respect the menu configuration");
+    Check(HouseTypeClass::Pick_Country(false) == b.House && HouseTypeClass::Pick_Country(true) == c.House,
+        "hidden countries can participate in human and AI draws independently");
+    c.ListIndex = a.ListIndex;
+    Check(HouseTypeClass::Menu_Countries(pool) == 2 && pool[0] == &a && pool[1] == &c,
+        "country list breaks ties in registration order");
+    c.RandomWeight = a.RandomWeight = INT_MAX;
+    const auto pick = HouseTypeClass::Pick_Country(false);
+    Check(pick == a.House || pick == b.House || pick == c.House, "large combined country weights stay in range");
+}
+
+#include "requirements_check.inc"
+#include "factories_check.inc"
+#include "income_check.inc"
+#include "ore_check.inc"
+#include "payload_check.inc"
+#include "ammo_check.inc"
+#include "bounty_check.inc"
+
+int main()
+{
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    RulesClass rules;
+    Rule = &rules;
+    rules.MaximumQueuedObjects = 20;
+    ScenarioClass scenario;
+    Scen = &scenario;
+    HouseTypeClass country("LIMITCOUNTRY");
+    ParallelQueues(rules, country);
+    TeamLimits(rules, scenario, country);
+    VehicleOrder vehicle("LIMITVEH"), ship("LIMITSHIP"), other("LIMITOTHER");
+    InfantryOrder infantry("LIMITINF");
+    AircraftOrder plane("LIMITPLANE"), padPlane("LIMITPAD"), otherPad("LIMITPAD2");
+    HouseClass owner(&country);
+    owner.Credits = 10000;
+    Session.Type = GAME_NORMAL;
+    CCINIClass defaults;
+    defaults.Put_String(vehicle.Name(), "Name", "Production limit fixture");
+    Check(vehicle.TechnoTypeClass::Read_INI(defaults) && vehicle.BuildLimit == INT_MAX,
+        "absent BuildLimit preserves the native unlimited default");
+    defaults.Put_String(vehicle.Name(), "BuildLimit", "4");
+    Check(vehicle.TechnoTypeClass::Read_INI(defaults) && vehicle.BuildLimit == 4,
+        "rules BuildLimit is read by the real type loader");
+    CCINIClass overlay;
+    overlay.Put_String(vehicle.Name(), "Name", "Map overlay fixture");
+    Check(vehicle.TechnoTypeClass::Read_INI(overlay) && vehicle.BuildLimit == 4,
+        "an unrelated map overlay preserves the configured limit");
+    overlay.Put_String(vehicle.Name(), "BuildLimit", "0");
+    Check(vehicle.TechnoTypeClass::Read_INI(overlay) && vehicle.BuildLimit == 0,
+        "an explicit map zero overrides the earlier limit");
+    ship.Naval = true;
+    plane.IsAirportBound = false;
+    PositiveLimit(owner, vehicle, "vehicle");
+    PositiveLimit(owner, ship, "naval vehicle");
+    PositiveLimit(owner, infantry, "infantry");
+    PositiveLimit(owner, plane, "non-pad aircraft");
+    NegativeLimit(owner, vehicle);
+    NegativeLimit(owner, infantry);
+    NegativeLimit(owner, plane);
+
+    vehicle.BuildLimit = 2;
+    {
+        Queue queue(owner, other);
+        queue.factory.Set(*new Product(vehicle, owner, RTTI_UNIT));
+        Check(queue.factory.Has_Completed() && queue.Add(vehicle) && !queue.Add(vehicle),
+            "a completed product awaiting release is counted exactly once");
+    }
+    {
+        Product owned(vehicle, owner, RTTI_UNIT);
+        Queue queue(owner, other);
+        Check(queue.Add(vehicle) && !queue.Add(vehicle),
+            "a different current product is never subtracted from the requested type");
+    }
+    {
+        Queue queue(owner, vehicle);
+        owner.Tracking_Remove(queue.factory.Get_Object());
+        Check(queue.Add(vehicle) && !queue.Add(vehicle), "an unregistered current product keeps its reservation");
+    }
+    vehicle.DontScore = true;
+    UncountedObject(owner, vehicle);
+    vehicle.DontScore = false;
+    vehicle.IsInsignificant = true;
+    UncountedObject(owner, vehicle);
+    vehicle.IsInsignificant = false;
+    vehicle.BuildLimit = 1;
+    {
+        Product owned(vehicle, owner, RTTI_UNIT);
+        Check(owner.FUN_0050B370(&vehicle), "owned units exhaust the limit without a factory");
+    }
+    Check(!owner.FUN_0050B370(&vehicle), "removing the owned unit restores build availability");
+    vehicle.BuildLimit = 0;
+    Check(owner.FUN_0050B370(&vehicle), "explicit zero remains unbuildable");
+    Check(owner.FUN_0050B370(nullptr), "null production types remain disabled");
+    vehicle.BuildLimit = -2;
+    owner.PUQuantity.Increment(vehicle.Fetch_Heap_ID());
+    {
+        Queue queue(owner, vehicle);
+        Check(!queue.Add(vehicle), "lifetime production history reserves the remaining current order");
+    }
+    owner.PUQuantity.Clear();
+
+    padPlane.IsAirportBound = otherPad.IsAirportBound = true;
+    rules.PadAircraft.Add(&padPlane);
+    rules.PadAircraft.Add(&otherPad);
+    owner.AirportDocks = 8;
+    padPlane.BuildLimit = 2;
+    {
+        Queue queue(owner, padPlane);
+        Check(queue.Add(padPlane) && !queue.Add(padPlane) && queue.factory.Total(&padPlane) == 2,
+            "airport aircraft respect their positive limit despite spare docks");
+    }
+    padPlane.BuildLimit = -2;
+    {
+        Queue queue(owner, padPlane);
+        Check(queue.Add(padPlane) && !queue.Add(padPlane),
+            "airport aircraft respect their negative lifetime limit");
+    }
+    padPlane.BuildLimit = 10;
+    owner.AirportDocks = 2;
+    {
+        Queue queue(owner, otherPad);
+        owner.AAQuantity.Increment(padPlane.Fetch_Heap_ID());
+        Check(owner.FUN_0050B370(&padPlane), "present aircraft and other current pad types share dock capacity");
+        owner.AAQuantity.Clear();
+        Check(queue.Add(padPlane) && !queue.Add(padPlane), "queued pad types share the remaining dock capacity");
+        Check(queue.factory.Remove_From_Queue(&padPlane) && !owner.FUN_0050B370(&padPlane),
+            "cancelling a pad order restores its dock reservation");
+    }
+    owner.AirportDocks = 0;
+    Check(owner.FUN_0050B370(&padPlane), "pad aircraft remain disabled without docks");
+    padPlane.BuildLimit = 0;
+    owner.AirportDocks = 8;
+    Check(owner.FUN_0050B370(&padPlane), "spare docks cannot override an explicit zero limit");
+    DeploymentLimits(owner, country);
+    HijackerAudit(owner, country);
+    CounterReads();
+    PreviewChanges();
+    SidebarChanges(owner, country);
+    BuildTiming(rules, owner);
+    FactionDefaults(rules);
+    TooltipBounds();
+    CountriesChecks();
+    RequirementsChecks(rules);
+    FactoriesChecks(rules);
+    IncomeChecks(rules);
+    OreChecks(rules);
+    PayloadChecks(rules);
+    AmmoChecks(rules);
+    BountyChecks(rules);
+    std::printf("production failures=%d\n", failures);
+    return failures ? 1 : 0;
+}

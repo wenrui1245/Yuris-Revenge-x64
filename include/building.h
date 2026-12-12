@@ -7,6 +7,9 @@
 #include "builtype.h"
 #include "rect.h"
 #include "techno.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_income.h"
+#endif
 
 #include "banim.hh"
 #include "bstate.hh"
@@ -87,9 +90,17 @@ class BuildingClass : public TechnoClass
 		bool RegisteredAsPoweredUnitSource;
 
 		int SupportingPrisms;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		BuildingClass * PrismSupportTarget;
+		int Count_Prism_Support(bool clear);
+#endif
 		bool HasExtraPowerBonus;
 		bool HasExtraPowerDrain;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		DynamicVectorClass<TechnoClass *> Overpowerers;
+#else
 		DynamicVectorClass<InfantryClass *> Overpowerers;
+#endif
 		DynamicVectorClass<InfantryClass *> Occupants;
 		int FiringOccupantIndex;
 		AudioController Audio7;
@@ -101,6 +112,10 @@ class BuildingClass : public TechnoClass
 		bool IsToRepair;
 		bool HasEngineer;
 		CDTimerClass<FrameTimerClass> CashProductionTimer;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AresIncome::Stock Stock;
+		AresIncome::Cash Cash;
+#endif
 		bool IsAllowedToSell;
 		bool IsReadyToCommence;
 		bool IsWrenchVisible;
@@ -323,7 +338,11 @@ class BuildingClass : public TechnoClass
 		void Disable_Cloak_Generator(void);
 		void Disable_Sensor_Array(void);
 		void EnableStuff(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void Rotate_Overpowerer(TechnoClass * source);
+#else
 		void Rotate_Overpowerer(InfantryClass * infantry);
+#endif
 		bool Is_In_Psychic_Range(AbstractClass const * target);
 		bool Is_Cell_In_Psychic_Range(CellClass const * cell);
 		void FUN_004545D0(void);

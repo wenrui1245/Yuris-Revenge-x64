@@ -1,18 +1,21 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-function Get-X64RegressionDependencies([string]$BuildDirectory) {
+function Get-X64RegressionDependencies(
+    [string]$BuildDirectory,
+    [ValidateSet('Debug', 'Release', 'RelWithDebInfo')][string]$Configuration = 'Release'
+) {
     $gameDir = Join-Path $BuildDirectory 'modern/game'
     $projectFile = Join-Path $gameDir 'yr_game_x64.vcxproj'
     $runtimeDirectory = $null
 
     if (Test-Path -LiteralPath $projectFile -PathType Leaf) {
-        # Use the real Release target's SDK/import libraries, including absolute FFmpeg paths.
+        # Use the real target's SDK/import libraries, including absolute FFmpeg paths.
         [xml]$project = Get-Content -LiteralPath $projectFile -Raw
-        $release = $project.Project.ItemDefinitionGroup |
-            Where-Object { $_.Condition -match "==\s*'Release[|]x64'" } |
+        $configurationGroup = $project.Project.ItemDefinitionGroup |
+            Where-Object { $_.Condition -match "==\s*'${Configuration}[|]x64'" } |
             Select-Object -First 1
-        $dependencies = $release.Link.AdditionalDependencies
-        if (!$dependencies) { throw "Release x64 link dependencies are absent from $projectFile." }
+        $dependencies = $configurationGroup.Link.AdditionalDependencies
+        if (!$dependencies) { throw "$Configuration x64 link dependencies are absent from $projectFile." }
 
         $libraries = foreach ($dependency in ($dependencies -split ';' | Select-Object -Unique)) {
             $library = $dependency.Trim()
@@ -37,7 +40,7 @@ function Get-X64RegressionDependencies([string]$BuildDirectory) {
             'oleaut32.lib', 'uuid.lib', 'comsuppw.lib', 'comctl32.lib', 'shell32.lib',
             'advapi32.lib', 'version.lib', 'ws2_32.lib', 'wsock32.lib', 'dxguid.lib',
             'dsound.lib', 'imm32.lib'
-        $objects = Join-Path $gameDir 'yr_game_x64.dir/Release'
+        $objects = Join-Path $gameDir "yr_game_x64.dir/$Configuration"
         if (Get-ChildItem -LiteralPath $objects -Recurse -File -Filter 'game_display*.obj' |
             Where-Object Name -in 'game_display.obj', 'game_display.cpp.obj' | Select-Object -First 1) {
             $libraries += 'd3d11.lib', 'dxgi.lib', 'd3dcompiler.lib'

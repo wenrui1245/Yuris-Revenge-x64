@@ -188,6 +188,9 @@ class ObjectClass : public AbstractClass
 		virtual void Fall_From_Height(void);
 		virtual void Set_Occupy_Bit(Coord const & coord);
 		virtual void Clear_Occupy_Bit(Coord const & coord);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void Transfer_Attached_Bomb(ObjectClass * destination);
+#endif
 		virtual void Delete_Me(void);
 		virtual void Do_Shimmer(void);
 		virtual int Exit_Object(TechnoClass * techno, Cell cell);

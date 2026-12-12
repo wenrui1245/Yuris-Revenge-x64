@@ -4,7 +4,7 @@
 
 本项目把《命令与征服：红色警戒 2——尤里的复仇》的 `gamemd.exe` 重建为原生 Windows x64 程序，使用 Visual Studio 2026 和 MSVC v145 工具集编译。项目的目标包括实现原生 GPU 渲染，以及为 MOD 提供有文档的扩展接口。
 
-目前可以编译独立运行的 `gamemd_x64.exe`，用于测试战役和遭遇战。原生 GPU 渲染后端仍在开发，当前版本通过移植后的软件渲染器、DirectDraw 和 Windows 窗口呈现绘制游戏画面。
+目前可以编译独立运行的 `gamemd_x64.exe`，用于测试战役和遭遇战。当前默认通过 Direct3D 11 呈现画面，主要游戏绘制仍由移植后的软件渲染器完成；将绘制工作进一步迁移到 GPU 的工作仍在进行。
 
 ## 项目开发者
 
@@ -41,7 +41,9 @@ cmake --build --preset v145-x64 --target yr_game_x64
 cmake --preset v145-x64 "-DYR_GAME_DATA_DIR=C:/Games/YurisRevenge"
 ```
 
-在 Visual Studio 2026 中打开 `build/v145-x64/yr_modern.slnx`，选择 **RelWithDebInfo | x64**，按 **F5**。启动项目 `yr_game_x64` 直接运行构建目录里的主程序，从 `YR_GAME_DATA_DIR` 读取 MIX、INI 和其他游戏文件。配置了 `FFmpeg_ROOT` 时，调试器也会把 SDK 的 `bin` 目录加入进程的 PATH。
+在 Visual Studio 2026 中打开根目录的 `YurisRevenge-x64.slnx`，选择 **RelWithDebInfo | x64**，将 `yr_game_x64` 设为启动项目，按 **F5**。该解决方案已纳入版本控制，使用相对路径引用 CMake 生成的游戏工程；首次检出或清理 `build` 后，先执行上面的配置命令。启动项目直接运行构建目录里的主程序，从 `YR_GAME_DATA_DIR` 读取 MIX、INI 和其他游戏文件。配置了 `FFmpeg_ROOT` 时，调试器也会把 SDK 的 `bin` 目录加入进程的 PATH。
+
+需要查看全部自动测试工程时，打开 CMake 生成的 `build/v145-x64/yr_modern.slnx`。
 
 ## 自动构建
 
@@ -67,6 +69,8 @@ cmake --build --preset v145-x64 --target yr_game_x64
 在仓库根目录双击 `package_x64.cmd`，即可将已编译的主程序和配套的 x64 FFmpeg DLL 一起打包。[离线打包说明](modern/OFFLINE-PACKAGE.md)
 
 ## MOD 支持
+
+升级前请查看 [MOD 迁移指南](modern/MOD-MIGRATION.md)，核对 AI 难度顺序、建造上限和存档版本。
 
 资源和 INI 类 MOD 沿用游戏的资源读取入口。实验性的原生扩展宿主通过 `YR_X64_EXTENSION` 加载指定的 x64 DLL。目前的 C ABI 提供启动、关闭、日志和离线对局帧回调。面向原版 32 位引擎的 DLL MOD 需要移植到 x64 ABI。 [扩展配置和 ABI](modern/README.md#native-x64-extension-host)
 

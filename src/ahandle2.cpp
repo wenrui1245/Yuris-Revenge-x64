@@ -98,9 +98,17 @@ int AircraftTrackerClass::GetVectorIndex(Cell pos)
 {
 	int x = (pos.X < 0) ? 0 : pos.X;
 	int y = (pos.Y < 0) ? 0 : pos.Y;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int qx = x / MAX(1, Map.MapRect.Width / 20);
+#else
 	int qx = x / (Map.MapRect.Width / 20);
+#endif
 	int cx = (qx > 19) ? 19 : qx;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int qy = y / MAX(1, Map.MapRect.Height / 20);
+#else
 	int qy = y / (Map.MapRect.Height / 20);
+#endif
 	int cy = (qy > 19) ? 19 : qy;
 	return cx + cy * 20;
 }
@@ -209,16 +217,48 @@ void AircraftTrackerClass::FillCurrentVector(CellClass *cell, int radius)
 }
 
 // FUNCTION: GAMEMD 0x00413490
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void AircraftTrackerClass::FUN_00413490(AbstractClass * target)
+{
+	if (target != NULL && (target->RTTI == RTTI_AIRCRAFT ||
+		target->RTTI == RTTI_UNIT || target->RTTI == RTTI_INFANTRY)) {
+		Remove(static_cast<TechnoClass *>(target));
+	}
+}
+#else
 void AircraftTrackerClass::FUN_00413490(AbstractClass *)
 {
 }
+#endif
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Stable in-place removal: only a unit's recorded region and the outstanding
+// query need inspection. Never scan all 400 regions or allocate a reverse index.
+static void Remove_Tracked_References(DynamicVectorClass<TechnoClass *> & vector,
+	TechnoClass * target)
+{
+	int kept = 0;
+	for (int i = 0; i < vector.Count(); ++i) {
+		if (vector[i] != target) vector[kept++] = vector[i];
+	}
+	vector.Set_Active(kept);
+}
+#endif
 
 // FUNCTION: GAMEMD 0x004134A0
 void AircraftTrackerClass::Add(TechnoClass * foot)
 {
 	Cell cell = foot->Get_Cell();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Repeated Unlimbo/locomotor registration must not leave duplicate entries.
+	if (foot->GetLastFlightMapCoords() != CELL_NONE) Remove(foot);
+	if (TrackerVectors[GetVectorIndex(cell)].Add(foot)) {
+		foot->SetLastFlightMapCoords(cell);
+	}
+#else
 	foot->SetLastFlightMapCoords(cell);
 	TrackerVectors[GetVectorIndex(cell)].Add(foot);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00413590
@@ -242,7 +282,15 @@ void AircraftTrackerClass::Remove(TechnoClass * foot)
 {
 	Cell cell = foot->GetLastFlightMapCoords();
 	foot->SetLastFlightMapCoords(CELL_NONE);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (cell != CELL_NONE) {
+		Remove_Tracked_References(TrackerVectors[GetVectorIndex(cell)], foot);
+	}
+	// Landing/removal can happen while a damage/target query is in progress.
+	Remove_Tracked_References(CurrentVector, foot);
+#else
 	TrackerVectors[GetVectorIndex(cell)].Delete(foot);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004136C0
@@ -321,6 +369,19 @@ HRESULT AircraftTrackerClass::Save(IStream * stream)
 // FUNCTION: GAMEMD 0x004138C0
 void AircraftTrackerClass::Update(TechnoClass * foot, Cell oldcell, Cell newcell)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Use the membership marker, not an unregistered/stale caller's old cell.
+	oldcell = foot->GetLastFlightMapCoords();
+	int newindex = GetVectorIndex(newcell);
+	if (oldcell == CELL_NONE || GetVectorIndex(oldcell) != newindex) {
+		if (oldcell != CELL_NONE) {
+			Remove_Tracked_References(TrackerVectors[GetVectorIndex(oldcell)], foot);
+		}
+		foot->SetLastFlightMapCoords(CELL_NONE);
+		if (!TrackerVectors[newindex].Add(foot)) return;
+	}
+	foot->SetLastFlightMapCoords(newcell);
+#else
 	foot->SetLastFlightMapCoords(newcell);
 	int oldindex = GetVectorIndex(oldcell);
 	int newindex = GetVectorIndex(newcell);
@@ -328,6 +389,7 @@ void AircraftTrackerClass::Update(TechnoClass * foot, Cell oldcell, Cell newcell
 		TrackerVectors[oldindex].Delete(foot);
 		TrackerVectors[newindex].Add(foot);
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00413A30

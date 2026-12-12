@@ -293,8 +293,14 @@ void VoxelAnimClass::AI(void)
 			new AnimClass(Class->ExpireAnim,
 				Coord(MyCoord.X, MyCoord.Y, MyCoord.Z),
 				0, 1, ShapeFlags_Type(SHAPE_ZGRAD|SHAPE_WIN_REL|SHAPE_CENTER), -30);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Class->Warhead != NULL && Class->Damage != 0) {
+#endif
 			Explosion_Damage(Get_Bounce_Coord(), Class->Damage, 0, Class->Warhead, 1);
 			Combat_Lighting(Get_Bounce_Coord(), Class->Damage, Class->Warhead, 0, 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			}
+#endif
 		}
 		if (!water || bridge) {
 			Rect dirty(0, 0, 0, 0);
@@ -362,12 +368,28 @@ void VoxelAnimClass::AI(void)
 				if (Class->BounceAnim != 0) {
 					new AnimClass(Class->BounceAnim, Coord(Position), 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0);
 				}
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				for (ObjectClass *object = Map[Get_Bounce_Coord()].Cell_Occupier(); object; ) {
+					ObjectClass *next = object->Next;
+#else
 				for (ObjectClass *object = Map[Get_Bounce_Coord()].Cell_Occupier(); object; object = object->Next) {
+#endif
 					Coord delta = Get_Bounce_Coord() - Coord(object->Position);
 					int distance = abs(delta.Y) + abs(delta.X);
 					if (distance <= Class->DamageRadius) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (Class->Warhead != NULL && Class->Damage != 0) {
+							int damage = Class->Damage;
+							object->Take_Damage(damage, Tactical::Z_Lepton_To_Pixel(distance), Class->Warhead, 0, 0, 0);
+						}
+#else
 						object->Take_Damage(Class->Damage, Tactical::Z_Lepton_To_Pixel(distance), Class->Warhead, 0, 0, 0);
+#endif
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					object = next;
+#endif
 				}
 			}
 			break;

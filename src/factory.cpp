@@ -213,6 +213,9 @@ int FactoryClass::Build_Rate(void) const
 bool FactoryClass::Abandon(void)
 {
 	if (Object) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (House && !Rule->AllowParallelAIQueues) House->Release_AI_Production(this);
+#endif
 		DebugString("Abandoning production of %s\n", (char const *)Object->Class_Of()->GivenName);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// Balance starts at the purchase price and decreases as the house pays.
@@ -299,6 +302,9 @@ int FactoryClass::Cost_Per_Tick(void)
 bool FactoryClass::Completed(void)
 {
 	if (Object && Production.Fetch_Stage() == STEP_COUNT) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (House && !Rule->AllowParallelAIQueues) House->Release_AI_Production(this);
+#endif
 		Object = NULL;
 		IsSuspended = true;
 		IsDifferent = true;
@@ -418,6 +424,9 @@ void FactoryClass::Compute_CRC(CRCEngine &crc) const
 void FactoryClass::Detach(AbstractClass const * target, bool all)
 {
 	if (target == (AbstractClass *)Object) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (House && !Rule->AllowParallelAIQueues) House->Release_AI_Production(this);
+#endif
 		Object = NULL;
 	}
 }

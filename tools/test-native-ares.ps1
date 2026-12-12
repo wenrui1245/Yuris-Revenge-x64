@@ -1,0 +1,75 @@
+# Native Ares regressions against the full game's compiled entry points.
+# Compatible with Windows PowerShell 5.1. No game or game assets are launched.
+[CmdletBinding()]
+param(
+    [string]$BuildDir = 'build/v145-x64',
+    [ValidateSet('Debug', 'Release', 'RelWithDebInfo')]
+    [string]$Configuration = 'RelWithDebInfo',
+    [switch]$SkipBuild,
+    [ValidateSet('all', 'original', 'production', 'building', 'ai')]
+    [string]$Suite = 'all'
+)
+$ErrorActionPreference = 'Stop'
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+if (-not [IO.Path]::IsPathRooted($BuildDir)) { $BuildDir = Join-Path $repoRoot $BuildDir }
+$BuildDir = (Resolve-Path -LiteralPath $BuildDir).Path
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+if (-not (Test-Path -LiteralPath $vswhere)) { throw 'Visual Studio Installer/vswhere.exe is required.' }
+$vsRoot = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if (-not $vsRoot) { throw 'No Visual Studio C++ toolset was found.' }
+$devCmd = Join-Path $vsRoot 'Common7/Tools/VsDevCmd.bat'
+$cmake = Join-Path $vsRoot 'Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe'
+if (-not $SkipBuild) {
+    & $cmake --build $BuildDir --config $Configuration --target yr_game_x64 --parallel
+    if ($LASTEXITCODE -ne 0) { throw 'Native game build failed.' }
+}
+. (Join-Path $repoRoot 'modern/game/x64_regression_dependencies.ps1')
+$dependencies = Get-X64RegressionDependencies $BuildDir $Configuration
+$objectsDir = Join-Path $BuildDir "modern/game/yr_game_x64.dir/$Configuration"
+$gameObjects = @(Get-ChildItem -LiteralPath $objectsDir -Recurse -Filter '*.obj' | Sort-Object FullName)
+if ($gameObjects.Count -lt 100) { throw 'Full native game objects were not found. Build yr_game_x64 first.' }
+$core = Join-Path $BuildDir "$Configuration/yr_modern_core.lib"
+if (-not (Test-Path -LiteralPath $core)) { throw "Missing $core" }
+$outputDir = Join-Path $BuildDir 'native-ares-check'
+[IO.Directory]::CreateDirectory($outputDir) | Out-Null
+$fixtures = switch ($Suite) {
+    'original' { 'native_ares_check' }
+    'production' { 'native_ares_production_check' }
+    'building' { 'native_ares_building_check' }
+    'ai' { 'ai_team_selection_check' }
+    default { 'native_ares_check'; 'native_ares_production_check'; 'native_ares_building_check'; 'ai_team_selection_check' }
+}
+foreach ($fixture in $fixtures) {
+    $testSource = Join-Path $repoRoot "modern/game/$fixture.cpp"
+    $testObject = Join-Path $outputDir "$fixture.obj"
+    $testExe = Join-Path $outputDir "$fixture.exe"
+    $responseFile = Join-Path $outputDir "$fixture.rsp"
+    $batchFile = Join-Path $outputDir "run_$fixture.cmd"
+    $headers = Join-Path $BuildDir 'legacy-headers'
+    $modern = Join-Path $repoRoot 'modern'
+    $response = @('/NOLOGO /DEBUG /SUBSYSTEM:CONSOLE', "/OUT:`"$testExe`"", "`"$testObject`"", "`"$core`"")
+    $response += $gameObjects | ForEach-Object { '"' + $_.FullName + '"' }
+    $response += $dependencies.Libraries
+    [IO.File]::WriteAllLines($responseFile, [string[]]$response, (New-Object Text.UTF8Encoding($false)))
+    $batch = @(
+        '@echo off',
+        "call `"$devCmd`" -no_logo -arch=x64 -host_arch=x64",
+        'if errorlevel 1 exit /b %errorlevel%',
+        "cl /nologo /c /O2 /EHsc /MD /std:c++20 /Zc:strictStrings- /DNDEBUG /DWIN32 /DYR_MODERN_BUILD /DYR_X64_DX11 /DNO_BLOWFISH_DLL /I`"$headers`" /I`"$modern`" /Fo`"$testObject`" `"$testSource`"",
+        'if errorlevel 1 exit /b %errorlevel%',
+        "link @`"$responseFile`"",
+        'exit /b %errorlevel%'
+    )
+    [IO.File]::WriteAllLines($batchFile, [string[]]$batch, [Text.Encoding]::Default)
+    & $env:ComSpec /d /c "`"$batchFile`""
+    if ($LASTEXITCODE -ne 0) { throw "Native Ares fixture $fixture failed to compile/link." }
+    $result = Invoke-X64RegressionFixture $testExe $dependencies.RuntimeDirectory
+    $result
+    if ($LASTEXITCODE -ne 0) { throw "Native Ares fixture $fixture failed ($LASTEXITCODE)." }
+    if ($fixture -eq 'ai_team_selection_check') {
+        $repeat = Invoke-X64RegressionFixture $testExe $dependencies.RuntimeDirectory
+        if ($LASTEXITCODE -ne 0 -or ($result -join "`n") -cne ($repeat -join "`n")) {
+            throw 'Two AI selection runs with the same seed must agree.'
+        }
+    }
+}

@@ -6,6 +6,9 @@
 #include "always.h"
 #include "geometry.h"
 #include "foot.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_ore.h"
+#endif
 #include "_astar.h"
 #include "_bench.h"
 #include "_convert.h"
@@ -139,7 +142,12 @@ FootClass::FootClass(HouseClass * house) :
 	MoveSoundDelay(0),
 	LastPathingCell(0,0),
 	LastAdjacencyCell(0,0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	LastOreX(0), LastOreY(0),
+	LastFlightMapCoords(CELL_NONE),
+#else
 	LastFlightMapCoords(0,0),
+#endif
 	CurrentJumpjetMapCoords(0,0),
 	LastTubeCoord(0,0,0),
 	Speed(0),
@@ -194,6 +202,10 @@ FootClass::FootClass(NoInitClass const & x) :
 // FUNCTION: GAMEMD 0x004D3590
 FootClass::~FootClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Destruction is also safe if the caller did not send an invalidation first.
+	if (LastFlightMapCoords != CELL_NONE) AircraftTracker.Remove(this);
+#endif
 	if (Team != NULL && GameActive) {
 		Team->Remove(this);
 	}
@@ -824,6 +836,11 @@ static inline int Point_Distance(Point2D const & a, Point2D const & b)
 // FUNCTION: GAMEMD 0x004D5690
 AbstractClass * FootClass::Approach_Target(bool force)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (ShouldLoseTargetNow || InOpenToppedTransport || (CurrentMission == MISSION_GUARD && TarCom != NULL && TarCom->RTTI == RTTI_AIRCRAFT)) {
+		return NULL;
+	}
+#endif
 	if (LocomotorTarget != NULL && LocomotorTarget == TarCom) {
 		return(NULL);
 	}
@@ -1300,6 +1317,10 @@ bool FootClass::Unlimbo(Coord const & coord, Dir256 dir)
 		Path[0] = FACING_NONE;
 
 		Cell cell = Get_Cell();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		LastOreX = cell.X;
+		LastOreY = cell.Y;
+#endif
 		for (int face = FACING_FIRST; face < FACING_COUNT; face++) {
 			Cell c = ::Adjacent_Cell(cell, FacingType(face));
 			CellClass * cptr = &Map[c];
@@ -2189,7 +2210,11 @@ void FootClass::Detach(AbstractClass const * target, bool all)
 		if (!all && target != NULL && target->Is_Techno() && (cptr = &Map[target->Center_Coord()], cptr->Is_Sensed(House->HeapID))) {
 			clear = false;
 		}
-		if (Get_Mission() == MISSION_CAPTURE && RTTI == RTTI_INFANTRY && ((InfantryClass *)this)->Class->Occupier && NavCom != NULL && (NavCom->AbstractFlags & 2) && ((ObjectClass *)NavCom)->IsActive && ((ObjectClass *)NavCom)->Strength > 0 && ((ObjectClass *)NavCom)->Get_Mission() != MISSION_DECONSTRUCTION) {
+		if (
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			!all &&
+#endif
+			Get_Mission() == MISSION_CAPTURE && RTTI == RTTI_INFANTRY && ((InfantryClass *)this)->Class->Occupier && NavCom != NULL && (NavCom->AbstractFlags & 2) && ((ObjectClass *)NavCom)->IsActive && ((ObjectClass *)NavCom)->Strength > 0 && ((ObjectClass *)NavCom)->Get_Mission() != MISSION_DECONSTRUCTION) {
 		} else if (clear) {
 			unknown_5A0 = NULL;
 			NavCom = NULL;
@@ -2316,7 +2341,12 @@ bool FootClass::Can_Demolish(void) const
 			if (HasAnyLink() &&
 				FUN_0065AD40(0)->RTTI == RTTI_BUILDING &&
 				((BuildingClass *)FUN_0065AD40(0))->Class->IsCanUnitRepair &&
-				Coord_Distance(Center_Coord(), FUN_0065AD40(0)->Center_Coord()) < CELL_LEPTON / 2) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Coord_Distance(Center_Coord(), ((BuildingClass *)FUN_0065AD40(0))->Docking_Coord(const_cast<FootClass *>(this))) < CELL_LEPTON / 2
+#else
+				Coord_Distance(Center_Coord(), FUN_0065AD40(0)->Center_Coord()) < CELL_LEPTON / 2
+#endif
+			) {
 
 				return(true);
 			}
@@ -2332,6 +2362,12 @@ bool FootClass::Can_Demolish(void) const
 void FootClass::Sell_Back(int control)
 {
 	if (control != 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (AttachedBomb != NULL) {
+			AttachedBomb->Detonate();
+			if (!IsActive || Strength <= 0) return;
+		}
+#endif
 		if (House->Is_Player_Control()) {
 			VoxClass::Play("EVA_UnitSold", -1, -1);
 			VocClass::PlayGlobal(Rule->SellSound, 1.0f, 0x2000);
@@ -2516,6 +2552,9 @@ void FootClass::AI(void)
 	if (IsActive) {
 		IsIdle = false;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if ((Rule->TiberiumDamageEnabled || Rule->TiberiumHealEnabled) && !IsInLimbo && AresOre::Tick(*this)) return;
+#endif
 		if (Frame % Rule->RadApplicationDelay == 0 && !Techno_Type_Class()->ImmuneToRadiation && !In_Air() && !IsInLimbo) {
 			Cell cell = Center_Coord();
 			int rad = Map[cell].GetRadLevel();
@@ -2575,7 +2614,11 @@ void FootClass::AI(void)
 		}
 walked:
 
-		if (oldwalked == TotalFramesWalked && !Locomotion->Is_Moving_Now() || IsFalling || IsCrashing || (DirectRockerLinkedUnit != NULL && Techno_Type_Class()->Pushy)) {
+		if (oldwalked == TotalFramesWalked && !Locomotion->Is_Moving_Now() || IsFalling || IsCrashing || (DirectRockerLinkedUnit != NULL && Techno_Type_Class()->Pushy)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			|| LocomotorSource != NULL
+#endif
+		) {
 			if (IsMoveSoundPlaying) {
 				if (MoveSoundDelay != 0 && !IsFalling && !IsCrashing) {
 					MoveSoundDelay--;
@@ -2903,6 +2946,11 @@ void FootClass::Set_Coord(Coord const & coord)
 	} else {
 		BASECLASS::Set_Coord(coord);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (ParasiteEatingMe != NULL && ParasiteEatingMe->IsInLimbo) {
+		ParasiteEatingMe->Set_Coord(coord);
+	}
+#endif
 	if (moved && Techno_Type_Class()->OpenTopped) {
 		UpdatePassengerCoords();
 	}
@@ -2956,6 +3004,10 @@ void FootClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
 	crc(ThreatAvoidanceCoefficient);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(int(LastOreX));
+	crc(int(LastOreY));
+#endif
 	crc(LastPathingCell.Length());
 	crc(LastTubeCoord.Length());
 	crc(Speed);

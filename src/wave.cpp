@@ -84,7 +84,11 @@ const float WaveStep = 0.05f;
 FacingType Facing_Between_Points(Point2D const & pt1, Point2D const & pt2);
 
 // FUNCTION: GAMEMD 0x0075E950
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+WaveClass::WaveClass(Coord const & source_coord, Coord const & target_coord, TechnoClass * source, WaveType type, TechnoClass * target, int slot, WeaponTypeClass *weapon) :
+#else
 WaveClass::WaveClass(Coord const & source_coord, Coord const & target_coord, TechnoClass * source, WaveType type, TechnoClass * target) :
+#endif
 	BASECLASS(),
 	Target(target),
 	Type(type),
@@ -96,6 +100,10 @@ WaveClass::WaveClass(Coord const & source_coord, Coord const & target_coord, Tec
 	FadeProgress(0),
 	LaserEC(0),
 	Source(source),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	WeaponSlot(slot),
+	FiringWeapon(weapon),
+#endif
 	AffectedCells(5)
 {
 	int dx = source_coord.X - target_coord.X;
@@ -143,6 +151,10 @@ WaveClass::WaveClass(void) :
 	FadeProgress(0),
 	LaserEC(0),
 	Source(NULL),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	WeaponSlot(0),
+	FiringWeapon(nullptr),
+#endif
 	AffectedCells(5)
 {
 	Waves.Add(this);
@@ -281,7 +293,12 @@ void WaveClass::Sonic_Damage(Coord const & coord)
 	if (Source != NULL) {
 		CellClass *cptr = &Map[coord.As_Cell()];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto *weapon = FiringWeapon;
+		if (!weapon || !weapon->WarheadPtr) return;
+#else
 		WeaponTypeClass * weapon = Source->PrimaryWeapon;
+#endif
 		WarheadTypeClass const * warhead = weapon->WarheadPtr;
 
 		int damage = weapon->AmbientDamage;
@@ -304,7 +321,11 @@ void WaveClass::Sonic_Damage(Coord const & coord)
 				Cell cell = cptr->CellID;
 				Chain_Reaction_Damage(cell);
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (optr->IsWall && warhead->IsWallDestroyer) {
+#else
 			if (optr->IsWall) {
+#endif
 				cptr->Reduce_Wall(weapon->AmbientDamage);
 			}
 		}
@@ -350,6 +371,9 @@ void WaveClass::Detach(AbstractClass const * target, bool all)
 {
 	BASECLASS::Detach(target, all);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (FiringWeapon == target) FiringWeapon = nullptr;
+#endif
 	if (Source == target) {
 		Source = NULL;
 	}
@@ -373,6 +397,9 @@ HRESULT STDMETHODCALLTYPE WaveClass::Load(IStream * stream)
 
 		Swizzle_Pointer(&Target);
 		Swizzle_Pointer(&Source);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&FiringWeapon);
+#endif
 
 		int index;
 		int count;
@@ -880,7 +907,11 @@ void WaveClass::FUN_007602E0(Point2D const & point, Rect const & cliprect)
 // FUNCTION: GAMEMD 0x007609E0
 void WaveClass::Draw_Laser(Point2D const & point, Rect const & cliprect)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	{
+#else
 	if (Options.DetailLevel == 2) {
+#endif
 		int zpix = Tactical::Z_Lepton_To_Pixel(StartCoord.Z);
 
 		unsigned short * buffer = (unsigned short *)LogicalSurface->Lock();
@@ -1354,12 +1385,20 @@ void WaveClass::Update_Wave(void)
 	}
 
 	if (Target != NULL && Source != NULL && WaveEC != (int)(1.0 / WaveStep) && Source->TarCom == Target) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!FiringWeapon || (FiringWeapon->Range >= 0 &&
+			(Source->PositionCoord - Target->As_Coord()).Length() > FiringWeapon->Range)) {
+			IsWaveActive = false;
+			ShouldEnd = true;
+		}
+#else
 		if (Type != 3) {
 			if ((Source->PositionCoord - Target->As_Coord()).Length() > CELL_LEPTON_DIAG * 6.0) {
 				IsWaveActive = false;
 				ShouldEnd = true;
 			}
 		}
+#endif
 	} else {
 		IsWaveActive = false;
 		ShouldEnd = true;
@@ -1367,11 +1406,23 @@ void WaveClass::Update_Wave(void)
 
 	if (IsWaveActive) {
 		if (Type == 3 && Target != NULL && Target->RTTI == RTTI_UNIT) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Draw_Magnetic(Target->As_Coord(), Source->Fire_Coord(WeaponSlot, Coord(0, 0, 0)));
+#else
 			Draw_Magnetic(Target->As_Coord(), Source->Fire_Coord(0, Coord(0, 0, 0)));
+#endif
 		} else if (Type == 3) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Draw_Magnetic(Source->Fire_Coord(WeaponSlot, Coord(0, 0, 0)), Target->As_Coord());
+#else
 			Draw_Magnetic(Source->Fire_Coord(0, Coord(0, 0, 0)), Target->As_Coord());
+#endif
 		} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Draw_NonMagnetic(Source->Fire_Coord(WeaponSlot, Coord(0, 0, 0)), Target->As_Coord());
+#else
 			Draw_NonMagnetic(Source->Fire_Coord(0, Coord(0, 0, 0)), Target->As_Coord());
+#endif
 		}
 	}
 

@@ -32,12 +32,12 @@ void Require(bool condition, const char* label)
     std::exit(EXIT_FAILURE);
 }
 
-void Add_Trigger(CCINIClass& ini, const char* name, TeamTypeClass const& team, int weight)
+void Add_Trigger(CCINIClass& ini, const char* name, TeamTypeClass const& team, int weight, const char* levels = "1,1,1")
 {
     char entry[200]{};
     const int length = std::snprintf(entry, sizeof(entry),
-        "%s,%s,<all>,0,-1,<none>,00,%d,%d,%d,1,0,0,1,<none>,1,1,1",
-        name, static_cast<const char*>(team.IniName), weight, weight, weight);
+        "%s,%s,<all>,0,-1,<none>,00,%d,%d,%d,1,0,0,1,<none>,%s",
+        name, static_cast<const char*>(team.IniName), weight, weight, weight, levels);
     Require(length >= 0 && static_cast<std::size_t>(length) < sizeof(entry), "format a valid trigger entry");
     ini.Put_String("AITriggerTypes", name, entry);
 }
@@ -57,6 +57,40 @@ TeamTypeClass const* Pick(HouseClass& house)
     const auto candidates = house.Suggested_New_Team(false);
     Require(candidates.Count() <= 1, "at most one squad from the fixture's single-team triggers");
     return candidates.Count() == 0 ? nullptr : candidates[0];
+}
+
+void Check_Limited_Trigger(HouseClass& house, RulesClass& rules, UnitTypeClass& type, TeamTypeClass& team)
+{
+    Set_Triggers(nullptr, 0);
+    CCINIClass easy;
+    Add_Trigger(easy, "easy_only", team, 5000, "1,0,0");
+    AITriggerTypeClass::Read_All(easy, SCOPE_GLOBAL);
+    rules.TotalAITeamCap[0] = 0;
+    house.Difficulty = DIFF_HARD;
+    Require(Pick(house) == nullptr, "first TeamCap value limits easy opponents");
+    rules.TotalAITeamCap[0] = 6;
+    rules.TotalAITeamCap[2] = 0;
+    Require(Pick(house) == &team, "last TeamCap value does not limit easy opponents");
+    rules.TotalAITeamCap[2] = 6;
+    type.BuildLimit = 1;
+    house.UQuantity.Increment(type.HeapID);
+    house.Difficulty = DIFF_HARD; // Easy opponent, hard handicap.
+    Require(Pick(house) == nullptr, "an override cannot force an over-limit team");
+    rules.AllowBypassBuildLimit[DIFF_EASY] = 1;
+    Require(Pick(house) == &team, "the easy switch admits an easy-only trigger");
+    house.Difficulty = DIFF_EASY;
+    rules.AllowBypassBuildLimit[DIFF_HARD] = 1;
+    Require(Pick(house) == nullptr, "the bypass does not override trigger difficulty");
+    Set_Triggers(nullptr, 0);
+    CCINIClass hard;
+    Add_Trigger(hard, "hard_only", team, 5000, "0,0,1");
+    AITriggerTypeClass::Read_All(hard, SCOPE_GLOBAL);
+    Require(Pick(house) == &team, "hard trigger and hard bypass use the same index");
+    rules.AllowBypassBuildLimit[DIFF_EASY] = rules.AllowBypassBuildLimit[DIFF_HARD] = 0;
+    house.UQuantity.Decrement(type.HeapID);
+    Require(Pick(house) == &team, "loss of a limited unit immediately reopens the team");
+    house.Difficulty = DIFF_NORMAL;
+    type.BuildLimit = INT_MAX;
 }
 
 void Check_Weights(HouseClass& house, ScenarioClass& scenario, TeamTypeClass& first, TeamTypeClass& second)
@@ -108,7 +142,7 @@ void Check_Pending_And_Limits(HouseClass& house, RulesClass& rules,
     auto other = std::unique_ptr<TeamClass>(unrelated.Create_One_Of(&house));
     Require(other != nullptr, "register an unrelated squad");
     auto otherScript = std::unique_ptr<ScriptClass>(other->Script);
-    rules.TotalAITeamCap[house.Difficulty] = 1;
+    rules.TotalAITeamCap[house.AI_Difficulty()] = 1;
     Require(Pick(house) == nullptr && Teams.Count() == 1, "a full house cap suppresses creation");
     other.reset();
 }
@@ -163,6 +197,7 @@ int main()
     Require(Pick(house) == nullptr, "no trigger produces no candidate");
     Set_Triggers(&fallback, 75);
     Require(Pick(house) == &fallback, "a sole eligible trigger is selected before an enemy is assigned");
+    Check_Limited_Trigger(house, rules, unit, preferred);
     Check_Weights(house, scenario, preferred, fallback);
     Check_Pending_And_Limits(house, rules, preferred, fallback, unrelated);
     std::printf("final rng=%016llx\n", scenario.RandomNumber.Diagnostic_State_Hash());

@@ -256,6 +256,10 @@ BuildingTypeClass::BuildingTypeClass(char const * ininame) :
 	ProduceCashStartup(0),
 	ProduceCashAmount(0),
 	ProduceCashDelay(0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	UseStorage(false),
+	ProduceCashDisplay(false),
+#endif
 	InfantryGainSelfHeal(0),
 	UnitsGainSelfHeal(0),
 	RefinerySmokeFrames(25),
@@ -292,6 +296,10 @@ BuildingTypeClass::BuildingTypeClass(char const * ininame) :
 	DoubleThick(false),
 	IsFlat(false),
 	IsDockUnload(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	DockUnloadCell(3, 1), DockUnloadFacing(8),
+	AIBuildCounts{1, 1, 1}, AIExtraCounts{0, 0, 0},
+#endif
 	IsRecoilless(false),
 	IsHasStupidGuardMode(true),
 	IsBridgeRepairHut(false),
@@ -415,6 +423,9 @@ BuildingTypeClass::BuildingTypeClass(char const * ininame) :
 BuildingTypeClass::BuildingTypeClass(NoInitClass const & x) :
 	BASECLASS(x),
 	BuildupData(NULL),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FactoryRules(x),
+#endif
 	BuildupFilename(x),
 	PowersUpBuilding(x)
 {
@@ -560,7 +571,11 @@ void BuildingTypeClass::Init(TheaterType theater)
 				int timedelay = 1;
 				int count = ((SHPStruct const *)classptr->BuildupData)->Get_Count();
 				if (count != 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					timedelay = classptr->FactoryRules.FrameDelay(count, false, Rule->BuildupTime);
+#else
 					timedelay = (5 * TICKS_PER_SECOND) / count;
+#endif
 				}
 				classptr->Init_Anim(BSTATE_CONSTRUCTION, 0, count, timedelay);
 			}
@@ -821,7 +836,11 @@ void BuildingTypeClass::Fetch_Building_Normal_Image(TheaterType theater)
 					count = GateStages + 1;
 				}
 				if (count > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					timedelay = FactoryRules.FrameDelay(count, false, Rule->BuildupTime);
+#else
 					timedelay = (Rule->BuildupTime * TICKS_PER_MINUTE) / count;
+#endif
 				}
 				Init_Anim(BSTATE_CONSTRUCTION, 0, count, timedelay);
 			}
@@ -1110,6 +1129,10 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 		ProduceCashStartup = ini.Get_Int(IniName, "ProduceCashStartup", ProduceCashStartup);
 		ProduceCashAmount = ini.Get_Int(IniName, "ProduceCashAmount", ProduceCashAmount);
 		ProduceCashDelay = ini.Get_Int(IniName, "ProduceCashDelay", ProduceCashDelay);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		UseStorage = ini.Get_Bool(IniName, "Refinery.UseStorage", UseStorage);
+		ProduceCashDisplay = ini.Get_Bool(IniName, "ProduceCashDisplay", ProduceCashDisplay);
+#endif
 		InfantryGainSelfHeal = ini.Get_Int(IniName, "InfantryGainSelfHeal", InfantryGainSelfHeal);
 		UnitsGainSelfHeal = ini.Get_Int(IniName, "UnitsGainSelfHeal", UnitsGainSelfHeal);
 		RefinerySmokeFrames = ini.Get_Int(IniName, "RefinerySmokeFrames", RefinerySmokeFrames);
@@ -1172,11 +1195,17 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 		IsCanUnitReload = ini.Get_Bool(IniName, "UnitReload", IsCanUnitReload);
 		Bunker = ini.Get_Bool(IniName, "Bunker", Bunker);
 		Cloning = ini.Get_Bool(IniName, "Cloning", Cloning);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		FactoryRules.Read(ini, IniName);
+#endif
 		Grinding = ini.Get_Bool(IniName, "Grinding", Grinding);
 		UnitAbsorb = ini.Get_Bool(IniName, "UnitAbsorb", UnitAbsorb);
 		InfantryAbsorb = ini.Get_Bool(IniName, "InfantryAbsorb", InfantryAbsorb);
 		SecretLab = ini.Get_Bool(IniName, "SecretLab", SecretLab);
 		IsDockUnload = ini.Get_Bool(IniName, "DockUnload", IsDockUnload);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Read_AI_Counts(ini);
+#endif
 		IsGate = ini.Get_Bool(IniName, "Gate", IsGate);
 		IsSAM = ini.Get_Bool(IniName, "SAM", IsSAM);
 		IsConstructionYard = ini.Get_Bool(IniName, "ConstructionYard", IsConstructionYard);
@@ -1298,6 +1327,9 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 			AddOccupy[index] = ArtINI.Get_Point(GraphicName, key, Point2D(0xFFFF, 0xFFFF));
 		}
 		QueueingCell = ArtINI.Get_Point(GraphicName, "QueueingCell", Point2D(0, 0));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Read_Dock(ArtINI, GraphicName);
+#endif
 		OccupyList = OccupyLists[Size];
 		ExitList = ExitLists[Size];
 		ArtINI.Get_String(GraphicName, "Buildup", "", key, 16);
@@ -1497,6 +1529,9 @@ void BuildingTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsSiloDamage);
 	crc(IsCanUnitRepair);
 	crc(IsCanUnitReload);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FactoryRules.CRC(crc);
+#endif
 	crc(Cloning);
 	crc(Grinding);
 	crc(UnitAbsorb);
@@ -1504,6 +1539,12 @@ void BuildingTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(SecretLab);
 	crc(IsFlat);
 	crc(IsDockUnload);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(DockUnloadCell.X);
+	crc(DockUnloadCell.Y);
+	crc(DockUnloadFacing);
+	for (int i = 0; i < 3; ++i) { crc(AIBuildCounts[i]); crc(AIExtraCounts[i]); }
+#endif
 	crc(IsRecoilless);
 	crc(IsBridgeRepairHut);
 	crc(IsGate);
@@ -1511,6 +1552,13 @@ void BuildingTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsConstructionYard);
 	crc(IsNukeSilo);
 	crc(IsRefinery);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(UseStorage);
+	crc(ProduceCashDisplay);
+	crc(ProduceCashStartup);
+	crc(ProduceCashDelay);
+	crc(ProduceCashAmount);
+#endif
 	crc(IsWeaponsFactory);
 	crc(IsLaserFencePost);
 	crc(IsLaserFence);
@@ -1552,6 +1600,10 @@ HRESULT STDMETHODCALLTYPE BuildingTypeClass::Load(IStream * stream)
 	Free_Roof_Deploying_Anim();
 	Free_Under_Roof_Door_Anim();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FactoryRules.Types.Words.Clear();
+	FactoryRules.Ignore.Words.Clear();
+#endif
 	HRESULT result = TechnoTypeClass::Load(stream);
 	if (FAILED(result)) {
 		return(result);
@@ -1559,6 +1611,9 @@ HRESULT STDMETHODCALLTYPE BuildingTypeClass::Load(IStream * stream)
 
 	{
 		new (this) BuildingTypeClass(NoInitClass());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (FAILED(result = FactoryRules.Load(stream))) return result;
+#endif
 
 		int count;
 		result = stream->Read(&count, sizeof(count), NULL);
@@ -1620,6 +1675,9 @@ HRESULT STDMETHODCALLTYPE BuildingTypeClass::Save(IStream * stream, BOOL cleardi
 		return(result);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (FAILED(result = FactoryRules.Save(stream))) return result;
+#endif
 	int count = DockingOffsets.Length();
 	result = stream->Write(&count, sizeof(count), NULL);
 	if (FAILED(result)) {
@@ -1780,7 +1838,11 @@ void const * BuildingTypeClass::Get_Buildup_Data(void) const
 					count = GateStages + 1;
 				}
 				if (count > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					timedelay = FactoryRules.FrameDelay(count, false, Rule->BuildupTime);
+#else
 					timedelay = (Rule->BuildupTime * TICKS_PER_MINUTE) / count;
+#endif
 				}
 				Init_Anim(BSTATE_CONSTRUCTION, 0, count, timedelay);
 			}
@@ -1993,3 +2055,39 @@ void const * BuildingTypeClass::BuildingZShape;
 void const * BuildingTypeClass::PowerOffShapes;
 
 void const * BuildingTypeClass::WrenchShapes;
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void BuildingTypeClass::Read_Dock(CCINIClass const &ini, char const *image)
+{
+	char value[64];
+	int x, y;
+	if (ini.Get_String(image, "DockUnloadCell", "", value, sizeof(value)) &&
+		sscanf(value, "%d , %d", &x, &y) == 2 && x > -512 && x < 512 && y > -512 && y < 512)
+		DockUnloadCell = Point2D(x, y);
+	const int facing = ini.Get_Int(image, "DockUnloadFacing", DockUnloadFacing);
+	if (facing >= 0 && facing < 32) DockUnloadFacing = facing;
+}
+
+void BuildingTypeClass::Read_AI_Counts(CCINIClass const &ini)
+{
+	auto read = [&](char const *key, int (&values)[3], int minimum) {
+		if (!ini.Is_Present(IniName, key)) return;
+		auto list = ini.Get_IntList(IniName, key, TypeList<int>());
+		if (!list.Count()) return;
+		for (int i = 0; i < 3; ++i) {
+			const int value = list[i < list.Count() ? i : list.Count() - 1];
+			values[i] = value < minimum ? minimum : value;
+		}
+	};
+	read("AIBuildCounts", AIBuildCounts, 1);
+	read("AIExtraCounts", AIExtraCounts, 0);
+}
+#endif
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void BuildingTypeClass::Detach(AbstractClass const *target, bool all)
+{
+	TechnoTypeClass::Detach(target, all);
+	if (all && target) FactoryRules.Detach(target);
+}
+#endif

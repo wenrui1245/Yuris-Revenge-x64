@@ -6,7 +6,14 @@
 
 #include "_weapon.h"
 #include "objtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_factories.h"
+#include "game/ares_payload.h"
+#endif
 #include "typelist.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_requirements.h"
+#endif
 
 #include "category.hh"
 #include "mission.hh"
@@ -212,6 +219,28 @@ class TechnoTypeClass : public ObjectTypeClass
 		int NavalTargeting;
 		int LandTargeting;
 		float BuildTimeMultiplier;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Negative values inherit the current global or the real type cost.
+		struct ProductionTiming {
+			double Speed, LowPowerPenalty, MinLowPower, MaxLowPower, MultipleFactory;
+			int Cost;
+		} BuildTime;
+		AnimTypeClass const *ParachuteAnim;
+		AresFactories::Product ProductionRules;
+		AresPayload::Manifest InitialPayload;
+		struct HarvestSettings {
+			int LongScan, ShortScan, ScanCorrection, TooFarDistance, KickDelay;
+			int Long(int fallback) const { return LongScan >= 0 ? LongScan : fallback; }
+			int Short(int fallback) const { return ShortScan >= 0 ? ShortScan : fallback; }
+			int Correction(int fallback) const { return ScanCorrection >= 0 ? ScanCorrection : fallback; }
+			bool Due(int now, int then, int fallback) const {
+				const int delay = KickDelay < -1 ? fallback : KickDelay;
+				return delay >= 0 && static_cast<long long>(now) - then > delay;
+			}
+		} Harvest;
+		void Detach(AbstractClass const *target, bool all = true) override;
+		int Build_Time_For(HouseClass const &owner) const;
+#endif
 		int MindControlRingOffset;
 
 		int Cost;
@@ -229,6 +258,9 @@ class TechnoTypeClass : public ObjectTypeClass
 
 		TypeList<int> Prerequisite;
 		TypeList<int> PrerequisiteOverride;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AresRequirements::Config Requirements;
+#endif
 
 		int Risk;
 		int Reward;
@@ -249,6 +281,17 @@ class TechnoTypeClass : public ObjectTypeClass
 		bool CloseRange;
 		int Reload;
 		int EmptyReload;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int ReloadAmount;
+		int EmptyReloadAmount;
+		bool HasEmptyReloadAmount;
+		int NoAmmoWeapon;
+		int NoAmmoAmount;
+
+		int LowAmmoSlot(int current) const {
+			return MaxAmmo >= 0 && current >= 0 && current <= NoAmmoAmount ? NoAmmoWeapon : -1;
+		}
+#endif
 		int ReloadIncrement;
 		int RadialFireSegments;
 		int DeployFireWeapon;
@@ -308,6 +351,12 @@ class TechnoTypeClass : public ObjectTypeClass
 		int ShadowIndex;
 
 		int Capacity;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool TiberiumSpill;
+		bool Bounty;
+		signed char BountyDisplay;
+		int BountyValues[3];
+#endif
 
 		bool TurretNotExportedOnGround;
 		bool Gunner;
@@ -335,6 +384,11 @@ class TechnoTypeClass : public ObjectTypeClass
 		bool IsImmuneToVeins;
 
 		bool IsTiberiumHeal;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool IsTiberiumProof;
+		signed char TiberiumRemains;
+		int TiberiumTransmogrify;
+#endif
 
 		bool IsCloakStop;
 
@@ -376,8 +430,16 @@ class TechnoTypeClass : public ObjectTypeClass
 
 		bool IsCloakable;
 		bool GapGenerator;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int GapRadiusInCells;
+#else
 		char GapRadiusInCells;
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int SuperGapRadiusInCells;
+#else
 		char SuperGapRadiusInCells;
+#endif
 		bool Teleporter;
 		bool IsGattling;
 		int WeaponStages;

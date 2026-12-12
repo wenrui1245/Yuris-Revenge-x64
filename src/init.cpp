@@ -2284,17 +2284,12 @@ MFCD * DAT_00884E4C;
 MFCD * DAT_00884E50;
 MFCD * DAT_00884E54;
 
-// FUNCTION: GAMEMD 0x005301A0
-bool Init_Bootstrap_Mixfiles(void)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void Load_Modern_Expansion_Mixfiles()
 {
 	int index;
 	char name[64];
 	MFCD * expand;
-	DiskID temp;
-
-	temp = CD::Get_Required_Disk();
-	CD::Set_Required_Disk(DISK_LOCAL);
-
 	for (index = 99; index >= 0; index--) {
 		sprintf(name, "EXPANDMD%02d.MIX", index);
 		if (RawFileClass(name).Is_Available()) {
@@ -2305,6 +2300,33 @@ bool Init_Bootstrap_Mixfiles(void)
 			}
 		}
 	}
+}
+#endif
+// FUNCTION: GAMEMD 0x005301A0
+bool Init_Bootstrap_Mixfiles(void)
+{
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
+	int index;
+	char name[64];
+	MFCD * expand;
+#endif
+	DiskID temp;
+
+	temp = CD::Get_Required_Disk();
+	CD::Set_Required_Disk(DISK_LOCAL);
+
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
+	for (index = 99; index >= 0; index--) {
+		sprintf(name, "EXPANDMD%02d.MIX", index);
+		if (RawFileClass(name).Is_Available()) {
+			expand = new MFCD(name, &FastKey);
+			if (expand != NULL) {
+				ExpandMix.Add(expand);
+				DebugStringNoPrefix(" %s", name);
+			}
+		}
+	}
+#endif
 
 	DAT_00884DF8 = new MFCD("RA2MD.MIX", &FastKey);
 	if (DAT_00884DF8 == NULL) {

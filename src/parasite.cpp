@@ -277,7 +277,11 @@ void ParasiteClass::UpdateSquid(void)
 				new AnimClass(Rule->SplashList[Scen->RandomNumber(0, count - 1)], splash, 2, 1, ShapeFlags_Type(0x600), -10, false);
 			}
 			if (warhead->Culling && (Victim->GetHealthStatus() == HEALTH_RED || (Victim->GetHealthStatus() == HEALTH_YELLOW && Owner->Veterancy.Is_Elite()))) {
-				if (Owner->Techno_Type_Class()->IsTrainable) {
+				if (Owner->Techno_Type_Class()->IsTrainable
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					&& !Owner->House->Is_Ally(Victim)
+#endif
+				) {
 					TechnoTypeClass const * victimtype = Victim->Techno_Type_Class();
 					TechnoTypeClass const * ownertype = Owner->Techno_Type_Class();
 					Owner->Veterancy.Made_A_Kill(ownertype->Cost_Of(Owner->House), victimtype->Cost_Of(Victim->House));
@@ -397,7 +401,22 @@ void ParasiteClass::Detach(AbstractClass const * target, bool all)
 			Owner->Delete_Me();
 			return;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const bool falling = !Owner->Techno_Type_Class()->Naval &&
+			(Owner->RTTI == RTTI_UNIT || Owner->RTTI == RTTI_INFANTRY) &&
+			Victim->Get_Height_AGL() > 200;
+		Coord coord;
+		if (falling) {
+			coord = Victim->Position;
+			Owner->IsOnBridge = false;
+			Owner->IsFalling = true;
+			Owner->IsABomb = true;
+		} else {
+			coord = FUN_0062AC30();
+		}
+#else
 		Coord coord = FUN_0062AC30();
+#endif
 		ScenarioInit++;
 		if (coord != COORD_NONE && Owner->Unlimbo(coord, Victim->PrimaryFacing.Current().As_Dir256())) {
 			ScenarioInit--;

@@ -17,6 +17,9 @@
 #include "_tactica.h"
 #include "airctype.h"
 #include "animtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_drop.h"
+#endif
 #include "building.h"
 #include "builtype.h"
 #include "bullet.h"
@@ -182,6 +185,11 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	NavalTargeting(0),
 	LandTargeting(0),
 	BuildTimeMultiplier(1.0f),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	BuildTime{-1, -1, -1, -1, -1, -1},
+	ParachuteAnim(nullptr),
+	Harvest{-1, -1, -1, -1, -2},
+#endif
 	MindControlRingOffset(140),
 	Cost(0),
 	Soylent(0),
@@ -211,6 +219,13 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	CloseRange(false),
 	Reload(0),
 	EmptyReload(-1),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ReloadAmount(1),
+	EmptyReloadAmount(0),
+	HasEmptyReloadAmount(false),
+	NoAmmoWeapon(-1),
+	NoAmmoAmount(0),
+#endif
 	ReloadIncrement(0),
 	RadialFireSegments(0),
 	DeployFireWeapon(1),
@@ -258,6 +273,10 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	RefinerySmokeOffsetFour(0, 0, 0),
 	ShadowIndex(0),
 	Capacity(0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	TiberiumSpill(false),
+	Bounty(false), BountyDisplay(-1), BountyValues{},
+#endif
 	TurretNotExportedOnGround(false),
 	Gunner(false),
 	HasTurretTooltips(false),
@@ -271,6 +290,11 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	IsTargetLaser(false),
 	IsImmuneToVeins(false),
 	IsTiberiumHeal(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	IsTiberiumProof(true),
+	TiberiumRemains(-1),
+	TiberiumTransmogrify(-1),
+#endif
 	IsCloakStop(false),
 	IsTrain(false),
 	IsDropship(false),
@@ -420,6 +444,10 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 // FUNCTION: GAMEMD 0x00711840
 TechnoTypeClass::TechnoTypeClass(NoInitClass const & x) :
 	BASECLASS(x),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ProductionRules(x),
+	InitialPayload(x),
+#endif
 	VeteranAbilities(x),
 	EliteAbilities(x),
 	DebrisTypes(x),
@@ -438,6 +466,9 @@ TechnoTypeClass::TechnoTypeClass(NoInitClass const & x) :
 	DebrisAnims(x),
 	Prerequisite(x),
 	PrerequisiteOverride(x),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Requirements(x),
+#endif
 	CameoFilename(NULL),
 	AltCameoFilename(NULL),
 	Explosion(x),
@@ -508,10 +539,56 @@ int TechnoTypeClass::Get_Ownable(void) const
 	return(Ownable);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static int Production_Ticks(double value)
+{
+	if (!(value > 0)) return 0;
+	return value >= INT_MAX ? INT_MAX : static_cast<int>(value);
+}
+
+int TechnoTypeClass::Build_Time_For(HouseClass const &owner) const
+{
+	const auto &settings = BuildTime;
+	int ticks = Production_Ticks(Time_To_Build() * owner.FUN_0050C0A0(this));
+	ticks = Production_Ticks(ticks * BuildTimeMultiplier);
+	const double power = owner.Power_Fraction();
+	if (power < 1.0) {
+		const double penalty = settings.LowPowerPenalty >= 0 ? settings.LowPowerPenalty : Rule->LowPowerPenaltyModifier;
+		const double low = settings.MinLowPower >= 0 ? settings.MinLowPower : Rule->MinLowPowerProductionSpeed;
+		const double high = settings.MaxLowPower >= 0 ? settings.MaxLowPower : Rule->MaxLowPowerProductionSpeed;
+		double rate = 1.0 - (1.0 - power) * penalty;
+		if (rate < low) rate = low;
+		if (rate > high) rate = high;
+		ticks = Production_Ticks(ticks / (rate >= 0.01 ? rate : 0.01));
+	}
+
+	const double factor = settings.MultipleFactory >= 0 ? settings.MultipleFactory : Rule->MultipleFactory;
+	const auto kind = Fetch_RTTI();
+	if (factor > 0 && factor != 1 && ticks) {
+		// Ares truncates after each factory. A single power would round differently.
+		int count = owner.FUN_00500910(kind, kind == RTTI_UNITTYPE && Naval);
+		while (count > 1) {
+			const int next = Production_Ticks(ticks * factor);
+			if (next == ticks) break;
+			ticks = next;
+			--count;
+		}
+	}
+	if (kind == RTTI_BUILDINGTYPE && settings.Speed < 0 && static_cast<BuildingTypeClass const *>(this)->IsWall)
+		ticks = Production_Ticks(ticks * Rule->WallBuildSpeedCoefficient);
+	return ticks;
+}
+#endif
 // FUNCTION: GAMEMD 0x00711EE0
 int TechnoTypeClass::Time_To_Build(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int price = BuildTime.Cost >= 0 ? BuildTime.Cost : Cost;
+	const double speed = BuildTime.Speed >= 0 ? BuildTime.Speed : Rule->BuildSpeedBias;
+	return Production_Ticks(price * speed * (TICKS_PER_MINUTE / 1000.));
+#else
 	return(Cost * Rule->BuildSpeedBias * (TICKS_PER_MINUTE / 1000.));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00711F00
@@ -519,7 +596,11 @@ int TechnoTypeClass::Cost_Of(HouseClass * house) const
 {
 	if (house != NULL) {
 		float a = house->FUN_0050BDF0(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		float b = AresFactories::CostFactor(*this, house->FUN_0050BEB0(this));
+#else
 		float b = house->FUN_0050BEB0(this);
+#endif
 		return(Raw_Cost() * b * a);
 	}
 	return(Raw_Cost());
@@ -534,7 +615,11 @@ int TechnoTypeClass::GetRefund(HouseClass * house, bool unknown) const
 	}
 	if (house != NULL) {
 		float a = house->FUN_0050BDF0(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		float b = AresFactories::CostFactor(*this, house->FUN_0050BEB0(this));
+#else
 		float b = house->FUN_0050BEB0(this);
+#endif
 		if (Soylent != 0) {
 			return(Soylent * a);
 		}
@@ -557,7 +642,11 @@ void const * TechnoTypeClass::Get_Cameo_Data(void) const
 	}
 	if (PlayerPtr != NULL && PlayerPtr->WarFactoryInfiltrated) {
 		if (Fetch_RTTI() == RTTI_UNITTYPE || (Fetch_RTTI() == RTTI_BUILDINGTYPE && UndeploysInto != NULL)) {
-			if (AltCameoData != NULL && IsTrainable) {
+			if (AltCameoData != NULL && IsTrainable
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				&& !Naval
+#endif
+			) {
 				return(AltCameoData);
 			}
 		}
@@ -725,6 +814,17 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		VoiceCapture = Read_Sound(ini, IniName, "VoiceCapture", VoiceCapture);
 		IsCloakStop = ini.Get_Bool(IniName, "CloakStop", IsCloakStop);
 		Capacity = ini.Get_Int(IniName, "Storage", Capacity);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		TiberiumSpill = ini.Get_Bool(IniName, "TiberiumSpill", TiberiumSpill);
+		Bounty = ini.Get_Bool(IniName, "Bounty", Bounty);
+		if (ini.Is_Present(IniName, "Bounty.Display"))
+			BountyDisplay = ini.Get_Bool(IniName, "Bounty.Display", false);
+		if (ini.Is_Present(IniName, "Bounty.Value"))
+			BountyValues[0] = BountyValues[1] = BountyValues[2] = ini.Get_Int(IniName, "Bounty.Value", 0);
+		BountyValues[0] = ini.Get_Int(IniName, "Bounty.RookieValue", BountyValues[0]);
+		BountyValues[1] = ini.Get_Int(IniName, "Bounty.VeteranValue", BountyValues[1]);
+		BountyValues[2] = ini.Get_Int(IniName, "Bounty.EliteValue", BountyValues[2]);
+#endif
 		BuildLimit = ini.Get_Int(IniName, "BuildLimit", BuildLimit);
 		Category = ini.Get_CategoryType(IniName, "Category", Category);
 
@@ -781,8 +881,16 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		DamageSelf = ini.Get_Bool(IniName, "DamageSelf", DamageSelf);
 		IsCloakable = ini.Get_Bool(IniName, "Cloakable", IsCloakable);
 		GapGenerator = ini.Get_Bool(IniName, "GapGenerator", GapGenerator);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GapRadiusInCells = ini.Get_Int(IniName, "GapRadiusInCells", GapRadiusInCells);
+#else
 		GapRadiusInCells = static_cast<char>(ini.Get_Int(IniName, "GapRadiusInCells", GapRadiusInCells));
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		SuperGapRadiusInCells = ini.Get_Int(IniName, "SuperGapRadiusInCells", SuperGapRadiusInCells);
+#else
 		SuperGapRadiusInCells = static_cast<char>(ini.Get_Int(IniName, "SuperGapRadiusInCells", SuperGapRadiusInCells));
+#endif
 		Teleporter = ini.Get_Bool(IniName, "Teleporter", Teleporter);
 		IsScanner = ini.Get_Bool(IniName, "Sensors", IsScanner);
 		IsGattling = ini.Get_Bool(IniName, "IsGattling", IsGattling);
@@ -803,8 +911,12 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		LeptonMindControlOffset = ini.Get_Int(IniName, "LeptonMindControlOffset", LeptonMindControlOffset);
 		PixelSelectionBracketDelta = ini.Get_Int(IniName, "PixelSelectionBracketDelta", PixelSelectionBracketDelta);
 		PipWrap = ini.Get_Int(IniName, "PipWrap", PipWrap);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Requirements.Read(ini, *this);
+#else
 		Prerequisite = ini.Get_BuildingType_List(ini, IniName, "Prerequisite", Prerequisite);
 		PrerequisiteOverride = ini.Get_BuildingType_List(ini, IniName, "PrerequisiteOverride", PrerequisiteOverride);
+#endif
 
 		SightRange = ini.Get_Int(IniName, "Sight", SightRange);
 		ReselectIfLimboed = ini.Get_Bool(IniName, "ReselectIfLimboed", ReselectIfLimboed);
@@ -815,6 +927,22 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		LeadershipRating = ini.Get_Int(IniName, "LeadershipRating", LeadershipRating);
 		MindControlRingOffset = ini.Get_Int(IniName, "MindControlRingOffset", MindControlRingOffset);
 		BuildTimeMultiplier = ini.Get_Float(IniName, "BuildTimeMultiplier", BuildTimeMultiplier);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ProductionRules.Read(ini, *this);
+		InitialPayload.Read(ini, *this);
+		ParachuteAnim = AresDrop::ReadChute(ini, IniName, ParachuteAnim);
+		Harvest.LongScan = ini.Get_Int(IniName, "Harvester.LongScan", Harvest.LongScan);
+		Harvest.ShortScan = ini.Get_Int(IniName, "Harvester.ShortScan", Harvest.ShortScan);
+		Harvest.ScanCorrection = ini.Get_Int(IniName, "Harvester.ScanCorrection", Harvest.ScanCorrection);
+		Harvest.TooFarDistance = ini.Get_Int(IniName, "Harvester.TooFarDistance", Harvest.TooFarDistance);
+		Harvest.KickDelay = ini.Get_Int(IniName, "Harvester.KickDelay", Harvest.KickDelay);
+		BuildTime.Speed = ini.Get_Float(IniName, "BuildTime.Speed", BuildTime.Speed);
+		BuildTime.Cost = ini.Get_Int(IniName, "BuildTime.Cost", BuildTime.Cost);
+		BuildTime.LowPowerPenalty = ini.Get_Float(IniName, "BuildTime.LowPowerPenalty", BuildTime.LowPowerPenalty);
+		BuildTime.MinLowPower = ini.Get_Float(IniName, "BuildTime.MinLowPower", BuildTime.MinLowPower);
+		BuildTime.MaxLowPower = ini.Get_Float(IniName, "BuildTime.MaxLowPower", BuildTime.MaxLowPower);
+		BuildTime.MultipleFactory = ini.Get_Float(IniName, "BuildTime.MultipleFactory", BuildTime.MultipleFactory);
+#endif
 		RevealToAll = ini.Get_Bool(IniName, "RevealToAll", RevealToAll);
 		Drainable = ini.Get_Bool(IniName, "Drainable", Drainable);
 		OpenTopped = ini.Get_Bool(IniName, "OpenTopped", OpenTopped);
@@ -862,6 +990,16 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		DistributedFire = ini.Get_Bool(IniName, "DistributedFire", DistributedFire);
 		Reload = ini.Get_Int(IniName, "Reload", Reload);
 		EmptyReload = ini.Get_Int(IniName, "EmptyReload", EmptyReload);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ReloadAmount = ini.Get_Int(IniName, "ReloadAmount", ReloadAmount);
+		if (ini.Is_Present(IniName, "EmptyReloadAmount")) {
+			EmptyReloadAmount = ini.Get_Int(IniName, "EmptyReloadAmount", ReloadAmount);
+			HasEmptyReloadAmount = true;
+		}
+		NoAmmoWeapon = ini.Get_Int(IniName, "NoAmmoWeapon", NoAmmoWeapon);
+		if (NoAmmoWeapon < -1 || NoAmmoWeapon > 1) NoAmmoWeapon = -1;
+		NoAmmoAmount = ini.Get_Int(IniName, "NoAmmoAmount", NoAmmoAmount);
+#endif
 		ReloadIncrement = ini.Get_Int(IniName, "ReloadIncrement", ReloadIncrement);
 		DamageReducesReadiness = ini.Get_Bool(IniName, "DamageReducesReadiness", DamageReducesReadiness);
 		ReadinessReductionMultiplier = ini.Get_Float(IniName, "ReadinessReductionMultiplier", ReadinessReductionMultiplier);
@@ -893,6 +1031,12 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		IsDisableable = ini.Get_Bool(IniName, "Disableable", IsDisableable);
 		IsToProtect = ini.Get_Bool(IniName, "ToProtect", IsToProtect);
 		IsTiberiumHeal = ini.Get_Bool(IniName, "TiberiumHeal", IsTiberiumHeal);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		IsTiberiumProof = ini.Get_Bool(IniName, "TiberiumProof", IsTiberiumProof);
+		if (ini.Is_Present(IniName, "TiberiumRemains"))
+			TiberiumRemains = ini.Get_Bool(IniName, "TiberiumRemains", TiberiumRemains > 0);
+		TiberiumTransmogrify = ini.Get_Int(IniName, "TiberiumTransmogrify", TiberiumTransmogrify);
+#endif
 		IsImmuneToVeins = ini.Get_Bool(IniName, "ImmuneToVeins", IsImmuneToVeins);
 		IsAllowedToStartInMultiplayer = ini.Get_Bool(IniName, "AllowedToStartInMultiplayer", IsAllowedToStartInMultiplayer);
 		StupidHunt = ini.Get_Bool(IniName, "StupidHunt", StupidHunt);
@@ -985,10 +1129,12 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		}
 		ArtINI.Get_String(GraphicName, "Palette", "", PaletteFile, sizeof(PaletteFile));
 		Load_Palette();
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		if (Palette_Scheme_Count() > 1) {
 			FUN_004068E0("You have violated the limit of having only one extra building palette.\n");
 			Exit_Process(-1);
 		}
+#endif
 		TurretOffset = ArtINI.Get_Int(GraphicName, "TurretOffset", TurretOffset);
 		Rotation = ArtINI.Get_Int(GraphicName, "RotCount", Rotation);
 		IsRemappable = ArtINI.Get_Bool(GraphicName, "Remapable", IsRemappable);
@@ -1158,11 +1304,27 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Load(IStream * stream)
 	Explosion.Clear();
 	DestroyAnim.Clear();
 	Prerequisite.Clear();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ProductionRules.BuiltAt.Words.Clear();
+	ProductionRules.ClonedAt.Words.Clear();
+	InitialPayload.Types.Clear();
+	InitialPayload.Counts.Clear();
+#endif
 	PrerequisiteOverride.Clear();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Requirements.Negative.Clear();
+	Requirements.Alternatives.Clear();
+#endif
 	DebrisMaximums.Clear();
 
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Discard raw list addresses before any nested read can fail.
+		new (&InitialPayload) AresPayload::Manifest();
+		if (FAILED(result = ProductionRules.Load(stream))) return result;
+		if (FAILED(result = InitialPayload.Load(stream))) return result;
+#endif
 		Swizzle_Pointer(&DeploysInto);
 		Swizzle_Pointer(&UndeploysInto);
 		Swizzle_Pointer(&PowersUnit);
@@ -1175,6 +1337,9 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Load(IStream * stream)
 		Swizzle_Pointer(&EliteAirstrikeTeamType);
 		Swizzle_Pointer(&UnloadingClass);
 		Swizzle_Pointer(&DeployingAnim);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&ParachuteAnim);
+#endif
 
 		Dock.Load(stream);
 		DebrisTypes.Load(stream);
@@ -1194,6 +1359,11 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Load(IStream * stream)
 		DebrisMaximums.Load(stream);
 		Prerequisite.Load(stream);
 		PrerequisiteOverride.Load(stream);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&Requirements.ReversedAs);
+		if (FAILED(result = Requirements.Negative.Load(stream)) ||
+			FAILED(result = Requirements.Alternatives.Load(stream))) return result;
+#endif
 		DamageParticleSystems.Load(stream);
 		DestroyParticleSystems.Load(stream);
 
@@ -1262,6 +1432,10 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Save(IStream *stream, BOOL cleardirty
 {
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (FAILED(result = ProductionRules.Save(stream))) return result;
+		if (FAILED(result = InitialPayload.Save(stream))) return result;
+#endif
 		Dock.Save(stream);
 		DebrisTypes.Save(stream);
 		DebrisAnims.Save(stream);
@@ -1280,6 +1454,10 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Save(IStream *stream, BOOL cleardirty
 		DebrisMaximums.Save(stream);
 		Prerequisite.Save(stream);
 		PrerequisiteOverride.Save(stream);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (FAILED(result = Requirements.Negative.Save(stream)) ||
+			FAILED(result = Requirements.Alternatives.Save(stream))) return result;
+#endif
 		DamageParticleSystems.Save(stream);
 		DestroyParticleSystems.Save(stream);
 
@@ -1340,6 +1518,11 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(InitialMission);
 	crc(IsImmuneToVeins);
 	crc(IsTiberiumHeal);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(IsTiberiumProof);
+	crc(int(TiberiumRemains));
+	crc(TiberiumTransmogrify);
+#endif
 	crc(IsTargetLaser);
 	crc(RollAngle);
 	crc(PitchAngle);
@@ -1368,15 +1551,43 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(MaxPassengers);
 	crc(SightRange);
 	crc(Cost);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(ParachuteAnim ? int(ParachuteAnim->HeapID) : -1);
+	crc(Harvest.LongScan);
+	crc(Harvest.ShortScan);
+	crc(Harvest.ScanCorrection);
+	crc(Harvest.TooFarDistance);
+	crc(Harvest.KickDelay);
+	crc(BuildTime.Speed);
+	crc(BuildTime.Cost);
+	crc(BuildTime.LowPowerPenalty);
+	crc(BuildTime.MinLowPower);
+	crc(BuildTime.MaxLowPower);
+	crc(BuildTime.MultipleFactory);
+#endif
 	crc(Soylent);
 	crc(Level);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ProductionRules.CRC(crc);
+	InitialPayload.CRC(crc);
+#endif
 	crc(Prerequisite.Count());
 	crc(PrerequisiteOverride.Count());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Requirements.CRC(crc);
+#endif
 	crc(Risk);
 	crc(Reward);
 	crc(MaxSpeed);
 	crc(Speed);
 	crc(MaxAmmo);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(ReloadAmount);
+	crc(HasEmptyReloadAmount);
+	crc(EmptyReloadAmount);
+	crc(NoAmmoWeapon);
+	crc(NoAmmoAmount);
+#endif
 	crc(AirRangeBonus);
 	crc((int)Ownable);
 	crc(AIBasePlanningSide);
@@ -1388,6 +1599,13 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(DestroyAnim.Count());
 	crc(ShadowIndex);
 	crc(Capacity);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(TiberiumSpill);
+	crc(Bounty);
+	crc(BountyValues[0]);
+	crc(BountyValues[1]);
+	crc(BountyValues[2]);
+#endif
 	crc(IsTrain);
 	crc(IsDropship);
 	crc(IsToProtect);
@@ -1594,3 +1812,14 @@ bool FUN_00717AE0(VoxelLibrary * library)
 // ??0?$TypeList@PBVParticleSystemTypeClass@@@@QAE@ABV0@@Z
 // TEMPLATE: GAMEMD 0x00717DB0
 // ?Delete_Index@?$DynamicVectorClass@PAVTechnoTypeClass@@@@QAE_NH@Z
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void TechnoTypeClass::Detach(AbstractClass const *target, bool all)
+{
+	BASECLASS::Detach(target, all);
+	if (all && target) ProductionRules.Detach(target);
+	if (all && target) InitialPayload.Detach(target);
+	if (all && target == Requirements.ReversedAs) Requirements.ReversedAs = nullptr;
+	if (all && target == ParachuteAnim) ParachuteAnim = nullptr;
+}
+#endif

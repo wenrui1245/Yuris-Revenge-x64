@@ -31,6 +31,11 @@
 #include "globals.h"
 #include "goptions.h"
 #include "house.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "unittype.h"
+#include "infatype.h"
+#include "airctype.h"
+#endif
 #include "houstype.h"
 #include "incdec.h"
 #include "language\language.h"
@@ -148,6 +153,9 @@ SidebarClass::SidebarClass(void) :
 	unknown_bool_5515(false)
 {
 	for (int index = 0; index < STRIPS; index++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Column[index].~StripClass();
+#endif
 		new (&Column[index]) StripClass(InitClass());
 	}
 }
@@ -1215,12 +1223,14 @@ SidebarClass::StripClass::StripClass(InitClass const &) :
 	LastSlid(0),
 	BuildableCount(0)
 {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	for (int index = 0; index < MAX_BUILDABLES; index++) {
 		Buildables[index].BuildableID = 0;
 		Buildables[index].BuildableType = RTTI_NONE;
 		Buildables[index].IsAlt = 0;
 		Buildables[index].Factory = NULL;
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006A8160
@@ -1249,6 +1259,9 @@ void SidebarClass::StripClass::Init_Clear(void)
 	Slid = 0;
 	BuildableCount = 0;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Buildables.clear();
+#else
 	for (int index = 0; index < MAX_BUILDABLES; index++) {
 		Buildables[index].BuildableID = 0;
 		Buildables[index].BuildableType = RTTI_NONE;
@@ -1259,6 +1272,7 @@ void SidebarClass::StripClass::Init_Clear(void)
 		Buildables[index].Progress.Set_Stage(0);
 		Buildables[index].FlashEndFrame = 0;
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006A8220
@@ -1411,12 +1425,23 @@ compare_names:
 // FUNCTION: GAMEMD 0x006A87F0
 bool SidebarClass::StripClass::Add(RTTIType type, int id)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	{
+#else
 	if (BuildableCount <= MAX_BUILDABLES) {
+#endif
 		for (int index = 0; index < BuildableCount; index++) {
 			if (Buildables[index].BuildableType == type && Buildables[index].BuildableID == id) {
 				return false;
 			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (type != RTTI_SPECIAL) {
+			auto *choice = Fetch_Techno_Type(type, id);
+			auto *count = choice && PlayerPtr ? PlayerPtr->Factory_Counter(type, choice->Naval) : nullptr;
+			if (!count || *count <= 0) return false;
+		}
+#endif
 		if (!ScenarioInit && type != RTTI_SPECIAL) {
 			VoxClass::Play("EVA_NewConstructionOptions");
 		}
@@ -1673,7 +1698,11 @@ unsigned short const * SidebarClass::StripClass::Help_Text(int id)
 {
 	int i = id + TopIndex * 2;
 	if (GameActive) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (i >= 0 && i < BuildableCount) {
+#else
 		if (i < BuildableCount && BuildableCount < MAX_BUILDABLES) {
+#endif
 			if (Buildables[i].BuildableType == RTTI_SPECIAL) {
 				return SuperWeaponTypes[Buildables[i].BuildableID]->UIName;
 			}
@@ -1814,7 +1843,12 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 									}
 								}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								shapefile = static_cast<ShapeSet const *>(Buildables[index].InitialVeteran && obj->AltCameoData
+									? obj->AltCameoData : obj->Get_Cameo_Data());
+#else
 								shapefile = (ShapeSet const *)obj->Get_Cameo_Data();
+#endif
 								factory = Buildables[index].Factory;
 								if (factory != NULL) {
 									production = true;
@@ -1896,7 +1930,11 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 						Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)FileSystem::DARKEN_SHP, 0, Point2D(x, y), rect, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_DARKEN));
 					}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (index < BuildableCount && Buildables[index].FlashEndFrame > Frame && Frame % 16 > 8) {
+#else
 					if (Buildables[index].FlashEndFrame > Frame && Frame % 16 > 8) {
+#endif
 						Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)FileSystem::DARKEN_SHP, 0, Point2D(x, y), rect, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_TRANSLUCENT50));
 					}
 
@@ -1935,7 +1973,11 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 						if (!completed) {
 							Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)FileSystem::GCLOCK2_SHP, stage + 1, Point2D(x, y), rect, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_TRANSLUCENT50));
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if ((factory && !factory->Is_Building()) || (index < BuildableCount && Buildables[index].unknown_10 == 2)) {
+#else
 							if (factory && !factory->Is_Building() || Buildables[index].unknown_10 == 2) {
+#endif
 								wchar_t const * hold = StringTable::LoadString("TXT_HOLD", NULL, "D:\\ra2mdpost\\Sidebar.CPP", 3636);
 								if (hasqueuecount) {
 									TextPrintType style = TextPrintType(0x42);
@@ -2145,6 +2187,9 @@ bool SidebarClass::StripClass::Recalc(void)
 			Buildables[last].FlashEndFrame = 0;
 			IsToRedraw = true;
 			BuildableCount--;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Buildables.pop_back();
+#endif
 			index--;
 		}
 	}
@@ -2215,6 +2260,9 @@ int SidebarClass::StripClass::SelectClass::Action(
 	int spc = -1;
 
 	int index = Strip->TopIndex * 2 + Index;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (index < 0 || index >= Strip->BuildableCount) return 1;
+#endif
 	RTTIType kind = Strip->Buildables[index].BuildableType;
 	int id = Strip->Buildables[index].BuildableID;
 	int arg = Strip->Buildables[index].IsAlt;
@@ -2449,12 +2497,16 @@ int SidebarClass::StripClass::SelectClass::Action(
 									&& tech->Who_Can_Build_Me(
 										true, false, false,
 										PlayerPtr)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+									int time = tech->Build_Time_For(*PlayerPtr);
+#else
 									int time = tech->Time_To_Build();
 									if (tech->Fetch_RTTI() == RTTI_BUILDINGTYPE
 										&& ((BuildingTypeClass const *)tech)->IsWall) {
 										time = time
 											* Rule->WallBuildSpeedCoefficient;
 									}
+#endif
 									int least = ahead + 15;
 									if (time <= least) {
 										time = least;
@@ -2888,8 +2940,13 @@ found:
 // FUNCTION: GAMEMD 0x006AC740
 void SidebarClass::StripClass::FUN_006AC740(int id, int frames)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	for (int index = 0; index < BuildableCount; index++) {
+		if (Buildables[index].BuildableID == id) {
+#else
 	for (int index = 0; index < MAX_BUILDABLES; index++) {
 		if (Buildables[index].BuildableID == id) {
+#endif
 			Buildables[index].FlashEndFrame = ::Frame + frames;
 			return;
 		}
@@ -2931,17 +2988,36 @@ bool SidebarClass::Page(bool up, int column)
 // FUNCTION: GAMEMD 0x006A8710
 void SidebarClass::StripClass::FUN_006A8710(RTTIType type, int id)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Buildables.emplace_back();
+#endif
 	BuildableCount++;
 	for (int index = 0; index < BuildableCount; index++) {
 		RTTIType otherType = Buildables[index].BuildableType;
 		int otherID = Buildables[index].BuildableID;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (index == BuildableCount - 1 || SortsBefore(type, id, otherType, otherID)) {
+#else
 		if (SortsBefore(type, id, otherType, otherID)) {
+#endif
 			for (int move = BuildableCount - 1; move > index; move--) {
 				Buildables[move] = Buildables[move - 1];
 			}
 			Buildables[index].BuildableType = type;
 			Buildables[index].BuildableID = id;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Buildables[index].IsAlt = type == RTTI_BUILDINGTYPE ? Build_Category(type, id) : 0;
+			// Country bonuses are fixed for the lifetime of a sidebar entry.
+			auto *country = PlayerPtr ? PlayerPtr->Class : nullptr;
+			auto *choice = type == RTTI_SPECIAL ? nullptr : Fetch_Techno_Type(type, id);
+			Buildables[index].InitialVeteran = country && choice && (
+				(type == RTTI_BUILDINGTYPE && country->Starts_Veteran(id)) ||
+				(type == RTTI_UNITTYPE && country->VeteranUnits.Is_In_List(static_cast<UnitTypeClass const *>(choice))) ||
+				(type == RTTI_INFANTRYTYPE && country->VeteranInfantry.Is_In_List(static_cast<InfantryTypeClass const *>(choice))) ||
+				(type == RTTI_AIRCRAFTTYPE && country->VeteranAircraft.Is_In_List(static_cast<AircraftTypeClass const *>(choice))));
+#else
 			if (type == RTTI_BUILDINGTYPE) Buildables[index].IsAlt = Build_Category(type, id);
+#endif
 			Buildables[index].Factory = NULL;
 			Buildables[index].unknown_10 = 0;
 			Buildables[index].Progress.Set_Stage(0);

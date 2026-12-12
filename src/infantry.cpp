@@ -205,6 +205,9 @@ void InfantryClass::Init(void)
 		}
 		IsCloakable = Class->IsCloakable;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class && House) AresFactories::Promote(*this, *Class);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00517D90
@@ -660,6 +663,9 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 					Tag->Spring(TEVENT_DESTROYED_ANY, this);
 				}
 				if (building->Class->Grinding) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					AresRequirements::Reverse(*building, *Class);
+#endif
 					VocClass::PlayAt(Rule->EnterGrinderSound, Center_Coord(), 0);
 					if (building->Anim_Active(BANIM_ACTIVE_ONE)) {
 						building->End_Anim(BANIM_ACTIVE_ONE);
@@ -886,7 +892,11 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 			}
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Mission == MISSION_SABOTAGE && (Class->IsBomber || Has_Ability(ABILITY_C4))) {
+#else
 		if (Mission == MISSION_SABOTAGE && Class->IsBomber) {
+#endif
 			BuildingClass * building = cellptr->Cell_Building();
 			if (building != NULL && building == NavCom) {
 				if (building->Tag) {
@@ -1296,6 +1306,9 @@ void InfantryClass::AI(void)
 		return;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->MaxAmmo > 0 && !Class->IsManualReload) Reload();
+#endif
 	if (IsBeingWarpedOut() || IsWarpingIn()) {
 		if (Frame % 24 == 0 && Rule->ChronoSparkle1 != NULL) {
 			new AnimClass(Rule->ChronoSparkle1, PositionCoord + Coord(0x78, 0x78, 0), 0, 1, (ShapeFlags_Type)0x600, 0, false);
@@ -1521,7 +1534,11 @@ MoveType InfantryClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir
 
 			if (!obj->IsBeingWarpedOut() &&
 				(Get_Mission() == MISSION_ENTER || Get_Mission() == MISSION_CAPTURE || Get_Mission() == MISSION_EATEN ||
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				(Get_Mission() == MISSION_SABOTAGE && (Class->IsBomber || Has_Ability(ABILITY_C4))) ||
+#else
 				(Get_Mission() == MISSION_SABOTAGE && Class->IsBomber) ||
+#endif
 				((Get_Mission() == MISSION_GUARD_AREA || Get_Mission() == MISSION_PATROL || Get_Mission() == MISSION_GUARD) && Class->IsEngineer))) {
 				if (obj == NavCom || (&Map[(Coord const &)obj->PositionCoord] == NavCom || obj == TarCom)) {
 					if (!obj->IsIronCurtained()) {
@@ -2005,9 +2022,17 @@ bool InfantryClass::Do_Action(DoType todo, bool force, bool randomize)
 		}
 
 		if (unknown_int_6E8 == 0 && surface == 1) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!Transporter && !InOpenToppedTransport) VocClass::PlayAt(Class->LeaveWaterSound, PositionCoord, NULL);
+#else
 			VocClass::PlayAt(Class->LeaveWaterSound, PositionCoord, NULL);
+#endif
 		} else if (unknown_int_6E8 == 1 && surface == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!Transporter && !InOpenToppedTransport) VocClass::PlayAt(Class->EnterWaterSound, PositionCoord, NULL);
+#else
 			VocClass::PlayAt(Class->EnterWaterSound, PositionCoord, NULL);
+#endif
 		}
 		unknown_int_6E8 = surface;
 	}
@@ -2375,6 +2400,13 @@ not_engineer_building:
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->Ivan && House->Is_Player_Control() && action == ACTION_ATTACK && !control && object->Fetch_RTTI() == RTTI_BUILDING &&
+		House->Is_Ally(object) && ((BuildingClass const *)object)->Class->Grinding &&
+		!object->IsBeingWarpedOut()) {
+		return ACTION_EATEN;
+	}
+#endif
 	if (House->Is_Player_Control() && action == ACTION_ATTACK && Class->Ivan) {
 		if (object->Class_Of()->IsBombable && object->AttachedBomb == NULL) {
 			return((ActionType)0x35);
@@ -2726,6 +2758,9 @@ undeploy:
 		if (delay > -1) {
 			return(delay);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		return 1;
+#endif
 	}
 	return(BASECLASS::Do_MISSION_UNLOAD());
 }
@@ -2956,9 +2991,13 @@ void InfantryClass::Fear_AI(void)
 			Fear--;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+
+#else
 		if (Fear == 0 && Ammo == 0 && Is_Weapon_Equipped()) {
 			Ammo = Class->MaxAmmo;
 		}
+#endif
 
 		if (IsProne) {
 			if (Fear < 0x32 && Doing != 0x1b && Doing != 0x1c && Doing != 0x1d && Doing != 0x1e) {
@@ -3056,8 +3095,13 @@ void InfantryClass::Firing_AI(void)
 					}
 					break;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				case FIRE_CLOAKED:
+					if (In_Range(TarCom, primary)) Do_Uncloak(false);
+#else
 				case FIRE_CLOAKED:
 					Do_Uncloak(false);
+#endif
 					break;
 
 				case FIRE_OK:
@@ -3330,7 +3374,11 @@ deployed:
 		return(-1);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Owner_HouseClass()->Is_Human_Player() && Class->Deployer && Class->DeployFire && Class->UndeployDelay <= -1 && NavCom == NULL && CurrentMissionStartTime + House->AI_Rule_Value(Rule->AIAutoDeployFrameDelay) < Frame) {
+#else
 	if (!Owner_HouseClass()->Is_Human_Player() && Class->Deployer && Class->DeployFire && Class->UndeployDelay <= -1 && NavCom == NULL && CurrentMissionStartTime + Rule->AIAutoDeployFrameDelay[House->Difficulty] < Frame) {
+#endif
 		if (ArchiveTarget != NULL) {
 			if (ArchiveTarget->Center_Coord().As_Cell() != Center_Coord().As_Cell()) {
 				return(-1);
@@ -3437,6 +3485,10 @@ int InfantryClass::What_Weapon_Should_I_Use(AbstractClass * target) const
 deploy_weapon:
 			return(Class->DeployFireWeapon);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int lowAmmo = Class->LowAmmoSlot(Ammo);
+		if (lowAmmo >= 0 && Get_Class_Weapon_Data(lowAmmo)->Weapon) return lowAmmo;
+#endif
 		if (InOpenToppedTransport && Techno_Type_Class()->OpenTransportWeapon != -1) {
 			return(Techno_Type_Class()->OpenTransportWeapon);
 		}
@@ -3762,6 +3814,10 @@ ObjectTypeClass * InfantryClass::GetDisguise(bool against_allies) const
 		return(Class);
 	}
 	if (Disguise == NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto *fallback = House ? House->Default_Disguise() : nullptr;
+		return fallback ? const_cast<InfantryTypeClass *>(fallback) : Class;
+#else
 		if (PlayerPtr != NULL) {
 			if (PlayerPtr->ActLike == 0) {
 				return((ObjectTypeClass *)Rule->AlliedDisguise);
@@ -3771,6 +3827,7 @@ ObjectTypeClass * InfantryClass::GetDisguise(bool against_allies) const
 			}
 		}
 		return((ObjectTypeClass *)Rule->ThirdDisguise);
+#endif
 	}
 	return(Disguise);
 }
@@ -3813,6 +3870,10 @@ void InfantryClass::ClearDisguise(void)
 	if (Class->PermaDisguise) {
 		Disguised = true;
 		DisguisedAsHouse = House;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Disguise = const_cast<InfantryTypeClass *>(House->Default_Disguise());
+		Disguised = Disguise != nullptr;
+#else
 		if (House->ActLike == 0) {
 			Disguise = (ObjectTypeClass *)Rule->AlliedDisguise;
 		} else if (House->ActLike == 1) {
@@ -3820,6 +3881,7 @@ void InfantryClass::ClearDisguise(void)
 		} else {
 			Disguise = (ObjectTypeClass *)Rule->ThirdDisguise;
 		}
+#endif
 	} else {
 		Disguised = false;
 	}
@@ -3986,7 +4048,11 @@ void InfantryClass::FUN_00522D50(TechnoClass * building)
 		HouseClass * house = building->House;
 		int purifiers = house->NumOrePurifiers;
 		if (!house->IsHuman && Session.Type != GAME_NORMAL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			purifiers += house->AI_Rule_Value(Rule->AIVirtualPurifiers);
+#else
 			purifiers += Rule->AIVirtualPurifiers[house->Difficulty];
+#endif
 		}
 		float amount;
 		if (slot != -1) {
@@ -3999,7 +4065,11 @@ void InfantryClass::FUN_00522D50(TechnoClass * building)
 			float removed = Storage.Decrease_Amount(amount, slot);
 			if (removed > 0) {
 				unloaded = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				AresIncome::Deposit(*house, *building, removed, slot);
+#else
 				house->Give_Tiberium(removed, slot);
+#endif
 				if (bonus > 0) {
 					house->Give_Tiberium(bonus, slot);
 				}

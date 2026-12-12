@@ -12,6 +12,20 @@
 #include "crc.h"
 #include "globals.h"
 #include "object.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "techno.h"
+#include <bit>
+
+static constexpr unsigned AlphaFacingFrame(unsigned count, unsigned short facing)
+{
+	const unsigned n = std::bit_floor(count);
+	return n ? ((facing * n + 32768u) >> 16) & (n - 1) : 0;
+}
+static_assert(AlphaFacingFrame(1, 32768) == 0);
+static_assert(AlphaFacingFrame(7, 16384) == 1);
+static_assert(AlphaFacingFrame(12, 32768) == 4);
+static_assert(AlphaFacingFrame(32, 65535) == 0);
+#endif
 #include "objtype.h"
 #include "msanim.h"
 #include "sun.h"
@@ -166,7 +180,11 @@ HRESULT STDMETHODCALLTYPE AlphaShapeClass::Save(IStream * stream, BOOL cleardirt
 // FUNCTION: GAMEMD 0x00420E70
 void AlphaShapeClass::Detach(AbstractClass const * target, bool all)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (all && target == Owner) {
+#else
 	if (target == Owner) {
+#endif
 		IsToDelete = true;
 	}
 }
@@ -179,9 +197,53 @@ void AlphaShapeClass::Update_All(void)
 	}
 
 	for (int i = AlphaShapes.Count() - 1; i >= 0; i--) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto *light = AlphaShapes[i];
+		const Point2D camera(TacticalMap->TacPixelX, TacticalMap->TacPixelY);
+		auto invalidate = [&](Rect rect) {
+			rect -= camera;
+			TacticalMap->Register_Dirty_Area(rect, true);
+		};
+		auto *owner = light->Owner;
+		if (light->IsToDelete || !owner || owner->IsInLimbo) {
+			if (light->LightFrame >= 0) invalidate(light->DrawRect);
+			delete light;
+			continue;
+		}
+		const auto *type = owner->Class_Of();
+		const auto *image = type ? static_cast<const SHPStruct *>(type->AlphaImageData) : nullptr;
+		int frame = image && image->Get_Count() > 0 ? 0 : -1;
+		if (frame >= 0 && owner->Is_Techno()) {
+			auto *techno = static_cast<TechnoClass *>(owner);
+			auto *mask = techno->IsDisguised() ? techno->GetDisguise(true) : nullptr;
+			if (techno->Cloak == CLOAKED || techno->Get_Height_AGL() < 0 ||
+				(mask && mask->Fetch_RTTI() == RTTI_TERRAINTYPE)) {
+				frame = -1;
+			} else if (image->Get_Count() > 1) {
+				frame = AlphaFacingFrame(image->Get_Count(), techno->PrimaryFacing.Current().Facing);
+			}
+		}
+		if (frame >= 0 && image->HasCompression(frame)) frame = -1;
+		Rect next = light->DrawRect;
+		if (frame >= 0) {
+			Point2D center;
+			TacticalMap->Coord_To_Pixel(owner->Center_Coord(), center);
+			center += camera;
+			next = Rect(center.X - image->Width / 2, center.Y - image->Height / 2, image->Width, image->Height);
+		}
+		if (frame == light->LightFrame && image == light->ImageData &&
+			next.X == light->DrawRect.X && next.Y == light->DrawRect.Y) continue;
+		if (light->LightFrame >= 0) invalidate(light->DrawRect);
+		if (frame >= 0 && (light->LightFrame < 0 || next.X != light->DrawRect.X ||
+			next.Y != light->DrawRect.Y || image != light->ImageData)) invalidate(next);
+		light->DrawRect = next;
+		light->LightFrame = frame;
+		light->ImageData = image;
+#else
 		if (AlphaShapes[i]->IsToDelete) {
 			delete AlphaShapes[i];
 		}
+#endif
 	}
 }
 
@@ -226,7 +288,11 @@ void AlphaShapeClass::Draw_In_Area(
 #undef ALPHA_BLOCK4
 
 	for (int i = 0; i < AlphaShapes.Count(); i++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!AlphaShapes[i]->IsToDelete && AlphaShapes[i]->LightFrame >= 0 && AlphaShapes[i]->ImageData) {
+#else
 		if (!AlphaShapes[i]->IsToDelete) {
+#endif
 			Rect r1 = AlphaShapes[i]->DrawRect;
 			r1 -= Point2D(TacticalMap->TacPixelX, TacticalMap->TacPixelY);
 			r1 += TacticalRect.Top_Left();
@@ -239,8 +305,13 @@ void AlphaShapeClass::Draw_In_Area(
 				Point2D offset = r4.Top_Left() - r3.Top_Left();
 
 				Point2D origin = r1.Top_Left();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				SHPStruct const *shape = AlphaShapes[i]->ImageData;
+				Rect shape_rect = shape->GetFrameBounds(AlphaShapes[i]->LightFrame);
+#else
 				SHPStruct const *shape = AlphaShapes[i]->ImageData;
 				Rect shape_rect = shape->GetFrameBounds(0);
+#endif
 
 				int top = MAX(r4.Y, shape_rect.Y + origin.Y);
 				int src_y = top - origin.Y - shape_rect.Y;
@@ -258,12 +329,23 @@ void AlphaShapeClass::Draw_In_Area(
 					+ src_x + shape_rect.X;
 				int alpha_skip =
 					AlphaBuffer->Get_Buffer_Width() - right + left;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (left >= right || top >= bottom) continue;
+				offset = Point2D(left - r3.X, top - r3.Y);
+				int mask_skip = ISO_TILE_PIXEL_W - (right - left);
+#else
 				int mask_skip = ISO_TILE_PIXEL_W - r4.Width;
+#endif
 
 				const unsigned char *maskptr =
 					&tile_mask[ISO_TILE_PIXEL_W * offset.Y + offset.X];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				auto *shapeptr = shape->GetPixels(AlphaShapes[i]->LightFrame);
+				if (!shapeptr) continue;
+#else
 				unsigned char *shapeptr =
 					(unsigned char *)shape->GetPixels(0);
+#endif
 
 				unsigned short *alphaptr =
 					(unsigned short *)AlphaBuffer->Get_Buffer_Offset(
@@ -317,8 +399,13 @@ void AlphaShapeClass::Draw_All(Rect const & cliprect)
 {
 	unsigned char pixel;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	for (int i = 0; i < AlphaShapes.Count(); i++) {
+		if (!AlphaShapes[i]->IsToDelete && AlphaShapes[i]->LightFrame >= 0 && AlphaShapes[i]->ImageData) {
+#else
 	for (int i = 0; i < AlphaShapes.Count(); i++) {
 		{
+#endif
 			Rect r1 = AlphaShapes[i]->DrawRect;
 			r1 -= Point2D(TacticalMap->TacPixelX, TacticalMap->TacPixelY);
 			r1 += TacticalRect.Top_Left();
@@ -330,11 +417,15 @@ void AlphaShapeClass::Draw_All(Rect const & cliprect)
 				Point2D origin = r1.Top_Left();
 
 				SHPStruct const * shape = AlphaShapes[i]->ImageData;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Rect shape_rect = shape->GetFrameBounds(AlphaShapes[i]->LightFrame);
+#else
 				if (shape == NULL) {
 					AlphaShapes[i]->ImageData = (SHPStruct const *)AlphaShapes[i]->Owner->Class_Of()->AlphaImageData;
 					shape = AlphaShapes[i]->ImageData;
 				}
 				Rect shape_rect = shape->GetFrameBounds(0);
+#endif
 
 				int top = MAX(r2.Y, origin.Y + shape_rect.Y);
 				int src_y = top - origin.Y - shape_rect.Y;
@@ -346,7 +437,13 @@ void AlphaShapeClass::Draw_All(Rect const & cliprect)
 				int shape_skip = origin.X - right + shape_rect.Width + src_x + shape_rect.X;
 				int alpha_skip = AlphaBuffer->Get_Buffer_Width() - right + left;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (left >= right || top >= bottom) continue;
+				auto *shapeptr = shape->GetPixels(AlphaShapes[i]->LightFrame);
+				if (!shapeptr) continue;
+#else
 				unsigned char * shapeptr = (unsigned char *)shape->GetPixels(0);
+#endif
 
 				unsigned short * alphaptr = (unsigned short *)AlphaBuffer->Get_Buffer_Offset(Point2D(left, top) - TacticalRect.Top_Left());
 

@@ -109,6 +109,9 @@ class TechnoClass : public RadioClass
 		AnimClass * BehindAnim;
 		AnimClass * DeployAnim;
 		bool InAir;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool InitialPayloadApplied;
+#endif
 		int CurrentWeaponNumber;
 		int CurrentRanking;
 		int CurrentGattlingStage;
@@ -239,6 +242,9 @@ class TechnoClass : public RadioClass
 		short SinkingYOffset;
 
 		bool CountedAsOwned;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool BountyAwarded;
+#endif
 
 		bool IsSinking;
 		bool WasSinkingAlready;
@@ -545,7 +551,11 @@ class TechnoClass : public RadioClass
 		bool FUN_005F6C70(void) const;
 		EBolt * CreateEBolt(AbstractClass * target, WeaponTypeClass * weapon, Coord const & source_coord);
 		EBolt * FireEBolt(ObjectClass * target);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		RadBeam * CreateRadBeam(ObjectClass * target, int type, int slot);
+#else
 		RadBeam * CreateRadBeam(ObjectClass * target, int type);
+#endif
 		void CreateRadBeams(int spread);
 		void FUN_006FF950(void);
 		int Estimate_Damage(TechnoClass * target, WeaponTypeClass const * weapon) const;
@@ -620,6 +630,9 @@ class TechnoClass : public RadioClass
 
 		double Area_Modify(Cell const & cell) const;
 		void StartReloading(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void Spend_Ammo(int rounds);
+#endif
 		void Base_Is_Attacked(TechnoClass const * enemy);
 		void Kill_Cargo(TechnoClass * source);
 		void MarkPassengersAsExited(void);

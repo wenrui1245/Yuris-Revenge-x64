@@ -9,6 +9,10 @@
 #include "geometry.h"
 #include "rect.h"
 #include "unit.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_ore.h"
+#include "bomb.h"
+#endif
 #include "_bench.h"
 #include "_convert.h"
 #include "_map.h"
@@ -471,7 +475,11 @@ void UnitClass::AI(void)
 	if (Class->Harvester && !House->Is_Human_Player() && ::Frame - CurrentMissionStartTime > 300 && !Locomotion->Is_Moving()) {
 		BuildingClass * building = Map[Get_Coord()].Cell_Building();
 		if (building != NULL && building->Class->IsRefinery) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Get_Cell() == building->Docking_Coord(this).As_Cell()) {
+#else
 			if (Get_Cell() == building->Get_Cell() + Cell(3, 1)) {
+#endif
 				BuildingClass * cb = Map[Get_Coord()].Cell_Building();
 				if (HasAnyLink()) {
 					Transmit_Message(RADIO_OVER_OUT);
@@ -559,6 +567,9 @@ bool UnitClass::Edge_Of_World_AI(void)
 // FUNCTION: GAMEMD 0x00736CA0
 void UnitClass::Reload(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->IsManualReload) return;
+#endif
 	if (!Class->MobileFire && Locomotion->Is_Moving()) {
 		if (ReloadTimer > 0) {
 			ReloadTimer = ReloadTimer + 1;
@@ -751,6 +762,20 @@ static inline bool _Has_Room(int maxpass, CargoClass const & cargo, RadioClass *
 }
 
 // FUNCTION: GAMEMD 0x00737430
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static Dir256 Unload_Facing(RadioClass *contact)
+{
+	auto *dock = contact && contact->Fetch_RTTI() == RTTI_BUILDING ? static_cast<BuildingClass *>(contact) : nullptr;
+	return dock && dock->Class->IsDockUnload ? static_cast<Dir256>(dock->Class->DockUnloadFacing * 8) : DIR_E;
+}
+
+static BuildingClass *Unload_Building(UnitClass *unit)
+{
+	auto *contact = unit->FUN_0065AD30(0);
+	if (contact && contact->RTTI == RTTI_BUILDING) return static_cast<BuildingClass *>(contact);
+	return Map[unit->Get_Cell() + AdjacentCell[FACING_W]].Cell_Building();
+}
+#endif
 RadioMessageType UnitClass::Receive_Message(RadioClass * from, RadioMessageType message, RadioMessageParam & param)
 {
 	int maxpass;
@@ -810,8 +835,14 @@ RadioMessageType UnitClass::Receive_Message(RadioClass * from, RadioMessageType 
 
 		case RADIO_BACKUP_NOW:
 			BASECLASS::Receive_Message(from, message, param);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!IsRotating && PrimaryFacing.Current().As_Dir256() != Unload_Facing(from)) {
+				DirType facing(Unload_Facing(from));
+				Locomotion->Do_Turn((DirStruct &)facing);
+#else
 			if (!IsRotating && PrimaryFacing.Current() != DIR_E) {
 				Locomotion->Do_Turn((DirStruct &)DirType(DIR_E));
+#endif
 			} else {
 				if (!Locomotion->Is_Moving()) {
 					TechnoClass * whom = FUN_0065AD30(0);
@@ -933,8 +964,14 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 
 	if (!forced) {
 		TechnoClass * contact = FUN_0065AD30(0);
-		if (contact != NULL && contact->Fetch_RTTI() == RTTI_BUILDING && ((BuildingClass *)contact)->Class->IsWeaponsFactory) {
-			if (Map[Get_Coord()].Cell_Building() == contact) {
+		if (contact != NULL && contact->Fetch_RTTI() == RTTI_BUILDING) {
+			BuildingTypeClass const * factory = ((BuildingClass *)contact)->Class;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Exit protection belongs to land factories. A shipyard also uses IsWeaponsFactory.
+			if (factory->IsWeaponsFactory && !factory->Naval && Map[Get_Coord()].Cell_Building() == contact) {
+#else
+			if (factory->IsWeaponsFactory && Map[Get_Coord()].Cell_Building() == contact) {
+#endif
 				return(RESULT_NONE);
 			}
 		}
@@ -1151,7 +1188,11 @@ void UnitClass::Explode(void)
 	}
 
 	if (Class->DestroyAnim.Count() > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AnimTypeClass const * anim = Class->DestroyAnim.Random_Pick(Scen->RandomNumber);
+#else
 		AnimTypeClass const * anim = Class->DestroyAnim.Pick(Scen->RandomNumber);
+#endif
 		new AnimClass(anim, PositionCoord);
 	}
 }
@@ -1432,6 +1473,9 @@ bool UnitClass::Try_To_Deploy(void)
 							}
 						}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						Transfer_Attached_Bomb(building);
+#endif
 						building->Group = Group;
 						building->Veterancy = Veterancy;
 
@@ -1599,6 +1643,9 @@ void UnitClass::Per_Cell_Process(PCPType why)
 
 	if (why == PCP_END) {
 		TechnoClass * whom = FUN_0065AD30(0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Class->SmallVisceroid && Rule->LargeVisceroid && AresOre::Merge(*this)) return;
+#endif
 
 		if (Class->PoweredUnit && !House->GainedPoweredCenter(Class) && Get_Cell_Ptr()->Cell_Building() == NULL) {
 			Deactivate();
@@ -1626,6 +1673,12 @@ void UnitClass::Per_Cell_Process(PCPType why)
 			}
 
 			building->House->Refund_Money(Refund_Amount());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (EnteredByInfType >= 0 && EnteredByInfType < InfantryTypes.Count()) {
+				auto *thief = InfantryTypes[EnteredByInfType];
+				if (thief && thief->IsVehicleThief) building->House->Refund_Money(thief->GetRefund(House, false));
+			}
+#endif
 
 			while (Cargo.Is_Something_Attached()) {
 				FootClass * passenger = RemoveFirstPassenger();
@@ -1653,6 +1706,9 @@ void UnitClass::Per_Cell_Process(PCPType why)
 			}
 
 			if (building->Class->Grinding) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				AresRequirements::Reverse(*building, *Class);
+#endif
 				VocClass::PlayAt(Rule->EnterGrinderSound, Center_Coord(), NULL);
 				if (building->Anims[BANIM_ACTIVE_ONE] != NULL) {
 					building->End_Anim(BANIM_ACTIVE_ONE);
@@ -1999,12 +2055,22 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	Matrix3D main_matrix;
 
 	UnitTypeClass * drawclass = Class;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!IsClearlyVisibleTo(PlayerPtr) && GetDisguise(true)) {
+		if (GetDisguise(true)->Fetch_RTTI() != RTTI_UNITTYPE) return;
+		drawclass = static_cast<UnitTypeClass *>(GetDisguise(true));
+	} else if (Deployed && Class->UnloadingClass != NULL) {
+		drawclass = Class->UnloadingClass;
+	}
+	if (!drawclass->Voxel.MotLib || drawclass->Voxel.MotLib->Get_Frame_Count() <= 0) return;
+#else
 	if (!IsClearlyVisibleTo(PlayerPtr)) {
 		drawclass = (UnitTypeClass *)GetDisguise(true);
 	}
 	if (Deployed && Class->UnloadingClass != NULL) {
 		drawclass = Class->UnloadingClass;
 	}
+#endif
 
 	int frame = TotalFramesWalked % drawclass->Voxel.MotLib->Get_Frame_Count();
 	int turretframe = 0;
@@ -2039,9 +2105,16 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	Rect rect = cliprect;
 	UnitCompositeDirtyRect = RECT_NONE;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (drawclass == Class && Class->NoSpawnAlt && SpawnManager && drawclass->SpawnAltVoxel.VoxLib &&
+		drawclass->SpawnAltVoxel.MotLib && SpawnManager->CountDockedSpawns() == 0) {
+		const int altFrame = TotalFramesWalked % drawclass->SpawnAltVoxel.MotLib->Get_Frame_Count();
+		Draw_A_VXL(drawclass->SpawnAltVoxel, altFrame, key, &drawclass->SpawnAltIndex, rect, drawpoint, Get_Isometric_View_Matrix() * main_matrix, brightness, ShapeFlags_Type(0x2800), 0);
+#else
 	if (Class->NoSpawnAlt && SpawnManager->CountDockedSpawns() == 0) {
 		key |= 0x10000;
 		Draw_A_VXL(drawclass->AuxVoxel, frame, key, &drawclass->VoxelIndex, rect, drawpoint, Get_Isometric_View_Matrix() * main_matrix, brightness, ShapeFlags_Type(0x2800), 0);
+#endif
 	} else {
 		Draw_A_VXL(drawclass->Voxel, frame, key, &drawclass->VoxelIndex, rect, drawpoint, Get_Isometric_View_Matrix() * main_matrix, brightness, ShapeFlags_Type(0x2800), 0);
 	}
@@ -2252,6 +2325,14 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 {
 	VoxelDataStruct * voxl;
 	ShapeSet const * shapefile = (ShapeSet const *)Get_Image_Data();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!shapefile || shapefile->Get_Count() <= 0) return;
+	// A terrain disguise is already the final SHP. Never composite the real turret over it.
+	if (!IsClearlyVisibleTo(PlayerPtr) && GetDisguise(true) && GetDisguise(true) != Class) {
+		Draw_Object(shapefile, 0, xdrawpoint, xcliprect, DIR_N, 256, 0, Get_Z_Gradient(), false, brightness, 0, NULL, 0, Point2D(0, 0), SHAPE_NORMAL);
+		return;
+	}
+#endif
 	bool barrel_above_turret = true;
 	int shapenum;
 
@@ -2285,7 +2366,14 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 			drawpoint.Y -= 14;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Class->NoShadow && DrawShapeShadows && shapenum >= 0 && shapenum < shapefile->Get_Count() / 2) {
+			if (Class->JumpJet) drawpoint.Y += TacticalMap->Z_Lepton_To_Pixel(Get_Height_AGL());
+			Draw_Shape(*LogicalSurface, *NormalDrawer, shapefile, shapenum + shapefile->Get_Count() / 2, drawpoint, xcliprect, ShapeFlags_Type(SHAPE_DARKEN | SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZGRAD), NULL, Get_Z_Adjust() - 2);
+		}
+#else
 		Draw_Shape(*LogicalSurface, *NormalDrawer, shapefile, shapenum + shapefile->Get_Count() / 2, drawpoint, xcliprect, ShapeFlags_Type(SHAPE_DARKEN | SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZGRAD), NULL, Get_Z_Adjust() - 2);
+#endif
 
 		Surface * old_surface = LogicalSurface;
 		LogicalSurface = EightBitSurface;
@@ -2431,6 +2519,17 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			}
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ObjectTypeClass const *drawclass = Class;
+		if (!IsClearlyVisibleTo(PlayerPtr) && GetDisguise(true)) {
+			drawclass = GetDisguise(true);
+		} else if (Deployed && Class->UnloadingClass) {
+			drawclass = Class->UnloadingClass;
+		}
+
+		if (CurrentTube == TUBE_NONE) {
+			if (drawclass->Fetch_RTTI() == RTTI_UNITTYPE && drawclass->IsVoxel) {
+#else
 		UnitTypeClass * drawclass = Class;
 		if (!IsClearlyVisibleTo(PlayerPtr)) {
 			drawclass = (UnitTypeClass *)GetDisguise(true);
@@ -2441,6 +2540,7 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 
 		if (CurrentTube == TUBE_NONE) {
 			if (drawclass->IsVoxel) {
+#endif
 				if (drawclass->Voxel.VoxLib != NULL) {
 					((UnitClass *)this)->Unit_Draw_Voxel(adjusted_point, cliprect, brightness, 0);
 				}
@@ -2518,10 +2618,14 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 			int passengers = Cargo.How_Many();
 			FacingType facing = Desired_Load_Dir(NULL, cell);
 			if (passengers && cell != CELL_NONE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			NonPassengerCount = Class->Gunner && passengers > 1 ? 1 : 0;
+#else
 				if (Has_Turret_Weapons()) {
 					if (passengers == 1) NonPassengerCount = 0;
 					else NonPassengerCount = 1;
 				}
+#endif
 				Locomotion->Do_Turn((DirStruct &)DirType(facing));
 				Status = MANEUVERING;
 				return(1);
@@ -2650,8 +2754,15 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 		if (Ready_To_Next_Mission()) Commence();
 		return(1);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const Dir256 unloadFacing = Unload_Facing(FUN_0065AD30(0));
+	if (PrimaryFacing.Current().As_Dir256() != unloadFacing) {
+		DirType facing(unloadFacing);
+		if (!IsRotating) Locomotion->Do_Turn((DirStruct &)facing);
+#else
 	if (PrimaryFacing.Current().As_Dir256() != DIR_E) {
 		if (!IsRotating) Locomotion->Do_Turn((DirStruct &)DirType(DIR_E));
+#endif
 		return(5);
 	}
 	if (!IsDumping) {
@@ -2659,7 +2770,11 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 		Animation.Set_Stage(0);
 		Animation.Set_Rate(1);
 		if (Class->Harvester) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			BuildingClass *building = Unload_Building(this);
+#else
 			BuildingClass * building = Map[AdjacentCell[FACING_W] + PositionCell].Cell_Building();
+#endif
 			if (building != NULL) building->PlayNthAnim(BANIM_PRE_PRODUCTION, building->HealthRatio <= Rule->ConditionYellow, false, 0);
 		}
 		Status = 3;
@@ -2679,7 +2794,11 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 					}
 				}
 			} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				BuildingClass *building = Unload_Building(this);
+#else
 				BuildingClass * building = Map[PositionCell + AdjacentCell[FACING_W]].Cell_Building();
+#endif
 				bool active = false;
 				if (building != NULL && building->Class->IsRefinery) active = building->Anim_Active(BANIM_PRODUCTION);
 				if (active) return(1);
@@ -2697,7 +2816,11 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 			}
 			break;
 		case 3: {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			BuildingClass *building = Unload_Building(this);
+#else
 			BuildingClass * building = Map[PositionCell + AdjacentCell[FACING_W]].Cell_Building();
+#endif
 			if (building == NULL) {
 				if (HasAnyLink()) Transmit_Message(RADIO_OVER_OUT);
 				QueueMission(MISSION_HARVEST, true);
@@ -2709,7 +2832,11 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 					int slot = Storage.First_Used_Slot();
 					HouseClass * owner = building->Owner_HouseClass();
 					int purifiers = owner->NumOrePurifiers;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (!owner->IsHuman && Session.Type != GAME_NORMAL) purifiers += owner->AI_Rule_Value(Rule->AIVirtualPurifiers);
+#else
 					if (!owner->IsHuman && Session.Type != GAME_NORMAL) purifiers += Rule->AIVirtualPurifiers[owner->Difficulty];
+#endif
 					float amount = slot != -1 ? Storage.Get_Amount(slot) : 0.0f;
 					float bonus = (float)purifiers * Rule->PurifierBonus * amount;
 					float removed;
@@ -2718,7 +2845,11 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 							House->Harvested_Weed((int)removed, slot);
 							Animation.Set_Stage(0);
 						} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							AresIncome::Deposit(*owner, *building, removed, slot);
+#else
 							owner->Give_Tiberium(removed, slot);
+#endif
 							if (bonus > 0.0f) owner->Give_Tiberium(bonus, slot);
 							Animation.Set_Stage(0);
 						}
@@ -2794,7 +2925,11 @@ int UnitClass::Do_MISSION_HARVEST(void)
 				IsHarvesting = false;
 				bool ok;
 				if (Class->Weeder) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					ok = Goto_Weed(Class->Harvest.Long(Rule->TiberiumLongScan / CELL_LEPTON_W));
+#else
 					ok = Goto_Weed(Rule->TiberiumLongScan / CELL_LEPTON_W);
+#endif
 				} else {
 					IPersistPtr persist(Locomotion);
 					CLSID clsid;
@@ -2802,7 +2937,11 @@ int UnitClass::Do_MISSION_HARVEST(void)
 					if (clsid == CLSID_TeleportLocomotion && NavCom != NULL) {
 						Assign_Destination(NULL, true);
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					ok = Goto_Tiberium(Class->Harvest.Long(Rule->TiberiumLongScan / CELL_LEPTON_W), hastarget);
+#else
 					ok = Goto_Tiberium(Rule->TiberiumLongScan / CELL_LEPTON_W, hastarget);
+#endif
 				}
 				if (ok) {
 					IsHarvesting = true;
@@ -2843,9 +2982,17 @@ int UnitClass::Do_MISSION_HARVEST(void)
 					Status = FINDHOME;
 					Cell cell;
 					if (Class->Harvester) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						cell = ScanForTiberium(Class->Harvest.Short(Rule->TiberiumShortScan / CELL_LEPTON_W), false);
+#else
 						cell = ScanForTiberium(Rule->TiberiumShortScan / CELL_LEPTON_W, false);
+#endif
 					} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						cell = Search_For_Weed(Class->Harvest.Short(Rule->TiberiumShortScan / CELL_LEPTON_W));
+#else
 						cell = Search_For_Weed(Rule->TiberiumShortScan / CELL_LEPTON_W);
+#endif
 					}
 					if (cell != CELL_NONE) {
 						Assign_Archive_Target(&Map[cell]);
@@ -2856,9 +3003,17 @@ int UnitClass::Do_MISSION_HARVEST(void)
 				}
 				bool ok;
 				if (Class->Harvester) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					ok = Goto_Tiberium(Class->Harvest.Short(Rule->TiberiumShortScan / CELL_LEPTON_W), false);
+#else
 					ok = Goto_Tiberium(Rule->TiberiumShortScan / CELL_LEPTON_W, false);
+#endif
 				} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					ok = Goto_Weed(Class->Harvest.Short(Rule->TiberiumShortScan / CELL_LEPTON_W));
+#else
 					ok = Goto_Weed(Rule->TiberiumShortScan / CELL_LEPTON_W);
+#endif
 				}
 				if (!ok && NavCom == NULL) {
 					Assign_Archive_Target(NULL);
@@ -2878,11 +3033,17 @@ int UnitClass::Do_MISSION_HARVEST(void)
 			if (NavCom == NULL) {
 				BuildingClass * nearest = TryNearestDockBuilding((TypeList<BuildingTypeClass *> *)&Class->Dock, 0, 0);
 				bool close;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const int range = Class->Harvest.TooFarDistance >= 0 ? Class->Harvest.TooFarDistance :
+					(teleporter ? Rule->ChronoHarvTooFarDistance : Rule->HarvesterTooFarDistance);
+				close = nearest && Distance_To(nearest) <= static_cast<long long>(range) * CELL_LEPTON_W;
+#else
 				if (!teleporter) {
 					close = nearest != NULL && Distance_To(nearest) <= Rule->HarvesterTooFarDistance * CELL_LEPTON_W;
 				} else {
 					close = nearest != NULL && Distance_To(nearest) <= Rule->ChronoHarvTooFarDistance * CELL_LEPTON_W;
 				}
+#endif
 
 				// A refinery in range that answers takes over the docking.
 				if (close && Transmit_Message(RADIO_HELLO, nearest) == RADIO_ROGER) {
@@ -3119,7 +3280,11 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const *cellptr, FacingType dir, int
 					obj = obj->Next;
 					continue;
 				}
-				if (building->Class->IsBibbed) {
+				if (building->Class->IsBibbed
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					&& building->House->Is_Ally(this)
+#endif
+				) {
 					if (Map[Adjacent_Cell(cellptr->CellID, FACING_E)].Cell_Building() != building) {
 						obj = obj->Next;
 						continue;
@@ -3502,7 +3667,11 @@ ActionType UnitClass::What_Action(Cell const & cell, bool check_fog, bool disall
 // FUNCTION: GAMEMD 0x00740810
 int UnitClass::Do_MISSION_GUARD(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (SlaveManager && Class->Harvest.Due(Frame, CurrentMissionStartTime, Rule->SlaveMinerKickFrameDelay) && SlaveManager->ShouldWakeUpNow()) {
+#else
 	if (SlaveManager != NULL && Rule->SlaveMinerKickFrameDelay + CurrentMissionStartTime < Frame && SlaveManager->ShouldWakeUpNow()) {
+#endif
 		SlaveManager->FUN_006B0CC0();
 		return(Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2));
 	}
@@ -3813,9 +3982,11 @@ BulletClass * UnitClass::Fire_At(AbstractClass * target, int which)
 		bullet = BASECLASS::Fire_At(target, which);
 
 		if (bullet != NULL) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			if (Class->MaxAmmo > 0 && Ammo < Class->MaxAmmo && !Class->IsManualReload) {
 				StartReloading();
 			}
+#endif
 
 			if (!sync && Class->FiringFrames > 0) {
 				FiringSyncDelay = 2 * Class->FiringFrames - 1;
@@ -3986,7 +4157,11 @@ void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 	BuildingClass * b = As_Building(target);
 
 	if (Get_Mission() == MISSION_UNLOAD || MissionQueue == MISSION_UNLOAD) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		BuildingClass *dock = Unload_Building(this);
+#else
 		BuildingClass * dock = Map[Get_Cell() + AdjacentCell[FACING_W]].Cell_Building();
+#endif
 		if (dock != NULL && Class->Harvester && dock->Anim_Active(BANIM_SPECIAL_ONE)) {
 			dock->End_Anim(BANIM_SPECIAL_ONE);
 		}
@@ -4616,7 +4791,11 @@ bool UnitClass::Limbo(void)
 // FUNCTION: GAMEMD 0x00744100
 int UnitClass::Do_MISSION_GUARD_AREA(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (SlaveManager && Class->Harvest.Due(Frame, CurrentMissionStartTime, Rule->SlaveMinerKickFrameDelay) && SlaveManager->ShouldWakeUpNow()) {
+#else
 	if (SlaveManager != NULL && Rule->SlaveMinerKickFrameDelay + CurrentMissionStartTime < Frame && SlaveManager->ShouldWakeUpNow()) {
+#endif
 		SlaveManager->FUN_006B0CC0();
 		return(Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2));
 	}
@@ -5327,6 +5506,9 @@ inline void UnitClass::Init(void)
 			Set_Current_Weapon(0);
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class && House) AresFactories::Promote(*this, *Class);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x007468C0

@@ -7,6 +7,10 @@
 #include "globals.h"
 #include "geometry.h"
 #include "ccini.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <cerrno>
+#include <climits>
+#endif
 #include "_rtti.h"
 #include "_source.h"
 #include "_theater.h"
@@ -259,13 +263,26 @@ PipEnum CCINIClass::Get_PipEnum(char const * section, char const * entry, PipEnu
 {
 	char buffer[32];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Get_String(section, entry, "", buffer, sizeof(buffer))) return defvalue;
+#else
 	Get_String(section, entry, _pips[defvalue].Name, buffer, sizeof(buffer));
+#endif
 	for (int index = 0; index < ARRAY_SIZE(_pips); index++) {
 		if (!strcmpi(buffer, _pips[index].Name)) {
 			return(_pips[index].Type);
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	char * end;
+	errno = 0;
+	const long value = strtol(buffer, &end, 10);
+	while (*end == ' ' || *end == '\t') ++end;
+	if (end != buffer && *end == '\0' && errno != ERANGE && value >= INT_MIN && value <= INT_MAX) return static_cast<PipEnum>(value);
+	return defvalue;
+#else
 	return(PIP_GREEN);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00474910
@@ -351,7 +368,11 @@ int CCINIClass::Get_Scheme_Index(char const * section, char const * entry, int d
 {
 	char buffer[32];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Get_String(section, entry, "", buffer, sizeof(buffer))) return defvalue;
+#else
 	Get_String(section, entry, ColorSchemes[defvalue]->Name, buffer, sizeof(buffer));
+#endif
 	for (int index = 0; index < ColorSchemes.Count(); index++) {
 		if (!strcmpi(ColorSchemes[index]->Name, buffer) && ColorSchemes[index]->IntensityLevels != 1) {
 			return(index);

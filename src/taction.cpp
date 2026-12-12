@@ -1138,16 +1138,27 @@ bool TActionClass::TAction_PLAY_SOUND(HouseClass * , ObjectClass * , TriggerClas
 // FUNCTION: GAMEMD 0x006E1780
 bool TActionClass::TAction_PLAY_SOUND_RANDOM(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Cell list[WAYPT_COUNT];
+#else
 	Cell list[100];
+#endif
 	int count = 0;
 
 	for (int index = 0; index < WAYPT_COUNT; index++) {
 		if (Scen->Is_Valid_Waypoint(index)) {
 			list[count++] = Scen->Get_Waypoint_Cell(index);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (count == WAYPT_COUNT) break;
+#else
 			if (count == sizeof(list)) break;
+#endif
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!count) return false;
+#endif
 	VocClass::PlayIndexAtPos(Data.Sound, Coord(list[Random_Pick(0, count-1)]), 0);
 	return(true);
 }

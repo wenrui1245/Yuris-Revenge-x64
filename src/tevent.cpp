@@ -93,6 +93,14 @@ TEventClass::~TEventClass(void)
 // FUNCTION: GAMEMD 0x0071E940
 bool TEventClass::operator () (TEventType event, HouseClass const * house, ObjectClass const * object, CDTimerClass<FrameTimerClass> & timer, bool & tripped, TechnoClass * source)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	extern HouseClass * __fastcall FUN_00510ED0(int);
+	const bool needsOwner = Event_Needs(Event) == NEED_HOUSE;
+	const bool playerSlot = needsOwner && Data.House >= 4475 && Data.House <= 4482;
+	const HouseClass *eventOwner = playerSlot ? FUN_00510ED0(Data.House) :
+		(needsOwner && Data.House != HOUSE_NONE ? HouseClass::FindByCountryIndex(Data.House) : nullptr);
+	if (playerSlot && (!eventOwner || eventOwner->IsDefeated)) return false;
+#endif
 	switch (Event) {
 		case 60: {
 			int found = -1;
@@ -200,13 +208,21 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 	}
 
 	if (Event == TEVENT_PLAYER_ENTERED || Event == TEVENT_CROSS_HORIZONTAL || Event == TEVENT_CROSS_VERTICAL || Event == TEVENT_ENTERS_ZONE || Event == 59) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (event != Event || (Data.House != HOUSE_NONE && eventOwner == NULL) || !object || (Data.House != HOUSE_NONE && object->Owner() != eventOwner->HeapID)) return(false);
+#else
 		if (event != Event || (Data.House != HOUSE_NONE && HouseClass::FindByCountryIndex(Data.House) == NULL) || !object || (Data.House != HOUSE_NONE && object->Owner() != HouseClass::FindByCountryIndex(Data.House)->HeapID)) return(false);
+#endif
 		tripped = true;
 		EventHouse = object->Owner_HouseClass();
 		return(true);
 	}
 	else if (Event == 53) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (event != Event || object == NULL || Data.House == HOUSE_NONE || eventOwner == NULL || object->GetDisguiseHouse(true) == NULL || object->GetDisguiseHouse(true)->HeapID != eventOwner->HeapID) return(false);
+#else
 		if (event != Event || object == NULL || Data.House == HOUSE_NONE || HouseClass::FindByCountryIndex(Data.House) == NULL || object->GetDisguiseHouse(true) == NULL || object->GetDisguiseHouse(true)->HeapID != HouseClass::FindByCountryIndex(Data.House)->HeapID) return(false);
+#endif
 		tripped = true;
 		return(true);
 	}
@@ -226,7 +242,11 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 		return(true);
 	}
 	else if (Event == TEVENT_ATTACKED_BY) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (event != Event || !source || (playerSlot ? source->House != eventOwner : Data.House != source->House->HeapID)) {
+#else
 		if (event != Event || source == NULL || Data.House != source->House->HeapID) {
+#endif
 			return(false);
 		}
 	}
@@ -311,7 +331,11 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	house = eventOwner;
+#else
 	house = HouseClass::FindByCountryIndex(Data.House);
+#endif
 	if (house != NULL) {
 		switch (Event) {
 			case TEVENT_LOW_POWER:

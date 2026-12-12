@@ -126,6 +126,9 @@ ObjectTypeClass::ObjectTypeClass(NoInitClass const & x) :
 	Voxel(x),
 	AuxVoxel(x),
 	AuxVoxel2(x),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	SpawnAltVoxel(x),
+#endif
 	LineTrailColor(x),
 	ImageData(NULL)
 {
@@ -230,19 +233,39 @@ void ObjectTypeClass::One_Time(void)
 void FUN_005F77F0(void)
 {
 	if (DAT_00AC1488) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		delete [] static_cast<char const *>(ObjectTypeClass::SelectShapes);
+		ObjectTypeClass::SelectShapes = nullptr;
+#else
 		delete [] (SHPReference *)ObjectTypeClass::SelectShapes;
+#endif
 		DAT_00AC1488 = false;
 	}
 	if (DAT_00AC1489) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		delete [] static_cast<char const *>(ObjectTypeClass::PipShapes);
+		ObjectTypeClass::PipShapes = nullptr;
+#else
 		delete [] (SHPReference *)ObjectTypeClass::PipShapes;
+#endif
 		DAT_00AC1489 = false;
 	}
 	if (DAT_00AC148A) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		delete [] static_cast<char const *>(ObjectTypeClass::Pip2Shapes);
+		ObjectTypeClass::Pip2Shapes = nullptr;
+#else
 		delete [] (SHPReference *)ObjectTypeClass::Pip2Shapes;
+#endif
 		DAT_00AC148A = false;
 	}
 	if (DAT_00AC148B) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		delete [] static_cast<char const *>(ObjectTypeClass::TalkBubbleShapes);
+		ObjectTypeClass::TalkBubbleShapes = nullptr;
+#else
 		delete [] (SHPReference *)ObjectTypeClass::TalkBubbleShapes;
+#endif
 		DAT_00AC148B = false;
 	}
 }
@@ -262,7 +285,22 @@ BuildingClass * ObjectTypeClass::Who_Can_Build_Me(bool intheory, bool needsnopow
 			(!needsnopower || building->IsOn) &&
 			building->Mission != MISSION_DECONSTRUCTION && building->MissionQueue != MISSION_DECONSTRUCTION &&
 			(!legal || building->House->Can_Build(this, true, true) > 0) &&
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			(house->IsHuman || (building->Class->Get_Ownable() & ownable))) {
+			if (RTTI == RTTI_UNITTYPE || RTTI == RTTI_INFANTRYTYPE) {
+				auto &product = *static_cast<TechnoTypeClass const *>(this);
+				if (!AresFactories::Allows(*building->Class, product)) continue;
+				if (product.ProductionRules.BuiltAt.Any()) {
+					if (building->Class->Naval != (RTTI == RTTI_UNITTYPE && product.Naval)) continue;
+					if (intheory || (building->Get_Mission() != MISSION_UNLOAD &&
+						building->MissionQueue != MISSION_UNLOAD && building->Get_Mission() != MISSION_CONSTRUCTION &&
+						(building->Class->IsWeaponsFactory || building->HasFreeLink()))) return building;
+					continue;
+				}
+			}
+#else
 			(building->Class->Get_Ownable() & ownable)) {
+#endif
 
 			if (!intheory && building->HasAnyLink() && RTTI == RTTI_AIRCRAFTTYPE) {
 				if (RTTI == RTTI_AIRCRAFTTYPE && building->HasFreeLink()) {
@@ -400,6 +438,12 @@ bool ObjectTypeClass::Fetch_Charger_Barrel(char const * graphic, int index)
 // FUNCTION: GAMEMD 0x005F8080
 void ObjectTypeClass::Free_Voxels(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	delete SpawnAltVoxel.VoxLib;
+	delete SpawnAltVoxel.MotLib;
+	SpawnAltVoxel.VoxLib = nullptr;
+	SpawnAltVoxel.MotLib = nullptr;
+#endif
 	for (int index = 0; index < 18; index++) {
 		if (ChargerTurrets[index].VoxLib != NULL) {
 			delete ChargerTurrets[index].VoxLib;
@@ -453,6 +497,35 @@ void ObjectTypeClass::Fetch_Voxel_Image(void)
 	TechnoTypeClass * ttype = (TechnoTypeClass *)this;
 	UnitTypeClass * utype = (UnitTypeClass *)this;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// The optional WO pair is independent of TUR/BARL, including multi-turret units.
+	if (RTTI == RTTI_UNITTYPE && NoSpawnAlt) {
+		SpawnAltIndex.Clear();
+		delete SpawnAltVoxel.VoxLib;
+		delete SpawnAltVoxel.MotLib;
+		SpawnAltVoxel.VoxLib = nullptr;
+		SpawnAltVoxel.MotLib = nullptr;
+		sprintf(buffer, "%sWO", (const char *)GraphicName);
+		_makepath(name, nullptr, nullptr, buffer, ".VXL");
+		CCFileClass model(name);
+		_makepath(name, nullptr, nullptr, buffer, ".HVA");
+		CCFileClass motion(name);
+		if (model.Is_Available() && motion.Is_Available()) {
+			VoxelDataStruct pair;
+			pair.VoxLib = new VoxelLibrary(model);
+			if (!pair.VoxLib->Load_Failed()) {
+				pair.MotLib = new MotionLibrary(motion);
+				if (!pair.MotLib->Load_Failed() && pair.MotLib->Get_Frame_Count() > 0) {
+					pair.MotLib->Scale(pair.VoxLib->Get_Layer_Info(0, 0).Scale);
+					SpawnAltVoxel.VoxLib = pair.VoxLib;
+					SpawnAltVoxel.MotLib = pair.MotLib;
+					pair.VoxLib = nullptr;
+					pair.MotLib = nullptr;
+				}
+			}
+		}
+	}
+#endif
 	if (RTTI == RTTI_UNITTYPE && !ttype->IsTurretEquipped) {
 		if (strcmp((const char *)IniName, "APC") == 0) {
 		sprintf(buffer, "%sW", (const char *)GraphicName);
@@ -479,6 +552,7 @@ void ObjectTypeClass::Fetch_Voxel_Image(void)
 		}
 		}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		if (NoSpawnAlt) {
 			sprintf(buffer, "%sWO", (const char *)GraphicName);
 			_makepath(name, 0, 0, buffer, ".VXL");
@@ -503,6 +577,7 @@ void ObjectTypeClass::Fetch_Voxel_Image(void)
 				}
 			}
 		}
+#endif
 	} else if (RTTI == RTTI_UNITTYPE && ttype->HasMultipleTurrets() && !ttype->IsGattling) {
 		int count = ttype->TurretCount;
 		for (int i = 0; i < count; i++) {
@@ -773,7 +848,11 @@ void FUN_005F96B0(char * name, TheaterType theater)
 		char second = name[1];
 		if (first >= 'A' && first <= 'Z') first += 32;
 		if (second >= 'A' && second <= 'Z') second += 32;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (first >= 'a' && first <= 'z') {
+#else
 		if (first == 'g' || first == 'n' || first == 'c' || first == 'y') {
+#endif
 			if (second == 'a' || second == 't') {
 				name[1] = Theaters[theater].Letter[0];
 			}
@@ -824,6 +903,12 @@ HRESULT STDMETHODCALLTYPE ObjectTypeClass::Load(IStream * stream)
 		new (&AuxVoxelIndex) VoxelIndexClass;
 		new (&ShadowVoxelIndex) VoxelIndexClass;
 		new (&AuxVoxel2Index) VoxelIndexClass;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		new (&SpawnAltIndex) VoxelIndexClass;
+		// These libraries belong to the previous process. Fetch_Voxel_Image loads the pair again.
+		SpawnAltVoxel.VoxLib = nullptr;
+		SpawnAltVoxel.MotLib = nullptr;
+#endif
 
 		Voxel.VoxLib = NULL;
 		Voxel.MotLib = NULL;

@@ -49,6 +49,10 @@ class WeaponTypeClass : public AbstractTypeClass
 		int Get_Speed(int range) const;
 
 		int AmbientDamage;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int AmmoCost;
+		bool HasAmmo(int current) const { return current < 0 || current >= AmmoCost; }
+#endif
 		int Burst;
 		BulletTypeClass const * Bullet;
 		int Attack;

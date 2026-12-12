@@ -8,6 +8,9 @@
 #include "data.h"
 #include "dbgprint.h"
 #include "point.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "display/window_presentation.h"
+#endif
 #include "rect.h"
 #undef LoadString
 #include <stddef.h>
@@ -88,9 +91,18 @@ void ToolTipManager::Message_Handler(MSG * msg)
 					SetTimer(Window, TOOLTIP_EVENT, ToolTipDelay, NULL);
 					Reset_Current();
 				} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (!GetCursorPos(&LastMousePos) || !WindowPresentation::GameWindow.Map_Hover_Point(Window, LastMousePos)) {
+						Reset_Current();
+						break;
+					}
+					Point2D logical(LastMousePos.x, LastMousePos.y);
+					CurrentToolTip = Find_From_Pos(logical);
+#else
 					GetCursorPos((LPPOINT)&LastMousePos);
 					ScreenToClient(Window, (LPPOINT)&LastMousePos);
 					CurrentToolTip = Find_From_Pos((Point2D &)LastMousePos);
+#endif
 					if (Process()) {
 						SetTimer(Window, TOOLTIP_EVENT, ToolTipLifetime, NULL);
 					}
@@ -103,9 +115,18 @@ void ToolTipManager::Message_Handler(MSG * msg)
 					if (CurrentToolTip != NULL) {
 						Reset_Current();
 					} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (!GetCursorPos(&LastMousePos) || !WindowPresentation::GameWindow.Map_Hover_Point(Window, LastMousePos)) {
+							Reset_Current();
+							break;
+						}
+						Point2D logical(LastMousePos.x, LastMousePos.y);
+						CurrentToolTip = Find_From_Pos(logical);
+#else
 						GetCursorPos((LPPOINT)&LastMousePos);
 						ScreenToClient(Window, (LPPOINT)&LastMousePos);
 						CurrentToolTip = Find_From_Pos((Point2D &)LastMousePos);
+#endif
 						if (Process()) {
 							SetTimer(Window, TOOLTIP_EVENT, ToolTipLifetime, NULL);
 						}
@@ -212,10 +233,15 @@ ToolTip const * ToolTipManager::Find_From_Pos(Point2D &xy)
 {
 	for (int i = 0; i < ToolTips.Count(); i++) {
 		Rect const & region = ToolTips[i]->Region;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (xy.X >= region.X && xy.X < region.X + region.Width &&
+			xy.Y >= region.Y && xy.Y < region.Y + region.Height) {
+#else
 		if (xy.X >= region.X &&
 			xy.X <= region.X + region.Width &&
 			xy.Y >= region.Y &&
 			xy.Y <= region.Y + region.Height) {
+#endif
 
 			return(ToolTips[i]);
 		}
@@ -252,7 +278,11 @@ bool ToolTipManager::Process(void)
 
 		if (str != NULL && wcslen(str) > 0) {
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			wcsncpy_s(CurrentToolTipInfo.Text, str, _TRUNCATE);
+#else
 			wcsncpy(CurrentToolTipInfo.Text, str, 256);
+#endif
 
 			CurrentToolTipInfo.Pos.x = LastMousePos.x;
 			CurrentToolTipInfo.Pos.y = LastMousePos.y;

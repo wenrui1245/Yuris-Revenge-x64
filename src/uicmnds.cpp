@@ -247,6 +247,10 @@ void FUN_00730D60(void)
 		for (int i = 0; i < count; i++) {
 			ObjectClass * object = CurrentObject[i];
 			if (object && (object->AbstractFlags & 1)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				TechnoClass * techno = (TechnoClass *)object;
+				if (!techno->House->Is_Player_Control() || techno->Berzerk || !techno->Can_Player_Move()) continue;
+#endif
 				if (object->Can_Player_Move() && object->Can_Player_Fire() && object->RTTI != RTTI_BUILDING) {
 					ok = ((TechnoClass *)object)->Player_Assign_Mission(MISSION_GUARD_AREA, (AbstractClass *)object->Get_Target_Cell_Ptr(), NULL, NULL);
 					if (!ok) {
@@ -277,7 +281,11 @@ void FUN_00730EA0(void)
 		for (int i = 0; i < count; i++) {
 			ObjectClass * object = CurrentObject[i];
 			if (object && (object->AbstractFlags & 1) && (object->Can_Player_Move() || object->Can_Player_Fire())) {
-				ok = ((TechnoClass *)object)->ClickedEvent(6);
+				TechnoClass * techno = (TechnoClass *)object;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (techno->Berzerk) continue;
+#endif
+				ok = techno->ClickedEvent(6);
 				if (!ok) {
 					return;
 				}

@@ -1004,6 +1004,9 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 		LineTrail::Process_All();
 		RadBeam::Update_All();
 		Draw_Radial_Indicators();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AresBounty::Draw(*this);
+#endif
 		BeaconManager.Draw(LogicalSurface, TacticalRect);
 		Draw_Rubber_Band();
 		Draw_Waypoints(true);
@@ -3238,6 +3241,9 @@ HRESULT STDMETHODCALLTYPE Tactical::Load(IStream * stream)
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
 		new (this) Tactical(NoInitClass());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AresBounty::Clear();
+#endif
 
 		SelectableCount = 0;
 		for (int i = 0; i < CellRedrawCount; i++) {

@@ -918,6 +918,10 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		Init_Keys();
 		DiskID cur_cd = CD::Get_Required_Disk();
 		CD::Set_Required_Disk(DISK_LOCAL);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		extern void Load_Modern_Expansion_Mixfiles();
+		Load_Modern_Expansion_Mixfiles();
+#endif
 		DAT_00884E04 = new MixFileClass("LANGMD.MIX", &FastKey);
 		DAT_00884E00 = new MixFileClass("LANGUAGE.MIX", &FastKey);
 		CD::Set_Required_Disk(cur_cd);

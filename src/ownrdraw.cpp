@@ -244,6 +244,9 @@ namespace OwnerDraw {
 #include "voc.h"
 #include "vox.h"
 #include "windlg.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool Paint_Scenario_Preview_Control(HWND control);
+#endif
 #include "bitfont.h"
 #include "geometry.h"
 #include <commctrl.h>
@@ -6246,7 +6249,18 @@ LRESULT CALLBACK OwnerDraw::DefaultHandler(HWND window, UINT message, WPARAM wpa
 
 								if (childproc != (WNDPROC)OwnerDraw::ComboDropWindowHandler) {
 									InvalidateRect(child, NULL, FALSE);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+									// The pause screen is composed in game pixels. The native button
+									// may be outside the visible desktop even though DX11 shows it.
+									if (window == owner && (data->DialogID == 181 || data->DialogID == 255 || data->DialogID == 3002) &&
+										childproc == OwnerDraw::OwnerDrawButtonHandler && IsWindowVisible(child)) {
+										SendMessage(child, WM_PAINT, 0, 0);
+									} else {
+										UpdateWindow(child);
+									}
+#else
 									UpdateWindow(child);
+#endif
 								} else {
 									combo_owner = child;
 								}
@@ -11968,6 +11982,12 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 			ValidateRect(window, NULL);
 			break;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (GetDlgCtrlID(window) == 0x468 && ::Paint_Scenario_Preview_Control(window)) {
+			ValidateRect(window, NULL);
+			break;
+		}
+#endif
 		if (data->StaticMovieHandle != NULL) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			// A dialog repaint restores its background to AlternateSurface.

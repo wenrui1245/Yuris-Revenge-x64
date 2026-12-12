@@ -931,12 +931,23 @@ void BulletClass::Detonate(Coord const & coord)
 	} else if (Warhead->IvanBomb) {
 		BombListInstance.Plant(Payback, As_Techno(TarCom));
 	} else if (Warhead->ElectricAssault) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (TarCom && TarCom->Fetch_RTTI() == RTTI_BUILDING && Payback &&
+			(Payback->Fetch_RTTI() == RTTI_INFANTRY || Payback->Fetch_RTTI() == RTTI_UNIT)) {
+			static_cast<BuildingClass *>(TarCom)->Rotate_Overpowerer(Payback);
+#else
 		if (TarCom != NULL && TarCom->Fetch_RTTI() == RTTI_BUILDING && Payback != NULL && Payback->Fetch_RTTI() == RTTI_INFANTRY) {
 			((BuildingClass *)TarCom)->Rotate_Overpowerer((InfantryClass *)Payback);
+#endif
 		}
 	} else if (Warhead->Parasite) {
 		if (Payback != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			auto *source = As_Foot(Payback);
+			if (source && source->ParasiteImUsing && As_Foot(TarCom)) source->ParasiteImUsing->TryInfect(As_Foot(TarCom));
+#else
 			((FootClass *)Payback)->ParasiteImUsing->TryInfect(As_Foot(TarCom));
+#endif
 		}
 	} else if (Warhead->Temporal) {
 		if (Payback != NULL && TarCom != NULL) {
@@ -950,7 +961,11 @@ void BulletClass::Detonate(Coord const & coord)
 						Payback->Assign_Target(techno);
 					}
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (techno && Payback->TemporalImUsing) Payback->TemporalImUsing->Fire(techno);
+#else
 				Payback->TemporalImUsing->Fire(techno);
+#endif
 			}
 		}
 	} else if (Warhead->IsLocomotor) {

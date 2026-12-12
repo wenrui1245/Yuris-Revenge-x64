@@ -1,0 +1,19 @@
+<Solution>
+  <Configurations>
+    <BuildType Name="Debug" />
+    <BuildType Name="Release" />
+    <BuildType Name="MinSizeRel" />
+    <BuildType Name="RelWithDebInfo" />
+    <Platform Name="x64" />
+  </Configurations>
+  <Project Path="build/v145-x64/modern/game/yr_game_x64.vcxproj">
+    <BuildDependency Project="build/v145-x64/yr_modern_core.vcxproj" />
+    <BuildDependency Project="build/v145-x64/ZERO_CHECK.vcxproj" />
+  </Project>
+  <Folder Name="/Build/">
+    <Project Path="build/v145-x64/yr_modern_core.vcxproj">
+      <BuildDependency Project="build/v145-x64/ZERO_CHECK.vcxproj" />
+    </Project>
+    <Project Path="build/v145-x64/ZERO_CHECK.vcxproj" />
+  </Folder>
+</Solution>

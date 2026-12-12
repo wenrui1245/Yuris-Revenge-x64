@@ -60,14 +60,22 @@ bool CCToolTip::Update(ToolTipText * text)
 		Rect *trect;
 		POINT &position = text->Pos;
 		if (Options.IsSidebarOnRight == true) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (position.x < TacticalRect.X + TacticalRect.Width) {
+#else
 			if (position.x <= TacticalRect.X + TacticalRect.Width) {
+#endif
 				trect = &TacticalRect;
 			} else {
 				trect = &SidebarRect;
 				Map.SidebarClass::IsToRedraw = true;
 			}
 		} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (position.x < SidebarRect.X + SidebarRect.Width) {
+#else
 			if (position.x <= SidebarRect.X + SidebarRect.Width) {
+#endif
 				trect = &SidebarRect;
 				Map.SidebarClass::IsToRedraw = true;
 			} else {
@@ -131,7 +139,11 @@ void CCToolTip::Reset(const ToolTipText * text)
 			redraw = true;
 		}
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (text->Pos.x < SidebarRect.X + SidebarRect.Width) {
+#else
 		if (text->Pos.x <= SidebarRect.X + SidebarRect.Width) {
+#endif
 			redraw = true;
 		}
 	}
@@ -173,7 +185,11 @@ void CCToolTip::Draw(ToolTipText const * text)
 		if (point.X >= offset) {
 			surface = CompositeSurface;
 			point.X -= offset;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		} else if (UseSidebarSurface == true && point.X + text->TextWidth <= offset) {
+#else
 		} else if (UseSidebarSurface == true && point.X + text->TextWidth < offset) {
+#endif
 			surface = SidebarSurface;
 			Map.IsToBlitSidebar = true;
 		}

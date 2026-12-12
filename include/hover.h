@@ -51,6 +51,9 @@ class HoverLocomotionClass : public LocomotionClass
 		virtual int Fetch_Object_Size(void) const override {return(sizeof(*this));}
 
 	private:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		friend class NativeAresHoverCheck;
+#endif
 
 		Coord DestinationCoord;
 

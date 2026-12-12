@@ -20,6 +20,14 @@ list(REMOVE_ITEM game_sources
 
 add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     ${game_sources}
+    building_index.cpp
+    ares_drop.cpp
+    ares_bounty.cpp
+    ares_ore.cpp
+    ares_payload.cpp
+    ares_factories.cpp
+    ares_income.cpp
+    ares_requirements.cpp
     ../display/dx11_frame_renderer.cpp
     ../display/dx11_presenter.cpp
     ../display/dx11_sprite_raster.cpp

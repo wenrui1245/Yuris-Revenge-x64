@@ -169,7 +169,11 @@ void SlaveManagerClass::FUN_006AF6C0(void)
 		}
 		switch (node->State) {
 			case 1: {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Cell cell = slave->ScanForTiberium(slave->Class->Harvest.Short(Rule->SlaveMinerSlaveScan / CELL_LEPTON_W), false);
+#else
 				Cell cell = slave->ScanForTiberium(Rule->SlaveMinerSlaveScan / CELL_LEPTON_W, false);
+#endif
 				if (cell != CELL_NONE) {
 					slave->Assign_Destination(&Map[cell]);
 					slave->QueueMission(MISSION_MOVE, false);
@@ -327,7 +331,11 @@ void SlaveManagerClass::FUN_006AFD60(void)
 			Cell cell = FUN_006B0300(target);
 			short nearer = cell.Distance_To(target);
 			short farther = Owner->Get_Cell().Distance_To(target);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (static_cast<long long>(nearer) + Owner->Techno_Type_Class()->Harvest.Correction(Rule->SlaveMinerScanCorrection / 256) < farther) {
+#else
 			if (nearer + Rule->SlaveMinerScanCorrection / 256 < farther) {
+#endif
 				Owner->unknown_bool_4F8 = true;
 				Owner->Assign_Archive_Target(Owner->Get_Cell_Ptr());
 				Owner->QueueMission(MISSION_DECONSTRUCTION, false);
@@ -348,14 +356,22 @@ void SlaveManagerClass::FUN_006AFD60(void)
 // FUNCTION: GAMEMD 0x006B0260
 bool SlaveManagerClass::FUN_006B0260(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Cell cell = Owner->ScanForTiberium(Owner->Techno_Type_Class()->Harvest.Short(Rule->SlaveMinerShortScan / 256), false);
+#else
 	Cell cell = Owner->ScanForTiberium(Rule->SlaveMinerShortScan / 256, false);
+#endif
 	return cell != CELL_NONE;
 }
 
 // FUNCTION: GAMEMD 0x006B02C0
 Cell SlaveManagerClass::FUN_006B02C0(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Owner->ScanForTiberium(Owner->Techno_Type_Class()->Harvest.Long(Rule->SlaveMinerLongScan / 256), true);
+#else
 	return Owner->ScanForTiberium(Rule->SlaveMinerLongScan / 256, true);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006B0300
@@ -636,8 +652,16 @@ bool SlaveManagerClass::ShouldWakeUpNow(void)
 		if (Owner->Get_Cell_Ptr()->Land_Type() == LAND_TIBERIUM) {
 			return true;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Owner->Techno_Type_Class()->Harvest.Due(::Frame, LastScanFrame, Rule->SlaveMinerKickFrameDelay)) {
+#else
 		if (Rule->SlaveMinerKickFrameDelay + LastScanFrame < ::Frame) {
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Cell cell = Owner->ScanForTiberium(Owner->Techno_Type_Class()->Harvest.Short(Rule->SlaveMinerShortScan / 256), false);
+#else
 			Cell cell = Owner->ScanForTiberium(Rule->SlaveMinerShortScan / 256, false);
+#endif
 			if (cell != CELL_NONE) {
 				return true;
 			}

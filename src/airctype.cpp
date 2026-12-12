@@ -68,6 +68,9 @@ AircraftTypeClass::AircraftTypeClass(char const * ininame) :
 	IsFlyBy(false),
 	IsFlyBack(false),
 	IsAirportBound(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ReloadRate(-1.0),
+#endif
 	IsFighter(false)
 {
 	Create_ID();
@@ -169,6 +172,9 @@ bool AircraftTypeClass::Read_INI(CCINIClass & ini)
 
 		IsLandable = ini.Get_Bool(Name(), "Landable", IsLandable);
 		IsAirportBound = ini.Get_Bool(Name(), "AirportBound", IsAirportBound);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ReloadRate = ini.Get_Float(Name(), "ReloadRate", ReloadRate);
+#endif
 		IsFighter = ini.Get_Bool(Name(), "Fighter", IsFighter);
 		IsCarryall = ini.Get_Bool(Name(), "Carryall", IsCarryall);
 		IsRotorEquipped = ArtINI.Get_Bool(Graphic_Name(), "Rotors", IsRotorEquipped);
@@ -183,6 +189,18 @@ bool AircraftTypeClass::Read_INI(CCINIClass & ini)
 }
 
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+int AircraftTypeClass::Dock_Reload_Delay() const
+{
+	// Get_Float parses through a float. Restore that precision after scaling
+	// so 0.02 minutes produces 18 ticks, not a truncated 17.9999996.
+	const double minutes = ReloadRate >= 0.0 ? ReloadRate : Rule->ReloadRate;
+	const double ticks = static_cast<float>(minutes * TICKS_PER_MINUTE);
+	if (!(ticks >= 1.0)) return 1;
+	return ticks >= INT_MAX ? INT_MAX : static_cast<int>(ticks);
+}
+
+#endif
 // FUNCTION: GAMEMD 0x0041CDB0
 void AircraftTypeClass::Compute_CRC(CRCEngine & crc) const
 {
@@ -191,6 +209,9 @@ void AircraftTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsRotorCustom);
 	crc(IsLandable);
 	crc(IsAirportBound);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(ReloadRate);
+#endif
 	crc(IsFighter);
 	crc(HeapID);
 }

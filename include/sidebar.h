@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 #pragma once
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <vector>
+#endif
 #include "control.h"
 #include "gadget.h"
 #include "power.h"
@@ -214,7 +217,11 @@ class SidebarClass : public PowerClass
 				int BuildableCount;
 
 				struct BuildType {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					BuildType() : BuildType(0, RTTI_NONE) {}
+#else
 					BuildType(void) {}
+#endif
 					BuildType(int id, RTTIType type, FactoryClass *factory=NULL) :
 						BuildableID(id),
 						BuildableType(type),
@@ -237,8 +244,15 @@ class SidebarClass : public PowerClass
 					int unknown_10;
 					StageClass Progress;
 					int FlashEndFrame;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					bool InitialVeteran = false;
+#endif
 				};
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				std::vector<BuildType> Buildables;
+#else
 				BuildType Buildables[MAX_BUILDABLES];
+#endif
 
 				static ShapeSet * LogoShapes;
 

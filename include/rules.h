@@ -5,6 +5,10 @@
 #pragma once
 
 #include "ccini.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_requirements.h"
+#include "game/ares_bounty.h"
+#endif
 #include "face.h"
 #include "rgb.h"
 
@@ -138,8 +142,18 @@ class RulesClass
 		UnitTypeClass const * LargeVisceroid;
 		UnitTypeClass const * SmallVisceroid;
 		int AttackingAircraftSightRange;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Uses the alignment gap in x64 layout 3. Indexed by AI difficulty, not handicap.
+		unsigned char AllowBypassBuildLimit[DIFF_COUNT];
+		bool AllowParallelAIQueues;
+#endif
 		double TunnelSpeed;
 		double TiberiumHeal;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool TiberiumDamageEnabled, TiberiumHealEnabled;
+		int URepairStep;
+		int OreHealFrames;
+#endif
 		int SelfHealInfantryFrames;
 		int SelfHealInfantryAmount;
 		int SelfHealUnitFrames;
@@ -292,6 +306,12 @@ class RulesClass
 		AnimTypeClass const * WeaponNullifyAnim;
 		AnimTypeClass const * AtmosphereEntry;
 		TypeList<int> PrerequisitePower;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		TypeList<AresRequirements::Group> RequirementGroups;
+		TypeList<int> RequirementMembers;
+		TypeList<int> BountyEnablers;
+		bool BountyDisplay;
+#endif
 		TypeList<int> PrerequisiteFactory;
 		TypeList<int> PrerequisiteBarracks;
 		TypeList<int> PrerequisiteRadar;
@@ -472,6 +492,10 @@ class RulesClass
 		AnimTypeClass const * MoveFlash;
 		AnimTypeClass const * BombParachute;
 		AnimTypeClass const * Parachute;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AircraftTypeClass const *DefaultDropPlane;
+		int StartingUnitCost;
+#endif
 		TypeList<AnimTypeClass const *> SplashList;
 		AnimTypeClass const * SmallFire;
 		AnimTypeClass const * LargeFire;
@@ -711,6 +735,10 @@ class RulesClass
 		bool AllyChangeAllowed;
 		LEPTON DropZoneRadius;
 		double MessageDelay;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		double DisplayCreditsDelay;
+		char SilosNeededMessage[128];
+#endif
 		double SavourDelay;
 		int MaxPlayers;
 		double BaseDefenseDelay;

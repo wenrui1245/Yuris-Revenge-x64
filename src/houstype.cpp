@@ -19,6 +19,11 @@
 #include "vector.h"
 #include <cmath>
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "builtype.h"
+#include "scenario.h"
+#include <algorithm>
+#endif
 #include "airctype.h"
 #include "infatype.h"
 #include "unittype.h"
@@ -93,6 +98,17 @@ HouseTypeClass::HouseTypeClass(char const * ininame) :
 {
 	Create_ID();
 	Suffix[0] = '\0';
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HasPowerPlants = false;
+	HasStartingUnits = StartWithConstructionYard = false;
+	ListIndex = 100;
+	RandomWeight = 1;
+	AIRandomWeight = -1;
+	GivesBounty = true;
+	MenuStatus[0] = FlagFile[0] = 0;
+	Drop.Aircraft = nullptr;
+	Drop.Animation = nullptr;
+#endif
 	HouseTypes.Add(this);
 	House = (HousesType)HouseTypes.ID(this);
 	HeapID = (HousesType)HouseTypes.ID(this);
@@ -101,10 +117,14 @@ HouseTypeClass::HouseTypeClass(char const * ininame) :
 // FUNCTION: GAMEMD 0x00511650
 HouseTypeClass::HouseTypeClass(NoInitClass const & x) :
 	BASECLASS(x),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ParentCountry(x)
+#else
 	ParentCountry(x),
 	VeteranInfantry(x),
 	VeteranUnits(x),
 	VeteranAircraft(x)
+#endif
 {
 }
 
@@ -191,16 +211,60 @@ bool HouseTypeClass::Read_INI(CCINIClass & ini)
 		VeteranInfantry = TGet_TypeList<InfantryTypeClass>(ini, Name(), "VeteranInfantry", VeteranInfantry);
 		VeteranUnits = TGet_TypeList<UnitTypeClass>(ini, Name(), "VeteranUnits", VeteranUnits);
 		VeteranAircraft = TGet_TypeList<AircraftTypeClass>(ini, Name(), "VeteranAircraft", VeteranAircraft);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Drop.Read(ini, Name());
+		ListIndex = ini.Get_Int(Name(), "ListIndex", ListIndex);
+		RandomWeight = ini.Get_Int(Name(), "RandomSelectionWeight", RandomWeight);
+		AIRandomWeight = ini.Get_Int(Name(), "AIRandomSelectionWeight", AIRandomWeight);
+		GivesBounty = ini.Get_Bool(Name(), "GivesBounty", GivesBounty);
+		if (ini.Is_Present(Name(), "MenuText.Status"))
+			ini.Get_String(Name(), "MenuText.Status", "", MenuStatus, sizeof(MenuStatus));
+		if (ini.Is_Present(Name(), "File.Flag"))
+			ini.Get_String(Name(), "File.Flag", "", FlagFile, sizeof(FlagFile));
+		StartWithConstructionYard = ini.Get_Bool(Name(), "StartInMultiplayer.WithConst", StartWithConstructionYard);
+		if (ini.Is_Present(Name(), "StartInMultiplayer.Types")) {
+			AresDrop::ReadUnits(ini, Name(), "StartInMultiplayer.Types", StartingUnits);
+			HasStartingUnits = true;
+		}
+		if (ini.Is_Present(Name(), "AI.PowerPlants")) {
+			SideClass::Read_Buildings(ini, Name(), "AI.PowerPlants", PowerPlants);
+			HasPowerPlants = true;
+		}
+		if (ini.Is_Present(Name(), "VeteranBuildings")) {
+			TypeList<BuildingTypeClass const *> entries;
+			SideClass::Read_Buildings(ini, Name(), "VeteranBuildings", entries);
+			VeteranBuildingBits.Clear();
+			if (entries.Count()) {
+				VeteranBuildingBits.Resize((BuildingTypes.Count() + 31) / 32);
+				for (int i = 0; i < entries.Count(); ++i) {
+					const int id = entries[i]->HeapID;
+					if (id < 0 || id >= BuildingTypes.Count()) continue;
+					while (VeteranBuildingBits.Count() <= id / 32) {
+						if (!VeteranBuildingBits.Add(0u)) return false;
+					}
+					VeteranBuildingBits[id / 32] |= 1u << (id & 31);
+				}
+			}
+		}
+#endif
 
 		SideType oldside = Side;
 		Side = ini.Get_Side(Name(), "Side", Side);
 
 		if (Side != oldside) {
 			if (oldside != SIDE_NONE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Sides[oldside]->Houses.Delete(static_cast<int>(House));
+#else
 				Sides[oldside]->Houses.Delete_Index((int &)House);
+#endif
 			}
 			if (Side != SIDE_NONE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Sides[Side]->Houses.Add(static_cast<int>(House));
+#else
 				Sides[Side]->Houses.Add((int &)House);
+#endif
 			}
 		}
 		return(true);
@@ -225,6 +289,22 @@ void HouseTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(Suffix, strlen(Suffix));
 	crc(Prefix);
 	crc(IsMultiplay);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Drop.CRC(crc);
+	crc(RandomWeight);
+	crc(AIRandomWeight);
+	crc(GivesBounty);
+	crc(HasStartingUnits);
+	crc(StartWithConstructionYard);
+	for (int i = 0; i < StartingUnits.Count(); ++i) {
+		auto *type = StartingUnits[i];
+		crc(type ? int(type->Fetch_RTTI()) : -1);
+		crc(type ? type->Fetch_Heap_ID() : -1);
+	}
+	crc(HasPowerPlants);
+	for (int i = 0; i < PowerPlants.Count(); ++i) crc(PowerPlants[i] ? int(PowerPlants[i]->HeapID) : -1);
+	for (int i = 0; i < VeteranBuildingBits.Count(); ++i) crc(static_cast<int>(VeteranBuildingBits[i]));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00512280
@@ -239,13 +319,28 @@ HRESULT STDMETHODCALLTYPE HouseTypeClass::Load(IStream * stream)
 	VeteranInfantry.Clear();
 	VeteranUnits.Clear();
 	VeteranAircraft.Clear();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	PowerPlants.Clear();
+	StartingUnits.Clear();
+	Drop.Clear();
+	VeteranBuildingBits.Clear();
+#endif
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
 		new (this) HouseTypeClass(NoInitClass());
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (FAILED(result = VeteranInfantry.Load(stream)) || FAILED(result = VeteranUnits.Load(stream)) ||
+			FAILED(result = VeteranAircraft.Load(stream)) || FAILED(result = PowerPlants.Load(stream)) ||
+			FAILED(result = VeteranBuildingBits.Load(stream)) || FAILED(result = Drop.Load(stream)) ||
+			FAILED(result = StartingUnits.Load(stream))) return result;
+		for (int i = 0; i < StartingUnits.Count(); ++i) Swizzle_Pointer(&StartingUnits[i]);
+		for (int i = 0; i < PowerPlants.Count(); ++i) Swizzle_Pointer(&PowerPlants[i]);
+#else
 		VeteranInfantry.Load(stream);
 		VeteranUnits.Load(stream);
 		VeteranAircraft.Load(stream);
+#endif
 
 		for (int i = 0; i < VeteranInfantry.Count(); i++) {
 			Swizzle_Pointer(&VeteranInfantry[i]);
@@ -267,9 +362,16 @@ HRESULT STDMETHODCALLTYPE HouseTypeClass::Save(IStream * stream, BOOL cleardirty
 {
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (FAILED(result = VeteranInfantry.Save(stream)) || FAILED(result = VeteranUnits.Save(stream)) ||
+			FAILED(result = VeteranAircraft.Save(stream)) || FAILED(result = PowerPlants.Save(stream)) ||
+			FAILED(result = VeteranBuildingBits.Save(stream)) || FAILED(result = Drop.Save(stream)) ||
+			FAILED(result = StartingUnits.Save(stream))) return result;
+#else
 		VeteranInfantry.Save(stream);
 		VeteranUnits.Save(stream);
 		VeteranAircraft.Save(stream);
+#endif
 
 		result = S_OK;
 	}
@@ -498,3 +600,76 @@ ULONG STDMETHODCALLTYPE HouseTypeClass::Release(void)
 
 // FUNCTION: GAMEMD 0x00513A00
 // HouseTypeClass::Release
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool HouseTypeClass::Starts_Veteran(int id) const
+{
+	return id >= 0 && id / 32 < VeteranBuildingBits.Count() && (VeteranBuildingBits[id / 32] & (1u << (id & 31)));
+}
+
+void HouseTypeClass::Detach(AbstractClass const *target, bool all)
+{
+	BASECLASS::Detach(target, all);
+	if (!all || !target) return;
+	Drop.Detach(target);
+	if (target->Fetch_RTTI() == RTTI_UNITTYPE || target->Fetch_RTTI() == RTTI_INFANTRYTYPE)
+		for (int i = StartingUnits.Count() - 1; i >= 0; --i)
+			if (StartingUnits[i] == target) StartingUnits.Delete_Index(i);
+	if (target->Fetch_RTTI() != RTTI_BUILDINGTYPE) return;
+	for (int i = PowerPlants.Count() - 1; i >= 0; --i)
+		if (PowerPlants[i] == target) PowerPlants.Delete_Index(i);
+	const int id = static_cast<BuildingTypeClass const *>(target)->HeapID;
+	if (Starts_Veteran(id)) VeteranBuildingBits[id / 32] &= ~(1u << (id & 31));
+}
+#endif
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+int HouseTypeClass::Menu_Countries(HouseTypeClass *(&items)[16])
+{
+	int count = 0;
+	for (int i = 0; i < HouseTypes.Count() && i < 16; ++i) {
+		auto *type = HouseTypes[i];
+		if (type && type->IsMultiplay && type->ListIndex >= 0 && type->UIName && *type->UIName) items[count++] = type;
+	}
+	std::sort(items, items + count, [](auto *a, auto *b) {
+		return a->ListIndex == b->ListIndex ? a->House < b->House : a->ListIndex < b->ListIndex;
+	});
+	return count;
+}
+
+int HouseTypeClass::Pick_Country(bool ai)
+{
+	struct Entry { int ID; unsigned long long End; } pool[16];
+	unsigned long long total = 0;
+	int count = 0, fallback = -1;
+	for (int i = 0; i < HouseTypes.Count() && i < 16; ++i) {
+		auto *type = HouseTypes[i];
+		if (!type || !type->IsMultiplay) continue;
+		if (fallback < 0) fallback = i;
+		const int weight = ai && type->AIRandomWeight >= 0 ? type->AIRandomWeight : type->RandomWeight;
+		if (weight <= 0) continue;
+		total += weight;
+		pool[count++] = {i, total};
+	}
+	if (!count) return fallback < 0 ? 0 : fallback;
+	unsigned long long pick;
+	if (total <= INT_MAX) {
+		pick = Scen->RandomNumber(0, static_cast<int>(total) - 1);
+	} else {
+		// Avoid overflowing the signed 32-bit ranged generator on large combined weights.
+		const auto limit = ~0ull - (~0ull % total);
+		do {
+			pick = (static_cast<unsigned long long>(static_cast<unsigned>(Scen->RandomNumber())) << 32);
+			pick |= static_cast<unsigned>(Scen->RandomNumber());
+		} while (pick >= limit);
+		pick %= total;
+	}
+	int lo = 0, hi = count - 1;
+	while (lo < hi) {
+		const int mid = (lo + hi) / 2;
+		if (pick < pool[mid].End) hi = mid;
+		else lo = mid + 1;
+	}
+	return pool[lo].ID;
+}
+#endif

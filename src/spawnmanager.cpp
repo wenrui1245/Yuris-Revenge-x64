@@ -137,7 +137,12 @@ SpawnManagerClass::~SpawnManagerClass(void)
 }
 
 // FUNCTION: GAMEMD 0x006B7100
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void SpawnManagerClass::KillNodes(void) { KillNodes(false); }
+void SpawnManagerClass::KillNodes(bool preserveDocked)
+#else
 void SpawnManagerClass::KillNodes(void)
+#endif
 {
 	int delay = (Owner->Strength > 0 && Owner->IsActive) ? 0 : RegenRate;
 	for (int index = SpawnedNodes.Count() - 1; index >= 0; index--) {
@@ -145,6 +150,9 @@ void SpawnManagerClass::KillNodes(void)
 			continue;
 		}
 		if (SpawnedNodes[index]->Status == SPAWN_IDLE || SpawnedNodes[index]->Status == SPAWN_RELOADING) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (preserveDocked) continue;
+#endif
 			SpawnedNodes[index]->Status = SPAWN_DEAD;
 			SpawnedNodes[index]->Unit->Delete_Me();
 			SpawnedNodes[index]->Unit = 0;
@@ -186,12 +194,18 @@ void SpawnManagerClass::AI()
 				break;
 			}
 			if (SpawnedNodes[i]->IsSpawnMissile == 1) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					auto *carrier = As_Foot(Owner);
+					if (carrier && carrier->Locomotion &&
+						(carrier->Locomotion->Is_Moving() || carrier->Locomotion->Is_Moving_Now())) break;
+#else
 				if (((FootClass *)Owner)->Locomotion.operator->()->Is_Moving()) {
 					break;
 				}
 				if (((FootClass *)Owner)->Locomotion.operator->()->Is_Moving_Now()) {
 					break;
 				}
+#endif
 			}
 			if (Owner != NULL && (Owner->AbstractFlags & 4) &&
 				As_Foot(Owner)->IsAttackedByLocomotor) {

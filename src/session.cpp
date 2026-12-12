@@ -30,6 +30,9 @@
 #include "queue.h"
 #include "rules.h"
 #include "scenario.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "houstype.h"
+#endif
 #include "special.h"
 #include "wonline.h"
 #include "stringtable.h"
@@ -1089,10 +1092,20 @@ void SessionClass::Read_Scenario_Descriptions(void)
 				name = &block.cFileName[0];
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (stricmp(block.cFileName, "MISSIONSMD.PKT")) {
+#else
 			if (stricmp(name, "MISSIONSMD.PKT")) {
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				INIClass packet;
+				CCFileClass packetFile(block.cFileName);
+				if (packet.Load(packetFile, false)) Add_Missions(Scenarios, packet, name_buffer);
+#else
 				file.Set_Name(name);
 				ini.Load(file, false);
 				Add_Missions(Scenarios, ini, name_buffer);
+#endif
 			}
 		}
 
@@ -1706,7 +1719,11 @@ bool SessionClass::Is_Color_Used(int color) const
 // FUNCTION: GAMEMD 0x0069B670
 int SessionClass::FUN_0069B670(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return HouseTypeClass::Pick_Country(false);
+#else
 	return Scen->RandomNumber(0, 9);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0069B690
@@ -1742,7 +1759,11 @@ void SessionClass::FUN_0069B760(int side, bool random)
 {
 	if (side == -2) {
 		if (random) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Side = HouseTypeClass::Pick_Country(false);
+#else
 			Side = Scen->RandomNumber(0, 9);
+#endif
 		} else {
 			Side = 0;
 		}
@@ -1795,7 +1816,11 @@ void SessionClass::FUN_0069B8C0(void)
 				if (MPGameMode != NULL) {
 					player->Slot.Country = MPGameMode->RandomHumanCountryIndex();
 				} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					player->Slot.Country = HouseTypeClass::Pick_Country(false);
+#else
 					player->Slot.Country = Scen->RandomNumber(0, 9);
+#endif
 				}
 			}
 			if (player->Slot.InitialColor == -2) {
@@ -1817,7 +1842,11 @@ void SessionClass::FUN_0069B8C0(void)
 			if (MPGameMode != NULL) {
 				Session.Options.AISlots.Countries[k] = MPGameMode->RandomAICountryIndex();
 			} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Session.Options.AISlots.Countries[k] = HouseTypeClass::Pick_Country(true);
+#else
 				Session.Options.AISlots.Countries[k] = Session.FUN_0069B670();
+#endif
 			}
 		}
 		if (Session.Options.AISlots.Colors[k] == -2) {

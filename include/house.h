@@ -44,6 +44,11 @@ template<class T> class DynamicVectorClass;
 class TriggerClass;
 class FootClass;
 class FactoryClass;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+class SideClass;
+class InfantryTypeClass;
+class BuildingTypeClass;
+#endif
 class HouseTypeClass;
 class ObjectClass;
 class AnimClass;
@@ -215,6 +220,11 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		bool Side2TechInfiltrated;
 		bool Side1TechInfiltrated;
 		bool Side0TechInfiltrated;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		unsigned PermanentPlans;
+		unsigned StolenTechs;
+		TypeList<unsigned> ReversedTypes;
+#endif
 		bool BarracksInfiltrated;
 		bool WarFactoryInfiltrated;
 
@@ -238,6 +248,11 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 
 		StorageClass Tiberium;
 		int Credits;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		BuildingClass *StorageSpace;
+		BuildingClass *StorageSupply;
+		int StorageRefineries;
+#endif
 		int Capacity;
 		StorageClass Weed;
 
@@ -279,6 +294,12 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		FactoryClass * Primary_Unused2;
 		FactoryClass * Primary_Unused3;
 		FactoryClass * Primary_ForDefenses;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A reservation belongs to the order, not the building used to exit it.
+		FactoryClass * AIProduction[5];
+		FactoryClass ** AI_Production_Slot(RTTIType type, bool naval);
+		void Release_AI_Production(FactoryClass const * order);
+#endif
 
 		unsigned char AircraftType_53D0;
 		unsigned char InfantryType_53D1;
@@ -540,6 +561,20 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 
 		int Owned_Team_Count(TeamTypeClass const * teamtype) const;
 		bool Can_Create_Team(TeamTypeClass const * teamtype);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		DiffType AI_Difficulty() const;
+		int AI_Rule_Value(DynamicVectorClass<int> const & values) const;
+		SideClass const *Side_Defaults() const;
+		InfantryTypeClass const *Default_Crew() const;
+		InfantryTypeClass const *Default_Engineer() const;
+		InfantryTypeClass const *Default_Technician() const;
+		InfantryTypeClass const *Default_Disguise() const;
+		int Survivor_Divisor() const;
+		int Base_Defense_Count() const;
+		TypeList<BuildingTypeClass const *> const &Base_Defenses() const;
+		BuildingTypeClass const *Choose_Power_Plant() const;
+		int Check_Build_Options(ObjectTypeClass const *type, bool forced, bool include_in_progress, bool check_ai) const;
+#endif
 
 		WaypointPathClass * Ensure_Path(PathType path);
 		void Place_Waypoint(Coord const & coord);
@@ -559,6 +594,9 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		void Production_Status_Changed(void) {IsRecalcNeeded = true;}
 
 		int Can_Build(ObjectTypeClass const * type, bool illegal, bool nofactory) const;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool Has_Building_Prerequisite(int type) const;
+#endif
 		FactoryClass * Factory_Producing_This(ObjectTypeClass const * object) const;
 
 		TechnoTypeClass const * Suggest_New_Object(RTTIType objectype, bool kennel=false) const;

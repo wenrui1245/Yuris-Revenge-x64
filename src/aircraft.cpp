@@ -177,12 +177,22 @@ void AircraftClass::Init(void)
 		SecondaryFacing.Set(PrimaryFacing.Current());
 		Set_Height_AGL(Class->GetFlightLevel());
 		Ammo = (Class->InitialAmmo == -1) ? Class->MaxAmmo : Class->InitialAmmo;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A fresh aircraft can spawn directly on a dock without RADIO_IM_IN.
+		ReloadTimer.Stop();
+#endif
 		EstimatedHealth = Strength = Class->MaxStrength;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		IsCloakable = Class->IsCloakable;
+#endif
 	}
 
 	if (House != NULL) {
 		House->Tracking_Add(this);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class && House) AresFactories::Promote(*this, *Class);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00414080
@@ -460,7 +470,12 @@ void AircraftClass::AI(void)
 	}
 
 	if (TarCom != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto *slot = TarCom->In_Air() ? Get_Class_Weapon_Data(What_Weapon_Should_I_Use(TarCom)) : nullptr;
+		if (TarCom->In_Air() && !(slot && slot->Weapon && slot->Weapon->Bullet && slot->Weapon->Bullet->IsAntiAircraft)) {
+#else
 		if (TarCom->In_Air()) {
+#endif
 			Assign_Target(NULL);
 		} else if (TarCom->Is_Techno() && !House->CanOverpower(TarCom) && ((TechnoClass *)TarCom)->Cloak == CLOAKED && !((TechnoClass *)TarCom)->Is_Sensed_By_House(House)) {
 			Assign_Target(NULL);
@@ -534,9 +549,16 @@ void AircraftClass::AI(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Cargo.Is_Something_Attached() && Class->IsCarryall) {
+		// Copy only the angle. Assignment would replace the passenger's rotation speed.
+		Cargo.Attached_Object()->PrimaryFacing.Set(SecondaryFacing.Current());
+		Cargo.Attached_Object()->SecondaryFacing.Set(SecondaryFacing.Current());
+#else
 	if (Cargo.Is_Something_Attached() && Class->IsCarryall) {
 		Cargo.Attached_Object()->PrimaryFacing = SecondaryFacing;
 		Cargo.Attached_Object()->SecondaryFacing = SecondaryFacing;
+#endif
 		Cargo.Attached_Object()->PositionCoord = PositionCoord;
 	}
 }
@@ -627,11 +649,20 @@ int AircraftClass::Do_MISSION_UNLOAD(void)
 						Map.AddContentAt(&PositionCell, this);
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (unit->IsInTransport) {
+							Cargo.Attach(unit);
+						} else {
+							unit->Transporter = nullptr;
+							if (Team && !unit->Team) Team->AddMember(unit, false);
+						}
+#else
 						if (!unit->IsInTransport) {
 							if (unit->Team != NULL) {
 								Team->AddMember(unit, false);
 							}
 						}
+#endif
 
 						if (!Cargo.Is_Something_Attached()) {
 							Enter_Idle_Mode();
@@ -779,6 +810,9 @@ int AircraftClass::Exit_Object(TechnoClass * unit, Cell)
 		if (unit->Can_Enter_Cell(&Map[cell]) == MOVE_OK) break;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (face == FACING_COUNT) return false;
+#endif
 	if (unit->Unlimbo(PositionCoord, DirType(_toface[face]).As_Dir256())) {
 		unit->QueueMission(MISSION_MOVE, false);
 		unit->Assign_Destination(&Map[cell]);
@@ -808,11 +842,24 @@ int AircraftClass::Paradrop_Cargo(void)
 		CellClass * cell = &Map[drop];
 
 		if (passenger->Can_Enter_Cell(cell) == MOVE_OK) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Coord sub = passenger->RTTI == RTTI_INFANTRY ? cell->Closest_Free_Spot(drop, false, false, false) : cell->Center_Coord();
+#else
 			Coord sub = cell->Closest_Free_Spot(drop, false, false, false);
+#endif
 			if (sub != COORD_NONE) {
 				drop.X = sub.X;
 				drop.Y = sub.Y;
 				if (passenger->Paradrop(drop)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (passenger->InOpenToppedTransport) ExitedOpenTopped(passenger);
+				passenger->Transporter = nullptr;
+				passenger->IsInTransport = false;
+				if (FUN_0065AD30(0) == passenger) {
+					Transmit_Message(RADIO_UNTETHER, passenger);
+					Transmit_Message(RADIO_OVER_OUT, passenger);
+				}
+#endif
 					VocClass::PlayAt(Rule->ChuteSound, PositionCoord);
 					passenger->LastAdjacencyCell = Map[drop].Center_Coord().As_Cell();
 					if (Team != NULL) {
@@ -1018,6 +1065,9 @@ void AircraftClass::Drop_Off_Cargo(void)
 	DebugString("Do_MISSION_MOVE_Carryall - LAND - Dropping off cargo\n");
 
 	FootClass * unit = Cargo.Detach_Object();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!unit) return;
+#endif
 
 	Coord coord = PositionCoord;
 	coord.Z = Map.Get_Height_GL(coord);
@@ -1032,10 +1082,23 @@ void AircraftClass::Drop_Off_Cargo(void)
 	unit->Locomotion = ILocomotionPtr(unit->TClass->Locomotor);
 	unit->Locomotion->Link_To_Object(unit);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	TeamClass *previousTeam = unit->Team;
+	if (!unit->Unlimbo(coord, SecondaryFacing.Current().As_Dir256())) {
+		unit->IsOnBridge = false;
+		Cargo.Attach(unit);
+	} else {
+		unit->IsInTransport = false;
+		unit->Transporter = nullptr;
+		unit->Assign_Destination(nullptr, true);
+		unit->QueueMission(MISSION_GUARD, false);
+		if (previousTeam && !unit->Team) previousTeam->AddMember(unit, false);
+#else
 	if (!unit->Unlimbo(coord)) {
 		Cargo.Attach(unit);
 	} else {
 		unit->IsInTransport = false;
+#endif
 		unit->vt_entry_48C(0, 0, 0, 0);
 		unit->UpdateSight(0, 0, 0, 0, 0);
 		Map.RevealArea3(PositionCoord, unit->LastSightRange - 3, unit->LastSightRange + 3, false);
@@ -1547,7 +1610,11 @@ ActionType AircraftClass::What_Action(ObjectClass const * target, bool disallow_
 
 	if (House->Is_Player_Control() && action == ACTION_SELECT && target->RTTI == RTTI_BUILDING) {
 		BuildingClass * building = (BuildingClass *)target;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Class->Dock.Is_In_List(building->Class)) {
+#else
 		if (building->Class->IsCanUnitRepair) {
+#endif
 			if (Class->Dock.Is_In_List(building->Class) && building->HasFreeLink(this) && !building->Cargo.Is_Something_Attached() && ((AircraftClass *)this)->Transmit_Message(RADIO_CAN_LOAD, building) == RADIO_ROGER) {
 				action = ACTION_ENTER;
 			} else {
@@ -1729,10 +1796,18 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 
 				case FIRE_OK:
 					IsToSpendAmmo = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					for (burst = 0; TarCom && burst < Get_Class_Weapon_Data(What_Weapon_Should_I_Use(TarCom))->Weapon->Burst; burst++) {
+#else
 					for (burst = 0; burst < Get_Class_Weapon_Data(What_Weapon_Should_I_Use(TarCom))->Weapon->Burst; burst++) {
+#endif
 						Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (TarCom) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+#else
 					Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+#endif
 					if (Is_Strafe()) {
 						Status = STRAFE_SHOT2;
 						IsLockedStraight = true;
@@ -1792,7 +1867,11 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 
 				case FIRE_OK:
 					Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (TarCom) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+#else
 					Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+#endif
 					if (Ammo) {
 						Status = Rule->IsCurleyShuffle ? PICK_ATTACK_LOCATION : FIRE_AT_TARGET;
 					} else {
@@ -1839,7 +1918,11 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 			}
 
 			Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (TarCom) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+#else
 			Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+#endif
 			Assign_Destination(TarCom, true);
 			Status = STRAFE_SHOT3;
 			return(Get_Class_Weapon_Data(0)->Weapon->ROF);
@@ -1869,7 +1952,11 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 			}
 
 			Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (TarCom) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+#else
 			Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+#endif
 			Assign_Destination(TarCom, true);
 			Status = STRAFE_SHOT4;
 			return(Get_Class_Weapon_Data(0)->Weapon->ROF);
@@ -1899,7 +1986,11 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 			}
 
 			Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (TarCom) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+#else
 			Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+#endif
 			Assign_Destination(TarCom, true);
 			Status = STRAFE_LAST_SHOT;
 			return(Get_Class_Weapon_Data(0)->Weapon->ROF);
@@ -1916,7 +2007,11 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 				case FIRE_RANGE:
 				case FIRE_CLOAKED:
 					Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (TarCom) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+#else
 					Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+#endif
 					Status = FLY_TO_POSITION;
 					return((Get_Class_Weapon_Data(0)->Weapon->Range + 4 * CELL_LEPTON_W) / Class->MaxSpeed);
 
@@ -2383,6 +2478,9 @@ int AircraftClass::Do_MISSION_ENTER(void)
 								Drop_Off_Cargo();
 								Mark(MARK_DOWN);
 							} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								Cargo.Attach(static_cast<FootClass *>(cargo));
+#endif
 								Assign_Destination(Good_LZ());
 							}
 							QueueMission(MISSION_MOVE, false);

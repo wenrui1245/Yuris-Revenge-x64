@@ -26,6 +26,10 @@ class AircraftTypeClass : public TechnoTypeClass
 		bool IsFlyBy;
 		bool IsFlyBack;
 		bool IsAirportBound;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		double ReloadRate;
+		int Dock_Reload_Delay() const;
+#endif
 		bool IsFighter;
 
 		AircraftTypeClass(NoInitClass const & x);

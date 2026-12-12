@@ -99,6 +99,9 @@ CoordStruct STDMETHODCALLTYPE TunnelLocomotionClass::Destination(void)
 void STDMETHODCALLTYPE TunnelLocomotionClass::Move_To(CoordStruct to)
 {
 	if (!LinkedTo->IsUnderEMP() && !LinkedTo->IsParalyzed() && !LinkedTo->IsBeingWarpedOut() && !LinkedTo->IsWarpingIn()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Coord(to) == COORD_NONE) { Stop_Moving(); return; }
+#endif
 		Coord coord = to;
 		DestinationCoord = LinkedTo->Class_Of()->Coord_Fixup(to);
 		if (coord != COORD_NONE && LinkedTo->HeightAGL < 0) {
@@ -127,8 +130,14 @@ void STDMETHODCALLTYPE TunnelLocomotionClass::Stop_Moving(void)
 			DestinationCoord = COORD_NONE;
 			break;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		case STATE_PRE_DIG_IN:
+			State = STATE_IDLE;
+			DestinationCoord = COORD_NONE;
+#else
 		case STATE_PRE_DIG_IN:
 			DestinationCoord = COORD_NONE;
+#endif
 			break;
 
 		case STATE_DIGGING: {
@@ -309,6 +318,11 @@ void TunnelLocomotionClass::ProcessDugIn(void)
 // FUNCTION: GAMEMD 0x00729580
 void TunnelLocomotionClass::ProcessDigging(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DestinationCoord == COORD_NONE) {
+		DestinationCoord = LinkedTo->PositionCoord;
+	}
+#endif
 	Coord coord = LinkedTo->PositionCoord;
 	if (Point2D(DestinationCoord.X, DestinationCoord.Y).Distance_To(Point2D(coord.X, coord.Y)) < 20) {
 		coord = DestinationCoord;

@@ -409,7 +409,11 @@ void EventClass::Execute(void)
 		case ARCHIVE:
 			techno = Data.NavCom.Whom.As_Techno();
 			Planning_Clear_Techno(techno, NULL);
-			if (techno && techno->IsActive) {
+			if (techno && techno->IsActive
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				&& (techno->CurrentMission != MISSION_DECONSTRUCTION || techno->ArchiveTarget != NULL)
+#endif
+			) {
 				techno->ArchiveTarget = Data.NavCom.Where.As_Abstract();
 			}
 			break;

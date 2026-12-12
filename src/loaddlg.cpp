@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/dialog_data.h"
+#include "saveformat.h"
 #endif
 #include "loaddlg.h"
 #include "campaign.h"
@@ -860,7 +861,11 @@ bool LoadOptionsClass::Read_File(FileEntryClass * fdata, WIN32_FIND_DATAA * ff)
 			return(false);
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!SaveFormat::Accepts(savever.Get_Version(), savever.Get_Internal_Version())) {
+#else
 		if (savever.Get_Internal_Version() != ExpectedGameVersion) {
+#endif
 			wcscpy(fdata->Descr, savever.Get_Scenario_Description());
 			fdata->Old = true;
 		} else {

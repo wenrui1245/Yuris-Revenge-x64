@@ -286,7 +286,11 @@ void BombListClass::FUN_00438E60(void)
 // FUNCTION: GAMEMD 0x00438E70
 void BombListClass::Plant(TechnoClass * source, ObjectClass * target)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (source != NULL) {
+#else
 	if (source != NULL && source->Fetch_RTTI() == RTTI_INFANTRY) {
+#endif
 		if (target != NULL && target->AttachedBomb == NULL) {
 			BombClass * bomb = new BombClass;
 			bomb->OwnerHouse = source->Owner_HouseClass();

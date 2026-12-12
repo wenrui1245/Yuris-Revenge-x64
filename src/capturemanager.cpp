@@ -284,8 +284,16 @@ void CaptureManagerClass::FreeAll(void)
 }
 
 // FUNCTION: GAMEMD 0x00472160
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "foot.h"
+#include "parasite.h"
+#endif
 void CaptureManagerClass::DrawLinks(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Owner || (Owner->Is_Foot() && static_cast<FootClass *>(Owner)->ParasiteImUsing &&
+		static_cast<FootClass *>(Owner)->ParasiteImUsing->Victim)) return;
+#endif
 	bool ownerSelected = false;
 	if (Owner->IsSelected) {
 		ownerSelected = true;
@@ -409,6 +417,12 @@ void CaptureManagerClass::DecideUnitFate(TechnoClass * techno)
 	if (techno->House != Owner->House) {
 		changed = true;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (techno->RTTI == RTTI_BUILDING) {
+		techno->QueueMission(MISSION_GUARD, false);
+		return;
+	}
+#endif
 	if (techno->House->IsHuman) {
 		return;
 	}
@@ -475,6 +489,10 @@ void CaptureManagerClass::DecideUnitFate(TechnoClass * techno)
 // FUNCTION: GAMEMD 0x00472640
 bool CaptureManagerClass::NeedsToDrawLinks(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Owner || (Owner->Is_Foot() && static_cast<FootClass *>(Owner)->ParasiteImUsing &&
+		static_cast<FootClass *>(Owner)->ParasiteImUsing->Victim)) return false;
+#endif
 	if (Owner->IsSelected) {
 		return true;
 	}

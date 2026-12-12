@@ -61,6 +61,9 @@ class SpawnManagerClass : public AbstractClass
 		virtual void AI(void) override;
 
 		void KillNodes(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void KillNodes(bool preserveDocked);
+#endif
 		bool UpdateTarget(void);
 		void UnlinkPointer(AbstractClass * ptr);
 		void SetTarget(AbstractClass * target);

@@ -590,6 +590,9 @@ bool CellClass::Is_Clear_To_Build(SpeedType speed, BuildingTypeClass *what, Hous
 			owner = Houses[Owner];
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (what && what->IsGate && owner == who && OverlayTypes[Overlay]->IsWall) return true;
+#endif
 		if (Overlay == 2 || Overlay == 0) {
 			if (what != 0) {
 				if (what->ToOverlay != 0 && what->ToOverlay->HeapID == Overlay && OverlayData >= 0x10 || what == Rule->WallTower || what == Rule->GDIGateOne || what == Rule->GDIGateTwo) {
@@ -1572,7 +1575,12 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 			Draw_Shape(*LogicalSurface, *TerrainDrawer, tibshape, OverlayData, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_GROUND, NORMAL_LIGHT);
 		}
 	} else if (otype->IsWall) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto *owner = Owner >= 0 && Owner < Houses.Count() ? Houses[Owner] : nullptr;
+		Draw_Shape(*LogicalSurface, *ColorSchemes[owner ? owner->Scheme : 0]->Converter, shape, OverlayData, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_90DEG, Brightness);
+#else
 		Draw_Shape(*LogicalSurface, *ColorSchemes[PlayerPtr->Scheme]->Converter, shape, OverlayData, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_90DEG, Brightness);
+#endif
 	} else if (otype->HeapID == OVERLAY_VEINS) {
 		if (Ramp != RAMP_NONE) {
 			Draw_Shape(*LogicalSurface, *TerrainDrawer, shape, OverlayData, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_GROUND, TileBrightness, 0, SlopeZShapes[Ramp - 1], 0, Point2D(30, -2));
@@ -3064,10 +3072,12 @@ HRESULT STDMETHODCALLTYPE CellClass::Load(IStream * stream)
 		Swizzle_Pointer(&RadSite);
 		Swizzle_Pointer(&Rubble);
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		if (Overlay == 0xb3 || Overlay == 0xf2) {
 			Overlay = OVERLAY_NONE;
 			OverlayData = 0;
 		}
+#endif
 
 		result = S_OK;
 	}

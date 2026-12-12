@@ -8,6 +8,10 @@
 #include "globals.h"
 #include "geometry.h"
 #include "tiberium.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_ore.h"
+#include "warhead.h"
+#endif
 #include "_map.h"
 #include "animtype.h"
 #include "astar.h"
@@ -71,6 +75,12 @@ TiberiumClass::TiberiumClass(char const * ininame) :
 	GrowthDelay(0),
 	CreditValue(0),
 	Power(0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ContactDamage(-1),
+	ContactWarhead(nullptr),
+	HealFrames(0),
+	HealStep(-1), HealIStep(-1), HealUStep(-1),
+#endif
 	Color(0),
 	Debris(),
 	Overlay(NULL),
@@ -143,6 +153,19 @@ bool TiberiumClass::Read_INI(CCINIClass & ini)
 		GrowthPercentage = ini.Get_Float(IniName, "GrowthPercentage", GrowthPercentage);
 		CreditValue = ini.Get_Int(IniName, "Value", CreditValue);
 		Power = ini.Get_Int(IniName, "Power", Power);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ContactDamage = ini.Get_Int(IniName, "Damage", ContactDamage);
+		char name[128];
+		if (ini.Is_Present(IniName, "Warhead")) {
+			ini.Get_String(IniName, "Warhead", "", name, sizeof(name));
+			ContactWarhead = WarheadTypeClass::From_Name(name);
+		}
+		if (ini.Is_Present(IniName, "Heal.Delay"))
+			HealFrames = AresOre::Frames(ini.Get_Float(IniName, "Heal.Delay", 0.0));
+		HealStep = ini.Get_Int(IniName, "Heal.Step", HealStep);
+		HealIStep = ini.Get_Int(IniName, "Heal.IStep", HealIStep);
+		HealUStep = ini.Get_Int(IniName, "Heal.UStep", HealUStep);
+#endif
 		Color = ini.Get_Scheme_Index(IniName, "Color", Color);
 		Debris = TGet_TypeList<AnimTypeClass>(ini, IniName, "Debris", Debris);
 
@@ -184,10 +207,23 @@ bool TiberiumClass::Process(CCINIClass & ini)
 {
 	char buffer[24];
 	int count = ini.Entry_Count("Tiberiums");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A map can override an existing resource without redeclaring the registry.
+	if (!count) {
+		for (int i = 0; i < Tiberiums.Count(); ++i) {
+			auto *resource = Tiberiums[i];
+			if (resource && ini.Is_Present(resource->Name())) resource->Read_INI(ini);
+		}
+		return true;
+	}
+#endif
 	for (int i = 0; i < count; i++) {
 		char const * index = ini.Get_Entry("Tiberiums", i);
 		if (ini.Get_String("Tiberiums", index, "", buffer, sizeof(buffer)) > 0) {
 			int tibindex = atoi(index);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (tibindex < 0) continue;
+#endif
 			TiberiumClass * tib;
 			if (tibindex < Tiberiums.Count()) {
 				tib = Tiberiums[tibindex];
@@ -208,6 +244,14 @@ void TiberiumClass::Compute_CRC(CRCEngine & crc) const
 	crc(GrowthDelay);
 	crc(CreditValue);
 	crc(Power);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(ContactDamage);
+	if (ContactWarhead) crc(ContactWarhead->Name());
+	crc(HealFrames);
+	crc(HealStep);
+	crc(HealIStep);
+	crc(HealUStep);
+#endif
 	crc(Color);
 	crc(FrameCount);
 	crc(Variety);
@@ -233,6 +277,9 @@ HRESULT STDMETHODCALLTYPE TiberiumClass::Load(IStream * stream)
 		new (this) TiberiumClass(NoInitClass());
 
 		Swizzle_Pointer(&Overlay);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&ContactWarhead);
+#endif
 
 		Debris.Load(stream);
 		for (int i = 0; i < Debris.Count(); i++) {
@@ -283,6 +330,9 @@ void TiberiumClass::Detach(AbstractClass const * target, bool all)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (ContactWarhead == target) ContactWarhead = nullptr;
+#endif
 	if (Overlay == target) {
 		Overlay = NULL;
 	}

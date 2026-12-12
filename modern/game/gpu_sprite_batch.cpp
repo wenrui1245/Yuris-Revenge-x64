@@ -18,6 +18,7 @@
 #include "xsurface.h"
 #include "dsurface.h"
 #include "game/gpu_effect_line.h"
+#include "game/gpu_gradient_line.h"
 #include "_surface.h"
 
 #include <d3d11.h>
@@ -589,7 +590,7 @@ bool Is_Color_Mask(SceneRasterMode mode)
 bool Is_Integer_Primitive(SceneRasterMode mode)
 {
     return mode == SceneRasterMode::MaskedLine || mode == SceneRasterMode::ParametricLine ||
-        mode == SceneRasterMode::MidpointEllipse;
+        mode == SceneRasterMode::MidpointEllipse || mode == SceneRasterMode::PingPongGradient;
 }
 
 unsigned Row_Index(const SpriteRasterCommand& command, unsigned y)
@@ -644,6 +645,10 @@ template<class ReadAlpha>
 void Replay_Integer_Line(const SpriteRasterCommand& command, const SpriteRasterRow& slope,
     unsigned short* pixels, int pitch, ReadAlpha readAlpha, unsigned short* copy = nullptr, int copyPitch = 0)
 {
+    if (command.mode == SceneRasterMode::PingPongGradient) {
+        Replay_Gradient_Line(command, slope, pixels, pitch, copy, copyPitch);
+        return;
+    }
     if (command.mode == SceneRasterMode::MidpointEllipse) {
         const int cx = command.baseZ, cy = int(command.shadeOffset);
         const int rx = slope.firstColumn, ry = slope.pixelCount;
@@ -2317,6 +2322,32 @@ bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& en
             auto* a = lit ? Blit_Wrap_A_Buffer(Alpha_Row(alpha, ab.Width, y - bounds.Y) + (multiply ? 0 : x0)) : nullptr;
             batch.pending.push_back({c, &dest, nullptr, 0, z, zb.Width, a, ab.Width});
         }
+        append.committed = true;
+        return true;
+    } catch (const std::bad_alloc&) {
+        batch.pending.resize(pendingBefore);
+        return false;
+    }
+}
+
+bool Try_Queue_Gradient_Line(Surface& dest, const Point2D& start, const Point2D& end,
+    unsigned from, unsigned to, float& step, float& position)
+{
+    if (!Can_Queue_Primitive(&dest) || start.X > end.X || !dest.Get_Rect().Is_Point_Within(start) ||
+        !dest.Get_Rect().Is_Point_Within(end) || !std::isfinite(step) || !(position >= 0 && position <= 1) ||
+        (step && !std::isnormal(step)) || (position && !std::isnormal(position)) ||
+        dest.Get_Width() > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
+        dest.Get_Height() > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
+        DSurface::RedLeft != 3 || DSurface::RedRight != 11 || DSurface::GreenLeft != 2 ||
+        DSurface::GreenRight != 5 || DSurface::BlueLeft != 3 || DSurface::BlueRight != 0) return false;
+    BatchAppend append;
+    const auto pendingBefore = batch.pending.size();
+    try {
+        Build_Gradient_Line(start, end, from, to, step, position, append.firstRow,
+            [&](const SpriteRasterCommand& c, const SpriteRasterRow& slope, bool first) {
+                if (first) batch.rows.push_back(slope);
+                batch.pending.push_back({c, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
+            });
         append.committed = true;
         return true;
     } catch (const std::bad_alloc&) {

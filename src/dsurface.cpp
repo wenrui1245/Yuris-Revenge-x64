@@ -2655,6 +2655,11 @@ bool DSurface::Draw_Ping_Pong_Gradient_Line(Rect const & cliprect, Point2D const
 
 #if defined(YR_X64_DX11)
 		const Rect affected = Effect_Line_Bounds(start, end);
+		if ((!LockCount || (LockCount == 1 && YR::Display::PrimitiveBatchScope::Covers(this))) &&
+			YR::Display::Try_Queue_Gradient_Line(*const_cast<DSurface *>(this), start, end,
+				(start_color.Get_Red() << 16) | (start_color.Get_Green() << 8) | start_color.Get_Blue(),
+				(end_color.Get_Red() << 16) | (end_color.Get_Green() << 8) | end_color.Get_Blue(),
+				gradient_step, gradient_position)) return true;
 		YR::Display::SpriteAccessScope access(nullptr, affected, this, &affected);
 #endif
 		void * buffer = Lock(start);

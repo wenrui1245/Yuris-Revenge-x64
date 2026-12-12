@@ -68,6 +68,7 @@ static const uint MaskedLineMode = 21u;
 static const uint HudImageMode = 22u;
 static const uint ParametricLineMode = 0x300u;
 static const uint MidpointEllipseMode = 0x301u;
+static const uint PingPongGradientMode = 0x307u;
 
 struct Row {
     uint rleOffset;
@@ -167,6 +168,30 @@ void DrawIntegerLine(Command command, uint row, uint firstX, uint end, uint scan
         if (v != 0u) left = max(left, x + (v * major - remainder + minor - 1u) / minor);
         if (v + 1u < uint(command.height))
             right = min(right, x + ((v + 1u) * major - remainder + minor - 1u) / minor);
+    }
+    if (command.mode == PingPongGradientMode) {
+        if (left >= right) return;
+        precise float phase = asfloat(command.shadeOffset);
+        precise float rate = asfloat(slope.depthOffset);
+        if (onZero) rate = -rate;
+        const float3 a = float3((command.tint >> uint3(16, 8, 0)) & 255u);
+        const float3 b = float3((uint(slope.baseZ) >> uint3(16, 8, 0)) & 255u);
+        // At most one block prefix, shared by every covered column of the span.
+        const uint skip = steep ? v : left - x;
+        const uint count = skip + right - left;
+        for (uint i = 0u; i < count; ++i) {
+            if (i >= skip) {
+                precise float3 rgb = a * (1.0f - phase) + b * phase;
+                const uint offset = scanline + left + i - skip;
+                colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | PackLine565(int3(clamp(rgb, 0.0f, 255.0f)));
+            }
+            phase += rate;
+            if ((phase < 0.0f && rate < 0.0f) || (phase > 1.0f && rate > 0.0f)) {
+                phase = saturate(phase);
+                rate = -rate;
+            }
+        }
+        return;
     }
     for (uint column = left; column < right; ++column) {
         const uint step = steep ? v : column - x;
@@ -310,7 +335,7 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
         const bool depthLine = command.mode == DepthGlowLineMode || command.mode == DepthShadedLineMode ||
             command.mode == TrailLineMode || command.mode == RgbMultiplyingLineMode;
         if (command.mode == MaskedLineMode || command.mode == ParametricLineMode ||
-            command.mode == MidpointEllipseMode || depthLine) {
+            command.mode == MidpointEllipseMode || command.mode == PingPongGradientMode || depthLine) {
             if (depthLine) DrawDepthLine(command, row, firstX, end, scanline);
             else if (command.mode == MidpointEllipseMode) DrawEllipse(command, row, max(x, firstX), end, scanline);
             else DrawIntegerLine(command, row, firstX, end, scanline);
@@ -482,6 +507,7 @@ static_assert(static_cast<unsigned>(SceneRasterMode::DepthGlowLine) == 0x302);
 static_assert(static_cast<unsigned>(SceneRasterMode::DepthShadedLine) == 0x303);
 static_assert(static_cast<unsigned>(SceneRasterMode::TrailLine) == 0x305);
 static_assert(static_cast<unsigned>(SceneRasterMode::RgbMultiplyingLine) == 0x306);
+static_assert(static_cast<unsigned>(SceneRasterMode::PingPongGradient) == 0x307);
 static_assert(static_cast<unsigned>(SceneRasterMode::Radar) == 0x403);
 static_assert(MaskedLineFlags::Steep == 1 && MaskedLineFlags::Up == 2 && MaskedLineFlags::OnZero == 4);
 static_assert(sizeof(SpriteRasterRow) == 28);
@@ -911,7 +937,8 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA)
     for (const auto& command : input.commands) {
         const bool depthLine = Is_Depth_Line(command.mode);
         const bool ellipse = command.mode == SceneRasterMode::MidpointEllipse;
-        const bool line = command.mode == SceneRasterMode::MaskedLine || command.mode == SceneRasterMode::ParametricLine;
+        const bool gradient = command.mode == SceneRasterMode::PingPongGradient;
+        const bool line = gradient || command.mode == SceneRasterMode::MaskedLine || command.mode == SceneRasterMode::ParametricLine;
         if (command.x < 0 || command.y < 0 || command.width <= 0 || command.height <= 0
             || static_cast<unsigned>(command.x) >= input.width
             || static_cast<unsigned>(command.y) >= input.height
@@ -957,8 +984,11 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA)
             const unsigned last = (steps - 1) * slope.firstColumn + command.baseZ;
             if ((command.mode == SceneRasterMode::MaskedLine && !planes.color && input.alpha.empty()) ||
                 command.voxelSlot != SpriteRasterCommand::NoVoxel ||
-                command.depthWrite || command.tint > 0xffffu || command.shadeOffset > 0xffffu ||
-                command.paletteOffset > (command.mode == SceneRasterMode::MaskedLine ? 7u : 3u) || slope.rleOffset || slope.rleSize ||
+                command.depthWrite || slope.rleOffset || slope.rleSize ||
+                (gradient ? (steps > 32 || command.tint > 0xffffffu || unsigned(slope.baseZ) > 0xffffffu ||
+                    command.shadeOffset > 0x3f800000u || slope.depthOffset >= 0x7f800000u)
+                    : (command.tint > 0xffffu || command.shadeOffset > 0xffffu)) ||
+                command.paletteOffset > (command.mode == SceneRasterMode::ParametricLine ? 3u : 7u) ||
                 slope.pixelCount > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || slope.firstColumn > slope.pixelCount ||
                 static_cast<unsigned>(command.baseZ) >= slope.pixelCount ||
                 last - (levels - 1) * slope.pixelCount >= slope.pixelCount) return false;

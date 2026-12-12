@@ -217,6 +217,8 @@ bool Try_Queue_Masked_Line(Surface& dest, const Point2D& start, const Point2D& e
 bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& end, int clipY,
     int startDepth, int endDepth, bool writeDepth, SceneRasterMode mode, unsigned tint,
     unsigned parameter = 0, float intensity = 0.0f);
+bool Try_Queue_Gradient_Line(Surface& dest, const Point2D& start, const Point2D& end,
+    unsigned from, unsigned to, float& step, float& position);
 bool Try_Queue_Ellipse(Surface& dest, const Point2D& center, int rx, int ry,
     const Rect& clip, unsigned short color);
 bool Try_Queue_Glyph(Surface& dest, int x, int y, int width, int height,

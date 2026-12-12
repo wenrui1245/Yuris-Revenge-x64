@@ -596,6 +596,49 @@ bool Check_Multiply(ID3D11Device& device, ID3D11DeviceContext& context, DSurface
     });
 }
 
+bool Check_Gradient(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& target, Surface& visible)
+{
+    RGBClass from(236, 12, 251), to(4, 254, 7);
+    float expectedStep = 0, expectedPosition = 0;
+    const auto draw = [&] {
+        float rate = 0.075f, p = 0.3125f;
+        const Rect clip(4, 4, 259, 128);
+        const auto edge = [&](Point2D a, Point2D b) {
+            return target.Draw_Ping_Pong_Gradient_Line(clip, a, b, from, to, rate, p);
+        };
+        if (!edge({-9, 12}, {239, 91}) || !edge({239, 91}, {254, 8}) ||
+            !edge({254, 8}, {0, 124}) || !edge({0, 124}, {-9, 12}) || !edge({4, 4}, {4, 4})) return false;
+        if (batch.frameActive) {
+            if (!Check(rate == expectedStep && p == expectedPosition, "gradient phase changed")) return false;
+        } else {
+            expectedStep = rate;
+            expectedPosition = p;
+        }
+        rate = -0.125f;
+        p = 1.0f;
+        return edge({258, 92}, {0, 92}) && edge({5, 1}, {5, 127}) && edge({91, 99}, {91, 11});
+    };
+    Pixels expected, actual, blank;
+    blank.fill(Background);
+    Clear_Batch();
+    batch.frameActive = false;
+    if (!target.Fill_Rect(Area, Background) || !DepthBuffer->Fill(Z) || !AlphaBuffer->Fill(0) ||
+        !draw() || !Read(target, expected) || !target.Fill_Rect(Area, Background)) return false;
+    batch.frameActive = true;
+    if (!draw() || !Check(batch.rows.size() == 8 && batch.bytes.empty(), "gradient submitted pixel data")) return false;
+    {
+        SpriteLockScope inspect(&target);
+        if (!Read(target, actual) || !Check(actual == blank, "gradient changed CPU base")) return false;
+        SpriteCopyScope copy(&visible, Area, &target, Area);
+        if (!copy.Copy_Visible_Base()) return false;
+        copy.Commit();
+    }
+    if (!Render(device, context, visible, expected) || !Read(visible, actual) ||
+        !Check(actual == expected, "published gradient mismatch")) return false;
+    Flush_Sprite_Batch();
+    return Read(target, actual) && Check(actual == expected, "pending gradient mismatch");
+}
+
 bool Check_Ellipses(Surface& target, Surface& reference)
 {
     Pixels expected, actual;
@@ -756,6 +799,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
         Check_Effects(*target) && Check_Glow(device, context, *target, *visible) &&
         Check_Shaded(device, context, *target, *visible) && Check_Antialias(device, context, *target, *visible) &&
         Check_Trail(device, context, *target, *visible) && Check_Multiply(device, context, *target, *visible) &&
+        Check_Gradient(device, context, *target, *visible) &&
         Check_Panned_Alpha(*target) && Check_Masked_Copies(*target, *reference) &&
         Sweep(*target, *reference) && Check_Ellipses(*target, *reference);
     batch.frameActive = false;

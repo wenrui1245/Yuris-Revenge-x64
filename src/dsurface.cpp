@@ -18,6 +18,7 @@
 #include <math.h>
 #if defined(YR_X64_DX11)
 #include "display/game_display.h"
+#include "display/gpu_surface_trace.h"
 #include "game/gpu_shroud.h"
 #include "game/gpu_sprite_batch.h"
 #endif
@@ -129,6 +130,9 @@ bool Blit_Scaled_Hicolor(Surface & dest, const Rect & dest_clip, const Rect & de
 	}
 	const bool dest_unlocked = dest.Unlock();
 	const bool source_unlocked = source.Unlock();
+#if defined(YR_X64_DX11)
+	if (auto* work = YR::Display::surfaceWork) work->scale.Add(target.Width, target.Height);
+#endif
 	return dest_unlocked && source_unlocked;
 }
 
@@ -1193,6 +1197,9 @@ bool DSurface::Fill_Rect_Trans(Rect const & xcliprect, const RGBClass & color, u
 		}
 	}
 
+#if defined(YR_X64_DX11)
+	if (auto* work = YR::Display::surfaceWork) work->blend.Add(cliprect.Width, cliprect.Height);
+#endif
 	Unlock();
 	return(true);
 }

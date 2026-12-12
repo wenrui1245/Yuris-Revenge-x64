@@ -283,6 +283,9 @@ bool Check_Local_Blit(DSurface& target)
     batch.frameActive = false;
     if (!target.Fill_Rect(Area, Background)) return false;
     batch.frameActive = true;
+    SurfaceWork measured;
+    struct EndMeasurement { ~EndMeasurement() { surfaceWork = nullptr; } } cleanup;
+    surfaceWork = &measured;
     if (!target.Fill_Rect({256, 100, 4, 4}, Ink) || !target.Fill_Rect({8, 6, 4, 2}, Ink)
         || !target.Fill_Rect({10, 6, 1, 1}, 0) || !target.Fill_Rect({6, 6, 1, 1}, Z)
         || batch.pending.size() != 4) return false;
@@ -305,7 +308,11 @@ bool Check_Local_Blit(DSurface& target)
     const bool ok = batch.pending.empty() && held[100 * Width + 256] == Ink &&
         target.Fill_Rect({15, 7, 2, 1}, Ink) && held[7 * Width + 16] == Ink && batch.pending.empty();
     target.Unlock();
-    return Check(ok, "ordinary lock or nested fill failed to materialize");
+    measured.Report();
+    return Check(ok, "ordinary lock or nested fill failed to materialize") &&
+        Check(measured.scale.calls == 1 && measured.scale.pixels == 32 &&
+            measured.blit.calls == 1 && measured.blit.pixels == 1 && measured.lock.calls == 1 &&
+            measured.fill.calls == 1 && measured.fill.pixels == 2, "unexpected software path count");
 }
 
 bool Draw_Masked(Surface& target)

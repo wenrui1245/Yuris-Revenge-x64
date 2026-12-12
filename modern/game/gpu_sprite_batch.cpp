@@ -13,6 +13,7 @@
 #include "game/gpu_sidebar_hud.h"
 #include "display/game_display.h"
 #include "display/gpu_path_trace.h"
+#include "display/gpu_surface_trace.h"
 #include "display/device_recovery.h"
 #include "display/dx11_presenter.h"
 #include "spotlight_brighten.h"
@@ -1725,6 +1726,11 @@ SpriteFrameScope::SpriteFrameScope(bool eligible)
     }
     // A full tactical rebuild replaces both software copies of last frame.
     Clear_Batch();
+    if (Gpu_Path_Output()) {
+        static thread_local SurfaceWork counters;
+        counters = {};
+        surfaceWork = &counters;
+    }
     batch.frameActive = true;
     active = true;
 }
@@ -1736,6 +1742,10 @@ SpriteFrameScope::~SpriteFrameScope()
     if (sidebarCopy.pending) Materialize_Sidebar_Copy();
     batch.frameActive = false;
     if (mutex) ReleaseMutex(mutex);
+    if (surfaceWork) {
+        surfaceWork->Report();
+        surfaceWork = nullptr;
+    }
 }
 
 SpriteLockScope::SpriteLockScope(const Surface* first, const Surface* second)
@@ -1871,6 +1881,7 @@ static bool Copy_Visible_Rows(Surface* dest, const Rect& destRect, const Surface
         source->Unlock();
     }
     dest->Unlock();
+    if (in && surfaceWork) surfaceWork->visibleCopy.Add(destRect.Width, destRect.Height);
     return in != nullptr;
 }
 
@@ -2155,7 +2166,9 @@ static bool Requires_Access(const Surface* surface)
 
 void Flush_Before_Surface_Access(const Surface* surface)
 {
-    if (Requires_Access(surface)) Materialize(surface, nullptr, "DSurface.Lock");
+    if (!Requires_Access(surface)) return;
+    if (surfaceWork) ++surfaceWork->lock.calls;
+    Materialize(surface, nullptr, "DSurface.Lock");
 }
 
 void* Lock_Sprite_Pixel(const Surface& surface, const Point2D& point)

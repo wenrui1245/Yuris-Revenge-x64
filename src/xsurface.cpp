@@ -12,6 +12,7 @@
 
 #if defined(YR_X64_DX11)
 #include "game/gpu_sprite_batch.h"
+#include "display/gpu_surface_trace.h"
 #endif
 #ifdef YR_MODERN_BUILD
 #include "raster_rows.h"
@@ -608,6 +609,9 @@ bool XSurface::Fill_Rect(Rect const & cliprect, Rect const & fillrect, int color
 #endif
 	void * buffer = Lock(crect.Top_Left());
 	if (buffer != NULL) {
+#if defined(YR_X64_DX11)
+		if (auto* work = YR::Display::surfaceWork) work->fill.Add(width, height);
+#endif
 		if (Bytes_Per_Pixel() == 1) {
 			for (int y = 0; y < crect.Height; y++) {
 				memset(buffer, color, crect.Width);

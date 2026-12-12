@@ -13,6 +13,7 @@
 #include "rlerle.h"
 #include "display/dx11_sprite_raster.h"
 #include "display/gpu_path_trace.h"
+#include "display/gpu_surface_trace.h"
 #include "game/gpu_sprite_batch.h"
 #include "game/gpu_shroud.h"
 #include <typeinfo>
@@ -239,6 +240,9 @@ bool Bit_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 		}
 	}
 
+#if defined(YR_X64_DX11)
+	if (auto* work = YR::Display::surfaceWork) work->blit.Add(drect.Width, drect.Height);
+#endif
 	dest.Unlock();
 	source.Unlock();
 

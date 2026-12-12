@@ -13,10 +13,7 @@ struct GpuReplayAccess {
     int x = 0, y = 0, width = 0, height = 0;
 };
 
-// Opt-in event log. A single fprintf keeps game and paint thread events intact.
-// Count commands at the operation itself, including work between presentations.
-inline void Trace_Gpu_Path(const char* operation, const char* reason, std::size_t commands = 0,
-    std::size_t pixels = 0, long result = 0, const GpuReplayAccess* access = nullptr) noexcept
+inline FILE* Gpu_Path_Output() noexcept
 {
     static const auto stream = [] {
         wchar_t path[1024]{};
@@ -26,7 +23,15 @@ inline void Trace_Gpu_Path(const char* operation, const char* reason, std::size_
             std::fputs("operation,reason,commands,pixels,hresult,caller,x,y,width,height,caller_rvas\n", file);
         return std::unique_ptr<FILE, decltype(&std::fclose)>{file, &std::fclose};
     }();
-    if (stream) {
+    return stream.get();
+}
+
+// Opt-in event log. A single fprintf keeps game and paint thread events intact.
+// Count commands at the operation itself, including work between presentations.
+inline void Trace_Gpu_Path(const char* operation, const char* reason, std::size_t commands = 0,
+    std::size_t pixels = 0, long result = 0, const GpuReplayAccess* access = nullptr) noexcept
+{
+    if (auto* stream = Gpu_Path_Output()) {
         if (access) {
             // Only a traced published replay unwinds the stack. Limit the
             // diagnostic to 12 frames so a PDB can locate an indirect Lock.
@@ -40,14 +45,14 @@ inline void Trace_Gpu_Path(const char* operation, const char* reason, std::size_
                 if (rva > UINT32_MAX) continue;
                 used += std::snprintf(offsets + used, sizeof(offsets) - used, "%08x ", unsigned(rva));
             }
-            std::fprintf(stream.get(), "%s,%s,%zu,%zu,%08lx,%s,%d,%d,%d,%d,%s\n", operation, reason,
+            std::fprintf(stream, "%s,%s,%zu,%zu,%08lx,%s,%d,%d,%d,%d,%s\n", operation, reason,
                 commands, pixels, static_cast<unsigned long>(result), access->caller,
                 access->x, access->y, access->width, access->height, offsets);
         } else {
-            std::fprintf(stream.get(), "%s,%s,%zu,%zu,%08lx,,,,,,\n", operation, reason, commands, pixels,
+            std::fprintf(stream, "%s,%s,%zu,%zu,%08lx,,,,,,\n", operation, reason, commands, pixels,
                 static_cast<unsigned long>(result));
         }
-        std::fflush(stream.get());
+        std::fflush(stream);
     }
 }
 

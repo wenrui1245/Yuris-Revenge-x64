@@ -6,6 +6,7 @@
 #include <vector>
 
 #include <d3d11.h>
+#include <d3d11_1.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 
@@ -380,6 +381,11 @@ bool IsValidSceneRect(const ScenePlaneRect& rect, UINT width, UINT height)
         && rect.top <= rect.bottom && rect.bottom <= height;
 }
 
+UINT SceneArea(ScenePlaneRect rect)
+{
+    return (rect.right - rect.left) * (rect.bottom - rect.top);
+}
+
 struct ScenePlane {
     ComPtr<ID3D11Texture2D> texture;
     ComPtr<ID3D11ShaderResourceView> view;
@@ -407,9 +413,14 @@ struct ScenePlane {
         ComPtr<ID3D11Texture2D> next;
         ComPtr<ID3D11ShaderResourceView> srv;
         ComPtr<ID3D11RenderTargetView> rtv;
-        if (FAILED(device.CreateTexture2D(&desc, nullptr, &next))
-            || FAILED(device.CreateShaderResourceView(next.Get(), nullptr, &srv))
-            || (clearable && FAILED(device.CreateRenderTargetView(next.Get(), nullptr, &rtv)))) return false;
+        if (FAILED(device.CreateTexture2D(&desc, nullptr, &next))) {
+            // Clearing is optional. Keep the original upload-only texture path.
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            if (!clearable || FAILED(device.CreateTexture2D(&desc, nullptr, &next))) return false;
+            clearable = false;
+        }
+        if (FAILED(device.CreateShaderResourceView(next.Get(), nullptr, &srv))) return false;
+        if (clearable) device.CreateRenderTargetView(next.Get(), nullptr, &rtv);
         texture = std::move(next);
         view = std::move(srv);
         target = std::move(rtv);
@@ -431,6 +442,47 @@ struct ScenePlane {
             nativeSceneUploadCheck((rect.right - rect.left) * (rect.bottom - rect.top) * sizeof(unsigned short));
         }
 #endif
+    }
+
+    void RestoreColor(ID3D11DeviceContext& context, ID3D11DeviceContext1* clearContext,
+        const NativeScenePlanes& planes, ScenePlaneRect damage)
+    {
+        const auto pitch = static_cast<UINT>(planes.pitch);
+        const auto world = planes.world;
+        // Only inspect a full scene or world transfer. A tactical redraw is not evidence
+        // of a blank TileSurface: CPU draws and previous terrain can survive.
+        const bool full = SceneArea(damage) == width * height;
+        const bool wholeWorld = damage.left == world.left && damage.top == world.top
+            && damage.right == world.right && damage.bottom == world.bottom;
+        if (target && (full || (clearContext && wholeWorld)) && SceneArea(world) > width * height / 2) {
+            const auto* first = static_cast<const std::byte*>(planes.color)
+                + std::size_t(world.top) * pitch + world.left * sizeof(unsigned short);
+            const auto bytes = (world.right - world.left) * sizeof(unsigned short);
+            bool solid = !std::memcmp(first, first + sizeof(unsigned short), bytes - sizeof(unsigned short));
+            for (UINT y = 1; solid && y < world.bottom - world.top; ++y) {
+                solid = !std::memcmp(first, first + std::size_t(y) * pitch, bytes);
+            }
+            if (solid) {
+                unsigned short pixel;
+                std::memcpy(&pixel, first, sizeof(pixel));
+                const float color[4]{static_cast<float>(pixel)};
+                if (!full) {
+                    // Preserve resident pixels around a world-only change.
+                    const D3D11_RECT box{LONG(world.left), LONG(world.top), LONG(world.right), LONG(world.bottom)};
+                    clearContext->ClearView(target.Get(), color, &box, 1);
+                    return;
+                }
+                context.ClearRenderTargetView(target.Get(), color);
+                // Outside the world, preserve the exact visible surface with
+                // at most four disjoint strips (empty boxes don't issue calls).
+                Upload(context, planes.color, pitch, {0, 0, width, world.top});
+                Upload(context, planes.color, pitch, {0, world.bottom, width, height});
+                Upload(context, planes.color, pitch, {0, world.top, world.left, world.bottom});
+                Upload(context, planes.color, pitch, {world.right, world.top, width, world.bottom});
+                return;
+            }
+        }
+        Upload(context, planes.color, pitch, damage);
     }
 };
 
@@ -617,6 +669,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
     if (planes.color) {
         if (!input.pixels.empty() || !input.alpha.empty() || planes.depth.size() != count
             || (planes.depthContent && !IsValidSceneRect(*planes.depthContent, input.width, input.height))
+            || !IsValidSceneRect(planes.world, input.width, input.height)
             || (planes.alphaSource ? !planes.alpha.empty() : planes.alpha.size() != count)
             || planes.pitch < input.width * sizeof(unsigned short)
             || planes.pitch > (std::numeric_limits<UINT>::max)()) return false;
@@ -626,6 +679,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
                 || !IsValidSceneRect(changes.depth, input.width, input.height)
                 || !IsValidSceneRect(changes.alpha, input.width, input.height))) return false;
     } else if (planes.pitch || !planes.depth.empty() || !planes.alpha.empty() || planes.alphaSource || planes.depthContent
+        || !IsValidSceneRect(planes.world, 0, 0)
         || input.pixels.size() != count || (!input.alpha.empty() && input.alpha.size() != count)) return false;
     if (!FitsBuffer(input.commands) || !FitsBuffer(input.rows)
         || !FitsBuffer(input.bytes) || !FitsBuffer(input.tables)
@@ -743,6 +797,7 @@ void Set_Native_Scene_Plane_Checks(void (*upload)(unsigned bytes) noexcept, bool
 
 struct Dx11SpriteRaster::State {
     ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext1> clearContext;
     ComPtr<ID3D11ComputeShader> shader;
     ComPtr<ID3D11ComputeShader> warpShader;
     ComPtr<ID3D11UnorderedAccessView> warpOutput;
@@ -774,7 +829,7 @@ struct Dx11SpriteRaster::State {
     ComPtr<ID3D11ShaderResourceView> sceneView;
     UINT colorCapacity = 0;
 
-    bool Initialize(ID3D11Device& owner)
+    bool Initialize(ID3D11Device& owner, ID3D11DeviceContext& context)
     {
         if (!CreateSpriteShader(owner, "Rasterize", shader.GetAddressOf())) return false;
 
@@ -783,6 +838,9 @@ struct Dx11SpriteRaster::State {
         constantDesc.Usage = D3D11_USAGE_DEFAULT;
         constantDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (FAILED(owner.CreateBuffer(&constantDesc, nullptr, constants.GetAddressOf()))) return false;
+        D3D11_FEATURE_DATA_D3D11_OPTIONS options{};
+        if (SUCCEEDED(owner.CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &options, sizeof(options))) &&
+            options.ClearView) context.QueryInterface(IID_PPV_ARGS(&clearContext));
         device = &owner;
         return true;
     }
@@ -895,7 +953,7 @@ struct Dx11SpriteRaster::State {
             // Invalidate before replacing any member. A failed resize can leave
             // a mix of texture sizes, and the retry may reuse successful allocations.
             nativeSceneRevision = 0;
-            if (!baseColor.Ensure(*device.Get(), input.width, input.height)
+            if (!baseColor.Ensure(*device.Get(), input.width, input.height, true)
                 || !baseDepth.Ensure(*device.Get(), input.width, input.height, true)
                 || (!external && !baseAlpha.Ensure(*device.Get(), input.width, input.height))) return false;
         }
@@ -907,14 +965,14 @@ struct Dx11SpriteRaster::State {
             && changes.previousRevision == nativeSceneRevision;
         const ScenePlaneRect full{0, 0, input.width, input.height};
         const UINT stride = input.width * sizeof(unsigned short);
-        baseColor.Upload(context, planes.color, static_cast<UINT>(planes.pitch), incremental ? changes.color : full);
+        baseColor.RestoreColor(context, clearContext.Get(), planes, incremental ? changes.color : full);
         auto depth = incremental ? changes.depth : full;
-        if (planes.depthContent) {
-            const auto area = [](ScenePlaneRect r) { return (r.right - r.left) * (r.bottom - r.top); };
+        if (baseDepth.target && planes.depthContent) {
             const auto content = *planes.depthContent;
             // A clear also removes old occluders. Restore every surviving sample,
             // not just the damage, and keep small incremental edits on the old path.
-            if (area(content) < area(depth) && (!area(content) || area(depth) - area(content) >= area(full) / 2)) {
+            const auto pixels = SceneArea(content);
+            if (pixels < SceneArea(depth) && (!pixels || SceneArea(depth) - pixels >= SceneArea(full) / 2)) {
                 constexpr float farZ[4]{65535.0f};
                 context.ClearRenderTargetView(baseDepth.target.Get(), farZ);
                 depth = content;
@@ -979,7 +1037,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
 
     if (!state || state->device.Get() != &device) {
         std::unique_ptr<State> next(new (std::nothrow) State);
-        if (!next || !next->Initialize(device)) return nullptr;
+        if (!next || !next->Initialize(device, context)) return nullptr;
         state = std::move(next);
     }
     auto& batch = *state;

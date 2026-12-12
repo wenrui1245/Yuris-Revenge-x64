@@ -10,6 +10,7 @@
 #include "../dx11_sprite_raster.h"
 
 #include <d3d11.h>
+#include <d3d11_1.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -41,7 +42,7 @@ constexpr auto tables = [] {
     return table;
 }();
 
-std::array<unsigned, 3> uploads{};
+std::array<unsigned, 6> uploads{};
 unsigned uploadCount = 0;
 unsigned allocationCount = 0;
 unsigned allocationLimit = 3;
@@ -146,7 +147,7 @@ int CheckPixels(Device& owner, ID3D11ShaderResourceView& view, const Scene& scen
     int result = 0;
     for (unsigned i = 0; i < scene.depth.size(); ++i) {
         auto expected = scene.PackedBase(i);
-        if (i == sprite && scene.depth[i] > SpriteZ) {
+        if (scene.command.mode == SceneRasterMode::LitSprite && i == sprite && scene.depth[i] > SpriteZ) {
             expected = (expected & 0xffff0000u) | (scene.alpha[i] == 17 ? Lit : Unlit);
         }
         if (actual[i] == expected) continue;
@@ -170,6 +171,87 @@ int CheckRender(Dx11SpriteRaster& raster, Device& owner, const Scene& scene,
         return Fail(stage, "unexpected plane upload counts or byte sizes");
     }
     return CheckPixels(owner, *view, scene, stage);
+}
+
+int CheckColorClear(Device& owner)
+{
+    Dx11SpriteRaster raster;
+    Scene scene(19, 11, 0x3520);
+    constexpr ScenePlaneRect world{1, 1, 18, 10};
+    constexpr ScenePlaneRect last{17, 9, 18, 10};
+    const auto full = scene.PlaneBytes();
+    std::fill(scene.depth.begin(), scene.depth.end(), 0xffffu);
+    for (unsigned y = world.top; y < world.bottom; ++y) {
+        std::fill_n(scene.color.data() + y * scene.stride + world.left, world.right - world.left, 0x39e7);
+    }
+    auto input = scene.Native({1});
+    input.planes.depthContent = ScenePlaneRect{};
+    input.planes.world = world;
+    if (CheckRender(raster, owner, scene, input, {38, 38, 18, 18, full}, "uniform world with four borders")) return 1;
+    --scene.command.x;
+    scene.color[9 * scene.stride + 17] = 0x0777;
+    input.planes.changes = {2, 1, last};
+    if (CheckRender(raster, owner, scene, input, {2}, "one RGB565 edit over a GPU fill")) return 1;
+    input.planes.changes = {4, 3};
+    if (CheckRender(raster, owner, scene, input, {full, full}, "mixed last row after a missed revision")) return 1;
+    for (unsigned y = world.top; y < world.bottom; ++y) {
+        std::fill_n(scene.color.data() + y * scene.stride + world.left, world.right - world.left, 0xf81f);
+    }
+    input.planes.changes = {5, 4, world};
+    ComPtr<ID3D11DeviceContext1> extended;
+    D3D11_FEATURE_DATA_D3D11_OPTIONS options{};
+    const bool canClearRect = SUCCEEDED(owner.device->CheckFeatureSupport(
+        D3D11_FEATURE_D3D11_OPTIONS, &options, sizeof(options))) && options.ClearView && SUCCEEDED(owner.context.As(&extended));
+    if (CheckRender(raster, owner, scene, input,
+        canClearRect ? std::initializer_list<unsigned>{} : std::initializer_list<unsigned>{306},
+        "world-only fill preserves resident borders")) return 1;
+    std::fill(scene.color.begin(), scene.color.end(), 0);
+    input.planes.world = {0, 0, scene.width, scene.height};
+    input.planes.changes = {6, 5, input.planes.world};
+    if (CheckRender(raster, owner, scene, input, {}, "black world after mixed frame")) return 1;
+    input.planes.world.bottom++;
+    uploadCount = 0;
+    if (raster.Render(*owner.device.Get(), *owner.context.Get(), input) || uploadCount)
+        return Fail("invalid world", "accepted or modified a plane");
+    return 0;
+}
+
+int CheckTerrainExtra(Device& owner)
+{
+    Dx11SpriteRaster raster;
+    Scene scene(19, 11, 0);
+    constexpr ScenePlaneRect full{0, 0, 19, 11}, patch{17, 9, 19, 10};
+    constexpr std::array extraBytes{0x01010001u, 0x04030201u};
+    constexpr std::array extraRows{SpriteRasterRow{0, 4, 4, 300, 0, 0, 4}};
+    std::fill(scene.color.begin(), scene.color.end(), 0x1234);
+    std::fill(scene.depth.begin(), scene.depth.end(), 0xffffu);
+    scene.alpha[9 * 19 + 15] = scene.alpha[0] = 17;
+    scene.depth[9 * 19 + 17] = 302;
+    scene.depth[9 * 19 + 18] = 304;
+    scene.command = {15, 9, 4, 1, 0, 0, 256, 300, 0, SceneRasterMode::TerrainExtraDepth};
+    auto input = scene.Native({1});
+    input.rows = extraRows;
+    input.bytes = extraBytes;
+    input.planes.world = full;
+    input.planes.depthContent = patch;
+    // The transparent second index leaves both planes alone. The third
+    // sample is behind the CPU occluder, the fourth wins at equal depth.
+    auto expected = scene;
+    expected.color[9 * scene.stride + 15] = Lit;
+    expected.color[9 * scene.stride + 18] = Unlit;
+    expected.depth[9 * 19 + 15] = 301;
+    if (CheckRender(raster, owner, expected, input, {4, scene.PlaneBytes()}, "extra TMP crossing a bin")) return 1;
+    scene.command.x = scene.command.y = 0;
+    scene.depth[9 * 19 + 17] = scene.depth[9 * 19 + 18] = 0xffffu;
+    input.planes.changes = {2, 1, {}, patch};
+    input.planes.depthContent = ScenePlaneRect{};
+    expected = scene;
+    expected.color[0] = Lit;
+    expected.color[2] = expected.color[3] = Unlit;
+    expected.depth[0] = 301;
+    expected.depth[2] = 303;
+    expected.depth[3] = 304;
+    return CheckRender(raster, owner, expected, input, {}, "scrolled extra TMP after Z clear");
 }
 
 int CheckDepthClear(Device& owner)
@@ -282,7 +364,7 @@ int CheckPublication(Device& owner)
         published.changes.revision = ++revision;
         const SpriteRasterInput input{w, h, {}, {}, published.commands, published.rows, published.bytes,
             published.tables, {}, {color, std::size_t(dest->Stride()), published.depth, published.alpha,
-                published.changes, nullptr, published.depthContent}};
+                published.changes, nullptr, published.depthContent, published.World_Rect()}};
         const int result = CheckRender(raster, owner, scene, input, expected, stage);
         dest->Unlock();
         published.changes = {0, revision};
@@ -309,7 +391,15 @@ int CheckPublication(Device& owner)
     const auto pixel = replay[scene.command.y * (dest->Stride() / 2) + scene.command.x];
     dest->Unlock();
     if (pixel != Unlit || !published.commands.empty()) return Fail("replay", "used live depth");
-    return check("republish after replay", {full, full, full});
+    if (check("republish after replay", {full, full, full})) return 1;
+    Clear_Batch();
+    batch.frameActive = false;
+    if (!source->Fill_Rect(visible, 0)) return Fail("publication", "blank source");
+    std::fill(scene.color.begin(), scene.color.end(), 0);
+    if (check("clear RGB565 beneath spark", {w * 2})) return 1;
+    if (!source->Put_Pixel({w - 1, h - 1}, 0x1234)) return Fail("publication", "last color write");
+    scene.color[(h - 1) * scene.stride + w - 1] = 0x1234;
+    return check("packed RGB565 mismatch on last pixel", {2});
 }
 #endif
 
@@ -319,7 +409,7 @@ int CheckPlanes(Device& owner, D3D_DRIVER_TYPE driver)
 #ifdef YR_MODERN_BUILD
     if (CheckPublication(owner)) return 1;
 #endif
-    if (CheckDepthClear(owner)) return 1;
+    if (CheckDepthClear(owner) || CheckColorClear(owner) || CheckTerrainExtra(owner)) return 1;
     Dx11SpriteRaster raster;
     Scene scene(19, 11, 0x4120);
     const auto full = scene.PlaneBytes();

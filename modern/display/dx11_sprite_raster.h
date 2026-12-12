@@ -142,6 +142,9 @@ struct NativeScenePlanes {
     // Optional bound on all non-0xffff samples in the complete depth snapshot.
     // Unlike damage this describes the current scene even after missed frames.
     std::optional<ScenePlaneRect> depthContent{};
+    // Candidate for a uniform RGB565 fill on a full upload. The borrowed
+    // pixels are authoritative, including writes made after publication.
+    ScenePlaneRect world{};
 };
 
 struct SpriteRasterInput {

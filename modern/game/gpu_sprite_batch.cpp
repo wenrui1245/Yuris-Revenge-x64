@@ -171,6 +171,12 @@ struct PublishedScene {
     std::vector<unsigned short> alpha;
     std::vector<unsigned short> fallback;
     std::vector<std::shared_ptr<const OwnedVoxelProjection>> voxels;
+
+    ScenePlaneRect World_Rect() const
+    {
+        const auto& r = mapped.Is_Valid() ? mapped : worldCopy;
+        return {unsigned(r.X), unsigned(r.Y), unsigned(r.X + r.Width), unsigned(r.Y + r.Height)};
+    }
 };
 
 // Scene capture and the tactical software surfaces belong to the game thread.
@@ -1220,16 +1226,32 @@ SpriteCopyScope::~SpriteCopyScope()
     copyScope = parent;
 }
 
-static bool Copy_Visible_Rows(Surface* dest, const Rect& destRect, const Surface* source, const Rect& sourceRect)
+static bool Copy_Visible_Rows(Surface* dest, const Rect& destRect, const Surface* source, const Rect& sourceRect,
+    bool world = false)
 {
     auto* out = static_cast<unsigned short*>(dest->Lock(destRect.Top_Left()));
     if (!out) return false;
     const auto* in = static_cast<const unsigned short*>(source->Lock(sourceRect.Top_Left()));
     if (in) {
         const int fromPitch = source->Stride() / 2, toPitch = dest->Stride() / 2;
+        const bool packed = fromPitch == destRect.Width && toPitch == destRect.Width;
         for (int y = 0; y < destRect.Height; ++y) {
-            Replace_Span(out + y * toPitch, in + y * fromPitch, destRect.Width,
-                destRect.X, destRect.Y + y, published.changes.color);
+            int x = 0;
+            if (world) {
+                // One vectorized mismatch can skip any number of complete
+                // packed rows. Never compare padding or a neighboring panel.
+                const auto* first = in + std::size_t(y) * fromPitch;
+                const auto count = std::size_t(destRect.Width) * (packed ? destRect.Height - y : 1);
+                const auto equal = std::size_t(std::mismatch(first, first + count, out + std::size_t(y) * toPitch).first - first);
+                if (equal == count) {
+                    if (packed) break;
+                    continue;
+                }
+                if (packed) y += static_cast<int>(equal / destRect.Width);
+                x = static_cast<int>(packed ? equal % destRect.Width : equal);
+            }
+            Replace_Span(out + y * toPitch + x, in + y * fromPitch + x, destRect.Width - x,
+                destRect.X + x, destRect.Y + y, published.changes.color);
         }
         source->Unlock();
     }
@@ -1242,7 +1264,7 @@ bool SpriteCopyScope::Copy_Visible_Base()
     if (!tracksCopies || dest != VisibleSurface || source != CompositeSurface ||
         dest->Bytes_Per_Pixel() != 2 || source->Bytes_Per_Pixel() != 2 ||
         dest->Is_Direct_Draw() || source->Is_Direct_Draw()) return false;
-    trackedColor = Copy_Visible_Rows(dest, destRect, source, sourceRect);
+    trackedColor = Copy_Visible_Rows(dest, destRect, source, sourceRect, true);
     return trackedColor;
 }
 
@@ -1334,7 +1356,7 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
             {projections.data(), published.voxels.size()},
             {frame.pixels, frame.pitch, published.depth,
                 mask ? std::span<const unsigned short>{} : std::span<const unsigned short>(published.alpha), changes, mask,
-                published.depthContent}};
+                published.depthContent, published.World_Rect()}};
         result = presenter.Submit_Sprite_Scene(input);
         if (result == S_OK) changes = {0, revision};
     } else {

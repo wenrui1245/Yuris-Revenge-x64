@@ -6,8 +6,11 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
-#include <vector>
+#include <list>
+#include <new>
+#include <utility>
 
 namespace YR::Display {
 namespace {
@@ -16,7 +19,27 @@ using Microsoft::WRL::ComPtr;
 
 constexpr unsigned paletteSize = 32 * 256;
 constexpr unsigned normalsSize = 256;
+constexpr unsigned lightingBytes = normalsSize + paletteSize;
 constexpr unsigned maxRawBytes = 32 * 1024 * 1024;
+static_assert(maxRawBytes <= Dx11VoxelRaster::MaxResidentModelBytes);
+
+constexpr unsigned AlignRawBytes(unsigned bytes)
+{
+    return (bytes + 3u) & ~3u;
+}
+
+using ModelSample = std::array<std::uint32_t, 4>;
+
+ModelSample SampleModel(std::span<const std::uint8_t> bytes)
+{
+    ModelSample sample{};
+    const auto wordBytes = (std::min)(bytes.size(), sizeof(sample[0]));
+    const auto last = bytes.size() - wordBytes;
+    for (unsigned i = 0; i < sample.size(); ++i) {
+        std::memcpy(&sample[i], bytes.data() + last * i / (sample.size() - 1), wordBytes);
+    }
+    return sample;
+}
 
 constexpr char shader[] = R"(
 cbuffer Projection : register(b0) {
@@ -25,15 +48,14 @@ cbuffer Projection : register(b0) {
     uint origin, stepX, stepY, stepZ;
     int startIndex, strideX, strideY;
     uint flags;
-    uint normalShades, palette;
-    uint2 padding;
 };
 
 ByteAddressBuffer packed : register(t0);
+ByteAddressBuffer lightingTables : register(t1);
 RWStructuredBuffer<uint> projected : register(u0);
 
-uint Byte(uint offset) {
-    return (packed.Load(offset & ~3u) >> ((offset & 3u) * 8)) & 255u;
+uint Byte(ByteAddressBuffer data, uint offset) {
+    return (data.Load(offset & ~3u) >> ((offset & 3u) * 8)) & 255u;
 }
 
 uint Word(uint offset) {
@@ -68,19 +90,19 @@ void Project(uint3 dispatch : SV_DispatchThreadID) {
     uint position = origin + x * stepX + y * stepY;
     uint order = lane * zCount + 1;
     while (bytesLeft >= 3 && depthLeft > 0) {
-        uint count = Byte(cursor + (reverse ? 0u : 1u));
+        uint count = Byte(packed, cursor + (reverse ? 0u : 1u));
         uint runBytes = count * 2 + 3;
         if (runBytes > bytesLeft) break;
-        uint skip = Byte(reverse ? cursor - runBytes + 1 : cursor);
+        uint skip = Byte(packed, reverse ? cursor - runBytes + 1 : cursor);
         if (skip + count > depthLeft) break;
         if (!reverse && skip < zCount) position += SkipStep(skip);
 
         for (uint index = 0; index < count; ++index) {
             uint source = reverse ? cursor - (index + 1) * 2 : cursor + 2 + index * 2;
-            uint color = Byte(source);
+            uint color = Byte(packed, source);
             if ((flags & 2u) != 0) {
-                uint shade = min(Byte(normalShades + Byte(source + 1)), 31u);
-                color = Byte(palette + shade * 256 + color);
+                uint shade = min(Byte(lightingTables, Byte(packed, source + 1)), 31u);
+                color = Byte(lightingTables, 256u + shade * 256u + color);
             }
             uint pixel = ((position >> 16) & 65280u) | ((position >> 8) & 255u);
             // One packed atomic preserves the original last writer when columns
@@ -102,10 +124,8 @@ struct Constants {
     std::uint32_t origin, stepX, stepY, stepZ;
     std::int32_t startIndex, strideX, strideY;
     std::uint32_t flags;
-    std::uint32_t normalShades, palette;
-    std::uint32_t padding[2]{};
 };
-static_assert(sizeof(Constants) == 80);
+static_assert(sizeof(Constants) == 64);
 
 bool IsValid(const VoxelProjectionInput& input)
 {
@@ -192,16 +212,29 @@ void Replay_Voxel_Projection(const VoxelProjectionInput& input,
 }
 
 struct Dx11VoxelRaster::State {
+    struct Model {
+        ModelSample sample;
+        unsigned size;
+        std::unique_ptr<const std::uint8_t[]> bytes;
+        ComPtr<ID3D11ShaderResourceView> view;
+    };
+
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11ComputeShader> kernel;
     ComPtr<ID3D11Buffer> constants;
-    ComPtr<ID3D11Buffer> raw;
-    ComPtr<ID3D11ShaderResourceView> rawView;
+    ComPtr<ID3D11Buffer> lightingBuffer;
+    ComPtr<ID3D11ShaderResourceView> lightingView;
     ComPtr<ID3D11UnorderedAccessView> output;
     ComPtr<ID3D11ShaderResourceView> outputView;
-    unsigned rawCapacity = 0;
+    std::list<Model> models; // Most recently dispatched model first.
+    std::array<std::uint8_t, lightingBytes> lightingData{};
+    unsigned modelBytes = 0;
     unsigned outputCapacity = 0;
-    std::vector<std::uint8_t> upload;
+    bool lightingUploaded = false;
+#ifdef YR_DX11_VOXEL_CHECK
+    std::uint64_t modelUploads = 0;
+    std::uint64_t uploadedModelBytes = 0;
+#endif
 
     bool Initialize(ID3D11Device& owner)
     {
@@ -217,32 +250,83 @@ struct Dx11VoxelRaster::State {
         desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (FAILED(owner.CreateBuffer(&desc, nullptr, constants.GetAddressOf()))) return false;
         device = &owner;
-        return true;
+        return MakeRawBuffer(lightingBytes, nullptr, lightingBuffer)
+            && MakeRawView(*lightingBuffer.Get(), lightingBytes, lightingView);
     }
 
-    bool MakeInput(unsigned size)
+    bool MakeRawBuffer(unsigned size, const std::uint8_t* bytes, ComPtr<ID3D11Buffer>& buffer)
     {
-        if (size <= rawCapacity) return true;
-
         D3D11_BUFFER_DESC desc{};
         desc.ByteWidth = size;
-        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.Usage = bytes ? D3D11_USAGE_IMMUTABLE : D3D11_USAGE_DEFAULT;
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
-        ComPtr<ID3D11Buffer> buffer;
-        if (FAILED(device->CreateBuffer(&desc, nullptr, buffer.GetAddressOf()))) return false;
+        const D3D11_SUBRESOURCE_DATA initial{bytes, 0, 0};
+        return SUCCEEDED(device->CreateBuffer(&desc, bytes ? &initial : nullptr, buffer.GetAddressOf()));
+    }
 
-        D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc{};
-        viewDesc.Format = DXGI_FORMAT_R32_TYPELESS;
-        viewDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
-        viewDesc.BufferEx.NumElements = size / 4;
-        viewDesc.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
-        ComPtr<ID3D11ShaderResourceView> view;
-        if (FAILED(device->CreateShaderResourceView(buffer.Get(), &viewDesc, view.GetAddressOf()))) return false;
-        raw = std::move(buffer);
-        rawView = std::move(view);
-        rawCapacity = size;
-        return true;
+    bool MakeRawView(ID3D11Buffer& buffer, unsigned size, ComPtr<ID3D11ShaderResourceView>& view)
+    {
+        D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
+        desc.Format = DXGI_FORMAT_R32_TYPELESS;
+        desc.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
+        desc.BufferEx.NumElements = size / 4;
+        desc.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
+        return SUCCEEDED(device->CreateShaderResourceView(&buffer, &desc, view.GetAddressOf()));
+    }
+
+    ID3D11ShaderResourceView* ModelView(std::span<const std::uint8_t> bytes)
+    {
+        const auto size = static_cast<unsigned>(bytes.size());
+        const auto sample = SampleModel(bytes);
+        // Queue storage can change addresses or be overwritten. Sampled words
+        // narrow the search, then the owned snapshot verifies every byte.
+        const auto match = std::ranges::find_if(models, [&](const Model& model) {
+            return model.size == size && model.sample == sample
+                && std::memcmp(model.bytes.get(), bytes.data(), size) == 0;
+        });
+        if (match != models.end()) {
+            models.splice(models.begin(), models, match);
+            return models.front().view.Get();
+        }
+
+        const auto aligned = AlignRawBytes(size);
+        while (models.size() >= MaxResidentModels || modelBytes + aligned > MaxResidentModelBytes) {
+            modelBytes -= AlignRawBytes(models.back().size);
+            models.pop_back();
+        }
+
+        try {
+            auto snapshot = std::make_unique_for_overwrite<std::uint8_t[]>(aligned);
+            std::memcpy(snapshot.get(), bytes.data(), size);
+            std::fill_n(snapshot.get() + size, aligned - size, 0);
+            ComPtr<ID3D11Buffer> buffer;
+            if (!MakeRawBuffer(aligned, snapshot.get(), buffer)) return nullptr;
+#ifdef YR_DX11_VOXEL_CHECK
+            ++modelUploads;
+            uploadedModelBytes += aligned;
+#endif
+            ComPtr<ID3D11ShaderResourceView> view;
+            if (!MakeRawView(*buffer.Get(), aligned, view)) return nullptr;
+            models.push_front({sample, size, std::move(snapshot), std::move(view)});
+        } catch (const std::bad_alloc&) {
+            return nullptr;
+        }
+        modelBytes += aligned;
+        return models.front().view.Get();
+    }
+
+    void UpdateLighting(ID3D11DeviceContext& context, const VoxelProjectionInput& input)
+    {
+        auto* palette = lightingData.data() + normalsSize;
+        if (lightingUploaded
+            && std::memcmp(lightingData.data(), input.normalShades.data(), normalsSize) == 0
+            && std::memcmp(palette, input.palette.data(), paletteSize) == 0) return;
+
+        std::memcpy(lightingData.data(), input.normalShades.data(), normalsSize);
+        std::memcpy(palette, input.palette.data(), paletteSize);
+        context.UpdateSubresource(lightingBuffer.Get(), 0, nullptr, lightingData.data(), 0, 0);
+        lightingUploaded = true;
     }
 
     bool MakeOutput(unsigned elements)
@@ -279,6 +363,15 @@ struct Dx11VoxelRaster::State {
 Dx11VoxelRaster::Dx11VoxelRaster() = default;
 Dx11VoxelRaster::~Dx11VoxelRaster() = default;
 
+#ifdef YR_DX11_VOXEL_CHECK
+Dx11VoxelRaster::ResidencyStats Dx11VoxelRaster::Get_Residency_Stats() const
+{
+    if (!state) return {};
+    return {static_cast<unsigned>(state->models.size()), state->modelBytes,
+        state->modelUploads, state->uploadedModelBytes};
+}
+#endif
+
 ID3D11ShaderResourceView* Dx11VoxelRaster::Project(ID3D11Device& device,
     ID3D11DeviceContext& context, std::span<const VoxelProjectionInput> projections)
 {
@@ -290,62 +383,46 @@ ID3D11ShaderResourceView* Dx11VoxelRaster::Project(ID3D11Device& device,
     context.GetDevice(contextDevice.GetAddressOf());
     if (contextDevice.Get() != &device) return nullptr;
 
-    if (!state || state->device.Get() != &device) {
+    if (state && state->device.Get() != &device) state.reset();
+    if (!state) {
         auto next = std::make_unique<State>();
         if (!next->Initialize(device)) return nullptr;
         state = std::move(next);
     }
 
-    unsigned bytesRequired = 0;
-    for (const auto& projection : projections) {
-        const unsigned bytes = static_cast<unsigned>(projection.bytes.size());
-        bytesRequired = (std::max)(bytesRequired, (bytes + normalsSize + paletteSize + 3u) & ~3u);
-    }
-    if (!state->MakeInput(bytesRequired)
-        || !state->MakeOutput(static_cast<unsigned>(projections.size()) * Pixels)) return nullptr;
-
-    state->upload.resize(bytesRequired);
+    if (!state->MakeOutput(static_cast<unsigned>(projections.size()) * Pixels)) return nullptr;
     constexpr unsigned clear[4]{};
     context.ClearUnorderedAccessViewUint(state->output.Get(), clear);
     ID3D11Buffer* constants[] = {state->constants.Get()};
-    ID3D11ShaderResourceView* source[] = {state->rawView.Get()};
     ID3D11UnorderedAccessView* output[] = {state->output.Get()};
     context.CSSetShader(state->kernel.Get(), nullptr, 0);
     context.CSSetConstantBuffers(0, 1, constants);
     context.CSSetUnorderedAccessViews(0, 1, output, nullptr);
 
-    for (unsigned slot = 0; slot < projections.size(); ++slot) {
-        const auto& input = projections[slot];
-        auto after = std::ranges::copy(input.bytes, state->upload.begin()).out;
-        const auto bytes = static_cast<unsigned>(input.bytes.size());
-        unsigned dataSize = bytes;
-        if (input.lighting) {
-            after = std::ranges::copy(input.normalShades, after).out;
-            after = std::ranges::copy(input.palette, after).out;
-            dataSize += normalsSize + paletteSize;
-        }
-        const unsigned wordAligned = (dataSize + 3u) & ~3u;
-        std::fill(after, state->upload.begin() + wordAligned, 0);
-        const D3D11_BOX region{0, 0, 0, wordAligned, 1, 1};
-        context.UpdateSubresource(state->raw.Get(), 0, &region, state->upload.data(), 0, 0);
-        const Constants params{input.xCount, input.yCount, input.zCount, bytes,
+    unsigned slot = 0;
+    for (const auto& input : projections) {
+        auto* model = state->ModelView(input.bytes);
+        if (!model) break;
+        if (input.lighting) state->UpdateLighting(context, input);
+        ID3D11ShaderResourceView* sources[] = {model, input.lighting ? state->lightingView.Get() : nullptr};
+        const Constants params{input.xCount, input.yCount, input.zCount, static_cast<unsigned>(input.bytes.size()),
             input.startTable, input.endTable, input.columnData, slot,
             input.origin, input.stepX, input.stepY, input.stepZ,
             input.startIndex, input.strideX, input.strideY,
-            static_cast<unsigned>(input.reverse) | (static_cast<unsigned>(input.lighting) << 1),
-            bytes, bytes + normalsSize};
+            static_cast<unsigned>(input.reverse) | (static_cast<unsigned>(input.lighting) << 1)};
         context.UpdateSubresource(state->constants.Get(), 0, nullptr, &params, 0, 0);
-        context.CSSetShaderResources(0, 1, source);
+        context.CSSetShaderResources(0, 2, sources);
         context.Dispatch((input.xCount * input.yCount + 63u) / 64u, 1, 1);
-        ID3D11ShaderResourceView* empty = nullptr;
-        context.CSSetShaderResources(0, 1, &empty);
+        ID3D11ShaderResourceView* noSources[2]{};
+        context.CSSetShaderResources(0, 2, noSources);
+        ++slot;
     }
     ID3D11UnorderedAccessView* noOutput = nullptr;
     ID3D11Buffer* noConstants = nullptr;
     context.CSSetUnorderedAccessViews(0, 1, &noOutput, nullptr);
     context.CSSetConstantBuffers(0, 1, &noConstants);
     context.CSSetShader(nullptr, nullptr, 0);
-    return state->outputView.Get();
+    return slot == projections.size() ? state->outputView.Get() : nullptr;
 }
 
 } // namespace YR::Display

@@ -210,6 +210,139 @@ bool CheckProjection(ID3D11Device& device, ID3D11DeviceContext& context)
     return !raster.Project(device, context, {&invalid, 1});
 }
 
+bool CheckResidentProjection(Dx11VoxelRaster& raster, ID3D11Device& device, ID3D11DeviceContext& context,
+    std::span<const VoxelProjectionInput> inputs, const char* label)
+{
+    auto* view = raster.Project(device, context, inputs);
+    std::vector<Output> software(inputs.size());
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+        YR::Display::Replay_Voxel_Projection(inputs[i], software[i]);
+    }
+    if (view && Compare(device, context, *view, software)) return true;
+    std::fprintf(stderr, "Model residency projection failed for %s\n", label);
+    return false;
+}
+
+bool CheckResidencyStats(const Dx11VoxelRaster& raster, unsigned models, unsigned bytes,
+    std::uint64_t uploads, std::uint64_t uploadedBytes, const char* label)
+{
+    const auto stats = raster.Get_Residency_Stats();
+    if (stats.models == models && stats.bytes == bytes && stats.uploads == uploads
+        && stats.uploadedBytes == uploadedBytes) return true;
+
+    std::fprintf(stderr, "%s: got %u resident models (%u bytes) and %llu uploads (%llu bytes), "
+        "expected %u (%u bytes) and %llu (%llu bytes)\n", label,
+        stats.models, stats.bytes, static_cast<unsigned long long>(stats.uploads),
+        static_cast<unsigned long long>(stats.uploadedBytes), models, bytes,
+        static_cast<unsigned long long>(uploads), static_cast<unsigned long long>(uploadedBytes));
+    return false;
+}
+
+bool CheckModelReuse(ID3D11Device& device, ID3D11DeviceContext& context, D3D_DRIVER_TYPE driver)
+{
+    constexpr unsigned storedBytes = 1024;
+    Fixture model{1, 1, 1, false, false};
+    model.AddColumn(0, {0, 1, 10, 3, 1});
+    model.data.resize(storedBytes - 1); // Exercise a padded model and a change outside the cache samples.
+    Fixture copy = model;
+    auto plain = model.View();
+    auto lit = copy.View();
+    lit.lighting = true;
+    lit.origin = FixedXY(0x1200, 0x3400);
+
+    std::array<std::uint8_t, 256> normals{};
+    std::array<std::uint8_t, 32 * 256> palette{};
+    normals[3] = 2;
+    palette[2 * 256 + 10] = 90;
+    palette[9 * 256 + 10] = 24;
+    lit.normalShades = normals;
+    lit.palette = palette;
+    auto alternatePalette = palette;
+    alternatePalette[9 * 256 + 10] = 41;
+    auto alternate = lit;
+    alternate.reverse = true;
+    alternate.origin = FixedXY(0x4500, 0x6700);
+    alternate.palette = alternatePalette;
+
+    Dx11VoxelRaster raster;
+    const auto check = [&](const auto& inputs, unsigned uploads, const char* label) {
+        return CheckResidentProjection(raster, device, context, inputs, label)
+            && CheckResidencyStats(raster, uploads, uploads * storedBytes, uploads, uploads * storedBytes, label);
+    };
+    if (!check(std::array{plain, lit}, 1, "identical bytes at distinct addresses")) return false;
+    plain.origin = FixedXY(0x5600, 0x7800);
+    if (!check(std::array{lit, plain}, 1, "later call, transform and slot reorder")) return false;
+
+    palette[2 * 256 + 10] = 117;
+    if (!check(std::array{plain, lit}, 1, "palette changed in place")) return false;
+    normals[3] = 9;
+    if (!check(std::array{alternate, plain, lit, alternate}, 1, "normals changed and lighting interleaved")) return false;
+
+    model.data[plain.columnData + 2] = 63;
+    if (!check(std::array{lit, plain, alternate, plain}, 2, "model changed in place and both versions drawn")) return false;
+    model.data[plain.columnData + 2] = 10;
+    if (!check(std::array{plain, lit}, 2, "original model bytes restored")) return false;
+
+    ComPtr<ID3D11Device> rebuilt;
+    ComPtr<ID3D11DeviceContext> rebuiltContext;
+    const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+    if (FAILED(D3D11CreateDevice(nullptr, driver, nullptr, 0, &level, 1, D3D11_SDK_VERSION,
+            rebuilt.GetAddressOf(), nullptr, rebuiltContext.GetAddressOf()))) {
+        std::fputs("Could not create the replacement D3D11 device\n", stderr);
+        return false;
+    }
+    if (!CheckResidentProjection(raster, *rebuilt.Get(), *rebuiltContext.Get(), std::array{lit, plain}, "replacement device")
+        || !CheckResidencyStats(raster, 1, storedBytes, 1, storedBytes, "replacement device")) return false;
+
+    std::puts("Model reuse: one 1024-byte upload across repeat, transform and lighting changes; "
+        "one new upload for changed bytes and one on the replacement device");
+    return true;
+}
+
+bool CheckModelCountLimit(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    constexpr auto limit = Dx11VoxelRaster::MaxResidentModels;
+    Fixture model{1, 1, 1, false, false};
+    model.AddColumn(0, {0, 1, 1, 0, 1});
+    auto input = model.View();
+    const unsigned aligned = (static_cast<unsigned>(input.bytes.size()) + 3u) & ~3u;
+    std::vector<std::vector<std::uint8_t>> bytes(limit + 1, model.data);
+    std::vector<VoxelProjectionInput> inputs(limit + 1, input);
+    for (unsigned i = 0; i <= limit; ++i) {
+        bytes[i][0] = static_cast<std::uint8_t>(i);
+        bytes[i][input.columnData + 2] = static_cast<std::uint8_t>(i % 251 + 1);
+        inputs[i].bytes = bytes[i];
+    }
+
+    Dx11VoxelRaster raster;
+    const auto slots = std::span{inputs};
+    for (unsigned i = 0; i < limit; i += Dx11VoxelRaster::MaxLayers) {
+        const auto count = (std::min)(limit - i, Dx11VoxelRaster::MaxLayers);
+        if (!CheckResidentProjection(raster, device, context, slots.subspan(i, count), "filling the model cache")) return false;
+    }
+    if (!CheckResidencyStats(raster, limit, limit * aligned, limit, limit * aligned, "model count at capacity")) return false;
+    const std::array reordered{inputs[0], inputs[limit], inputs[0], inputs[1]};
+    if (!CheckResidentProjection(raster, device, context, reordered, "LRU replacement within a batch")) return false;
+    return CheckResidencyStats(raster, limit, limit * aligned, limit + 2, (limit + 2) * aligned, "LRU model count");
+}
+
+bool CheckModelByteLimit(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    constexpr auto aligned = (Dx11VoxelRaster::MaxResidentModelBytes / 3 & ~3u) + 4;
+    Fixture model{1, 1, 1, false, false};
+    model.AddColumn(0, {0, 1, 1, 0, 1});
+    model.data.resize(aligned);
+    const auto input = model.View();
+
+    Dx11VoxelRaster raster;
+    for (const auto color : {1u, 2u, 1u, 3u, 1u, 2u}) {
+        model.data[0] = static_cast<std::uint8_t>(color);
+        model.data[input.columnData + 2] = static_cast<std::uint8_t>(color);
+        if (!CheckResidentProjection(raster, device, context, {&input, 1}, "model byte limit")) return false;
+    }
+    return CheckResidencyStats(raster, 2, 2 * aligned, 4, 4 * aligned, "LRU aligned bytes");
+}
+
 bool CheckScene(ID3D11Device& device, ID3D11DeviceContext& context)
 {
     constexpr unsigned width = 8;
@@ -305,15 +438,20 @@ int main(int argc, char** argv)
     const std::string_view driver = argv[1];
     if (driver != "warp" && driver != "hardware") return 2;
     const bool hardware = driver == "hardware";
+    const auto type = hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-    if (FAILED(D3D11CreateDevice(nullptr, hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP, nullptr,
-            0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
+    if (FAILED(D3D11CreateDevice(nullptr, type, nullptr, 0, &level, 1, D3D11_SDK_VERSION,
+            device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
         return hardware ? 77 : 1;
     }
     if (!CheckProjection(*device.Get(), *context.Get())) return 1;
+    if (!CheckModelReuse(*device.Get(), *context.Get(), type)) return 1;
+    if (!CheckModelCountLimit(*device.Get(), *context.Get())) return 1;
+    if (!CheckModelByteLimit(*device.Get(), *context.Get())) return 1;
     if (!CheckScene(*device.Get(), *context.Get())) return 1;
+    std::puts("LRU model replacement matched projected pixels at both the entry and byte limits");
     std::printf("%s VXL compute matched x64 production raster across 4 layers and atlas clearing\n",
         hardware ? "Hardware D3D11" : "WARP D3D11");
     std::puts("Mixed SHP and VXL composition and VXL-only composition matched expected color and depth");

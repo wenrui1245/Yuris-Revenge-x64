@@ -28,6 +28,8 @@ public:
     static constexpr unsigned Height = 256;
     static constexpr unsigned Pixels = Width * Height;
     static constexpr unsigned MaxLayers = 64;
+    static constexpr unsigned MaxResidentModels = 256;
+    static constexpr unsigned MaxResidentModelBytes = 64 * 1024 * 1024;
 
     Dx11VoxelRaster();
     ~Dx11VoxelRaster();
@@ -36,6 +38,16 @@ public:
     // Uses one D3D11 immediate context. The view is borrowed until the next Project.
     ID3D11ShaderResourceView* Project(ID3D11Device& device, ID3D11DeviceContext& context,
         std::span<const VoxelProjectionInput> projections);
+
+#ifdef YR_DX11_VOXEL_CHECK
+    struct ResidencyStats {
+        unsigned models{};
+        unsigned bytes{};
+        std::uint64_t uploads{};
+        std::uint64_t uploadedBytes{};
+    };
+    ResidencyStats Get_Residency_Stats() const;
+#endif
 
 private:
     struct State;

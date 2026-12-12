@@ -569,6 +569,7 @@ int CheckPublication(Device& owner)
     *reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({w - 1, h - 2})) = 0x1234;
     if (check("independent Alpha ring corners", {2, 2}) ||
         published.alpha[w] != 0xfe || published.alpha.back() != 0x1234) return 1;
+    if (check("unchanged explicit alpha", {}) || CheckAllocations(0, "reuse explicit alpha")) return 1;
     *reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({scene.command.x, scene.command.y - 1})) = 0;
     if (check("zero alpha suppresses spark", {2})) return 1;
     *reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({scene.command.x, scene.command.y - 1})) = 56;

@@ -639,7 +639,90 @@ bool Check_Gradient(ID3D11Device& device, ID3D11DeviceContext& context, DSurface
     return Read(target, actual) && Check(actual == expected, "pending gradient mismatch");
 }
 
-bool Check_Ellipses(Surface& target, Surface& reference)
+// Pack disjoint, padded regions into one off-screen dispatch. Each primitive
+// gets its own software reference and initial pixels, including dashed gaps.
+// The exhaustive sweep exercises actual SM5 output as well as CPU replay.
+struct GpuSweep {
+    static constexpr int Size = 1024;
+    ID3D11Device& device;
+    ID3D11DeviceContext& context;
+    Dx11SpriteRaster raster;
+    ComPtr<ID3D11Buffer> staging;
+    std::vector<unsigned> base = std::vector<unsigned>(Size * Size);
+    std::vector<unsigned> expected = base, alpha = base;
+    std::vector<SpriteRasterCommand> commands;
+    std::vector<SpriteRasterRow> rows;
+    int x = 0, y = 0, band = 0;
+
+    bool Flush()
+    {
+        if (commands.empty()) return true;
+        const SpriteRasterInput input{Size, Size, base, alpha, commands, rows, {}, {}};
+        auto* result = raster.Render(device, context, input);
+        if (!Check(result != nullptr, "sweep render rejected")) return false;
+        ComPtr<ID3D11Resource> resource;
+        result->GetResource(&resource);
+        if (!staging) {
+            D3D11_BUFFER_DESC desc{};
+            ComPtr<ID3D11Buffer> buffer;
+            if (FAILED(resource.As(&buffer))) return false;
+            buffer->GetDesc(&desc);
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            desc.BindFlags = desc.MiscFlags = desc.StructureByteStride = 0;
+            if (FAILED(device.CreateBuffer(&desc, nullptr, &staging))) return false;
+        }
+        context.CopyResource(staging.Get(), resource.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+        const auto* actual = static_cast<const unsigned*>(mapped.pData);
+        const auto mismatch = std::mismatch(expected.begin(), expected.end(), actual);
+        const bool ok = mismatch.first == expected.end();
+        if (!ok) {
+            const auto i = mismatch.first - expected.begin();
+            std::fprintf(stderr, "GPU sweep mismatch at %d,%d: %08x vs %08x\n",
+                int(i % Size), int(i / Size), actual[i], expected[i]);
+        }
+        context.Unmap(staging.Get(), 0);
+        commands.clear();
+        rows.clear();
+        x = y = band = 0;
+        expected = base;
+        return ok;
+    }
+
+    bool Add(const Rect& area, const Pixels& after, const Pixels* before = nullptr)
+    {
+        if (x + area.Width > Size) {
+            x = 0;
+            y += band;
+            band = 0;
+        }
+        if (y + area.Height > Size && !Flush()) return false;
+        for (const auto& draw : batch.pending) {
+            auto c = draw.command;
+            if (!Check(Contains(area, Bounds(c)), "sweep bounds escaped")) return false;
+            c.x += x - area.X;
+            c.y += y - area.Y;
+            rows.push_back(batch.rows[c.firstRow]);
+            c.firstRow = unsigned(rows.size() - 1);
+            commands.push_back(c);
+        }
+        for (int j = 0; j < area.Height; ++j) {
+            for (int i = 0; i < area.Width; ++i) {
+                const int source = (j + area.Y) * Width + i + area.X;
+                const int dest = (j + y) * Size + i + x;
+                base[dest] = (unsigned(Z) << 16) | (before ? (*before)[source] : Background);
+                expected[dest] = (unsigned(Z) << 16) | after[source];
+            }
+        }
+        band = (std::max)(band, area.Height);
+        x += area.Width;
+        return true;
+    }
+};
+
+bool Check_Ellipses(Surface& target, Surface& reference, GpuSweep& gpu)
 {
     Pixels expected, actual;
     for (int rx = 1; rx <= 69; ++rx) {
@@ -652,8 +735,10 @@ bool Check_Ellipses(Surface& target, Surface& reference)
             const Point2D center(rx % 3 ? 98 : 15, ry % 3 ? 72 : 133);
             if (!reference.Draw_Ellipse(center, rx, ry, clip, Ink) || !Read(reference, expected)) return false;
             batch.frameActive = true;
+            const Rect tile = Intersect(Area, Rect(center.X - rx - 1, center.Y - ry - 1, 2 * rx + 3, 2 * ry + 3));
             if (!target.Draw_Ellipse(center, rx, ry, clip, Ink) || batch.pending.empty() ||
-                batch.pending.size() > 24 || !batch.bytes.empty() || batch.rows.size() != 1 || !Read(target, actual) || actual != expected) {
+                batch.pending.size() > 24 || !batch.bytes.empty() || batch.rows.size() != 1 ||
+                !gpu.Add(tile, expected) || !Read(target, actual) || actual != expected) {
                 std::fprintf(stderr, "ellipse mismatch at rx=%d ry=%d\n", rx, ry);
                 return false;
             }
@@ -728,7 +813,7 @@ bool Check_Masked_Copies(Surface& target, Surface& other)
     return true;
 }
 
-bool Sweep(Surface& target, Surface& reference)
+bool Sweep(Surface& target, Surface& reference, GpuSweep& gpu)
 {
     // Cover all slopes through two block boundaries, including ties, both signs
     // and reversed endpoints. The non-composite surface runs the original loops.
@@ -738,6 +823,7 @@ bool Sweep(Surface& target, Surface& reference)
     for (int dx = 0; dx <= 66; ++dx) {
         for (int dy = -66; dy <= 66; ++dy) {
             const Point2D a(1, 67), b(1 + dx, 67 + dy);
+            const Rect tile(0, (std::min)(a.Y, b.Y) - 1, dx + 3, std::abs(dy) + 3);
             const auto& start = dy & 1 ? b : a;
             const auto& end = dy & 1 ? a : b;
             Clear_Batch();
@@ -749,14 +835,15 @@ bool Sweep(Surface& target, Surface& reference)
             if (!target.Draw_Line(start, end, Ink) || batch.pending.empty() || batch.pending.size() > 3 ||
                 batch.rows.size() != 1 || !batch.bytes.empty() ||
                 ((!dx || !dy) && (batch.pending.size() != 1 || !batch.bytes.empty())) ||
-                !Read(target, actual) || actual != expected || !batch.pending.empty()) {
+                !gpu.Add(tile, expected) || !Read(target, actual) || actual != expected || !batch.pending.empty()) {
                 std::fprintf(stderr, "replay mismatch at dx=%d dy=%d\n", dx, dy);
                 return false;
             }
             const int phase = (dx + dy) & 15;
             const int next = reference.Draw_Dashed_Line(end, start, 0, pattern, phase);
             if (target.Draw_Dashed_Line(end, start, 0, pattern, phase) != next || !batch.bytes.empty() ||
-                !Read(reference, expected) || !Read(target, actual) || expected != actual) {
+                !Read(reference, expected) || !gpu.Add(tile, expected, &actual) ||
+                !Read(target, actual) || expected != actual) {
                 std::fprintf(stderr, "dash mask or phase mismatch at dx=%d dy=%d\n", dx, dy);
                 return false;
             }
@@ -764,13 +851,15 @@ bool Sweep(Surface& target, Surface& reference)
             if (!reference.Draw_Masked_Line(start, end, 0x07e0, true) ||
                 !target.Draw_Masked_Line(start, end, 0x07e0, true) || batch.pending.empty() ||
                 batch.pending.size() > 3 || batch.rows.size() != 1 || !batch.bytes.empty() ||
-                !Read(reference, expected) || !Read(target, actual) || expected != actual) {
+                !Read(reference, expected) || !gpu.Add(tile, expected, &actual) ||
+                !Read(target, actual) || expected != actual) {
                 std::fprintf(stderr, "masked solid mismatch at dx=%d dy=%d\n", dx, dy);
                 return false;
             }
             const int masked = reference.Draw_Masked_Dashed_Line(end, start, Ink, pattern, next, true);
             if (target.Draw_Masked_Dashed_Line(end, start, Ink, pattern, next, true) != masked ||
-                !Read(reference, expected) || !Read(target, actual) || expected != actual) {
+                !Read(reference, expected) || !gpu.Add(tile, expected, &actual) ||
+                !Read(target, actual) || expected != actual) {
                 std::fprintf(stderr, "masked dash or phase mismatch at dx=%d dy=%d\n", dx, dy);
                 return false;
             }
@@ -793,6 +882,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     AlphaBuffer = &alpha;
     LogicalSurface = CompositeSurface = target.get();
     VisibleSurface = visible.get();
+    GpuSweep gpu{device, context};
     const bool ok = Compare_Frame(device, context, *target, *visible) && Check_Access(*target) &&
         Check_Local_Blit(*target) && Check_Replay_Selection(*target, *visible) &&
         Compare_Masked(device, context, *target, *visible) &&
@@ -801,7 +891,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
         Check_Trail(device, context, *target, *visible) && Check_Multiply(device, context, *target, *visible) &&
         Check_Gradient(device, context, *target, *visible) &&
         Check_Panned_Alpha(*target) && Check_Masked_Copies(*target, *reference) &&
-        Sweep(*target, *reference) && Check_Ellipses(*target, *reference);
+        Sweep(*target, *reference, gpu) && Check_Ellipses(*target, *reference, gpu) && gpu.Flush();
     batch.frameActive = false;
     Clear_Batch();
     Forget_Sprite_Surface(visible.get());
@@ -828,6 +918,6 @@ int main(int argc, char** argv)
         || device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) return warp ? 1 : 77;
     if (!Run(*device.Get(), *context.Get())) return 1;
     std::printf("PASS %s: lines, rectangles, RGB565/Z, shroud, replay, locks, copies, effects, "
-        "8911 masked and unmasked solid/dashed slopes and 4761 ellipses.\n", argv[1]);
+        "GPU and replay for 8911 masked and unmasked solid/dashed slopes and 4761 ellipses.\n", argv[1]);
     return 0;
 }

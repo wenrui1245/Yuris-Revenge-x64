@@ -332,34 +332,33 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
         uint end = min(x + uint(command.width), lastX);
         if (row >= uint(command.height) || x >= lastX || end <= firstX) continue;
 
-        if (IsSceneEffect(command.mode)) {
-            for (uint col = max(firstX, x); col < end; ++col)
-                colorDepth[scanline + col] = warpSamples[row * uint(command.width) + col - x];
-            continue;
-        }
-        if (command.mode == 0x403u) {
-            for (uint column = max(x, firstX); column < end; ++column) {
-                uint index = row * uint(command.width) + column - x;
-                uint state = radarDots[index];
-                uint kind = state >> 24u;
-                uint color = radarGround[index];
-                if (kind == 1u) color = (color >> 1u) & 0x7befu;
-                if (kind == 2u) color = 0u;
-                if (kind == 3u || kind == 4u) {
-                    color = ((state >> 8u) & 0xf800u) | ((state >> 5u) & 0x7e0u) | ((state >> 3u) & 31u);
-                    if (kind == 4u) color ^= 65535u;
-                }
-                if (kind == 5u) color = state & 65535u;
-                colorDepth[scanline + column] = (colorDepth[scanline + column] & 0xffff0000u) | color;
-            }
-            continue;
-        }
+        // Keep these span loops on one continue edge. With separate early
+        // continues, FXC removes the radar and non-depth primitive UAV stores.
         const bool depthLine = command.mode == DepthGlowLineMode || command.mode == DepthShadedLineMode ||
             command.mode == TrailLineMode || command.mode == RgbMultiplyingLineMode;
-        if (command.mode == MaskedLineMode || command.mode == ParametricLineMode ||
+        if (IsSceneEffect(command.mode) || command.mode == 0x403u ||
+            command.mode == MaskedLineMode || command.mode == ParametricLineMode ||
             command.mode == RadarAlarmMode || command.mode == MidpointEllipseMode ||
             command.mode == PingPongGradientMode || depthLine) {
-            if (depthLine) DrawDepthLine(command, row, firstX, end, scanline);
+            if (IsSceneEffect(command.mode)) {
+                for (uint col = max(firstX, x); col < end; ++col)
+                    colorDepth[scanline + col] = warpSamples[row * uint(command.width) + col - x];
+            } else if (command.mode == 0x403u) {
+                for (uint column = max(x, firstX); column < end; ++column) {
+                    uint index = row * uint(command.width) + column - x;
+                    uint state = radarDots[index];
+                    uint kind = state >> 24u;
+                    uint color = radarGround[index];
+                    if (kind == 1u) color = (color >> 1u) & 0x7befu;
+                    if (kind == 2u) color = 0u;
+                    if (kind == 3u || kind == 4u) {
+                        color = ((state >> 8u) & 0xf800u) | ((state >> 5u) & 0x7e0u) | ((state >> 3u) & 31u);
+                        if (kind == 4u) color ^= 65535u;
+                    }
+                    if (kind == 5u) color = state & 65535u;
+                    colorDepth[scanline + column] = (colorDepth[scanline + column] & 0xffff0000u) | color;
+                }
+            } else if (depthLine) DrawDepthLine(command, row, firstX, end, scanline);
             else if (command.mode == MidpointEllipseMode) DrawEllipse(command, row, max(x, firstX), end, scanline);
             else DrawIntegerLine(command, row, firstX, end, scanline);
             continue;

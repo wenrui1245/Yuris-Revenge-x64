@@ -5,6 +5,12 @@
 #define INCLUDE_COM
 #include "always.h"
 #include "geometry.h"
+#include "_rect.h"
+#include "globals.h"
+#include "goptions.h"
+#include "ionblast.h"
+#include "tactical.h"
+extern Rect TacticalDimensions;
 #include "game/gpu_sprite_batch.cpp"
 #endif
 #include "../dx11_sprite_raster.h"
@@ -501,6 +507,7 @@ int CheckPublication(Device& owner)
     return check("packed RGB565 mismatch on last pixel", {2});
 }
 #include "dx11_chrono_game_check.inc"
+#include "dx11_ripple_game_check.inc"
 #endif
 
 #include "dx11_wave_check.inc"
@@ -512,7 +519,7 @@ int CheckPlanes(Device& owner, D3D_DRIVER_TYPE driver)
     Set_Native_Scene_Plane_Checks(CountUpload, AllowAllocation);
     if (CheckWave(owner) || CheckRipple(owner) || CheckChrono(owner)) return 1;
 #ifdef YR_MODERN_BUILD
-    if (CheckPublication(owner) || CheckChronoGame(owner, driver)) return 1;
+    if (CheckPublication(owner) || CheckChronoGame(owner, driver) || CheckRippleGame(owner)) return 1;
 #endif
     if (CheckDepthClear(owner) || CheckColorClear(owner) || CheckTerrainExtra(owner) || CheckAlphaSwitch(owner)) return 1;
     Dx11SpriteRaster raster;

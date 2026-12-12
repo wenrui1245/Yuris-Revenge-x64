@@ -2559,7 +2559,12 @@ bool CellClass::Goodie_Check(FootClass * object)
 crate_money:
 				FUN_004068E0("Crate at %d,%d contains money\n", CellID.X, CellID.Y);
 				if (!force_money) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					const int extra = Rule->RandomCrateMoney > 0 ? Scen->RandomNumber(0, Rule->RandomCrateMoney) : 0;
+					force_money = (int)data > INT_MAX - extra ? INT_MAX : (int)data + extra;
+#else
 					force_money = Random_Pick((int)data, (int)data + 900);
+#endif
 				}
 				if (!object->House->Is_Player_Control() || Session.Type != GAME_NORMAL) {
 					object->House->Refund_Money(force_money);

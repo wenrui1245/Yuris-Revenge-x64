@@ -80,6 +80,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_sw.h"
 #include "game/ground_redraw.h"
+#include "weapon.h"
 #include "shroud_blit.h"
 #endif
 #if defined(YR_X64_DX11)
@@ -3049,7 +3050,11 @@ void Tactical::Select_These(Rect const & rect, void (*select_callback)(ObjectCla
 
 				if (obj->RTTI == RTTI_BUILDING) {
 					BuildingTypeClass * type = ((BuildingClass *)obj)->Class;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (type->CanMassSelect()) {
+#else
 					if (type->UndeploysInto && type->IsVehicle()) {
+#endif
 						force = true;
 					}
 				}
@@ -3441,6 +3446,22 @@ void Tactical::Draw_Radial_Indicators(void)
 	for (int i = 0; i < count; ++i) {
 		ObjectClass * object = CurrentObject[i];
 		if (object->Class_Of() && object->Class_Of()->IsHasRadialIndicator) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (object->Fetch_RTTI() != RTTI_BUILDING && object->Is_Techno()) {
+				auto unit = static_cast<TechnoClass *>(object);
+				if (unit->Deactivated || !unit->House || !unit->House->Is_Player_Control()) continue;
+				auto type = unit->Techno_Type_Class();
+				int radius = type->RadialIndicatorRadius;
+				if (radius < 0) {
+					if (type->GapGenerator) radius = type->GapRadiusInCells;
+					else if (auto slot = unit->GetTurretWeapon(); slot && slot->Weapon)
+						radius = slot->Weapon->Range / 256;
+				}
+				if (radius > 0) DrawRadialIndicator(unit->Center_Coord(), unit->House->RemapColorRGB,
+					float(radius), false, true, false, true);
+				continue;
+			}
+#endif
 			object->Draw_Radial_Indicator(1);
 		}
 	}

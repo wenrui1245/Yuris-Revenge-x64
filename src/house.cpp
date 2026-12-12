@@ -6,6 +6,7 @@
 #define INCLUDE_COM
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <algorithm>
 #include "game/ares_triggers.h"
 #include "game/ares_sw.h"
 #endif
@@ -288,7 +289,7 @@ HouseClass::HouseClass(HouseTypeClass const * type) :
 	PermanentPlans(AresRequirements::NativePlans(type)),
 	StolenTechs(0),
 	SpyVeterancy(0), PermanentRadar(0), RadarSources{},
-	AuxiliaryPower(0), KeepAliveCount(0), KeepAliveBuildings(0),
+	AuxiliaryPower(0), KeepAliveCount(0), KeepAliveBuildings(0), Degrades(-1),
 #endif
 	BarracksInfiltrated(false),
 	WarFactoryInfiltrated(false),
@@ -475,7 +476,11 @@ HouseClass::HouseClass(HouseTypeClass const * type) :
 	memset(BuildingsKilled, 0, sizeof(BuildingsKilled));
 	if (type != NULL) {
 		IniName = type->Name();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		wcsncpy_s(UIName, type->UIName, _TRUNCATE);
+#else
 		wcscpy(UIName, type->UIName);
+#endif
 	}
 	memset((void *)&Regions[0], 0x00, sizeof(Regions));
 	Control.Allies |= (1L << HeapID);
@@ -1434,6 +1439,12 @@ void HouseClass::AI()
 	}
 	Power = MAX(Power, 0);
 	Drain = MAX(Drain, 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Rule->DegradeEnabled && DamageTime.Value() == 0) {
+		DamageTime = MAX(1, int(Rule->DamageDelay * TICKS_PER_MINUTE));
+		if (Power_Fraction() < 1.0 && Can_Degrade()) Degrade_Buildings();
+	}
+#endif
 	if (PlayerPtr->HeapID == HeapID && (Session.Type == 3 || Session.Type == 4) && Session.MPGameMode &&
 	    !Session.MPGameMode->vt_entry_04()) {
 		static int random_side = NonCriticalRandomNumber(0, 1);
@@ -2558,7 +2569,12 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 							if (tech->IsActive && !tech->IsDiscoveredByPlayer) {
 								tech->Revealed(this);
 							}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							const auto slam = tech->Techno_Type_Class()->SlamSound;
+							VocClass::PlayGlobal(slam == -2 ? Rule->BuildingSlam : VocType(slam), 1.0f, 0x2000);
+#else
 							VocClass::PlayGlobal(Rule->BuildingSlam, 1.0f, 0x2000);
+#endif
 							if (!Debug_Map) {
 								Map.FUN_004A8D50(0);
 								Map.CurrentBuildingCopy = 0;
@@ -3048,6 +3064,48 @@ void HouseClass::MPlayer_Defeated(void)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool HouseClass::Can_Degrade() const
+{
+	if (Degrades >= 0 && Session.Type == GAME_NORMAL) return Degrades != 0;
+	return Class->Degrades < 0 ? !Class->IsMultiplayPassive : Class->Degrades != 0;
+}
+
+void HouseClass::Degrade_Buildings()
+{
+	const double fallback = Rule->DegradePercentage < 0 ? Rule->ConditionYellow : Rule->DegradePercentage;
+	// One visit per eligible house at DamageDelay boundaries. Damage can remove a building.
+	for (int i = Buildings.Count() - 1; i >= 0; --i) {
+		if (i >= Buildings.Count()) continue;
+		auto b = Buildings[i];
+		if (!b || b->IsInLimbo || !b->IsActive || b->House != this) continue;
+		auto type = b->Class;
+		int damage = type->DegradeAmount < 0 ? (type->Drain > 0 ? Rule->DegradeConsumer : Rule->DegradeNormal) : type->DegradeAmount;
+		if (damage > 0 && b->HealthRatio > (type->DegradePercentage < 0 ? fallback : type->DegradePercentage))
+			b->Take_Damage(damage, 0, Rule->C4Warhead, nullptr, false, false, nullptr);
+	}
+}
+
+static bool Return_Neutral_Structure(TechnoClass *techno, HouseClass *loser)
+{
+	if (Session.Type == GAME_NORMAL || techno->Fetch_RTTI() != RTTI_BUILDING ||
+		techno->House != loser || techno->IsInLimbo) return false;
+	auto b = static_cast<BuildingClass *>(techno);
+	auto initial = b->InitialOwner;
+	if (!initial || initial == loser || !initial->Class->IsMultiplayPassive ||
+		!(b->Class->Returnable < 0 ? Rule->ReturnStructures : b->Class->Returnable != 0)) return false;
+	if (b->GetOccupantCount()) b->KillOccupants(nullptr);
+	if (b->House != loser) return true;
+	if (!b->Captured(initial, false)) return false;
+	b->Guard();
+	if (b->Class->NeedsEngineer) {
+		b->HasEngineer = false;
+		b->Power_Off();
+	}
+	return true;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004FC6D0
 void HouseClass::Blowup_All(void)
 {
@@ -3060,6 +3118,12 @@ void HouseClass::Blowup_All(void)
 
 		if (owner == techno->House || (owner == this && (techno->MindControlledBy == NULL || !techno->MindControlledBy->CaptureManager->FUN_00472330(techno)))) {
 			if (owner == this && techno != last) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (Return_Neutral_Structure(techno, this)) {
+					last = techno;
+					continue;
+				}
+#endif
 				int damage = techno->Strength;
 				if (techno->TemporalTargetingMe) techno->TemporalTargetingMe->JustLetGo();
 				techno->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true, true, NULL);
@@ -4552,6 +4616,10 @@ void HouseClass::Read_INI(CCINIClass const & ini)
 	Control.TechLevel = ini.Get_Int(name, "TechLevel", Scen->Scenario);
 	Control.InitialCredits = ini.Get_Int(name, "Credits", 0) * 100;
 	IsPlayerControl = ini.Get_Bool(name, "PlayerControl", false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Session.Type == GAME_NORMAL && ini.Is_Present(name, "Degrades"))
+		Degrades = ini.Get_Bool(name, "Degrades", Can_Degrade());
+#endif
 	if (IsPlayerControl && Session.Type == GAME_NORMAL) {
 		if (Options.Difficulty == 0) {
 			Credits = Control.InitialCredits + Rule->CampaignMoneyDeltaEasy;
@@ -4570,10 +4638,18 @@ void HouseClass::Read_INI(CCINIClass const & ini)
 	UINameString = TStringID<31>(uiname);
 
 	if (UINameString[0]) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		wcsncpy_s(UIName, StringTable::LoadString(UINameString, NULL, "D:\\ra2mdpost\\House.CPP", 8507), _TRUNCATE);
+#else
 		wcsncpy(UIName, StringTable::LoadString(UINameString, NULL, "D:\\ra2mdpost\\House.CPP", 8507), 32);
+#endif
 		UIName[20] = 0;
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		wcsncpy_s(UIName, Class->UIName, _TRUNCATE);
+#else
 		wcscpy(UIName, Class->UIName);
+#endif
 	}
 
 	RatioAITriggerTeam = ini.Get_Int(name, "RatioAITriggerTeam", RatioAITriggerTeam);
@@ -5308,7 +5384,7 @@ void HouseClass::Compute_CRC(CRCEngine & crc) const
 	crc(ActiveFirestormIndex); crc(ChronoSourceIndex); crc(ActiveBatteryCount); crc(LastSWAttack);
 	crc(static_cast<int>(StolenTechs));
 	crc(int(SpyVeterancy)); crc(int(PermanentRadar)); crc(RadarSpied);
-	crc(AuxiliaryPower); crc(KeepAliveCount); crc(KeepAliveBuildings);
+	crc(AuxiliaryPower); crc(KeepAliveCount); crc(KeepAliveBuildings); crc(int(Degrades));
 	if (UnscoredTypes.Count()) crc(&UnscoredTypes[0], int(UnscoredTypes.Count() * sizeof(int)));
 	crc(ReversedTypes.Count());
 	for (int i = 0; i < ReversedTypes.Count(); ++i) crc(static_cast<int>(ReversedTypes[i]));
@@ -7322,6 +7398,9 @@ void HouseClass::Recalc_Power_Drain(void)
 {
 	bool was_low_power = Power_Fraction() < 1.0;
 	bool drained = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	long long output = 0;
+#endif
 
 	RecalcPower = false;
 	Power = 0;
@@ -7332,17 +7411,33 @@ void HouseClass::Recalc_Power_Drain(void)
 		BuildingClass * b = Buildings[i];
 		if (b && !b->IsInLimbo && b->IsDown) {
 			if (Is_Player_Control() && !b->IsDiscoveredByPlayer && Session.Type == GAME_NORMAL) continue;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const int generated = b->Power_Output();
+			output += generated;
+			Drain += b->Power_Drain();
+			if (generated > 0 && b->DrainingMe) {
+				auto const *source = b->DrainingMe->Techno_Type_Class();
+				if (source->DrainLocal || b->Class->DrainLocal) {
+					output -= b->Class->Limit_Drain(source->Limit_Drain(generated));
+				} else {
+					drained = true;
+				}
+			}
+#else
 			Power += b->Power_Output();
 			Drain += b->Power_Drain();
 			if (b->IsBeingDrained() && b->Power_Output() > 0) {
 				drained = true;
 			}
+#endif
 		}
 	}
 
 	IsBeingDrained = drained;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (AuxiliaryPower > 0) Power = int((std::min)(2147483647LL, (long long)Power + AuxiliaryPower));
+	// Clamp once after all plants. An excessive minimum can consume other plants' output.
+	if (AuxiliaryPower > 0) output += AuxiliaryPower;
+	Power = int((std::clamp)(output, 0LL, 2147483647LL));
 	if (AuxiliaryPower < 0) Drain = int((std::min)(2147483647LL, (long long)Drain - AuxiliaryPower));
 #endif
 
@@ -8059,7 +8154,11 @@ void HouseClass::AI_Takeover(void)
 	IQ = Rule->MaxIQ;
 
 	IniName = TStringID<HOUSE_NAME_MAX>("Computer");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	wcsncpy_s(UIName, StringTable::LoadString("TXT_COMPUTER", NULL, "D:\\ra2mdpost\\House.CPP", 13744), _TRUNCATE);
+#else
 	wcscpy(UIName, StringTable::LoadString("TXT_COMPUTER", NULL, "D:\\ra2mdpost\\House.CPP", 13744));
+#endif
 
 	int index;
 	for (index = Factories.Count() - 1; index >= 0; index--) {

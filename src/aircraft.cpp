@@ -50,6 +50,9 @@
 #include "temporal.h"
 #include "tracker.h"
 #include "unit.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "unittype.h"
+#endif
 #include "geometry.h"
 #include "waypoint.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -554,9 +557,14 @@ void AircraftClass::AI(void)
 	}
 
 	if (HealthRatio < Rule->ConditionRed && HeightAGL > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Class->SmokeAnim && Percent_Chance(Strength > 0 ? Class->SmokeChanceRed : Class->SmokeChanceDead))
+			new AnimClass(Class->SmokeAnim, PositionCoord, 0, 1, (ShapeFlags_Type)0x600, 0, false);
+#else
 		if (Percent_Chance(Strength != 0 ? 10 : 80)) {
 			new AnimClass(AnimTypes[AnimTypeClass::From_Name("SGRYSMK1")], PositionCoord, 0, 1, (ShapeFlags_Type)0x600, 0, false);
 		}
+#endif
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -946,7 +954,7 @@ ResultType AircraftClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 	switch (res) {
 		case RESULT_DESTROYED:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			AresHijack::Escape(*this, forced, select);
+			Spawn_Survivors(source, forced, no_crew, select);
 			if (!warhead || !warhead->SuppressUnitLost) Death_Announcement(NULL);
 #else
 			Death_Announcement(NULL);
@@ -955,7 +963,11 @@ ResultType AircraftClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 				new AnimClass(Class->Explosion.Pick(Scen->RandomNumber), Target_Coord());
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!Class->Crashable || !Crash(source)) {
+#else
 			if (!Crash(source)) {
+#endif
 				Delete_Me();
 			}
 			break;
@@ -1133,6 +1145,13 @@ void AircraftClass::Drop_Off_Cargo(void)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool Can_Lift(AircraftTypeClass const &carrier, UnitClass const &unit)
+{
+	return unit.Class->Can_Be_Lifted(carrier.CarryallSizeLimit, unit.ParasiteEatingMe != nullptr);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00416D50
 int AircraftClass::Do_MISSION_MOVE_Carryall(void)
 {
@@ -1155,6 +1174,15 @@ int AircraftClass::Do_MISSION_MOVE_Carryall(void)
 			}
 
 			target = Dynamic_Cast<TechnoClass *>(NavCom);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (target && target->RTTI == RTTI_UNIT && !Cargo.Is_Something_Attached() &&
+				!Can_Lift(*Class, *static_cast<UnitClass *>(target))) {
+				Transmit_Message(RADIO_OVER_OUT);
+				Assign_Destination(nullptr);
+				Enter_Idle_Mode();
+				break;
+			}
+#endif
 			if (target != NULL &&
 				!Cargo.Is_Something_Attached() &&
 				House->Is_Ally(target) &&
@@ -1243,7 +1271,11 @@ int AircraftClass::Do_MISSION_MOVE_Carryall(void)
 				DebugString("Do_MISSION_MOVE_Carryall - LAND - Picking up cargo\n");
 				Mark(MARK_UP);
 				UnitClass * unit = Map[(Coord const &)PositionCoord].Cell_Unit(Map[(Coord const &)PositionCoord].IsUnderBridge);
-				if (unit != NULL && unit == FUN_0065AD30(0)) {
+				if (unit != NULL && unit == FUN_0065AD30(0)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					&& Can_Lift(*Class, *unit)
+#endif
+				) {
 					DebugString("Do_MISSION_MOVE_Carryall - LAND - Got Cell_Unit\n");
 					if (Transmit_Message(RADIO_NEED_TO_MOVE) == RADIO_ROGER) {
 						DebugString("Do_MISSION_MOVE_Carryall - LAND - RADIO_NEED_TO_MOVE got RADIO_ROGER\n");
@@ -1607,7 +1639,11 @@ ActionType AircraftClass::What_Action(ObjectClass const * target, bool disallow_
 			if (House->Is_Ally(target)) {
 				if (!target->Is_Techno() || target->Owner_HouseClass()->Is_Ally(this)) {
 					if (!Cargo.Is_Something_Attached() && target->RTTI == RTTI_UNIT) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (Can_Lift(*Class, *static_cast<UnitClass const *>(target))) action = ACTION_TOTE;
+#else
 						action = ACTION_TOTE;
+#endif
 					}
 				}
 			}
@@ -3155,7 +3191,11 @@ bool AircraftClass::IsStrange(void) const
 // FUNCTION: GAMEMD 0x0041B920
 bool AircraftClass::In_Air(void) const
 {
-	if (Class == Rule->V3Rocket.Type || Class == Rule->DMisl.Type) {
+	if (
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Class->CustomMissile ||
+#endif
+		Class == Rule->V3Rocket.Type || Class == Rule->DMisl.Type) {
 		return(Locomotion->Is_Moving_Now() != 0);
 	}
 	return(BASECLASS::In_Air());
@@ -3164,7 +3204,11 @@ bool AircraftClass::In_Air(void) const
 // FUNCTION: GAMEMD 0x0041B980
 bool AircraftClass::On_Ground(void) const
 {
-	if (Class == Rule->V3Rocket.Type || Class == Rule->DMisl.Type) {
+	if (
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Class->CustomMissile ||
+#endif
+		Class == Rule->V3Rocket.Type || Class == Rule->DMisl.Type) {
 		return(Locomotion->Is_Moving_Now() == 0);
 	}
 	return(BASECLASS::On_Ground());

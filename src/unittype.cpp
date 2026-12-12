@@ -89,6 +89,9 @@ UnitTypeClass::UnitTypeClass(char const * ininame) :
 	LargeVisceroid(false),
 	CarriesCrate(false),
 	NonVehicle(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CarryallAllowed(-1),
+#endif
 	StandingFrames(0),
 	DeathFrames(0),
 	DeathFrameRate(1),
@@ -281,6 +284,9 @@ bool UnitTypeClass::Read_INI(CCINIClass & ini)
 		SmallVisceroid = ini.Get_Bool(Name(), "SmallVisceroid", SmallVisceroid);
 		LargeVisceroid = ini.Get_Bool(Name(), "LargeVisceroid", LargeVisceroid);
 		NonVehicle = ini.Get_Bool(Name(), "NonVehicle", NonVehicle);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (ini.Is_Present(Name(), "Carryall.Allowed")) CarryallAllowed = ini.Get_Bool(Name(), "Carryall.Allowed", Can_Be_Lifted(-1, false));
+#endif
 
 		if (FiringFrames > 0) {
 			StandingFrames = 1;
@@ -422,6 +428,9 @@ void UnitTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsTilter);
 	crc(IsSimpleDeployer);
 	crc(UseTurretShadow);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(int(CarryallAllowed));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00748010

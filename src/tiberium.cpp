@@ -77,6 +77,7 @@ TiberiumClass::TiberiumClass(char const * ininame) :
 	Power(0),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ContactDamage(-1),
+	ExplosionWarhead(nullptr), ExplosionDamage(0), DebrisChance(33), HasExplosionDamage(false),
 	ContactWarhead(nullptr),
 	HealFrames(0),
 	HealStep(-1), HealIStep(-1), HealUStep(-1),
@@ -156,6 +157,15 @@ bool TiberiumClass::Read_INI(CCINIClass & ini)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		ContactDamage = ini.Get_Int(IniName, "Damage", ContactDamage);
 		char name[128];
+		if (ini.Is_Present(IniName, "ExplosionWarhead")) {
+			ini.Get_String(IniName, "ExplosionWarhead", "", name, sizeof(name));
+			ExplosionWarhead = WarheadTypeClass::From_Name(name);
+		}
+		if (ini.Is_Present(IniName, "ExplosionDamage")) {
+			ExplosionDamage = ini.Get_Int(IniName, "ExplosionDamage", ExplosionDamage);
+			HasExplosionDamage = true;
+		}
+		DebrisChance = ini.Get_Int(IniName, "Debris.Chance", DebrisChance);
 		if (ini.Is_Present(IniName, "Warhead")) {
 			ini.Get_String(IniName, "Warhead", "", name, sizeof(name));
 			ContactWarhead = WarheadTypeClass::From_Name(name);
@@ -246,6 +256,8 @@ void TiberiumClass::Compute_CRC(CRCEngine & crc) const
 	crc(Power);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(ContactDamage);
+	crc(HasExplosionDamage); crc(ExplosionDamage); crc(DebrisChance);
+	if (ExplosionWarhead) crc(ExplosionWarhead->Name());
 	if (ContactWarhead) crc(ContactWarhead->Name());
 	crc(HealFrames);
 	crc(HealStep);
@@ -279,6 +291,7 @@ HRESULT STDMETHODCALLTYPE TiberiumClass::Load(IStream * stream)
 		Swizzle_Pointer(&Overlay);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Swizzle_Pointer(&ContactWarhead);
+		Swizzle_Pointer(&ExplosionWarhead);
 #endif
 
 		Debris.Load(stream);
@@ -332,6 +345,7 @@ void TiberiumClass::Detach(AbstractClass const * target, bool all)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (ContactWarhead == target) ContactWarhead = nullptr;
+	if (ExplosionWarhead == target) ExplosionWarhead = nullptr;
 #endif
 	if (Overlay == target) {
 		Overlay = NULL;

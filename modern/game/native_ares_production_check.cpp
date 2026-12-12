@@ -899,6 +899,10 @@ static void CountriesChecks()
 #include "conversion_check.inc"
 #include "emp_check.inc"
 #include "hijack_check.inc"
+#include "ares_crew_check.inc"
+#include "ares_commands_check.inc"
+#include "ares_flight_check.inc"
+#include "ares_structures_check.inc"
 #include "operator_check.inc"
 #include "attachment_check.inc"
 #include "layer_check.inc"
@@ -1038,6 +1042,7 @@ int main()
     HijackerAudit(owner, country);
     Check(registrations() == initial, "hijacker limit test releases all object registrations");
     HijackCheck(owner, country);
+    CrewCheck(owner, country);
     OperatorCheck(owner, country);
     AttachmentChecks(owner);
     LayerChecks();
@@ -1056,6 +1061,7 @@ int main()
     OreChecks(rules);
     PayloadChecks(rules);
     AmmoChecks(rules);
+    AresCommandChecks(rules);
     BountyChecks(rules);
     Check_Armor_Types();
     RelativeChecks(rules);
@@ -1064,6 +1070,8 @@ int main()
     SensorChecks();
     EffectChecks();
     AreaChecks(rules);
+    FlightChecks(rules);
+    StructureSettingsCheck();
     EMPChecks(rules);
     CheckTypeConversion(owner);
     FoundationChecks(rules);

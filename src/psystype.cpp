@@ -98,8 +98,13 @@ bool ParticleSystemTypeClass::Read_INI(CCINIClass & ini)
 	ini.Reset();
 	if (BASECLASS::Read_INI(ini)) {
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (ini.Get_String(IniName, "HoldsWhat", "", buffer, sizeof(buffer)))
+			HoldsWhat = ParticleTypeClass::From_Name(buffer);
+#else
 		ini.Get_String(IniName, "HoldsWhat", "", buffer, sizeof(buffer));
 		HoldsWhat = ParticleTypeClass::From_Name(buffer);
+#endif
 
 		Spawns = ini.Get_Bool(IniName, "Spawns", Spawns);
 		SpawnFrames = ini.Get_Int(IniName, "SpawnFrames", SpawnFrames);
@@ -110,8 +115,13 @@ bool ParticleSystemTypeClass::Read_INI(CCINIClass & ini)
 		SpawnTranslucencyCutoff = ini.Get_Float(IniName, "SpawnTranslucencyCutoff", SpawnTranslucencyCutoff);
 		Lifetime = ini.Get_Int(IniName, "Lifetime", Lifetime);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (ini.Get_String(IniName, "BehavesLike", "", buffer, sizeof(buffer)))
+			BehavesLike = Particle_System_Behavior_From_Name(buffer);
+#else
 		ini.Get_String(IniName, "BehavesLike", "", buffer, sizeof(buffer));
 		BehavesLike = Particle_System_Behavior_From_Name(buffer);
+#endif
 
 		SpawnDirection = ini.Get_Vector(IniName, "SpawnDirection", SpawnDirection);
 		ParticlesPerCoord = ini.Get_Float(IniName, "ParticlesPerCoord", ParticlesPerCoord);

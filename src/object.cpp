@@ -223,6 +223,12 @@ void ObjectClass::AI(void)
 		}
 
 		if (!IsInLimbo) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto *type = Is_Techno() ? Techno_Type_Class() : nullptr;
+			const bool chute = type ? Parachute != nullptr : IsAnimAttached;
+			const int cap = chute ? Rule->ParachuteMaxFallRate : Rule->NoParachuteMaxFallRate;
+			Riser.Z = type ? type->Flight.Fall_Speed(Riser.Z, chute, cap) : MAX(Riser.Z - 1, cap);
+#else
 			if (IsAnimAttached) {
 				Riser.Z -= 1;
 				Riser.Z = MAX(Riser.Z, Rule->ParachuteMaxFallRate);
@@ -230,6 +236,7 @@ void ObjectClass::AI(void)
 				Riser.Z -= GRAVITY;
 				Riser.Z = MAX(Riser.Z, Rule->NoParachuteMaxFallRate);
 			}
+#endif
 
 			if (layer != In_Which_Layer()) {
 				Map.Submit(this);

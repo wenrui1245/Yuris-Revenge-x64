@@ -110,6 +110,10 @@ void DiskLaserClass::Fire(TechnoClass * owner, TechnoClass * target, WeaponTypeC
 #include "laser.h"
 #include "map.h"
 #include "rules.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "anim.h"
+#include "warhead.h"
+#endif
 #include "voc.h"
 #include "inline.h"
 
@@ -182,6 +186,18 @@ void DiskLaserClass::AI(void)
 			end = Target->As_Coord();
 		}
 		new LaserDrawClass(start, end, 0, true, *inner, *outer, *spread, Weapon->LaserDuration, false, true, 1.0f, 0.0f);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (auto const *warhead = Weapon->WarheadPtr) {
+			if (Rule->DiskLaserAnimEnabled) {
+				if (auto *anim = Combat_Anim(Damage, warhead, LAND_CLEAR, end)) new AnimClass(anim, end);
+			}
+			if (Weapon->IsBright) {
+				const unsigned flags = (warhead->CLDisableRed ? 2u : 0u) |
+					(warhead->CLDisableGreen ? 4u : 0u) | (warhead->CLDisableBlue ? 8u : 0u);
+				Combat_Lighting(end, Damage, warhead, true, flags);
+			}
+		}
+#endif
 		Explosion_Damage(end, Damage, Owner, Weapon->WarheadPtr, true, NULL);
 		if (Weapon->Sound.Count() > 0) {
 			VocClass::PlayAt(Weapon->Sound.Pick(Owner->SoundRandomSeed), start);

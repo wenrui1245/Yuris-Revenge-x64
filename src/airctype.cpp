@@ -18,6 +18,11 @@
 #include "sun.h"
 #include "tracker.h"
 #include "animtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "anim.h"
+#include "weapon.h"
+#include "warhead.h"
+#endif
 #include "swizzle.h"
 #include "ccini.h"
 #include "techtype.h"
@@ -70,6 +75,10 @@ AircraftTypeClass::AircraftTypeClass(char const * ininame) :
 	IsAirportBound(false),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ReloadRate(-1.0),
+	CarryallSizeLimit(-1), CrashSpin(true), SmokeChanceRed(10), SmokeChanceDead(80), SmokeAnim(nullptr),
+	CustomMissile(false), AircraftAnimsRead(false), Missile{},
+	MissileWarhead(nullptr), MissileEliteWarhead(nullptr), MissileWeapon(nullptr), MissileEliteWeapon(nullptr),
+	MissileTakeOffAnim(nullptr), MissileTrailerAnim(nullptr), MissileTrailerSeparation(3),
 #endif
 	IsFighter(false)
 {
@@ -80,6 +89,9 @@ AircraftTypeClass::AircraftTypeClass(char const * ininame) :
 
 	Parasiteable = true;
 	ConsideredAircraft = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Crashable = true;
+#endif
 	IsMoveToShroud = false;
 	Rotation = 32;
 	Trailer = NULL;
@@ -174,6 +186,7 @@ bool AircraftTypeClass::Read_INI(CCINIClass & ini)
 		IsAirportBound = ini.Get_Bool(Name(), "AirportBound", IsAirportBound);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		ReloadRate = ini.Get_Float(Name(), "ReloadRate", ReloadRate);
+		Read_Aircraft_Effects(ini);
 #endif
 		IsFighter = ini.Get_Bool(Name(), "Fighter", IsFighter);
 		IsCarryall = ini.Get_Bool(Name(), "Carryall", IsCarryall);
@@ -190,6 +203,76 @@ bool AircraftTypeClass::Read_INI(CCINIClass & ini)
 
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void AircraftTypeClass::Read_Aircraft_Effects(CCINIClass const &ini)
+{
+	CarryallSizeLimit = ini.Get_Int(Name(), "Carryall.SizeLimit", CarryallSizeLimit);
+	CrashSpin = ini.Get_Bool(Name(), "CrashSpin", CrashSpin);
+	SmokeChanceRed = ini.Get_Int(Name(), "Smoke.ChanceRed", SmokeChanceRed);
+	SmokeChanceDead = ini.Get_Int(Name(), "Smoke.ChanceDead", SmokeChanceDead);
+	if (!AircraftAnimsRead) {
+		AircraftAnimsRead = true;
+		const auto smoke = AnimTypeClass::From_Name("SGRYSMK1");
+		const auto takeoff = AnimTypeClass::From_Name("V3TAKOFF");
+		const auto trail = AnimTypeClass::From_Name("V3TRAIL");
+		if (smoke != ANIM_NONE) SmokeAnim = AnimTypes[smoke];
+		if (takeoff != ANIM_NONE) MissileTakeOffAnim = AnimTypes[takeoff];
+		if (trail != ANIM_NONE) MissileTrailerAnim = AnimTypes[trail];
+	}
+	SmokeAnim = TGet_Class(ini, Name(), "Smoke.Anim", SmokeAnim);
+	const char *section = Name();
+	CustomMissile = ini.Get_Bool(section, "Missile.Custom", CustomMissile);
+	if (CustomMissile) {
+		Missile.Type = this;
+		Missile.PauseFrames = ini.Get_Int(section, "Missile.PauseFrames", Missile.PauseFrames);
+		Missile.TiltFrames = ini.Get_Int(section, "Missile.TiltFrames", Missile.TiltFrames);
+		Missile.PitchInitial = ini.Get_Float(section, "Missile.PitchInitial", Missile.PitchInitial);
+		Missile.PitchFinal = ini.Get_Float(section, "Missile.PitchFinal", Missile.PitchFinal);
+		Missile.TurnRate = ini.Get_Float(section, "Missile.TurnRate", Missile.TurnRate);
+		Missile.RaiseRate = ini.Get_Float(section, "Missile.RaiseRate", Missile.RaiseRate);
+		Missile.Acceleration = ini.Get_Float(section, "Missile.Acceleration", Missile.Acceleration);
+		Missile.Altitude = ini.Get_Int(section, "Missile.Altitude", Missile.Altitude);
+		Missile.BodyLength = ini.Get_Int(section, "Missile.BodyLength", Missile.BodyLength);
+		Missile.LazyCurve = ini.Get_Bool(section, "Missile.LazyCurve", Missile.LazyCurve);
+		Missile.Damage = ini.Get_Int(section, "Missile.Damage", Missile.Damage);
+		Missile.EliteDamage = ini.Get_Int(section, "Missile.EliteDamage", Missile.EliteDamage);
+		MissileWarhead = TGet_Class(ini, section, "Missile.Warhead", MissileWarhead);
+		MissileEliteWarhead = TGet_Class(ini, section, "Missile.EliteWarhead", MissileEliteWarhead);
+		MissileWeapon = TGet_Class(ini, section, "Missile.Weapon", MissileWeapon);
+		MissileEliteWeapon = TGet_Class(ini, section, "Missile.EliteWeapon", MissileEliteWeapon);
+	}
+
+	MissileTakeOffAnim = TGet_Class(ini, section, "Missile.TakeOffAnim", MissileTakeOffAnim);
+	MissileTrailerAnim = TGet_Class(ini, section, "Missile.TrailerAnim", MissileTrailerAnim);
+	MissileTrailerSeparation = ini.Get_Int(section, "Missile.TrailerSeparation", MissileTrailerSeparation);
+}
+
+RocketStruct const * AircraftTypeClass::Rocket_Data() const
+{
+	if (CustomMissile) return &Missile;
+	if (this == Rule->V3Rocket.Type) return &Rule->V3Rocket;
+	if (this == Rule->CMisl.Type) return &Rule->CMisl;
+	return &Rule->DMisl;
+}
+
+void AircraftTypeClass::Missile_Takeoff(Coord const & position) const
+{
+	if (MissileTakeOffAnim)
+		new AnimClass(MissileTakeOffAnim, position, 2, 1, ShapeFlags_Type(0x600), -10, false);
+}
+
+void AircraftTypeClass::Detach(AbstractClass const * target, bool all)
+{
+	BASECLASS::Detach(target, all);
+	if (!all) return;
+	if (SmokeAnim == target) SmokeAnim = nullptr;
+	if (MissileWarhead == target) MissileWarhead = nullptr;
+	if (MissileEliteWarhead == target) MissileEliteWarhead = nullptr;
+	if (MissileWeapon == target) MissileWeapon = nullptr;
+	if (MissileEliteWeapon == target) MissileEliteWeapon = nullptr;
+	if (MissileTakeOffAnim == target) MissileTakeOffAnim = nullptr;
+	if (MissileTrailerAnim == target) MissileTrailerAnim = nullptr;
+}
+
 int AircraftTypeClass::Dock_Reload_Delay() const
 {
 	// Get_Float parses through a float. Restore that precision after scaling
@@ -211,6 +294,21 @@ void AircraftTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsAirportBound);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(ReloadRate);
+	crc(CarryallSizeLimit); crc(Crashable); crc(CrashSpin);
+	crc(SmokeChanceRed); crc(SmokeChanceDead);
+	if (SmokeAnim) crc(SmokeAnim->Name());
+	crc(CustomMissile); crc(MissileTrailerSeparation);
+	if (CustomMissile) {
+		crc(Missile.PauseFrames); crc(Missile.TiltFrames); crc(Missile.PitchInitial); crc(Missile.PitchFinal);
+		crc(Missile.TurnRate); crc(Missile.RaiseRate); crc(Missile.Acceleration); crc(Missile.Altitude);
+		crc(Missile.Damage); crc(Missile.EliteDamage); crc(Missile.BodyLength); crc(Missile.LazyCurve);
+	}
+	if (MissileWarhead) crc(MissileWarhead->Name());
+	if (MissileEliteWarhead) crc(MissileEliteWarhead->Name());
+	if (MissileWeapon) crc(MissileWeapon->Name());
+	if (MissileEliteWeapon) crc(MissileEliteWeapon->Name());
+	if (MissileTakeOffAnim) crc(MissileTakeOffAnim->Name());
+	if (MissileTrailerAnim) crc(MissileTrailerAnim->Name());
 #endif
 	crc(IsFighter);
 	crc(HeapID);
@@ -224,6 +322,16 @@ HRESULT STDMETHODCALLTYPE AircraftTypeClass::Load(IStream * stream)
 		new (this) AircraftTypeClass(NoInitClass());
 
 		Swizzle_Pointer(&Trailer);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Missile.Type = CustomMissile ? this : nullptr;
+		Swizzle_Pointer(&SmokeAnim);
+		Swizzle_Pointer(&MissileWarhead);
+		Swizzle_Pointer(&MissileEliteWarhead);
+		Swizzle_Pointer(&MissileWeapon);
+		Swizzle_Pointer(&MissileEliteWeapon);
+		Swizzle_Pointer(&MissileTakeOffAnim);
+		Swizzle_Pointer(&MissileTrailerAnim);
+#endif
 
 		Fetch_Voxel_Image();
 		Fetch_Normal_Image();

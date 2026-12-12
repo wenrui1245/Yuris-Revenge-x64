@@ -19,6 +19,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "dialog_data.h"
 #include "game/ares_ui.h"
+#include "game/ares_ui_colors.h"
 const AresUI::CampaignIcon* Campaign_Icon(HWND window, int id);
 #include "dialog_paint_budget.h"
 #include "display/trackbar_layout.h"
@@ -350,24 +351,30 @@ namespace OwnerDraw {
 	int UnusedDarkAccentColor;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#define OD_CONTROL_COLOR(field, original) (AresUI::DialogColors.field)
+#else
+#define OD_CONTROL_COLOR(field, original) (original)
+#endif
+
 // FUNCTION: GAMEMD 0x00600560
 void OwnerDraw::Initialize(void)
 {
 	ControlInsetPx = 1;
 	ScrollButtonBevelAlpha = 0x7f;
-	PrimaryTextColor = 0xffff;
-	AltComboTextColor = 0xeeeeee;
+	PrimaryTextColor = OD_CONTROL_COLOR(Text, 0xffff);
+	AltComboTextColor = OD_CONTROL_COLOR(Observer, 0xeeeeee);
 	ImeCompositionTextColor = 0x9f9f;
-	CaretColor = 0xffffff;
+	CaretColor = OD_CONTROL_COLOR(Caret, 0xffffff);
 	UnusedMidGrayColor = 0x808080;
-	ListSelectionFillColor = 0xff;
-	AltSelectionFillColor = 0x626262;
+	ListSelectionFillColor = OD_CONTROL_COLOR(Selection, 0xff);
+	AltSelectionFillColor = OD_CONTROL_COLOR(ObserverSelection, 0x626262);
 	DefaultBorderColor = 0xff;
 	AltBorderColor = 0x929292;
-	BevelLightColor = 0xc5bea7;
-	BevelShadowColor = 0x807a68;
-	DisabledTextColor = 0x9f;
-	AltDisabledTextColor = 0x8f8f8f;
+	BevelLightColor = OD_CONTROL_COLOR(Border1, 0xc5bea7);
+	BevelShadowColor = OD_CONTROL_COLOR(Border2, 0x807a68);
+	DisabledTextColor = OD_CONTROL_COLOR(Disabled, 0x9f);
+	AltDisabledTextColor = OD_CONTROL_COLOR(ObserverDisabled, 0x8f8f8f);
 	DisabledBorderColor = 0x9f;
 	AltDisabledBorderColor = 0x646464;
 	DisabledOverlayAlpha = 0x60;
@@ -6522,7 +6529,7 @@ LRESULT CALLBACK OwnerDraw::SysListViewHandler(HWND window, UINT message, WPARAM
 	OwnerDraw::Dialogs.getPointer(window, &data);
 
 	if (message == WM_CTLCOLOREDIT) {
-		SetTextColor((HDC)wparam, OwnerDraw::PrimaryTextColor);
+		SetTextColor((HDC)wparam, OD_CONTROL_COLOR(Edit, OwnerDraw::PrimaryTextColor));
 		SetBkMode((HDC)wparam, TRANSPARENT);
 		return (LRESULT)GetStockObject(NULL_BRUSH);
 	}
@@ -6624,7 +6631,11 @@ LRESULT CALLBACK OwnerDraw::OwnerDrawButtonHandler(HWND window, UINT message, WP
 		}
 
 		Rect rect = origin;
-		unsigned color = OwnerDraw::PrimaryTextColor;
+		unsigned color = OD_CONTROL_COLOR(Button, OwnerDraw::PrimaryTextColor);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if ((style & WS_DISABLED) && AresUI::DialogColors.ButtonDisabled >= 0)
+			color = AresUI::DialogColors.ButtonDisabled;
+#endif
 		Surface *image;
 
 		if (data->cachedSurface == NULL) {
@@ -6675,7 +6686,7 @@ LRESULT CALLBACK OwnerDraw::OwnerDrawButtonHandler(HWND window, UINT message, WP
 				frame = f;
 			}
 
-			if (style & WS_DISABLED) {
+			if ((style & WS_DISABLED) && OD_CONTROL_COLOR(ButtonDisabled, -1) < 0) {
 				int pixel;
 				if (Session.FUN_0069BBE0()) {
 					int side = Scen->PlayerSideIndex;
@@ -7198,7 +7209,7 @@ LRESULT CALLBACK OwnerDraw::EditHandler(HWND window, UINT message, WPARAM wparam
 			text_rect.Height = display_rect.bottom - display_rect.top + 1;
 
 			LONG text_style = GetWindowLong(window, GWL_STYLE);
-			FUN_00623880(AlternateSurface, &text_rect, _buffer, cursor, data->Font, OwnerDraw::PrimaryTextColor, &data->scrollStart, data->hasFocus, (text_style & ES_PASSWORD) != 0, 0, 0);
+			FUN_00623880(AlternateSurface, &text_rect, _buffer, cursor, data->Font, OD_CONTROL_COLOR(Edit, OwnerDraw::PrimaryTextColor), &data->scrollStart, data->hasFocus, (text_style & ES_PASSWORD) != 0, 0, 0);
 
 			ValidateRect(window, NULL);
 		}
@@ -7388,7 +7399,7 @@ LRESULT CALLBACK OwnerDraw::NewEditHandler(HWND window, UINT message, WPARAM wpa
 				text_rect.Height = display_rect.bottom - display_rect.top + 1;
 				DAT_00AC48C8 = data->caretBlink;
 				FUN_00623880(AlternateSurface, &text_rect, data->editText->get(),
-				data->caretIndex, data->Font, PrimaryTextColor,
+				data->caretIndex, data->Font, OD_CONTROL_COLOR(Edit, PrimaryTextColor),
 				&data->scrollStart, data->hasFocus,
 				(data->styleFlags & ES_PASSWORD) != 0, 0, 0);
 				ValidateRect(window, NULL);
@@ -7546,9 +7557,9 @@ LRESULT CALLBACK OwnerDraw::CheckBoxButtonHandler(HWND window, UINT message, WPA
 			}
 			trect.left += 26;
 			if (data->text) {
-				int color = OwnerDraw::PrimaryTextColor;
+				int color = OD_CONTROL_COLOR(Checkbox, OwnerDraw::PrimaryTextColor);
 				if (style & WS_DISABLED) {
-					color = OwnerDraw::DisabledTextColor;
+					color = OD_CONTROL_COLOR(CheckboxDisabled, OwnerDraw::DisabledTextColor);
 				}
 				OwnerDraw::DrawWideText(AlternateSurface, data->text, (LTRBStruct *)&trect, data->Font, color, 4, 0xc, 0, 0, 0);
 			}
@@ -7654,7 +7665,7 @@ LRESULT CALLBACK OwnerDraw::AutoRadioButtonHandler(HWND window, UINT message, WP
 	switch (message) {
 	case WM_PAINT: {
 		Rect rect = origin;
-		unsigned color = OwnerDraw::PrimaryTextColor;
+		unsigned color = OD_CONTROL_COLOR(Radio, OwnerDraw::PrimaryTextColor);
 		Surface *image;
 
 		if (data->cachedSurface == NULL) {
@@ -8379,7 +8390,7 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 				Copy_Wide_Text(_buffer, ((OwnerDraw::WinNode *)item)->text, 256);
 			}
 
-			int text_color = OwnerDraw::PrimaryTextColor;
+			int text_color = OD_CONTROL_COLOR(Combobox, OwnerDraw::PrimaryTextColor);
 			if (data->disabled) {
 				if (style & WS_DISABLED) {
 					text_color = OwnerDraw::AltDisabledTextColor;
@@ -8387,7 +8398,7 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 					text_color = OwnerDraw::AltComboTextColor;
 				}
 			} else if (style & WS_DISABLED) {
-				text_color = OwnerDraw::DisabledTextColor;
+				text_color = OD_CONTROL_COLOR(ComboDisabled, OwnerDraw::DisabledTextColor);
 			}
 
 			if (data->UseItemColorOverrides && sel >= 0 && sel < 50 && data->ComboBox.itemColors[sel] >= 0) {
@@ -9250,9 +9261,9 @@ LRESULT CALLBACK OwnerDraw::TrackBarHandler(HWND window, UINT message, WPARAM wp
 
 				swprintf(buffer, L"%d", step * ((minimum + value) / step));
 
-				int text_color = OwnerDraw::PrimaryTextColor;
+				int text_color = OD_CONTROL_COLOR(Slider, OwnerDraw::PrimaryTextColor);
 				if (disabled) {
-					text_color = OwnerDraw::DisabledTextColor;
+					text_color = OD_CONTROL_COLOR(SliderDisabled, OwnerDraw::DisabledTextColor);
 				}
 
 				RECT text_rect = paint_rect;
@@ -9437,7 +9448,7 @@ LRESULT CALLBACK OwnerDraw::GroupBoxButtonHandler(HWND window, UINT message, WPA
 
 			Rect caption(area.left + 10, area.top, width, area.bottom - area.top);
 
-			PrintTextFixedLength(PrimaryTextColor, NULL, caption, text, wcslen(text), 0, 0, AlternateSurface, 0);
+			PrintTextFixedLength(OD_CONTROL_COLOR(Groupbox, PrimaryTextColor), NULL, caption, text, wcslen(text), 0, 0, AlternateSurface, 0);
 
 			int shades[2] = {BevelLightColor, BevelShadowColor};
 			int colors[2];
@@ -9528,7 +9539,7 @@ LRESULT CALLBACK OwnerDraw::HotkeyHandler(HWND window, UINT message, WPARAM wpar
 				rect.top += 4;
 				rect.right -= 4;
 				rect.bottom -= 4;
-				ODDrawTextBG(AlternateSurface, text, &rect, data->Font, OwnerDraw::PrimaryTextColor, DT_SINGLELINE | DT_VCENTER);
+				ODDrawTextBG(AlternateSurface, text, &rect, data->Font, OD_CONTROL_COLOR(Edit, OwnerDraw::PrimaryTextColor), DT_SINGLELINE | DT_VCENTER);
 			}
 			ValidateRect(window, NULL);
 		}
@@ -12034,7 +12045,7 @@ LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WP
 				if (master ? master->disabled : false) {
 					fill_color = ODColorToHiColor(OwnerDraw::AltSelectionFillColor);
 				} else {
-					fill_color = ODColorToHiColor(OwnerDraw::ListSelectionFillColor);
+					fill_color = ODColorToHiColor(OD_CONTROL_COLOR(ComboSelection, OwnerDraw::ListSelectionFillColor));
 				}
 				AlternateSurface->Fill_Rect(fill, fill_color);
 			}
@@ -12043,7 +12054,7 @@ LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WP
 			text_rect.left = row.X + 3;
 			text_rect.right = row.X + width;
 			text_rect.bottom = row.Y + item_height;
-			unsigned long text_color = OwnerDraw::PrimaryTextColor;
+			unsigned long text_color = OD_CONTROL_COLOR(Combobox, OwnerDraw::PrimaryTextColor);
 			if (master && master->disabled) {
 				text_color = OwnerDraw::AltComboTextColor;
 			}
@@ -12376,7 +12387,7 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 				}
 				COLORREF color = data->Static.textColor;
 				if (style & WS_DISABLED) {
-					color = DisabledTextColor;
+					color = OD_CONTROL_COLOR(LabelDisabled, DisabledTextColor);
 				}
 				DrawWideText(AlternateSurface, data->text, (LTRBStruct *)&text_rect, data->Font, color, draw_flags, data->StaticTextFlags, 0, data->StaticTextRevealCount, data->StaticColorAdjust);
 				if (data->StaticSoundIndex != -1) {
@@ -12478,7 +12489,7 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 			InvalidateRect(window, NULL, FALSE);
 		}
 		if (lparam == -1) {
-			data->Static.textColor = PrimaryTextColor;
+			data->Static.textColor = OD_CONTROL_COLOR(Label, PrimaryTextColor);
 		} else {
 			data->Static.textColor = lparam;
 		}
@@ -12645,7 +12656,7 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 		HWND parent = GetParent(window);
 		data->StaticDrawMode = 0;
 		data->StaticTextFlags = Control_Slot_Count(parent, window);
-		data->Static.textColor = PrimaryTextColor;
+		data->Static.textColor = OD_CONTROL_COLOR(Label, PrimaryTextColor);
 		break;
 	}
 
@@ -13322,7 +13333,7 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 			BitFont * font = data->Font;
 			CopyDimmedBackground(content_rect, window, data->alpha);
 			DrawBeveledBorder(*AlternateSurface, content_rect, 2, -1);
-			int fill_color = ODColorToHiColor(ListSelectionFillColor);
+			int fill_color = ODColorToHiColor(OD_CONTROL_COLOR(ListSelection, ListSelectionFillColor));
 			RECT update_rect;
 			if (GetUpdateRect(window, &update_rect, FALSE)) {
 				int count = SendMessage(window, LB_GETCOUNT, 0, 0);
@@ -13365,10 +13376,10 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 									}
 									int color = cell->color;
 									if (color == -1) {
-										color = PrimaryTextColor;
+										color = OD_CONTROL_COLOR(List, PrimaryTextColor);
 									}
 									if (style & WS_DISABLED) {
-										color = DisabledTextColor;
+										color = OD_CONTROL_COLOR(ListDisabled, DisabledTextColor);
 									}
 									if (column->width) {
 										area.Width = column->width;
@@ -13428,11 +13439,11 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 							int text_color;
 							int value;
 							if (row_colors == NULL || !row_colors->get(value, index) || value == -1) {
-								text_color = PrimaryTextColor;
+								text_color = OD_CONTROL_COLOR(List, PrimaryTextColor);
 							} else {
 								text_color = value;
 							}
-							if ((style & WS_DISABLED) != 0) text_color = DisabledTextColor;
+							if ((style & WS_DISABLED) != 0) text_color = OD_CONTROL_COLOR(ListDisabled, DisabledTextColor);
 							if (SendMessage(window, LB_GETSEL, index, 0) > 0) {
 								Rect fill;
 								fill.X = item_rect.left + display_rect.left;
@@ -13605,6 +13616,8 @@ LRESULT CALLBACK OwnerDraw::ListBoxHandler(HWND window, UINT message, WPARAM wpa
 
 // TEMPLATE: GAMEMD 0x006254D0
 // ?shrinkVector@?$ArrayList@UColumnData@OwnerDraw@@@@AAEDXZ
+
+#undef OD_CONTROL_COLOR
 
 // TEMPLATE: GAMEMD 0x00625A20
 // ?growVector@?$ArrayList@UColumnData@OwnerDraw@@@@AAEDXZ

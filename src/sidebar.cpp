@@ -2458,6 +2458,14 @@ int SidebarClass::StripClass::SelectClass::Action(
 
 	Map.Override_Mouse_Shape(MOUSE_NORMAL, false);
 	bool multiple = (modifier & 1) != 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto enqueue = [&](bool naval) {
+		// Reuse the normal synchronized queue and per-item build-limit checks.
+		const EventClass order(PlayerPtr->HeapID, EventClass::PRODUCE, kind, id, naval);
+		const int count = multiple && kind != RTTI_BUILDINGTYPE && kind != RTTI_BUILDING ? 5 : 1;
+		for (int n = 0; n < count; ++n) if (!OutList.Add(order)) break;
+	};
+#endif
 
 	if (index < Strip->BuildableCount) {
 		if (kind != RTTI_SPECIAL) {
@@ -2627,10 +2635,14 @@ int SidebarClass::StripClass::SelectClass::Action(
 						Strip->Buildables[index].BuildableID);
 					bool naval = type && type->Naval;
 					PlayerPtr->FUN_005005B0(kind, choice->Naval, arg);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					enqueue(naval);
+#else
 					OutList.Add(EventClass(
 						PlayerPtr->HeapID, EventClass::PRODUCE,
 						Strip->Buildables[index].BuildableType,
 						Strip->Buildables[index].BuildableID, naval));
+#endif
 					Strip->Buildables[index].unknown_10 = 1;
 					Strip->Buildables[index].Progress.Set_Stage(
 						Strip->FUN_006A94F0(index));
@@ -2683,10 +2695,14 @@ int SidebarClass::StripClass::SelectClass::Action(
 							PlayerPtr->FUN_005005B0(kind, choice->Naval, arg);
 							started = true;
 						}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						enqueue(naval);
+#else
 						OutList.Add(EventClass(
 							PlayerPtr->HeapID, EventClass::PRODUCE,
 							Strip->Buildables[index].BuildableType,
 							Strip->Buildables[index].BuildableID, naval));
+#endif
 					}
 					if (started || !queued) {
 						if (!busy && !limited) {

@@ -29,6 +29,21 @@
 #include "layer.hh"
 #include "visual.hh"
 #include <new.h>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "techtype.h"
+
+static void Play_Dig_Effects(FootClass &unit, bool entering, bool animate)
+{
+	const auto &fx = unit.Techno_Type_Class()->Flight;
+	int sound = entering ? fx.DigInSound : fx.DigOutSound;
+	if (sound == -2) sound = Rule->DigSound;
+	if (sound >= 0) VocClass::PlayAt(sound, unit.PositionCoord, NULL);
+	if (animate) {
+		const auto *anim = entering ? (fx.HasDigIn ? fx.DigIn : Rule->Dig) : (fx.HasDigOut ? fx.DigOut : Rule->Dig);
+		if (anim) new AnimClass(anim, unit.PositionCoord);
+	}
+}
+#endif
 
 // SYNTHETIC: GAMEMD 0x007287F0 SYMBOL
 // _$E2
@@ -262,8 +277,12 @@ void TunnelLocomotionClass::ProcessPreDigIn(void)
 		} else {
 			DigTimer = ((64.0 / LinkedTo->TClass->ROT) / Rule->TunnelSpeed);
 			State = STATE_DIGGING_IN;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Play_Dig_Effects(*LinkedTo, true, true);
+#else
 			VocClass::PlayAt(Rule->DigSound, LinkedTo->PositionCoord, NULL);
 			new AnimClass(Rule->Dig, LinkedTo->PositionCoord);
+#endif
 			IsUnderground = false;
 		}
 	}
@@ -275,8 +294,12 @@ void TunnelLocomotionClass::ProcessDiggingIn(void)
 	if (DigTimer.Progress() == 1.0) {
 		LinkedTo->Set_Speed(1.0);
 		State = STATE_DUG_IN;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Play_Dig_Effects(*LinkedTo, true, true);
+#else
 		VocClass::PlayAt(Rule->DigSound, LinkedTo->PositionCoord, NULL);
 		new AnimClass(Rule->Dig, LinkedTo->PositionCoord);
+#endif
 		LinkedTo->Detach_All(false);
 	}
 }
@@ -343,7 +366,11 @@ void TunnelLocomotionClass::ProcessDigging(void)
 			Move_To(Coord(cell, 0));
 		} else {
 			if (LinkedTo->HeightAGL > -50) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Play_Dig_Effects(*LinkedTo, false, false);
+#else
 				VocClass::PlayAt(Rule->DigSound, LinkedTo->PositionCoord, NULL);
+#endif
 			}
 			State = STATE_PRE_DIG_OUT;
 			LinkedTo->Mark(MARK_DOWN);
@@ -380,8 +407,12 @@ void TunnelLocomotionClass::ProcessPreDigOut(void)
 		LinkedTo->PositionCoord = coord;
 
 		if (height <= -50 && LinkedTo->HeightAGL > -50) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Play_Dig_Effects(*LinkedTo, false, true);
+#else
 			VocClass::PlayAt(Rule->DigSound, LinkedTo->PositionCoord, NULL);
 			new AnimClass(Rule->Dig, LinkedTo->PositionCoord);
+#endif
 		}
 	} else {
 		LinkedTo->Look();

@@ -21,7 +21,11 @@ class RocketLocomotionClass : public LocomotionClass
 	public:
 
 		RocketLocomotionClass(void);
-		RocketLocomotionClass(NoInitClass const & x) : BASECLASS(x), MissionTimer(x) {}
+		RocketLocomotionClass(NoInitClass const & x) : BASECLASS(x), MissionTimer(x)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			, TrailerTimer(x)
+#endif
+		{}
 		virtual ~RocketLocomotionClass(void) override;
 
 		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;

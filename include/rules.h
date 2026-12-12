@@ -285,6 +285,9 @@ class RulesClass
 		int LetsDoTheTimeWarpOutAgain;
 		int LetsDoTheTimeWarpInAgain;
 		int DiskLaserChargeUp;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool DiskLaserAnimEnabled, AutoRepel, PlayerAutoRepel;
+#endif
 		int SpyPlaneCameraFrames;
 		AnimTypeClass const * Dig;
 		AnimTypeClass const * IonBlast;
@@ -362,6 +365,11 @@ class RulesClass
 		double ConditionRedSparkingProbability;
 		double ConditionYellowSparkingProbability;
 		int TiberiumExplosionDamage;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int OverlayExplodeThreshold, RandomCrateMoney;
+		WarheadTypeClass const *TiberiumExplosiveWarhead;
+		AnimTypeClass const *TiberiumExplosiveAnim, *InfantryElectrocuted, *ChainReactionAnim;
+#endif
 		int TiberiumStrength;
 		float MinLowPowerProductionSpeed;
 		float MaxLowPowerProductionSpeed;
@@ -788,6 +796,9 @@ class RulesClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		double DisplayCreditsDelay;
 		char SilosNeededMessage[128];
+		bool ReturnStructures, EnemyWrench, DegradeEnabled;
+		double DegradePercentage;
+		int DegradeNormal, DegradeConsumer;
 #endif
 		double SavourDelay;
 		int MaxPlayers;

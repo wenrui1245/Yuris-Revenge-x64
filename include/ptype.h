@@ -63,6 +63,10 @@ class ParticleTypeClass : public ObjectTypeClass
 		WarheadTypeClass * Warhead;
 
 		int Damage;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		double DamageRange;
+		char ParticlePalette[128];
+#endif
 
 		int StartFrame;
 		int NumLoopFrames;

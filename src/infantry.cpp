@@ -429,7 +429,8 @@ ResultType InfantryClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 
 					case 5:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-						deathAnim(AnimTypes.Count() > 1 ? AnimTypes[1] : nullptr);
+						deathAnim(Rule->InfantryElectrocuted ? Rule->InfantryElectrocuted :
+							(AnimTypes.Count() > 1 ? AnimTypes[1] : nullptr));
 #else
 						new AnimClass(AnimTypes[1], PositionCoord);
 #endif
@@ -729,6 +730,14 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 #include "revent.h"
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool Can_Sabotage(InfantryClass const &infantry, BuildingClass const &target)
+{
+	return infantry.Class->IsCapture && infantry.Class->Saboteur && target.House &&
+		!infantry.House->Is_Ally(target.House) && target.Class->Allows_Sabotage() &&
+		!target.Class->IsInvisibleInGame && !target.IsGoingToBlow && !target.IsIronCurtained() &&
+		!target.IsBeingWarpedOut() && target.Get_Mission() != MISSION_DECONSTRUCTION;
+}
+
 static AresEngineer::Result Engineer_Action(BuildingClass const &target)
 {
 	const bool enabled = Session.Type != GAME_NORMAL &&
@@ -756,6 +765,31 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 					Assign_Destination(nullptr, true);
 					Scatter(target.Center_Coord(), true, false);
 				}
+				return;
+			}
+		}
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Mission == MISSION_CAPTURE && Class->Saboteur && Class->IsCapture) {
+			building = cellptr->Cell_Building();
+			if (building && (building == NavCom || building == TarCom) && !(Class->IsAgent && building->Class->Spyable)) {
+				if (!Can_Sabotage(*this, *building)) {
+					Assign_Destination(nullptr, true);
+					Assign_Target(nullptr);
+					AbortMotion();
+					Do_Uncloak(false);
+					Scatter(building->Center_Coord(), true, true);
+					return;
+				}
+				const double frames = Rule->C4Delay * TICKS_PER_MINUTE;
+				const int delay = !(frames > 0) ? 0 : frames >= INT_MAX ? INT_MAX : int(frames);
+				building->IsGoingToBlow = true;
+				building->WhomToRepay = this;
+				building->Clicked_As_Target(delay / 2);
+				building->CountDown = delay;
+				if (building->Tag) building->Tag->Spring(TEVENT_PLAYER_ENTERED, this);
+				if (Tag) Tag->Spring(TEVENT_DESTROYED_ANY, this);
+				Delete_Me();
 				return;
 			}
 		}
@@ -1353,6 +1387,13 @@ deploy_fire:
 	if (NavCom == NULL && Class->IsCapture) {
 		BuildingClass * building = (target != NULL && target->RTTI == RTTI_BUILDING) ? (BuildingClass *)target : NULL;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Class->Saboteur && building && !(Class->IsAgent && building->Class->Spyable)) {
+			if (Can_Sabotage(*this, *building)) Assign_Destination(target, true);
+			unknown_bool_68E = false;
+			return;
+		}
+#endif
 		if (!Class->IsAgent && building != NULL && building->Class->IsCaptureable) {
 			Assign_Destination(target, true);
 			unknown_bool_68E = false;
@@ -2031,7 +2072,11 @@ bool InfantryClass::Random_Animate(void)
 		}
 
 		int pick = Random_Pick(0, 10);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool cow = Class->IsCow;
+#else
 		bool cow = Is_Type_Named("COW");
+#endif
 		if (cow && Random_Pick(0, 10) < 5) {
 			pick = 8;
 		}
@@ -2452,6 +2497,14 @@ ActionType InfantryClass::What_Action(ObjectClass const * object, bool disallow_
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->IsCapture && Class->Saboteur && House->Is_Player_Control() && object->Fetch_RTTI() == RTTI_BUILDING &&
+		action != ACTION_MOVE && action != ACTION_GUARD_AREA && action != ACTION_NOMOVE) {
+		auto const &building = *static_cast<BuildingClass const *>(object);
+		if (!(Class->IsAgent && building.Class->Spyable) && !House->Is_Ally(object)) {
+			if (Can_Sabotage(*this, building) && Can_Player_Move()) return ACTION_CAPTURE;
+			if (!Is_Weapon_Equipped() || building.Class->IsCaptureable) return ACTION_NONE;
+		}
+	}
 	if (Class->IsEngineer && House->Is_Player_Control() && object->AttachedBomb && object->BombVisible && object->AttachedBomb->Detachable()) {
 #else
 	if (Class->IsEngineer && House->Is_Player_Control() && object->AttachedBomb != NULL && object->BombVisible) {
@@ -2511,7 +2564,11 @@ not_engineer_building:
 		return(ACTION_NOMOVE);
 	}
 
-	if (Combat_Damage(-1) < 0 && House->Is_Player_Control()) {
+	if (Combat_Damage(-1) < 0 && House->Is_Player_Control()
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		&& !(object == this && Class->NoSelfGuardArea)
+#endif
+	) {
 		if (House->Is_Ally(object)) {
 			if (object->Fetch_RTTI() == RTTI_INFANTRY) {
 				if (object != this) {
@@ -2670,6 +2727,9 @@ not_engineer_building:
 	if (action != ACTION_NO_ENTER && House->Is_Ally(object) && House->Is_Player_Control() && Dynamic_Cast<TechnoClass const *>(object) != NULL && !object->IsBeingWarpedOut() && !object->IsWarpingIn() && action != ACTION_ATTACK && action != ACTION_GUARD_AREA) {
 		TechnoTypeClass const * tclass = object->Techno_Type_Class();
 		if (tclass != NULL && tclass->MaxPassengers > 0 && Can_Player_Move()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (tclass->NoManualEnter && object != this) return ACTION_SELECT;
+#endif
 			if (Class->BalloonHover) {
 				action = ACTION_NO_ENTER;
 			} else {
@@ -2955,7 +3015,11 @@ undeploy:
 			Do_Action((DoType)0x1b, true, false);
 			WeaponDataStruct const * weapon = GetDeployWeapon();
 			if (FUN_0070E240(weapon) && weapon->Weapon->AreaFire) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (Class->IsDesolator) {
+#else
 				if (Is_Type_Named("DESO")) {
+#endif
 					delay = Class->DoControls[0x1b].Count + 1;
 				} else {
 					Assign_Target(&Map[Get_Cell()]);
@@ -3594,7 +3658,7 @@ deployed:
 		}
 		if (Class->DeployFire) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (Class->ImmuneToRadiation || Has_Ability(ABILITY_RAD_IMMUNE)) {
+			if (Class->IsDesolator && Get_Class_Weapon_Data(1)->Weapon) {
 #else
 			if (Class->ImmuneToRadiation) {
 #endif
@@ -3630,7 +3694,7 @@ deployed:
 			}
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (!Class->ImmuneToRadiation && !Has_Ability(ABILITY_RAD_IMMUNE)) {
+		if (!Class->IsDesolator) {
 #else
 		if (!Class->ImmuneToRadiation) {
 #endif

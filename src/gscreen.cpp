@@ -55,6 +55,28 @@ extern bool Debug_Map;
 #include "surface.h"
 #include "tactical.h"
 #include "dsurface.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "bitfont.h"
+extern const wchar_t *AresReleaseNote;
+namespace OwnerDraw {
+int __fastcall DrawWideText(Surface *, wchar_t const *, LTRBStruct *, BitFont *, unsigned, int, int, int, int, int);
+}
+
+static void Draw_Release_Note(const wchar_t *text)
+{
+	auto font = BitFont::Instance;
+	if (!font || TacticalRect.Width <= 8 || TacticalRect.Height <= 8) return;
+	int w = 0, h = 0;
+	font->GetTextDimension(text, &w, &h, TacticalRect.Width - 8);
+	if (w <= 0 || h <= 0) return;
+	w = MIN(w, TacticalRect.Width - 8);
+	h = MIN(h, TacticalRect.Height - 8);
+	Rect box(TacticalRect.X, TacticalRect.Y + TacticalRect.Height - h - 4, w + 4, h + 4);
+	CompositeSurface->Fill_Rect(TacticalRect, box, 0);
+	LTRBStruct area{box.X + 2, box.Y + 2, box.X + 2 + w, box.Y + 2 + h};
+	OwnerDraw::DrawWideText(CompositeSurface, text, &area, font, 0xff, 0, 0xc, 0, 0, 0);
+}
+#endif
 #include "bench.hh"
 #if defined(YR_X64_DX11)
 #include "game/gpu_sprite_batch.h"
@@ -246,6 +268,9 @@ void GScreenClass::Render(void)
 
 	if (Buttons) Buttons->Draw_All(false);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (AresReleaseNote) Draw_Release_Note(AresReleaseNote);
+#endif
 	Session.Messages.Draw();
 
 	if (ToolTips != NULL) {

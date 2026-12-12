@@ -182,6 +182,9 @@ class IsometricTileTypeClass : public ObjectTypeClass
 		static IsometricTileType PavedRoadEnds;
 
 		static IsometricTileType Medians;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		static IsometricTileType Median_Set(CCINIClass const &ini);
+#endif
 
 		static IsometricTileType RoughGround;
 

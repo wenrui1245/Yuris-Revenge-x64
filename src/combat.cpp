@@ -107,6 +107,34 @@ int Modify_Damage(int damage, WarheadTypeClass const * warhead, ArmorType armor,
 // FUNCTION: GAMEMD 0x00489270
 void Chain_Reaction_Damage(Cell const & cell)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unsigned(cell.X) >= MAP_CELL_W || unsigned(cell.Y) >= MAP_CELL_H || !Map.Is_Valid(cell)) return;
+	auto &tile = Map[cell];
+	if (tile.Overlay < 0 || tile.OverlayData <= 1 || !OverlayTypes[tile.Overlay]->IsChainReaction) return;
+	const int id = tile.Tiberium_Type_Here();
+	if (id < 0 || id >= Tiberiums.Count() || Scen->RandomNumber(0, 99) >= 5 * tile.OverlayData) return;
+	const auto *ore = Tiberiums[id];
+	const int levels = tile.OverlayData / 2;
+	const auto *warhead = ore->ExplosionWarhead ? ore->ExplosionWarhead : Rule->C4Warhead;
+	const auto pos = tile.Center_Coord();
+	tile.Reduce_Tiberium(levels); // also schedules regrowth of previously full cells
+	const auto power = static_cast<long long>(ore->Power) * levels;
+	if (warhead && power > 0) {
+		const int damage = power > INT_MAX ? INT_MAX : int(power);
+		if (const auto *anim = Combat_Anim(damage > INT_MAX / 4 ? INT_MAX : damage * 4, warhead, tile.Land_Type(), pos))
+			new AnimClass(anim, pos, 0, 1, ShapeFlags_Type(0x600), 0);
+		Explosion_Damage(pos, damage, nullptr, warhead, false);
+	}
+	if (!Rule->ChainReactionAnim) return;
+	// Independent delayed propagation for each of the eight adjacent ore cells.
+	for (int dir = 0; dir < 8; ++dir) {
+		const Cell next = ::Adjacent_Cell(cell, FacingType(dir));
+		if (unsigned(next.X) >= MAP_CELL_W || unsigned(next.Y) >= MAP_CELL_H || !Map.Is_Valid(next)) continue;
+		auto &neighbor = Map[next];
+		if (neighbor.OverlayData > 2 && neighbor.Tiberium_Type_Here() != TIBERIUM_NONE && Scen->RandomNumber(0, 99) < 80)
+			new AnimClass(Rule->ChainReactionAnim, neighbor.Center_Coord(), Scen->RandomNumber(15, 120), 1, ShapeFlags_Type(0x600), 0);
+	}
+#endif
 }
 
 namespace Unsorted { extern Cell CellSpreadTable[]; }
@@ -253,7 +281,11 @@ int __fastcall Explosion_Damage(
 				(!overlay->IsTiberium ||
 				 warhead->IsTiberiumDestroyer) &&
 				chain) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Chain_Reaction_Damage(tcell);
+#else
 				cptr->Reduce_Tiberium(strength / 10);
+#endif
 			}
 
 			if (overlay->IsWall) {
@@ -582,6 +614,9 @@ int __fastcall Explosion_Damage(
 	}
 
 	if (cptr->Overlay != -1 &&
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		strength > Rule->OverlayExplodeThreshold &&
+#endif
 		OverlayTypes[cptr->Overlay]->IsExplosive) {
 		cptr->Register_For_Redraw();
 		cptr->Overlay = OVERLAY_NONE;

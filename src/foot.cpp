@@ -9,6 +9,8 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ore.h"
 #include "game/ares_operator.h"
+#include "game/ares_hijack.h"
+#include "tag.h"
 #include "game/ares_firestorm.h"
 #include "game/ares_sensors.h"
 #endif
@@ -24,6 +26,9 @@
 #include "_surface.h"
 #include "_tactica.h"
 #include "aircraft.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "airctype.h"
+#endif
 #include "anim.h"
 #include "astar.h"
 #include "bench.h"
@@ -2169,16 +2174,28 @@ int FootClass::Rescue_Mission(AbstractClass * tarcom)
 // FUNCTION: GAMEMD 0x004D98C0
 void FootClass::Death_Announcement(TechnoClass const * ) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!House->Is_Player_Control()) return;
+	const int voice = TClass->Loss_Voice();
+	if (voice == -1) return;
+	RadarEventClass::Create(RADAREVENT_UNIT_LOST, PositionCell);
+	if (voice == -2) VoxClass::Play("EVA_UnitLost");
+	else VoxClass::PlayIndex(voice);
+#else
 	if (House->Is_Player_Control() && !Techno_Type_Class()->Spawned) {
 		if (RadarEventClass::Create(RADAREVENT_UNIT_LOST, PositionCell)) {
 			VoxClass::Play("EVA_UnitLost", -1, -1);
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004D9920
 AbstractClass * FootClass::Greatest_Threat(ThreatType method, Coord const & coord, bool onlyenemy) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Holds_Fire_On_Guard()) return nullptr;
+#endif
 	if (IsScanLimited) {
 		method = ThreatType(method & ~THREAT_AREA);
 		method = ThreatType(method | THREAT_RANGE);
@@ -3942,6 +3959,94 @@ void FootClass::RemovePassenger(FootClass * passenger)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Ares 3.0p1, new/survivors. Only the dying transport's own seats are
+// consumed. A single adjacent cell is sampled per configured passenger.
+void FootClass::Spawn_Survivors(TechnoClass *killer, bool forced, bool noCrew, bool select)
+{
+	const bool first = !SurvivorsDone;
+	SurvivorsDone = true;
+	const auto *type = TClass;
+	const int rank = 2 - Veterancy.Remaining_Levels();
+	const int killed = first ? AresHijack::Escape(*this, forced, select) : 0;
+	const int count = first && killed >= 0 && !forced && !noCrew && !DriverKilled && !IsInLimbo ?
+		How_Many_Survivors() - killed : 0;
+	const int pilotChance = type->PilotChance[rank] < 0 ? int(Rule->CrewEscape * 100.) : type->PilotChance[rank];
+	if ((count <= 0 || pilotChance <= 0) && !Cargo.Is_Something_Attached()) return;
+	const int passengerChance = type->PassengerChance[rank];
+	const bool airborne = Get_Height_AGL() > 2 * LEVEL_LEPTON_H;
+	const bool stock = passengerChance == -1 && Fetch_RTTI() == RTTI_UNIT &&
+		!type->Crashable && !type->JumpJet && !airborne && !IsToExplode;
+
+	auto place = [&](FootClass &person, bool passenger) {
+		Coord pos = PositionCoord;
+		if (passenger && !stock) {
+			const auto cell = ::Adjacent_Cell(pos.As_Cell(), FacingType(Scen->RandomNumber(0, 7)));
+			pos = Coord(cell, pos.Z);
+		}
+		const Cell dest = pos.As_Cell();
+		if (unsigned(dest.X) >= MAP_CELL_W || unsigned(dest.Y) >= MAP_CELL_H ||
+			!Map.Is_Valid(dest) || !Map.In_Local_Radar(dest)) return false;
+		auto &cell = Map[pos];
+		person.IsOnBridge = (airborne || IsOnBridge) && cell.IsUnderBridge && cell.IsBridgeTraversable;
+		if (!airborne) {
+			const auto move = person.Can_Enter_Cell(&cell);
+			if (move != MOVE_OK && move != MOVE_MOVING_BLOCK) return false;
+			pos.Z = Map.Get_Height_GL(pos) + (person.IsOnBridge ? BRIDGE_LEPTON_HEIGHT : 0);
+			if (person.Fetch_RTTI() == RTTI_INFANTRY) {
+				pos = cell.Closest_Free_Spot(pos, false, person.IsOnBridge);
+				if (pos == COORD_NONE) return false;
+			}
+		}
+		++ScenarioInit;
+		const bool placed = airborne ? person.Paradrop(pos) :
+			person.Unlimbo(pos, Dir256(Scen->RandomNumber(0, 7) << 5));
+		--ScenarioInit;
+		if (!placed || !person.IsActive) return placed;
+		person.Transporter = nullptr;
+		person.ShouldEnterOccupiable = person.ShouldGarrisonStructure = false;
+		if (type->OpenTopped && House != person.House) person.Assign_Target(nullptr);
+		if (!airborne) {
+			person.Scatter(COORD_NONE, true);
+			if (passenger && stock && Team && !person.House->Is_Human_Player() && person.House == House)
+				Team->AddMember(&person, false);
+			else person.QueueMission(person.House->Is_Human_Player() ? MISSION_GUARD : MISSION_HUNT, false);
+		}
+		if (select && person.House->Is_Player_Control()) person.Select();
+		return true;
+	};
+
+	if (pilotChance > 0) {
+		for (int i = 0; i < count; ++i) {
+			const auto *crew = Crew_Type();
+			if (!crew) continue;
+			auto *pilot = static_cast<InfantryClass *>(crew->Create_One_Of(House));
+			if (!pilot) continue;
+			pilot->Strength = pilot->EstimatedHealth = MAX(1, crew->MaxStrength / 2);
+			pilot->Veterancy.Experience = Veterancy.Experience;
+			if (Scen->RandomNumber(1, 100) > pilotChance || !place(*pilot, false)) {
+				pilot->RegisterDestruction(killer);
+				pilot->Delete_Me();
+			} else if (pilot->IsActive && Tag && Tag->Is_To_Inherit()) {
+				pilot->Attach_Tag(Tag);
+			}
+		}
+	}
+
+	while (Cargo.Is_Something_Attached()) {
+		auto *passenger = RemoveFirstPassenger();
+		if (!passenger) break;
+		if (type->OpenTopped) ExitedOpenTopped(passenger);
+		const bool escape = !forced && !IsInLimbo && (stock ||
+			(passengerChance > 0 && Scen->RandomNumber(1, 100) <= passengerChance));
+		if (escape && place(*passenger, true)) continue;
+		passenger->Transporter = nullptr;
+		passenger->RegisterDestruction(killer);
+		passenger->Delete_Me();
+	}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004DE710
 FootClass * FootClass::RemoveFirstPassenger(void)
 {
@@ -4106,7 +4211,11 @@ bool FootClass::Crash(ObjectClass * killer)
 		Stun();
 		Kill_Cargo((TechnoClass *)killer);
 
-		if (RTTI != RTTI_INFANTRY && !ScenarioInit) {
+		if (RTTI != RTTI_INFANTRY && !ScenarioInit
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			&& (RTTI != RTTI_AIRCRAFT || static_cast<AircraftClass *>(this)->Class->CrashSpin)
+#endif
+		) {
 			RockingSidewaysPerFrame = DAT_007E9280 * (Scen->RandomNumber(0, 0x7FFFFFFE) * (1.0 / 2147483646.0)) + 0.1;
 			if (Scen->RandomNumber(0, 1) == 0) {
 				RockingSidewaysPerFrame = -RockingSidewaysPerFrame;

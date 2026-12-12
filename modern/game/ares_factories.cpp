@@ -62,6 +62,11 @@ bool Available(BuildingClass const &source, HouseClass const &owner)
 }
 }
 
+TechnoTypeClass *LookupType(char const *name)
+{
+    return Lookup(name);
+}
+
 void Mask::Read(CCINIClass const &ini, char const *section, char const *key, bool mixed, bool cloneSource)
 {
     char line[2048];

@@ -61,6 +61,13 @@
 #include "winfix.h"
 #include "worlddom.h"
 #include "ramp.hh"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_rmg.h"
+static AresRMG::Roster UrbanRoster;
+static bool UrbanEnabled;
+static int UrbanVisit;
+static constexpr int UrbanControl = 5000;
+#endif
 
 MapRegionClass::CellData *RMGCellData;
 int MapRegionClass::MapStartDiagonal;
@@ -2947,7 +2954,11 @@ MapSeedClass::MapSeedClass(void) :
 // FUNCTION: GAMEMD 0x00595710
 void MapSeedClass::Reload_Description(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	wcsncpy_s(MapDescription, StringTable::LoadString("TXT_RANDOM_MAP_DESCRIPTION", nullptr, __FILE__, __LINE__), _TRUNCATE);
+#else
 	wcscpy(MapDescription, StringTable::LoadString("TXT_RANDOM_MAP_DESCRIPTION", NULL, "D:\\ra2mdpost\\MapGen.cpp", 3934));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00595740
@@ -3003,6 +3014,20 @@ int Do_Random_Map_Dialog(bool (*callback)())
 	if (dialog) {
 		RMGCallback = callback;
 		RandomMapGen.SeedData.Callback = callback;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// The stock template leaves a row between the player slider and progress label.
+		UrbanEnabled = false;
+		if (Session.Type == GAME_SKIRMISH && !GetDlgItem(dialog, UrbanControl)) {
+			RECT area{179, 192, 329, 206};
+			MapDialogRect(dialog, &area);
+			const auto *label = StringTable::LoadString("GUI:UrbanAreas", nullptr, __FILE__, __LINE__);
+			if (!label || !wcsncmp(label, L"MISSING:", 8)) label = L"Create Urban Areas";
+			HWND check = CreateWindowExW(0, L"BUTTON", label, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | BS_FLAT,
+				area.left, area.top, area.right - area.left, area.bottom - area.top, dialog,
+				reinterpret_cast<HMENU>(INT_PTR(UrbanControl)), GetModuleHandleW(nullptr), nullptr);
+			if (check) SendMessage(check, WM_SETFONT, SendMessage(dialog, WM_GETFONT, 0, 0), FALSE);
+		}
+#endif
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		SetWindowLongA(dialog, DWL_USER, (LONG)&res);
 #endif
@@ -3205,6 +3230,12 @@ BOOL CALLBACK Map_Seed_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPA
 	if ((message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wparam) == IDCANCEL)) &&
 		!IsWindowEnabled(GetDlgItem(window, 0x5C0))) return TRUE;
 	if (DialogData::Handle_Close_Command(window, message, wparam, 0x5C0)) return TRUE;
+	if (message == WM_COMMAND && LOWORD(wparam) == UrbanControl && HIWORD(wparam) == BN_CLICKED) {
+		UrbanEnabled = IsDlgButtonChecked(window, UrbanControl) == BST_CHECKED;
+		RandomMapGen.PreviewStale = true;
+		EnableWindow(GetDlgItem(window, 0x6C5), false);
+		return TRUE;
+	}
 #endif
 	static int _unused = -1;
 
@@ -3351,7 +3382,11 @@ BOOL CALLBACK Map_Seed_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPA
 					EnableWindow(GetDlgItem(window, 0x6C4), false);
 					EnableWindow(GetDlgItem(window, 0x6C5), false);
 					EnableWindow(GetDlgItem(window, 0x5C0), false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					RandomMapGen.SeedData.Reload_Description();
+#else
 					wcscpy(RandomMapGen.SeedData.MapDescription, StringTable::LoadString("TXT_RANDOM_MAP_DESCRIPTION", NULL, "D:\\ra2mdpost\\MapGen.cpp", 3934));
+#endif
 					RandomMapGen.Generate_Random_Map(true, window);
 					RandomMapGen.MapPreview->Create_Preview();
 					EnableWindow(GetDlgItem(window, 0x405), true);
@@ -3388,7 +3423,11 @@ BOOL CALLBACK Map_Seed_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPA
 					RandomMapGen.SeedData.Resources = NonCriticalRandomNumber(0, 3);
 					RandomMapGen.SeedData.Height = RandomMapGen.SeedData.Width = NonCriticalRandomNumber(0, 3);
 					RandomMapGen.SeedData.Randomize(RandomMapGen.SeedData.MapType);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					RandomMapGen.SeedData.Reload_Description();
+#else
 					wcscpy(RandomMapGen.SeedData.MapDescription, StringTable::LoadString("TXT_RANDOM_MAP_DESCRIPTION", NULL, "D:\\ra2mdpost\\MapGen.cpp", 3934));
+#endif
 					RandomMapGen.SeedData.Seed = NonCriticalRandomNumber(0, 65535);
 					RandomMapGen.SeedData.Fixup_Settings();
 					RandomMapGen.SeedData.Set_Settings(window);
@@ -4095,6 +4134,9 @@ void MapGeneratorClass::Load_Settings(void)
 	ini->Reset();
 	ini->Load(file, false, false);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (UrbanEnabled && Session.Type == GAME_SKIRMISH) UrbanRoster.Read(*ini);
+#endif
 	RMGLevelLightSettings.Clear();
 	RMGVegetationMinimums.Clear();
 	RMGVegetationMaximums.Clear();
@@ -4292,6 +4334,9 @@ void MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 	if (RMGCallback) RMGCallback();
 	DebugString("RMG: Creating hills\n");
 	Generate_Hills();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (UrbanEnabled && Session.Type == GAME_SKIRMISH) Generate_Urban_Areas();
+#endif
 	Update_Progress(90);
 	if (RMGCallback) RMGCallback();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -4656,7 +4701,11 @@ void MapGeneratorClass::Init_Map(bool full_init)
 	Update_Progress(50);
 
 	if (wcslen(SeedData.MapDescription) == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		SeedData.Reload_Description();
+#else
 		wcscpy(SeedData.MapDescription, StringTable::LoadString("TXT_RANDOM_MAP_DESCRIPTION", NULL, "D:\\ra2mdpost\\MapGen.cpp", 6746));
+#endif
 	}
 }
 
@@ -7302,6 +7351,33 @@ int Dirt_Road_Tile_Index(IsometricTileType ittype);
 // FUNCTION: GAMEMD 0x005A5020
 void MapGeneratorClass::Generate_Urban_Areas(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!RMGCellData || (UrbanRoster.Structures.empty() && UrbanRoster.Units.empty())) return;
+	auto tiles = [](int first, int last) { return first >= 0 && first < IsometricTileTypes.Count() - last; };
+	if (!tiles(IsometricTileTypeClass::PaveTile, 0) || !tiles(IsometricTileTypeClass::MiscPaveTile, 13)) return;
+	const bool roads = tiles(IsometricTileTypeClass::PavedRoads, 13) && tiles(IsometricTileTypeClass::PavedRoadEnds, 3) &&
+		tiles(IsometricTileTypeClass::Medians, 12);
+	const int count = 1 + (2 * SeedData.Cities) / 100;
+	int placed = 0;
+	for (int attempt = 0; attempt < 10 && placed < count; ++attempt) {
+		const Cell cell = MapRegionClass::Pick_Random_Clear_Map_Cell();
+		// SpreadID is reset per map. Reserved markers avoid a full grid clear per attempt.
+		UrbanVisit = -100 - attempt;
+		if (cell == Cell(0, 0) || !My_In_Radar(cell) || !MapRegionClass::CellData::Is_Not_Inviolate(cell) ||
+			Map[cell].Cell_Occupier() || Map[cell].Overlay != OVERLAY_NONE) continue;
+		const int size = Sample_Truncated_Normal(2 * Map.PlayRect.Width * Map.PlayRect.Height / 30, 300, 100, 2000);
+		auto *cells = Create_Urban_Area(cell, size);
+		if (!cells) continue;
+		if (cells->Count()) {
+			if (roads) Generate_Urban_Roads(*cells);
+			Generate_Urban_Buildings(*cells);
+			Generate_Urban_Units(*cells);
+			Generate_Urban_Pavement(*cells);
+			++placed;
+		}
+		delete cells;
+	}
+#else
 	int count = (SeedData.Cities + 0.32) * 3;
 	int tries = 0;
 	int placed = 0;
@@ -7348,6 +7424,7 @@ void MapGeneratorClass::Generate_Urban_Areas(void)
 			break;
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005A5360
@@ -7359,6 +7436,10 @@ DynamicVectorClass<Cell> * MapGeneratorClass::Create_Urban_Area(Cell const & cel
 	int processed = 0;
 	queue->Clear();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int mark = UrbanVisit;
+#else
+	const int mark = 1;
 	Map.Reset_Iterator();
 	CellClass * cptr = Map.Iterate();
 	while (cptr != NULL) {
@@ -7366,11 +7447,12 @@ DynamicVectorClass<Cell> * MapGeneratorClass::Create_Urban_Area(Cell const & cel
 		Set_Cell_Data_Spread(c, 0);
 		cptr = Map.Iterate();
 	}
+#endif
 
 	int node_count = 0;
 	nodes[node_count].Element = cell;
 	nodes[node_count].Score = 0;
-	Set_Cell_Data_Spread(cell, 1);
+	Set_Cell_Data_Spread(cell, mark);
 	node_count++;
 	queue->Insert(nodes[0]);
 
@@ -7380,7 +7462,9 @@ DynamicVectorClass<Cell> * MapGeneratorClass::Create_Urban_Area(Cell const & cel
 	cells->Set_Growth_Step(size + 2);
 
 	while (processed < size && node != NULL) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		Map[node->Element].ITType = IsometricTileTypeClass::PaveTile;
+#endif
 		cells->Add(node->Element);
 
 		CellNode * newnode = &nodes[node_count];
@@ -7389,10 +7473,13 @@ DynamicVectorClass<Cell> * MapGeneratorClass::Create_Urban_Area(Cell const & cel
 			if (My_In_Radar(newcell)) {
 				CellClass * newcellptr = &Map[newcell];
 				if (newcellptr->Is_Tile_Clear() && newcellptr->Overlay == OVERLAY_NONE) {
-					if (Get_Cell_Data_Spread(newcell) != 1 && MapRegionClass::CellData::Is_Not_Inviolate(newcell)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (newcellptr->Cell_Occupier() || newcellptr->Height != Map[cell].Height) continue;
+#endif
+					if (Get_Cell_Data_Spread(newcell) != mark && MapRegionClass::CellData::Is_Not_Inviolate(newcell)) {
 						newnode->Element = newcell;
 						newnode->Score = Get_Urban_Score(cell, newcell);
-						Set_Cell_Data_Spread(newcell, 1);
+						Set_Cell_Data_Spread(newcell, mark);
 						node_count++;
 						queue->Insert(*newnode++);
 					}
@@ -7410,19 +7497,32 @@ DynamicVectorClass<Cell> * MapGeneratorClass::Create_Urban_Area(Cell const & cel
 	Rect bounds = Get_Cell_Bounding_Rect(*cells);
 
 	if (processed <= 100 || (double)(bounds.Width * bounds.Height) >= (double)cells->Count() * 1.6) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		for (int j = cells->Count() - 1; j >= 0; j--) {
 			Map[(*cells)[j]].ITType = ISOTILE_NONE;
 		}
+#endif
 		delete cells;
 		return(NULL);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Commit paving only after accepting the footprint.
+	for (int i = 0; i < cells->Count(); ++i) {
+		auto &tile = Map[(*cells)[i]];
+		tile.ITType = IsometricTileTypeClass::PaveTile;
+		tile.SubTile = 0;
+	}
+#endif
 	for (int cell_index = cells->Count() - 1; cell_index >= 0; cell_index--) {
 		Cell c = (*cells)[cell_index];
 		for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
 			Cell newcell = Adjacent_Cell(c, dir);
 			if (My_In_Radar(newcell) && Map[newcell].ITType != IsometricTileTypeClass::PaveTile) {
 				cells->Delete_Index(cell_index);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				break;
+#endif
 			}
 		}
 	}
@@ -7480,7 +7580,11 @@ void MapGeneratorClass::Generate_Urban_Roads(DynamicVectorClass<Cell> const & ce
 
 		while (remaining > 3) {
 			Cell junction = Plan_Paved_Road_Junction(start, bounds, FACING_E);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Cell end = junction == Cell(0, 0) ? Cell(0, 0) : Plan_Paved_Road(junction, bounds, FACING_E);
+#else
 			Cell end = Plan_Paved_Road(junction, bounds, FACING_E);
+#endif
 
 			bool valid = false;
 			int first;
@@ -7526,7 +7630,11 @@ void MapGeneratorClass::Generate_Urban_Roads(DynamicVectorClass<Cell> const & ce
 
 		while (remaining > 3) {
 			Cell cursor = Plan_Paved_Road_Junction(start, bounds, FACING_S);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Cell end = cursor == Cell(0, 0) ? Cell(0, 0) : Plan_Paved_Road(cursor, bounds, FACING_S);
+#else
 			Cell end = Plan_Paved_Road(cursor, bounds, FACING_S);
+#endif
 
 			if (end != Cell(0, 0) && start != Cell(0, 0) && end.Y - start.Y >= 6) {
 				bool in_segment = false;
@@ -7674,21 +7782,33 @@ void MapGeneratorClass::Generate_Urban_Buildings(const DynamicVectorClass<Cell> 
 	int tries = 0;
 	int placed = 0;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!cells.Count() || UrbanRoster.Structures.empty()) return;
+#else
 	DynamicVectorClass<char *> names;
 	for (int i = 0; i < ARRAY_SIZE(DAT_0082B138); i++) {
 		names.Add((char *&)DAT_0082B138[i]);
 	}
+#endif
 
 	HouseClass * neutral = HouseClass::FindByCountryIndex(HouseTypeClass::From_Name("Neutral"));
 
 	if (count > 0) {
 		while (true) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!neutral || tries >= 2 * count) break;
+			const auto *type = UrbanRoster.Building(Pick_Random_UInt(0, unsigned(UrbanRoster.Structures.size() - 1)));
+			if (!type) break;
+			auto *building = new BuildingClass(type, neutral);
+			if (!building) break;
+#else
 			if (tries >= 2 * count || names.Count() <= 1) {
 				break;
 			}
 			int name_index = Pick_Random_UInt(0, names.Count() - 1);
 			StructType bindex = BuildingTypeClass::From_Name(names[name_index]);
 			BuildingClass * building = new BuildingClass(BuildingTypes[bindex], neutral);
+#endif
 
 			int tries_here = 0;
 			bool was_placed = false;
@@ -7702,6 +7822,11 @@ void MapGeneratorClass::Generate_Urban_Buildings(const DynamicVectorClass<Cell> 
 				Cell const * list = building->Class->Occupy_List(true);
 				bool ok = true;
 				while (*list != REFRESH_EOL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					const Cell tile = building_cell + *list;
+					if (unsigned(tile.X) >= MAP_CELL_W || unsigned(tile.Y) >= MAP_CELL_H ||
+						!My_In_Radar(tile) || !Map.Is_Valid(tile)) { ok = false; break; }
+#endif
 					CellClass * cellptr = &Map[building_cell + *list];
 					if (!cellptr->Is_Tile_Pavement() && !cellptr->Is_Tile_Misc_Pavement() || cellptr->Cell_Occupier() != NULL || cellptr->Land_Type() == LAND_ROCK || !Map.In_Local_Radar(cellptr)) {
 						ok = false;
@@ -7717,9 +7842,11 @@ void MapGeneratorClass::Generate_Urban_Buildings(const DynamicVectorClass<Cell> 
 						building->Mark(MARK_CHANGE);
 						was_placed = true;
 						placed++;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 						if (name_index > 17) {
 							names.Delete_Index(name_index);
 						}
+#endif
 					}
 				}
 				tries_here++;
@@ -7752,6 +7879,13 @@ void MapGeneratorClass::Generate_Urban_Units(const DynamicVectorClass<Cell> & ce
 				break;
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!neutral || !cells.Count() || UrbanRoster.Units.empty()) break;
+			const auto *type = UrbanRoster.Unit(Pick_Random_UInt(0, unsigned(UrbanRoster.Units.size() - 1)));
+			if (!type) break;
+			auto *foot = static_cast<FootClass *>(type->Create_One_Of(neutral));
+			if (!foot) break;
+#else
 			int unit_index = Pick_Random_UInt(0, ARRAY_SIZE(DAT_0082B180) - 1);
 			FootClass * foot = NULL;
 			if (unit_index <= 2) {
@@ -7759,6 +7893,7 @@ void MapGeneratorClass::Generate_Urban_Units(const DynamicVectorClass<Cell> & ce
 			} else {
 				foot = new UnitClass(UnitTypes[UnitTypeClass::From_Name(DAT_0082B180[unit_index])], neutral);
 			}
+#endif
 
 			int tries_here = 0;
 			bool was_placed = false;

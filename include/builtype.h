@@ -211,7 +211,18 @@ class BuildingTypeClass : public TechnoTypeClass
 
 		bool IsWall;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		AresUI::Name EnemyUIName;
+		AresUI::Name EnemyUIName, CaptureLabel, LostLabel;
+		int LostEvaEvent;
+		double ShieldModifier, DegradePercentage;
+		int DegradeAmount;
+		signed char MassSelectable, Returnable;
+
+		bool CanMassSelect() const { return MassSelectable < 0 ? IsVehicle() : MassSelectable != 0; }
+		int ShieldDuration(int frames) const {
+			if (!(ShieldModifier > 0) || frames <= 0) return 0;
+			double scaled = frames * ShieldModifier;
+			return scaled >= INT_MAX ? INT_MAX : int(scaled);
+		}
 #endif
 
 		bool IsCaptureable;
@@ -225,6 +236,13 @@ class BuildingTypeClass : public TechnoTypeClass
 		bool Spyable;
 
 		bool CanC4;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool HasSaboteurImmunity, ImmuneToSaboteurs;
+		bool Allows_Sabotage() const
+		{
+			return HasSaboteurImmunity ? !ImmuneToSaboteurs : CanC4 && !(CanBeOccupied && Level == -1);
+		}
+#endif
 
 		bool WantsExtraSpace;
 

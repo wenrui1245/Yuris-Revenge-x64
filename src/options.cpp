@@ -69,6 +69,11 @@ namespace UI { HWND __fastcall BeginDialog(int resource, DLGPROC proc, int param
 // _$E41
 
 #include "movieunlock.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_movies.h"
+#include "diskid.hh"
+#include "ccini.h"
+#endif
 
 extern CCINIClass RA2MDINI;
 extern AudioAttribs * AudioVoiceAttribs;
@@ -269,7 +274,11 @@ void OptionsClass::Load_Settings(void)
 	StretchMovies = StretchMovies == true && DSurface::AllowStretchBlits == true;
 	DebugString("StretchMovies is %s\n", StretchMovies == true ? "ON" : "OFF");
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AllowHiResModes = true;
+#else
 	AllowHiResModes = RA2MDINI.Get_Bool("Video", "AllowHiResModes", AllowHiResModes);
+#endif
 	DebugString("AllowHiRes is %s\n", AllowHiResModes == true ? "ON" : "OFF");
 
 	Debug_IngameModeChange = RA2MDINI.Get_Bool("Video", "AllowModeToggle", Debug_IngameModeChange);
@@ -722,9 +731,75 @@ int OptionsClass::Get_Scroll_Method(void) const
 	return(ScrollMethod);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static AresMovies::Catalog MovieCatalog;
+
+void AresMovies::Catalog::Read(CCINIClass const &movies, CCINIClass const &settings)
+{
+	Display.clear();
+	ByName.clear();
+	Custom = false;
+	auto *section = movies.Find_Section("Movies");
+	if (!section) return;
+
+	// Follow INI order once. Get_Entry(section, i) restarts at the head for every i.
+	int order = 0;
+	for (auto *p = section->EntryList.First(); p && p->Is_Valid(); p = p->Next()) {
+		auto *name = p->Value;
+		if (!name || !*name) continue;
+		Custom = true;
+		// Movie_Find_Movie_File appends a four-character extension in a 200-byte buffer.
+		if (strlen(name) > 195 || strpbrk(name, ".\\/:*?\"<>|") || ByName.contains(name)) continue;
+		auto *label = movies.Find_Entry(name, "Description");
+		if (!label || !label->Value || !*label->Value) continue;
+		auto slot = ByName.try_emplace(name).first;
+		auto &entry = slot->second;
+		entry.Description = label->Value;
+		const int disk = movies.Get_Int(name, "DiskRequired", DISK_LOCAL);
+		entry.Info = {slot->first.c_str(), entry.Description.c_str(), disk >= DISK_LOCAL && disk < DISK_COUNT ? disk : DISK_LOCAL};
+		entry.Order = order++;
+		entry.Locked = movies.Get_Bool(name, "Unlockable", true) && !settings.Get_Bool("UnlockedMovies", name, false);
+		if (!entry.Locked) Display.emplace_hint(Display.end(), entry.Order, &entry.Info);
+	}
+}
+
+bool AresMovies::Catalog::Unlock(char const *name, CCINIClass &settings)
+{
+	if (!name || !*name) return false;
+	auto slot = ByName.find(name);
+	if (slot == ByName.end() || !slot->second.Locked) return false;
+	auto &entry = slot->second;
+	// The normal settings save persists only names actually unlocked.
+	if (!settings.Put_Bool("UnlockedMovies", entry.Info.Filename, true)) return false;
+	entry.Locked = false;
+	Display.emplace(entry.Order, &entry.Info);
+	return true;
+}
+
+void OptionsClass::Load_Movie_List()
+{
+	CCINIClass movies;
+	CCFileClass file("MOVIEMD.INI");
+	if (file.Is_Available() && !movies.Load(file, false, false)) movies.Clear();
+	MovieCatalog.Read(movies, RA2MDINI);
+}
+
+bool OptionsClass::Custom_Movies() const
+{
+	return MovieCatalog.Active();
+}
+#endif
+
 // FUNCTION: GAMEMD 0x005FBF80
 void OptionsClass::Unlock_Movie(char const * name)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!name || !*name) return;
+	if (MovieCatalog.Active()) {
+		MovieCatalog.Unlock(name, RA2MDINI);
+		return;
+	}
+#endif
 	int index = 0;
 	for (MovieUnlockableInfo * info = MovieUnlockableInfo::Soviet; info->Filename; info++, index++) {
 		if (stricmp(name, info->Filename) == 0) {
@@ -753,6 +828,18 @@ all_done:
 // FUNCTION: GAMEMD 0x005FC000
 void OptionsClass::Fill_Movie_List(HWND list)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (MovieCatalog.Active()) {
+		for (auto const &row : MovieCatalog.Visible()) {
+			auto *info = row.second;
+			auto *title = StringTable::LoadString(info->Description, nullptr, __FILE__, __LINE__);
+			if (!title) continue;
+			const LRESULT item = SendMessage(list, 0x4cd, 0, reinterpret_cast<LPARAM>(title));
+			if (item >= 0) SendMessage(list, LB_SETITEMDATA, item, reinterpret_cast<LPARAM>(info));
+		}
+		return;
+	}
+#endif
 	if (MovieUnlockableInfo::Common[0].Filename && MovieUnlockableInfo::Common[0].Description) {
 		int item = SendMessage(list, 0x4cd, 0, (LPARAM)StringTable::LoadString(MovieUnlockableInfo::Common[0].Description, NULL, "D:\\ra2mdpost\\Options.CPP", 0x4f1));
 		if (item != -1) {

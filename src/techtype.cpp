@@ -20,6 +20,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_drop.h"
 #include "game/ares_emp.h"
+#include "warhead.h"
 #endif
 #include "building.h"
 #include "builtype.h"
@@ -202,11 +203,12 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	BuildTime{-1, -1, -1, -1, -1, -1},
 	ParachuteAnim(nullptr),
+	Flight{-2, -2, 1, 1, 0, 0, -2, -2, nullptr, nullptr, false, false},
 	PassengersBySize(true), Healing{0, 0, {1, 1, 1}, {1., 1., 1.}}, GroupAs{}, Cursors{},
 	HijackerEnterSound(-1), HijackerLeaveSound(-1), HijackerKillPilots(0),
 	HijackerAllowed(true), HijackerOneTime(false), HijackerBreakMindControl(true),
 	CanDrive(false), CanBeDriven(true), AnyOperator(false),
-	EMPSparkles(nullptr), Effect(AresEffects::Definition::Defaults()), EMPModifier(1.0), CurtainModifier(1.0), EMPThreshold(-1), ImmuneToEMP(-1),
+	EMPSparkles(nullptr), Effect(AresEffects::Definition::Defaults()), EMPModifier(1.0), CurtainModifier(1.0), RadialIndicatorRadius(-1), SlamSound(-2), EMPThreshold(-1), ImmuneToEMP(-1),
 	ImmuneToBerserk(-1), BerserkROFMultiplier(-1.0), HasEMPSparkles(false),
 	Conversion{},
 	TurretROT(-1),
@@ -288,6 +290,9 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	NaturalParticleSystem(NULL),
 	NaturalParticleLocation(0, 0, 0),
 	RefinerySmokeParticleSystem(NULL),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HasDamageSmoke(false), HasDamageSparks(false), HasSparkFlag(false),
+#endif
 	DamageParticleSystems(),
 	DestroyParticleSystems(),
 	DamageSmokeOffset(0, 0, 0),
@@ -313,6 +318,9 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	IsMoveToShroud(true),
 	IsTrainable(true),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Experience{true, false, false, 1., 1., 0., 1., 0., 1.},
+	PilotCount(-1), TechnicianChance(-1), EngineerChance(-1), LostVoice(-2),
+	PilotChance{-1, -1, -1}, PassengerChance{-1, -1, -1},
 	PromotePassengers(false), ProtectedDriver(false), KeepAlive(-1), AresOwnedCount(0),
 	ImmuneToAbduction(false), PassengerTurret(false), DriverMinHealth(-1.0),
 	PromotionSounds{-2, -2}, PromotionVoices{-2, -2}, PromotionFlash{-1, -1},
@@ -372,6 +380,10 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	SeekerIgnore(false), ShiftAllowed(true), ShiftVehicle(false), ShiftCrushable(true), HSBuilding(false),
 	SeekerStats{-1,-1,-1,-1,-1}, RodModifier(1.0f),
+	NoManualFire(false), NoManualUnload(false), NoManualEnter(false), NoSelfGuardArea(false),
+	PassiveGuard(true), PassiveCloak(true), OmniCrusherAggressive(true), GattlingCycle(false),
+	CivilianEnemy(false), AlternateTheaterArt(false), FakeOf(nullptr),
+	DrainLocal(false), DrainAmount(0), CrushDamage{}, CrushDamageWarhead(nullptr),
 #endif
 	IsCrusher(false),
 	OmniCrusher(false),
@@ -482,7 +494,7 @@ TechnoTypeClass::TechnoTypeClass(NoInitClass const & x) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ProductionRules(x),
 	Defence(x),
-	InitialPayload(x), Passengers(x),
+	InitialPayload(x), Passengers(x), SurvivorBySide(x),
 	Operators(x),
 #endif
 	VeteranAbilities(x),
@@ -510,8 +522,12 @@ TechnoTypeClass::TechnoTypeClass(NoInitClass const & x) :
 	AltCameoFilename(NULL),
 	Explosion(x),
 	DestroyAnim(x),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	DamageParticleSystems(x), DamageSmoke(x), DamageSparks(x), DestroyParticleSystems(x),
+#else
 	DamageParticleSystems(),
 	DestroyParticleSystems(),
+#endif
 	TurretAnimData(2, 1, 1, 1),
 	BarrelAnimData(2, 1, 1, 1)
 {
@@ -577,6 +593,37 @@ int TechnoTypeClass::Get_Ownable(void) const
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void TechnoTypeClass::FlightSettings::Read(CCINIClass const &ini, char const *section)
+{
+	auto sound = [&](char const *key, int &value) {
+		if (ini.Is_Present(section, key)) value = ini.Get_VocType(section, key, VOC_NONE);
+	};
+	sound("VoiceAirstrikeAttack", AttackVoice);
+	sound("VoiceAirstrikeAbort", AbortVoice);
+	sound("DigInSound", DigInSound);
+	sound("DigOutSound", DigOutSound);
+	if (ini.Is_Present(section, "DigIn")) {
+		HasDigIn = true;
+		DigIn = TGet_Class(ini, section, "DigIn", static_cast<AnimTypeClass *>(nullptr));
+	}
+	if (ini.Is_Present(section, "DigOut")) {
+		HasDigOut = true;
+		DigOut = TGet_Class(ini, section, "DigOut", static_cast<AnimTypeClass *>(nullptr));
+	}
+	ChuteRate = ini.Get_Int(section, "FallRate.Parachute", ChuteRate);
+	FreeRate = ini.Get_Int(section, "FallRate.NoParachute", FreeRate);
+	ChuteMax = ini.Get_Int(section, "FallRate.ParachuteMax", ChuteMax);
+	FreeMax = ini.Get_Int(section, "FallRate.NoParachuteMax", FreeMax);
+}
+
+int TechnoTypeClass::FlightSettings::Fall_Speed(int speed, bool chute, int global) const
+{
+	const int limit = chute ? ChuteMax : FreeMax;
+	const int cap = limit < 0 ? limit : global;
+	const auto next = static_cast<long long>(speed) - (chute ? ChuteRate : FreeRate);
+	return next < cap ? cap : next > INT_MAX ? INT_MAX : static_cast<int>(next);
+}
+
 int TechnoTypeClass::Cloaking_Stages() const
 {
 	if (CloakStages > 0) return CloakStages;
@@ -936,6 +983,19 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		RefinerySmokeParticleSystem = TGet_Class(ini, IniName, "RefinerySmokeParticleSystem", RefinerySmokeParticleSystem);
 		NaturalParticleLocation = ini.Get_Offset(IniName, "NaturalParticleLocation", NaturalParticleLocation);
 		DamageParticleSystems = TGet_TypeList<ParticleSystemTypeClass>(ini, IniName, "DamageParticleSystems", DamageParticleSystems);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (ini.Is_Present(IniName, "DamageSparks")) {
+			IsDamageSparks = ini.Get_Bool(IniName, "DamageSparks", IsDamageSparks);
+			HasSparkFlag = true;
+		}
+		auto readParticles = [&](const char *key, bool &specified, ParticleList &out) {
+			if (!ini.Is_Present(IniName, key)) return;
+			specified = true;
+			out = TGet_TypeList<ParticleSystemTypeClass>(ini, IniName, key, ParticleList());
+		};
+		readParticles("DamageSmokeParticleSystems", HasDamageSmoke, DamageSmoke);
+		readParticles("DamageSparksParticleSystems", HasDamageSparks, DamageSparks);
+#endif
 		DestroyParticleSystems = TGet_TypeList<ParticleSystemTypeClass>(ini, IniName, "DestroyParticleSystems", DestroyParticleSystems);
 		DamageSmokeOffset = ini.Get_Offset(IniName, "DamageSmokeOffset", DamageSmokeOffset);
 		DamSmkOffScrnRel = ini.Get_Bool(IniName, "DamSmkOffScrnRel", DamSmkOffScrnRel);
@@ -973,7 +1033,13 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		WeaponStages = ini.Get_Int(IniName, "WeaponStages", WeaponStages);
 		RateUp = ini.Get_Int(IniName, "RateUp", RateUp);
 		RateDown = ini.Get_Int(IniName, "RateDown", RateDown);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (IsGattling) {
+			if (WeaponStages < 0) WeaponStages = 0;
+			if (WeaponStages > int(_countof(WeaponStage))) WeaponStages = int(_countof(WeaponStage));
+#else
 		if (IsGattling && WeaponStages > 1) {
+#endif
 			for (int index = 0; index < WeaponStages; ++index) {
 				char key[8], elite_key[12];
 				sprintf(key, "Stage%d", index + 1);
@@ -1042,11 +1108,14 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		DeployDir = ini.Get_Int(IniName, "DeployDir", DeployDir);
 		if (DeployDir < 0 || DeployDir > 7) DeployDir = -1;
 		ParachuteAnim = AresDrop::ReadChute(ini, IniName, ParachuteAnim);
+		Flight.Read(ini, IniName);
 		if (ini.Is_Present(IniName, "ImmuneToEMP")) ImmuneToEMP = ini.Get_Bool(IniName, "ImmuneToEMP", ImmuneToEMP > 0);
 		if (ini.Is_Present(IniName, "ImmuneToBerserk")) ImmuneToBerserk = ini.Get_Bool(IniName, "ImmuneToBerserk", ImmuneToBerserk > 0);
 		BerserkROFMultiplier = ini.Get_Float(IniName, "Berserk.ROFMultiplier", BerserkROFMultiplier);
 		EMPModifier = ini.Get_Float(IniName, "EMP.Modifier", EMPModifier);
 		CurtainModifier = ini.Get_Float(IniName, "IronCurtain.Modifier", CurtainModifier);
+		RadialIndicatorRadius = ini.Get_Int(IniName, "RadialIndicatorRadius", RadialIndicatorRadius);
+		if (ini.Is_Present(IniName, "SlamSound")) SlamSound = ini.Get_VocType(IniName, "SlamSound", VOC_NONE);
 		EMPThreshold = AresEMP::ReadThreshold(ini, IniName, EMPThreshold);
 		Effect.Read(ini, IniName);
 		AresEMP::ReadSparkles(ini, IniName, EMPSparkles, HasEMPSparkles);
@@ -1135,6 +1204,37 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		AIBasePlanningSide = ini.Get_Int(IniName, "AIBasePlanningSide", AIBasePlanningSide);
 		IsTrainable = ini.Get_Bool(IniName, "Trainable", IsTrainable);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Experience.FromPassengers = ini.Get_Bool(IniName, "Experience.FromPassengers", Experience.FromPassengers);
+		Experience.PromotePassengers = ini.Get_Bool(IniName, "Experience.PromotePassengers", Experience.PromotePassengers);
+		Experience.FromAirstrike = ini.Get_Bool(IniName, "Experience.FromAirstrike", Experience.FromAirstrike);
+		Experience.Passenger = ini.Get_Float(IniName, "Experience.PassengerModifier", Experience.Passenger);
+		Experience.Airstrike = ini.Get_Float(IniName, "Experience.AirstrikeModifier", Experience.Airstrike);
+		Experience.MindControlSelf = ini.Get_Float(IniName, "Experience.MindControlSelfModifier", Experience.MindControlSelf);
+		Experience.MindControlVictim = ini.Get_Float(IniName, "Experience.MindControlVictimModifier", Experience.MindControlVictim);
+		Experience.SpawnOwner = ini.Get_Float(IniName, "Experience.SpawnOwnerModifier", Experience.SpawnOwner);
+		Experience.Spawn = ini.Get_Float(IniName, "Experience.SpawnModifier", Experience.Spawn);
+		LostVoice = ini.Get_VoxType(IniName, "EVA.Lost", (VoxType)LostVoice);
+		PilotCount = ini.Get_Int(IniName, "Survivor.Pilots", PilotCount);
+		TechnicianChance = ini.Get_Int(IniName, "Crew.TechnicianChance", TechnicianChance);
+		EngineerChance = ini.Get_Int(IniName, "Crew.EngineerChance", EngineerChance);
+		PilotChance[0] = ini.Get_Int(IniName, "Survivor.RookiePilotChance", PilotChance[0]);
+		PilotChance[1] = ini.Get_Int(IniName, "Survivor.VeteranPilotChance", PilotChance[1]);
+		PilotChance[2] = ini.Get_Int(IniName, "Survivor.ElitePilotChance", PilotChance[2]);
+		PassengerChance[0] = ini.Get_Int(IniName, "Survivor.RookiePassengerChance", PassengerChance[0]);
+		PassengerChance[1] = ini.Get_Int(IniName, "Survivor.VeteranPassengerChance", PassengerChance[1]);
+		PassengerChance[2] = ini.Get_Int(IniName, "Survivor.ElitePassengerChance", PassengerChance[2]);
+		// Probe the registered side keys once per INI layer. Allocate only up to the last override.
+		for (int side = 0; side < Sides.Count(); ++side) {
+			char key[40], name[128];
+			sprintf_s(key, "Survivor.Side%d", side);
+			if (!ini.Get_String(IniName, key, "", name, sizeof(name))) continue;
+			const int id = InfantryTypeClass::From_Name(name);
+			if (id < 0 && side >= SurvivorBySide.Count()) continue;
+			while (SurvivorBySide.Count() <= side) {
+				if (!SurvivorBySide.Add(nullptr)) return false;
+			}
+			SurvivorBySide[side] = id >= 0 ? InfantryTypes[id] : nullptr;
+		}
 		PromotePassengers = ini.Get_Bool(IniName, "Promote.IncludePassengers", PromotePassengers);
 		ProtectedDriver = ini.Get_Bool(IniName, "ProtectedDriver", ProtectedDriver);
 		if (ini.Is_Present(IniName, "KeepAlive")) KeepAlive = ini.Get_Bool(IniName, "KeepAlive", false);
@@ -1189,6 +1289,29 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 #endif
 		IsCrusher = ini.Get_Bool(IniName, "Crusher", IsCrusher);
 		OmniCrusher = ini.Get_Bool(IniName, "OmniCrusher", OmniCrusher);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		NoManualFire = ini.Get_Bool(IniName, "NoManualFire", NoManualFire);
+		NoManualUnload = ini.Get_Bool(IniName, "NoManualUnload", NoManualUnload);
+		NoManualEnter = ini.Get_Bool(IniName, "NoManualEnter", NoManualEnter);
+		if (Fetch_RTTI() == RTTI_INFANTRYTYPE)
+			NoSelfGuardArea = ini.Get_Bool(IniName, "NoSelfGuardArea", NoSelfGuardArea);
+		PassiveGuard = ini.Get_Bool(IniName, "CanPassiveAquire.Guard", PassiveGuard);
+		PassiveCloak = ini.Get_Bool(IniName, "CanPassiveAquire.Cloak", PassiveCloak);
+		OmniCrusherAggressive = ini.Get_Bool(IniName, "OmniCrusher.Aggressive", OmniCrusherAggressive);
+		GattlingCycle = ini.Get_Bool(IniName, "Gattling.Cycle", GattlingCycle);
+		CivilianEnemy = ini.Get_Bool(IniName, "CivilianEnemy", CivilianEnemy);
+		char fakeName[128];
+		if (ini.Get_String(IniName, "FakeOf", "", fakeName, sizeof(fakeName)))
+			FakeOf = AresFactories::LookupType(fakeName);
+		DrainLocal = ini.Get_Bool(IniName, "Drain.Local", DrainLocal);
+		DrainAmount = ini.Get_Int(IniName, "Drain.Amount", DrainAmount);
+		if (ini.Is_Present(IniName, "CrushDamage"))
+			CrushDamage[0] = CrushDamage[1] = CrushDamage[2] = ini.Get_Int(IniName, "CrushDamage", 0);
+		CrushDamage[0] = ini.Get_Int(IniName, "CrushDamage.Rookie", CrushDamage[0]);
+		CrushDamage[1] = ini.Get_Int(IniName, "CrushDamage.Veteran", CrushDamage[1]);
+		CrushDamage[2] = ini.Get_Int(IniName, "CrushDamage.Elite", CrushDamage[2]);
+		CrushDamageWarhead = TGet_Class(ini, IniName, "CrushDamage.Warhead", CrushDamageWarhead);
+#endif
 		OmniCrushResistant = ini.Get_Bool(IniName, "OmniCrushResistant", OmniCrushResistant);
 		IsAutoCrush = ini.Get_Bool(IniName, "AutoCrush", IsAutoCrush);
 		ImmuneToRadiation = ini.Get_Bool(IniName, "ImmuneToRadiation", ImmuneToRadiation);
@@ -1468,6 +1591,8 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Load(IStream * stream)
 	Passengers.Allowed.Words.Clear();
 	Passengers.Disallowed.Words.Clear();
 	Operators.Words.Clear();
+	SurvivorBySide.Clear();
+	DamageSmoke.Clear(); DamageSparks.Clear(); DamageParticleSystems.Clear(); DestroyParticleSystems.Clear();
 #endif
 	PrerequisiteOverride.Clear();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1480,6 +1605,11 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Load(IStream * stream)
 	if (SUCCEEDED(result)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// Discard raw list addresses before any nested read can fail.
+		new (&SurvivorBySide) TypeList<InfantryTypeClass const *>();
+		new (&DamageSmoke) ParticleList();
+		new (&DamageSparks) ParticleList();
+		new (&DamageParticleSystems) ParticleList();
+		new (&DestroyParticleSystems) ParticleList();
 		new (&InitialPayload) AresPayload::Manifest();
 		Insignia.Reload();
 		new (&Passengers) AresPayload::Boarding();
@@ -1488,6 +1618,8 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Load(IStream * stream)
 		if (FAILED(result = InitialPayload.Load(stream))) return result;
 		if (FAILED(result = Passengers.Load(stream))) return result;
 		if (FAILED(result = Operators.Words.Load(stream))) return result;
+		if (FAILED(result = SurvivorBySide.Load(stream))) return result;
+		for (int side = 0; side < SurvivorBySide.Count(); ++side) Swizzle_Pointer(&SurvivorBySide[side]);
 #endif
 		Swizzle_Pointer(&DeploysInto);
 		Swizzle_Pointer(&UndeploysInto);
@@ -1503,8 +1635,12 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Load(IStream * stream)
 		Swizzle_Pointer(&DeployingAnim);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Swizzle_Pointer(&ParachuteAnim);
+		Swizzle_Pointer(&Flight.DigIn);
+		Swizzle_Pointer(&Flight.DigOut);
 		Swizzle_Pointer(&Effect.Animation);
 		Swizzle_Pointer(&EMPSparkles);
+		Swizzle_Pointer(&CrushDamageWarhead);
+		Swizzle_Pointer(&FakeOf);
 		Conversion.Swizzle();
 #endif
 
@@ -1531,8 +1667,15 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Load(IStream * stream)
 		if (FAILED(result = Requirements.Negative.Load(stream)) ||
 			FAILED(result = Requirements.Alternatives.Load(stream))) return result;
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (FAILED(result = DamageParticleSystems.Load(stream)) || FAILED(result = DestroyParticleSystems.Load(stream)) ||
+			FAILED(result = DamageSmoke.Load(stream)) || FAILED(result = DamageSparks.Load(stream))) return result;
+		for (int j = 0; j < DamageSmoke.Count(); ++j) Swizzle_Pointer(&DamageSmoke[j]);
+		for (int j = 0; j < DamageSparks.Count(); ++j) Swizzle_Pointer(&DamageSparks[j]);
+#else
 		DamageParticleSystems.Load(stream);
 		DestroyParticleSystems.Load(stream);
+#endif
 
 		for (i = 0; i < Dock.Count(); i++) {
 			Swizzle_Pointer(&Dock[i]);
@@ -1604,6 +1747,7 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Save(IStream *stream, BOOL cleardirty
 		if (FAILED(result = InitialPayload.Save(stream))) return result;
 		if (FAILED(result = Passengers.Save(stream))) return result;
 		if (FAILED(result = Operators.Words.Save(stream))) return result;
+		if (FAILED(result = SurvivorBySide.Save(stream))) return result;
 #endif
 		Dock.Save(stream);
 		DebrisTypes.Save(stream);
@@ -1627,8 +1771,13 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::Save(IStream *stream, BOOL cleardirty
 		if (FAILED(result = Requirements.Negative.Save(stream)) ||
 			FAILED(result = Requirements.Alternatives.Save(stream))) return result;
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (FAILED(result = DamageParticleSystems.Save(stream)) || FAILED(result = DestroyParticleSystems.Save(stream)) ||
+			FAILED(result = DamageSmoke.Save(stream)) || FAILED(result = DamageSparks.Save(stream))) return result;
+#else
 		DamageParticleSystems.Save(stream);
 		DestroyParticleSystems.Save(stream);
+#endif
 
 		result = S_OK;
 	}
@@ -1647,6 +1796,10 @@ HRESULT STDMETHODCALLTYPE TechnoTypeClass::GetSizeMax(ULARGE_INTEGER *pcbSize)
 		pcbSize->LowPart += sizeof(int) + (sizeof(VoiceAttack[0]) * VoiceAttack.Count());
 		pcbSize->LowPart += sizeof(int) + (sizeof(VoiceSpecialAttack[0]) * VoiceSpecialAttack.Count());
 		pcbSize->LowPart += sizeof(int) + (sizeof(VoiceDie[0]) * VoiceDie.Count());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		pcbSize->LowPart += sizeof(int) + sizeof(SurvivorBySide[0]) * SurvivorBySide.Count();
+		pcbSize->LowPart += 2 * sizeof(int) + sizeof(DamageSmoke[0]) * (DamageSmoke.Count() + DamageSparks.Count());
+#endif
 		pcbSize->LowPart += sizeof(int) + (sizeof(VoiceFeedback[0]) * VoiceFeedback.Count());
 		pcbSize->LowPart += sizeof(int) + (sizeof(MoveSound[0]) * MoveSound.Count());
 		pcbSize->LowPart += sizeof(int) + (sizeof(DieSound[0]) * DieSound.Count());
@@ -1675,6 +1828,14 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(CloakStages);
 	crc(CloakAllowed); crc(SensorWarn); crc(SensorsSight);
+	crc(Experience.FromPassengers); crc(Experience.PromotePassengers); crc(Experience.FromAirstrike);
+	crc(Experience.Passenger); crc(Experience.Airstrike); crc(Experience.MindControlSelf);
+	crc(Experience.MindControlVictim); crc(Experience.SpawnOwner); crc(Experience.Spawn);
+	crc(PilotCount); crc(TechnicianChance); crc(EngineerChance);
+	crc(PilotChance[0]); crc(PilotChance[1]); crc(PilotChance[2]);
+	crc(PassengerChance[0]); crc(PassengerChance[1]); crc(PassengerChance[2]);
+	crc(SurvivorBySide.Count());
+	for (int i = 0; i < SurvivorBySide.Count(); ++i) crc(SurvivorBySide[i] ? int(SurvivorBySide[i]->HeapID) : -1);
 	crc(PromotePassengers); crc(ProtectedDriver); crc(DriverMinHealth);
 	crc(KeepAlive); crc(AresOwnedCount); crc(ImmuneToAbduction); crc(PassengerTurret);
 	crc(PromotionSounds[0]); crc(PromotionSounds[1]);
@@ -1741,9 +1902,14 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(Cost);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(ParachuteAnim ? int(ParachuteAnim->HeapID) : -1);
+	crc(Flight.AttackVoice); crc(Flight.AbortVoice);
+	crc(Flight.ChuteRate); crc(Flight.FreeRate); crc(Flight.ChuteMax); crc(Flight.FreeMax);
+	crc(Flight.HasDigIn); crc(Flight.HasDigOut); crc(Flight.DigInSound); crc(Flight.DigOutSound);
+	if (Flight.DigIn) crc(Flight.DigIn->Name());
+	if (Flight.DigOut) crc(Flight.DigOut->Name());
 	Effect.CRC(crc);
 	crc(EMPSparkles ? int(EMPSparkles->HeapID) : -1);
-	crc(EMPModifier); crc(CurtainModifier); crc(EMPThreshold); crc(int(ImmuneToEMP)); crc(HasEMPSparkles);
+	crc(EMPModifier); crc(CurtainModifier); crc(RadialIndicatorRadius); crc(EMPThreshold); crc(int(ImmuneToEMP)); crc(HasEMPSparkles);
 	crc(VeteranAbilities[ABILITY_EMP_IMMUNE]); crc(EliteAbilities[ABILITY_EMP_IMMUNE]);
 	crc(Harvest.LongScan);
 	crc(Harvest.ShortScan);
@@ -1849,6 +2015,11 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(SeekerIgnore); crc(ShiftAllowed); crc(ShiftVehicle); crc(ShiftCrushable); crc(HSBuilding);
 	crc(SeekerStats, sizeof(SeekerStats)); crc(RodModifier);
+	crc(NoManualFire); crc(NoManualUnload); crc(NoManualEnter); crc(NoSelfGuardArea);
+	crc(PassiveGuard); crc(PassiveCloak); crc(OmniCrusherAggressive); crc(GattlingCycle);
+	crc(CivilianEnemy); crc(AlternateTheaterArt); crc(FakeOf ? FakeOf->Fetch_ID() : -1);
+	crc(DrainLocal); crc(DrainAmount); crc(CrushDamage, sizeof(CrushDamage));
+	crc(CrushDamageWarhead ? CrushDamageWarhead->Fetch_ID() : -1);
 #endif
 	crc(DisableVoxelCache);
 	crc(DisableShadowCache);
@@ -2028,6 +2199,25 @@ bool FUN_00717AE0(VoxelLibrary * library)
 // ?Delete_Index@?$DynamicVectorClass@PAVTechnoTypeClass@@@@QAE_NH@Z
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void TechnoTypeClass::Resolve_Damage_Particles()
+{
+	if (!HasDamageSmoke) DamageSmoke.Reset_Active();
+	if (!HasDamageSparks) DamageSparks.Reset_Active();
+	if (HasDamageSmoke && HasDamageSparks) return;
+	for (int i = 0; i < DamageParticleSystems.Count(); ++i) {
+		const auto *system = DamageParticleSystems[i];
+		if (!system) continue;
+		if (!HasDamageSmoke && system->BehavesLike == PSYS_BEHAVIOR_SMOKE) DamageSmoke.Add(system);
+		if (!HasDamageSparks && system->BehavesLike == PSYS_BEHAVIOR_SPARK) DamageSparks.Add(system);
+	}
+}
+
+int TechnoTypeClass::Loss_Voice() const
+{
+	if (DontScore || IsInsignificant || Spawned || (LostVoice == -2 && Fetch_RTTI() == RTTI_BUILDINGTYPE)) return -1;
+	return LostVoice;
+}
+
 void TechnoTypeClass::Detach(AbstractClass const *target, bool all)
 {
 	BASECLASS::Detach(target, all);
@@ -2038,10 +2228,24 @@ void TechnoTypeClass::Detach(AbstractClass const *target, bool all)
 		if (Passengers.Disallowed.Any()) Passengers.Disallowed.DetachType(*target);
 	}
 	if (all && target && Operators.Any()) Operators.DetachType(*target);
+	if (all && target && SurvivorBySide.Count() && target->Fetch_RTTI() == RTTI_INFANTRYTYPE) {
+		for (int i = 0; i < SurvivorBySide.Count(); ++i)
+			if (SurvivorBySide[i] == target) SurvivorBySide[i] = nullptr;
+	}
+	if (all && target && target->Fetch_RTTI() == RTTI_PARTICLESYSTEMTYPE) {
+		auto remove = [target](ParticleList &list) {
+			for (int i = list.Count() - 1; i >= 0; --i) if (list[i] == target) list.Delete_Index(i);
+		};
+		remove(DamageParticleSystems); remove(DestroyParticleSystems); remove(DamageSmoke); remove(DamageSparks);
+	}
 	if (all && target) Conversion.Detach(target);
 	if (all && target == Requirements.ReversedAs) Requirements.ReversedAs = nullptr;
 	if (all && target == ParachuteAnim) ParachuteAnim = nullptr;
+	if (all && target == Flight.DigIn) Flight.DigIn = nullptr;
+	if (all && target == Flight.DigOut) Flight.DigOut = nullptr;
 	if (all && target == EMPSparkles) EMPSparkles = nullptr;
+	if (all && target == CrushDamageWarhead) CrushDamageWarhead = nullptr;
+	if (all && target == FakeOf) FakeOf = nullptr;
 	if (target == Effect.Animation) Effect.Animation = nullptr;
 }
 #endif

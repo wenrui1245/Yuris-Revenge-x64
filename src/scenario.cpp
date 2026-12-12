@@ -743,6 +743,15 @@ bool Read_Scenario(char const * fname)
 		}
 
 		Progress.Initialize(100.0, players, NULL);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Session.Type == GAME_NORMAL) {
+			// Read before the first progress callback. The normal mission read happens later.
+			CCFileClass missionFile("MISSIONMD.INI");
+			CCINIClass mission;
+			if (missionFile.Is_Available() && mission.Load(missionFile, false))
+				mission.Get_String(fname, "LoadScreenText.Color", "", Progress.MissionColor, sizeof Progress.MissionColor);
+		}
+#endif
 
 		wchar_t const * prog_msg = NULL;
 		wchar_t prog_msg_buffer[129];

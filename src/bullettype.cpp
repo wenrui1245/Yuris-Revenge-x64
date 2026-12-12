@@ -66,6 +66,8 @@ BulletTypeClass::BulletTypeClass(char const * name) :
 	SubjectToWalls(false),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	SubjectToBuildings(false), SubjectToTrenches(true), SolidLevel(0),
+	Splits(false), RetargetSelf(true), AroundTarget(-1), RetargetAccuracy(0.0), AirburstSpread(1.5),
+	BallisticScatterMin(-1), BallisticScatterMax(-1),
 #endif
 	IsVeryHigh(false),
 	IsShadow(true),
@@ -161,6 +163,13 @@ bool BulletTypeClass::Read_INI(CCINIClass & ini)
 		SubjectToBuildings = ini.Get_Bool(Name(), "SubjectToBuildings", SubjectToBuildings);
 		SubjectToTrenches = ini.Get_Bool(Name(), "SubjectToTrenches", SubjectToTrenches);
 		SolidLevel = ini.Get_Int(Name(), "SolidLevel", SolidLevel);
+		Splits = ini.Get_Bool(Name(), "Splits", Splits);
+		RetargetSelf = ini.Get_Bool(Name(), "RetargetSelf", RetargetSelf);
+		if (ini.Is_Present(Name(), "AroundTarget")) AroundTarget = ini.Get_Bool(Name(), "AroundTarget", Around_Target());
+		RetargetAccuracy = ini.Get_Float(Name(), "RetargetAccuracy", RetargetAccuracy);
+		AirburstSpread = ini.Get_Float(Name(), "AirburstSpread", AirburstSpread);
+		BallisticScatterMin = ini.Get_Lepton(Name(), "BallisticScatter.Min", BallisticScatterMin);
+		BallisticScatterMax = ini.Get_Lepton(Name(), "BallisticScatter.Max", BallisticScatterMax);
 #endif
 		IsVeryHigh = ini.Get_Bool(Name(), "VeryHigh", IsVeryHigh);
 		IsShadow = ini.Get_Bool(Name(), "Shadow", IsShadow);
@@ -262,6 +271,8 @@ void BulletTypeClass::Compute_CRC(CRCEngine & crc) const
 	BASECLASS::Compute_CRC(crc);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(SubjectToBuildings); crc(SubjectToTrenches); crc(SolidLevel);
+	crc(Splits); crc(RetargetSelf); crc(int(AroundTarget)); crc(RetargetAccuracy); crc(AirburstSpread);
+	crc(BallisticScatterMin); crc(BallisticScatterMax);
 #endif
 	crc(IsAirburst);
 	crc(IsShadow);
@@ -342,6 +353,10 @@ BulletTypeClass * BulletTypeClass::Find_Or_Make(const char * name)
 // FUNCTION: GAMEMD 0x0046C820
 void BulletTypeClass::Detach(AbstractClass const * target, bool all)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (all && target == AirburstWeapon) AirburstWeapon = nullptr;
+	if (all && target == ShrapnelWeapon) ShrapnelWeapon = nullptr;
+#endif
 	if (target == Trailer) {
 		Trailer = NULL;
 	}

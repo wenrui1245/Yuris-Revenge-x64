@@ -106,6 +106,7 @@ HouseTypeClass::HouseTypeClass(char const * ininame) :
 	AIRandomWeight = -1;
 	GivesBounty = true;
 	CanBeDriven = -1;
+	Degrades = -1;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	UI = {};
 #endif
@@ -190,6 +191,7 @@ bool HouseTypeClass::Read_INI(CCINIClass & ini)
 		IsMultiplay = ini.Get_Bool(Name(), "Multiplay", IsMultiplay);
 		IsMultiplayPassive = ini.Get_Bool(Name(), "MultiplayPassive", IsMultiplayPassive);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (ini.Is_Present(Name(), "Degrades")) Degrades = ini.Get_Bool(Name(), "Degrades", !IsMultiplayPassive);
 		if (ini.Is_Present(Name(), "CanBeDriven"))
 			CanBeDriven = ini.Get_Bool(Name(), "CanBeDriven", IsMultiplayPassive);
 #endif
@@ -305,7 +307,7 @@ void HouseTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(RandomWeight);
 	crc(AIRandomWeight);
 	crc(GivesBounty);
-	crc(int(CanBeDriven));
+	crc(int(CanBeDriven)); crc(int(Degrades));
 	crc(HasStartingUnits);
 	crc(StartWithConstructionYard);
 	for (int i = 0; i < StartingUnits.Count(); ++i) {

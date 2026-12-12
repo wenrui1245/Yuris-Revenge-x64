@@ -9,6 +9,8 @@
 #include <string.h>
 #include <stdlib.h>
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <algorithm>
+#include <memory>
 #include <map>
 #include <string>
 #include <vector>
@@ -27,6 +29,8 @@ struct LooseAudioTable {
 	using Table = std::map<std::string, Sample, Less>;
 	Table names;
 	std::vector<Table::value_type *> slots;
+	std::vector<std::unique_ptr<CCFileClass>> bags;
+	std::vector<unsigned char> sources;
 
 	int Register(char const *name, int base)
 	{
@@ -44,6 +48,92 @@ struct LooseAudioTable {
 		return id;
 	}
 };
+
+namespace {
+struct PackedSample {
+	AudioIDXEntry entry;
+	int ordinal;
+	unsigned char source;
+};
+
+// The sorted name table and its byte-sized source index are frozen before
+// soundmd.ini registers any samples. A failed patch never hides an older name.
+AudioIDXData *Open_Audio_Banks(char const *filename, char const *path)
+{
+	if (!filename || !*filename || strlen(filename) > MAX_PATH - 7) return nullptr;
+	std::string base(filename);
+	auto dot = base.rfind('.');
+	if (dot != std::string::npos && base.find_first_of("/\\", dot) == std::string::npos)
+		base.resize(dot);
+	auto banks = std::make_unique<LooseAudioTable>();
+	std::vector<PackedSample> records;
+	std::vector<unsigned char> buffer;
+	static_assert(sizeof(AudioIDXEntry) == 36);
+
+	// CCFileClass also searches MIX contents, so directory enumeration alone
+	// would miss archives. Missing numbers do not terminate the search.
+	for (int number = 0; number <= 99; ++number) {
+		char stem[MAX_PATH];
+		if (number) sprintf_s(stem, "%s%02d", base.c_str(), number);
+		else strcpy_s(stem, base.c_str());
+		char file[MAX_PATH];
+		sprintf_s(file, "%s.idx", stem);
+		CCFileClass index(file);
+		if (!index.Is_Available(0) || !index.Open(FileClass::READ)) continue;
+		struct Header { unsigned magic, version; int count; } header;
+		const int length = index.Size();
+		if (length < 12 || index.Read(&header, 12) != 12 || header.count <= 0) continue;
+		const int stride = header.version == 1 ? 32 : sizeof(AudioIDXEntry);
+		if (header.count > (length - 12) / stride ||
+			size_t(header.count) > size_t(INT_MAX / sizeof(AudioIDXEntry)) - records.size()) continue;
+		sprintf_s(file, "%s.bag", stem);
+		auto bag = std::make_unique<CCFileClass>(file);
+		if (!bag->Is_Available(0) || !bag->Open(FileClass::READ)) continue;
+		const int size = bag->Size();
+		if (size <= 0) continue;
+		const int bytes = stride * header.count;
+		buffer.resize(bytes);
+		if (index.Read(buffer.data(), bytes) != bytes) continue;
+		const auto before = records.size();
+		const auto source = static_cast<unsigned char>(banks->bags.size());
+		for (int i = 0; i < header.count; ++i) {
+			AudioIDXEntry entry{};
+			memcpy(&entry, buffer.data() + i * stride, stride);
+			if (!entry.Name[0] || !memchr(entry.Name, 0, sizeof(entry.Name)) ||
+				entry.Offset < 0 || entry.Size <= 0 || entry.Offset > size - entry.Size) continue;
+			records.push_back({entry, i, source});
+		}
+		if (records.size() != before) banks->bags.push_back(std::move(bag));
+	}
+
+	std::sort(records.begin(), records.end(), [](PackedSample const &a, PackedSample const &b) {
+		const int order = _stricmp(a.entry.Name, b.entry.Name);
+		if (order) return order < 0;
+		return a.source != b.source ? a.source > b.source : a.ordinal > b.ordinal;
+	});
+	auto idx = std::make_unique<AudioIDXData>();
+	if (!records.empty()) {
+		auto entries = std::make_unique<AudioIDXEntry[]>(records.size());
+		banks->sources.reserve(records.size());
+		for (const auto &item : records) {
+			if (idx->SampleCount && !_stricmp(entries[idx->SampleCount - 1].Name, item.entry.Name)) continue;
+			entries[idx->SampleCount++] = item.entry;
+			banks->sources.push_back(item.source);
+		}
+		idx->Samples = entries.release();
+	}
+	if (path && *path && strlen(path) <= MAX_PATH - 22) {
+		const auto flags = GetFileAttributesA(path);
+		if (flags != INVALID_FILE_ATTRIBUTES && (flags & FILE_ATTRIBUTE_DIRECTORY)) {
+			strcpy_s(idx->Path, path);
+			if (path[strlen(path) - 1] != '\\') strcat_s(idx->Path, "\\");
+			idx->PathFound = 1;
+		}
+	}
+	idx->Loose = banks.release();
+	return idx.release();
+}
+}
 #endif
 
 // FUNCTION: GAMEMD 0x004011B0
@@ -62,6 +152,9 @@ AudioIDXEntry * __fastcall AudioIDXData::GetEntry(int index)
 // FUNCTION: GAMEMD 0x004011C0
 AudioIDXData * __fastcall AudioIDXData::Create(char const * filename, char const * path)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Open_Audio_Banks(filename, path);
+#else
 	AudioIDXData * idx;
 	char name[260];
 	char * ext;
@@ -83,11 +176,7 @@ AudioIDXData * __fastcall AudioIDXData::Create(char const * filename, char const
 	CCFileClass idxFile(name);
 
 	if (!idxFile.Is_Available(0)) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		return idx; // A loose-only sound set needs no empty BAG/IDX pair.
-#else
 		goto fail;
-#endif
 	}
 
 	if ((ext = strrchr(name, '.'))) {
@@ -108,9 +197,6 @@ AudioIDXData * __fastcall AudioIDXData::Create(char const * filename, char const
 		goto fail;
 	}
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (header.Count < 0 || header.Count > INT_MAX / int(sizeof(AudioIDXEntry))) goto fail;
-#endif
 	idx->SampleCount = header.Count;
 
 	if (idx->SampleCount > 0) {
@@ -167,6 +253,7 @@ fail:
 		idx->Destroy();
 	}
 	return 0;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00401580
@@ -321,8 +408,12 @@ int __fastcall AudioIDXData::OpenSample(int index)
 		CurrentSampleSize = size;
 		return 1;
 	}
-#endif
+	CurrentSampleFile = Loose && size_t(index) < Loose->sources.size()
+		? Loose->bags[Loose->sources[index]].get() : BagFile;
+	if (!CurrentSampleFile) return 0;
+#else
 	CurrentSampleFile = (RawFileClass *)BagFile;
+#endif
 	CurrentSampleSize = entry->Size;
 
 	if (CurrentSampleFile->Seek(entry->Offset, 0) != entry->Offset) {
@@ -364,6 +455,9 @@ int __fastcall AudioIDXData::OpenSample(int index)
 			ExternalFile = 0;
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!ok) ClearCurrentSample();
+#endif
 	return ok;
 }
 

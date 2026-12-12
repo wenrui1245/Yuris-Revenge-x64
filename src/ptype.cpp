@@ -65,6 +65,9 @@ ParticleTypeClass::ParticleTypeClass(char const * ininame) :
 	MaxEC(1),
 	Warhead(NULL),
 	Damage(0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	DamageRange(0.), ParticlePalette{},
+#endif
 	StartFrame(0),
 	NumLoopFrames(1),
 	Translucency(0),
@@ -114,6 +117,11 @@ bool ParticleTypeClass::Read_INI(CCINIClass & ini)
 		MaxEC = ini.Get_Int(IniName, "MaxEC", MaxEC);
 
 		Damage = ini.Get_Int(IniName, "Damage", Damage);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		DamageRange = ini.Get_Float(IniName, "DamageRange", DamageRange);
+		if (ini.Is_Present(IniName, "Palette"))
+			ini.Get_String(IniName, "Palette", "", ParticlePalette, sizeof(ParticlePalette));
+#endif
 		Warhead = TGet_Class(ini, IniName, "Warhead", Warhead);
 
 		StartFrame = ini.Get_Int(IniName, "StartFrame", StartFrame);
@@ -156,8 +164,13 @@ bool ParticleTypeClass::Read_INI(CCINIClass & ini)
 		}
 
 		buffer[0] = '\0';
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (ini.Get_String(IniName, "BehavesLike", NULL, buffer, sizeof(buffer)))
+			BehavesLike = Particle_Behavior_From_Name(buffer);
+#else
 		ini.Get_String(IniName, "BehavesLike", NULL, buffer, sizeof(buffer));
 		BehavesLike = Particle_Behavior_From_Name(buffer);
+#endif
 
 		return(true);
 	}
@@ -213,6 +226,9 @@ void ParticleTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsNormalized);
 	crc(NextParticle);
 	crc(BehavesLike);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(DamageRange);
+#endif
 	crc(ColorSpeed);
 }
 

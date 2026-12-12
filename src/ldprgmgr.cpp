@@ -264,6 +264,9 @@ inline Rect __fastcall FUN_00554150(void)
 // FUNCTION: GAMEMD 0x005541C0
 inline void __fastcall FUN_005541C0(wchar_t const * text, Surface * surface, Point2D point, int max_width, unsigned char align, bool fixed_width)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!text || !*text) return;
+#endif
 	int width = 0;
 	int height = 0;
 	BitFont::Instance->GetTextDimension(text, &width, &height, max_width);

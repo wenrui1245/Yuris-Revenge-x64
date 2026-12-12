@@ -11,6 +11,7 @@
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_firestorm.h"
+#include "game/ares_flight.h"
 #endif
 #include "globals.h"
 #include "geometry.h"
@@ -1008,7 +1009,11 @@ void BulletClass::Bullet_Explodes(bool forced)
 			}
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Warhead->IsEMEffect && !Class->IsAirburst && !Class->Splits) {
+#else
 		if (!Warhead->IsEMEffect && !Class->IsAirburst) {
+#endif
 			if (!forced && !Class->IsArcing && !Is_Homing() && Fuse.Fuse_Target() != COORD_NONE) {
 				coord = Fuse.Fuse_Target();
 			}
@@ -1029,7 +1034,11 @@ void BulletClass::Bullet_Explodes(bool forced)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Class->IsAirburst && !Class->Splits) {
+#else
 	if (!Class->IsAirburst) {
+#endif
 		Coord newcoord = coord;
 		for (int i = 0; i < Class->Cluster; i++) {
 			Detonate(coord);
@@ -1310,6 +1319,84 @@ void BulletClass::Detonate(Coord const & coord)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!(Class->IsAirburst || Class->Splits)) return;
+	auto *weapon = Class->AirburstWeapon;
+	if (!weapon || !weapon->Bullet || !weapon->WarheadPtr) return;
+	const Coord origin = PositionCoord;
+	const Coord aim = Class->Around_Target() ? (TarCom ? TarCom->As_Coord() : TargetCoords) : origin;
+	const Cell center = aim.As_Cell();
+	auto launch = [&](AbstractClass *target) {
+		auto *child = Create_Bullet(weapon->Bullet, target, Payback, weapon->Attack,
+			weapon->WarheadPtr, weapon->MaxSpeed, weapon->IsBright);
+		if (!child) return;
+		child->Set_Weapon_Type(weapon);
+		const DirType yaw((Dir256)(Random_Pick(0, 31) * 8));
+		const TVelocity3D<double> velocity(yaw, DirType(DIR_S), weapon->MaxSpeed);
+		if (!child->Unlimbo(origin, velocity)) child->Release();
+	};
+	if (!Class->Splits) {
+		AresFlight::AirburstCells(center, Class->AirburstSpread, [&](Cell cell) {
+			if (Map.Is_Valid(cell)) launch(&Map[cell]);
+		});
+		return;
+	}
+
+	const int cluster = Class->Cluster;
+	if (cluster <= 0) return;
+	AresFlight::Candidates candidates;
+	const auto *source = Payback ? Payback->House : nullptr;
+	auto consider = [&](TechnoClass *unit, bool airborne) {
+		if (!unit || !unit->IsActive || !unit->IsDown || unit->IsInLimbo || unit->Strength <= 0 ||
+			(!Class->RetargetSelf && unit == Payback) || unit->In_Air() != airborne ||
+			aim.Distance_To(unit->Get_Coord()) > 2 * CELL_LEPTON ||
+			!weapon->WarheadPtr->Affects_House(source, unit->House)) return;
+		candidates.Add(unit);
+	};
+	if (!TarCom || Class->RetargetAccuracy < 1.0) {
+		// Only the occupied cell at a building's origin contributes. The two
+		// decks and the aircraft tracker are disjoint by altitude.
+		auto inspect = [&](Cell cell, ObjectClass *object) {
+			for (; object; object = object->Next)
+				if (object->Get_Cell() == cell) consider(As_Techno(object), false);
+		};
+		AresFlight::AirburstCells(center, 3.0, [&](Cell cell) {
+			if (!Map.Is_Valid(cell)) return;
+			inspect(cell, Map[cell].Cell_Occupier());
+			inspect(cell, Map[cell].Cell_Bridge_Occupier());
+		});
+		if (weapon->Bullet->IsAntiAircraft) {
+			const int lo = AircraftTracker.GetVectorIndex(Cell(center.X - 2, center.Y - 2));
+			const int hi = AircraftTracker.GetVectorIndex(Cell(center.X + 2, center.Y + 2));
+			for (int y = lo / 20; y <= hi / 20; ++y) {
+				for (int x = lo % 20; x <= hi % 20; ++x) {
+					auto &bin = AircraftTracker.TrackerVectors[x + y * 20];
+					for (int j = 0; j < bin.Count(); ++j) consider(bin[j], true);
+				}
+			}
+		}
+	}
+	int available = (std::max)(cluster, candidates.Count());
+	for (int i = 0; i < cluster; ++i) {
+		auto *target = TarCom;
+		if (!target || Class->RetargetAccuracy <= 0.0 || Random_Double(0.0, 1.0) > Class->RetargetAccuracy) {
+			int pick = Random_Pick(0, available - 1);
+			if (Payback && candidates.Get(pick) == Payback && Random_Double(0.0, 1.0) > 0.5)
+				pick = Random_Pick(0, available - 1);
+			target = candidates.Take(pick);
+			--available;
+			if (!target) {
+				const int dx = Random_Pick(-3, 3);
+				Cell cell(center.X + dx, center.Y + Random_Pick(-3, 3));
+				if (unsigned(cell.X) >= MAP_CELL_W || unsigned(cell.Y) >= MAP_CELL_H || !Map.Is_Valid(cell))
+					cell = center;
+				if (unsigned(cell.X) >= MAP_CELL_W || unsigned(cell.Y) >= MAP_CELL_H || !Map.Is_Valid(cell)) continue;
+				target = &Map[cell];
+			}
+		}
+		launch(target);
+	}
+#else
 	if (Class->IsAirburst) {
 		WeaponTypeClass * weapon = Class->AirburstWeapon;
 		BulletTypeClass const * btype = weapon->Bullet;
@@ -1331,6 +1418,7 @@ void BulletClass::Detonate(Coord const & coord)
 			bullet->Unlimbo(PositionCoord, velocity);
 		}
 	}
+#endif
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

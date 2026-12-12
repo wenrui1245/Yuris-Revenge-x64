@@ -31,6 +31,15 @@ class BulletTypeClass : public ObjectTypeClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		bool SubjectToBuildings, SubjectToTrenches;
 		int SolidLevel;
+		bool Splits, RetargetSelf;
+		signed char AroundTarget;
+		double RetargetAccuracy, AirburstSpread;
+		int BallisticScatterMin, BallisticScatterMax;
+		bool Around_Target() const { return AroundTarget < 0 ? Splits : AroundTarget != 0; }
+		int Scatter_Min(int global) const {
+			return BallisticScatterMin >= 0 ? BallisticScatterMin : (FlakScatter && !IsInvisible ? 0 : global / 2);
+		}
+		int Scatter_Max(int global) const { return BallisticScatterMax >= 0 ? BallisticScatterMax : global; }
 #endif
 		bool IsVeryHigh;
 		bool IsShadow;

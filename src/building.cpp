@@ -2418,6 +2418,7 @@ ResultType BuildingClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 				case RESULT_DESTROYED:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					AresPrism::Cancel(*this);
+					if (!warhead || !warhead->SuppressUnitLost) Death_Announcement(source);
 #endif
 					if (BunkerLinkedItem != NULL) {
 						contacts.Delete(BunkerLinkedItem);
@@ -4333,7 +4334,19 @@ bool BuildingClass::Captured(HouseClass * newowner, bool announce)
 			if (!newowner->Class->IsMultiplayPassive && announce) {
 				if (Class->NeedsEngineer) {
 					if (House != newowner) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						const char *label = newowner->Is_Player_Control() ? Class->CaptureLabel : Class->LostLabel;
+						if (*label && PlayerPtr) {
+							const auto text = StringTable::LoadString(label, nullptr, __FILE__, __LINE__);
+							if (text && *text) Session.Messages.Add_Message(nullptr, 0, text, PlayerPtr->Scheme,
+								TextPrintType(0x4046), int(Rule->MessageDelay * TICKS_PER_MINUTE), false);
+						}
+#endif
 						if (House->Is_Player_Control()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (Class->LostEvaEvent >= 0) VoxClass::PlayIndex(Class->LostEvaEvent, -1, -1);
+							else if (Class->LostEvaEvent == -2)
+#endif
 							VoxClass::Play("EVA_TechBuildingLost", -1, -1);
 						}
 						if (newowner->Is_Player_Control()) {
@@ -6042,6 +6055,10 @@ int BuildingClass::Pip_Count(void) const
 // FUNCTION: GAMEMD 0x0044D760
 void BuildingClass::Death_Announcement(TechnoClass const * source) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int voice = Class->Loss_Voice();
+	if (voice >= 0 && House->Is_Player_Control()) VoxClass::PlayIndex(voice);
+#endif
 	if (source != NULL && House->Is_Player_Control()) {
 		Cell cell = Destination_Coord().As_Cell();
 		Remember_Radar_Event_Cell(cell);
@@ -6500,13 +6517,16 @@ void BuildingClass::Detach(AbstractClass const * target, bool all)
 // FUNCTION: GAMEMD 0x0044EB10
 InfantryTypeClass const * BuildingClass::Crew_Type(void) const
 {
-	if (!IsCaptured && Percent_Chance(25) && Class->ToBuild == RTTI_BUILDINGTYPE) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int chance = Class->EngineerChance >= 0 ? Class->EngineerChance :
+		(Class->ToBuild == RTTI_BUILDINGTYPE ? 25 : 0);
+	if (Class->IsCrew && !IsCaptured && chance > 0 && Scen->RandomNumber(1, 100) <= chance)
 		return House->Default_Engineer();
 #else
+	if (!IsCaptured && Percent_Chance(25) && Class->ToBuild == RTTI_BUILDINGTYPE) {
 		return(Rule->Engineer);
-#endif
 	}
+#endif
 	return(BASECLASS::Crew_Type());
 }
 
@@ -9492,6 +9512,7 @@ void BuildingClass::Plot_On_Radar(void) const
 int BuildingClass::GetRadialIndicatorRange(void) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->RadialIndicatorRadius >= 0) return Class->RadialIndicatorRadius;
 	if (Class->IsSensorArray) return Class->SensorsSight;
 #endif
 	int range = 0;
@@ -9985,6 +10006,12 @@ void BuildingClass::Make_Fogged(DynamicVectorClass<FoggedObjectClass *> * fogged
 // FUNCTION: GAMEMD 0x00457C90
 int BuildingClass::IronCurtain(int duration, HouseClass * source, bool force_shield)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (force_shield) {
+		duration = Class->ShieldDuration(duration);
+		if (!duration) return RESULT_NONE;
+	}
+#endif
 	if (IsGoingToBlow) {
 		IsGoingToBlow = false;
 		CountDown = 0;

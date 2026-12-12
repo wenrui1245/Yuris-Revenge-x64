@@ -122,6 +122,9 @@ InfantryTypeClass::InfantryTypeClass(char const * ininame) :
 	IsFearless(false),
 	IsCrawling(true),
 	IsCapture(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	IsCow(ininame && !_stricmp(ininame, "COW")), IsDesolator(ininame && !_stricmp(ininame, "DESO")), Saboteur(false),
+#endif
 	IsFraidyCat(false),
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	IsTiberiumProof(false),
@@ -315,7 +318,9 @@ void InfantryTypeClass::Read_Sequence_INI(void)
 bool InfantryTypeClass::Read_INI(CCINIClass & ini)
 {
 	ini.Reset();
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	IsDamageSparks = false;
+#endif
 
 	if (BASECLASS::Read_INI(ini)) {
 		Pip = ini.Get_PipEnum(IniName, "Pip", Pip);
@@ -327,12 +332,21 @@ bool InfantryTypeClass::Read_INI(CCINIClass & ini)
 		DeathAnims = TGet_TypeList<AnimTypeClass>(ini, IniName, "DeathAnims", DeathAnims);
 		IsCyborg = ini.Get_Bool(IniName, "Cyborg", IsCyborg);
 		NotHuman = ini.Get_Bool(IniName, "NotHuman", NotHuman);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!HasSparkFlag) IsDamageSparks = IsCyborg;
+#else
 		if (IsCyborg) IsDamageSparks = true;
+#endif
 		EnterWaterSound = ini.Get_VocType(IniName, "EnterWaterSound", (VocType)EnterWaterSound);
 		LeaveWaterSound = ini.Get_VocType(IniName, "LeaveWaterSound", (VocType)LeaveWaterSound);
 		IsFearless = ini.Get_Bool(IniName, "Fearless", IsFearless);
 		IsFraidyCat = ini.Get_Bool(IniName, "Fraidycat", IsFraidyCat);
 		IsCapture = ini.Get_Bool(IniName, "Infiltrate", IsCapture);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		IsCow = ini.Get_Bool(IniName, "IsCow", IsCow);
+		IsDesolator = ini.Get_Bool(IniName, "IsDesolator", IsDesolator);
+		Saboteur = ini.Get_Bool(IniName, "Saboteur", Saboteur);
+#endif
 		Ivan = ini.Get_Bool(IniName, "Ivan", Ivan);
 		Occupier = ini.Get_Bool(IniName, "Occupier", Occupier);
 		Assaulter = ini.Get_Bool(IniName, "Assaulter", Assaulter);
@@ -420,6 +434,9 @@ void InfantryTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsFearless);
 	crc(IsCrawling);
 	crc(IsCapture);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(IsCow); crc(IsDesolator); crc(Saboteur);
+#endif
 	crc(IsFraidyCat);
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	crc(IsTiberiumProof);

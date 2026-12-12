@@ -610,6 +610,27 @@ MovieHandle::~MovieHandle(void)
 bool __fastcall Movie_Find_Movie_File(char const * name, char * out, bool unused)
 {
 	char buffer[200];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!name || !*name) return false;
+	const size_t length = strcspn(name, ".");
+	if (!length || length > sizeof(buffer) - 5) return false;
+	memcpy(buffer, name, length);
+	char *ext = buffer + length;
+	*ext = 0;
+	const bool custom = Options.Custom_Movies();
+	if (!custom) Options.Unlock_Movie(buffer);
+	strcpy(ext, ".BIK");
+	if (!CCFileClass(buffer).Is_Available()) {
+		strcpy(ext, ".VQA");
+		if (!CCFileClass(buffer).Is_Available()) return false;
+	}
+	if (out) strcpy(out, buffer);
+	if (custom) {
+		*ext = 0;
+		Options.Unlock_Movie(buffer);
+	}
+	return true;
+#else
 	strcpy(buffer, name);
 	char * ext = buffer;
 	while (*ext != '\0' && *ext != '.') {
@@ -632,6 +653,7 @@ bool __fastcall Movie_Find_Movie_File(char const * name, char * out, bool unused
 		return(true);
 	}
 	return(false);
+#endif
 }
 
 void __cdecl FUN_004068E0(char const *, ...);

@@ -348,6 +348,7 @@ void __fastcall Skirmish_On_WM_COMMAND(HWND window, int id, LPARAM lparam, int c
 					EnableWindow(GetDlgItem(window, 0x617), TRUE);
 					return;
 				}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 				if (players <= 1) {
 					swprintf(buffer, StringTable::LoadString("TXT_NEED_AT_LEAST_TWO_PLAYERS", NULL, "D:\\ra2mdpost\\Skirmish.cpp", 0x43f), waypoints);
 					WWMessageBox().Process(buffer, StringTable::LoadString("TXT_OK", NULL, "D:\\ra2mdpost\\Skirmish.cpp", 0x440), NULL, NULL);
@@ -371,8 +372,11 @@ void __fastcall Skirmish_On_WM_COMMAND(HWND window, int id, LPARAM lparam, int c
 					EnableWindow(GetDlgItem(window, 0x617), TRUE);
 					return;
 				}
+#endif
 			}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 allied:
+#endif
 			MultiplayerGameMode * mode = Session.MPGameMode;
 			WideWstring message;
 			if (!mode->vt_entry_14(&message)) {

@@ -314,8 +314,12 @@ void ParasiteClass::UpdateSquid(void)
 #endif
 				) {
 					TechnoTypeClass const * victimtype = Victim->Techno_Type_Class();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					Victim->Credit_Kill_Experience(*Owner, victimtype->Cost_Of(Victim->House));
+#else
 					TechnoTypeClass const * ownertype = Owner->Techno_Type_Class();
 					Owner->Veterancy.Made_A_Kill(ownertype->Cost_Of(Owner->House), victimtype->Cost_Of(Victim->House));
+#endif
 				}
 				FootClass * victim = Victim;
 				ExitUnit();

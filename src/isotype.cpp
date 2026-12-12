@@ -120,6 +120,13 @@ IsometricTileType IsometricTileTypeClass::CliffRamps;
 IsometricTileType IsometricTileTypeClass::PavedRoads;
 IsometricTileType IsometricTileTypeClass::PavedRoadEnds;
 IsometricTileType IsometricTileTypeClass::Medians;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+IsometricTileType IsometricTileTypeClass::Median_Set(CCINIClass const &ini)
+{
+	// This is the terrain set number. The loader maps it to a tile heap ID.
+	return static_cast<IsometricTileType>(ini.Get_Int("General", "Medians", 71));
+}
+#endif
 IsometricTileType IsometricTileTypeClass::RoughGround;
 IsometricTileType IsometricTileTypeClass::DirtRoadJunction;
 IsometricTileType IsometricTileTypeClass::DirtRoadCurve;
@@ -683,7 +690,11 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 	IsometricTileType _CliffRamps = (IsometricTileType)ini.Get_Int("General", "CliffRamps", ISOTILE_INVALID);
 	IsometricTileType _PavedRoads = (IsometricTileType)ini.Get_Int("General", "PavedRoads", ISOTILE_INVALID);
 	IsometricTileType _PavedRoadEnds = (IsometricTileType)ini.Get_Int("General", "PavedRoadEnds", ISOTILE_INVALID);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	IsometricTileType _Medians = Median_Set(ini);
+#else
 	IsometricTileType _Medians = (IsometricTileType)ini.Get_Int("General", "Medians", ISOTILE_INVALID);
+#endif
 	IsometricTileType _RoughGround = (IsometricTileType)ini.Get_Int("General", "RoughGround", ISOTILE_INVALID);
 	IsometricTileType _DirtRoadJunction = (IsometricTileType)ini.Get_Int("General", "DirtRoadJunction", ISOTILE_INVALID);
 	IsometricTileType _DirtRoadCurve = (IsometricTileType)ini.Get_Int("General", "DirtRoadCurve", ISOTILE_INVALID);

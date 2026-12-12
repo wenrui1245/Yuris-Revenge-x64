@@ -292,6 +292,25 @@ void ParticleSystemClass::Gas_AI(void)
 }
 
 // FUNCTION: GAMEMD 0x0062E840
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Select the common behavior once per system. NextParticle replacements
+// of another type still use the full dispatcher in their original order.
+template<int Behavior, void (ParticleClass::*Step)()>
+static void Update_Held_Particles(ParticleSystemClass &system, DynamicVectorClass<ParticleClass *> &particles)
+{
+	const int id = system.Class->HoldsWhat;
+	const auto *held = id >= 0 && id < ParticleTypes.Count() ? ParticleTypes[id] : nullptr;
+	const bool direct = held && held->BehavesLike == Behavior && !held->AlphaImageData && !held->UseLineTrail;
+	for (int i = 0; i < particles.Count(); ++i) {
+		auto *particle = particles[i];
+		if (direct && particle->Class == held) {
+			(particle->*Step)();
+			if (!--particle->RemainingEC) particle->IsToDie = true;
+		} else particle->Behavior_AI();
+	}
+}
+#endif
+
 void ParticleSystemClass::Spark_AI(void)
 {
 	if (SparkSpawnFrames > 0) {
@@ -366,9 +385,13 @@ void ParticleSystemClass::Spark_AI(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Update_Held_Particles<BEHAVIOR_SPARK, &ParticleClass::Spark_Behavior_AI>(*this, SystemParticles);
+#else
 	for (int i = 0; i < SystemParticles.Count(); i++) {
 		SystemParticles[i]->Behavior_AI();
 	}
+#endif
 
 	for (int j = SystemParticles.Count() - 1; j >= 0; j--) {
 		ParticleClass * particle = SystemParticles[j];
@@ -389,9 +412,13 @@ void ParticleSystemClass::Smoke_AI(void)
 		Set_Coord(Source->Center_Coord() + CoordOffset);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Update_Held_Particles<BEHAVIOR_SMOKE, &ParticleClass::Smoke_Behavior_AI>(*this, SystemParticles);
+#else
 	for (i = 0; i < SystemParticles.Count(); i++) {
 		SystemParticles[i]->Behavior_AI();
 	}
+#endif
 
 	for (i = SystemParticles.Count() - 1; i >= 0; i--) {
 		ParticleClass *spart = SystemParticles[i];
@@ -562,9 +589,13 @@ void ParticleSystemClass::Railgun_AI(void)
 		IsMarkedForDeletion = true;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Update_Held_Particles<BEHAVIOR_RAILGUN, &ParticleClass::Railgun_Behavior_AI>(*this, SystemParticles);
+#else
 	for (i = 0; i < SystemParticles.Count(); i++) {
 		SystemParticles[i]->Behavior_AI();
 	}
+#endif
 	for (int j = SystemParticles.Count() - 1; j >= 0; j--) {
 		ParticleClass *particle = SystemParticles[j];
 		if (particle->IsToDie) particle->Delete_Me();

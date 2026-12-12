@@ -1470,6 +1470,11 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 			if (hover && custom(hover->Cursors.NoEnter)) return;
 			break;
 		case ACTION_CAPTURE:
+			if (actor && actor->Fetch_RTTI() == RTTI_INFANTRYTYPE && hover && hover->Fetch_RTTI() == RTTI_BUILDINGTYPE) {
+				auto const *inf = static_cast<InfantryTypeClass const *>(actor);
+				if (inf->Saboteur && inf->IsCapture && !(inf->IsAgent && static_cast<BuildingTypeClass const *>(hover)->Spyable) &&
+					named(AresNamedCursor::Sabotage)) return;
+			}
 			if (actor && actor->Fetch_RTTI() == RTTI_INFANTRYTYPE &&
 				static_cast<InfantryTypeClass const *>(actor)->IsAgent &&
 				hover && hover->Fetch_RTTI() == RTTI_BUILDINGTYPE && custom(hover->Cursors.Spy)) return;

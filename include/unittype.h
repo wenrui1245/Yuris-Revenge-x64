@@ -42,6 +42,13 @@ class UnitTypeClass : public TechnoTypeClass
 		bool LargeVisceroid;
 		bool CarriesCrate;
 		bool NonVehicle;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		signed char CarryallAllowed;
+		bool Can_Be_Lifted(int limit, bool infected) const {
+			return !infected && (CarryallAllowed < 0 ? !Organic && !NonVehicle : CarryallAllowed != 0)
+				&& (limit == -1 || Size <= limit);
+		}
+#endif
 
 		int StandingFrames;
 		int DeathFrames;

@@ -5,6 +5,9 @@
 #pragma once
 
 #include "techtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "rules.h"
+#endif
 
 #include "aircraft.hh"
 
@@ -28,6 +31,27 @@ class AircraftTypeClass : public TechnoTypeClass
 		bool IsAirportBound;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		double ReloadRate;
+		int CarryallSizeLimit;
+		bool CrashSpin;
+		int SmokeChanceRed, SmokeChanceDead;
+		AnimTypeClass *SmokeAnim;
+		void Read_Aircraft_Effects(CCINIClass const &ini);
+		bool CustomMissile;
+		bool AircraftAnimsRead;
+		RocketStruct Missile;
+		WarheadTypeClass * MissileWarhead;
+		WarheadTypeClass * MissileEliteWarhead;
+		WeaponTypeClass * MissileWeapon;
+		WeaponTypeClass * MissileEliteWeapon;
+		AnimTypeClass * MissileTakeOffAnim;
+		AnimTypeClass * MissileTrailerAnim;
+		int MissileTrailerSeparation;
+		void Missile_Takeoff(Coord const & position) const;
+		void Detach(AbstractClass const * target, bool all = true) override;
+		RocketStruct const * Rocket_Data() const;
+		WeaponTypeClass * Missile_Weapon(bool elite) const {
+			return CustomMissile ? (elite ? MissileEliteWeapon : MissileWeapon) : nullptr;
+		}
 		int Dock_Reload_Delay() const;
 #endif
 		bool IsFighter;

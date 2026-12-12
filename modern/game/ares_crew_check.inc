@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 Yuri's Revenge x64 contributors
+#include "ptype.h"
+#include "psystype.h"
+#include "tiberium.h"
+#include "game/ares_csf.h"
+#include "game/ares_rmg.h"
+#include "stringtable.h"
+
+static void CrewStrings()
+{
+    using Bytes = std::vector<unsigned char>;
+    auto make = [](int language, const char *label, const wchar_t *value, const char *extra = nullptr) {
+        Bytes bytes;
+        auto append = [&](const void *data, size_t length) {
+            const auto *p = static_cast<const unsigned char *>(data);
+            bytes.insert(bytes.end(), p, p + length);
+        };
+        auto integer = [&](int n) { append(&n, sizeof(n)); };
+        integer(CSF_SIGNATURE); integer(3); integer(1); integer(1); integer(0); integer(language);
+        integer(CSF_LABEL_SIGNATURE); integer(1); integer(int(strlen(label))); append(label, strlen(label));
+        integer(extra ? CSF_EXVALUE_SIGNATURE : CSF_VALUE_SIGNATURE);
+        integer(int(wcslen(value)));
+        while (*value) {
+            const wchar_t encoded = wchar_t(~*value++);
+            append(&encoded, sizeof(encoded));
+        }
+        if (extra) { integer(int(strlen(extra))); append(extra, strlen(extra)); }
+        return bytes;
+    };
+    AresCSF::Table table;
+    auto base = make(CSF_US, "Name:Base", L"  Old    value  ", "voice");
+    auto replacement = make(CSF_US, "NAME:BASE", L"New");
+    auto neutral = make(-1, "Name:Second", L"\u4e2d\u6587");
+    auto foreign = make(CSF_GERMAN, "Name:Base", L"Falsch");
+    auto broken = replacement;
+    broken.pop_back();
+    Check(table.Merge(base, true) && table.Find("name:base") && table.Find("name:base")->Text == L"Old value" &&
+        table.Find("name:base")->Extra == "voice", "CSF reads extended values and normalizes spaces");
+    Check(!table.Merge(broken, false) && !table.Merge(foreign, false) && table.Find("name:base") &&
+        table.Find("name:base")->Extra == "voice", "truncated and other-language files leave the base unchanged");
+    Check(table.Merge(replacement, false) && table.Merge(neutral, false) && table.Count() == 2 &&
+        table.Find("Name:Base") && table.Find("Name:Base")->Text == L"New" && table.Find("Name:Base")->Extra.empty() &&
+        table.Find("Name:Second") && table.Find("Name:Second")->Text == L"\u4e2d\u6587",
+        "case-insensitive overrides remove stale extras and neutral CSFs retain Unicode");
+    const int tooMany = AresCSF::Table::Limit + 1;
+    memcpy(base.data() + 8, &tooMany, sizeof(tooMany));
+    Check(!table.Merge(base, false) && table.Count() == 2, "CSF rejects more than 20000 labels before allocation");
+    auto note = make(CSF_US, "TXT_RELEASE_NOTE", L"Beta");
+    Check(table.Merge(note, true) && !table.HasReleaseNote && table.Merge(note, false) && table.HasReleaseNote,
+        "release notes only activate in a supplementary string table");
+    Check(table.Merge(make(CSF_US, "TXT_RELEASE_NOTE", L""), false) && !table.HasReleaseNote,
+        "an empty later release note clears the overlay");
+    char *extra = nullptr;
+    auto *literal = StringTable::LoadString("NOSTR:Sonar Pulse", &extra, __FILE__, __LINE__);
+    Check(!extra && !wcscmp(literal, L"Sonar Pulse") &&
+        literal == StringTable::LoadString("NOSTR:Sonar Pulse", nullptr, __FILE__, __LINE__) &&
+        !wcscmp(StringTable::LoadString("NOSTR:12345678901234567890123456", nullptr, __FILE__, __LINE__),
+            L"1234567890123456789012345"), "NOSTR interns literal names and honors the 31-byte label limit");
+}
+
+static void CrewCheck(HouseClass &owner, HouseTypeClass &country)
+{
+    CrewStrings();
+    SideClass side("CRSIDE");
+    const auto previous = country.Side;
+    country.Side = static_cast<SideType>(Sides.ID(&side));
+    InfantryTypeClass normal("CRORD"), alternate("CRALT"), tech("CRTECH");
+    side.Crew.Specified = side.Technician.Specified = side.Engineer.Specified = true;
+    side.Crew.Value = &normal;
+    side.Technician.Value = &tech;
+    side.Engineer.Value = &alternate;
+    VehicleOrder transport("CRBUS"), weapon("CRWEAP");
+    BuildingTypeClass structure("CRBASE");
+    struct Vehicle final : UnitClass {
+        ~Vehicle() override { Class = nullptr; House = nullptr; IsInLimbo = true; }
+        int Get_Height_AGL() const override { return 0; }
+        TechnoClass *credit = nullptr;
+        void RegisterDestruction(TechnoClass *killer) override { credit = killer; }
+        void Delete_Me() override { IsActive = false; }
+        bool Limbo() override { IsInLimbo = true; return true; }
+    } bus, passenger, target, controller;
+    HouseClass enemy(&country);
+    bus.Class = &transport;
+    passenger.Class = controller.Class = target.Class = &weapon;
+    bus.House = passenger.House = controller.House = &owner;
+    target.House = &enemy;
+    bus.IsInLimbo = false;
+    bus.IsActive = passenger.IsActive = true;
+    Check(!bus.How_Many_Survivors() && transport.PilotChance[1] == -1 &&
+        transport.PassengerChance[2] == -1 && transport.Loss_Voice() == -2 && structure.Loss_Voice() == -1 &&
+        transport.Experience.FromPassengers && !transport.Experience.PromotePassengers &&
+        transport.Experience.SpawnOwner == 0. && transport.Experience.Spawn == 1., "survivor, loss and XP defaults");
+    CCINIClass ini;
+    AresRMG::Roster urban;
+    ini.Put_String("Urban", "Structures", "BADCR, CRBASE");
+    ini.Put_String("Urban", "Vehicles", "CRBUS");
+    ini.Put_String("Urban", "Infantry", "CRORD, BADCR");
+    urban.Read(ini);
+    Check(urban.Building(0) == &structure && !urban.Building(1) && urban.Unit(0) == &normal &&
+        urban.Unit(1) == &transport && !urban.Unit(2), "RMG accepts single structure and combines valid mobile choices");
+    ini.Put_String("Urban", "Structures", "<none>");
+    ini.Put_String("Urban", "Vehicles", "BADCR");
+    ini.Put_String("Urban", "Infantry", "none");
+    urban.Read(ini);
+    Check(!urban.Building(0) && !urban.Unit(0), "RMG reload removes stale and invalid choices before sampling");
+    char key[48];
+    sprintf_s(key, "Survivor.Side%d", int(country.Side));
+    ini.Put_String("CRBUS", key, "CRALT");
+    ini.Put_Int("CRBUS", "Survivor.Pilots", 2);
+    ini.Put_Int("CRBUS", "Survivor.VeteranPilotChance", 0);
+    ini.Put_Int("CRBUS", "Survivor.VeteranPassengerChance", 0);
+    ini.Put_String("CRBUS", "EVA.Lost", "none");
+    ini.Put_String("CRBUS", "Experience.PassengerModifier", "50%");
+    ini.Put_String("CRBUS", "Experience.PromotePassengers", "yes");
+    ini.Put_String("CRBUS", "Experience.SpawnOwnerModifier", "25%");
+    ini.Put_String("CRBUS", "Experience.SpawnModifier", "75%");
+    ini.Put_String("CRWEAP", "Experience.MindControlSelfModifier", "25%");
+    ini.Put_String("CRWEAP", "Experience.MindControlVictimModifier", "50%");
+    Check(transport.TechnoTypeClass::Read_INI(ini) && weapon.TechnoTypeClass::Read_INI(ini) &&
+        bus.How_Many_Survivors() == 2 && bus.Crew_Type() == &alternate && transport.Loss_Voice() == -1 &&
+        transport.Experience.Passenger == .5, "explicit pilot count, side override, rank chances and silent loss");
+    structure.LostVoice = 7;
+    Check(structure.Loss_Voice() == 7, "structure opts into per-type voice");
+    structure.Spawned = true;
+    Check(structure.Loss_Voice() == -1, "spawned structures suppress custom loss");
+    structure.Spawned = false;
+    structure.DontScore = true;
+    Check(structure.Loss_Voice() == -1, "unscored structures suppress custom loss");
+    structure.DontScore = false;
+    structure.IsInsignificant = true;
+    Check(structure.Loss_Voice() == -1, "insignificant structures suppress custom loss");
+    if (transport.SurvivorBySide.Count() > int(country.Side)) {
+        IStream *stream = nullptr;
+        LARGE_INTEGER zero{};
+        TypeList<InfantryTypeClass const *> saved;
+        bool ok = SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
+            SUCCEEDED(transport.SurvivorBySide.Save(stream)) && SUCCEEDED(stream->Seek(zero, STREAM_SEEK_SET, nullptr)) &&
+            SUCCEEDED(saved.Load(stream)) && saved.Count() == transport.SurvivorBySide.Count();
+        if (ok) Swizzle_Pointer(&saved[country.Side]);
+        Check(ok && SUCCEEDED(Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(&alternate), &normal)) &&
+            SUCCEEDED(Swizzler.Reset()) && saved[country.Side] == &normal, "survivor roster relocates to the restored infantry type");
+        Swizzler.Discard();
+        if (stream) stream->Release();
+    }
+    ini.Put_String("CRBUS", key, "<none>");
+    Check(transport.TechnoTypeClass::Read_INI(ini) && bus.Crew_Type() == &normal, "map layer clears a side override");
+    transport.TechnicianChance = 100;
+    Check(bus.Crew_Type() == &tech, "vehicle technician override");
+    const double ratio = Rule->VeteranRatio, cap = Rule->VeteranCap;
+    Rule->VeteranRatio = 1.;
+    Rule->VeteranCap = 2.;
+    transport.Cost = weapon.Cost = 100;
+    bus.Veterancy.Experience = passenger.Veterancy.Experience = controller.Veterancy.Experience = 0;
+    passenger.InOpenToppedTransport = true;
+    passenger.Transporter = &bus;
+    target.Credit_Kill_Experience(passenger, 100);
+    Check(bus.Veterancy.Experience == 1.f && !passenger.Veterancy.Experience, "open topped kills promote the vehicle");
+    bus.Veterancy.Set_Elite(true);
+    target.Credit_Kill_Experience(passenger, 100);
+    Check(passenger.Veterancy.Experience == .5f, "elite transport passes weighted XP to shooter");
+    passenger.InOpenToppedTransport = false;
+    passenger.Transporter = nullptr;
+    passenger.SpawnOwner = &bus;
+    bus.MindControlledBy = &controller;
+    bus.Veterancy.Experience = passenger.Veterancy.Experience = 0;
+    target.Credit_Kill_Experience(passenger, 200);
+    Check(controller.Veterancy.Experience == .5f && bus.Veterancy.Experience == .25f &&
+        passenger.Veterancy.Experience == .75f, "controller receives its own share before the controlled spawn split");
+    bus.MindControlledBy = nullptr;
+    passenger.SpawnOwner = nullptr;
+    weapon.IsTrainable = false;
+    target.Credit_Kill_Experience(passenger, 100);
+    Check(passenger.Veterancy.Experience == .75f, "untrainable attackers gain no XP");
+    Rule->VeteranRatio = ratio;
+    Rule->VeteranCap = cap;
+    bus.Veterancy.Experience = 1.25f;
+    bus.Cargo.Attach(&passenger);
+    passenger.Transporter = &bus;
+    bus.Spawn_Survivors(&target, false, false, false);
+    Check(bus.SurvivorsDone && !bus.Cargo.How_Many() && !passenger.Transporter &&
+        passenger.credit == &target && !passenger.IsActive, "zero passenger chance credits killer and drains cargo");
+    country.Side = previous;
+
+    TiberiumClass ore("CRGEM");
+    WarheadTypeClass blast("CRBLAST");
+    ParticleSystemTypeClass smoke("CRSMOKE"), spark("CRSPARK");
+    ParticleTypeClass gas("CRGAS");
+    smoke.BehavesLike = PSYS_BEHAVIOR_SMOKE;
+    spark.BehavesLike = PSYS_BEHAVIOR_SPARK;
+    Check(!ore.HasExplosionDamage && ore.DebrisChance == 33 && !ore.ExplosionWarhead &&
+        !gas.DamageRange && !gas.ParticlePalette[0], "ore chain and gas defaults");
+    ini.Put_String(ore.Name(), "ExplosionWarhead", blast.Name());
+    ini.Put_Int(ore.Name(), "ExplosionDamage", 0);
+    ini.Put_Int(ore.Name(), "Debris.Chance", 100);
+    ini.Put_String(gas.Name(), "DamageRange", "2.5");
+    ini.Put_String(gas.Name(), "Palette", "CRTEST.PAL");
+    Check(ore.Read_INI(ini) && ore.HasExplosionDamage && !ore.ExplosionDamage &&
+        ore.ExplosionWarhead == &blast && ore.DebrisChance == 100, "ore explosion overrides distinguish zero from fallback");
+    ore.Detach(&blast, true);
+    Check(!ore.ExplosionWarhead && gas.Read_INI(ini) && gas.DamageRange == 2.5 &&
+        !_stricmp(gas.ParticlePalette, "CRTEST.PAL"), "ore releases removed warheads and gas reads palette and radius");
+    transport.DamageParticleSystems.Add(&smoke);
+    transport.DamageParticleSystems.Add(&spark);
+    transport.Resolve_Damage_Particles();
+    Check(transport.DamageSmoke.Count() == 1 && transport.DamageSmoke[0] == &smoke &&
+        transport.DamageSparks.Count() == 1 && transport.DamageSparks[0] == &spark, "preselect legacy smoke and spark systems");
+    ini.Put_String("CRBUS", "DamageSparks", "yes");
+    ini.Put_String("CRBUS", "DamageSparksParticleSystems", smoke.Name());
+    transport.TechnoTypeClass::Read_INI(ini);
+    transport.Resolve_Damage_Particles();
+    Check(transport.IsDamageSparks && transport.DamageSparks.Count() == 1 &&
+        transport.DamageSparks[0] == &smoke, "explicit spark lists allow any particle system");
+    transport.Detach(&smoke, true);
+    Check(!transport.DamageSmoke.Count() && !transport.DamageSparks.Count(), "particle references detach from resolved lists");
+    const int bonus = Rule->RandomCrateMoney;
+    ini.Put_Int("CrateRules", "RandomCrateMoney", 0);
+    Rule->Crate_Rules(ini);
+    Check(!Rule->RandomCrateMoney, "zero disables random money crate bonus");
+    Rule->RandomCrateMoney = bonus;
+}

@@ -446,6 +446,10 @@ static bool Eligible(SuperClass const &sw, Cell const &cell, bool ai, TechnoClas
     if (target < 0) target = enemy ? 56 : mode == Mutator ? 8 : mode == Dominator ? 24 : mode == Missile ? 32 : 0;
     if (house < 0) house = enemy ? 4 : 0;
     if (!Terrain(target,cell)) return false;
+    if (sw.Class->Type == SUPER_FORCE_SHIELD) {
+        auto building = Map[cell].Cell_Building();
+        if (building && !(building->Class->ShieldModifier > 0)) return false;
+    }
     if (!(target & 60) && !house) return true;
     auto matches = [&](TechnoClass const &obj) {
         return (!(target & 60) || (target & Kind(obj))) && (!house || (house & Relation(*sw.House,obj.House)));

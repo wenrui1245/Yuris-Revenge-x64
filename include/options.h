@@ -32,6 +32,10 @@ class OptionsClass {
 		int Get_Scroll_Method(void) const;
 
 		bool Hotkey_Dialog(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void Load_Movie_List();
+		bool Custom_Movies() const;
+#endif
 		void Unlock_Movie(char const * name);
 		void Fill_Movie_List(HWND list);
 

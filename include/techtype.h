@@ -38,6 +38,9 @@ class WeaponTypeClass;
 class AircraftTypeClass;
 class InfantryTypeClass;
 class ColorScheme;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+class WarheadTypeClass;
+#endif
 template<class T> class DynamicVectorClass;
 
 struct YRWeaponDataStruct : public WeaponDataStruct
@@ -248,10 +251,25 @@ class TechnoTypeClass : public ObjectTypeClass
 			int Cost;
 		} BuildTime;
 		AnimTypeClass const *ParachuteAnim;
+		struct FlightSettings {
+			int AttackVoice, AbortVoice;
+			int ChuteRate, FreeRate, ChuteMax, FreeMax;
+			int DigInSound, DigOutSound;
+			AnimTypeClass *DigIn, *DigOut;
+			bool HasDigIn, HasDigOut;
+			void Read(CCINIClass const &ini, char const *section);
+			int Fall_Speed(int speed, bool chute, int global) const;
+			int Voice(bool abort, int fallback) const {
+				const int sound = abort ? AbortVoice : AttackVoice;
+				return sound == -2 ? fallback : sound;
+			}
+		} Flight;
 		AnimTypeClass const *EMPSparkles;
 		AresEffects::Definition Effect;
 		double EMPModifier;
 		double CurtainModifier;
+		int RadialIndicatorRadius;
+		int SlamSound;
 		int EMPThreshold;
 		signed char ImmuneToEMP;
 		signed char ImmuneToBerserk;
@@ -392,6 +410,12 @@ class TechnoTypeClass : public ObjectTypeClass
 		ParticleSystemTypeClass const * RefinerySmokeParticleSystem;
 
 		TypeList<ParticleSystemTypeClass const *> DamageParticleSystems;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		using ParticleList = TypeList<ParticleSystemTypeClass const *>;
+		ParticleList DamageSmoke, DamageSparks;
+		bool HasDamageSmoke, HasDamageSparks, HasSparkFlag;
+		void Resolve_Damage_Particles();
+#endif
 		TypeList<ParticleSystemTypeClass const *> DestroyParticleSystems;
 		TPoint3D<int> DamageSmokeOffset;
 		bool DamSmkOffScrnRel;
@@ -430,6 +454,14 @@ class TechnoTypeClass : public ObjectTypeClass
 
 		bool IsTrainable;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		struct ExperienceRules {
+			bool FromPassengers, PromotePassengers, FromAirstrike;
+			double Passenger, Airstrike, MindControlSelf, MindControlVictim, SpawnOwner, Spawn;
+		} Experience;
+		int PilotCount, TechnicianChance, EngineerChance, LostVoice;
+		int PilotChance[3], PassengerChance[3];
+		TypeList<InfantryTypeClass const *> SurvivorBySide;
+		int Loss_Voice() const;
 		bool PromotePassengers, ProtectedDriver;
 		int KeepAlive;
 		mutable int AresOwnedCount; // Runtime global count for map events 60, 61 and 86.
@@ -531,6 +563,22 @@ class TechnoTypeClass : public ObjectTypeClass
 		bool SeekerIgnore, ShiftAllowed, ShiftVehicle, ShiftCrushable, HSBuilding;
 		int SeekerStats[5];
 		float RodModifier;
+		bool NoManualFire, NoManualUnload, NoManualEnter, NoSelfGuardArea;
+		bool PassiveGuard, PassiveCloak, OmniCrusherAggressive, GattlingCycle;
+		bool CivilianEnemy, AlternateTheaterArt;
+		TechnoTypeClass const *FakeOf;
+		bool DrainLocal;
+		int DrainAmount;
+		int CrushDamage[3];
+		WarheadTypeClass const *CrushDamageWarhead;
+
+		// A negative limit is a minimum. Widen before negating INT_MIN.
+		long long Limit_Drain(long long amount) const
+		{
+			if (DrainAmount > 0) return amount > DrainAmount ? DrainAmount : amount;
+			const long long floor = -static_cast<long long>(DrainAmount);
+			return amount < floor ? floor : amount;
+		}
 #endif
 
 		bool IsCrusher;

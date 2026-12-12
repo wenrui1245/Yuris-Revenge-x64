@@ -84,6 +84,9 @@ class TiberiumClass : public AbstractTypeClass
 		int Power;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		int ContactDamage;
+		WarheadTypeClass const *ExplosionWarhead;
+		int ExplosionDamage, DebrisChance;
+		bool HasExplosionDamage;
 		WarheadTypeClass const *ContactWarhead;
 		int HealFrames;
 		int HealStep, HealIStep, HealUStep;

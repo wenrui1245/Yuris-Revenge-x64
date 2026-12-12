@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
+#include "game/ares_ui_colors.h"
 #endif
 #include "init.h"
 #include "firewall.h"
@@ -64,6 +65,9 @@
 #include "dialog.h"
 #include "dsaudio.h"
 #include "dsurface.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_screenshot.h"
+#endif
 #include "egos.h"
 #include "empulse.h"
 #include "enviro.h"
@@ -329,6 +333,7 @@ int Init_Game(int, char *[])
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Trace_Startup("Secondary MIX files initialized", S_OK);
+	Options.Load_Movie_List();
 #endif
 	DebugStringNoPrefix(" ...OK\n");
 	Play_Movie("EA_WWLOGO", THEME_NONE, 1, 1, 1, 0);
@@ -929,6 +934,9 @@ BOOL CALLBACK Movie_List_Dialog_Proc(HWND window, UINT message, WPARAM wparam, L
 		case 0x497:
 			if (list) {
 				Options.Fill_Movie_List(list);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				EnableWindow(GetDlgItem(window, 0x745), SendMessage(list, LB_GETCOUNT, 0, 0) > 0);
+#endif
 				if (SendMessage(list, LB_SETCURSEL, DAT_00825C80, 0) == -1) {
 					SendMessage(list, LB_SETCURSEL, 0, 0);
 				}
@@ -965,6 +973,7 @@ BOOL CALLBACK Movie_List_Dialog_Proc(HWND window, UINT message, WPARAM wparam, L
 		if (sel != -1) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			LRESULT data = SendMessage(list, LB_GETITEMDATA, sel, 0);
+			if (data == LB_ERR) return FALSE;
 #else
 			int data = SendMessage(list, LB_GETITEMDATA, sel, 0);
 #endif
@@ -1294,6 +1303,7 @@ bool Select_Game(bool )
 		CCFileClass ui("UIMD.INI");
 		if (ui.Is_Available() && settings.Load(ui, false, false)) settings.Load_Includes("UIMD.INI");
 		frontEnd.Read(settings);
+		AresUI::DialogColors.Read(settings);
 	}
 #endif
 
@@ -4687,6 +4697,15 @@ class ScreenCaptureCommandClass : public CommandClass
 		}
 		virtual void Execute(int key) const
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			auto *surface = dynamic_cast<DSurface *>(VisibleSurface);
+			if (!surface) return;
+			AresScreenshot::Image image;
+			if (MouseCursor) Hide_Mouse();
+			const bool captured = AresScreenshot::Capture(MainWindow, *surface, image);
+			if (MouseCursor) Show_Mouse();
+			if (!captured || !AresScreenshot::Save(image)) DebugString("Screen capture failed.\n");
+#else
 			RECT win_rect;
 			
 			if (GetClientRect(MainWindow, &win_rect)) {
@@ -4695,11 +4714,7 @@ class ScreenCaptureCommandClass : public CommandClass
 				upper_left.x = win_rect.left;
 				upper_left.y = win_rect.top;
 			
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (!DSurface::Client_To_Surface(MainWindow, &upper_left)) {
-#else
 				if (!ClientToScreen(MainWindow, &upper_left)) {
-#endif
 					return;
 				}
 			
@@ -4707,32 +4722,18 @@ class ScreenCaptureCommandClass : public CommandClass
 				lower_right.x = win_rect.right;
 				lower_right.y = win_rect.bottom;
 			
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (!DSurface::Client_To_Surface(MainWindow, &lower_right)) {
-#else
 				if (!ClientToScreen(MainWindow, &lower_right)) {
-#endif
 					return;
 				}
 			
 				Rect dest_rect(upper_left.x, upper_left.y, win_rect.right + 1, win_rect.bottom + 1);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				const auto hiddenBounds = HiddenSurface->Get_Rect();
-				dest_rect.Width = MIN(dest_rect.Width, hiddenBounds.Width);
-				dest_rect.Height = MIN(dest_rect.Height, hiddenBounds.Height);
-#else
 				dest_rect.Width = MIN(dest_rect.Width, HiddenSurface->Get_Width());
 				dest_rect.Height = MIN(dest_rect.Height, HiddenSurface->Get_Height());
-#endif
 			
 				Hide_Mouse();
 			
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				HiddenSurface->Blit_From(hiddenBounds, *VisibleSurface, dest_rect);
-#else
 				HiddenSurface->Blit_From(Rect(0, 0, HiddenSurface->Get_Width(), HiddenSurface->Get_Height()),
 					*VisibleSurface, dest_rect);
-#endif
 			
 				Show_Mouse();
 			
@@ -4747,6 +4748,7 @@ class ScreenCaptureCommandClass : public CommandClass
 				CCFileClass file(fname);
 				Write_PCX_File(file, *HiddenSurface, &GamePalette);
 			}
+#endif
 		}
 };
 
@@ -5550,6 +5552,7 @@ bool __fastcall Prep_For_Side(int side)
 	if (UIMDINI.Load(uimd, false, false)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		UIMDINI.Load_Includes("UIMD.INI");
+		AresUI::DialogColors.Read(UIMDINI);
 #endif
 		Rule->Read_AdvancedCommandBar(UIMDINI, Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH);
 		Map.TabClass::Init_For_House();

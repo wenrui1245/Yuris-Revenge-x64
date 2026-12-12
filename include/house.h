@@ -232,6 +232,9 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		unsigned SpyVeterancy, PermanentRadar, RadarSources[32];
 		TypeList<unsigned> ReversedTypes;
 		int AuxiliaryPower, KeepAliveCount, KeepAliveBuildings;
+		signed char Degrades;
+		bool Can_Degrade() const;
+		void Degrade_Buildings();
 		TypeList<int> UnscoredTypes;
 #endif
 		bool BarracksInfiltrated;

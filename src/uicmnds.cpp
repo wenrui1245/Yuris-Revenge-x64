@@ -697,7 +697,12 @@ void __fastcall FUN_00731D90(wchar_t * buffer, wchar_t const * name)
 			ObjectClass * object = CurrentObject[i];
 			if (object && object->Is_Techno()) {
 				HouseClass * house = ((TechnoClass *)object)->House;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				auto const *type = object->Techno_Type_Class();
+				total += (type->FakeOf ? type->FakeOf : type)->Cost_Of(house);
+#else
 				total += object->Class_Of()->Cost_Of(house);
+#endif
 			}
 		}
 		swprintf(buffer, StringTable::LoadString("MSG:UnitsWorth", NULL, "D:\\ra2mdpost\\UICmnds.cpp", 0x41c), count, upper, total);

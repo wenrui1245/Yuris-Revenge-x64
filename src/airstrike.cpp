@@ -107,7 +107,13 @@ void AirstrikeClass::InvalidatePointer(AbstractClass * ptr)
 		}
 		if (ptr == Owner) {
 			if (unknown_bool_3D && Owner != NULL && FirstObject != NULL && Owner->House->Is_Player_Control()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const int planeVoice = FirstObject->Techno_Type_Class()->Flight.Voice(true, Rule->AirstrikeAbortSound);
+				const int voice = Owner->Techno_Type_Class()->Flight.Voice(true, planeVoice);
+				if (voice >= 0) VocClass::PlayAt(voice, FirstObject->Get_Coord());
+#else
 				VocClass::PlayAt(Rule->AirstrikeAbortSound, FirstObject->Get_Coord());
+#endif
 			}
 			ClearTarget();
 			while (FirstObject != NULL) {
@@ -231,7 +237,13 @@ void AirstrikeClass::FUN_0041D860(ObjectClass * target)
 	PlanesLeft = PlaneCount = Create_Airstrike_Planes(Owner->Owner_HouseClass(), type, count, MISSION_ATTACK, cellptr, NULL, infantrytype, 0, this);
 	if (PlanesLeft != 0) {
 		if (FirstObject != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const int planeVoice = FirstObject->Techno_Type_Class()->Flight.Voice(false, Rule->AirstrikeAttackVoice);
+			const int voice = Owner->Techno_Type_Class()->Flight.Voice(false, planeVoice);
+			if (voice >= 0) VocClass::PlayAt(voice, FirstObject->Get_Coord());
+#else
 			VocClass::PlayAt(Rule->AirstrikeAttackVoice, FirstObject->Get_Coord());
+#endif
 		}
 		Target = target;
 		if (target != NULL && target->Fetch_RTTI() == RTTI_BUILDING) {

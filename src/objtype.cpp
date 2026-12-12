@@ -745,6 +745,12 @@ void ObjectTypeClass::Fetch_Normal_Image(void)
 {
 	char fullname[260];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if ((RTTI == RTTI_UNITTYPE || RTTI == RTTI_INFANTRYTYPE || RTTI == RTTI_BUILDINGTYPE || RTTI == RTTI_AIRCRAFTTYPE) &&
+		static_cast<TechnoTypeClass const *>(this)->AlternateTheaterArt) {
+		// The section was selected before reading any art properties.
+	} else
+#endif
 	if (AlternateArcticArt && Scen->Theater == THEATER_SNOW && !ImageAllocated) {
 		if (!ArcticArtInUse) {
 			char arctic[256];
@@ -801,7 +807,29 @@ bool ObjectTypeClass::Read_INI(CCINIClass & ini)
 	ini.Reset();
 	if (BASECLASS::Read_INI(ini)) {
 		strcpy(namebuffer, GraphicName);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto *tech = (RTTI == RTTI_UNITTYPE || RTTI == RTTI_INFANTRYTYPE || RTTI == RTTI_BUILDINGTYPE || RTTI == RTTI_AIRCRAFTTYPE)
+			? static_cast<TechnoTypeClass *>(this) : nullptr;
+		if (tech && tech->AlternateTheaterArt && ArcticArtInUse && *namebuffer) {
+			namebuffer[strlen(namebuffer) - 1] = 0;
+			ArcticArtInUse = false;
+		}
+#endif
 		ini.Get_String(IniName, "Image", namebuffer, GraphicName, sizeof(namebuffer));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (tech) {
+			tech->AlternateTheaterArt = ini.Get_Bool(IniName, "AlternateTheaterArt", tech->AlternateTheaterArt);
+			if (tech->AlternateTheaterArt && Scen && Scen->Theater >= THEATER_FIRST && Scen->Theater < THEATER_COUNT &&
+				!ArtINI.Get_Bool(GraphicName, "Voxel", IsVoxel)) {
+				char variant[25];
+				if (_snprintf_s(variant, _TRUNCATE, "%s%s", Graphic_Name(), Theaters[Scen->Theater].Letter) > 0 &&
+					ArtINI.Is_Present(variant)) {
+					GraphicName = variant;
+					ArcticArtInUse = true;
+				}
+			}
+		}
+#endif
 
 		strcpy(namebuffer, AlphaGraphicName);
 		ini.Get_String(IniName, "AlphaImage", namebuffer, AlphaGraphicName, sizeof(namebuffer));

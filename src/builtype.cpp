@@ -269,7 +269,8 @@ BuildingTypeClass::BuildingTypeClass(char const * ininame) :
 	IsBibbed(false),
 	IsWall(false),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	EnemyUIName{},
+	EnemyUIName{}, CaptureLabel{}, LostLabel{}, LostEvaEvent(-2),
+	ShieldModifier(1.0), DegradePercentage(-1.0), DegradeAmount(-1), MassSelectable(-1), Returnable(-1),
 #endif
 	IsCaptureable(false),
 	IsPowered(false),
@@ -277,6 +278,9 @@ BuildingTypeClass::BuildingTypeClass(char const * ininame) :
 	Overpowerable(false),
 	Spyable(false),
 	CanC4(true),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HasSaboteurImmunity(false), ImmuneToSaboteurs(false),
+#endif
 	WantsExtraSpace(false),
 	IsUnsellable(false),
 	ClickRepairable(true),
@@ -1134,6 +1138,12 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 		Overpowerable = ini.Get_Bool(IniName, "Overpowerable", Overpowerable);
 		Spyable = ini.Get_Bool(IniName, "Spyable", Spyable);
 		CanC4 = ini.Get_Bool(IniName, "CanC4", CanC4);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (ini.Is_Present(IniName, "ImmuneToSaboteurs")) {
+			ImmuneToSaboteurs = ini.Get_Bool(IniName, "ImmuneToSaboteurs", !Allows_Sabotage());
+			HasSaboteurImmunity = true;
+		}
+#endif
 		WantsExtraSpace = ini.Get_Bool(IniName, "WantsExtraSpace", WantsExtraSpace);
 		IsBibbed = ini.Get_Bool(IniName, "Bib", IsBibbed);
 		IsUnsellable = ini.Get_Bool(IniName, "Unsellable", IsUnsellable);
@@ -1184,6 +1194,19 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 		}
 		IsWall = ini.Get_Bool(IniName, "Wall", IsWall);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (ini.Is_Present(IniName, "Message.Capture"))
+			ini.Get_String(IniName, "Message.Capture", "", CaptureLabel, sizeof(CaptureLabel));
+		if (ini.Is_Present(IniName, "Message.Lost"))
+			ini.Get_String(IniName, "Message.Lost", "", LostLabel, sizeof(LostLabel));
+		if (ini.Is_Present(IniName, "LostEvaEvent"))
+			LostEvaEvent = ini.Get_VoxType(IniName, "LostEvaEvent", (VoxType)-1);
+		if (ini.Is_Present(IniName, "MassSelectable"))
+			MassSelectable = ini.Get_Bool(IniName, "MassSelectable", CanMassSelect());
+		if (ini.Is_Present(IniName, "Returnable"))
+			Returnable = ini.Get_Bool(IniName, "Returnable", Returnable > 0);
+		ShieldModifier = ini.Get_Float(IniName, "ForceShield.Modifier", ShieldModifier);
+		DegradePercentage = ini.Get_Float(IniName, "Degrade.Percentage", DegradePercentage);
+		DegradeAmount = ini.Get_Int(IniName, "Degrade.Amount", DegradeAmount);
 		if (ini.Is_Present(IniName, "EnemyUIName"))
 			ini.Get_String(IniName, "EnemyUIName", "", EnemyUIName, sizeof(EnemyUIName));
 #endif
@@ -1558,6 +1581,9 @@ void BuildingTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsBibbed);
 	crc(IsWall);
 	crc(IsCaptureable);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(HasSaboteurImmunity); crc(ImmuneToSaboteurs);
+#endif
 	crc(IsPowered);
 	crc(IsUnsellable);
 	crc(IsRadar);
@@ -1574,6 +1600,8 @@ void BuildingTypeClass::Compute_CRC(CRCEngine & crc) const
 	Intelligence.CRC(crc);
 	for (int i = 0; i < ExtraSupers.Count(); ++i) crc(ExtraSupers[i]);
 	FactoryRules.CRC(crc);
+	crc(ShieldModifier); crc(DegradePercentage); crc(DegradeAmount);
+	crc(int(MassSelectable)); crc(int(Returnable));
 	Prism.CRC(crc);
 #endif
 	crc(Cloning);

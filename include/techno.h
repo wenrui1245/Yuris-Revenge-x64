@@ -262,6 +262,8 @@ class TechnoClass : public RadioClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		bool BountyAwarded;
 		bool DriverKilled;
+		bool SurvivorsDone;
+		void Credit_Kill_Experience(TechnoClass &killer, int points) const;
 		bool OperatorDeactivated;
 		AresEffects::List Effects;
 #endif
@@ -468,6 +470,10 @@ class TechnoClass : public RadioClass
 		virtual InfantryTypeClass const * Crew_Type(void) const;
 		virtual bool Can_Attack_Now(void) const;
 		virtual bool Can_Deploy_Now(void) const;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool Manual_Unload_Blocked() const;
+		bool Holds_Fire_On_Guard() const;
+#endif
 		virtual int Rearm_Delay(int which=0) const;
 		virtual int Threat_Range(int control) const;
 		virtual bool Is_Allowed_To_Leave_Map(void) const;

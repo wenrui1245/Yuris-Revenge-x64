@@ -350,6 +350,11 @@ SessionClass::SessionClass(void) :
 // FUNCTION: GAMEMD 0x006977C0
 void SessionClass::Load_Call_Wait_Strings(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A language reload replaces these copies. Keep the existing vector capacity.
+	for (int i = 0; i < CallWaitStrings.Count(); ++i) free((void *)CallWaitStrings[i]);
+	CallWaitStrings.Reset_Active();
+#endif
 	for (int i = 0; i < CALL_WAIT_STRINGS_NUM; i++) {
 		CallWaitStrings.Add(_wcsdup(StringTable::LoadString(CallWaitStringIDs[i], NULL, "D:\\ra2mdpost\\Session.CPP", 593)));
 	}

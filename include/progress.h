@@ -92,6 +92,9 @@ class ProgressScreenClass : public ProgressNotifier
 		int Field78;
 		int Percentage;
 		int Side;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		char MissionColor[128]{};
+#endif
 };
 
 extern ProgressScreenClass Progress;

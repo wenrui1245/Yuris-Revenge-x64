@@ -79,6 +79,7 @@ class HouseTypeClass : public AbstractTypeClass
 		bool HasStartingUnits, StartWithConstructionYard;
 		int ListIndex, RandomWeight, AIRandomWeight;
 		bool GivesBounty;
+		signed char Degrades;
 		signed char CanBeDriven; // -1 inherits MultiplayPassive, including later map overrides
 		char MenuStatus[64], FlagFile[128];
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

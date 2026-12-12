@@ -110,6 +110,9 @@ ProgressScreenClass::~ProgressScreenClass(void)
 void ProgressScreenClass::Initialize(double progress, char count, void * dialog)
 {
 	MainProgress = progress;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	MissionColor[0] = 0;
+#endif
 	PlayerCount = count;
 	for (int i = 0; i < PlayerCount; i++) {
 		PlayerProgress[i] = 0;
@@ -173,6 +176,12 @@ ColorScheme * ProgressScreenClass::Side_Scheme(void) const
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	int textSide = Side;
 	if (Session.Type == GAME_NORMAL && Scen != NULL) {
+		if (MissionColor[0]) {
+			if (auto scheme = Fetch_Scheme_By_Name(MissionColor)) return scheme;
+		}
+		if (!_strnicmp(Scen->ScenarioName, "TUT", 3)) {
+			if (auto scheme = Fetch_Scheme_By_Name("LightGrey")) return scheme;
+		}
 		textSide = !_strnicmp(Scen->ScenarioName, "SOV", 3) ? 1 :
 			(!_strnicmp(Scen->ScenarioName, "YUR", 3) ? 2 : 0);
 	}

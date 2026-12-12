@@ -15,6 +15,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ore.h"
 #include "game/ares_hijack.h"
+#include <math.h>
 #include "game/ares_operator.h"
 #include "bomb.h"
 #endif
@@ -1083,6 +1084,9 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 
 		Mark(MARK_UP);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Spawn_Survivors(source, forced, no_crew, select);
+#else
 		if (Class->OpenTopped) {
 			MarkPassengersAsExited();
 		}
@@ -1135,13 +1139,6 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 		}
 
 		bool make_crew = false;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		const int killed = AresHijack::Escape(*this, forced, select);
-		InfantryClass * i = nullptr;
-		// The stock crew path has a single pilot slot, independent of a returning thief.
-		if (!no_crew && !DriverKilled && !killed && Class->IsCrew && Class->MaxPassengers == 0)
-			make_crew = Scen->RandomNumber(0, 0x7FFFFFFE) * (1.0 / 2147483646.0) < Rule->CrewEscape;
-#else
 		bool make_infiltrator = false;
 		InfantryClass * i = NULL;
 
@@ -1162,7 +1159,6 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 		if (make_infiltrator) {
 			i = new InfantryClass(InfantryTypes[EnteredByInfType], House);
 		}
-#endif
 
 		if (make_crew) {
 			InfantryTypeClass const * crew = Crew_Type();
@@ -1188,6 +1184,7 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 			}
 		}
 
+#endif
 		if (Class->CarriesCrate && (Scen->IsTruckCrate && !Class->IsTrain || Scen->IsTrainCargo && Class->IsTrain)) {
 			Cell cell = Map.Nearby_Location(Get_Cell(), SPEED_TRACK, -1, MZONE_NORMAL, false, Point2D(1, 1), true);
 			if (cell != CELL_NONE && Session.Options.Goodies) {
@@ -1258,6 +1255,7 @@ void UnitClass::Explode(void)
 
 		new AnimClass(anim, PositionCoord);
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		// The game sums the cargo power here without applying area damage.
 		if (Storage.Get_Total_Amount() > 0 && Rule->IsExplosiveHarvester && !Scen->Special.IsHarvesterImmune) {
 			int power = 0;
@@ -1266,8 +1264,26 @@ void UnitClass::Explode(void)
 			}
 		}
 
+#endif
 		Shake_On_Explosion(Class->MaxStrength);
 	}
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Rule->IsExplosiveHarvester && !Scen->Special.IsHarvesterImmune &&
+		(Rule->TiberiumExplosiveWarhead || Rule->TiberiumExplosiveAnim)) {
+		// StorageClass has four independent cargo slots, including fractional bails.
+		double power = 0;
+		for (int slot = 0; slot < 4 && slot < Tiberiums.Count(); ++slot)
+			power += trunc(double(Storage.Get_Amount(slot)) * Tiberiums[slot]->Power);
+		if (power > 0) {
+			const Coord pos = PositionCoord;
+			if (Rule->TiberiumExplosiveWarhead) Explosion_Damage(pos, power > INT_MAX ? INT_MAX : int(power),
+				this, Rule->TiberiumExplosiveWarhead, false);
+			if (Rule->TiberiumExplosiveAnim)
+				new AnimClass(Rule->TiberiumExplosiveAnim, pos, 0, 1, ShapeFlags_Type(0x2600), -15, false);
+		}
+	}
+#endif
 
 	if (Class->DestroyAnim.Count() > 0) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -3884,6 +3900,9 @@ ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_forc
 			action != ACTION_GUARD_AREA) {
 			TechnoTypeClass const * type = object->Techno_Type_Class();
 			if (object != this && type != NULL && type->MaxPassengers > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (type->NoManualEnter) return ACTION_SELECT;
+#endif
 				if (object != NULL && (object->AbstractFlags & 4) &&
 					((FootClass const *)object)->Locomotion->Is_Moving()) {
 					action = ACTION_NO_ENTER;
@@ -4396,7 +4415,11 @@ AbstractClass * UnitClass::Approach_Target(bool force)
 		}
 	}
 
-	if (Class->OmniCrusher && TarCom != NULL && (!House->IsHuman || !ShouldLoseTargetNow) && As_Object(TarCom) != NULL && As_Object(TarCom)->IsCrushable(this)) {
+	if (Class->OmniCrusher &&
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Class->OmniCrusherAggressive &&
+#endif
+		TarCom != NULL && (!House->IsHuman || !ShouldLoseTargetNow) && As_Object(TarCom) != NULL && As_Object(TarCom)->IsCrushable(this)) {
 		if (!force) {
 			Assign_Destination(TarCom, true);
 		}
@@ -4452,12 +4475,31 @@ void UnitClass::Overrun_Square(Cell const & cell, bool threaten)
 						if (object->Fetch_RTTI() == RTTI_UNIT) {
 							crushed_unit = true;
 						}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						// Keep the rank and warhead before the victim leaves the cell.
+						int damage = 0;
+						WarheadTypeClass const *warhead = nullptr;
+						if (object->Is_Techno()) {
+							auto const &victim = *static_cast<TechnoClass const *>(object);
+							auto const *type = victim.Techno_Type_Class();
+							const int rank = victim.Veterancy.Is_Elite() ? 2 : victim.Veterancy.Is_Veteran() ? 1 : 0;
+							damage = type->CrushDamage[rank];
+							warhead = type->CrushDamageWarhead ? type->CrushDamageWarhead : Rule->C4Warhead;
+						}
+#endif
 						VocClass::PlayAt(object->Class_Of()->CrushSound, PositionCoord, NULL);
 						object->Destroy();
 						object->RegisterDestruction(this);
 						object->Mark(MARK_UP);
 						object->Limbo();
 						object->Delete_Me();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (damage && warhead) {
+							const auto result = Take_Damage(damage, 0, warhead, nullptr, false, false, nullptr);
+							if (result == RESULT_DESTROYED || result == RESULT_ALREADY_DESTROYED ||
+								!IsActive || IsInLimbo || Strength <= 0) return;
+						}
+#endif
 						object = next;
 					}
 				} else {

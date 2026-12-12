@@ -111,6 +111,80 @@ char const * __fastcall StringTable::GetLanguageName(CSFLanguages language)
 
 void __cdecl FUN_004068E0(char const * format, ...);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_csf.h"
+const wchar_t *AresReleaseNote = nullptr;
+#include <memory>
+
+namespace {
+struct DynamicHash {
+	using is_transparent = void;
+	size_t operator()(std::string_view text) const noexcept { return std::hash<std::string_view>{}(text); }
+};
+struct LocalizedText {
+	AresCSF::Table Table;
+	std::unordered_map<std::string, std::wstring, DynamicHash, std::equal_to<>> Dynamic;
+};
+LocalizedText &Current_Text()
+{
+	// LoadString can be called by other translation units' static constructors.
+	static LocalizedText text;
+	return text;
+}
+}
+
+int __fastcall StringTable::ReadFile(char const *name)
+{
+	CCFileClass input(name);
+	if (!input.Is_Available() || !input.Open()) return 0;
+	const int size = input.Size();
+	if (size < int(sizeof(CSFHeader))) return 0;
+	std::unique_ptr<unsigned char[]> buffer(new unsigned char[size]);
+	if (input.Read(buffer.get(), size) != size) return 0;
+	auto &table = Current_Text().Table;
+	if (!table.Merge({buffer.get(), size_t(size)}, !IsLoaded)) return 0;
+	AresReleaseNote = table.HasReleaseNote ? table.Find("TXT_RELEASE_NOTE")->Text.c_str() : nullptr;
+	LabelCount = table.Count();
+	ValueCount = table.Values;
+	MaxLabelLen = table.Longest;
+	Language = static_cast<CSFLanguages>(table.Language);
+	return 1;
+}
+
+int __fastcall StringTable::LoadFile(char const *filename)
+{
+	if (IsLoaded) return 1;
+	if (!filename || !*filename) return 0;
+	static std::string original;
+	if (filename != original.data()) original = filename;
+	FileName = original.data();
+	auto base = original;
+	const auto dot = base.find_last_of('.');
+	const auto slash = base.find_last_of("/\\");
+	if (dot != std::string::npos && (slash == std::string::npos || slash < dot)) base.resize(dot);
+	base += ".csf";
+	if (!ReadFile(base.c_str())) return 0;
+	IsLoaded = 1;
+	// Loose files and MIX entries share the CCFileClass lookup. Ares 3.0p1
+	// assigns priority by number, including sparse tables and neutral files.
+	for (int index = 0; index < 100; ++index) {
+		char name[32];
+		sprintf_s(name, "stringtable%02d.csf", index);
+		ReadFile(name);
+	}
+	Session.Load_Call_Wait_Strings();
+	RandomMapGen.SeedData.Reload_Description();
+	return 1;
+}
+
+void StringTable::Unload(void)
+{
+	AresReleaseNote = nullptr;
+	Current_Text() = LocalizedText{};
+	LabelCount = ValueCount = MaxLabelLen = IsLoaded = 0;
+	Language = CSF_UNKNOWN;
+}
+#else
 static int Read_CSF_Header(char const * name)
 {
 	CCFileClass file(name);
@@ -324,6 +398,8 @@ void StringTable::Unload(void)
 	IsLoaded = 0;
 }
 
+#endif
+
 // FUNCTION: GAMEMD 0x00734E30
 int __fastcall Is_Narrow_Text(wchar_t const * text)
 {
@@ -341,6 +417,33 @@ wchar_t const * StringTable::LoadString(char const * label, char ** extra, char 
 	if (extra) {
 		*extra = NULL;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!label) return L"";
+	auto &text = Current_Text();
+	const bool literal = !strncmp(label, "NOSTR:", 6);
+	if (!literal) {
+		if (!IsLoaded) return L"***FATAL*** String Manager failed to initilaized properly";
+		if (auto *entry = text.Table.Find(label)) {
+			if (extra && !entry->Extra.empty()) *extra = entry->Extra.data();
+			return entry->Text.c_str();
+		}
+	}
+	// Literal casing matters. Keep a stable address for type names, including
+	// NoInit restoration, and log each missing label at most once per load.
+	const std::string_view key(label, strnlen(label, literal ? 31 : 245));
+	auto found = text.Dynamic.find(key);
+	if (found != text.Dynamic.end()) return found->second.c_str();
+	if (text.Dynamic.size() >= AresCSF::Table::Limit) return L"";
+	const auto bytes = literal ? key.substr(6) : key;
+	wchar_t wide[246]{};
+	const int length = MultiByteToWideChar(CP_ACP, 0, bytes.data(), int(bytes.size()), wide, 245);
+	std::wstring value(wide, length);
+	if (!literal) {
+		value = L"MISSING:'" + value + L"'";
+		FUN_004068E0("***NO_STRING*** '%s' -> file:%s line:%d\n", label, file ? file : "", line);
+	}
+	return text.Dynamic.emplace(std::string(key), std::move(value)).first->second.c_str();
+#else
 	if (!Labels) {
 		return L"***FATAL*** String Manager failed to initilaized properly";
 	}
@@ -357,12 +460,18 @@ wchar_t const * StringTable::LoadString(char const * label, char ** extra, char 
 	string->PreviousEntry = LastLoadedString;
 	LastLoadedString = string;
 	return string->Text;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00734F20
 int Is_Language_English(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto *language = StringTable::GetLanguage(StringTable::Language);
+	char const *letter = language ? language->Letter : nullptr;
+#else
 	char const * letter = DAT_00845678[StringTable::Language].Letter;
+#endif
 	if (!letter) {
 		return 1;
 	}

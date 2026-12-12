@@ -77,7 +77,11 @@ SpawnManagerClass::SpawnManagerClass(TechnoClass * owner, AircraftTypeClass * ty
 		}
 		control->Unit = (AircraftClass *)SpawnType->Create_One_Of(Owner->Owner_HouseClass());
 		if (control->Unit) {
-			if (SpawnType == Rule->V3Rocket.Type || SpawnType == Rule->DMisl.Type || SpawnType == Rule->CMisl.Type) {
+			if (
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				SpawnType->CustomMissile ||
+#endif
+				SpawnType == Rule->V3Rocket.Type || SpawnType == Rule->DMisl.Type || SpawnType == Rule->CMisl.Type) {
 				control->IsSpawnMissile = 1;
 			} else {
 				control->IsSpawnMissile = 0;
@@ -245,10 +249,14 @@ void SpawnManagerClass::AI()
 				unit->Unlimbo(
 					coord, Owner->PrimaryFacing.Current().As_Dir256());
 				if (SpawnType == Rule->CMisl.Type) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					SpawnType->Missile_Takeoff(unit->PositionCoord);
+#else
 					new AnimClass(
 						AnimTypes[AnimTypeClass::From_Name(DAT_00840098)],
 						unit->PositionCoord, 2, 1,
 						ShapeFlags_Type(0x600), -10, false);
+#endif
 				}
 			}
 			if (burst) {
@@ -343,7 +351,11 @@ void SpawnManagerClass::AI()
 			if (!SpawnedNodes[i]->SpawnTimer.Value()) {
 				SpawnedNodes[i]->Unit = (AircraftClass *)
 					SpawnType->Create_One_Of(Owner->Owner_HouseClass());
-				if (SpawnType == Rule->V3Rocket.Type ||
+				if (
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				SpawnType->CustomMissile ||
+#endif
+				SpawnType == Rule->V3Rocket.Type ||
 					SpawnType == Rule->DMisl.Type ||
 					SpawnType == Rule->CMisl.Type) {
 					SpawnedNodes[i]->IsSpawnMissile = 1;
@@ -388,12 +400,21 @@ void SpawnManagerClass::AI()
 		}
 		for (index = 0; index < SpawnedNodes.Count(); index++) {
 			if (SpawnedNodes[index]->Status == 2) {
-				if (SpawnedNodes[index]->Unit->Class->MissileSpawn) {
+				if (
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					SpawnType->CustomMissile ||
+#endif
+					SpawnedNodes[index]->Unit->Class->MissileSpawn) {
 					flag = true;
 					KamikazeInstance.Add(SpawnedNodes[index]->Unit, Target);
 					KamikazeInstance.UpdateTimer = 2;
 					if (SpawnedNodes[index]->IsSpawnMissile == 1) {
 						SpawnedNodes[index]->Status = 1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (SpawnType->CustomMissile) {
+							SpawnedNodes[index]->SpawnTimer = SpawnType->Missile.PauseFrames + SpawnType->Missile.TiltFrames;
+						} else
+#endif
 						if (SpawnType == Rule->V3Rocket.Type) {
 							SpawnedNodes[index]->SpawnTimer =
 								Rule->V3Rocket.PauseFrames +

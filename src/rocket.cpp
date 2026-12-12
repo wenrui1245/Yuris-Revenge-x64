@@ -18,6 +18,10 @@
 #include "foot.h"
 #include "inline.h"
 #include "rules.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "bullet.h"
+#include "weapon.h"
+#endif
 
 // SYNTHETIC: GAMEMD 0x00661CB0 SYMBOL
 // _$E2
@@ -150,6 +154,9 @@ boolean STDMETHODCALLTYPE RocketLocomotionClass::Process(void)
 	bool detonated = false;
 	bool exploded = false;
 	AircraftTypeClass const * type = ((AircraftClass *)LinkedTo)->Class;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto const *data = type->Rocket_Data();
+#else
 	RocketStruct const * data;
 	if (type == Rule->V3Rocket.Type) {
 		data = &Rule->V3Rocket;
@@ -158,6 +165,7 @@ boolean STDMETHODCALLTYPE RocketLocomotionClass::Process(void)
 	} else {
 		data = &Rule->DMisl;
 	}
+#endif
 
 	switch (MissionState) {
 		case 1: {
@@ -166,7 +174,11 @@ boolean STDMETHODCALLTYPE RocketLocomotionClass::Process(void)
 			IsElite = spawner != NULL && spawner->Veterancy.Is_Elite();
 			if (data->Type == Rule->CMisl.Type) {
 				if (TrailerTimer == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					type->Missile_Takeoff(LinkedTo->PositionCoord);
+#else
 					new AnimClass(AnimTypes[AnimTypeClass::From_Name(DAT_008399AC)], LinkedTo->PositionCoord, 2, 1, ShapeFlags_Type(0x600), -10, false);
+#endif
 					TrailerTimer = 24;
 				}
 				if (Unknown50) {
@@ -189,7 +201,11 @@ boolean STDMETHODCALLTYPE RocketLocomotionClass::Process(void)
 			TechnoClass * spawner = LinkedTo->SpawnOwner;
 			IsElite = spawner != NULL && spawner->Veterancy.Is_Elite();
 			if (TrailerTimer == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				type->Missile_Takeoff(LinkedTo->PositionCoord);
+#else
 				new AnimClass(AnimTypes[AnimTypeClass::From_Name(DAT_008399AC)], LinkedTo->PositionCoord, 2, 1, ShapeFlags_Type(0x600), -10, false);
+#endif
 				TrailerTimer = 24;
 			}
 			Coord coord = LinkedTo->PositionCoord;
@@ -222,7 +238,11 @@ boolean STDMETHODCALLTYPE RocketLocomotionClass::Process(void)
 				if (LinkedTo->GetLastFlightMapCoords() == CELL_NONE) {
 					AircraftTracker.Add(LinkedTo);
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				type->Missile_Takeoff(LinkedTo->PositionCoord);
+#else
 				new AnimClass(AnimTypes[AnimTypeClass::From_Name(DAT_008399AC)], LinkedTo->PositionCoord, 2, 1, ShapeFlags_Type(0x600), -10, false);
+#endif
 				VocClass::PlayAt(LinkedTo->TClass->AuxSound1, LinkedTo->PositionCoord, NULL);
 			} else {
 				float initial = data->PitchInitial * 1.5707963267948966;
@@ -323,8 +343,14 @@ boolean STDMETHODCALLTYPE RocketLocomotionClass::Process(void)
 
 	if (Is_Moving_Now()) {
 		if (TrailerTimer == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (type->MissileTrailerAnim)
+				new AnimClass(type->MissileTrailerAnim, LinkedTo->PositionCoord, 0, 1, ShapeFlags_Type(0x600), 0, false);
+			TrailerTimer = type->MissileTrailerSeparation;
+#else
 			new AnimClass(AnimTypes[AnimTypeClass::From_Name(DAT_008399B0)], LinkedTo->PositionCoord, 0, 1, ShapeFlags_Type(0x600), 0, false);
 			TrailerTimer = 3;
+#endif
 		}
 	}
 
@@ -353,6 +379,12 @@ void RocketLocomotionClass::Detonate(void)
 	AircraftTypeClass const * type = ((AircraftClass *)LinkedTo)->Class;
 	RocketStruct const * data;
 	WarheadTypeClass const * warhead;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (type->CustomMissile) {
+		data = &type->Missile;
+		warhead = IsElite ? type->MissileEliteWarhead : type->MissileWarhead;
+	} else
+#endif
 	if (type == Rule->V3Rocket.Type) {
 		data = &Rule->V3Rocket;
 		warhead = IsElite ? Rule->V3EliteWarhead : Rule->V3Warhead;
@@ -365,6 +397,26 @@ void RocketLocomotionClass::Detonate(void)
 	}
 	Coord coord = Position_At(data->BodyLength);
 	Cell cell = coord;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (auto *weapon = type->Missile_Weapon(IsElite)) {
+		if (weapon->Bullet && weapon->WarheadPtr && Map.Is_Valid(cell)) {
+			if (auto *shot = Create_Bullet(weapon->Bullet, LinkedTo, LinkedTo, weapon->Attack,
+					weapon->WarheadPtr, 0, weapon->IsBright)) {
+				shot->Set_Weapon_Type(weapon);
+				shot->PositionCoord = coord;
+				shot->Limbo();
+				shot->Detonate(coord);
+				shot->Release();
+			}
+		}
+		if (LinkedTo && LinkedTo->IsActive) LinkedTo->Delete_Me();
+		return;
+	}
+	if (!warhead || !Map.Is_Valid(cell)) {
+		LinkedTo->Delete_Me();
+		return;
+	}
+#endif
 	int damage = IsElite ? data->EliteDamage : data->Damage;
 	new AnimClass(Combat_Anim(damage, warhead, Map[cell].Land_Type(), coord), coord, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(coord), false);
 	Combat_Lighting(coord, damage, warhead);
@@ -376,6 +428,9 @@ void RocketLocomotionClass::Detonate(void)
 void STDMETHODCALLTYPE RocketLocomotionClass::Move_To(CoordStruct to)
 {
 	AircraftTypeClass const * type = ((AircraftClass *)LinkedTo)->Class;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto const *data = type->Rocket_Data();
+#else
 	RocketStruct const * data;
 	if (type == Rule->V3Rocket.Type) {
 		data = &Rule->V3Rocket;
@@ -384,6 +439,7 @@ void STDMETHODCALLTYPE RocketLocomotionClass::Move_To(CoordStruct to)
 	} else {
 		data = &Rule->DMisl;
 	}
+#endif
 	if (MovingDestination == COORD_NONE) {
 		if (data->PauseFrames != 0) {
 			MissionState = 1;
@@ -434,6 +490,9 @@ Matrix3DStruct STDMETHODCALLTYPE RocketLocomotionClass::Draw_Matrix(int * key)
 	if (CurrentPitch != 0.0f) {
 		mtx.Rotate_Y(-CurrentPitch);
 		AircraftTypeClass const * type = ((AircraftClass *)LinkedTo)->Class;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto const *data = type->Rocket_Data();
+#else
 		RocketStruct const * data;
 		if (type == Rule->V3Rocket.Type) {
 			data = &Rule->V3Rocket;
@@ -442,6 +501,7 @@ Matrix3DStruct STDMETHODCALLTYPE RocketLocomotionClass::Draw_Matrix(int * key)
 		} else {
 			data = &Rule->DMisl;
 		}
+#endif
 		float final = data->PitchFinal * 1.5707963267948966;
 		if (key != NULL) {
 			if ((float)(data->PitchInitial * 1.5707963267948966) == CurrentPitch) {

@@ -268,6 +268,9 @@ RulesClass::RulesClass(void) :
 	LetsDoTheTimeWarpOutAgain(-1),
 	LetsDoTheTimeWarpInAgain(-1),
 	DiskLaserChargeUp(-1),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	DiskLaserAnimEnabled(false), AutoRepel(false), PlayerAutoRepel(false),
+#endif
 	SpyPlaneCameraFrames(16),
 	Dig(NULL),
 	IonBlast(NULL),
@@ -338,6 +341,10 @@ RulesClass::RulesClass(void) :
 	ConditionRedSparkingProbability(0.02),
 	ConditionYellowSparkingProbability(0.01),
 	TiberiumExplosionDamage(100),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	OverlayExplodeThreshold(0), RandomCrateMoney(900), TiberiumExplosiveWarhead(nullptr),
+	TiberiumExplosiveAnim(nullptr), InfantryElectrocuted(nullptr), ChainReactionAnim(nullptr),
+#endif
 	TiberiumStrength(10),
 	MinLowPowerProductionSpeed(0.5f),
 	MaxLowPowerProductionSpeed(0.9f),
@@ -750,7 +757,8 @@ RulesClass::RulesClass(void) :
 	MessageDelay(0.6),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	DisplayCreditsDelay(0.02),
-	SilosNeededMessage{},
+	SilosNeededMessage{}, ReturnStructures(false), EnemyWrench(true), DegradeEnabled(false),
+	DegradePercentage(-1.0), DegradeNormal(0), DegradeConsumer(1),
 #endif
 	SavourDelay(0.03),
 	MaxPlayers(8),
@@ -1149,6 +1157,7 @@ bool RulesClass::Audio_Visual_Rules(CCINIClass const & ini)
 				value = TGet_Class(ini, AUDIOVISUAL, key, static_cast<AnimTypeClass const*>(nullptr));
 			}
 		};
+		InfantryElectrocuted = TGet_Class(ini, AUDIOVISUAL, "InfantryElectrocuted", InfantryElectrocuted);
 		firestorm("FirestormActiveAnim", 1, FirestormActiveAnim);
 		firestorm("FirestormIdleAnim", 2, FirestormIdleAnim);
 		firestorm("FirestormGroundAnim", 4, FirestormGroundAnim);
@@ -1293,6 +1302,9 @@ bool RulesClass::Audio_Visual_Rules(CCINIClass const & ini)
 		LetsDoTheTimeWarpInAgain = lets_do_the_time_warp_in_again;
 		VocType disk_laser_charge_up = ini.Get_VocType(AUDIOVISUAL, "DiskLaserChargeUp", (VocType)DiskLaserChargeUp);
 		DiskLaserChargeUp = disk_laser_charge_up;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		DiskLaserAnimEnabled = ini.Get_Bool(AUDIOVISUAL, "DiskLaserAnimEnabled", DiskLaserAnimEnabled);
+#endif
 		SpyPlaneCameraFrames = ini.Get_Int(AUDIOVISUAL, "SpyPlaneCameraFrames", SpyPlaneCameraFrames);
 		VocType create_unit_sound = ini.Get_VocType(AUDIOVISUAL, "CreateUnitSound", (VocType)CreateUnitSound);
 		CreateUnitSound = create_unit_sound;
@@ -1467,6 +1479,10 @@ bool RulesClass::Crate_Rules(CCINIClass const & ini)
 	static char const * CRATERULES = "CrateRules";
 	if (ini.Is_Present(CRATERULES)) {
 		IsFreeMCV = ini.Get_Bool(CRATERULES, "FreeMCV", IsFreeMCV);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		RandomCrateMoney = ini.Get_Int(CRATERULES, "RandomCrateMoney", RandomCrateMoney);
+		if (RandomCrateMoney < 0) RandomCrateMoney = 0;
+#endif
 		WoodCrateImg = TGet_Class(ini, CRATERULES, "WoodCrateImg", WoodCrateImg);
 		CrateImg = TGet_Class(ini, CRATERULES, "CrateImg", CrateImg);
 		WaterCrateImg = TGet_Class(ini, CRATERULES, "WaterCrateImg", WaterCrateImg);
@@ -1492,11 +1508,17 @@ bool RulesClass::Combat_Damage(CCINIClass const & ini)
 	if (ini.Is_Present(COMBATDAMAGE)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		AlliedSolidTransparency = ini.Get_Bool(COMBATDAMAGE, "AlliedSolidTransparency", AlliedSolidTransparency);
+		AutoRepel = ini.Get_Bool(COMBATDAMAGE, "AutoRepel", AutoRepel);
+		PlayerAutoRepel = ini.Get_Bool(COMBATDAMAGE, "PlayerAutoRepel", PlayerAutoRepel);
 #endif
 		AmmoCrateDamage = ini.Get_Int(COMBATDAMAGE, "AmmoCrateDamage", AmmoCrateDamage);
 		IonCannonDamage = ini.Get_Int(COMBATDAMAGE, "IonCannonDamage", IonCannonDamage);
 		RailgunDamageRadius = ini.Get_Int(COMBATDAMAGE, "RailgunDamageRadius", RailgunDamageRadius);
 		TiberiumExplosionDamage = ini.Get_Int(COMBATDAMAGE, "TiberiumExplosionDamage", TiberiumExplosionDamage);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		TiberiumExplosiveWarhead = TGet_Class(ini, COMBATDAMAGE, "TiberiumExplosiveWarhead", TiberiumExplosiveWarhead);
+		TiberiumExplosiveAnim = TGet_Class(ini, COMBATDAMAGE, "TiberiumExplosiveAnim", TiberiumExplosiveAnim);
+#endif
 		TiberiumStrength = ini.Get_Int(COMBATDAMAGE, "TiberiumStrength", TiberiumStrength);
 		Scorches = TGet_TypeList<SmudgeTypeClass>(ini, COMBATDAMAGE, "Scorches", Scorches);
 		Scorches1 = TGet_TypeList<SmudgeTypeClass>(ini, COMBATDAMAGE, "Scorches1", Scorches1);
@@ -1711,6 +1733,12 @@ bool RulesClass::General(CCINIClass const & ini)
 	const int deployFacing = ini.Get_Int("General", "DeployDir", DeployDir >> 5);
 	if (deployFacing >= 0 && deployFacing < 8) DeployDir = deployFacing * 32;
 	char controls[128];
+	ReturnStructures = ini.Get_Bool("General", "ReturnStructures", ReturnStructures);
+	EnemyWrench = ini.Get_Bool("General", "EnemyWrench", EnemyWrench);
+	DegradeEnabled = ini.Get_Bool("General", "Degrade.Enabled", DegradeEnabled);
+	DegradePercentage = ini.Get_Float("General", "Degrade.Percentage", DegradePercentage);
+	DegradeNormal = ini.Get_Int("General", "Degrade.AmountNormal", DegradeNormal);
+	DegradeConsumer = ini.Get_Int("General", "Degrade.AmountConsumer", DegradeConsumer);
 	char label[sizeof(SilosNeededMessage)];
 	if (ini.Get_String("General", "Message.SilosNeeded", "", label, sizeof(label)))
 		strcpy_s(SilosNeededMessage, label);
@@ -1737,6 +1765,9 @@ bool RulesClass::General(CCINIClass const & ini)
 	if (ini.Is_Present(GENERAL)) {
 		DamageFireTypes = TGet_TypeList<AnimTypeClass>(ini, GENERAL, "DamageFireTypes", DamageFireTypes);
 		OreTwinkle = TGet_Class(ini, GENERAL, "OreTwinkle", OreTwinkle);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		OverlayExplodeThreshold = ini.Get_Int(GENERAL, "OverlayExplodeThreshold", OverlayExplodeThreshold);
+#endif
 		BarrelExplode = TGet_Class(ini, GENERAL, "BarrelExplode", BarrelExplode);
 		BarrelDebris = TGet_TypeList<VoxelAnimTypeClass>(ini, GENERAL, "BarrelDebris", BarrelDebris);
 		BarrelParticle = TGet_Class(ini, GENERAL, "BarrelParticle", BarrelParticle);
@@ -3207,6 +3238,12 @@ void RulesClass::Load(IStream * stream)
 	Swizzle_Pointer(&EMPulseWarhead);
 	Swizzle_Pointer(&C4Warhead);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Swizzle_Pointer(&TiberiumExplosiveWarhead);
+	Swizzle_Pointer(&TiberiumExplosiveAnim);
+	Swizzle_Pointer(&InfantryElectrocuted);
+	Swizzle_Pointer(&ChainReactionAnim);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Swizzle_Pointer(&FirestormWarhead);
 	Swizzle_Pointer(&FirestormActiveAnim);
 	Swizzle_Pointer(&FirestormIdleAnim);
@@ -3433,6 +3470,12 @@ void RulesClass::Detach(AbstractClass const * target, bool all)
 	if (target == EMPulseWarhead) EMPulseWarhead = NULL;
 	if (target == C4Warhead) C4Warhead = NULL;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (target == TiberiumExplosiveWarhead) TiberiumExplosiveWarhead = nullptr;
+	if (target == TiberiumExplosiveAnim) TiberiumExplosiveAnim = nullptr;
+	if (target == InfantryElectrocuted) InfantryElectrocuted = nullptr;
+	if (target == ChainReactionAnim) ChainReactionAnim = nullptr;
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (target == FirestormWarhead) FirestormWarhead = NULL;
 	if (target == FirestormActiveAnim) FirestormActiveAnim = NULL;
 	if (target == FirestormIdleAnim) FirestormIdleAnim = NULL;
@@ -3620,6 +3663,12 @@ bool RulesClass::Objects(CCINIClass & ini)
 		if (chute >= 0 && chute < AnimTypes.Count()) Parachute = AnimTypes[chute];
 	}
 	// Type registries are complete here. Map layers can omit [Sides].
+	const int inviso = AnimTypeClass::From_Name("INVISO");
+	ChainReactionAnim = inviso >= 0 && inviso < AnimTypes.Count() ? AnimTypes[inviso] : nullptr;
+	if (!InfantryElectrocuted) {
+		const int electro = AnimTypeClass::From_Name("ELECTRO");
+		if (electro >= 0 && electro < AnimTypes.Count()) InfantryElectrocuted = AnimTypes[electro];
+	}
 	auto defaultFirestorm = [&](unsigned bit, const char* name, AnimTypeClass const*& value) {
 		if (!(FirestormAnimConfigured & bit)) {
 			const int id = AnimTypeClass::From_Name(name);
@@ -3696,6 +3745,11 @@ bool RulesClass::Objects(CCINIClass & ini)
 	for (int psindex = 0; psindex < ParticleSystemTypes.Count(); psindex++) {
 		ParticleSystemTypes[psindex]->Read_INI(ini);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// BehavesLike is loaded after technos. Resolve fallback lists once per
+	// INI layer so damaged units never allocate or scan the original list.
+	for (int i = 0; i < TechnoTypes.Count(); ++i) TechnoTypes[i]->Resolve_Damage_Particles();
+#endif
 	for (int vindex = 0; vindex < VoxelAnimTypes.Count(); vindex++) {
 		VoxelAnimTypes[vindex]->Read_INI(ini);
 	}

@@ -13,6 +13,7 @@ class TechnoClass;
 class TechnoTypeClass;
 
 namespace AresFactories {
+TechnoTypeClass *LookupType(char const *name);
 // Building masks use building IDs. Mixed academy masks interleave the four type registries.
 struct Mask {
     TypeList<unsigned> Words;

@@ -1121,13 +1121,23 @@ void AnimClass::Start(void)
 			TiberiumClass * tiberium = Tiberiums[tib];
 			cptr->Reduce_Tiberium(cptr->OverlayData + 1);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (tiberium->Debris.Count() > 0 && Scen->RandomNumber(0, 99) < tiberium->DebrisChance) {
+#else
 			if (tiberium->Debris.Count() > 0 && (abs(Scen->RandomNumber) % 3) == 0) {
+#endif
 				AnimClass * debris = new AnimClass(tiberium->Debris[Random_Pick(0, tiberium->Debris.Count()-1)], Center_Coord() + Coord(0, 0, 10));
 				debris->LightConvert = ColorSchemes[tiberium->Color]->Converter;
 				debris->TintColor = cptr->Brightness;
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto *warhead = tiberium->ExplosionWarhead ? tiberium->ExplosionWarhead : Rule->C4Warhead;
+			if (warhead) Explosion_Damage(PositionCoord, tiberium->HasExplosionDamage ?
+				tiberium->ExplosionDamage : Rule->TiberiumExplosionDamage, nullptr, warhead, false, nullptr);
+#else
 			Explosion_Damage(PositionCoord, Rule->TiberiumExplosionDamage, NULL, Rule->C4Warhead, false, NULL);
+#endif
 
 			cptr->Recalc_Attributes();
 			Map.Update_Cell_Zone(cptr->CellID);

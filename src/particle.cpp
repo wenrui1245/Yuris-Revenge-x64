@@ -44,6 +44,11 @@
 #include "wave.h"
 #include "zbuffer.h"
 #include "draw.hh"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_ui.h"
+#include "game/cell_spread.h"
+#include <cmath>
+#endif
 
 #if defined(YR_X64_DX11)
 #include "game/gpu_sprite_batch.h"
@@ -265,6 +270,36 @@ void ParticleClass::Gas_Behavior_AI(void)
 
 	if (RemainingDC == 0 && Class->Damage) {
 		RemainingDC = Class->MaxDC;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Class->DamageRange > 0.) {
+			// Collect before damaging. Multiple cells can refer to the same building.
+			const Coord center = Get_Coord();
+			const Cell origin = center.As_Cell();
+			const int radius = Class->DamageRange >= MAP_CELL_W ? MAP_CELL_W : int(std::ceil(Class->DamageRange));
+			const double reach = Class->DamageRange * CELL_LEPTON;
+			AreaDamage::Hits hits;
+			for (int y = MAX(0, origin.Y - radius); y <= MIN(MAP_CELL_H - 1, origin.Y + radius); ++y) {
+				for (int x = MAX(0, origin.X - radius); x <= MIN(MAP_CELL_W - 1, origin.X + radius); ++x) {
+					const Cell cell(x, y);
+					if (!Map.Is_Valid(cell)) continue;
+					const auto &tile = Map[cell];
+					for (auto *obj = tile.Cell_Occupier(tile.IsUnderBridge); obj; obj = obj->Next) {
+						const Coord delta = center - obj->Get_Coord();
+						if (double(delta.X) * delta.X + double(delta.Y) * delta.Y + double(delta.Z) * delta.Z <= reach * reach)
+							hits.Add(obj, abs(delta.X) + abs(delta.Y), 1);
+					}
+				}
+			}
+			auto *owner = System ? System->OwnerHouse : nullptr;
+			for (int i = 0; i < hits.Count(); ++i) {
+				auto *obj = hits[i].Target;
+				if (!obj || !obj->IsActive || obj->Strength <= 0) continue;
+				int damage = Class->Damage;
+				obj->Take_Damage(damage, TacticalMap->Z_Lepton_To_Pixel(hits[i].Distance), Class->Warhead, nullptr, false, false, owner);
+			}
+		} else
+#endif
+		{
 		ObjectClass *occupier = Map[Get_Coord()].Cell_Occupier();
 		while (occupier) {
 			Coord delta = Get_Coord() - occupier->Get_Coord();
@@ -278,6 +313,7 @@ void ParticleClass::Gas_Behavior_AI(void)
 				}
 			}
 			occupier = next;
+		}
 		}
 	}
 
@@ -475,7 +511,11 @@ void ParticleClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 #if defined(YR_X64_DX11)
 					YR::Display::SpriteBatchScope sprites(LogicalSurface);
 #endif
-					Draw_Shape(*LogicalSurface, *AnimDrawer, shape, shapenum, point, cliprect, (ShapeFlags_Type)(flags|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA), 0, height_offset, ZGRAD_90DEG);
+					auto *drawer = AnimDrawer;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (Class->ParticlePalette[0]) drawer = AresUI::Palette(Class->ParticlePalette, drawer);
+#endif
+					Draw_Shape(*LogicalSurface, *drawer, shape, shapenum, point, cliprect, (ShapeFlags_Type)(flags|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA), 0, height_offset, ZGRAD_90DEG);
 				}
 			} else {
 				Point2D pixel;

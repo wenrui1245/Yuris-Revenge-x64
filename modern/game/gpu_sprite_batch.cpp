@@ -3536,6 +3536,48 @@ bool Lock_Menu_Frame_Surface(const Surface& surface)
     return surface.Lock() != nullptr;
 }
 
+bool Try_Replace_Menu_Backdrop(Surface& target, const Surface& source, const Rect& area)
+{
+    if (batch.frameActive || published.surface != &target || &target != VisibleSurface ||
+        &source != HiddenSurface || &target == &source || !Requires_Access(&target) || !Requires_Access(&source) ||
+        typeid(target) != typeid(DSurface) || typeid(source) != typeid(DSurface) ||
+        !static_cast<DSurface&>(target).Uses_Window_Presentation() ||
+        target.Is_Direct_Draw() || source.Is_Direct_Draw() || !area.Is_Valid() ||
+        area != target.Get_Rect() || area != source.Get_Rect()) return false;
+
+    // The primary and hidden page are independent packed RGB565 allocations.
+    // A reader must see either the intact scene or the complete new page.
+    const SpritePresentScope guard(&target);
+    if (!guard || published.surface != &target || published.commands.empty() ||
+        target.Is_Locked() || source.Is_Locked() || !target.Can_Lock() || !source.Can_Lock()) return false;
+    Resolve_Unbounded_Access(&source);
+    const SpriteLockScope suppress(&target, &source);
+    const auto* in = source.Lock();
+    if (!in) return false;
+    auto* out = target.Lock();
+    if (!out) {
+        source.Unlock();
+        return false;
+    }
+    // Comparing against the raw primary would miss differences hidden by
+    // GPU draws. Write every pixel and invalidate the entire window instead.
+    std::memcpy(out, in, std::size_t(target.Stride()) * area.Height);
+    if (surfaceWork) surfaceWork->blit.Add(area.Width, area.Height);
+    batch.visible.source = nullptr;
+    published.window.active = false;
+    published.surface = nullptr;
+    published.bar.reset();
+    published.chrono.reset();
+    published.shroud.Reset();
+    published.commands.clear();
+    published.voxels.clear();
+    published.projections.clear();
+    if (sidebarCopy.target == &target) sidebarCopy = {};
+    source.Unlock();
+    target.Unlock();
+    return true;
+}
+
 void* Lock_Sprite_Pixel(const Surface& surface, const Point2D& point, PixelAccess access)
 {
     // Respect a base-only inspection or a replay already in progress.

@@ -85,6 +85,7 @@ inline FrameDamage Copy_Menu_Base(DSurface& target, const Surface& source, Rect 
 }
 
 bool Lock_Menu_Frame_Surface(const Surface& surface);
+bool Try_Replace_Menu_Backdrop(Surface& target, const Surface& source, const Rect& area);
 
 // Only these one or two opaque copies write the visible surface between the
 // outer locks. Nested Bit_Blit unlocks cannot report their individual damage.

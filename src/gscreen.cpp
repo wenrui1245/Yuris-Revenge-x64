@@ -443,11 +443,16 @@ void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *
 
 #if defined(YR_X64_DX11)
 	if (dest_rect.Width == src_rect.Width && dest_rect.Height == src_rect.Height) {
-		YR::Display::SpriteCopyScope copy(VisibleSurface, dest_rect, surface, src_rect);
 		// Movie_Update_Visible_Surface can switch to AlternateSurface. The
 		// primary still holds the previous pixels, whichever source drew them.
 		const bool backdrop = !ScenarioActive && !TacticalActive
 			&& (surface == HiddenSurface || (surface == AlternateSurface && !flip_mouse && rect == &default_rect));
+		// Title_Screen_Restore replaces the last battlefield. Decide before
+		// SpriteCopyScope requests the old destination for an ordinary blit.
+		if (backdrop && !flip_mouse && surface == HiddenSurface && dest_rect == src_rect
+			&& !Session.FUN_0069BBE0()
+			&& YR::Display::Try_Replace_Menu_Backdrop(*VisibleSurface, *surface, dest_rect)) return;
+		YR::Display::SpriteCopyScope copy(VisibleSurface, dest_rect, surface, src_rect);
 		// Select_Game copies HiddenSurface again before Session.Resume,
 		// sometimes stopping above the command bar.
 		const bool starting = surface == HiddenSurface && ScenarioActive && TacticalActive

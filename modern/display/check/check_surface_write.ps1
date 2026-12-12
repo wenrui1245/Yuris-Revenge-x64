@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory)][string]$BuildDirectory,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [ValidateSet('surface_write_check', 'alpha_surface_check')][string]$Fixture = 'surface_write_check'
+    [ValidateSet('surface_write_check', 'alpha_surface_check', 'menu_scene_check')][string]$Fixture = 'surface_write_check'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,6 +21,7 @@ try {
     # The fixture includes the production batch for queue and replay assertions.
     $sources = "$PSScriptRoot/$Fixture.cpp", "$repo/src/xsurface.cpp", "$repo/src/dsurface.cpp",
         "$repo/src/abuffer.cpp", "$repo/src/blit.cpp", "$repo/modern/display/dx11_sprite_raster.cpp"
+    if ($Fixture -eq 'menu_scene_check') { $sources += "$repo/src/gscreen.cpp" }
     & cl.exe @flags @sources
     if ($LASTEXITCODE) { throw 'Surface write compilation failed.' }
     $local = $sources | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) + '.obj' }

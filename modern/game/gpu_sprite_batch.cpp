@@ -470,7 +470,7 @@ FILE* Trace()
         const DWORD length = GetEnvironmentVariableW(L"YR_X64_GPU_SPRITE_TRACE", path, 1024);
         FILE* file = nullptr;
         if (length && length < 1024 && _wfopen_s(&file, path, L"wt") == 0) {
-            std::fputs("mode,draws,pixels,cpu_us,lit,shadow,foreground,foreground_lit,spotlight,terrain,voxel,blend,spark,glyph,indexed,solid,shroud,sidebar_pips\n", file);
+            std::fputs("mode,draws,pixels,cpu_us,lit,shadow,foreground,foreground_lit,spotlight,terrain,voxel,blend,spark,glyph,indexed,solid,shroud,sidebar_pips,depth_source,depth_bounds,alpha_source\n", file);
         }
         return std::unique_ptr<FILE, decltype(&std::fclose)>{file, &std::fclose};
     }();
@@ -2450,9 +2450,14 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
         const unsigned shroud = changed && result == S_OK && published.shroud.Source() != nullptr;
         const auto pips = changed && result == S_OK && published.commands.size() > published.hudStart
             ? published.commands.size() - published.hudStart : std::size_t{0};
-        std::fprintf(file, "%s,%zu,%zu,%.3f,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%u,%zu\n", mode, count, area, elapsed,
+        // Bounds describe the conservative Z extent, not a count of non-far samples.
+        const char* zSource = published.depth.empty() ? "far" : "explicit";
+        const char* aSource = published.shroud.Source() ? "shroud" :
+            published.alpha.empty() ? "neutral" : "explicit";
+        std::fprintf(file, "%s,%zu,%zu,%.3f,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%u,%zu,%s,%u,%s\n", mode, count, area, elapsed,
             lit, shadow, published.foreground, published.foregroundLit,
-            spotlight, published.terrain, published.voxels.size(), blend, spark, glyph, indexed, solid, shroud, pips);
+            spotlight, published.terrain, published.voxels.size(), blend, spark, glyph, indexed, solid, shroud, pips,
+            zSource, published.depthContent.Area(), aSource);
         std::fflush(file);
     }
     if (SUCCEEDED(result)) return true;

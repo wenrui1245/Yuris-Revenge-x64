@@ -127,8 +127,12 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
     if ((menuDrawn & decoration) && !(game.tracedMenuItems & decoration)) {
         Trace_Startup("DX11 menu decoration", result);
     }
-    if ((menuDrawn & ~decoration) && !(game.tracedMenuItems & ~decoration)) {
+    constexpr unsigned grips = (MenuTrackDrawn - 1u) & ~decoration;
+    if ((menuDrawn & grips) && !(game.tracedMenuItems & grips)) {
         Trace_Startup("DX11 menu grip", result);
+    }
+    if ((menuDrawn & MenuTrackDrawn) && !(game.tracedMenuItems & MenuTrackDrawn)) {
+        Trace_Startup("DX11 menu track", result);
     }
     game.tracedMenuItems |= menuDrawn;
     if (!game.presented && result == S_OK) {
@@ -182,6 +186,15 @@ bool Upload_Menu_Grip(HWND dialog, SIZE size, const void* pixels, unsigned pitch
 bool Set_Menu_Grip(HWND dialog, HWND control, MenuItem item, RECT area, int disabledAlpha)
 {
     return display.menu.Set_Grip(dialog, control, item, area, disabledAlpha);
+}
+
+bool Set_Menu_Track(HWND dialog, HWND control, MenuItem item, POINT position,
+    const MenuTrack& track, int disabledAlpha, const void* pixels, unsigned pitch)
+{
+    ID3D11Device* device;
+    ID3D11DeviceContext* context;
+    return display.gpuMenu && display.presenter.Get_Device(device, context)
+        && display.menu.Set_Track(*context, dialog, control, item, position, track, disabledAlpha, pixels, pitch);
 }
 
 bool Set_Menu_Decoration(HWND dialog, HWND control, RECT area, const std::uint8_t* indices,

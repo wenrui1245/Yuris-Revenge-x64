@@ -13,6 +13,17 @@ enum class MenuItem : unsigned {
 };
 
 inline constexpr unsigned MenuTextureLimit = 128;
+inline constexpr unsigned MenuTrackDrawn = 1u << static_cast<unsigned>(MenuItem::Count);
+
+// Unnumbered track, excluding the two-pixel bevel. The thumb starts at
+// least one pixel into the track. Zero denotes an ordinary artwork draw.
+struct MenuTrack {
+    SIZE size;
+    int gripLeft;
+    int backgroundAlpha;
+    unsigned light, shadow, middle;
+    int gripWidth;
+};
 
 // TrackBarHandler draws the number bevel after the grip, even for the empty
 // number field. Its outer left edge is one pixel inside the track in that case.
@@ -30,6 +41,10 @@ bool Game_Menu_Enabled() noexcept;
 bool Menu_Grip_Ready(HWND dialog) noexcept;
 bool Upload_Menu_Grip(HWND dialog, SIZE size, const void* pixels, unsigned pitch);
 bool Set_Menu_Grip(HWND dialog, HWND control, MenuItem item, RECT area, int disabledAlpha);
+// Omit pixels to move a retained track's grip. A cache miss needs the
+// original local background, before the grip or either bevel is painted.
+bool Set_Menu_Track(HWND dialog, HWND control, MenuItem item, POINT position,
+    const MenuTrack& track, int disabledAlpha, const void* pixels = nullptr, unsigned pitch = 0);
 bool Set_Menu_Decoration(HWND dialog, HWND control, RECT area, const std::uint8_t* indices,
     const std::uint16_t* palette);
 void Remove_Game_Menu_Item(HWND window) noexcept;

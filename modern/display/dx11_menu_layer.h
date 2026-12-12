@@ -68,6 +68,32 @@ public:
         return true;
     }
 
+    bool Set_Track(ID3D11DeviceContext& context, HWND dialog, HWND window, MenuItem item,
+        POINT position, const MenuTrack& track, int disabledAlpha, const void* pixels = nullptr, unsigned pitch = 0)
+    {
+        const unsigned slot = static_cast<unsigned>(item);
+        const unsigned index = slot - static_cast<unsigned>(MenuItem::Detail);
+        const SIZE size = track.size;
+        if (!Has_Grip(dialog) || !window || index >= backgrounds.size()
+            || size.cx <= 0 || size.cx > 512 || size.cy <= 0 || size.cy > LONG(MenuTextureLimit)
+            || track.gripWidth <= 0 || track.gripWidth > size.cx
+            || track.gripLeft < 1 || track.gripLeft > size.cx - track.gripWidth
+            || track.backgroundAlpha < -1 || track.backgroundAlpha > 255
+            || disabledAlpha < -1 || disabledAlpha > 255) return false;
+
+        const RECT rect{position.x - 2, position.y - 2, position.x + size.cx + 2, position.y + size.cy + 2};
+        const auto& previous = items[slot];
+        if (pixels) {
+            if (pitch < unsigned(size.cx) * 2
+                || !backgrounds[index].Upload(context, size, DXGI_FORMAT_R16_UINT, pixels, pitch)) return false;
+        } else if (!(visible & (1u << slot)) || previous.window != window || !previous.track.gripLeft
+            || !EqualRect(&previous.rect, &rect) || previous.track.backgroundAlpha != track.backgroundAlpha) {
+            return false;
+        }
+        Store(slot, window, rect, disabledAlpha, track);
+        return true;
+    }
+
     bool Set_Decoration(ID3D11DeviceContext& context, HWND dialog, HWND window, RECT rect,
         const std::uint8_t* indices, const std::uint16_t* colors)
     {
@@ -104,18 +130,23 @@ public:
             const D3D11_VIEWPORT area{float(left), float(top), float(right - left), float(bottom - top), 0, 1};
             context.RSSetViewports(1, &area);
             const Constants data{logical, {viewport.left, viewport.top}, extent,
-                {item.rect.left, item.rect.top}, slot == 0, item.disabledAlpha, {}, {occlusion[0], occlusion[1]}};
+                {item.rect.left, item.rect.top}, slot == 0, item.disabledAlpha, gripSize,
+                {occlusion[0], occlusion[1]}, item.track};
             context.UpdateSubresource(constants.Get(), 0, nullptr, &data, 0, 0);
-            auto* view = slot == 0 ? decoration.view.Get() : grip.view.Get();
-            context.PSSetShaderResources(0, 1, &view);
+            ID3D11ShaderResourceView* views[]{slot == 0 ? decoration.view.Get() : grip.view.Get(), nullptr};
+            if (item.track.gripLeft) {
+                views[1] = backgrounds[slot - static_cast<unsigned>(MenuItem::Detail)].view.Get();
+                submitted |= MenuTrackDrawn;
+            }
+            context.PSSetShaderResources(0, 2, views);
             context.Draw(3, 0);
             submitted |= 1u << slot;
         }
         const D3D11_VIEWPORT restore{float(viewport.left), float(viewport.top),
             float(extent.cx), float(extent.cy), 0, 1};
         context.RSSetViewports(1, &restore);
-        ID3D11ShaderResourceView* noView = nullptr;
-        context.PSSetShaderResources(0, 1, &noView);
+        ID3D11ShaderResourceView* noViews[2]{};
+        context.PSSetShaderResources(0, 2, noViews);
         ID3D11Buffer* noBuffers[2]{};
         context.PSSetConstantBuffers(0, 2, noBuffers);
         return submitted;
@@ -158,6 +189,7 @@ private:
         HWND window;
         RECT rect;
         int disabledAlpha;
+        MenuTrack track{};
     };
 
     struct Constants {
@@ -167,10 +199,11 @@ private:
         POINT position;
         UINT indexed;
         int disabledAlpha;
-        UINT padding[2];
+        SIZE gripSize;
         RECT occlusion[2];
+        MenuTrack track;
     };
-    static_assert(sizeof(Constants) == 80);
+    static_assert(sizeof(Constants) == 112);
 
     bool Initialize(ID3D11DeviceContext& context)
     {
@@ -204,14 +237,15 @@ private:
         return LONG((2LL * edge * display + source - 1) / (2LL * source));
     }
 
-    void Store(unsigned slot, HWND window, RECT rect, int disabledAlpha) noexcept
+    void Store(unsigned slot, HWND window, RECT rect, int disabledAlpha, const MenuTrack& track = {}) noexcept
     {
-        items[slot] = {window, rect, disabledAlpha};
+        items[slot] = {window, rect, disabledAlpha, track};
         visible |= 1u << slot;
     }
 
     static constexpr char Shader[] = R"(
 Texture2D<uint> artwork : register(t0);
+Texture2D<uint> background : register(t1);
 cbuffer MenuGeometry : register(b0) {
     uint2 logical;
     uint2 origin;
@@ -219,8 +253,13 @@ cbuffer MenuGeometry : register(b0) {
     int2 topLeft;
     uint indexed;
     int disabledAlpha;
-    uint2 padding;
+    int2 gripSize;
     int4 occlusion[2];
+    int2 trackSize;
+    int gripLeft;
+    int backgroundAlpha;
+    uint light, shadow, middle;
+    int gripWidth;
 };
 cbuffer MenuPalette : register(b1) { uint4 colors[32]; };
 
@@ -228,18 +267,50 @@ bool Inside(int2 pixel, int4 area) {
     return all(pixel >= area.xy) && all(pixel < area.zw);
 }
 
+// DrawBeveledBorder writes the track, then an empty number field of
+// width -1. Its reversed inner line and corner pixels win at the right.
+uint Bevel(int2 p) {
+    int w = trackSize.x, h = trackSize.y;
+    if (p.y == -2) return p.x == w + 1 ? middle : light;
+    if (p.y == h + 1) return (p.x == -2 || p.x == w - 1) ? middle : shadow;
+    if (p.x == -2) return light;
+    if (p.x == w + 1) return shadow;
+    if (p.y == -1) return p.x == w ? middle : shadow;
+    if (p.y == h) return (p.x == -1 || p.x == w) ? middle : light;
+    return p.x == -1 ? shadow : light;
+}
+
 float4 PS(float4 position : SV_POSITION) : SV_TARGET {
     uint2 client = uint2(position.xy) - origin;
     int2 pixel = int2(((client * 2u + 1u) * logical) / (2u * extent));
     if (Inside(pixel, occlusion[0]) || Inside(pixel, occlusion[1])) discard;
-    uint color = artwork.Load(int3(pixel - topLeft, 0));
-    if (indexed) {
-        if (!color) discard;
-        uint pair = colors[color >> 3][(color >> 1) & 3u];
-        color = (pair >> ((color & 1u) * 16u)) & 65535u;
+    uint color;
+    int alpha = disabledAlpha;
+    if (gripLeft) {
+        int2 p = pixel - topLeft - 2;
+        if (p.x < 0 || p.x >= trackSize.x - 1 || p.y < 0 || p.y >= trackSize.y) {
+            color = Bevel(p);
+            alpha = -1;
+        } else if (p.x >= gripLeft && p.x < gripLeft + gripWidth) {
+            // Match DSurface's integer source coordinates for scaled PCX art.
+            int2 source = p - int2(gripLeft, 0);
+            int2 area = int2(gripWidth, trackSize.y);
+            if (any(gripSize != area)) source = source * gripSize / area;
+            color = artwork.Load(int3(source, 0));
+        } else {
+            color = background.Load(int3(p, 0));
+            alpha = backgroundAlpha;
+        }
+    } else {
+        color = artwork.Load(int3(pixel - topLeft, 0));
+        if (indexed) {
+            if (!color) discard;
+            uint pair = colors[color >> 3][(color >> 1) & 3u];
+            color = (pair >> ((color & 1u) * 16u)) & 65535u;
+        }
     }
     uint3 rgb = uint3(color >> 11, (color >> 5) & 63u, color & 31u);
-    if (disabledAlpha >= 0) rgb = (rgb * uint(255 - disabledAlpha)) >> 8;
+    if (alpha >= 0) rgb = (rgb * uint(255 - alpha)) >> 8;
     rgb = (rgb << uint3(3, 2, 3)) | (rgb >> uint3(2, 4, 2));
     return float4(float3(rgb) / 255.0f, 1.0f);
 }
@@ -250,6 +321,7 @@ float4 PS(float4 position : SV_POSITION) : SV_TARGET {
     SIZE gripSize{};
     bool initialized{};
     std::array<Item, static_cast<unsigned>(MenuItem::Count)> items{};
+    std::array<Image, static_cast<unsigned>(MenuItem::Scroll) - static_cast<unsigned>(MenuItem::Detail) + 1> backgrounds{};
     Image grip, decoration;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> shader;
     Microsoft::WRL::ComPtr<ID3D11Buffer> constants, palette;

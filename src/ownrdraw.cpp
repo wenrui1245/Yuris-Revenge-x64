@@ -5794,6 +5794,13 @@ HWND YR::Display::Active_Game_Menu(RECT (&occlusion)[2]) noexcept
 {
 	HWND dialog = WS_Top_Window();
 	if (!dialog || ScenarioActive || !IsWindowVisible(dialog) || Is_Web_Browser_Visible()) return nullptr;
+	// The first child paints precede the opening slide. Only the right
+	// panel is presented until DefaultHandler copies the settings page.
+	// During the closing slide the settings background is already visible.
+	if (WS_Top_Window_ID() == IDD_OPT_MAIN && !IsWindowEnabled(dialog)) {
+		const auto *data = Find_Data(dialog);
+		if (data && data->animState == 2 && !data->HasFadeAnimation) return nullptr;
+	}
 	if (OwnerDraw::ComboDropActiveDropHwnd) {
 		Get_Display_Rect(OwnerDraw::ComboDropActiveDropHwnd, &occlusion[0]);
 	}
@@ -8859,6 +8866,70 @@ LRESULT CALLBACK OwnerDraw::ProgressHandler(HWND window, UINT message, WPARAM wp
 // FUNCTION: GAMEMD 0x0061D950
 // OwnerDraw::TrackBarHandler
 #if defined(YR_X64_DX11)
+static YR::Display::MenuItem Menu_Slider_Item(HWND control)
+{
+	using YR::Display::MenuItem;
+	switch (GetDlgCtrlID(control)) {
+		case IDC_DETAIL_LEVEL_SLIDER: return MenuItem::Detail;
+		case IDC_DIFFICULTY_SLIDER: return MenuItem::Difficulty;
+		case IDC_SCROLL_SPEED_SLIDER: return MenuItem::Scroll;
+		case IDC_MUSIC_VOLUME: return MenuItem::Music;
+		case IDC_SOUND_VOLUME: return MenuItem::Sound;
+		case IDC_VOICE_VOLUME: return MenuItem::Voice;
+		default: return MenuItem::Count;
+	}
+}
+
+static bool Upload_Menu_Grip_Image(HWND dialog, Surface &image)
+{
+	const int pitch = image.Stride();
+	if (pitch <= 0 || image.Bytes_Per_Pixel() != 2) return false;
+	const void *pixels = image.Lock();
+	if (!pixels) return false;
+	const bool uploaded = YR::Display::Upload_Menu_Grip(dialog, {image.Get_Width(), image.Get_Height()}, pixels, pitch);
+	image.Unlock();
+	return uploaded;
+}
+
+static bool Try_Draw_Menu_Track(HWND control, const OwnerDraw::WinData &data, const Rect &rect,
+	int gripLeft, int disabledAlpha)
+{
+	using namespace YR::Display;
+	const HWND dialog = Menu_Paint_Dialog(control);
+	if (!dialog || WS_Top_Window_ID() != IDD_OPT_MAIN || ODRComponentMask != 0xf800
+		|| ODGComponentMask != 0x07e0 || ODBComponentMask != 0x001f) return false;
+	const MenuItem item = Menu_Slider_Item(control);
+	if (item < MenuItem::Detail || item > MenuItem::Scroll) return false;
+	if (!Menu_Grip_Ready(dialog)) {
+		Surface *image = SurfaceCache.GetSurface("trakgrip.pcx", NULL);
+		if (!image || !Upload_Menu_Grip_Image(dialog, *image)) return false;
+	}
+
+	// Match the two offset-2 borders in DrawBeveledBorder. The corner
+	// average is taken per COLORREF channel before conversion to RGB565.
+	const unsigned light = OwnerDraw::BevelLightColor;
+	const unsigned shadow = OwnerDraw::BevelShadowColor;
+	const unsigned middle = (light & shadow) + (((light ^ shadow) & 0xfefefe) >> 1);
+	const POINT position{rect.X, rect.Y};
+	const MenuTrack track{{rect.Width, rect.Height}, gripLeft, data.cachedSurface ? -1 : data.alpha,
+		unsigned(ODColorToHiColor(light)), unsigned(ODColorToHiColor(shadow)), unsigned(ODColorToHiColor(middle)),
+		TrackBarLayout::GripWidth};
+	if (Set_Menu_Track(dialog, control, item, position, track, disabledAlpha)) return true;
+
+	// Borrow only the untouched patch under this control on the first paint.
+	// A previous software paint already tinted its own cached background.
+	Surface *source = data.cachedSurface ? data.cachedSurface : AlternateSurface;
+	const Point2D start = data.cachedSurface ? Point2D(0, 0) : Point2D(rect.X, rect.Y);
+	if (!source || source->Bytes_Per_Pixel() != 2 || start.X < 0 || start.Y < 0
+		|| rect.Width > source->Get_Width() - start.X || rect.Height > source->Get_Height() - start.Y) return false;
+	const void *pixels = source->Lock(start);
+	if (!pixels) return false;
+	const int pitch = source->Stride();
+	const bool drawn = pitch > 0 && Set_Menu_Track(dialog, control, item, position, track, disabledAlpha, pixels, pitch);
+	source->Unlock();
+	return drawn;
+}
+
 static bool Try_Draw_Menu_Grip(HWND control, const Rect &grip, Surface &image, int disabledAlpha,
 	LONG trackRight, bool showNumbers)
 {
@@ -8873,16 +8944,8 @@ static bool Try_Draw_Menu_Grip(HWND control, const Rect &grip, Surface &image, i
 		default:
 			return false;
 	}
-	MenuItem item;
-	switch (GetDlgCtrlID(control)) {
-		case IDC_DETAIL_LEVEL_SLIDER: item = MenuItem::Detail; break;
-		case IDC_DIFFICULTY_SLIDER: item = MenuItem::Difficulty; break;
-		case IDC_SCROLL_SPEED_SLIDER: item = MenuItem::Scroll; break;
-		case IDC_MUSIC_VOLUME: item = MenuItem::Music; break;
-		case IDC_SOUND_VOLUME: item = MenuItem::Sound; break;
-		case IDC_VOICE_VOLUME: item = MenuItem::Voice; break;
-		default: return false;
-	}
+	const MenuItem item = Menu_Slider_Item(control);
+	if (item == MenuItem::Count) return false;
 
 	const SIZE size{image.Get_Width(), image.Get_Height()};
 	const LONG width = (std::min)(LONG(grip.Width), size.cx);
@@ -8893,15 +8956,7 @@ static bool Try_Draw_Menu_Grip(HWND control, const Rect &grip, Surface &image, i
 	const RECT area = YR::Display::Clip_Menu_Grip_To_Track(
 		{grip.X, grip.Y, grip.X + width, grip.Y + height}, trackRight, showNumbers);
 	if (IsRectEmpty(&area)) return false;
-	if (!YR::Display::Menu_Grip_Ready(dialog)) {
-		const int pitch = image.Stride();
-		if (pitch <= 0) return false;
-		const void *pixels = image.Lock();
-		if (!pixels) return false;
-		const bool uploaded = YR::Display::Upload_Menu_Grip(dialog, size, pixels, pitch);
-		image.Unlock();
-		if (!uploaded) return false;
-	}
+	if (!YR::Display::Menu_Grip_Ready(dialog) && !Upload_Menu_Grip_Image(dialog, image)) return false;
 	return YR::Display::Set_Menu_Grip(dialog, control, item, area, disabledAlpha);
 }
 #endif
@@ -9055,6 +9110,14 @@ LRESULT CALLBACK OwnerDraw::TrackBarHandler(HWND window, UINT message, WPARAM wp
 			Rect disp_rect(paint_rect.left, paint_rect.top, paint_rect.right - paint_rect.left, paint_rect.bottom - paint_rect.top);
 			LONG style = GetWindowLong(window, GWL_STYLE);
 
+#if defined(YR_X64_DX11)
+			if (!show_numbers && disp_rect.Width == client_rect.right && disp_rect.Height == client_rect.bottom
+				&& Try_Draw_Menu_Track(window, *data, disp_rect, grip_left,
+					(style & WS_DISABLED) ? OwnerDraw::DisabledOverlayAlpha : -1)) {
+				ValidateRect(window, NULL);
+				break;
+			}
+#endif
 			if (data->cachedSurface == NULL) {
 				RECT disp_copy;
 				RECT client_copy;

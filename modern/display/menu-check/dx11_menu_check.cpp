@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 using namespace YR::Display;
 using Microsoft::WRL::ComPtr;
@@ -31,9 +32,10 @@ constexpr std::uint16_t BaseColor = 0x3aaf;
 constexpr std::array<std::uint16_t, 8> Grip{0xffff, 0x0645, 0, 0xffe0, 0x00a0, 0xf800, 0x5cab, 0x07f8};
 constexpr unsigned DisabledAlpha = 117;
 
-std::uint16_t Dim(std::uint16_t color)
+std::uint16_t Dim(std::uint16_t color, int alpha = DisabledAlpha)
 {
-    const unsigned keep = 255 - DisabledAlpha;
+    if (alpha < 0) return color;
+    const unsigned keep = 255 - alpha;
     return std::uint16_t((((color & 0xf800) * keep >> 8) & 0xf800)
         | (((color & 0x07e0) * keep >> 8) & 0x07e0) | ((color & 0x001f) * keep >> 8));
 }
@@ -52,9 +54,10 @@ bool Contains(RECT rect, POINT point)
     return PtInRect(&rect, point) != FALSE;
 }
 
-void Compare(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRenderer& frame,
-    const Dx11MenuLayer& layer, SIZE client, HWND menu, const RECT (&occlusion)[2],
-    const std::array<std::uint16_t, 256>& palette, bool decoration, RECT grip, bool disabled)
+template<typename Pixel>
+void ComparePixels(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRenderer& frame,
+    const Dx11MenuLayer& layer, SIZE logical, SIZE client, HWND menu, const RECT (&occlusion)[2],
+    unsigned mask, Pixel pixel)
 {
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = client.cx;
@@ -72,29 +75,22 @@ void Compare(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRender
     ComPtr<ID3D11Texture2D> readback;
     Check(SUCCEEDED(device.CreateTexture2D(&desc, nullptr, readback.GetAddressOf())), "create readback");
     Check(frame.Draw(context, *view.Get(), desc.Width, desc.Height), "draw base");
-    Check((layer.Draw(context, menu, client, Logical, occlusion) != 0) == (decoration || !IsRectEmpty(&grip)), "draw layer");
+    Check(layer.Draw(context, menu, client, logical, occlusion) == mask, "draw layer");
     context.OMSetRenderTargets(0, nullptr, nullptr);
     context.CopyResource(readback.Get(), target.Get());
     D3D11_MAPPED_SUBRESOURCE mapped{};
     Check(SUCCEEDED(context.Map(readback.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "map readback");
 
-    const RECT viewport = WindowPresentation::Fit_Viewport(client, Logical);
+    const RECT viewport = WindowPresentation::Fit_Viewport(client, logical);
     for (LONG y = 0; y < client.cy; ++y) {
         const auto* row = reinterpret_cast<const std::uint32_t*>(
             static_cast<const std::uint8_t*>(mapped.pData) + y * mapped.RowPitch);
         for (LONG x = 0; x < client.cx; ++x) {
-            const auto mappedPoint = WindowPresentation::Map_Viewport_Point(viewport, Logical, {x, y});
+            const auto mappedPoint = WindowPresentation::Map_Viewport_Point(viewport, logical, {x, y});
             std::uint16_t expected = mappedPoint.inside ? BaseColor : 0;
             const POINT p = mappedPoint.logical;
             if (mappedPoint.inside && !Contains(occlusion[0], p) && !Contains(occlusion[1], p)) {
-                if (decoration && Contains(Decoration, p)) {
-                    const auto index = Decoded[(p.y - Decoration.top) * 5 + p.x - Decoration.left];
-                    if (index) expected = palette[index];
-                }
-                if (Contains(grip, p)) {
-                    expected = Grip[(p.y - grip.top) * 4 + p.x - grip.left];
-                    if (disabled) expected = Dim(expected);
-                }
+                expected = pixel(p);
             }
             if (row[x] != Rgba(expected)) {
                 std::fprintf(stderr, "%ld x %ld at (%ld,%ld), got %08x expected %08x\n",
@@ -104,6 +100,140 @@ void Compare(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRender
         }
     }
     context.Unmap(readback.Get(), 0);
+}
+
+void Compare(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRenderer& frame,
+    const Dx11MenuLayer& layer, SIZE client, HWND menu, const RECT (&occlusion)[2],
+    const std::array<std::uint16_t, 256>& palette, bool decoration, RECT grip, bool disabled)
+{
+    const unsigned mask = (decoration ? 1u : 0u) | (IsRectEmpty(&grip) ? 0u : 1u << unsigned(MenuItem::Scroll));
+    ComparePixels(device, context, frame, layer, Logical, client, menu, occlusion, mask, [&](POINT p) {
+        if (Contains(grip, p)) {
+            const auto color = Grip[(p.y - grip.top) * 4 + p.x - grip.left];
+            return disabled ? Dim(color) : color;
+        }
+        if (decoration && Contains(Decoration, p)) {
+            const auto index = Decoded[(p.y - Decoration.top) * 5 + p.x - Decoration.left];
+            if (index) return palette[index];
+        }
+        return BaseColor;
+    });
+}
+
+constexpr SIZE SettingsSize{800, 600};
+constexpr int TrackPitch = 184;
+using Patch = std::array<std::uint16_t, TrackPitch * 22>;
+
+// CPU oracle follows the original line endpoints and overwrite order,
+// including Draw_Line's reversed horizontal segment for the empty field.
+void PaintTrack(std::vector<std::uint16_t>& frame, POINT origin, const MenuTrack& track,
+    const Patch& patch, int disabledAlpha)
+{
+    auto put = [&](int x, int y, unsigned color) {
+        frame[(origin.y + y) * SettingsSize.cx + origin.x + x] = std::uint16_t(color);
+    };
+    for (int y = 0; y < track.size.cy; ++y) {
+        for (int x = 0; x < track.size.cx; ++x) {
+            put(x, y, Dim(patch[y * TrackPitch + x], track.backgroundAlpha));
+        }
+        for (int x = 0; x < track.gripWidth; ++x) {
+            const auto color = Grip[(y * 2 / track.size.cy) * 4 + x * 4 / track.gripWidth];
+            put(track.gripLeft + x, y, Dim(color, disabledAlpha));
+        }
+    }
+    auto bevel = [&](int left, int width) {
+        for (int i = 0; i < 2; ++i) {
+            const int l = left - 2 + i, r = left + width + 1 - i;
+            const int t = i - 2, b = track.size.cy + 1 - i;
+            const unsigned first = i ? track.shadow : track.light, last = i ? track.light : track.shadow;
+            for (int x = (std::min)(l, r - 1); x <= (std::max)(l, r - 1); ++x) put(x, t, first);
+            for (int y = t + 1; y <= b; ++y) put(l, y, first);
+            for (int x = l; x <= r; ++x) put(x, b, last);
+            for (int y = t; y < b; ++y) put(r, y, last);
+            put(r, t, track.middle);
+            put(l, b, track.middle);
+        }
+    };
+    bevel(0, track.size.cx);
+    bevel(track.size.cx + 1, -1);
+}
+
+void TestTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRenderer& frame,
+    HWND settings, HWND modal)
+{
+    Dx11MenuLayer layer;
+    std::vector<std::uint16_t> expected(SettingsSize.cx * SettingsSize.cy, BaseColor);
+    Check(SUCCEEDED(frame.Upload(device, context, {expected.data(), SettingsSize.cx, SettingsSize.cy,
+        SettingsSize.cx * sizeof(std::uint16_t)})), "settings frame");
+    Check(layer.Upload_Grip(context, settings, {4, 2}, Grip.data(), 8), "track artwork");
+    constexpr RECT clear[2]{}, covered[2]{{130, 84, 151, 108}, {514, 329, 540, 354}};
+    constexpr POINT detail{133, 86}, difficulty{138, 208}, scroll{357, 331};
+    const HWND first = reinterpret_cast<HWND>(11);
+    const HWND second = reinterpret_cast<HWND>(12);
+    const HWND third = reinterpret_cast<HWND>(13);
+    constexpr TrackBarLayout layout(180, false);
+    MenuTrack track{{180, 22}, 1, 0, 0xa5f8, 0x6bd0, 0x84f4, layout.GripWidth};
+    Patch patch;
+    for (unsigned i = 0; i < patch.size(); ++i) patch[i] = std::uint16_t(i * 71u + 0x3b2u);
+    auto compare = [&](SIZE client, const RECT (&occlusion)[2], unsigned mask) {
+        ComparePixels(device, context, frame, layer, SettingsSize, client, settings, occlusion, mask,
+            [&](POINT p) { return expected[p.y * SettingsSize.cx + p.x]; });
+    };
+    Check(!layer.Set_Track(context, settings, first, MenuItem::Detail, detail, track, -1), "empty track");
+    Check(!layer.Set_Track(context, settings, first, MenuItem::Detail, detail, track, -1, patch.data(), 359),
+        "short row");
+    Check(!layer.Set_Track(context, settings, first, MenuItem::Music, detail, track, -1, patch.data(), TrackPitch * 2),
+        "numbered slot excluded");
+    auto upload = [&](HWND control, MenuItem item, POINT origin) {
+        // Different backgrounds also catch accidentally sharing one texture.
+        patch[12 * TrackPitch + 64] = std::uint16_t(unsigned(item) * 0x4188u);
+        Check(layer.Set_Track(context, settings, control, item, origin, track, -1, patch.data(), TrackPitch * 2),
+            "initialize track");
+        PaintTrack(expected, origin, track, patch, -1);
+    };
+    upload(first, MenuItem::Detail, detail);
+    track.gripLeft = 1 + layout.ThumbOffset(1, 2);
+    track.backgroundAlpha = -1; // Existing software cache has already been tinted.
+    upload(second, MenuItem::Difficulty, difficulty);
+    track.gripLeft = 1 + layout.ThumbOffset(6, 6);
+    track.backgroundAlpha = 192;
+    upload(third, MenuItem::Scroll, scroll);
+    constexpr unsigned tracks = MenuTrackDrawn | (1u << unsigned(MenuItem::Detail))
+        | (1u << unsigned(MenuItem::Difficulty)) | (1u << unsigned(MenuItem::Scroll));
+    compare(SettingsSize, clear, tracks);
+    compare({1213, 770}, covered, tracks);
+    ComparePixels(device, context, frame, layer, SettingsSize, {400, 300}, modal, clear, 0,
+        [](POINT) { return BaseColor; });
+
+    // Click / drag selection uses the same buckets as TrackBarHandler.
+    for (int x : {7, 91, 174}) {
+        const int value = layout.IndexAt(x, 6);
+        track.gripLeft = 1 + layout.ThumbOffset(value, 6);
+        const int alpha = x == 174 ? DisabledAlpha : -1;
+        Check(layer.Set_Track(context, settings, third, MenuItem::Scroll, scroll, track, alpha), "move track");
+        PaintTrack(expected, scroll, track, patch, alpha);
+        compare(SettingsSize, clear, tracks);
+    }
+    Check(!layer.Set_Track(context, settings, first, MenuItem::Scroll, scroll, track, -1), "replaced child");
+    Check(!layer.Set_Track(context, settings, third, MenuItem::Scroll, {358, 331}, track, -1), "moved child");
+    ++track.gripLeft;
+    Check(!layer.Set_Track(context, settings, third, MenuItem::Scroll, scroll, track, -1),
+        "reject grip beyond end");
+    --track.gripLeft;
+    compare(SettingsSize, clear, tracks);
+    Check(layer.Remove(third) && !layer.Set_Track(context, settings, third, MenuItem::Scroll, scroll, track, -1),
+        "hidden control cannot reuse patch");
+    Check(layer.Set_Grip(settings, second, MenuItem::Difficulty, {1, 1, 5, 3}, -1), "return to grip only");
+    Check(layer.Remove(first), "remove first track");
+    ComparePixels(device, context, frame, layer, SettingsSize, SettingsSize, settings, clear,
+        1u << unsigned(MenuItem::Difficulty), [](POINT p) {
+            return Contains({1, 1, 5, 3}, p) ? Grip[(p.y - 1) * 4 + p.x - 1] : BaseColor;
+        });
+    upload(third, MenuItem::Scroll, scroll);
+    Check(layer.Remove(settings) && !layer.Has_Items(), "destroy settings");
+    Check(layer.Upload_Grip(context, settings, {4, 2}, Grip.data(), 8)
+        && !layer.Set_Track(context, settings, third, MenuItem::Scroll, scroll, track, -1),
+        "reused dialog handle requires a new background");
 }
 
 } // namespace
@@ -178,5 +308,6 @@ int main(int argc, char** argv)
     Compare(*device.Get(), *context.Get(), frame, layer, {14, 8}, settings, clear, palette, false, {}, false);
     layer.Remove(settings);
     Check(!layer.Owner() && !layer.Has_Grip(settings), "remove dialog");
+    TestTracks(*device.Get(), *context.Get(), frame, settings, mainMenu);
     std::puts("DX11 menu composition passed");
 }

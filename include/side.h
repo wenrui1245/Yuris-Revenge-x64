@@ -9,6 +9,11 @@
 
 #include "side.hh"
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+class BuildingTypeClass;
+class InfantryTypeClass;
+class CCINIClass;
+#endif
 EXTERN_C const CLSID CLSID_SideClass;
 
 class SideClass : public AbstractTypeClass
@@ -35,4 +40,21 @@ class SideClass : public AbstractTypeClass
 	public:
 
 		TypeList<int> Houses;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		struct Personnel {
+			InfantryTypeClass const *Value;
+			bool Specified;
+			void Read(CCINIClass const &ini, char const *section, char const *key);
+		};
+		Personnel Crew, Engineer, Technician, DefaultDisguise;
+		int SurvivorDivisor;
+		TypeList<BuildingTypeClass const *> BaseDefenses;
+		TypeList<int> BaseDefenseCounts;
+		bool HasBaseDefenses, HasBaseDefenseCounts;
+
+		void Read_Defaults(CCINIClass const &ini);
+		static void Read_Buildings(CCINIClass const &ini, char const *section, char const *key,
+			TypeList<BuildingTypeClass const *> &out);
+		void Detach(AbstractClass const *target, bool all = true) override;
+#endif
 };

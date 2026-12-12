@@ -3804,6 +3804,10 @@ ObjectTypeClass * InfantryClass::GetDisguise(bool against_allies) const
 		return(Class);
 	}
 	if (Disguise == NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto *fallback = House ? House->Default_Disguise() : nullptr;
+		return fallback ? const_cast<InfantryTypeClass *>(fallback) : Class;
+#else
 		if (PlayerPtr != NULL) {
 			if (PlayerPtr->ActLike == 0) {
 				return((ObjectTypeClass *)Rule->AlliedDisguise);
@@ -3813,6 +3817,7 @@ ObjectTypeClass * InfantryClass::GetDisguise(bool against_allies) const
 			}
 		}
 		return((ObjectTypeClass *)Rule->ThirdDisguise);
+#endif
 	}
 	return(Disguise);
 }
@@ -3855,6 +3860,10 @@ void InfantryClass::ClearDisguise(void)
 	if (Class->PermaDisguise) {
 		Disguised = true;
 		DisguisedAsHouse = House;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Disguise = const_cast<InfantryTypeClass *>(House->Default_Disguise());
+		Disguised = Disguise != nullptr;
+#else
 		if (House->ActLike == 0) {
 			Disguise = (ObjectTypeClass *)Rule->AlliedDisguise;
 		} else if (House->ActLike == 1) {
@@ -3862,6 +3871,7 @@ void InfantryClass::ClearDisguise(void)
 		} else {
 			Disguise = (ObjectTypeClass *)Rule->ThirdDisguise;
 		}
+#endif
 	} else {
 		Disguised = false;
 	}

@@ -981,6 +981,36 @@ bool HouseClass::Has_Building_Prerequisite(int type) const
 // FUNCTION: GAMEMD 0x004F7870
 int HouseClass::Can_Build(ObjectTypeClass const * type, bool forced, bool include_in_progress) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Check_Build_Options(type, forced, include_in_progress, false);
+}
+
+BuildingTypeClass const *HouseClass::Choose_Power_Plant() const
+{
+	// A 512-byte INI line can contain at most 256 one-character IDs.
+	BuildingTypeClass const *eligible[256];
+	int count = 0;
+	auto consider = [&](BuildingTypeClass const *plant) {
+		if (plant && count < 256 && Check_Build_Options(plant, false, false, true) > 0)
+			eligible[count++] = plant;
+	};
+	if (Class->HasPowerPlants) {
+		for (int i = 0; i < Class->PowerPlants.Count(); ++i) consider(Class->PowerPlants[i]);
+	} else if (Class->Side == 0) {
+		consider(Rule->GDIPowerPlant);
+	} else if (Class->Side == 2) {
+		consider(Rule->ThirdPowerPlant);
+	} else {
+		consider(Rule->NodRegularPower);
+		consider(Rule->NodAdvancedPower);
+	}
+	if (!count) return nullptr;
+	return eligible[count == 1 ? 0 : Scen->RandomNumber(0, count - 1)];
+}
+
+int HouseClass::Check_Build_Options(ObjectTypeClass const *type, bool forced, bool include_in_progress, bool check_ai) const
+{
+#endif
 	TechnoTypeClass const * ttype = (TechnoTypeClass const *)type;
 
 	if (!forced) {
@@ -1035,8 +1065,11 @@ int HouseClass::Can_Build(ObjectTypeClass const * type, bool forced, bool includ
 
 		if (ttype->Level > level) return(0);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!check_ai && !Is_Human_Player()) return(1);
+#else
 		if (!Is_Human_Player()) return(1);
-
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		for (int i = 0; i < pre.Count(); ++i) {
 			if (pre[i] >= 0) {
@@ -3645,6 +3678,12 @@ int HouseClass::AI_Building(void)
 		BuildingTypeClass * b = BuildingTypes[node->Type];
 		if (b->Drain + Drain > Power - PowerSurplus && !Rule->BuildConst.Is_In_List(b) && b->Drain > 0
 				&& PowerBlackoutTimer == 0 && !IsBeingDrained) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (auto *choice = Choose_Power_Plant()) {
+				const int id = Base.Nodes.ID(node);
+				if (Base.Nodes.Insert_After(BaseNodeClass(choice->HeapID, Cell(0, 0)), id - 1)) return 1;
+			}
+#else
 			BuildingTypeClass const * choice;
 			if (ActLike == 0) {
 				choice = Rule->GDIPowerPlant;
@@ -3666,6 +3705,7 @@ int HouseClass::AI_Building(void)
 			int id = Base.Nodes.ID(node);
 			Base.Nodes.Insert_After(BaseNodeClass(choice->HeapID, Cell(0, 0)), id - 1);
 			return(1);
+#endif
 		}
 
 		if (b->PowersUpToLevel <= 0 && b->PowersUpToLevel == -1 && node->CellID != CELL_NONE && b->PowersUpBuilding[0]) {
@@ -6037,10 +6077,22 @@ void HouseClass::Begin_Construction(void)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static unsigned AI_Owner_Mask(HouseTypeClass const &country)
+{
+	int id = HouseTypeClass::From_Name(country.ParentCountry);
+	if (id < 0) id = country.House;
+	return static_cast<unsigned>(id) < 32 ? 1u << id : 0u;
+}
+#endif
 // FUNCTION: GAMEMD 0x005051E0
 TechnoTypeClass const * HouseClass::FirstBuildableFromArray(DynamicVectorClass<BuildingTypeClass const *> const & list) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const unsigned owners = AI_Owner_Mask(*Class);
+#else
 	int owners = 1 << HouseTypeClass::From_Name(Class->ParentCountry);
+#endif
 	for (int i = 0; i < list.Count(); i++) {
 		BuildingTypeClass const * b = list[i];
 		if (b->Ownable & owners) {
@@ -6067,7 +6119,11 @@ TechnoTypeClass const * HouseClass::FirstBuildableFromArray(DynamicVectorClass<B
 // FUNCTION: GAMEMD 0x00505310
 BuildingTypeClass const * HouseClass::Get_First_Ownable(DynamicVectorClass<BuildingTypeClass const *> const & vector) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const unsigned owners = AI_Owner_Mask(*Class);
+#else
 	int owners = 1 << HouseTypeClass::From_Name(Class->ParentCountry);
+#endif
 	for (int i = 0; i < vector.Count(); i++) {
 		if (owners & vector[i]->Ownable) {
 			return(vector[i]);
@@ -6079,7 +6135,11 @@ BuildingTypeClass const * HouseClass::Get_First_Ownable(DynamicVectorClass<Build
 
 UnitTypeClass const * HouseClass::Get_First_Ownable(DynamicVectorClass<UnitTypeClass const *> const & vector) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const unsigned owners = AI_Owner_Mask(*Class);
+#else
 	int owners = 1 << HouseTypeClass::From_Name(Class->ParentCountry);
+#endif
 	for (int i = 0; i < vector.Count(); i++) {
 		if (owners & vector[i]->Ownable) {
 			return(vector[i]);
@@ -6155,9 +6215,15 @@ void HouseClass::Make_Base_Nodes(void)
 {
 	int index;
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	int side = Class->Side;
+#endif
 	Base.Init();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const unsigned owners = AI_Owner_Mask(*Class);
+#else
 	int owners = 1 << HouseTypeClass::From_Name(Class->ParentCountry);
+#endif
 
 	DynamicVectorClass<BuildingTypeClass const *> buildables;
 	DynamicVectorClass<bool> isadded;
@@ -6193,7 +6259,13 @@ void HouseClass::Make_Base_Nodes(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int yard_count = startingqueue.Count();
+	if (auto *plant = (BuildingTypeClass const *)FirstBuildableFromArray(Rule->BuildPower))
+		startingqueue.Add(plant);
+#else
 	startingqueue.Add((BuildingTypeClass const *)FirstBuildableFromArray(Rule->BuildPower));
+#endif
 
 	BuildingTypeClass const * barracks =
 		(BuildingTypeClass const *)FirstBuildableFromArray(Rule->BuildBarracks);
@@ -6210,8 +6282,13 @@ void HouseClass::Make_Base_Nodes(void)
 
 	BuildingTypeClass const * weapons =
 		(BuildingTypeClass const *)FirstBuildableFromArray(Rule->BuildWeapons);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	for (index = 0; buildable_count > 1 && index < buildable_count; index++) {
+		if (buildables[index] == weapons) {
+#else
 	for (index = 0; index < buildables.Count(); index++) {
 		if (buildables[index] == weapons) {
+#endif
 			BuildingTypeClass const * temp = buildables[1];
 			buildables[1] = weapons;
 			isadded[index] = isadded[1];
@@ -6221,7 +6298,11 @@ void HouseClass::Make_Base_Nodes(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int unprocessed = buildable_count - yard_count;
+#else
 	int unprocessed = buildable_count - 1;
+#endif
 	while (unprocessed > 0) {
 
 		int plugid = -1;
@@ -6283,6 +6364,18 @@ void HouseClass::Make_Base_Nodes(void)
 		refpos++;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto &finalqueue = startingqueue;
+	const int defenses = Base_Defense_Count();
+	if (finalqueue.Count() && Base_Defenses().Count()) {
+		for (int j = 0; j < defenses; ++j) {
+			const int last = finalqueue.Count() - 1;
+			const int after = last > 3 ? Random_Pick(3, last) : last;
+			if (!finalqueue.Insert_After(after,
+				reinterpret_cast<BuildingTypeClass const *>(AiBuildQueue::DefenseMarker))) break;
+		}
+	}
+#else
 	DynamicVectorClass<BuildingTypeClass const *> finalqueue;
 	finalqueue.Add(startingqueue[0]);
 	finalqueue.Add(startingqueue[1]);
@@ -6293,32 +6386,16 @@ void HouseClass::Make_Base_Nodes(void)
 	}
 	int defenses = 0;
 	if (side == 0) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		defenses = AI_Rule_Value(Rule->AlliedBaseDefenseCounts);
-#else
 		defenses = Rule->AlliedBaseDefenseCounts[Difficulty];
-#endif
 	} else if (side == 1) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		defenses = AI_Rule_Value(Rule->SovietBaseDefenseCounts);
-#else
 		defenses = Rule->SovietBaseDefenseCounts[Difficulty];
-#endif
 	} else if (side == 2) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		defenses = AI_Rule_Value(Rule->ThirdBaseDefenseCounts);
-#else
 		defenses = Rule->ThirdBaseDefenseCounts[Difficulty];
-#endif
 	}
 	for (int j = 0; j < defenses; ++j) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		finalqueue.Insert_After(Random_Pick(3, finalqueue.Count() - 1),
-			reinterpret_cast<BuildingTypeClass const *>(AiBuildQueue::DefenseMarker));
-#else
 		finalqueue.Insert_After(Random_Pick(3, finalqueue.Count() - 1), (BuildingTypeClass const *)-1);
-#endif
 	}
+#endif
 	for (index = 0; index < finalqueue.Count(); index++) {
 		BuildingTypeClass const * b = finalqueue[index];
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -6803,9 +6880,16 @@ bool HouseClass::AI_Build_Defense(int nodeindex, DynamicVectorClass<Cell> * cell
 // FUNCTION: GAMEMD 0x00507B80
 DynamicVectorClass<BuildingTypeClass *> HouseClass::Get_Anti_Air_Defense_Buildings(DynamicVectorClass<BuildingTypeClass const *> & owned) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const unsigned ownable = AI_Owner_Mask(*Class);
+#else
 	unsigned ownable = 1 << HouseTypeClass::From_Name(Class->ParentCountry);
+#endif
 	DynamicVectorClass<BuildingTypeClass *> defenses;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto *list = &Base_Defenses();
+#else
 	TypeList<BuildingTypeClass const *> * list;
 	if (Class->Side == 0) {
 		list = &Rule->AlliedBaseDefenses;
@@ -6814,9 +6898,13 @@ DynamicVectorClass<BuildingTypeClass *> HouseClass::Get_Anti_Air_Defense_Buildin
 	} else {
 		list = &Rule->ThirdBaseDefenses;
 	}
+#endif
 
 	for (int i = list->Count() - 1; i >= 0; i--) {
 		BuildingTypeClass * b = (BuildingTypeClass *)list->GetItem(i);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!b) continue;
+#endif
 		if (ownable & b->Ownable && b->Level <= Control.TechLevel && b->AntiAirValue > 0 && AI_Has_Prerequisites(b, owned, owned.Count())) {
 			defenses.Add(b);
 		}
@@ -6828,9 +6916,16 @@ DynamicVectorClass<BuildingTypeClass *> HouseClass::Get_Anti_Air_Defense_Buildin
 // FUNCTION: GAMEMD 0x00507D70
 DynamicVectorClass<BuildingTypeClass *> HouseClass::Get_Anti_Armor_Defense_Buildings(DynamicVectorClass<BuildingTypeClass const *> & owned) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const unsigned ownable = AI_Owner_Mask(*Class);
+#else
 	unsigned ownable = 1 << HouseTypeClass::From_Name(Class->ParentCountry);
+#endif
 	DynamicVectorClass<BuildingTypeClass *> defenses;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto *list = &Base_Defenses();
+#else
 	TypeList<BuildingTypeClass const *> * list;
 	if (Class->Side == 0) {
 		list = &Rule->AlliedBaseDefenses;
@@ -6839,9 +6934,13 @@ DynamicVectorClass<BuildingTypeClass *> HouseClass::Get_Anti_Armor_Defense_Build
 	} else {
 		list = &Rule->ThirdBaseDefenses;
 	}
+#endif
 
 	for (int i = list->Count() - 1; i >= 0; i--) {
 		BuildingTypeClass * b = (BuildingTypeClass *)list->GetItem(i);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!b) continue;
+#endif
 		if (ownable & b->Ownable && b->Level <= Control.TechLevel && b->AntiArmorValue > 0 && AI_Has_Prerequisites(b, owned, owned.Count())) {
 			defenses.Add(b);
 		}
@@ -6853,9 +6952,16 @@ DynamicVectorClass<BuildingTypeClass *> HouseClass::Get_Anti_Armor_Defense_Build
 // FUNCTION: GAMEMD 0x00507F60
 DynamicVectorClass<BuildingTypeClass *> HouseClass::Get_Anti_Ground_Defense_Buildings(DynamicVectorClass<BuildingTypeClass const *> & owned) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const unsigned ownable = AI_Owner_Mask(*Class);
+#else
 	unsigned ownable = 1 << HouseTypeClass::From_Name(Class->ParentCountry);
+#endif
 	DynamicVectorClass<BuildingTypeClass *> defenses;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto *list = &Base_Defenses();
+#else
 	TypeList<BuildingTypeClass const *> * list;
 	if (Class->Side == 0) {
 		list = &Rule->AlliedBaseDefenses;
@@ -6864,9 +6970,13 @@ DynamicVectorClass<BuildingTypeClass *> HouseClass::Get_Anti_Ground_Defense_Buil
 	} else {
 		list = &Rule->ThirdBaseDefenses;
 	}
+#endif
 
 	for (int i = list->Count() - 1; i >= 0; i--) {
 		BuildingTypeClass * b = (BuildingTypeClass *)list->GetItem(i);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!b) continue;
+#endif
 		if (ownable & b->Ownable && b->Level <= Control.TechLevel && b->AntiInfantryValue > 0 && AI_Has_Prerequisites(b, owned, owned.Count())) {
 			defenses.Add(b);
 		}

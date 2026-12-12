@@ -3011,6 +3011,7 @@ void SidebarClass::StripClass::FUN_006A8710(RTTIType type, int id)
 			auto *country = PlayerPtr ? PlayerPtr->Class : nullptr;
 			auto *choice = type == RTTI_SPECIAL ? nullptr : Fetch_Techno_Type(type, id);
 			Buildables[index].InitialVeteran = country && choice && (
+				(type == RTTI_BUILDINGTYPE && country->Starts_Veteran(id)) ||
 				(type == RTTI_UNITTYPE && country->VeteranUnits.Is_In_List(static_cast<UnitTypeClass const *>(choice))) ||
 				(type == RTTI_INFANTRYTYPE && country->VeteranInfantry.Is_In_List(static_cast<InfantryTypeClass const *>(choice))) ||
 				(type == RTTI_AIRCRAFTTYPE && country->VeteranAircraft.Is_In_List(static_cast<AircraftTypeClass const *>(choice))));

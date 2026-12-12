@@ -3364,6 +3364,10 @@ void RulesClass::Detach(AbstractClass const * target, bool all)
 // FUNCTION: GAMEMD 0x00679A10
 bool RulesClass::Objects(CCINIClass & ini)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Type registries are complete here. Map layers can omit [Sides].
+	for (int i = 0; i < ::Sides.Count(); ++i) ::Sides[i]->Read_Defaults(ini);
+#endif
 	for (int house = HOUSE_FIRST; house < HouseTypes.Count(); house++) {
 		HouseTypes[house]->Read_INI(ini);
 	}

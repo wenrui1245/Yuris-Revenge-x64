@@ -150,6 +150,15 @@ v145 x64 `RelWithDebInfo` 构建、35 项 CTest、三组共 299 项原生断言�
 
 本地 3.0p1 的 80 页包含 84 个条目。多工厂、AI 类型数量、运输和驻军、地图包、触发、动画、光照、侧边栏及读档处理见[逐项核对表](ARES-MOD-FIXES.md)。历史批次的存档版本仅作记录，当前版本以 [saveformat.h](../include/saveformat.h) 为准。
 
+### 3.2 建造时间、阵营人员与基地规划
+
+本批对照 Ares 3.0p1 本地说明书的 `new/buildtime.html`、`new/sidescountries/defaultside.html`、`new/sidescountries/defaultcountry.html`，并用 Antares 核对默认值与调用位置。标签示例及难度顺序见[模组迁移说明](MOD-MIGRATION.md)。
+
+- 六个 `BuildTime.*` 字段共用建造计时入口，覆盖实际生产、侧边栏预估和联机开工进度。名义造价与实际扣款分开。计算时读取已有工厂计数，逐厂乘算并截断，数值稳定即停止。一次幂运算会改变中间取整结果。
+- 阵营提供 `Crew`、`Engineer`、`Technician`、`DefaultDisguise`、`SurvivorDivisor`、`AI.BaseDefenses` 和 `AI.BaseDefenseCounts`。复用基地计划队列，支持不足三个建筑的开局。国家提供 `AI.PowerPlants` 和 `VeteranBuildings`。缺电检查使用已有的前置条件与建造上限判定，避免将建筑实例地址当成类型。
+- 每层规则在类型注册后读取一次阵营表，因为地图可省略 `[Sides]`。名称解析复用注册表，老兵资格按建筑类型 ID 位图查询，每个国家每 32 种建筑至多增加 4 字节位数据。CRC、引用恢复和类型删除按关联列表处理，避免长期维护反向索引。缺电决策只筛选配置的候选电厂，当前前置条件与建造上限随战局改变，缓存所有组合需要额外失效维护。筛选使用栈内暂存，复用同步随机数。防御标记只在编制基地计划时按配置数量插入。
+- `tools/test-native-ares.ps1 -Suite production` 覆盖分层规则、缺电、船厂分流、多工厂取整、第四阵营、短队列、老兵建筑及图标、存读档引用恢复和移除类型。下一批继续阵营与国家的伞降默认值、多人开局单位及前置条件扩展。
+
 ### 4. 连续验收
 
 - 每个子系统交付时运行 v145 x64 构建和回归测试。影响同步的提交用固定种子跑两端逐帧对照。

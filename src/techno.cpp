@@ -733,6 +733,10 @@ void TechnoClass::Init(void)
 		if (TClass->CanDisguise && TClass->PermaDisguise) {
 			Disguised = true;
 			DisguisedAsHouse = House;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Disguise = const_cast<InfantryTypeClass *>(House->Default_Disguise());
+			Disguised = Disguise != nullptr;
+#else
 			if (House->ActLike == 0) {
 				Disguise = (ObjectTypeClass *)Rule->AlliedDisguise;
 			} else if (House->ActLike == 1) {
@@ -740,6 +744,7 @@ void TechnoClass::Init(void)
 			} else {
 				Disguise = (ObjectTypeClass *)Rule->ThirdDisguise;
 			}
+#endif
 		}
 
 		Set_Recoil(TurretRecoil, TClass->TurretAnimData);
@@ -6803,6 +6808,11 @@ InfantryTypeClass const * TechnoClass::Crew_Type(void) const
 		return(NULL);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (House->Class->Side == SIDE_NONE || (Is_Weapon_Equipped() && Percent_Chance(15)))
+		return House->Default_Technician();
+	return House->Default_Crew();
+#else
 	InfantryTypeClass const * infantry;
 	if (House->ActLike == 0) {
 		infantry = Rule->AlliedCrew;
@@ -6821,6 +6831,7 @@ InfantryTypeClass const * TechnoClass::Crew_Type(void) const
 		infantry = Rule->Technician;
 	}
 	return(infantry);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00707DD0

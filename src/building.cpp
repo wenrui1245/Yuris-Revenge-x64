@@ -2386,7 +2386,12 @@ void BuildingClass::Init(void)
 			Class->Free_Buildup_Data();
 			HasBuildupData = true;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (House && (House->Class->Starts_Veteran(Class->HeapID) ||
+			(House->WarFactoryInfiltrated && !Class->Naval && Class->IsTrainable && Class->UndeploysInto))) {
+#else
 		if (House != NULL && House->WarFactoryInfiltrated && !Class->Naval && Class->IsTrainable && Class->UndeploysInto != NULL) {
+#endif
 			Veterancy.Set_Veteran(true);
 		}
 	}
@@ -5980,7 +5985,11 @@ void BuildingClass::Detach(AbstractClass const * target, bool all)
 InfantryTypeClass const * BuildingClass::Crew_Type(void) const
 {
 	if (!IsCaptured && Percent_Chance(25) && Class->ToBuild == RTTI_BUILDINGTYPE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		return House->Default_Engineer();
+#else
 		return(Rule->Engineer);
+#endif
 	}
 	return(BASECLASS::Crew_Type());
 }
@@ -6833,6 +6842,12 @@ int BuildingClass::How_Many_Survivors(void) const
 {
 	if (IsSurvivorless || !Class->IsCrew) return(0);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int divisor = House->Survivor_Divisor();
+	if (divisor <= 0) return 0;
+	int count = Class->GetRefund(House, false) / divisor;
+	if (IsCaptured) count /= 2;
+#else
 	int divisor;
 	if (House->ActLike == 0) {
 		divisor = Rule->AlliedSurvivorDivisor;
@@ -6846,6 +6861,7 @@ int BuildingClass::How_Many_Survivors(void) const
 	if (divisor == 0) return(0);
 	if (IsCaptured) divisor *= 2;
 	int count = Class->GetRefund(House, false) / divisor;
+#endif
 	if (count < 1) return(1);
 	if (count > 5) return(5);
 	return(count);

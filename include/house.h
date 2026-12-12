@@ -44,6 +44,11 @@ template<class T> class DynamicVectorClass;
 class TriggerClass;
 class FootClass;
 class FactoryClass;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+class SideClass;
+class InfantryTypeClass;
+class BuildingTypeClass;
+#endif
 class HouseTypeClass;
 class ObjectClass;
 class AnimClass;
@@ -549,6 +554,16 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		DiffType AI_Difficulty() const;
 		int AI_Rule_Value(DynamicVectorClass<int> const & values) const;
+		SideClass const *Side_Defaults() const;
+		InfantryTypeClass const *Default_Crew() const;
+		InfantryTypeClass const *Default_Engineer() const;
+		InfantryTypeClass const *Default_Technician() const;
+		InfantryTypeClass const *Default_Disguise() const;
+		int Survivor_Divisor() const;
+		int Base_Defense_Count() const;
+		TypeList<BuildingTypeClass const *> const &Base_Defenses() const;
+		BuildingTypeClass const *Choose_Power_Plant() const;
+		int Check_Build_Options(ObjectTypeClass const *type, bool forced, bool include_in_progress, bool check_ai) const;
 #endif
 
 		WaypointPathClass * Ensure_Path(PathType path);

@@ -5,6 +5,7 @@
 #include "preview.h"
 #include "dsurface.h"
 #include "sidebar.h"
+#include "side.h"
 #include "lzopipe.h"
 #include "xpipe.h"
 #include <memory>
@@ -525,6 +526,118 @@ static void BuildTiming(RulesClass &rules, HouseClass &owner)
     Check(wall.Build_Time_For(owner) == TICKS_PER_MINUTE, "explicit wall speed is final");
 }
 
+static void FactionDefaults(RulesClass &rules)
+{
+    SideClass first("BTFIRST"), second("BTSECOND"), third("BTTHIRD"), side("BTFOURTH");
+    InfantryTypeClass crew("BTCREW"), engineer("BTENG");
+    BuildingTypeClass plant("BTPWR"), yard("BTYARD");
+    HouseTypeClass country("BTNATION");
+    CCINIClass ini;
+    ini.Put_String(country.Name(), "Side", side.Name());
+    ini.Put_String(country.Name(), "AI.PowerPlants", "UNKNOWN,BTPWR");
+    ini.Put_String(country.Name(), "VeteranBuildings", "BTPWR,BTPWR");
+    Check(country.Read_INI(ini) && country.Side == Sides.ID(&side), "country resolves the fourth side");
+    HouseClass owner(&country);
+    rules.AlliedCrew = &engineer;
+    rules.AlliedSurvivorDivisor = 320;
+    rules.Technician = &crew;
+    Check(owner.Default_Crew() == &engineer && owner.Survivor_Divisor() == 320,
+        "additional sides inherit the fallback personnel and divisor");
+    ini.Put_String(side.Name(), "Crew", crew.Name());
+    ini.Put_String(side.Name(), "Engineer", engineer.Name());
+    ini.Put_String(side.Name(), "Technician", "<none>");
+    ini.Put_String(side.Name(), "DefaultDisguise", crew.Name());
+    ini.Put_Int(side.Name(), "SurvivorDivisor", 450);
+    ini.Put_String(side.Name(), "AI.BaseDefenses", "BTYARD,UNKNOWN,BTPWR");
+    ini.Put_String(side.Name(), "AI.BaseDefenseCounts", "2,4,7");
+    side.Read_Defaults(ini);
+    Check(owner.Default_Crew() == &crew && owner.Default_Engineer() == &engineer &&
+        !owner.Default_Technician() && owner.Default_Disguise() == &crew && owner.Survivor_Divisor() == 450,
+        "side personnel, explicit none, disguise and survivor divisor override global defaults");
+    Check(owner.Base_Defenses().Count() == 2 && owner.Base_Defenses()[0] == &yard &&
+        owner.Base_Defenses()[1] == &plant, "defenses preserve order and skip missing types");
+    Scen->Difficulty = DIFF_EASY;
+    const int easy = owner.Base_Defense_Count();
+    Scen->Difficulty = DIFF_NORMAL;
+    const int normal = owner.Base_Defense_Count();
+    Scen->Difficulty = DIFF_HARD;
+    Check(easy == 2 && normal == 4 && owner.Base_Defense_Count() == 7,
+        "base defense counts use easy, normal, hard order");
+    Check(country.Starts_Veteran(plant.HeapID) && !country.Starts_Veteran(yard.HeapID) &&
+        !country.Starts_Veteran(-1) && !country.Starts_Veteran(INT_MAX), "veteran building membership is bounded");
+    {
+        BuildingClass building(&plant, &owner);
+        Check(building.Veterancy.Is_Veteran(), "a listed building starts at veteran rank");
+        auto *saved = PlayerPtr;
+        PlayerPtr = &owner;
+        ++ScenarioInit;
+        SidebarClass::StripClass tab{InitClass()};
+        owner.BuildingFactories = 1;
+        Check(tab.Add(RTTI_BUILDINGTYPE, plant.HeapID) && tab.BuildableCount == 1 &&
+            tab.Buildables[0].InitialVeteran, "a listed building selects its veteran sidebar cameo");
+        tab.Init_Clear();
+        --ScenarioInit;
+        PlayerPtr = saved;
+        // The fixture runs outside a live match, so destruction skips this accounting.
+        if (!GameActive && building.CountedAsOwned) owner.Tracking_Remove(&building);
+    }
+    owner.Control.TechLevel = 10;
+    plant.CanAIBuildThis = false;
+    yard.CanAIBuildThis = true;
+    yard.AIBasePlanningSide = -1;
+    yard.Ownable = 1u << country.House;
+    yard.Level = 1;
+    rules.BuildConst.Add(&yard);
+    owner.Make_Base_Nodes();
+    Check(owner.Base.Nodes.Count() == 8 && owner.Base.Nodes[0].Type == yard.HeapID &&
+        int(owner.Base.Nodes[7].Type) == -1, "a one-building AI plan accepts the side defense markers");
+    rules.BuildConst.Clear();
+    plant.Level = 1;
+    plant.IsUnbuildable = false;
+    plant.BuildLimit = 1;
+    plant.Prerequisite.Add(yard.HeapID);
+    Check(!owner.Choose_Power_Plant(), "power selection enforces prerequisites for AI");
+    owner.ABQuantity.Increment(yard.HeapID);
+    Check(owner.Choose_Power_Plant() == &plant, "power selection uses the active building counter");
+    owner.BQuantity.Increment(plant.HeapID);
+    Check(!owner.Choose_Power_Plant(), "power selection respects exhausted build limits");
+    owner.BQuantity.Clear();
+
+    IStream *stream = nullptr;
+    LARGE_INTEGER zero{};
+    bool loaded = SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
+        SUCCEEDED(side.Save(stream, FALSE)) && SUCCEEDED(country.Save(stream, FALSE)) &&
+        SUCCEEDED(stream->Seek(zero, STREAM_SEEK_SET, nullptr)) &&
+        SUCCEEDED(side.Load(stream)) && SUCCEEDED(country.Load(stream));
+    if (loaded) {
+        AbstractClass *types[] = {&crew, &engineer, &plant, &yard};
+        for (auto *type : types)
+            loaded = loaded && SUCCEEDED(Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(type), type));
+        loaded = loaded && SUCCEEDED(Swizzler.Reset());
+    }
+    if (stream) stream->Release();
+    Swizzler.Discard();
+    Check(loaded && owner.Default_Crew() == &crew && owner.Default_Engineer() == &engineer &&
+        !owner.Default_Technician() && country.Starts_Veteran(plant.HeapID) &&
+        owner.Base_Defenses().Count() == 2 && owner.Base_Defenses()[0] == &yard &&
+        owner.Base_Defense_Count() == 7 && owner.Choose_Power_Plant() == &plant,
+        "side and country save round trip restores type references, counts and veteran bits");
+
+    CCINIClass layer;
+    layer.Put_Int(side.Name(), "SurvivorDivisor", 0);
+    layer.Put_String(side.Name(), "AI.BaseDefenseCounts", "5");
+    layer.Put_String(country.Name(), "VeteranBuildings", "<none>");
+    side.Read_Defaults(layer);
+    Check(country.Read_INI(layer) && !country.Starts_Veteran(plant.HeapID) && owner.Survivor_Divisor() == 0 &&
+        owner.Default_Crew() == &crew && owner.Base_Defense_Count() == 5 && owner.Choose_Power_Plant() == &plant,
+        "map layer clears veteran membership, preserves other defaults and repeats a short difficulty list");
+    side.Detach(&yard);
+    country.Detach(&plant);
+    Check(owner.Base_Defenses().Count() == 1 && owner.Base_Defenses()[0] == &plant && !owner.Choose_Power_Plant(),
+        "detached types leave no stale defense or power references");
+    rules.AlliedCrew = rules.Technician = nullptr;
+}
+
 static void PreviewChanges()
 {
     MapPreviewClass preview;
@@ -709,6 +822,7 @@ int main()
     PreviewChanges();
     SidebarChanges(owner, country);
     BuildTiming(rules, owner);
+    FactionDefaults(rules);
     std::printf("production failures=%d\n", failures);
     return failures ? 1 : 0;
 }

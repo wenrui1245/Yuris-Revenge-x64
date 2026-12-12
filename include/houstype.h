@@ -10,6 +10,9 @@
 #include "house.hh"
 #include "side.hh"
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+class BuildingTypeClass;
+#endif
 class AircraftTypeClass;
 class InfantryTypeClass;
 class UnitTypeClass;
@@ -64,6 +67,14 @@ class HouseTypeClass : public AbstractTypeClass
 		TypeList<InfantryTypeClass const *> VeteranInfantry;
 		TypeList<UnitTypeClass const *> VeteranUnits;
 		TypeList<AircraftTypeClass const *> VeteranAircraft;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		TypeList<BuildingTypeClass const *> PowerPlants;
+		bool HasPowerPlants;
+		// One bit per building type, indexed by the same registry IDs as house quantities.
+		TypeList<unsigned int> VeteranBuildingBits;
+		bool Starts_Veteran(int id) const;
+		void Detach(AbstractClass const *target, bool all = true) override;
+#endif
 		char Suffix[4];
 		char Prefix;
 		bool IsMultiplay;

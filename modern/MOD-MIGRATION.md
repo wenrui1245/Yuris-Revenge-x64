@@ -65,6 +65,31 @@ BuildTime.MaxLowPower=0.9
 BuildTime.MultipleFactory=0.75
 ```
 
+## 阵营与国家默认值
+
+在 `rulesmd.ini` 或地图中，把人员与基地防御写进阵营节，把电厂和老兵建筑写进国家节。下面的类型名为示例，请替换成模组中已注册的类型。
+
+```ini
+[FourthSide]
+Crew=M1
+Engineer=MENGINEER
+Technician=TECH
+DefaultDisguise=M1
+SurvivorDivisor=450
+AI.BaseDefenses=MAPEPR,MAUMKH,MAHYST
+AI.BaseDefenseCounts=2,4,7
+
+[MyCountry]
+Side=FourthSide
+AI.PowerPlants=MAPOWR,MAAPWR
+VeteranBuildings=MAPEPR,MAUMKH
+```
+
+- `Crew`、`Engineer` 和 `Technician` 分别指定普通残兵、建造厂可能产生的工程师和武装单位可能产生的技师。`DefaultDisguise` 指定默认伪装。人员字段可写 `<none>` 显式取消。建筑按退款金额除以 `SurvivorDivisor` 计算残兵，填 0 禁用。新增阵营未指定时沿用盟军的残兵、伪装、残兵除数和基地防御设置，工程师与技师沿用全局值。
+- `AI.BaseDefenseCounts` 固定按**简单、中等、困难**填写。上例分别为 2、4、7。迁移 Ares 旧配置时请调换首尾项。短列表沿用最后一项。
+- `AI.PowerPlants` 用于 AI 缺电时补建电厂。请保证至少一种候选在前期就满足建造条件。未指定时，第一阵营用 `GDIPowerPlant`，第三阵营用 `ThirdPowerPlant`，其余使用 `NodRegularPower` 和 `NodAdvancedPower`。开局建造队列仍由 `[AI]` 的 `BuildPower` 控制。
+- `VeteranBuildings` 列出的建筑初始为老兵，侧边栏有老兵图标时使用该图标。地图中可写 `VeteranBuildings=<none>` 清空，省略标签保留原值。
+
 ## 存档
 
-本批修改涉及按类型设置的建造时间等持久化数据。x64 存档布局更新为 `0x6400000D`。请重新开局。游戏只加载格式和布局版本均与当前程序一致的存档，旧档不做转换。
+本批修改涉及建造时间、阵营默认值和国家建筑配置。x64 存档布局更新为 `0x6400000E`。请重新开局。游戏只加载格式和布局版本均与当前程序一致的存档，旧档不做转换。

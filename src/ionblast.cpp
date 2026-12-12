@@ -30,6 +30,9 @@
 #include "vector.h"
 #include "vector3.h"
 #include "zbuffer.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_scene_effects.h"
+#endif
 
 // SYNTHETIC: GAMEMD 0x0053C820 SYMBOL
 // _$E2
@@ -65,6 +68,9 @@ int SpiralIndexToSurfaceLUT[289];
 int BlastSurfaceStride = 0;
 
 BSurface * BlastSurfaces[80];
+#if defined(YR_X64_DX11)
+static YR::Display::RippleExtent BlastExtents[ARRAY_SIZE(BlastSurfaces)];
+#endif
 
 const double WaveStartDistance = 0.0;
 const double WaveBandWidth = 57.0;
@@ -353,8 +359,12 @@ void IonBlastClass::Update_All(void)
 // FUNCTION: GAMEMD 0x0053D330
 void IonBlastClass::One_Time(void)
 {
+#if defined(YR_X64_DX11)
+	if (BlastSurfaces[0]) {
+#else
 	static bool one_time = false;
 	if (one_time) {
+#endif
 		return;
 	}
 
@@ -362,6 +372,9 @@ void IonBlastClass::One_Time(void)
 	double max_dist = WaveStartDistance;
 
 	for (int frame = 0; frame < ARRAY_SIZE(BlastSurfaces); frame++) {
+#if defined(YR_X64_DX11)
+		BlastExtents[frame] = {};
+#endif
 		BlastSurfaces[frame] = new BSurface(512, 256, 1);
 		BlastSurfaces[frame]->Fill(-1);
 
@@ -379,6 +392,10 @@ void IonBlastClass::One_Time(void)
 				if (dist >= min_dist && dist <= max_dist) {
 					double wave_height = (fastmath::sin((dist - frame * WavePhaseSpeed + 38.0) * WaveFrequency) * 3.5 + 3.0) / (dist / WaveAmplitudeFalloff + 1.0) + 0.5;
 					char spiral_index = Point_To_Spiral_Index(Point2D(0, wave_height));
+#if defined(YR_X64_DX11)
+					// Keep the nonempty mirrored bounds during the existing one-time decode.
+					if (spiral_index > 0) BlastExtents[frame].Include(x, y, int(wave_height));
+#endif
 					int row = y << 9;
 					center[row + x] = spiral_index;
 					center[row - x] = spiral_index;
@@ -399,7 +416,9 @@ void IonBlastClass::One_Time(void)
 		}
 	}
 
+#if !defined(YR_X64_DX11)
 	one_time = true;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0053D550
@@ -428,6 +447,10 @@ void IonBlastClass::Draw_It(void)
 		dcliprect.Height -= 7;
 
 		Surface * source_surface = BlastSurfaces[Lifetime];
+#if defined(YR_X64_DX11)
+		if (YR::Display::Try_Queue_Ripple(*dest_surface, dcliprect, point,
+			TacticalMap->Z_Lepton_To_Pixel(Position.Z), *source_surface, BlastExtents[Lifetime])) return;
+#endif
 		int stride = dest_surface->Stride();
 		bool overlapped = false;
 

@@ -500,11 +500,12 @@ int CheckPublication(Device& owner)
 #endif
 
 #include "dx11_wave_check.inc"
+#include "dx11_ripple_check.inc"
 
 int CheckPlanes(Device& owner, D3D_DRIVER_TYPE driver)
 {
     Set_Native_Scene_Plane_Checks(CountUpload, AllowAllocation);
-    if (CheckWave(owner)) return 1;
+    if (CheckWave(owner) || CheckRipple(owner)) return 1;
 #ifdef YR_MODERN_BUILD
     if (CheckPublication(owner)) return 1;
 #endif

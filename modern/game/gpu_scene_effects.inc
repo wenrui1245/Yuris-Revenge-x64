@@ -9,6 +9,48 @@ static bool Can_Queue_Effect(const Surface& dest)
         DSurface::GreenRight == 5 && DSurface::BlueLeft == 3 && DSurface::BlueRight == 0;
 }
 
+bool Try_Queue_Ripple(Surface& dest, const Rect& clip, Point2D center, int z,
+    const Surface& mask, const RippleExtent& extent)
+{
+    if (!Can_Queue_Effect(dest) || clip.X < 0 || clip.Y != DepthBuffer->Get_Bounds().Y ||
+        mask.Bytes_Per_Pixel() != 1 || mask.Stride() != 512) return false;
+    if (!extent.reach) return true;
+    const int w = extent.radiusX + 1, h = extent.radiusY + 1;
+    Rect src(257 - w, 129 - h, 2 * w - 1, 2 * h - 1);
+    Rect dst(center.X - extent.radiusX, center.Y - extent.radiusY, src.Width, src.Height);
+    const auto bounds = mask.Get_Rect();
+    if (!XSurface::Clip_Software_Copy(dst, clip, dest.Get_Rect(), src, bounds, bounds)) return true;
+    const int y = clip.Y + dst.Y;
+    auto* depth = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset(dst.Top_Left()));
+    if (!depth || !dest.Can_Lock(clip.X + dst.X, y)) return false;
+    const auto* quadrant = static_cast<const unsigned char*>(mask.Lock({256, 128}));
+    if (!quadrant) return false;
+
+    BatchAppend append;
+    try {
+        const auto start = batch.bytes.size();
+        batch.bytes.resize(start + (w * h + 3) / 4);
+        auto* data = reinterpret_cast<unsigned char*>(batch.bytes.data() + start);
+        // A visible blast supplies one tight mirrored quadrant, at most 128
+        // strided copies of 256 bytes. Keeping pointers into BlastSurfaces would
+        // race shutdown and replay. Copying all four quadrants repeats the data.
+        for (int v = 0; v < h; ++v) std::memcpy(data + v * w, quadrant + v * 512, w);
+        const int height = (std::min)(dest.Get_Height() - y, dst.Height + extent.reach);
+        const SpriteRasterCommand cmd{dst.X, y, clip.X + dst.Width, height, append.firstRow,
+            unsigned(start * 4), unsigned(w | (h << 16)),
+            static_cast<unsigned short>(DepthBuffer->Get_Scroll_Delta(z) - dst.Y - 3),
+            unsigned(src.X | (src.Y << 16)), SceneRasterMode::Ripple, 0};
+        batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth, 0, dst.Height, unsigned(clip.X), unsigned(dst.Width)});
+        batch.pending.push_back({cmd, &dest, nullptr, 0, depth, int(DepthBuffer->Get_Buffer_Width()), nullptr, 0});
+        append.committed = true;
+    } catch (const std::bad_alloc&) {
+        mask.Unlock();
+        return false;
+    }
+    mask.Unlock();
+    return true;
+}
+
 bool Try_Queue_Wave(Surface& dest, const Rect& clip, const Rect& tactical,
     const PolygonShapeStruct& shape, const Point2D& start, int z, unsigned kind,
     WaveParameters params, std::span<const short> phase)

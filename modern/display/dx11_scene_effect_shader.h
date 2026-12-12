@@ -16,6 +16,21 @@ int WaveChannel(int input, int add, int scale, int strength) {
 uint CaptureEffect(Command cmd, uint2 pos) {
     uint offset = (cmd.y + pos.y) * width + cmd.x + pos.x;
     uint packed = sceneForWarp[offset];
+    if (cmd.mode == RippleMode) {
+        Row area = rows[cmd.firstRow];
+        uint col = pos.x - area.firstColumn;
+        if (col >= area.pixelCount || pos.y >= uint(area.leadSkip)) return packed;
+        uint u = abs(int(cmd.tint & 65535u) + int(col) - 256);
+        uint v = abs(int(cmd.tint >> 16) + int(pos.y) - 128);
+        uint index = ReadByte(cmd.shadeOffset + v * (cmd.paletteOffset & 65535u) + u);
+        uint delta = index == 4u ? 2u : index == 15u ? 4u : index == 34u ? 6u :
+                     index == 61u ? 8u : index == 96u ? 10u : 0u;
+        if (!delta || pos.y + delta >= uint(cmd.height)) return packed;
+        // Destination is clip-relative, the depth ring starts at logical X zero.
+        if ((sceneForWarp[offset - area.firstColumn] >> 16) <= ((uint(cmd.baseZ) - pos.y) & 65535u))
+            return packed;
+        return (packed & 0xffff0000u) | (sceneForWarp[offset + delta * width] & 65535u);
+    }
     Row span = rows[cmd.firstRow + pos.y];
     if (pos.x - span.firstColumn >= span.pixelCount ||
         (packed >> 16) <= ((uint(cmd.baseZ) - pos.y) & 65535u)) return packed;

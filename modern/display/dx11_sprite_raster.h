@@ -44,6 +44,7 @@ enum class SceneRasterMode : unsigned {
     ParametricLine = 0x300, // Ordinary XSurface lines share the integer slope and dash representation.
     MaskedLine = 21, // RGB565 line gated by zero/nonzero scene alpha, no Z test or write.
     Wave = 0x400, // Ordered scene samples, read-only depth.
+    Ripple = 0x401, // Mirrored ion-blast displacement mask.
 };
 
 constexpr bool Is_Blend(SceneRasterMode mode)

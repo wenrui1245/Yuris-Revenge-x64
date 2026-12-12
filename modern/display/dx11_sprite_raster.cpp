@@ -228,7 +228,8 @@ bool Composite(Command command, uint offset, uint index, int z, uint warpIndex) 
 }
 
 static const uint WaveMode = 1024u;
-bool IsSceneEffect(uint mode) { return mode == WaveMode; }
+static const uint RippleMode = 1025u;
+bool IsSceneEffect(uint mode) { return mode == WaveMode || mode == RippleMode; }
 uint CaptureEffect(Command cmd, uint2 pos);
 
 [numthreads(8, 8, 1)]
@@ -425,6 +426,7 @@ struct BatchConstants {
 static_assert(sizeof(unsigned) == 4 && sizeof(int) == 4);
 static_assert(sizeof(SpriteRasterCommand) == 56);
 static_assert(static_cast<unsigned>(SceneRasterMode::Wave) == 1024);
+static_assert(static_cast<unsigned>(SceneRasterMode::Ripple) == 1025);
 static_assert(static_cast<unsigned>(SceneRasterMode::LitSprite) == 0);
 static_assert(static_cast<unsigned>(SceneRasterMode::ShadowSprite) == 1);
 static_assert(static_cast<unsigned>(SceneRasterMode::Terrain) == 2);

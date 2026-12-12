@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "abuffer.h"
+#include "zbuffer.h"
+#include "game/gpu_shroud.h"
+
+namespace YR::Display {
+
+// The background is the prefix of the existing draw stream at the successful
+// TileSurface -> CompositeSurface copy. Never keep a second frame of commands.
+struct TerrainHistory {
+    const Surface* tile{};
+    const Surface* composite{};
+    const ZBuffer* depth{};
+    const ABuffer* alpha{};
+    RasterBufferAddress firstZ{}, firstA{};
+    unsigned scroll{};
+    Rect view{0, 0, 0, 0};
+    std::size_t rows{}, bytes{}, tables{}, lookups{};
+    unsigned extensions{};
+
+    template<class Pending>
+    bool Mapped(const Pending& pending) const
+    {
+        // The tile capture already verified both pointers. Other blitters
+        // may use an unrelated ring position even when their bounds fit.
+        const auto& command = pending.command;
+        if (Is_Terrain(command.mode)) return true;
+        if (!pending.destPixels || !pending.alpha || !pending.depth || pending.voxel || Is_Warp(command.mode))
+            return false;
+        const auto maps = [&](const auto& buffer, RasterBufferAddress first, const unsigned short* data, int pitch) {
+            const auto& b = buffer.Get_Bounds();
+            return pitch == b.Width && command.x <= pitch - command.width &&
+                reinterpret_cast<RasterBufferAddress>(data) == buffer.Wrap_Overflow(first +
+                    (std::size_t(command.y - b.Y) * pitch + command.x) * sizeof(unsigned short));
+        };
+        return maps(*depth, firstZ, pending.depth, pending.depthStride) &&
+            maps(*alpha, firstA, pending.alpha, pending.alphaStride);
+    }
+
+    bool Matches(const Surface* currentTile, const Surface* currentComposite, const Rect& viewport) const
+    {
+        return tile && tile == currentTile && composite == currentComposite && view == viewport &&
+            depth && depth == DepthBuffer && alpha && alpha == AlphaBuffer &&
+            scroll == depth->Get_Scroll() && firstZ == DepthBuffer->Get_Buffer_Offset({0, 0}) &&
+            firstA == Shroud_Offset(*AlphaBuffer, {0, 0}, 1, 1, true);
+    }
+
+    template<class Stream>
+    void Save(const Stream& stream, const Surface* source, const Surface* dest, const Rect& area)
+    {
+        // Dirty passes append spans, even when an older span is retired by
+        // replay. Bound that storage and periodically replace it with a fresh
+        // full draw. Static frames incur neither growth nor periodic rebuilds.
+        if (stream.rows.size() > (1u << 18) || stream.bytes.size() > (1u << 21) ||
+            stream.tables.size() > (1u << 22) || stream.lookups.size() > 512 ||
+            (rows != stream.rows.size() && ++extensions > 128)) {
+            tile = nullptr;
+            return;
+        }
+        tile = source;
+        composite = dest;
+        depth = DepthBuffer;
+        alpha = AlphaBuffer;
+        scroll = depth->Get_Scroll();
+        firstZ = DepthBuffer->Get_Buffer_Offset({0, 0});
+        firstA = Shroud_Offset(*AlphaBuffer, {0, 0}, 1, 1, true);
+        view = area;
+        rows = stream.rows.size();
+        bytes = stream.bytes.size();
+        tables = stream.tables.size();
+        lookups = stream.lookups.size();
+    }
+};
+
+} // namespace YR::Display

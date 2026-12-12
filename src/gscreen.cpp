@@ -237,6 +237,9 @@ void GScreenClass::Render(void)
 	const bool drawTactical = !FUN_0053BAE0();
 	// The nested chrono capture draws the new world without presenting it.
 	// Transition frames still need the ordered scene queue for later UI draws.
+	// Transition frames skip the pan pass that retires the previous foreground.
+	// Start their queue empty while retaining the independent frozen scene.
+	if (!drawTactical) YR::Display::Invalidate_Terrain_Frame();
 	YR::Display::SpriteFrameScope frame(GameActive && ScenarioActive && TacticalActive);
 #endif
 	Surface * oldpage = LogicalSurface;
@@ -244,11 +247,7 @@ void GScreenClass::Render(void)
 
 	MouseCursor->Erase_Mouse(CompositeSurface);
 
-#if defined(YR_X64_DX11)
-	bool redraw = DrawFlags != GS_REDRAW_DIRTY || frame.Active();
-#else
 	bool redraw = DrawFlags != GS_REDRAW_DIRTY;
-#endif
 	bool complete = DrawFlags == GS_REDRAW_ALL;
 	DrawFlags = GS_REDRAW_DIRTY;
 

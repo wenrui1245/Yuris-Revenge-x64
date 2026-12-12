@@ -93,6 +93,9 @@ private:
 
 class Dx11Presenter;
 void Set_Scene_Pan(int dx, int dy) noexcept;
+bool Begin_Terrain_Frame(const Rect& view, bool full);
+void Invalidate_Terrain_Frame() noexcept;
+bool Pan_Terrain_Frame(const Rect& destRect, const Rect& sourceRect);
 struct Rgb565FrameView;
 struct VoxelProjectionInput;
 bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool baseChanged, long& result);

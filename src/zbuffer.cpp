@@ -200,6 +200,9 @@ void ZBuffer::Pan(int x, int y, unsigned short value)
 // FUNCTION: GAMEMD 0x007BCF50
 bool ZBuffer::Fill(unsigned short value)
 {
+#if defined(YR_X64_DX11)
+	if (this == DepthBuffer) YR::Display::Invalidate_Terrain_Frame();
+#endif
 	return(SurfacePtr->Fill_Rect(Rect(0, 0, BufferWidth, BufferHeight), value));
 }
 

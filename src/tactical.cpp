@@ -458,6 +458,10 @@ void Tactical::Wipe_Depth(bool fullredraw, int xoff, int yoff, Rect const & clip
 			if (!redraw.Is_Valid()) {
 				DirtyAreas.Delete_Index(i);
 			} else {
+#if defined(YR_X64_DX11)
+				// Read old color and depth dependencies before clearing their Z samples.
+				YR::Display::SpriteAccessScope access(TileSurface, redraw + TacticalRect.Top_Left());
+#endif
 				DepthBuffer->Update(redraw);
 			}
 		}
@@ -922,16 +926,20 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 	int yoffset = LastTacPixelY - TacPixelY;
 
 	if (drawpass == DRAW_PASS_PAN) {
-#if defined(YR_X64_DX11)
-		// A camera delta is a copy hint only. Compare all CPU edits even on a full rebuild.
-		YR::Display::Set_Scene_Pan(xoffset, yoffset);
-#endif
 		if (abs(xoffset) < TacticalRect.Width && abs(yoffset) < TacticalRect.Height) {
 			scrolled_off_screen = false;
 		} else {
 			fullredraw = true;
 			scrolled_off_screen = true;
 		}
+#if defined(YR_X64_DX11)
+		// Propagate a lost background to the following pass just like a large pan.
+		if (YR::Display::Begin_Terrain_Frame(TacticalRect, fullredraw)) {
+			fullredraw = true;
+			scrolled_off_screen = true;
+		}
+		YR::Display::Set_Scene_Pan(xoffset, yoffset);
+#endif
 	} else {
 		if (scrolled_off_screen) {
 			fullredraw = true;
@@ -974,7 +982,13 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 
 			if (xoffset != 0 || yoffset != 0) {
 				if (drawpass == DRAW_PASS_PAN || drawpass == DRAW_PASS_FULL) {
+#if defined(YR_X64_DX11)
+					if (!YR::Display::Pan_Terrain_Frame(destrect, sourcerect)) {
+						CompositeSurface->Blit_From(destrect, *TileSurface, sourcerect);
+					}
+#else
 					CompositeSurface->Blit_From(destrect, *TileSurface, sourcerect);
+#endif
 				}
 				if (drawpass == DRAW_PASS_PAN || drawpass == DRAW_PASS_FULL) {
 					DepthBuffer->Pan(-xoffset, -yoffset, 0xFFFF);

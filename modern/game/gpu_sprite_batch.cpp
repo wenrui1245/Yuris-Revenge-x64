@@ -10,6 +10,7 @@
 #include "display/dx11_sprite_raster.h"
 #include "game/gpu_sprite_coverage.h"
 #include "game/gpu_midpoint_ellipse.h"
+#include "game/gpu_terrain_history.h"
 #include "game/gpu_sidebar_hud.h"
 #include "display/game_display.h"
 #include "display/gpu_path_trace.h"
@@ -138,7 +139,7 @@ struct PendingDraw {
 };
 
 struct SpriteTables {
-    const unsigned short* source;
+    std::uintptr_t key;
     unsigned offset;
     int size;
     std::vector<unsigned short> values;
@@ -146,6 +147,8 @@ struct SpriteTables {
 
 struct FrozenScene;
 struct Batch {
+    TerrainHistory terrain;
+    bool reusingTerrain = false;
     Point2D pan{0, 0};
     std::shared_ptr<FrozenScene> chrono;
     const Surface* surface = nullptr;
@@ -362,6 +365,8 @@ bool Overlaps(const Coverage<FirstRow>& first, const Coverage<SecondRow>& second
 
 void Clear_Batch()
 {
+    batch.terrain = {};
+    batch.reusingTerrain = false;
     batch.pan = {0, 0};
     batch.chrono.reset();
     batch.pending.clear();
@@ -438,14 +443,17 @@ unsigned Store_Bytes(const void* pixels, unsigned size)
 
 unsigned Store_Table(const unsigned short* values, int size)
 {
+    // Retained rows own the table data. Addresses only narrow the candidates,
+    // including when a palette was rebuilt in place between tactical passes.
+    const auto key = reinterpret_cast<std::uintptr_t>(values);
     for (const auto& lookup : batch.lookups) {
-        if (lookup.source == values && lookup.size == size &&
+        if (lookup.key == key && lookup.size == size &&
             std::memcmp(lookup.values.data(), values, size * sizeof(*values)) == 0) {
             return lookup.offset;
         }
     }
     const auto offset = static_cast<unsigned>(batch.tables.size());
-    batch.lookups.push_back({values, offset, size, {values, values + size}});
+    batch.lookups.push_back({key, offset, size, {values, values + size}});
     batch.tables.insert(batch.tables.end(), values, values + size);
     return offset;
 }
@@ -1726,8 +1734,8 @@ SpriteFrameScope::SpriteFrameScope(bool eligible)
         Hide_Sidebar_Hud();
         return;
     }
-    // A full tactical rebuild replaces both software copies of last frame.
-    Clear_Batch();
+    // The tactical pan pass decides which background commands remain valid.
+    if (!batch.terrain.tile) Clear_Batch();
     if (Gpu_Path_Output()) {
         static thread_local SurfaceWork counters;
         counters = {};
@@ -1856,6 +1864,73 @@ SpriteCopyScope::~SpriteCopyScope()
 void Set_Scene_Pan(int dx, int dy) noexcept
 {
     if (batch.frameActive) batch.pan = {dx, dy};
+}
+
+bool Begin_Terrain_Frame(const Rect& view, bool full)
+{
+    if (!batch.frameActive) return full;
+    auto& saved = batch.terrain;
+    if (full || !saved.Matches(TileSurface, CompositeSurface, view)) {
+        Clear_Batch();
+        return true;
+    }
+    // The previous foreground was transient. Remove its suffix even if some
+    // predecessors have already been consumed by a CPU surface read.
+    while (!batch.pending.empty() && batch.pending.back().command.firstRow >= saved.rows)
+        batch.pending.pop_back();
+    batch.rows.resize(saved.rows);
+    batch.bytes.resize(saved.bytes);
+    batch.tables.resize(saved.tables);
+    batch.lookups.resize(saved.lookups);
+    // Every remaining draw owns a second destination from the previous blit.
+    // Detach it before replacing the composite or touching either surface.
+    for (auto& pending : batch.pending) pending.copy = nullptr;
+    saved.tile = nullptr; // A failed or skipped background copy cannot be reused.
+    batch.reusingTerrain = true;
+    return false;
+}
+
+void Invalidate_Terrain_Frame() noexcept
+{
+    batch.terrain.tile = nullptr;
+}
+
+bool Pan_Terrain_Frame(const Rect& destRect, const Rect& sourceRect)
+{
+    if (!batch.frameActive || !batch.reusingTerrain ||
+        !Contains(batch.terrain.view, destRect) || !Contains(batch.terrain.view, sourceRect)) return false;
+    auto* dest = CompositeSurface;
+    // Resolve just the draws crossing the clip edge while their original
+    // depth and alpha rows are still valid. Completely hidden draws retire.
+    SpriteCopyScope copy(dest, destRect, TileSurface, sourceRect);
+    auto* pixels = static_cast<unsigned short*>(dest->Lock());
+    if (!pixels) {
+        Flush_Sprite_Batch();
+        return false;
+    }
+    const int pitch = dest->Stride();
+    dest->Unlock();
+    if (!dest->Blit_From(destRect, *TileSurface, sourceRect)) {
+        Flush_Sprite_Batch();
+        return false;
+    }
+    const auto shift = destRect.Top_Left() - sourceRect.Top_Left();
+    std::size_t kept = 0;
+    // The physical Z/A addresses survive the corresponding ring pan. Only
+    // color addresses move to the other backing surface. Compact in order.
+    for (auto& pending : batch.pending) {
+        auto& draw = pending.command;
+        if (!Contains(sourceRect, Bounds(draw))) continue;
+        draw.x += shift.X;
+        draw.y += shift.Y;
+        pending.dest = dest;
+        pending.pitch = pitch;
+        pending.destPixels = pixels + std::size_t(draw.y) * (pitch / 2) + draw.x;
+        if (&pending != &batch.pending[kept]) batch.pending[kept] = std::move(pending);
+        ++kept;
+    }
+    batch.pending.resize(kept);
+    return true;
 }
 
 static void Pan_Visible_Base(Surface* dest, const Rect& target, unsigned short* color, int pitch)
@@ -1996,8 +2071,17 @@ void SpriteCopyScope::Commit()
     if (Shroud_Deferred() && (destRect.X != sourceRect.X || destRect.Y != sourceRect.Y)) {
         Shroud_Flush(*AlphaBuffer);
     }
+    const bool background = source == TileSurface && dest == CompositeSurface && destRect == sourceRect &&
+        !dest->Is_Direct_Draw() && !source->Is_Direct_Draw() && DepthBuffer && AlphaBuffer &&
+        dest->Bytes_Per_Pixel() == 2 && source->Bytes_Per_Pixel() == 2 &&
+        Contains(DepthBuffer->Get_Bounds(), sourceRect) && Contains(AlphaBuffer->Get_Bounds(), sourceRect);
+    if (background) batch.terrain.Save(batch, source, dest, sourceRect);
     for (auto& pending : batch.pending) {
-        if (pending.dest != source || !Contains(sourceRect, Bounds(pending.command))) continue;
+        if (pending.dest != source || !Contains(sourceRect, Bounds(pending.command))) {
+            if (background) batch.terrain.tile = nullptr;
+            continue;
+        }
+        if (background && batch.terrain.tile && !batch.terrain.Mapped(pending)) batch.terrain.tile = nullptr;
         pending.copy = dest;
         pending.copyX = pending.command.x + destRect.X - sourceRect.X;
         pending.copyY = pending.command.y + destRect.Y - sourceRect.Y;
@@ -2151,6 +2235,7 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
 void Forget_Sprite_Surface(const Surface* surface)
 {
     if (!Scene_Enabled()) return;
+    if (surface == batch.terrain.tile || surface == batch.terrain.composite) batch.terrain = {};
     const SpritePresentScope guard(surface);
     if (radarSource.surface == surface) radarSource = {};
     if (sidebarPips && sidebarPips->target == surface) sidebarPips.reset();
@@ -2906,6 +2991,8 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
 
 void Flush_Sprite_Batch()
 {
+    batch.terrain = {};
+    batch.reusingTerrain = false;
     Materialize_Radar_Gradients();
     if (!batch.pending.empty()) Trace_Gpu_Path("replay_flush", "explicit", batch.pending.size());
     for (auto& pending : batch.pending) Replay(pending);

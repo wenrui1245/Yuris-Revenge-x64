@@ -218,7 +218,10 @@ bool ABuffer::Fill(unsigned short value)
 {
 #if defined(YR_X64_DX11)
 	const bool filled = SurfacePtr->Fill_Rect(Rect(0, 0, BufferWidth, BufferHeight), value);
-	if (filled && this == AlphaBuffer) YR::Display::Shroud_Reset(*this, value == ABUFFER_COLOR);
+	if (filled && this == AlphaBuffer) {
+		YR::Display::Invalidate_Terrain_Frame();
+		YR::Display::Shroud_Reset(*this, value == ABUFFER_COLOR);
+	}
 	return filled;
 #else
 	return(SurfacePtr->Fill_Rect(Rect(0, 0, BufferWidth, BufferHeight), value));

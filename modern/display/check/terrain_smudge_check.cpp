@@ -268,6 +268,121 @@ struct Fixture {
         return true;
     }
 
+    bool Check_Retained(const SHPStruct& shape)
+    {
+        Clear_Batch();
+        published.commands.clear();
+        Tactical::DirtyAreas.Clear();
+        tactical.CellRedrawCount = 0;
+        Map.PlayRect = Rect(0, 0, 1, 1);
+        cell.Smudge = smudge.HeapID;
+        cell.SmudgeData = 0;
+        smudge.ImageData = &shape;
+        smudge.Width = smudge.Height = 1;
+        const auto camera = [&](int x, int y) {
+            tactical.TacPixelX = -48 - x;
+            tactical.TacPixelY = 12 - y;
+        };
+        const auto reset = [&](int y) {
+            DepthBuffer->Set_Scroll(0x8000 + y);
+            return TileSurface->Fill_Rect(Scene, Background) && CompositeSurface->Fill_Rect(Scene, Background)
+                && DepthBuffer->Fill(0xffff) && AlphaBuffer->Fill(127);
+        };
+        const auto reference = [&](Pixels& result, int x, int y) {
+            camera(x, y);
+            CHECK(reset(y));
+            LogicalSurface = TileSurface;
+            tactical.Render_Tiles(RECT_NONE, RECT_NONE, true);
+            LogicalSurface = CompositeSurface;
+            CHECK(Copy(CompositeSurface, TileSurface) && Read_Composite(result));
+            return true;
+        };
+        Pixels initial, moved, clipped, clean, replay;
+        batch.frameActive = false;
+        CHECK(reference(initial, 0, 0) && reference(moved, 5, 2) && reference(clipped, 20, 0));
+        cell.Smudge = SMUDGE_NONE;
+        CHECK(reference(clean, 0, 0));
+        CHECK(initial != clean && initial != moved);
+        cell.Smudge = smudge.HeapID;
+        DepthBuffer->Pan(-7, -2, 0xffff);
+        AlphaBuffer->Pan(-11, -3, 127);
+        CHECK(reset(0));
+        batch.frameActive = true;
+        const auto blit = [&]() {
+            LogicalSurface = CompositeSurface;
+            SpriteCopyScope copy(CompositeSurface, View, TileSurface, View);
+            CHECK(CompositeSurface->Blit_From(View, *TileSurface, View));
+            copy.Commit();
+            CHECK(batch.terrain.tile == TileSurface);
+            return true;
+        };
+        const auto publish = [&](const Pixels& expected) {
+            SpriteCopyScope copy(VisibleSurface, Scene, CompositeSurface, Scene);
+            CHECK(copy.Copy_Visible_Base());
+            copy.Commit();
+            CHECK(!published.commands.empty() && Compare_GPU(raster, device, context, expected));
+            return true;
+        };
+        CHECK(Begin_Terrain_Frame(View, false));
+        LogicalSurface = TileSurface;
+        tactical.Render_Tiles(RECT_NONE, RECT_NONE, true);
+        CHECK(blit() && batch.pending.size() == 2);
+        const auto rows = batch.rows.size();
+        auto withForeground = initial;
+        withForeground[10 * Width + 12] = (initial[10 * Width + 12] & 0xffff0000u) | 0x7be0u;
+        CHECK(Try_Queue_Fill(*CompositeSurface, {12, 10, 1, 1}, 0x7be0));
+        CHECK(publish(withForeground));
+        CHECK(!Begin_Terrain_Frame(View, false) && batch.rows.size() == rows && batch.pending.size() == 2);
+        CHECK(blit() && publish(initial));
+        auto* oldTile = TileSurface;
+        const auto pan = [&](int dx, int dy, const Pixels& expected, unsigned remaining = 2) {
+            tactical.LastTacPixelX = tactical.TacPixelX;
+            tactical.LastTacPixelY = tactical.TacPixelY;
+            tactical.TacPixelX -= dx;
+            tactical.TacPixelY -= dy;
+            tactical.IsToRedraw = true;
+            tactical.Render(CompositeSurface, false, DRAW_PASS_PAN);
+            if (!batch.reusingTerrain || batch.pending.size() != remaining || batch.rows.size() != rows)
+                std::fprintf(stderr, "pan (%d,%d) reuse=%d pending=%zu/%u rows=%zu/%zu\n", dx, dy,
+                    batch.reusingTerrain, batch.pending.size(), remaining, batch.rows.size(), rows);
+            CHECK(batch.reusingTerrain && batch.pending.size() == remaining && batch.rows.size() == rows);
+            CHECK(batch.pending.front().dest == TileSurface);
+            CHECK(blit() && publish(expected));
+            return true;
+        };
+        CHECK(pan(5, 2, moved) && TileSurface != oldTile);
+        CHECK(pan(-5, -2, initial) && TileSurface == oldTile);
+        // Removing the mark must preserve the tile outside the dirty area.
+        CHECK(!Begin_Terrain_Frame(View, false));
+        cell.Smudge = SMUDGE_NONE;
+        CHECK(Tactical::DirtyAreas.Add(DirtyAreaStruct(Rect(43, 32 - Top, 10, 5), false)));
+        LogicalSurface = TileSurface;
+        tactical.Wipe_Depth(false, 0, 0, View);
+        tactical.Render_Tiles(RECT_NONE, RECT_NONE, false);
+        CHECK(blit() && publish(clean) && Read_Composite(replay) && replay == clean);
+        Tactical::DirtyAreas.Clear();
+        CHECK(Begin_Terrain_Frame(Rect(1, Top, Width - 1, View.Height), false) && batch.pending.empty());
+        cell.Smudge = smudge.HeapID;
+        batch.frameActive = false;
+        CHECK(reset(0));
+        batch.frameActive = true;
+        LogicalSurface = TileSurface;
+        tactical.Render_Tiles(RECT_NONE, RECT_NONE, true);
+        CHECK(blit() && publish(initial));
+        // The right edge now cuts through the diamond but misses the mark.
+        CHECK(pan(20, 0, clipped, 1));
+        CHECK(DepthBuffer->Fill(0xffff) && Begin_Terrain_Frame(View, false) && batch.pending.empty());
+        camera(0, 0);
+        batch.frameActive = false;
+        CHECK(reset(0));
+        batch.frameActive = true;
+        LogicalSurface = TileSurface;
+        tactical.Render_Tiles(RECT_NONE, RECT_NONE, true);
+        CHECK(blit() && AlphaBuffer->Fill(127) && Begin_Terrain_Frame(View, false));
+        smudge.ImageData = nullptr;
+        return true;
+    }
+
     bool Check_Removal()
     {
         // Four cells in a 2x2 footprint all draw the same anchored image.
@@ -447,6 +562,8 @@ int main(int argc, char** argv)
                 break;
             }
         }
+        image.record.IsHasExtraData = false;
+        if (ok) ok = fixture.Check_Retained(shape.file);
         smudge.ImageData = nullptr;
         if (!ok) break;
     }
@@ -466,6 +583,7 @@ int main(int argc, char** argv)
     DepthBuffer = nullptr;
     AlphaBuffer = nullptr;
     if (!ok) return 1;
-    std::printf("PASS terrain smudges: RLE/raw, full/dirty/cell/pan, 2x2 removal, depth, order, shroud and replay on %s.\n", argv[1]);
+    std::printf("PASS terrain smudges: RLE/raw, retained foreground removal, pan/reverse/clip, ring resets, "
+        "full/dirty/cell, 2x2 removal, depth, order, shroud and replay on %s.\n", argv[1]);
     return 0;
 }

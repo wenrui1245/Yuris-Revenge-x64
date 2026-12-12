@@ -6,6 +6,8 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/shroud_changes.h"
+#include "game/map_pack.h"
+#include <array>
 #include "game/ares_firestorm.h"
 #endif
 #include "rect.h"
@@ -1911,9 +1913,55 @@ int MapClass::Write_Binary_5(Pipe & pipe)
 	return(total);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool Read_Map_Pack(MapClass &map, Straw &input, int format)
+{
+    MapPack::Buffer packed;
+    std::array<unsigned char, 8192> chunk;
+    for (;;) {
+        const int got = input.Get(chunk.data(), int(chunk.size()));
+        if (got <= 0) break;
+        if (packed.Append(chunk.data(), got) != got) return false;
+    }
+    std::vector<std::uint8_t> raw;
+    if (!MapPack::Decode(packed.Bytes, format, raw)) return false;
+    if (format == 1) {
+        constexpr int cells = 128 * 128;
+        for (int i = 0; i < cells; ++i) {
+            auto &cell = map[Cell(i % 128, i / 128)];
+            // Version 1 stores the low tile word in three planar arrays.
+            auto tile = static_cast<IsometricTileType>((static_cast<unsigned>(ISOTILE_NONE) & 0xffff0000u) | MapPack::Word(raw, i * 2));
+            cell.ITType = IsometricTileTypeClass::Fixup_Tile_Type(tile);
+            cell.SubTile = raw[cells * 2 + i];
+            cell.Height = raw[cells * 3 + i];
+        }
+    } else {
+        const std::size_t width = format == 5 ? 11 : 10;
+        for (std::size_t at = 0; at < raw.size(); at += width) {
+            Cell where;
+            std::memcpy(&where, raw.data() + at, sizeof(where));
+            if (where == CELL_NONE) break;
+            auto &cell = map[where];
+            if (&cell == &InvalidCell) continue;
+            IsometricTileType tile;
+            std::memcpy(&tile, raw.data() + at + 4, sizeof(tile));
+            cell.ITType = IsometricTileTypeClass::Fixup_Tile_Type(tile);
+            cell.SubTile = raw[at + 8];
+            cell.Height = raw[at + 9];
+            if (format == 5) cell.IsIceGrowthAllowed = raw[at + 10] != 0;
+        }
+    }
+    new (&InvalidCell) CellClass;
+    return true;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0056B5A0
 bool MapClass::Read_Binary_1(Straw & straw)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Read_Map_Pack(*this, straw, 1);
+#else
 	LCWStraw decomp(LCWStraw::DECOMPRESS);
 	decomp.Get_From(&straw);
 
@@ -1950,11 +1998,15 @@ bool MapClass::Read_Binary_1(Straw & straw)
 
 	new (&InvalidCell) CellClass;
 	return(true);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0056B780
 bool MapClass::Read_Binary_2(Straw & straw)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Read_Map_Pack(*this, straw, 2);
+#else
 	LCWStraw decomp(LCWStraw::DECOMPRESS);
 	decomp.Get_From(&straw);
 
@@ -1978,11 +2030,15 @@ bool MapClass::Read_Binary_2(Straw & straw)
 	}
 	new (&InvalidCell) CellClass;
 	return(true);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0056B8A0
 bool MapClass::Read_Binary_3(Straw & straw)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Read_Map_Pack(*this, straw, 3);
+#else
 	Cell cell;
 	straw.Get(&cell, sizeof(cell));
 
@@ -2003,11 +2059,15 @@ bool MapClass::Read_Binary_3(Straw & straw)
 	}
 	new (&InvalidCell) CellClass;
 	return(true);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0056B9A0
 bool MapClass::Read_Binary_4(Straw & straw)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Read_Map_Pack(*this, straw, 4);
+#else
 	LZOStraw decomp(LZOStraw::DECOMPRESS);
 	decomp.Get_From(&straw);
 
@@ -2031,11 +2091,15 @@ bool MapClass::Read_Binary_4(Straw & straw)
 	}
 	new (&InvalidCell) CellClass;
 	return(true);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0056BAC0
 bool MapClass::Read_Binary_5(Straw & straw)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Read_Map_Pack(*this, straw, 5);
+#else
 	LZOStraw decomp(LZOStraw::DECOMPRESS);
 	decomp.Get_From(&straw);
 
@@ -2060,6 +2124,7 @@ bool MapClass::Read_Binary_5(Straw & straw)
 	}
 	new (&InvalidCell) CellClass;
 	return(true);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0056BBE0

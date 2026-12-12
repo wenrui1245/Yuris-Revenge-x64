@@ -86,6 +86,11 @@ target_link_libraries(yr_game_x64 PRIVATE yr_modern_core
     d3d11 dxgi d3dcompiler)
 
 if(BUILD_TESTING)
+    add_executable(yr_map_pack_check map_pack_check.cpp "${PROJECT_SOURCE_DIR}/src/map_pack.cpp")
+    target_compile_definitions(yr_map_pack_check PRIVATE YR_MODERN_BUILD)
+    target_link_libraries(yr_map_pack_check PRIVATE yr_modern_core)
+    target_compile_features(yr_map_pack_check PRIVATE cxx_std_20)
+    add_test(NAME yr_map_pack_check COMMAND yr_map_pack_check)
     foreach(check IN ITEMS light_grid ground_redraw anim_attachment team_production performance)
         add_executable(yr_${check}_check ${check}_check.cpp)
         target_compile_features(yr_${check}_check PRIVATE cxx_std_20)

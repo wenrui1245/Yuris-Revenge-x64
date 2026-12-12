@@ -6,6 +6,9 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/shroud_changes.h"
+#include "game/map_pack.h"
+#include "b64pipe.h"
+#include <stdexcept>
 #include <vector>
 #endif
 #include "rect.h"
@@ -2557,6 +2560,41 @@ void DisplayClass::Read_INI(CCINIClass & ini)
 	Session.Update_Progress(67);
 	Call_Back();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    class PackPipe final : public Pipe {
+    public:
+        MapPack::Buffer Buffer;
+        int Put(void const *source, int length) override { return Buffer.Append(source, length); }
+    };
+    // Each section is consumed only during map loading. Storage follows actual
+    // compressed size, is bounded independently of the current display mode,
+    // and is released before the next pack is read.
+    static char const *const packs[] = {"IsoMapPack", "IsoMapPack2", "IsoMapPack3", "IsoMapPack4", "IsoMapPack5"};
+    for (int format = 1; format <= 5; ++format) {
+        auto section = ini.Find_Section(packs[format - 1]);
+        if (!section) continue;
+        PackPipe output;
+        Base64Pipe decoder(Base64Pipe::DECODE);
+        decoder.Put_To(output);
+        for (auto entry = section->EntryList.First(); entry && entry->Is_Valid(); entry = entry->Next()) {
+            decoder.Put(entry->Value, int(strlen(entry->Value)));
+            if (output.Buffer.Failed) break;
+        }
+        decoder.End();
+        if (output.Buffer.Failed)
+            throw std::runtime_error(std::string("Invalid or oversized terrain data in ") + packs[format - 1]);
+        BufferStraw input(output.Buffer.Bytes.data(), int(output.Buffer.Bytes.size()));
+        bool valid = false;
+        switch (format) {
+        case 1: valid = Map.Read_Binary_1(input); break;
+        case 2: valid = Map.Read_Binary_2(input); break;
+        case 3: valid = Map.Read_Binary_3(input); break;
+        case 4: valid = Map.Read_Binary_4(input); break;
+        case 5: valid = Map.Read_Binary_5(input); break;
+        }
+        if (!valid) throw std::runtime_error(std::string("Malformed terrain records in ") + packs[format - 1]);
+    }
+#else
 	BSurface staging_buffer(640, 400, 2);
 
 	int size = (staging_buffer.Width * staging_buffer.BBP) * staging_buffer.Height;
@@ -2606,6 +2644,8 @@ void DisplayClass::Read_INI(CCINIClass & ini)
 	}
 	staging_buffer.Unlock();
 
+#endif
+
 	Session.Update_Progress(68);
 	Call_Back();
 
@@ -2654,6 +2694,22 @@ void DisplayClass::Write_INI(CCINIClass & ini)
 	static char const * const MAPPACK3 = "IsoMapPack3";
 	static char const * const MAPPACK4 = "IsoMapPack4";
 	static char const * const MAPPACK5 = "IsoMapPack5";
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    class PackPipe final : public Pipe {
+    public:
+        MapPack::Buffer Buffer;
+        int Put(void const *source, int length) override { return Buffer.Append(source, length); }
+    } output;
+    Map.Write_Binary_5(output);
+    if (output.Buffer.Failed || !MapPack::Validate(output.Buffer.Bytes, 5))
+        throw std::runtime_error("Unable to serialize complete IsoMapPack5 terrain");
+    ini.Clear(MAPPACK1);
+    ini.Clear(MAPPACK2);
+    ini.Clear(MAPPACK3);
+    ini.Clear(MAPPACK4);
+    ini.Clear(MAPPACK5);
+    ini.Put_UUBlock(MAPPACK5, output.Buffer.Bytes.data(), int(output.Buffer.Bytes.size()));
+#else
 	BufferPipe bpipe(AlternateSurface->Lock(), AlternateSurface->Get_Width() * AlternateSurface->Get_Height() * AlternateSurface->Bytes_Per_Pixel());
 	int len = Map.Write_Binary_5(bpipe);
 	ini.Clear(MAPPACK1);
@@ -2666,6 +2722,7 @@ void DisplayClass::Write_INI(CCINIClass & ini)
 		AlternateSurface->Unlock();
 	}
 	AlternateSurface->Unlock();
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004ADA30

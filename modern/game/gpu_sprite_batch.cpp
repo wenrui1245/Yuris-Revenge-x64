@@ -527,6 +527,7 @@ SidebarHudCopy sidebarCopy;
 // This replaces an existing CPU copy, never an additional pass over the frame.
 // Legacy clients can change arbitrary spans through borrowed pixel pointers.
 // Equal rows need neither a write nor a transfer. Trim changed rows in cache lines.
+template<bool terrain = false>
 void Replace_Span(unsigned short* dest, const unsigned short* src, unsigned count,
     unsigned x, unsigned y, ScenePlaneDamage& dirty, ScenePlanePatches& patches,
     ScenePlaneRect* content = nullptr)
@@ -539,6 +540,9 @@ void Replace_Span(unsigned short* dest, const unsigned short* src, unsigned coun
     while (dest[left] == src[left]) ++left;
     while (dest[count - 1] == src[count - 1]) --count;
     const auto replace = [&](unsigned end) {
+        if constexpr (terrain) {
+            if (surfaceWork) surfaceWork->blit.Add(end - left, 1);
+        }
         std::memcpy(dest + left, src + left, (end - left) * sizeof(*dest));
         patches.Add(dirty, {x + left, y, x + end, y + 1});
         if (content) content->Include({x + left, y, x + end, y + 1});
@@ -2968,6 +2972,7 @@ static bool Pan_Visible_Base(Surface* dest, const Rect& target, unsigned short* 
     return (move.planes & ScenePlaneScroll::Color) != 0;
 }
 
+template<bool terrain = false>
 static void Compare_Visible_Rows(unsigned short* out, int toPitch, const unsigned short* in, int fromPitch,
     const Rect& destRect, bool world)
 {
@@ -2988,8 +2993,9 @@ static void Compare_Visible_Rows(unsigned short* out, int toPitch, const unsigne
             if (packed) y += static_cast<int>(equal / destRect.Width);
             x = static_cast<int>(packed ? equal % destRect.Width : equal);
         }
-        Replace_Span(out + y * toPitch + x, in + y * fromPitch + x, destRect.Width - x,
-            destRect.X + x, destRect.Y + y, published.changes.color, published.colorPatches);
+        Replace_Span<terrain>(out + y * toPitch + x, in + y * fromPitch + x, destRect.Width - x,
+            destRect.X + x, destRect.Y + y, terrain ? batch.visible.damage : published.changes.color,
+            terrain ? batch.visible.patches : published.colorPatches);
     }
 }
 
@@ -3101,8 +3107,24 @@ bool SpriteCopyScope::Copy_Terrain_Base()
         base.deferred.copied = true;
         return true;
     }
-    if (base.Borrowed()) return !base.restore.Is_Valid() && !base.damage.right &&
-        base.Matches_Pixels(sourceRect, destRect.Top_Left());
+    if (base.Borrowed()) {
+        // Only the tile escaped. Its entire view must be checked once at
+        // this copy, even after Unlock. Record actual changes to the still
+        // private composite so publication need not verify the view again.
+        if (!base.restore.Is_Valid() && batch.visible.source == dest && Contains(batch.visible.area, destRect) &&
+            !pixelBorrows.Exposed(dest) && typeid(*source) == typeid(DSurface) && typeid(*dest) == typeid(DSurface)) {
+            const auto* in = static_cast<const unsigned short*>(source->Lock(sourceRect.Top_Left()));
+            if (!in) return false;
+            auto* out = static_cast<unsigned short*>(dest->Lock(destRect.Top_Left()));
+            if (out) {
+                Compare_Visible_Rows<true>(out, dest->Stride() / 2, in, source->Stride() / 2, destRect, true);
+                dest->Unlock();
+            }
+            source->Unlock();
+            return out != nullptr;
+        }
+        return !base.restore.Is_Valid() && !base.damage.right && base.Matches_Pixels(sourceRect, destRect.Top_Left());
+    }
     if (base.restore.Is_Valid()) {
         // Keep motion separate from paints made after the pan. A translated
         // visible snapshot already accounts for this one exact restore.

@@ -455,13 +455,32 @@ bool Check_Dense_Window(ID3D11Device& device, ID3D11DeviceContext& context)
 
     // A genuine pointer taken after several pans must expose the shifted
     // terrain immediately. It may write again after another copy and Unlock.
-    auto* escaped = static_cast<unsigned short*>(TileSurface->Lock({7, 24}));
+    auto* escaped = static_cast<unsigned short*>(TileSurface->Lock(view.Top_Left()));
     const int at = 24 * width + left + 7;
-    CHECK(escaped && *escaped == (expected[at] & 0xffffu) && TileSurface->Unlock());
+    const int sample = (24 - view.Y) * view.Width + 7;
+    CHECK(escaped && escaped[sample] == (expected[at] & 0xffffu) && TileSurface->Unlock());
     CHECK(frame(0) && frame(0));
-    *escaped = 0x1abc;
+    escaped[sample] = 0x1abc;
     expected[at] = 0xffff1abcu;
-    CHECK(frame(0) && CompositeSurface->Get_Pixel({7, 24}) == 0x1abc);
+    SurfaceWork borrowed;
+    surfaceWork = &borrowed;
+    const bool written = frame(0);
+    surfaceWork = nullptr;
+    CHECK(written && CompositeSurface->Get_Pixel({7, 24}) == 0x1abc);
+    CHECK(borrowed.visibleCopy.pixels == area + 1 && borrowed.blit.pixels == 1);
+    // The same alias can change both the first and last rows without a
+    // Lock call. The retained screen receives only those independent spans.
+    escaped[0] = 0x8321;
+    escaped[area - 1] = 0x3939;
+    expected[view.Y * width + left] = 0xffff8321u;
+    expected[(view.Y + view.Height) * width - 1] = 0xffff3939u;
+    borrowed = {};
+    surfaceWork = &borrowed;
+    const bool disjoint = frame(0);
+    surfaceWork = nullptr;
+    CHECK(disjoint && borrowed.visibleCopy.pixels == area + 2 && borrowed.blit.pixels == 2);
+    std::printf("PASS escaped tile: %u required checks + 2 published pixels, %zu restored.\n",
+        area, borrowed.blit.pixels);
     Clear_Batch();
     batch.frameActive = false;
     Shroud_Reset(alpha, false);

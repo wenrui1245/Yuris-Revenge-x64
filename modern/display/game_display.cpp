@@ -20,6 +20,7 @@ struct GameDisplay {
     Dx11Presenter presenter;
     HWND window = nullptr;
     HRESULT lastFailure = S_OK;
+    HRESULT lastCursorFailure = S_OK;
     bool presented = false;
 };
 
@@ -69,6 +70,12 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
             const bool changed = baseDirty.exchange(false, std::memory_order_relaxed);
             if (!Try_Present_Sprites(game.presenter, rgb565, changed, result)) {
                 result = game.presenter.Submit(rgb565);
+            }
+            if (result == S_OK) {
+                const HRESULT overlay = game.presenter.Draw_Cursor(Get_Game_Cursor(), logical);
+                if (overlay == DXGI_ERROR_DEVICE_REMOVED || overlay == DXGI_ERROR_DEVICE_RESET) result = overlay;
+                else if (FAILED(overlay) && overlay != game.lastCursorFailure) Trace_Startup("DX11 cursor failed", overlay);
+                game.lastCursorFailure = overlay;
             }
         });
         return read ? result : S_FALSE;
@@ -133,6 +140,7 @@ void Stop_Game_Display() noexcept
     display.presenter.Reset();
     display.window = nullptr;
     display.lastFailure = S_OK;
+    display.lastCursorFailure = S_OK;
     display.presented = false;
     framePending.store(false, std::memory_order_relaxed);
     baseDirty.store(true, std::memory_order_relaxed);
@@ -140,8 +148,14 @@ void Stop_Game_Display() noexcept
 
 void Request_Game_Present() noexcept
 {
-    // An ongoing stream of cursor updates must not starve child control paints.
     baseDirty.store(true, std::memory_order_relaxed);
+    Request_Cursor_Present();
+}
+
+void Request_Cursor_Present() noexcept
+{
+    // A cursor-only update leaves the retained scene intact. Coalesce moves
+    // until the next paint rather than competing with child control paints.
     framePending.store(true, std::memory_order_relaxed);
 }
 

@@ -2,6 +2,7 @@
 #include "dx11_presenter.h"
 
 #include "dx11_frame_renderer.h"
+#include "dx11_cursor.h"
 #include "dx11_sprite_raster.h"
 
 #include <dxgi1_6.h>
@@ -44,6 +45,7 @@ struct Dx11Presenter::State {
     ComPtr<IDXGISwapChain1> swapChain;
     ComPtr<ID3D11RenderTargetView> target;
     Dx11FrameRenderer renderer;
+    Dx11Cursor cursor;
     Dx11SpriteRaster spriteRaster;
     ID3D11ShaderResourceView* scene = nullptr;
     UINT sceneWidth = 0;
@@ -99,6 +101,8 @@ HRESULT Dx11Presenter::InitializeAdapter(HWND window, RECT client, IDXGIAdapter*
     HRESULT result = CreateDevice(selected, warp, next->device.GetAddressOf(), next->context.GetAddressOf());
     if (FAILED(result)) return result;
     result = next->renderer.Initialize(*next->device.Get());
+    if (FAILED(result)) return result;
+    result = next->cursor.Initialize(*next->device.Get());
     if (FAILED(result)) return result;
 
     ComPtr<IDXGIDevice> dxgiDevice;
@@ -179,6 +183,13 @@ HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene)
     state->sceneWidth = scene.width;
     state->sceneHeight = scene.height;
     return Redraw();
+}
+
+HRESULT Dx11Presenter::Draw_Cursor(const CursorView& cursor, SIZE logical)
+{
+    if (!state || !deferredPresent || !*deferredPresent || !state->target) return E_UNEXPECTED;
+    return state->cursor.Draw(*state->context.Get(), *state->target.Get(),
+        {static_cast<LONG>(state->bufferWidth), static_cast<LONG>(state->bufferHeight)}, logical, cursor);
 }
 
 bool Dx11Presenter::Retains_Sprite_Scene() const noexcept

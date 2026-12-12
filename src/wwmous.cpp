@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_X64_DX11)
 #include "display/game_cursor_clip.h"
+#include "display/game_display.h"
 #include "game/gpu_sprite_batch.h"
 #endif
 
@@ -116,6 +117,28 @@ bool Replace_Window_Surface(DSurface *surface)
 	return true;
 }
 
+static bool Has_Cursor_Overlay(const WWMouseClass* mouse)
+{
+	return mouse && mouse == _Mouse && mouse->Surface && mouse->Surface->Uses_Window_Presentation();
+}
+
+YR::Display::CursorView YR::Display::Get_Game_Cursor() noexcept
+{
+	// Read_Window_Frame owns the mouse mutex through the texture upload. Take
+	// this frame's hotspot and palette even when their storage was reused.
+	const auto* mouse = _Mouse;
+	if (!Has_Cursor_Overlay(mouse) || !MouseInFocus.load(std::memory_order_relaxed)
+		|| !mouse->Is_Captured() || mouse->Is_Hidden() || !mouse->Image
+		|| !MouseDrawer || MouseDrawer->Bytes_Per_Pixel() != 2) return {};
+
+	const int frame = mouse->ImageFrameIndex;
+	const Rect bounds = mouse->Image->GetFrameBounds(frame);
+	if (!bounds.Is_Valid() || mouse->Image->HasCompression(frame)) return {};
+	return {bounds.X + mouse->MouseX - mouse->MouseXHot, bounds.Y + mouse->MouseY - mouse->MouseYHot,
+		static_cast<unsigned>(bounds.Width), static_cast<unsigned>(bounds.Height),
+		mouse->Image->GetPixels(frame), static_cast<const unsigned short*>(MouseDrawer->Get_Translate_Table())};
+}
+
 bool Read_Window_Frame(const WindowPresentation::FrameConsumer& consume)
 {
 	const WindowPresentation::FrameMutex mouse(DAT_00B78168);
@@ -156,6 +179,9 @@ void __cdecl Start_Mouse_Thread(void)
 void Set_Mouse_Focus(bool focused)
 {
 	MouseInFocus.store(focused, std::memory_order_relaxed);
+#if defined(YR_X64_DX11)
+	YR::Display::Request_Cursor_Present();
+#endif
 }
 
 bool Stop_Mouse_Polling(void)
@@ -460,6 +486,10 @@ void WWMouseClass::Restore_Background(void)
 // FUNCTION: GAMEMD 0x007B90C0
 void WWMouseClass::Draw_Mouse(::Surface * surface, bool issidebarsurface)
 {
+#if defined(YR_X64_DX11)
+	// The presentation pass covers the playfield and the sidebar together.
+	if (Has_Cursor_Overlay(this)) return;
+#endif
 	BSurface * savesurface;
 	Rect * savedregion;
 	int xoffset;
@@ -508,6 +538,9 @@ void WWMouseClass::Draw_Mouse(::Surface * surface, bool issidebarsurface)
 // FUNCTION: GAMEMD 0x007B92D0
 void WWMouseClass::Erase_Mouse(::Surface * surface, bool issidebarsurface)
 {
+#if defined(YR_X64_DX11)
+	if (Has_Cursor_Overlay(this)) return;
+#endif
 	if (!Is_Hidden() && Is_Captured() && surface != 0 && surface != Surface && field_58 != 0 && field_6C != 0) {
 		BSurface * savesurface;
 		Rect savedregion;
@@ -561,6 +594,12 @@ void WWMouseClass::Raw_Draw_Mouse(DSurface * surface, int xoffset, int yoffset)
 // FUNCTION: GAMEMD 0x007B9530
 void WWMouseClass::Low_Show_Mouse(void)
 {
+#if defined(YR_X64_DX11)
+	if (Has_Cursor_Overlay(this)) {
+		YR::Display::Request_Cursor_Present();
+		return;
+	}
+#endif
 	Block_Mouse();
 	Save_Background();
 	Raw_Draw_Mouse(Surface, 0, 0);
@@ -570,6 +609,12 @@ void WWMouseClass::Low_Show_Mouse(void)
 // FUNCTION: GAMEMD 0x007B9690
 void WWMouseClass::Low_Hide_Mouse(void)
 {
+#if defined(YR_X64_DX11)
+	if (Has_Cursor_Overlay(this)) {
+		YR::Display::Request_Cursor_Present();
+		return;
+	}
+#endif
 	Block_Mouse();
 	Restore_Background();
 	Unblock_Mouse();
@@ -686,7 +731,17 @@ void WWMouseClass::Convert_Coordinate(int & x, int & y) const
 void WWMouseClass::Get_Bounded_Position(int & x, int & y) const
 {
 	POINT pt;
+#if defined(YR_X64_DX11)
+	// A desktop switch can temporarily make the screen point unavailable.
+	// MouseX/Y are already in logical coordinates.
+	if (!GetCursorPos(&pt)) {
+		x = MouseX;
+		y = MouseY;
+		return;
+	}
+#else
 	GetCursorPos(&pt);
+#endif
 	x = pt.x;
 	y = pt.y;
 	Convert_Coordinate(x, y);

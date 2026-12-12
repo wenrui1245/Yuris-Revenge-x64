@@ -22,6 +22,7 @@ struct Rgb565FrameView {
 };
 
 struct SpriteRasterInput;
+struct CursorView;
 
 enum class Dx11Driver {
     HardwareThenWarp,
@@ -49,6 +50,8 @@ public:
     // The source is native-endian RGB565, top down, and borrowed only for the call.
     HRESULT Submit(Rgb565FrameView frame);
     HRESULT Submit_Sprite_Scene(const SpriteRasterInput& scene);
+    // Overlay the borrowed cursor after a successful submission inside Draw_Then_Present.
+    HRESULT Draw_Cursor(const CursorView& cursor, SIZE logical);
     bool Retains_Sprite_Scene() const noexcept;
     // Submit/Redraw inside draw issue rendering commands. The swap-chain
     // Present runs after draw returns S_OK and has released its source.

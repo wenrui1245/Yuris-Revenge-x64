@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Run check_battlefield_anim.ps1 -Fixture game_cursor_check with the Release x64 game objects.
+#define INCLUDE_COM
+#include "always.h"
+#include "geometry.h"
+#include "_convert.h"
+#include "_rect.h"
+#include "_surface.h"
+#include "bsurface.h"
+#include "convert.h"
+#include "dsurface.h"
+#include "globals.h"
+#include "goptions.h"
+#include "wwmous.h"
+
+#include "../dx11_cursor.h"
+#include "../dx11_frame_renderer.h"
+#include "../game_display.h"
+#include "../window_presentation.h"
+#include "game/gpu_sprite_batch.cpp"
+
+extern HWND MainWindow;
+extern HANDLE DAT_00B78168;
+bool Replace_Window_Surface(DSurface* surface);
+
+namespace {
+using namespace YR::Display;
+using Microsoft::WRL::ComPtr;
+
+constexpr unsigned short Background = 0x634d;
+
+// Two uncompressed frames with different offsets within the SHP canvas.
+struct Frames {
+    SHPFile file{};
+    SHPFrame second{};
+    unsigned char firstPixels[12]{1, 0, 2, 255, 0, 2, 1, 0, 255, 2, 0, 1};
+    unsigned char nextPixels[6]{2, 255, 0, 1, 0, 2};
+
+    Frames()
+    {
+        file.Width = file.Height = 8;
+        file.Count = 2;
+        auto& first = file.Frames[0];
+        first.Left = 1;
+        first.Top = 2;
+        first.Width = 4;
+        first.Height = 3;
+        first.Flags = 1;
+        first.Offset = static_cast<int>(firstPixels - reinterpret_cast<unsigned char*>(&file));
+        second.Left = 2;
+        second.Top = 1;
+        second.Width = 3;
+        second.Height = 2;
+        second.Flags = 1;
+        second.Offset = static_cast<int>(nextPixels - reinterpret_cast<unsigned char*>(&file));
+    }
+};
+
+bool Replace(int width, int height)
+{
+    std::unique_ptr<DSurface> next(DSurface::Create_Memory_Surface(width, height));
+    if (!next || !next->Fill(Background) || !Replace_Window_Surface(next.get())) return false;
+    next.release(); // The game's VisibleSurface now owns it.
+    return true;
+}
+
+struct Fixture {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    Dx11FrameRenderer renderer;
+    Dx11Cursor cursor;
+
+    bool Draw(WWMouseClass& mouse, bool shown)
+    {
+        const SIZE size{VisibleSurface->Get_Width(), VisibleSurface->Get_Height()};
+        std::unique_ptr<DSurface> reference(DSurface::Create_Memory_Surface(size.cx, size.cy));
+        if (!reference || !reference->Fill(Background)) return false;
+        const Rect expected = shown ? mouse.Matching_Rect() : RECT_NONE;
+        if (shown) {
+            // Use the original CPU draw on a private reference surface, never the window surface.
+            const Rect saved = mouse.Rect1;
+            mouse.Rect1 = expected;
+            mouse.Raw_Draw_Mouse(reference.get(), 0, 0);
+            mouse.Rect1 = saved;
+        }
+
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = size.cx;
+        desc.Height = size.cy;
+        desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+        ComPtr<ID3D11Texture2D> output, staging;
+        ComPtr<ID3D11RenderTargetView> target;
+        if (FAILED(device->CreateTexture2D(&desc, nullptr, output.GetAddressOf())) ||
+            FAILED(device->CreateRenderTargetView(output.Get(), nullptr, target.GetAddressOf()))) return false;
+
+        bool drawn = false;
+        if (!Read_Window_Frame([&](const WindowPresentation::FrameView& frame) {
+                const auto image = Get_Game_Cursor();
+                if (frame.width != size.cx || frame.height != size.cy || bool(image.indices) != shown ||
+                    bool(image.palette) != shown || image.x != expected.X || image.y != expected.Y ||
+                    image.width != static_cast<unsigned>(expected.Width) ||
+                    image.height != static_cast<unsigned>(expected.Height)) return;
+                if (FAILED(renderer.Upload(*device.Get(), *context.Get(),
+                        {frame.pixels, desc.Width, desc.Height, frame.pitch}))) return;
+                drawn = renderer.Draw(*context.Get(), *target.Get(), desc.Width, desc.Height)
+                    && cursor.Draw(*context.Get(), *target.Get(), size, size, image) == S_OK;
+            }) || !drawn) return false;
+
+        desc.BindFlags = 0;
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()))) return false;
+        context->OMSetRenderTargets(0, nullptr, nullptr);
+        context->CopyResource(staging.Get(), output.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+        // Compare the entire tiny fixture, including pixels that must remain uncovered.
+        const auto* cpu = static_cast<const unsigned short*>(reference->Lock());
+        const auto* base = static_cast<const unsigned short*>(VisibleSurface->Lock());
+        bool matched = cpu && base;
+        bool visible = false;
+        for (int y = 0; matched && y < size.cy; ++y) {
+            const auto* row = reinterpret_cast<const unsigned*>(static_cast<const char*>(mapped.pData) + y * mapped.RowPitch);
+            for (int x = 0; x < size.cx; ++x) {
+                const unsigned pixel = cpu[y * (reference->Stride() / 2) + x];
+                const unsigned r = pixel >> 11, g = pixel >> 5 & 63, b = pixel & 31;
+                const unsigned color = 0xff000000u | ((r * 8 + r / 4) << 16) | ((g * 4 + g / 16) << 8) | (b * 8 + b / 4);
+                visible |= pixel != Background;
+                if (row[x] != color || base[y * (VisibleSurface->Stride() / 2) + x] != Background) {
+                    std::fprintf(stderr, "Cursor mismatch (%d,%d), CPU %08X GPU %08X\n", x, y, color, row[x]);
+                    matched = false;
+                    break;
+                }
+            }
+        }
+        if (cpu) reference->Unlock();
+        if (base) VisibleSurface->Unlock();
+        context->Unmap(staging.Get(), 0);
+        return matched && visible == shown;
+    }
+
+    bool Run()
+    {
+        if (!Replace(24, 18)) return false;
+        PaletteClass palette(RGBClass(0, 0, 0));
+        palette[1] = RGBClass(220, 70, 30);
+        palette[2] = RGBClass(20, 190, 110);
+        palette[255] = RGBClass(100, 10, 250);
+        ConvertClass drawer(palette, palette, *VisibleSurface, 1, false);
+        MouseDrawer = &drawer;
+        Frames frames;
+        const auto* shape = reinterpret_cast<const ShapeSet*>(&frames.file);
+        WWMouseClass mouse(static_cast<DSurface*>(VisibleSurface), MainWindow);
+        Set_Mouse_Focus(true);
+        mouse.Set_Cursor({3, 3}, shape, 0);
+        mouse.Capture_Mouse();
+        mouse.Update_Mouse_Position(12, 8, true);
+        if (!Draw(mouse, false)) return false;
+        mouse.Show_Mouse();
+        if (!Draw(mouse, true)) return false;
+        mouse.Update_Mouse_Position(1, 0, false);
+        if (!Draw(mouse, true)) return false;
+        mouse.Hide_Mouse();
+        mouse.Hide_Mouse();
+        mouse.Show_Mouse();
+        if (!Draw(mouse, false)) return false;
+        mouse.Show_Mouse();
+        mouse.Set_Cursor({2, 1}, shape, 1);
+        mouse.Update_Mouse_Position(23, 17, false);
+        if (!Draw(mouse, true)) return false;
+        Set_Mouse_Focus(false);
+        if (!Draw(mouse, false)) return false;
+        Set_Mouse_Focus(true);
+        mouse.Update_Mouse_Position(7, 5, false);
+        if (!Draw(mouse, true)) return false;
+        auto* colors = static_cast<unsigned short*>(const_cast<void*>(drawer.Get_Translate_Table()));
+        colors[1] = 0xffff;
+        frames.nextPixels[0] = 1;
+        if (!Draw(mouse, true)) return false;
+        frames.second.Flags |= 2; // Encoded rows cannot be uploaded as raw indices.
+        if (!Draw(mouse, false)) return false;
+        frames.second.Flags = 1;
+
+        if (!VisibleSurface->Lock()) return false;
+        const bool replacedWhileLocked = Replace(14, 10);
+        VisibleSurface->Unlock();
+        if (replacedWhileLocked || !Replace(14, 10) || mouse.Surface != VisibleSurface || !Draw(mouse, true)) return false;
+        mouse.Release_Mouse();
+        if (!Draw(mouse, false)) return false;
+        mouse.Capture_Mouse();
+        if (!Draw(mouse, true) || mouse.field_44 || mouse.field_58 || mouse.field_6C) return false;
+
+        // Even if old CPU background buffers still exist, neither the playfield
+        // nor the sidebar may stamp a second cursor or erase part of the frame.
+        std::unique_ptr<DSurface> playfield(DSurface::Create_Memory_Surface(14, 10));
+        std::unique_ptr<DSurface> sidebar(DSurface::Create_Memory_Surface(7, 10));
+        if (!playfield || !sidebar || !mouse.Validate_Copy_Buffer()) return false;
+        Options.IsSidebarOnRight = true;
+        TacticalRect = Rect(0, 0, 7, 10);
+        mouse.Rect1 = mouse.Rect2 = mouse.Matching_Rect();
+        mouse.Rect3 = mouse.Rect1 - Point2D(7, 0);
+        if (!playfield->Fill(Background) || !sidebar->Fill(Background) ||
+            !mouse.field_58->Fill(0) || !mouse.field_6C->Fill(0)) return false;
+        mouse.Erase_Mouse(playfield.get());
+        mouse.Erase_Mouse(sidebar.get(), true);
+        if (playfield->Get_Pixel({7, 5}) != Background || sidebar->Get_Pixel({0, 5}) != Background) return false;
+        mouse.Draw_Mouse(playfield.get());
+        mouse.Draw_Mouse(sidebar.get(), true);
+        if (playfield->Get_Pixel({7, 5}) != Background || sidebar->Get_Pixel({0, 5}) != Background) return false;
+        mouse.Release_Mouse();
+        MouseDrawer = nullptr;
+        return true;
+    }
+};
+} // namespace
+
+int main(int argc, char** argv)
+{
+    if (argc != 2 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
+    const bool warp = !std::strcmp(argv[1], "warp");
+    Fixture test;
+    if (FAILED(D3D11CreateDevice(nullptr, warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE,
+            nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, test.device.GetAddressOf(), nullptr, test.context.GetAddressOf())))
+        return warp ? 1 : 77;
+    if (FAILED(test.renderer.Initialize(*test.device.Get())) || FAILED(test.cursor.Initialize(*test.device.Get()))) return 1;
+    // No polling thread, foreground window, desktop movement or game resources.
+    MainWindow = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 24, 18, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    DAT_00B78168 = CreateMutexW(nullptr, FALSE, nullptr);
+    const bool ok = MainWindow && DAT_00B78168 && test.Run();
+    delete VisibleSurface;
+    VisibleSurface = nullptr;
+    if (DAT_00B78168) CloseHandle(DAT_00B78168);
+    DAT_00B78168 = nullptr;
+    if (MainWindow) DestroyWindow(MainWindow);
+    MainWindow = nullptr;
+    if (!ok) return 1;
+    std::printf("PASS: WWMouse CPU and %s cursor agree across movement, animation, clipping, focus and surface changes.\n", argv[1]);
+    return 0;
+}

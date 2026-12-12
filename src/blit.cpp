@@ -321,7 +321,7 @@ struct SharedRleInput {
 };
 
 static bool Shared_RLE_Input(Surface& dest, Surface const& source, Surface const* zshape,
-	Point2D origin, int width, int height, Point2D zpoint, int left, int top, SharedRleInput& input)
+	Point2D origin, int width, int height, Point2D zpoint, int left, int top, int sourceWidth, SharedRleInput& input)
 {
 	if (origin.X < 0 || origin.Y < 0 || width > dest.Get_Width() - origin.X
 		|| height > dest.Get_Height() - origin.Y) return false;
@@ -329,8 +329,14 @@ static bool Shared_RLE_Input(Surface& dest, Surface const& source, Surface const
 	const auto capacity = std::int64_t(dest.Get_Height()) * pitch;
 	if (&source == &dest) {
 		input.capacity = capacity;
-		input.area = origin.Y ? Rect(0, 0, dest.Get_Width(), origin.Y) : Rect(0, 0, origin.X, 1);
-		input.prefix = std::size_t(input.area.Width) * input.area.Height * 2;
+		// A standard SHP run consumes at most two bytes per pixel. Resolve
+		// one packed prefix, including skipped rows. Padded streams beyond
+		// it still take the bounded fallback, never another walk per row.
+		const auto rows = std::size_t(MAX(0, top)) + height;
+		const auto extent = rows * (2ull + 2ull * unsigned(sourceWidth));
+		const auto lines = (std::min)(std::size_t(dest.Get_Height()), (extent + pitch - 1) / pitch);
+		input.area = Rect(0, 0, dest.Get_Width(), int(lines));
+		input.prefix = lines * pitch;
 	}
 	if (zshape != &dest) return true;
 
@@ -341,19 +347,16 @@ static bool Shared_RLE_Input(Surface& dest, Surface const& source, Surface const
 	if (x < 0 || x >= dest.Get_Width() || y < 0 || y >= dest.Get_Height()) return false;
 	const auto begin = y * pitch + 2 * x;
 	const auto end = begin + std::int64_t(height - 1) * dest.Get_Width() + width;
-	const auto write = std::int64_t(origin.Y) * pitch + 2 * origin.X;
-	const auto writtenEnd = write + std::int64_t(height - 1) * pitch + 2LL * width;
 	if (end > capacity) return false;
 	const int last = int((end - 1) / pitch);
 	if (&source == &dest) {
-		// One resolution for both inputs. The extra Z rows do not extend
-		// the prefix that is safe for the variable-length SHP stream.
+		// Both read regions are resolved in the same access scope.
 		input.area = Rect(0, 0, dest.Get_Width(), MAX(input.area.Height, last + 1));
+		input.prefix = std::size_t(input.area.Height) * pitch;
 	} else {
 		input.area = last == y ? Rect(int(x), int(y), int((end - begin + 1) / 2), 1)
 			: Rect(0, int(y), dest.Get_Width(), last - int(y) + 1);
 	}
-	if (begin < writtenEnd && write < end) input.area = Rect(0, 0, 0, 0);
 	return true;
 }
 
@@ -495,7 +498,7 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 	const bool packed = sharedSurface && typeid(dest) == typeid(DSurface) && !dest.Is_Direct_Draw()
 		&& dest.Stride() > 0 && dest.Stride() == 2LL * dest.Get_Width();
 	if (packed && !Shared_RLE_Input(dest, source, zshape, origin, srect.Width,
-		MIN(srect.Height, drect.Height), zpoint, leftmargin, topmargin, shared)) return false;
+		MIN(srect.Height, drect.Height), zpoint, leftmargin, topmargin, scliprect.Width, shared)) return false;
 	const bool canCapture = DepthBuffer && AlphaBuffer
 		&& (zshape || srect.Width <= static_cast<int>(sizeof(_temp_buf)))
 		&& dest.Bytes_Per_Pixel() == sizeof(unsigned short) && YR::Display::Is_Sprite_Capture_Active(&dest)
@@ -676,8 +679,9 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 		sprite.zWrapIncrement = grad->WrapIncrement;
 		sprite.warpOffset = warp_offset;
 		const auto skipped = std::size_t(sprite.encoded - start);
-		const bool queued = &source == &dest
-			? skipped < shared.prefix && YR::Display::Try_Queue_Shared_RLE(sprite, shared.prefix - skipped)
+		const bool queued = sharedSurface
+			? (!shared.capacity || skipped < shared.prefix) && YR::Display::Try_Queue_Shared_RLE(
+				sprite, shared.capacity ? shared.prefix - skipped : 0, zshape == &dest)
 			: YR::Display::Try_Queue_Sprite(sprite);
 		if (queued) return finish(true);
 	}

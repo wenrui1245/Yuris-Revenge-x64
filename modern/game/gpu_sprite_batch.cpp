@@ -832,6 +832,37 @@ const std::uint8_t* Replay_Voxel(const OwnedVoxelProjection* voxel, VoxelPixels&
     return pixels.data() + voxel->y * Dx11VoxelRaster::Width + voxel->x;
 }
 
+template<class Token, class Opaque>
+void Decode_RLE(const SpriteRasterCommand& command, const SpriteRasterRow& row, Token token, Opaque opaque)
+{
+    unsigned cursor = 0;
+    int remaining = row.leadSkip;
+    while (remaining > 0) {
+        if (cursor == row.rleSize) return;
+        if (token(cursor++)) {
+            --remaining;
+        } else {
+            if (cursor == row.rleSize) return;
+            remaining -= token(cursor++);
+        }
+    }
+    // A leading run can overshoot the clip. Only target planes advance
+    // by the overshoot. A later pan must not restart the Z sequence.
+    const int cut = row.depthOffset != SpriteRasterRow::FlatDepth && !Is_Warp(command.mode)
+        ? int(row.firstColumn) : 0;
+    const int firstX = -remaining - cut;
+    for (int x = firstX; x < command.width && cursor < row.rleSize;) {
+        const unsigned index = token(cursor++);
+        if (!index) {
+            if (cursor == row.rleSize) break;
+            x += token(cursor++);
+            continue;
+        }
+        if (x >= 0) opaque(x, index, x - firstX);
+        ++x;
+    }
+}
+
 template<class DrawPixel>
 void Decode_Row(const SpriteRasterCommand& command, const SpriteRasterRow& row,
     const unsigned char* bytes, const std::uint8_t* voxelRow, DrawPixel drawPixel)
@@ -863,34 +894,38 @@ void Decode_Row(const SpriteRasterCommand& command, const SpriteRasterRow& row,
     }
 
     const auto* source = bytes + row.rleOffset;
-    const auto* end = source + row.rleSize;
     const auto* zShape = row.depthOffset == SpriteRasterRow::FlatDepth
         ? nullptr : reinterpret_cast<const signed char*>(bytes + row.depthOffset);
-    int remaining = row.leadSkip;
-    while (remaining > 0) {
-        if (source == end) return;
-        if (*source++) {
-            --remaining;
-        } else {
-            if (source == end) return;
-            remaining -= *source++;
-        }
+    Decode_RLE(command, row, [source](unsigned i) { return source[i]; }, [&](int x, unsigned index, int i) {
+        drawPixel(x, index, zShape ? row.baseZ - zShape[i] : row.baseZ);
+    });
+}
+
+template<class DrawPixel>
+void Decode_Scene_Row(const SpriteRasterCommand& command, const SpriteRasterRow& row,
+    const unsigned char* bytes, const std::uint8_t* voxelRow, int y, unsigned short* dest, int pitch,
+    DrawPixel drawPixel)
+{
+    if (!command.Ordered_RLE()) {
+        Decode_Row(command, row, bytes, voxelRow, drawPixel);
+        return;
     }
-    // A transparent run can overshoot the clip. The Z shape starts at the first
-    // token after the skip, while color, depth and alpha advance by the overshoot.
-    // A later terrain pan clips the already decoded row, including any
-    // overshoot. Its left cut must never restart the signed depth sequence.
-    const int firstX = -remaining - (zShape && !Is_Warp(command.mode) ? int(row.firstColumn) : 0);
-    for (int x = firstX; x < command.width && source < end;) {
-        const unsigned index = *source++;
-        if (!index) {
-            if (source == end) break;
-            x += *source++;
-            continue;
-        }
-        if (x >= 0) drawPixel(x, index, zShape ? row.baseZ - zShape[x - firstX] : row.baseZ);
-        ++x;
-    }
+    // The published copy can have a different pitch and origin. Only
+    // bytes inside the original write rectangle can depend on this draw.
+    const auto sample = [&](unsigned origin, unsigned offset, unsigned i) {
+        const unsigned relative = origin - SpriteRasterCommand::AliasOrigin + i;
+        const unsigned line = relative / command.voxelX;
+        const unsigned column = relative % command.voxelX;
+        if (line < unsigned(command.height) && column < unsigned(command.width * 2))
+            return reinterpret_cast<const unsigned char*>(dest + (int(line) - y) * pitch) + column;
+        return bytes + offset + i;
+    };
+    Decode_RLE(command, row, [&](unsigned i) { return *sample(row.pixelCount, row.rleOffset, i); },
+        [&](int x, unsigned index, int i) {
+            const auto* z = row.depthOffset == SpriteRasterRow::FlatDepth ? nullptr :
+                sample(command.voxelY + y * (command.voxelX / 2), row.depthOffset, i);
+            drawPixel(x, index, z ? row.baseZ - static_cast<signed char>(*z) : row.baseZ, z);
+        });
 }
 
 bool Is_Color_Mask(SceneRasterMode mode)
@@ -1191,14 +1226,17 @@ void Replay(const PendingDraw& pending)
         const auto* voxelRow = voxel ? voxel + Dx11VoxelRaster::Width * y : nullptr;
         const auto& row = batch.rows[command.firstRow + y];
         const unsigned distance = warp ? row.firstColumn : 0;
-        Decode_Row(command, row, bytes, voxelRow, [&](int x, unsigned index, int incoming) {
+        Decode_Scene_Row(command, row, bytes, voxelRow, y, dest, pending.pitch / 2,
+            [&](int x, unsigned index, int incoming, const unsigned char* sample = nullptr) {
             auto* z = depth ? Blit_Wrap_Z_Buffer(depth + x) : nullptr;
             if (z && !Passes_Depth(command.mode, incoming, *z)) return;
             const unsigned a = readsAlpha ? *Blit_Wrap_A_Buffer(alpha + x) : 0;
             if (warp && a >= 256) return;
             dest[x] = Resolve_Color(command, batch.tables, index, a, dest[x + distance]);
             if (copyPixels) copyPixels[stride * y + x] = dest[x];
-            if (command.depthWrite) *z = static_cast<unsigned short>(incoming);
+            // The blitter reads the signed sample again AFTER the color store.
+            if (command.depthWrite) *z = static_cast<unsigned short>(
+                sample ? row.baseZ - static_cast<signed char>(*sample) : incoming);
         });
     }
     if (copyPixels) copy->Unlock();
@@ -1307,14 +1345,16 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
             }
             const auto* voxelRow = voxel ? voxel + Dx11VoxelRaster::Width * y : nullptr;
             const unsigned distance = warp ? data.firstColumn : 0;
-            Decode_Row(command, data, bytes, voxelRow, [&](int x, unsigned index, int z) {
+            Decode_Scene_Row(command, data, bytes, voxelRow, y, dest, pitch,
+                [&](int x, unsigned index, int z, const unsigned char* sample = nullptr) {
                 auto& depth = published.depth[offset + x];
                 if ((!Is_Terrain(command.mode) || Has_Terrain_Depth(command.mode)) &&
                     !Passes_Depth(command.mode, z, depth)) return;
                 const unsigned a = published.alpha[offset + x];
                 if (checkAlpha && a >= 256) return;
                 dest[x] = Resolve_Color(command, published.tables, index, a, dest[x + distance]);
-                if (command.depthWrite) depth = static_cast<unsigned short>(z);
+                if (command.depthWrite) depth = static_cast<unsigned short>(
+                    sample ? data.baseZ - static_cast<signed char>(*sample) : z);
             });
         }
     }
@@ -2326,10 +2366,14 @@ static bool Clip_For_Pan(PendingDraw& pending, const Rect& source)
         !Is_Blend(draw.mode))) return false;
     const Rect kept = Intersect(Bounds(draw), source);
     if (!kept.Is_Valid()) return false;
+    // A discarded earlier write can supply an input to a retained pixel.
+    // Only a suffix of the ordered walk can be removed unconditionally.
+    if (draw.Ordered_RLE() && (kept.Y != draw.y || kept.X != draw.x ||
+        (kept.Width != draw.width && kept.Height > 1))) return false;
     const unsigned left = kept.X - draw.x;
     const unsigned top = kept.Y - draw.y;
     unsigned first = draw.firstRow + top;
-    if (kept.Width != draw.width) {
+    if (kept.Width != draw.width && !draw.Ordered_RLE()) {
         // Existing rows belong to the immutable published prefix. Only a
         // horizontal cut needs new spans. Visit each surviving row once to
         // intersect its TMP span or SHP run without decoding or copying pixels.
@@ -3190,13 +3234,29 @@ bool Try_Queue_Terrain_Extra(const TerrainDraw& draw, const Rect& bounds, int im
     return queued;
 }
 
+// Does a byte interval intersect a written span through this row? At
+// most the start row and the next row need testing, even across padding.
+static bool Hits_RLE_Write(std::ptrdiff_t start, unsigned bytes, int row, const SpriteDraw& draw)
+{
+    const auto width = 2 * draw.width;
+    if (start >= std::ptrdiff_t(row) * draw.pitch + width || start + bytes <= 0) return false;
+    if (start <= 0) return true;
+    const auto x = start % draw.pitch;
+    return x < width || x + bytes > draw.pitch;
+}
+
 template<bool shared>
-static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available)
+static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sharedDepth)
 {
     if (!draw.encoded || !Can_Queue(draw)) return false;
     BatchAppend append;
     try {
         auto* source = draw.encoded;
+        const bool sharedSource = available != 0;
+        const auto* target = reinterpret_cast<const unsigned char*>(draw.destPixels);
+        std::size_t tokens = 0;
+        unsigned depthOrigin = 0;
+        bool ordered = false;
         int baseZ = draw.baseZ;
         int zFraction = draw.zFraction;
         const bool warp = Is_Warp(draw.mode);
@@ -3209,21 +3269,47 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available)
                 continue;
             }
             if constexpr (shared) {
-                if (available < 2) return false;
+                if (sharedSource && available < 2) return false;
             }
             const unsigned length = source[0] | (static_cast<unsigned>(source[1]) << 8);
             if (length < 3) return false;
+            unsigned tokenOrigin = 0;
+            unsigned span = length - 2;
             if constexpr (shared) {
-                // Never read past the resolved prefix. BatchAppend rolls back
-                // earlier rows before the ordered in-place blit runs.
-                if (length > available) return false;
-                available -= length;
+                if (sharedSource) {
+                    if (length > available) return false;
+                    const auto start = source - target;
+                    // The native blitter reads the length AFTER writing this
+                    // row. A mutable jump cannot use precomputed row starts.
+                    if (row + 1 < draw.height && Hits_RLE_Write(start, 2, row, draw)) return false;
+                    if (Hits_RLE_Write(start + 2, span, row, draw)) {
+                        // The length locates the next row, not the end of
+                        // Blit. A rewritten transparent count can make Blit
+                        // consume extra tokens. Each nonempty SHP run costs
+                        // at most two bytes per skipped or drawn pixel.
+                        const auto limit = 2 * (std::size_t(draw.leadSkip) + draw.width);
+                        if (limit > available - 2 || limit > SpriteRasterCommand::OrderedByteLimit) return false;
+                        span = (std::max)(span, unsigned(limit));
+                        tokenOrigin = SpriteRasterCommand::AliasOrigin + unsigned(start + 2);
+                        ordered = true;
+                    }
+                    available -= length;
+                }
+                if (sharedDepth && !depthOrigin) {
+                    const auto start = reinterpret_cast<const unsigned char*>(draw.zShape) - target;
+                    if (Hits_RLE_Write(start + std::ptrdiff_t(row) * draw.zStride, draw.width, row, draw)) {
+                        depthOrigin = SpriteRasterCommand::AliasOrigin + unsigned(start);
+                        ordered = true;
+                    }
+                }
+                tokens += span;
+                if (ordered && tokens > SpriteRasterCommand::OrderedByteLimit) return false;
             }
-            const auto encodedOffset = Store_Bytes(source + 2, length - 2);
+            const auto encodedOffset = Store_Bytes(source + 2, span);
             const auto depthOffset = draw.zShape ? Store_Bytes(draw.zShape + row * draw.zStride, draw.width)
                                                 : SpriteRasterRow::FlatDepth;
-            batch.rows.push_back({encodedOffset, length - 2, depthOffset, baseZ, draw.leadSkip,
-                warp ? draw.warpOffset ^ (3u * (row & 1)) : 0u});
+            batch.rows.push_back({encodedOffset, span, depthOffset, baseZ, draw.leadSkip,
+                warp ? draw.warpOffset ^ (3u * (row & 1)) : 0u, tokenOrigin});
             source += length;
             if (!draw.zShape) Advance_Row_Depth(draw, baseZ, zFraction);
         }
@@ -3234,8 +3320,14 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available)
             else if (!Is_Unlit_Warp(draw.mode)) shade = Store_Table(draw.shadeTable, 256);
             palette = Store_Table(draw.palette, draw.paletteSize);
         }
-        const SpriteRasterCommand command{draw.x, draw.y, draw.width, draw.height, append.firstRow, shade, palette,
+        SpriteRasterCommand command{draw.x, draw.y, draw.width, draw.height, append.firstRow, shade, palette,
             draw.baseZ, draw.tint, draw.mode, draw.depthWrite ? 1u : 0u};
+        if constexpr (shared) {
+            if (ordered) {
+                command.voxelX = unsigned(draw.pitch);
+                command.voxelY = depthOrigin;
+            }
+        }
         batch.pending.push_back({command, draw.dest, draw.destPixels, draw.pitch,
             draw.depth, draw.depthStride, draw.alpha, draw.alphaStride});
         append.committed = true;
@@ -3247,12 +3339,16 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available)
 
 bool Try_Queue_Sprite(const SpriteDraw& draw)
 {
-    return Queue_Sprite<false>(draw, 0);
+    return Queue_Sprite<false>(draw, 0, false);
 }
 
-bool Try_Queue_Shared_RLE(const SpriteDraw& draw, std::size_t available)
+bool Try_Queue_Shared_RLE(const SpriteDraw& draw, std::size_t available, bool sharedDepth)
 {
-    return draw.mode != SceneRasterMode::IndexedSprite && Queue_Sprite<true>(draw, available);
+    constexpr int maxSide = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+    return draw.mode != SceneRasterMode::IndexedSprite && draw.pitch > 0 && draw.pitch <= 2 * maxSide
+        && draw.height <= maxSide && (available || sharedDepth)
+        && (!sharedDepth || (draw.zShape && draw.zStride * 2LL == draw.pitch))
+        && Queue_Sprite<true>(draw, available, sharedDepth);
 }
 
 static bool Can_Queue_Primitive(const Surface* dest)

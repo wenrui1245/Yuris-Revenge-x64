@@ -114,6 +114,22 @@ struct Fixture {
         return capture ? Try_Queue_Fill(*target, area, color) : target->Fill_Rect(area, color);
     }
 
+    bool Publish_Shared(std::size_t count)
+    {
+        SpriteCopyScope copy(visible.get(), Screen, target.get(), Screen);
+        if (!visible->Blit_From(Screen, *target, Screen)) return false;
+        copy.Commit();
+        return published.commands.size() == count;
+    }
+
+    bool Check_Shared(ID3D11Device& device, ID3D11DeviceContext& context, const RleFramePixels& expected)
+    {
+        RleFramePixels actual{};
+        return Readback(device, context, actual) && Compare(expected, actual)
+            && Read_CPU(*visible, actual, true) && Compare(expected, actual)
+            && Read_CPU(*target, actual) && Compare(expected, actual);
+    }
+
     bool Shared(ID3D11Device& device, ID3D11DeviceContext& context, const RLEBlitter& blitter,
         bool self, bool overlap)
     {
@@ -138,34 +154,41 @@ struct Fixture {
             // The write to the borrowed input must be observed immediately.
             if (!Fill({121, 21, 3, 1}, 0x7345, capture)
                 || !Fill(edit, self ? 0x000f : 0x807f, capture)) return false;
-            const auto rows = batch.rows.size();
-            const auto bytes = batch.bytes.size();
             Surface& from = self ? static_cast<Surface&>(*target) : source;
             Surface& shape = self ? static_cast<Surface&>(signedDepth) : *target;
             if (!RLE_Blit(*target, clip, dest, from, Shape, Shape, blitter,
                 IncomingDepth - depth.Get_Scroll_Delta(clip.Y), ZGRAD_GROUND, 1000, 0, &shape, zpoint)
                 || from.Is_Locked() || shape.Is_Locked() || target->Is_Locked()) return false;
-            if (capture && overlap && !Require(batch.pending.empty() && batch.rows.size() == rows &&
-                batch.bytes.size() == bytes, "overlap retained a partial RLE command")) return false;
-            if (capture && !overlap && !Require(batch.pending.size() == 2 &&
+            if (capture && !Require(batch.pending.size() == 2 &&
+                batch.pending.back().command.Ordered_RLE() == overlap &&
                 batch.pending.back().command.mode == SceneRasterMode::Blend50 &&
                 batch.pending.back().command.depthWrite, "shared RLE draw did not stay queued")) return false;
-            if (!overlap && !Fill(edit, 0xe0e0, capture)) return false;
+            if (!Fill(edit, 0xe0e0, capture)) return false;
             if (!capture) {
                 if (!Read_CPU(*target, expected)) return false;
                 continue;
             }
-            if (!overlap) {
-                {
-                    SpriteCopyScope copy(visible.get(), Screen, target.get(), Screen);
-                    if (!visible->Blit_From(Screen, *target, Screen)) return false;
-                    copy.Commit();
-                }
-                if (published.commands.size() != 3 || !Readback(device, context, actual)
-                    || !Compare(expected, actual) || !Read_CPU(*visible, actual, true)
-                    || !Compare(expected, actual)) return false;
+            if (!Publish_Shared(3)) return false;
+            if (overlap) {
+                // Negative control: replace just the live byte address with
+                // its captured value. The original CPU image must disagree.
+                auto& cmd = published.commands[1];
+                auto& field = self ? published.rows[cmd.firstRow + cmd.height - 1].pixelCount : cmd.voxelY;
+                const unsigned saved = field;
+                field = 0;
+                if (!Require(saved && Readback(device, context, actual) && actual != expected,
+                        "stale RLE snapshot passed the negative control")) return false;
+                field = saved;
+                ++cmd.voxelX;
+                if (!Require(!Readback(device, context, actual), "odd ordered RLE pitch accepted")) return false;
+                --cmd.voxelX;
+                auto& row = published.rows[cmd.firstRow];
+                const auto offset = row.rleOffset;
+                row.rleOffset = unsigned(published.bytes.size() * sizeof(unsigned)) - row.rleSize + 1;
+                if (!Require(!Readback(device, context, actual), "truncated ordered RLE accepted")) return false;
+                row.rleOffset = offset;
             }
-            if (!Read_CPU(*target, actual) || !Compare(expected, actual)) return false;
+            if (!Check_Shared(device, context, expected)) return false;
         }
         return true;
     }
@@ -177,7 +200,7 @@ struct Fixture {
         // transparent run carries three extra columns past the left edge.
         const Rect clip(62, 8, 15, 4);
         const Rect header(0, 0, 1, 1), sample(2, 1, 1, 1);
-        RleFramePixels expected{}, actual{};
+        RleFramePixels expected{};
         for (bool capture : {false, true}) {
             if (!Reset(false, Height)) return false;
             auto* data = static_cast<unsigned short*>(target->Lock());
@@ -204,17 +227,91 @@ struct Fixture {
                 if (!Read_CPU(*target, expected)) return false;
                 continue;
             }
-            {
-                SpriteCopyScope copy(visible.get(), Screen, target.get(), Screen);
-                if (!visible->Blit_From(Screen, *target, Screen)) return false;
-                copy.Commit();
-            }
-            if (published.commands.size() != (doubleAlias ? 4u : 3u)
-                || !Readback(device, context, actual) || !Compare(expected, actual)
-                || !Read_CPU(*visible, actual, true) || !Compare(expected, actual)
-                || !Read_CPU(*target, actual) || !Compare(expected, actual)) return false;
+            if (!Publish_Shared(doubleAlias ? 4u : 3u) || !Check_Shared(device, context, expected)) return false;
         }
         return true;
+    }
+
+    bool Ordered(ID3D11Device& device, ID3D11DeviceContext& context, const RLEBlitter& blitter)
+    {
+        // The very first color store changes both the two final indices
+        // and the Z byte read again by a writing blitter. Later rows borrow
+        // bytes from the preceding output at half the RGB565 row stride.
+        const Rect dest(59, 0, ShapeWidth, ShapeHeight);
+        RleFramePixels expected{};
+        for (bool capture : {false, true}) {
+            if (!Reset(false, Height)) return false;
+            auto* data = target->Lock();
+            if (!data) return false;
+            std::memcpy(data, encoded.data(), sizeof(encoded));
+            target->Unlock();
+            depth.Set(depth.Get_Buffer_Offset(dest.Top_Left()), 1, 0xffff);
+            batch.frameActive = capture;
+            const SpriteBatchScope scope(target.get());
+            if (!RLE_Blit(*target, Screen, dest, *target, Shape, Shape, blitter,
+                    IncomingDepth - depth.Get_Scroll_Delta(0), ZGRAD_GROUND, 1000, 0, target.get(), dest.Top_Left())
+                || target->Is_Locked()) return false;
+            if (!capture) {
+                if (!Read_CPU(*target, expected)) return false;
+                continue;
+            }
+            if (batch.pending.size() != 1 || !batch.pending.front().command.Ordered_RLE()) return false;
+            if (!Publish_Shared(1) || !Check_Shared(device, context, expected)) return false;
+        }
+        return true;
+    }
+
+    bool Changed_Run(ID3D11Device& device, ID3D11DeviceContext& context)
+    {
+        // The first store shortens [0,3] to [0,1]. The next two opaque
+        // indices include byte 6, beyond the original five-byte row.
+        const Rect shape(0, 0, 4, 1);
+        std::array<unsigned short, 512> colors{};
+        colors[1] = colors[257] = 0x0301;
+        colors[3] = colors[259] = 0x4567;
+        colors[5] = colors[261] = 0x8055;
+        RLEBlitTransXlatAlphaZReadWrite<unsigned short> body(colors.data(), 2);
+        RleFramePixels expected{};
+        for (bool capture : {false, true}) {
+            if (!Reset(false, Height) || !depth.Fill(0xffff)) return false;
+            auto* data = target->Lock();
+            if (!data) return false;
+            const unsigned char stream[]{5, 0, 1, 0, 3, 0, 5};
+            std::memcpy(data, stream, sizeof(stream));
+            target->Unlock();
+            batch.frameActive = capture;
+            const SpriteBatchScope scope(target.get());
+            if (!RLE_Blit(*target, Screen, {2, 0, 4, 1}, *target, shape, shape, body,
+                    IncomingDepth - depth.Get_Scroll_Delta(0), ZGRAD_GROUND, 1000, 0, nullptr, {0, 0})) return false;
+            if (!capture) {
+                if (!Read_CPU(*target, expected) || (expected[5] & 0xffff) != 0x8055) return false;
+                continue;
+            }
+            if (!Publish_Shared(1) || !published.commands.front().Ordered_RLE()
+                || !Check_Shared(device, context, expected)) return false;
+        }
+        return true;
+    }
+
+    bool Mutable_Header(const RLEBlitter& shadow)
+    {
+        if (!Reset(false, Height) || !depth.Fill(0xffff)) return false;
+        auto* data = static_cast<unsigned char*>(target->Lock());
+        if (!data) return false;
+        std::memcpy(data, encoded.data(), sizeof(encoded));
+        data[42] = 0;
+        data[43] = 1;
+        target->Unlock();
+        // First pixel halves the second length word (20 -> 10). Row two
+        // must therefore read opaque byte 32, not transparent byte 42.
+        batch.frameActive = true;
+        const SpriteBatchScope scope(target.get());
+        const Rect size(0, 0, 1, 3);
+        if (!RLE_Blit(*target, Screen, {10, 0, 1, 3}, *target, size, size, shadow,
+                IncomingDepth - depth.Get_Scroll_Delta(0), ZGRAD_GROUND, 1000, 0, &signedDepth, {0, 0})
+            || target->Is_Locked() || signedDepth.Is_Locked() || batch.capturing
+            || !batch.pending.empty() || !batch.rows.empty() || !batch.bytes.empty()) return false;
+        return *reinterpret_cast<const unsigned short*>(depth.Get_Buffer_Offset({10, 2})) != 0xffff;
     }
 
     bool Invalid_Shared(const RLEBlitter& blitter)
@@ -382,7 +479,7 @@ struct Fixture {
         return true;
     }
 
-    bool Pan(ID3D11Device& device, ID3D11DeviceContext& context, const RLEBlitter& blitter)
+    bool Pan(ID3D11Device& device, ID3D11DeviceContext& context, const RLEBlitter& blitter, bool shared = false)
     {
         constexpr unsigned background = 0x3186;
         std::unique_ptr<DSurface> other(DSurface::Create_Memory_Surface(Width, Height));
@@ -393,6 +490,12 @@ struct Fixture {
             if (!Reset(false, Height) || !target->Fill(background) || !depth.Fill(0xffff)) return false;
             batch.frameActive = capture;
             const SpriteBatchScope scope(target.get());
+            if (shared) {
+                const Rect clip(0, Height - 5, Width, 5);
+                return RLE_Blit(*target, clip, LeftClipped, source, Shape, Shape, blitter,
+                    IncomingDepth - depth.Get_Scroll_Delta(clip.Y), ZGRAD_GROUND, 1000, 0,
+                    target.get(), {1, clip.Y - 1});
+            }
             return Draw_Warp(blitter, Screen, LeftClipped, true);
         };
         const auto copy = [](Surface* to, Surface* from) {
@@ -406,6 +509,28 @@ struct Fixture {
             || !copy(CompositeSurface, TileSurface) || !copy(VisibleSurface, CompositeSurface)
             || published.commands.size() != 1) return false;
         const auto bytes = batch.bytes.size();
+        if (shared) {
+            // A bottom cut simply stops the walk. The following left cut
+            // would lose writes used by the surviving Z samples.
+            if (!published.commands.front().Ordered_RLE() || Begin_Terrain_Frame(Screen, false)
+                || !Pan_Terrain_Frame({0, 1, Width, Height - 1}, {0, 0, Width, Height - 1})) return false;
+            depth.Pan(0, -1, 0xffff);
+            alpha.Pan(0, -1, 127);
+            auto* previous = CompositeSurface;
+            CompositeSurface = static_cast<DSurface*>(TileSurface);
+            TileSurface = previous;
+            std::memmove(expected.data() + Width, expected.data(), (Height - 1) * Width * sizeof(unsigned));
+            if (batch.pending.size() != 1 || batch.bytes.size() != bytes || batch.pending.front().command.height != 4
+                || !copy(CompositeSurface, TileSurface) || !copy(VisibleSurface, CompositeSurface)
+                || published.commands.size() != 1 || !Readback(device, context, actual) || !Compare(expected, actual)
+                || !Read_CPU(*visible, actual, true) || !Compare(expected, actual)
+                || Begin_Terrain_Frame(Screen, false)
+                || !Pan_Terrain_Frame({0, 0, Width - 4, Height}, {4, 0, Width - 4, Height})
+                || !batch.pending.empty() || !Read_CPU(*TileSurface, actual) || !Compare(expected, actual)) return false;
+            TileSurface = nullptr;
+            CompositeSurface = target.get();
+            return true;
+        }
         // Original skip of two overshoots by three. Cut inside that remainder,
         // then inside a second transparent run, then through opaque pixels.
         unsigned cut = 0;
@@ -521,9 +646,20 @@ int main(int argc, char** argv)
 
     RLEBlitTransXlatAlphaZReadWrite<unsigned short> body(palette.data(), 2);
     RLEBlitTransDarkenZReadWrite<unsigned short> shadow(HalfMask);
+    for (const RLEBlitter* test : std::array<const RLEBlitter*, 6>{
+             &body, &shadow, &lit25, &unlit75, &blend50, &write50}) {
+        if (!Require(fixture.Ordered(*device.Get(), *context.Get(), *test),
+                "ordered dual RLE input failed")) return 1;
+    }
+    if (!Require(fixture.Mutable_Header(shadow), "mutable RLE header rollback failed")) return 1;
+    if (!Require(fixture.Changed_Run(*device.Get(), *context.Get()), "mutable RLE run failed")) return 1;
     for (const RLEBlitter* test : std::array<const RLEBlitter*, 4>{&body, &shadow, &blend25, &write50}) {
         Fixture pan;
         if (!Require(pan.Pan(*device.Get(), *context.Get(), *test), "signed RLE terrain pan failed")) return 1;
+    }
+    {
+        Fixture pan;
+        if (!Require(pan.Pan(*device.Get(), *context.Get(), write50, true), "ordered RLE terrain pan failed")) return 1;
     }
 
     ComPtr<ID3D11InfoQueue> debug;
@@ -542,7 +678,8 @@ int main(int argc, char** argv)
         }
     }
     std::printf("PASS: six RLE Warp and four unlit blends, native GPU, both replays, signed terrain pans, "
-        "shared top skip, double alias, overlap rollback, bounds, lock failures and cropped phases (%s, debug %s).\n",
+        "shared top skip, ordered aliases, stale-input controls, mutable header rollback, bounds, "
+        "lock failures and cropped phases (%s, debug %s).\n",
         argv[1], debug ? "on" : "unavailable");
     return 0;
 }

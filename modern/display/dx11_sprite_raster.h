@@ -105,9 +105,15 @@ struct SpriteRasterCommand {
     SceneRasterMode mode = SceneRasterMode::LitSprite;
     unsigned depthWrite = 1; // Depth-tested sprites can leave the depth plane unchanged.
     unsigned voxelSlot = NoVoxel;
+    // Without a voxel, ordered RLE reuses X for the original byte pitch
+    // and Y for the first Z sample relative to the draw's top left.
+    // Bias keeps zero available for inputs entirely in the byte snapshot.
+    static constexpr unsigned AliasOrigin = 0x80000000u;
+    static constexpr unsigned OrderedByteLimit = 65536; // Bound the dependent walk in one dispatch.
     unsigned voxelX = 0;
     unsigned voxelY = 0;
 
+    bool Ordered_RLE() const { return voxelSlot == NoVoxel && voxelX != 0; }
     bool Unlit() const { return Is_Unlit_Warp(mode) || (Is_Blend(mode) && shadeOffset == NoShade); }
 };
 
@@ -143,7 +149,7 @@ struct SpriteRasterRow {
     int baseZ = 0; // Absolute row depth when depthOffset is FlatDepth.
     int leadSkip = 0; // Source pixels clipped from the left, or first glyph bit within a byte.
     unsigned firstColumn = 0; // TMP span start, Warp distance, or left pan cut for signed-Z RLE.
-    unsigned pixelCount = 0; // Also the raw index count for uncompressed shadow/blend rows.
+    unsigned pixelCount = 0; // TMP or raw index count, or biased first token address for ordered RLE.
 };
 
 // MaskedLine shares one slope row across all blocks (firstColumn = minor,

@@ -268,6 +268,12 @@ bool Check_Publication(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
     if (ok && !replayed) std::fprintf(stderr, "Partial copy=%d, no deferred=%d, source=%04x, dest=%04x, expected=%04x.\n",
         partialCopy, noDeferred, sourceColor, destColor, ui.Convert_Pixel(1));
     ok = replayed;
+    // Resolving a partial HUD replacement cannot require replaying the
+    // independent world glyph. The visible HUD must now be in the base.
+    if (ok && (published.commands.size() != 1 || !compare())) {
+        std::fprintf(stderr, "Sidebar replacement consumed or damaged the tactical scene.\n");
+        ok = false;
+    }
 
     // A visible CPU read after publication must apply a non-idempotent
     // overlay exactly once, including the source replay on hide.

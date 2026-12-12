@@ -1026,7 +1026,10 @@ bool Replay_Sidebar_Hud(const SidebarHudPass& pass, const Surface& surface, cons
 
 void Trim_Published_Hud()
 {
-    if (published.hudStart < published.commands.size()) published.commands.resize(published.hudStart);
+    if (published.hudStart < published.commands.size()) {
+        published.commands.resize(published.hudStart);
+        published.uploaded = false;
+    }
 }
 
 template<class Row>
@@ -1158,6 +1161,24 @@ void Materialize_Published(const Surface* surface, const Coverage<Row>* region, 
                 unsigned(r.x + r.width), unsigned(r.y + r.height)});
         } else {
             published.changes.color = {0, 0, published.width, published.height};
+        }
+    }
+    if (region && published.worldCopy.Is_Valid() && !Overlaps(*region, Rect_Coverage(published.worldCopy))) {
+        // The published HUD is an independent suffix with its own immutable
+        // source. A partial sidebar write only needs that suffix in the base.
+        if (published.commands.size() <= published.hudStart) return;
+        if (sidebarCopy.target == surface && !sidebarCopy.pending && sidebarCopy.pass &&
+            !sidebarCopy.Bounds().Is_Overlapping(published.worldCopy)) {
+            if (!Hits_Hud(region, sidebarCopy.Bounds())) return;
+            const auto commands = published.commands.size() - published.hudStart;
+            Materialize_Sidebar_Copy();
+            if (!sidebarCopy.pass) {
+                const auto& r = region->bounds;
+                const GpuReplayAccess access{caller, r.x, r.y, r.width, r.height};
+                Trace_Gpu_Path("replay_sidebar", "region", commands, 0, 0, &access);
+                return;
+            }
+            // A failed HUD lock still needs the ordered full replay below.
         }
     }
     if (region && std::none_of(published.commands.begin(), published.commands.end(), [&](const auto& command) {
@@ -1859,9 +1880,11 @@ bool Try_Copy_Sidebar_Base(Surface& dest, const Rect& destRect, const Surface& s
     // entire destination. Only this opaque copy can replace that conservative
     // invalidation with the actual changed spans. Retain earlier damage.
     const auto prior = published.changes.color;
+    const bool hadHud = sidebarCopy.target == &dest && sidebarCopy.pass;
     published.changes.color.patches = nullptr; // Keep existing buckets intact during conservative invalidation.
     SpriteAccessScope access(&dest, destRect, &source, &sourceRect);
-    published.changes.color = prior;
+    // Resolving the old HUD can also write outside this copy's rectangle.
+    if (!hadHud || sidebarCopy.pass) published.changes.color = prior;
     return Copy_Visible_Rows(&dest, destRect, &source, sourceRect);
 }
 

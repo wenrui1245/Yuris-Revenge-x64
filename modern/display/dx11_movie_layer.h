@@ -162,18 +162,22 @@ public:
         return true;
     }
 
-    bool Draw(ID3D11DeviceContext& context, SIZE client, SIZE logical, const RECT (&cover)[2]) const
+    bool Draw(ID3D11DeviceContext& context, SIZE client, SIZE logical, const RECT (&cover)[2],
+        POINT shift = {}, const RECT* clip = nullptr) const
     {
         const RECT viewport = WindowPresentation::Fit_Viewport(client, logical);
         if (!ready || IsRectEmpty(&viewport)) return false;
         const SIZE extent{viewport.right - viewport.left, viewport.bottom - viewport.top};
-        const LONG left = viewport.left + Edge(position.x, extent.cx, logical.cx);
-        const LONG top = viewport.top + Edge(position.y, extent.cy, logical.cy);
-        const LONG right = viewport.left + Edge(position.x + size.cx, extent.cx, logical.cx);
-        const LONG bottom = viewport.top + Edge(position.y + size.cy, extent.cy, logical.cy);
+        const POINT origin{position.x + shift.x, position.y + shift.y};
+        RECT image{origin.x, origin.y, origin.x + size.cx, origin.y + size.cy};
+        if (clip && !IntersectRect(&image, &image, clip)) return false;
+        const LONG left = viewport.left + Edge(image.left, extent.cx, logical.cx);
+        const LONG top = viewport.top + Edge(image.top, extent.cy, logical.cy);
+        const LONG right = viewport.left + Edge(image.right, extent.cx, logical.cx);
+        const LONG bottom = viewport.top + Edge(image.bottom, extent.cy, logical.cy);
         if (left >= right || top >= bottom) return false;
         const D3D11_VIEWPORT area{float(left), float(top), float(right - left), float(bottom - top), 0, 1};
-        const Geometry data{logical, {viewport.left, viewport.top}, extent, position,
+        const Geometry data{logical, {viewport.left, viewport.top}, extent, origin,
             {cover[0], cover[1]}, UINT(fullRange), {}, caption};
         context.UpdateSubresource(geometry.Get(), 0, nullptr, &data, 0, 0);
         ID3D11ShaderResourceView* sources[]{views[0].Get(), views[1].Get(), views[2].Get(), subtitleView.Get()};

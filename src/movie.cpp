@@ -27,6 +27,9 @@
 #include "msglist.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "subtitle.h"
+#if defined(YR_X64_DX11)
+#include "display/game_movie.h"
+#endif
 #endif
 #include <math.h>
 #include "geometry.h"
@@ -259,6 +262,9 @@ void __fastcall Play_Ingame_Movie(VQType vq, bool loop)
 // FUNCTION: GAMEMD 0x005BF450
 void Stop_Ingame_Movie(void)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::Clear_Radar_Movie();
+#endif
 	for (int i = 0; i < IngameVQ.Count(); i++) {
 		if (IngameVQ[i] != NULL) {
 			delete IngameVQ[i];

@@ -18,6 +18,9 @@
 #include "color.hh"
 #include <math.h>
 #include "bitfont.h"
+#if defined(YR_X64_DX11)
+#include "display/game_movie.h"
+#endif
 
 CCToolTip * ToolTips;
 
@@ -211,6 +214,11 @@ void CCToolTip::Draw(ToolTipText const * text)
 		bounds.Bottom = bounds.Top + height;
 		int color = DSurface::Build_Hicolor_Pixel(DAT_00B0FA1C);
 		drawrect.Set(bounds.Left, bounds.Top, width, height);
+#if defined(YR_X64_DX11)
+		if (surface == SidebarSurface) {
+			YR::Display::Cover_Radar_Movie(drawrect.X, drawrect.Y, drawrect.Width, drawrect.Height);
+		}
+#endif
 		surface->Fill_Rect(drawrect, TBLACK);
 		surface->Draw_Rect(drawrect, color);
 		font->SetClipMode(true);

@@ -30,6 +30,13 @@ bool Try_Upload_Fullscreen_Movie(BinkInfo* movie, int x, int y);
 void Discard_Fullscreen_Frame(BinkInfo* movie) noexcept;
 void Unregister_Movie(BinkInfo* movie) noexcept;
 
+// Sidebar coordinates until the corresponding sidebar copy succeeds.
+bool Try_Upload_Radar_Movie(BinkInfo* movie, int x, int y);
+void Begin_Radar_Movie(bool playing) noexcept;
+void Cover_Radar_Movie(int x, int y, int width, int height) noexcept;
+void Copy_Radar_Movie(int x, int y, int width, int height, int dx, int dy) noexcept;
+void Clear_Radar_Movie() noexcept;
+
 // Called outside the surface locks after device loss. Reuse the decoded
 // image, including the player's RGB565 fallback, without advancing playback.
 bool Repaint_Fullscreen_Frame(BinkInfo* movie, BinkHandle* player, int x, int y);

@@ -23,6 +23,7 @@
 extern "C" {
 #include <libavutil/cpu.h>
 }
+#include <vector>
 
 extern const char Keys[];
 
@@ -48,7 +49,8 @@ unsigned Bgra(unsigned color)
 
 // Capture the real swap-chain target inside the frame callback, before flip-discard.
 // swscale is called only here, after checking the player left the RGB565 base alone.
-void Compare(BinkHandle& player, SIZE client, unsigned short backdrop, bool software = false)
+template<class Expected>
+void Compare_Pixels(SIZE client, unsigned short backdrop, bool checkBase, Expected expectedPixel)
 {
     ID3D11Device* device;
     ID3D11DeviceContext* context;
@@ -56,7 +58,7 @@ void Compare(BinkHandle& player, SIZE client, unsigned short backdrop, bool soft
     ComPtr<ID3D11Texture2D> staging;
     const auto logical = Present_Game_Frame(&display, MainWindow, client, [&](const auto& consume) {
         return Read_Window_Frame([&](const WindowPresentation::FrameView& frame) {
-            for (int y = 0; !software && y < frame.height; ++y) {
+            for (int y = 0; checkBase && y < frame.height; ++y) {
                 const auto* row = frame.pixels + y * (frame.pitch / 2);
                 for (int x = 0; x < frame.width; ++x) Check(row[x] == backdrop, "CPU backdrop changed");
             }
@@ -79,11 +81,7 @@ void Compare(BinkHandle& player, SIZE client, unsigned short backdrop, bool soft
             context->CopyResource(staging.Get(), target.Get());
         });
     });
-    Check(logical.cx == VisibleSurface->Get_Width() && logical.cy == VisibleSurface->Get_Height()
-        && display.fullscreen.active == !software && (software || display.fullscreen.traced), "present movie");
-    int pitch = 0;
-    const auto* rgb = LegacyBink::Frame_Pixels(player.Bink, LegacyBink::rgb565, pitch);
-    Check(rgb != nullptr, "software reference");
+    Check(logical.cx == VisibleSurface->Get_Width() && logical.cy == VisibleSurface->Get_Height(), "present movie");
     const auto viewport = WindowPresentation::Fit_Viewport(client, logical);
     D3D11_MAPPED_SUBRESOURCE mapped{};
     Check(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "readback");
@@ -92,9 +90,29 @@ void Compare(BinkHandle& player, SIZE client, unsigned short backdrop, bool soft
             + y * mapped.RowPitch);
         for (LONG x = 0; x < client.cx; ++x) {
             const auto point = WindowPresentation::Map_Viewport_Point(viewport, logical, {x, y});
-            const auto sx = point.logical.x - player.DestRect.X, sy = point.logical.y - player.DestRect.Y;
-            unsigned expected = point.inside ? backdrop : 0;
-            if (point.inside && sx >= 0 && sy >= 0 && sx < player.Bink->Width && sy < player.Bink->Height) {
+            const unsigned expected = point.inside ? expectedPixel(point.logical) : 0;
+            if (row[x] != Bgra(expected)) {
+                std::fprintf(stderr, "%ldx%ld at (%ld,%ld) got %08X expected %08X\n",
+                    client.cx, client.cy, x, y, row[x], Bgra(expected));
+                std::exit(1);
+            }
+        }
+    }
+    context->Unmap(staging.Get(), 0);
+}
+
+void Compare(BinkHandle& player, SIZE client, unsigned short backdrop, bool software = false)
+{
+    int pitch = 0;
+    const unsigned char* rgb = nullptr;
+    Compare_Pixels(client, backdrop, !software, [&](POINT p) {
+            if (!rgb) {
+                rgb = LegacyBink::Frame_Pixels(player.Bink, LegacyBink::rgb565, pitch);
+                Check(rgb != nullptr, "software reference");
+            }
+            const auto sx = p.x - player.DestRect.X, sy = p.y - player.DestRect.Y;
+            unsigned expected = backdrop;
+            if (sx >= 0 && sy >= 0 && sx < player.Bink->Width && sy < player.Bink->Height) {
                 expected = reinterpret_cast<const unsigned short*>(rgb + sy * pitch)[sx];
                 if (const auto* subs = player.Subtitles; subs && subs->SubSurface && !subs->Callback) {
                     const auto& area = subs->CaptionRect;
@@ -105,14 +123,9 @@ void Compare(BinkHandle& player, SIZE client, unsigned short backdrop, bool soft
                     }
                 }
             }
-            if (row[x] != Bgra(expected)) {
-                std::fprintf(stderr, "%ldx%ld at (%ld,%ld) got %08X expected %08X\n",
-                    client.cx, client.cy, x, y, row[x], Bgra(expected));
-                std::exit(1);
-            }
-        }
-    }
-    context->Unmap(staging.Get(), 0);
+            return expected;
+    });
+    Check(display.fullscreen.active == !software && (software || display.fullscreen.traced), "fullscreen state");
 }
 
 BinkHandle* playing;
@@ -256,12 +269,68 @@ void Check_Menu_Ownership()
     Unregister_Movie(&menu);
 }
 
-void Check_Radar()
+void Check_Radar(Dx11Driver driver)
 {
     constexpr int width = 168;
     auto sidebar = std::unique_ptr<DSurface>(DSurface::Create_Memory_Surface(width, Logical.cy));
     Check(sidebar && sidebar->Fill(Base), "sidebar");
     SidebarSurface = sidebar.get();
+    const Rect dirty(0, 48, width, 110);
+    std::vector<unsigned short> reference(140 * 110);
+    const auto publish = [&](int x, bool tooltip, SIZE client) {
+        Check(VisibleSurface->Fill(0x634d) && sidebar->Fill(Base), "radar backdrop");
+        if (tooltip) {
+            Check(sidebar->Fill_Rect(Rect(30, 50, 8, 4), Caption), "tooltip");
+            Cover_Radar_Movie(30, 50, 8, 4);
+        }
+        Check(Blit_Sidebar_Hud(*VisibleSurface, Rect(x, 48, width, 110), *sidebar, dirty), "sidebar blit");
+        Copy_Radar_Movie(0, 48, width, 110, x, 0);
+        Copy_Radar_Movie(0, 0, width, 16, 0, 0); // unrelated credits patch
+        Compare_Pixels(client, 0, false, [&](POINT p) -> unsigned {
+            const int u = p.x - x, v = p.y - 48;
+            if (u < 0 || u >= width || v < 0 || v >= 110) return 0x634d;
+            if (tooltip && u >= 30 && u < 38 && v >= 2 && v < 6) return Caption;
+            if (u < 13 || u >= 153) return Base;
+            return reference[v * 140 + u - 13];
+        });
+        Check(display.radar.traced && !display.radar.restore, "GPU radar presented");
+    };
+    {
+        BinkHandle player("A01_P01E.BIK", SidebarSurface);
+        Check(player.Bink && player.Bink->Width == 140 && player.Bink->Height == 110, "real radar movie");
+        player.Set_Position(13, 48);
+        for (const unsigned frame : {1u, unsigned(player.Bink->Frames)}) {
+            Begin_Radar_Movie(true);
+            player.FUN_00432BD0(frame);
+            Check(!display.radar.visible, "seek removes prior radar frame");
+            player.Pause(false);
+            Check(LegacyBink::BinkDoFrame(player.Bink) && player.Bink->LastFrameNum == frame, "decode radar endpoint");
+            player.Pause(true);
+            Check(sidebar->Fill(Base), "sidebar base");
+            player.Redraw();
+            Check(display.radar.owner == player.Bink && !display.radar.visible
+                && sidebar->Get_Pixel({13, 48}) == Base && sidebar->Get_Pixel({152, 157}) == Base,
+                "no software movie or premature publication");
+            int pitch = 0;
+            const auto* rgb = LegacyBink::Frame_Pixels(player.Bink, LegacyBink::rgb565, pitch);
+            Check(rgb != nullptr, "radar reference");
+            for (int y = 0; y < 110; ++y) std::memcpy(&reference[y * 140], rgb + y * pitch, 280);
+            publish(0, true, Logical);
+            Begin_Radar_Movie(true);
+            display.radar.Release_Device();
+            Check(SUCCEEDED(display.presenter.Initialize(MainWindow, driver)), "replace radar device");
+            publish(Logical.cx - width, false, {1147, 803});
+        }
+    }
+    Check(!display.radar.owner, "closed radar releases decoder");
+    display.radar.Release_Device();
+    Check(SUCCEEDED(display.presenter.Initialize(MainWindow, driver)), "replace device after radar close");
+    publish(Logical.cx - width, true, {583, 411});
+    Begin_Radar_Movie(false);
+    Check(!display.radar.visible, "radar transition clears last frame");
+
+    SetEnvironmentVariableW(L"YR_X64_GPU_MOVIE", L"0");
+    Check(sidebar->Fill(Base), "software sidebar");
     {
         BinkHandle player("A01_P01E.BIK", SidebarSurface);
         Check(player.Bink && player.Bink->Width == 140 && player.Bink->Height == 110, "radar movie");
@@ -275,7 +344,7 @@ void Check_Radar()
             "radar source boundaries");
     }
     // Radar can close its last player before tooltip drawing and the partial sidebar copy.
-    const Rect dirty(0, 48, width, 110);
+    SetEnvironmentVariableW(L"YR_X64_GPU_MOVIE", L"1");
     Check(sidebar->Fill_Rect(Rect(30, 50, 8, 4), Caption), "later tooltip");
     for (int x : {0, int(Logical.cx) - width}) {
         Check(VisibleSurface->Fill(0x634d) &&
@@ -403,7 +472,7 @@ int main(int argc, char** argv)
     Run("A01_F00E.BIK");
     Check_Recovery(driver);
     Check_Menu_Ownership();
-    Check_Radar();
+    Check_Radar(driver);
     Check_Captions(driver);
     Check_Fallback(false);
     Check_Fallback(true);

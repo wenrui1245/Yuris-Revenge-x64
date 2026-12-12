@@ -61,6 +61,8 @@ static bool Copy_Native_Bink_Frame(BinkInfo * movie, Surface * surface, int x, i
 		return true;
 	}
 #if defined(YR_X64_DX11)
+	if (surface == SidebarSurface && format == LegacyBink::rgb565
+		&& YR::Display::Try_Upload_Radar_Movie(movie, x, y)) return true;
 	if (surface == AlternateSurface && format == LegacyBink::rgb565
 		&& YR::Display::Try_Upload_Menu_Movie(movie, x, y)) return true;
 #endif

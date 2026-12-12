@@ -4,6 +4,7 @@
 #include "dx11_presenter.h"
 #include "dx11_menu_layer.h"
 #include "dx11_movie_layer.h"
+#include "dx11_radar_movie.h"
 #include "game_movie.h"
 #include "window_presentation.h"
 #include "game/gpu_sprite_batch.h"
@@ -54,6 +55,7 @@ struct GameDisplay {
     Dx11MenuLayer menu;
     MenuMovie movie;
     FullscreenMovie fullscreen;
+    Dx11RadarMovie radar;
     HWND window = nullptr;
     HRESULT lastFailure = S_OK;
     HRESULT lastCursorFailure = S_OK;
@@ -166,6 +168,15 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                         }
                     }
                 }
+                if (game.radar.visible && !screen.owner && !game.Show_Menu()) {
+                    ID3D11Device* device;
+                    ID3D11DeviceContext* renderContext;
+                    if (game.presenter.Get_Device(device, renderContext)
+                        && game.radar.Draw(*device, *renderContext, client, logical) && !game.radar.traced) {
+                        Trace_Startup("DX11 radar movie", S_OK);
+                        game.radar.traced = true;
+                    }
+                }
                 const HRESULT overlay = game.presenter.Draw_Cursor(Get_Game_Cursor(), logical);
                 if (overlay == DXGI_ERROR_DEVICE_REMOVED || overlay == DXGI_ERROR_DEVICE_RESET) result = overlay;
                 else if (FAILED(overlay) && overlay != game.lastCursorFailure) Trace_Startup("DX11 cursor failed", overlay);
@@ -186,6 +197,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
         game.movie.layer = {};
         game.movie.dialog = nullptr;
         game.fullscreen.Release_Device();
+        game.radar.Release_Device();
         game.menu = {};
         result = Initialize_Presenter(game.presenter, window);
         if (result == S_OK && menu && IsWindowVisible(menu)) {
@@ -271,8 +283,44 @@ bool Fullscreen_Frame_Active(BinkInfo* movie) noexcept
     return display.fullscreen.active && display.fullscreen.owner == movie;
 }
 
+void Clear_Radar_Movie() noexcept
+{
+    auto& radar = display.radar;
+    if (IsRectEmpty(&radar.bounds)) return;
+    if (radar.visible) Request_Cursor_Present();
+    radar = {};
+}
+
+void Begin_Radar_Movie(bool playing) noexcept
+{
+    if (!playing) Clear_Radar_Movie();
+    display.radar.tooltip = {};
+}
+
+void Cover_Radar_Movie(int x, int y, int width, int height) noexcept
+{
+    display.radar.tooltip = {x, y, x + width, y + height};
+}
+
+void Copy_Radar_Movie(int x, int y, int width, int height, int dx, int dy) noexcept
+{
+    if (!IsRectEmpty(&display.radar.bounds)) display.radar.Publish({x, y, x + width, y + height}, {dx, dy});
+}
+
+bool Try_Upload_Radar_Movie(BinkInfo* movie, int x, int y)
+{
+    ID3D11Device* device;
+    ID3D11DeviceContext* context;
+    if (display.window && (display.radar.owner == movie || Gpu_Movie_Enabled())
+        && display.presenter.Get_Device(device, context)
+        && display.radar.Upload(*device, *context, movie, {x, y})) return true;
+    Clear_Radar_Movie();
+    return false;
+}
+
 void Discard_Fullscreen_Frame(BinkInfo* movie) noexcept
 {
+    if (movie && display.radar.owner == movie) Clear_Radar_Movie();
     auto& screen = display.fullscreen;
     if (screen.owner != movie || (!screen.active && !screen.restore)) return;
     screen.active = false;
@@ -285,6 +333,7 @@ void Discard_Fullscreen_Frame(BinkInfo* movie) noexcept
 
 void Unregister_Movie(BinkInfo* movie) noexcept
 {
+    if (movie && display.radar.owner == movie) display.radar.Close();
     if (display.fullscreen.owner == movie) {
         display.fullscreen = {};
         Request_Cursor_Present();
@@ -421,6 +470,7 @@ void Stop_Game_Display() noexcept
     display.menu = {};
     display.movie = {};
     display.fullscreen = {};
+    display.radar = {};
     display.presenter.Reset();
     display.window = nullptr;
     display.lastFailure = S_OK;

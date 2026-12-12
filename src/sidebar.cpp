@@ -29,6 +29,7 @@
 #include "draw.h"
 #if defined(YR_X64_DX11)
 #include "game/gpu_panel.h"
+#include "display/game_movie.h"
 #endif
 #include "dsurface.h"
 #include "event.h"
@@ -906,6 +907,10 @@ void YR::Display::Draw_Sidebar_Commands(ShapeButtonClass& repair, ShapeButtonCla
 void SidebarClass::Draw_It(bool complete)
 {
 	Map.LastDrawRect = RECT_NONE;
+#if defined(YR_X64_DX11)
+	// The player may finish and change state inside BASECLASS::Draw_It.
+	YR::Display::Begin_Radar_Movie(!Debug_Map && Map.Is_Playing_Movie());
+#endif
 
 	Surface * old = LogicalSurface;
 	LogicalSurface = SidebarSurface;
@@ -998,7 +1003,10 @@ void SidebarClass::Draw_It(bool complete)
 #if defined(YR_X64_DX11)
 static inline void Blit_Sidebar_Pixels(const Rect& dest, const Rect& source)
 {
-	YR::Display::Blit_Sidebar_Hud(*VisibleSurface, dest, *SidebarSurface, source);
+	if (YR::Display::Blit_Sidebar_Hud(*VisibleSurface, dest, *SidebarSurface, source)) {
+		YR::Display::Copy_Radar_Movie(source.X, source.Y, source.Width, source.Height,
+			dest.X - source.X, dest.Y - source.Y);
+	}
 }
 
 #endif
@@ -1081,6 +1089,7 @@ void SidebarClass::Blit_Sidebar(bool complete)
 	}
 #if defined(YR_X64_DX11)
 	else {
+		YR::Display::Clear_Radar_Movie();
 		YR::Display::Hide_Sidebar_Hud();
 	}
 #endif

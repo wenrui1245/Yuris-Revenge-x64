@@ -954,6 +954,23 @@ bool Check_Overlay_Text(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
         Forget_Sprite_Surface(visible.get());
         if (!ok) break;
     }
+    // A caller holding a raw sidebar pointer must observe the glyph at
+    // return, even while a panel scope is active.
+    if (ok) {
+        SidebarPanelScope credits(SidebarPanelScope::Credits);
+        if (!side->Fill(Sidebar)) return false;
+        batch.frameActive = true;
+        const auto* held = static_cast<const unsigned short*>(side->Lock());
+        if (!held) return false;
+        font.Bounds = {};
+        font.SetColor(0x07e0);
+        text.PrintChar(&font, side.get(), '2', 1, 1);
+        ok = !sidebarPips && held[side->Stride()/2 + 1] == 0x07e0;
+        side->Unlock();
+        Hide_Sidebar_Hud();
+        batch.frameActive = false;
+        if (!ok) std::fprintf(stderr, "Delayed glyph under an external sidebar lock.\n");
+    }
     BitFont::Instance = nullptr;
     BitText::Instance = nullptr;
     VisibleSurface = SidebarSurface = CompositeSurface = nullptr;

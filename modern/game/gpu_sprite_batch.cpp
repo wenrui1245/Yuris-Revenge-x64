@@ -2242,12 +2242,20 @@ static bool Can_Queue_Primitive(const Surface* dest)
         dest->Bytes_Per_Pixel() == 2 && dest->Can_Lock() && DepthBuffer && AlphaBuffer;
 }
 
-bool Can_Queue_Glyphs(const Surface* dest)
+static bool Glyph_Target_Ready(const Surface* dest)
 {
     if (dest && dest == SidebarSurface && SidebarPanelScope::current)
         return batch.frameActive && !batch.capturing && Sprites_Enabled() && !dest->Is_Direct_Draw() &&
             dest->Bytes_Per_Pixel() == 2 && dest->Can_Lock() && DepthBuffer && AlphaBuffer;
     return Can_Queue_Primitive(dest);
+}
+
+bool Can_Queue_Glyphs(const Surface* dest)
+{
+    // BitFont checks here before borrowing a lock. A pre-existing sidebar
+    // pointer promises immediate writes. The glyph submission below runs
+    // inside the font's own lock and must still recheck frame eligibility.
+    return Glyph_Target_Ready(dest) && (dest != SidebarSurface || !dest->Is_Locked());
 }
 
 static thread_local const Surface* primitiveTarget = nullptr;
@@ -2561,7 +2569,7 @@ bool Try_Queue_Ellipse(Surface& dest, const Point2D& center, int rx, int ry,
 bool Try_Queue_Glyph(Surface& dest, int x, int y, int width, int height,
     const unsigned char* mask, int stride, int firstBit, unsigned short color)
 {
-    if (!Can_Queue_Glyphs(&dest) || !mask || x < 0 || y < 0 || width <= 0 || height <= 0 ||
+    if (!Glyph_Target_Ready(&dest) || !mask || x < 0 || y < 0 || width <= 0 || height <= 0 ||
         width > dest.Get_Width() - x || height > dest.Get_Height() - y ||
         stride <= 0 || firstBit < 0 || firstBit + static_cast<long long>(width) > 8LL * stride) return false;
     const unsigned lead = firstBit & 7;

@@ -4,6 +4,8 @@
 #include "ccfile.h"
 #include "draw.h"
 #include "game/menu_shapes.h"
+#include "game/gpu_page_art.h"
+#include "display/dx11_page_panels.h"
 #include "_surface.h"
 #include "cd.h"
 #include "dsurface.h"
@@ -21,7 +23,8 @@ extern int VideoModeWidth, VideoModeHeight, DAT_00B0FA20;
 extern bool DAT_00B0FBE0;
 extern SHPStruct *DAT_00B0FAF8, *DAT_00B0FA74, *DAT_00B0FA38, *DAT_00B0FAE8, *DAT_00B0FA54;
 extern SHPStruct *DAT_00B0FB50, *DAT_00B0FA04;
-extern SHPStruct *DAT_00B0FB34, *DAT_00B0F9DC;
+extern SHPStruct *DAT_00B0FB34, *DAT_00B0F9DC, *DAT_00B0FB00, *DAT_00B0FB30;
+void __fastcall FUN_0072E920(Surface*, const Rect*);
 extern Rect* DAT_00B0FC14;
 void __fastcall FUN_0072D300(int);
 void FUN_0072D350();
@@ -610,6 +613,42 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
             [&](POINT p) { return lobby[p.y * stride + p.x]; });
         screen->Unlock();
         Check(layer.Remove(settings) && !layer.Has_Backdrop(settings), "release co-op backdrop");
+        Check(DAT_00B0FB00 && DAT_00B0FB30 && DAT_00B0FB30->Get_Count() > 29, "campaign art");
+        paint.Reset();
+        coop.Build_Campaign(paint, size, DAT_00B0FB00);
+        Check(layer.Set_Paint(context, settings, settings, paint, MenuPlane::Backdrop), "campaign backdrop");
+        Dx11PagePanels animation;
+        constexpr SIZE client{1197, 797};
+        const HWND child = reinterpret_cast<HWND>(0x72b);
+        const Rect box((compact ? 24 : 104) + (size.cx > 800 ? (size.cx - 800) / 2 : 0),
+            142 + (size.cy > 600 ? (size.cy - 600) / 2 : 0), 424, 220);
+        auto compareFrame = [&](int step) {
+            Check(screen->Fill(0), "clear campaign reference");
+            FUN_0072E450(screen.get(), &area, true);
+            FUN_0072E730(screen.get(), &area, coop.screen, DAT_00B0FB34, DAT_00B0FB34);
+            FUN_0072E920(screen.get(), &area);
+            if (step >= 0) {
+                auto* panel = animation.Begin(settings, child, PanelSlot::ScoreAnimation, Menu_Rect(box), nullptr);
+                Check(panel && Page_Shape(*panel, *coop.screen, DAT_00B0FB30, box.Top_Left(), box, step)
+                    && animation.Commit(device, context), "campaign animation upload");
+                Draw_Shape(*screen, *coop.screen, reinterpret_cast<ShapeSet*>(DAT_00B0FB30),
+                    step, box.Top_Left(), area, SHAPE_WIN_REL);
+            }
+            const auto* ref = static_cast<const std::uint16_t*>(screen->Lock());
+            ComparePixels(device, context, frame, layer, size, client, settings, clear, MenuBackdropDrawn,
+                [&](POINT p) { return ref[p.y * stride + p.x]; }, MenuPlane::Control, [&] {
+                    const auto mask = step < 0 ? 0ull : 1ull << unsigned(PanelSlot::ScoreAnimation);
+                    Check(animation.Draw(context, settings, client, size, clear) == mask, "campaign animation layer");
+                });
+            screen->Unlock();
+        };
+        compareFrame(1);
+        compareFrame(29); // Score_Dialog_Proc holds this frame on wraparound.
+        Check(animation.Remove(child) && layer.Has_Backdrop(settings), "hide campaign animation");
+        compareFrame(-1);
+        Check(layer.Remove(settings) && !layer.Has_Backdrop(settings), "release campaign backdrop");
+        std::printf("PASS campaign backdrop, moving and final animation frames and removal at %ld x %ld\n",
+            size.cx, size.cy);
         FUN_0072D350();
         std::printf("PASS co-op campaign backdrop and rails at %ld x %ld\n", size.cx, size.cy);
         Free_Interface_Rects();

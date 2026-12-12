@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include <type_traits>
 
 using namespace YR::Display;
 using Microsoft::WRL::ComPtr;
@@ -58,10 +59,10 @@ bool Contains(RECT rect, POINT point)
     return PtInRect(&rect, point) != FALSE;
 }
 
-template<typename Pixel>
+template<typename Pixel, typename Overlay = std::nullptr_t>
 void ComparePixels(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRenderer& frame,
     const Dx11MenuLayer& layer, SIZE logical, SIZE client, HWND menu, const RECT (&occlusion)[2],
-    unsigned mask, Pixel pixel, MenuPlane top = MenuPlane::Control)
+    unsigned mask, Pixel pixel, MenuPlane top = MenuPlane::Control, Overlay overlay = nullptr)
 {
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = client.cx;
@@ -80,6 +81,7 @@ void ComparePixels(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Frame
     Check(SUCCEEDED(device.CreateTexture2D(&desc, nullptr, readback.GetAddressOf())), "create readback");
     Check(frame.Draw(context, *view.Get(), desc.Width, desc.Height), "draw base");
     const unsigned backdrop = layer.Draw_Backdrop(context, menu, client, logical, occlusion);
+    if constexpr (!std::is_same_v<Overlay, std::nullptr_t>) overlay();
     Check((backdrop | layer.Draw(context, menu, client, logical, occlusion)) == mask, "draw layer");
     context.OMSetRenderTargets(0, nullptr, nullptr);
     context.CopyResource(readback.Get(), target.Get());

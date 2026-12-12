@@ -87,6 +87,16 @@ struct MenuBackdrop {
     int rows;
     bool emptyRows;
 
+    // The campaign screen keeps frame zero of the transition under the
+    // independent 0x72b animation. Only that foreground panel changes.
+    void Build_Campaign(MenuPaint& paint, SIZE size, const SHPStruct* transition) const
+    {
+        Build(paint, size);
+        Point2D at = background.Top_Left();
+        if (size.cx >= 800) at.X += 80;
+        Menu_Shape(paint, transition, screen, 0, at, {0, 0, size.cx, size.cy});
+    }
+
     // After the co-op slide the two extra shell pieces use fixed frames
     // and the full window clip, just like FUN_0072E8C0 and FUN_0072E860.
     void Build_Coop(MenuPaint& paint, SIZE size, const SHPStruct* rail, Point2D at) const

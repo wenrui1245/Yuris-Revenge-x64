@@ -9,6 +9,7 @@ bool Queue_Radar_Part(Surface& target, ConvertClass& convert, const ShapeSet* sh
     int frame, Point2D position, bool header)
 {
     if (!Can_Queue_Sidebar(target) || (sidebarPips && sidebarPips->target != &target)) return false;
+    shape = Sidebar_Art(shape);
     const auto draw = Describe_Hud_Shape(target, convert, shape, frame, position, target.Get_Rect(), SHAPE_NORMAL);
     if (!draw) return false;
     auto& spare = header ? spareHeader : spareAnimation;

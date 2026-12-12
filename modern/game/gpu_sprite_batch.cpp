@@ -2240,11 +2240,23 @@ void Begin_Sidebar_Commands(Surface& target)
         Begin_Sidebar_Pips(target);
 }
 
+// These HUD entry points run before Draw_Shape, which would normally
+// resolve the lazy MIX reference. Load it at the same first draw, then
+// let the existing packet own the clipped rows and palette through replay.
+static const ShapeSet* Sidebar_Art(const ShapeSet* shape)
+{
+    const auto* data = reinterpret_cast<const SHPStruct*>(shape);
+    if (!data || data->Flags != -1) return shape;
+    auto& ref = const_cast<SHPReference&>(static_cast<const SHPReference&>(*data));
+    if (!ref.Loaded) ref.Load();
+    return reinterpret_cast<const ShapeSet*>(ref.Data);
+}
+
 static bool Queue_Sidebar_Shape(Surface& target, const ConvertClass& convert, const ShapeSet* shape,
     int frame, Point2D point, const Rect& window, bool button)
 {
     if (!Can_Queue_Sidebar(target)) return false;
-    const auto draw = Describe_Hud_Shape(target, convert, shape, frame, point, window,
+    const auto draw = Describe_Hud_Shape(target, convert, Sidebar_Art(shape), frame, point, window,
         button ? SHAPE_NORMAL : SHAPE_WIN_REL);
     if (!draw) return false;
     if (!sidebarPips) sidebarPips.emplace().target = &target;

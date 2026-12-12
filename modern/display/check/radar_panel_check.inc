@@ -3,7 +3,7 @@ bool Check_Radar_Sequence(ID3D11Device& device, ID3D11DeviceContext& context,
     Dx11SpriteRaster& raster, int side, PaletteClass& uiPalette, PaletteClass& radarPalette,
     const ShapeSet* top, const ShapeSet* anim, const ShapeSet* first, const ShapeSet* second)
 {
-    constexpr int w = 168, h = 180;
+    constexpr int w = 168, h = 232;
     const Rect bounds(0, 0, w, h), window(0, 48, w, 110);
     const Rect area(14, 49, 140, 108), view(71, 103, 49, 31), frame(13, 48, 142, 110);
     const Point2D header(0, 16), position(side ? 14 : 11, side ? 21 : 20);
@@ -39,6 +39,43 @@ bool Check_Radar_Sequence(ID3D11Device& device, ID3D11DeviceContext& context,
     VisibleSurface = visible.get();
     batch.frameActive = true;
     std::vector<unsigned> base(w * h), expected(w * h);
+    // LoadWholeFileEx returns lazy references in the game. A raw MIX buffer
+    // skips the very first call through the pip, header, buttons and animation.
+    SHPReference pip("POWERP.SHP"), topRef("TOP.SHP"), diplo("DIPLOBTN.SHP"), opt("OPTBTN.SHP"),
+        movie(side == 2 ? "RADARY.SHP" : "RADAR.SHP");
+    const auto shape = [](const SHPReference& ref) { return reinterpret_cast<const ShapeSet*>(&ref); };
+    const auto cold = [&]() {
+        const Point2D meter(side ? 0 : 5, 227);
+        setup(briefing, shape(diplo), position.X);
+        setup(options, shape(opt), position.X + 72);
+        SurfaceWork work;
+        surfaceWork = &work;
+        Begin_Sidebar_Pips(*sidebar);
+        if (!Try_Queue_Sidebar_Pip(*sidebar, ui, shape(pip), 0, meter, bounds))
+            Draw_Shape(*sidebar, ui, shape(pip), 0, meter, bounds, SHAPE_WIN_REL);
+        if (!Queue_Radar_Header(*sidebar, ui, shape(topRef), header, briefing, options)) {
+            Draw_Shape(*sidebar, ui, shape(topRef), 0, header, bounds);
+            briefing.Draw_Me(true);
+            options.Draw_Me(true);
+        }
+        if (!Queue_Radar_Animation(*sidebar, colors, shape(movie), 0, window.Top_Left()))
+            Draw_Shape(*sidebar, colors, shape(movie), 0, window.Top_Left(), bounds);
+        surfaceWork = nullptr;
+        std::printf("Side %d first MIX references: %zu bit blits, %zu pixels.\n", side, work.blit.calls, work.blit.pixels);
+        if (work.blit.calls || !pip.Loaded || !topRef.Loaded || !diplo.Loaded || !opt.Loaded || !movie.Loaded ||
+            !sidebarPips || !sidebarPips->shapes || !sidebarPips->header || !sidebarPips->animation ||
+            sidebarPips->header->commands.size() != 3 || !briefing.IsDrawn || !options.IsDrawn) return false;
+        Draw_Shape(*reference, ui, shape(pip), 0, meter, bounds, SHAPE_WIN_REL);
+        setup(briefing, first, position.X);
+        setup(options, second, position.X + 72);
+        // Neither the deferred upload nor replay may depend on an open MIX buffer.
+        pip.Unload();
+        topRef.Unload();
+        diplo.Unload();
+        opt.Unload();
+        movie.Unload();
+        return true;
+    };
     const auto check = [&](int step) {
         const bool changed = step == 0 || step == 16 || step == 48;
         if (changed) {
@@ -49,12 +86,12 @@ bool Check_Radar_Sequence(ID3D11Device& device, ID3D11DeviceContext& context,
             if (!briefing.Draw_Me(true) || !options.Draw_Me(true)) return false;
             SidebarSurface = sidebar.get();
             briefing.IsDrawn = options.IsDrawn = false;
-            if (!Queue_Radar_Header(*sidebar, ui, top, header, briefing, options) ||
-                !briefing.IsDrawn || !options.IsDrawn) return false;
+            if (step && (!Queue_Radar_Header(*sidebar, ui, top, header, briefing, options) ||
+                !briefing.IsDrawn || !options.IsDrawn)) return false;
         }
         const int index = step <= 32 ? step : 64 - step;
         Draw_Shape(*reference, colors, anim, index, window.Top_Left(), bounds);
-        if (!Queue_Radar_Animation(*sidebar, colors, anim, index, window.Top_Left())) {
+        if (step && !Queue_Radar_Animation(*sidebar, colors, anim, index, window.Top_Left())) {
             std::fprintf(stderr, "queue failed\n");
             return false;
         }
@@ -96,7 +133,7 @@ bool Check_Radar_Sequence(ID3D11Device& device, ID3D11DeviceContext& context,
         return Compare(device, context, raster,
             {w, h, base, {}, commands, rows, bytes, tables, {}, {}, sidebarCopy.Radar()}, expected);
     };
-    bool ok = true;
+    bool ok = cold();
     for (int step = 0; ok && step <= 64; ++step) {
         ok = check(step);
         if (!ok) std::fprintf(stderr, "Radar side %d, activation cycle step %d failed.\n", side, step);

@@ -117,7 +117,16 @@ void DrawFogFrame(ABuffer& alpha, const SHPStruct& shape, int frameIndex,
 void ClearShroudRect(ABuffer& alpha, const Rect& area)
 {
     if (auto* target = Active_Shroud_Mask(alpha)) {
-        target->Clear_Rect(area);
+        const auto& bounds = alpha.Get_Bounds();
+        const auto visible = Intersect(area, Rect(0, 0, bounds.Width, bounds.Height));
+        // Legacy Update may carry the right edge of an offset viewport into
+        // the next physical row. A clipped logical clear would lose that write.
+        if (bounds.X && area.Is_Valid() && area.X >= 0 && area.Y >= 0 &&
+            area.Y <= bounds.Height - area.Height && area.X > bounds.Width - area.Width) {
+            alpha.Update(area);
+            return;
+        }
+        if (visible.Is_Valid()) target->Clear_Rect(visible);
     } else {
         alpha.Update(area);
     }

@@ -963,7 +963,7 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 #if defined(YR_X64_DX11)
 				{
 					const auto mask = YR::Display::Capture_Shroud(AlphaBuffer, TacticalRect,
-						fullredraw && AlphaShapes.Count() == 0);
+						AlphaShapes.Count() == 0);
 					Render_Shroud(xpanrect, ypanrect, bounds, fullredraw);
 				}
 #else

@@ -122,7 +122,17 @@ void ABuffer::Set(RasterBufferAddress dst, int size, unsigned short value)
 void ABuffer::Pan(int x, int y, unsigned short value)
 {
 #if defined(YR_X64_DX11)
-	if (this == AlphaBuffer) YR::Display::Shroud_Flush(*this);
+	if (this == AlphaBuffer) {
+		if (!x && !y) return;
+		if (value == ABUFFER_COLOR && x > -BufferWidth && x < BufferWidth &&
+			y > -BufferHeight && y < BufferHeight && YR::Display::Shroud_Pan(*this, x, y)) {
+			const int size = BufferWidth * BufferHeight;
+			SurfaceOffset = ((SurfaceOffset / ABUFFER_BPP + x + y * BufferWidth + size) % size) * ABUFFER_BPP;
+			ScrollOffset -= y;
+			return;
+		}
+		YR::Display::Shroud_Flush(*this);
+	}
 #endif
 	int target_col;
 	int target_row;

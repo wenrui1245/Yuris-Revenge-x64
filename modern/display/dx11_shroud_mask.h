@@ -21,6 +21,10 @@ public:
     void Pan(int x, int y, unsigned short value = 127) noexcept;
     void Fill(unsigned short value = 127) noexcept;
 
+    // Move the overlap of an already resolved linear scene. Exposed strips
+    // are cleared by the same recorded rectangles as the live CPU ring.
+    HRESULT Move(const Rect& source, Point2D dest) noexcept;
+
     void Stamp(const Raster::ShroudStamp& stamp) noexcept override;
     void Clear_Rect(const Rect& area) noexcept override;
 

@@ -9,11 +9,12 @@
 
 namespace YR::Display {
 
-// Only an active hardware frame, after its uniform reset, can replace the live alpha ring.
+// The live ring may retain deferred writes across background and pan passes.
 bool Shroud_Frame_Ready() noexcept;
 void Shroud_Reset(ABuffer& alpha, bool uniform) noexcept;
 void Shroud_Flush(ABuffer& alpha) noexcept;
-std::optional<Raster::ShroudMaskScope> Capture_Shroud(ABuffer* alpha, const Rect& viewport, bool eligible) noexcept;
+bool Shroud_Pan(ABuffer& alpha, int x, int y) noexcept;
+std::optional<Raster::ShroudMaskScope> Capture_Shroud(ABuffer* alpha, const Rect& viewport, bool eligible = true) noexcept;
 
 // Callers passing deferred=true queue a draw, or resolve the same rectangle before its CPU fallback.
 RasterBufferAddress Shroud_Offset(ABuffer& alpha, Point2D origin, int width, int height, bool deferred) noexcept;
@@ -38,12 +39,13 @@ public:
 
 private:
     std::shared_ptr<const ShroudImage> image;
+    Rect source{0, 0, 0, 0};
     Point2D origin{0, 0};
     std::unique_ptr<Dx11ShroudMask> mask;
     ID3D11Device* owner = nullptr;
     unsigned maskWidth = 0;
     unsigned maskHeight = 0;
-    bool rendered = false;
+    std::shared_ptr<const ShroudImage> rendered;
 };
 
 } // namespace YR::Display

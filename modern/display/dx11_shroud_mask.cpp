@@ -24,7 +24,7 @@ constexpr unsigned MaxSourceBytes = 1u << 24;
 // Tactical::Cell_Shadow returns 0 through 46 after sentinel translation.
 constexpr unsigned FramesPerAsset = 47;
 
-enum class Operation : unsigned { Replace, Darken, Fill };
+enum class Operation : unsigned { Replace, Darken, Fill, Copy, Light, TileLight };
 
 struct Command {
     unsigned x, y, width, height;
@@ -43,7 +43,9 @@ struct Link {
 static_assert(sizeof(Command) == 32 && sizeof(Job) == 16 && sizeof(Link) == 8);
 static_assert(TileSize == 16 && JobsPerRow == 1024 && End == 0xffffffffu);
 static_assert(static_cast<unsigned>(Operation::Replace) == 0 &&
-    static_cast<unsigned>(Operation::Darken) == 1 && static_cast<unsigned>(Operation::Fill) == 2);
+    static_cast<unsigned>(Operation::Darken) == 1 && static_cast<unsigned>(Operation::Fill) == 2 &&
+    static_cast<unsigned>(Operation::Copy) == 3 && static_cast<unsigned>(Operation::Light) == 4 &&
+    static_cast<unsigned>(Operation::TileLight) == 5);
 
 constexpr char MaskShader[] = R"(
 struct Command { uint4 rect; uint4 source; };
@@ -71,13 +73,22 @@ void Main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
             alpha = cmd.source.z;
         } else {
             uint pixel = pixels[cmd.source.x + local.x + local.y * cmd.source.y];
-            if (cmd.source.w == 0u) {
-                if (pixel == 0xfeu) continue;
+            if (cmd.source.w == 0u || cmd.source.w == 3u) {
+                if (cmd.source.w == 0u && pixel == 0xfeu) continue;
                 alpha = pixel;
-            } else {
+            } else if (cmd.source.w == 1u) {
                 if (pixel > 127u) continue;
                 if (!changed) alpha = mask[position];
                 alpha = (uint)max((int)(alpha + pixel) - 127, 0);
+            } else {
+                if (cmd.source.w == 5u) {
+                    uint x = cmd.source.z % 60u + local.x;
+                    uint y = cmd.source.z / 60u + local.y;
+                    uint radius = 2u * min(y, 30u - y);
+                    if (x < 30u - radius || x >= 30u + radius) continue;
+                }
+                if (!changed) alpha = mask[position];
+                alpha = min(255u, pixel * alpha / 127u);
             }
         }
         changed = true;
@@ -144,8 +155,12 @@ struct Dx11ShroudMask::State {
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<ID3D11ComputeShader> shader;
     ComPtr<ID3D11Buffer> constants;
-    ComPtr<ID3D11ShaderResourceView> srv;
-    ComPtr<ID3D11UnorderedAccessView> uav;
+    struct Plane {
+        ComPtr<ID3D11Texture2D> texture;
+        ComPtr<ID3D11ShaderResourceView> srv;
+        ComPtr<ID3D11UnorderedAccessView> uav;
+    } active, spare;
+    bool clearSpare = true;
     InputBuffer gpuJobs, gpuLinks, gpuCommands, gpuPixels;
     const unsigned width, height;
     unsigned offset;
@@ -155,10 +170,30 @@ struct Dx11ShroudMask::State {
     std::vector<Link> links;
     std::vector<Command> commands;
     std::vector<unsigned char> pixels;
-    std::array<SourceFrame, 2 * FramesPerAsset> sources{};
+    std::array<SourceFrame, 2 * FramesPerAsset + 1> sources{};
+    std::vector<SourceFrame> lights;
     HRESULT status = S_OK;
     bool pendingFill = false;
     unsigned short fillValue = 127;
+
+    HRESULT CreatePlane(Plane& plane)
+    {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = width;
+        desc.Height = height;
+        desc.MipLevels = desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_R32_UINT;
+        desc.SampleDesc.Count = 1;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        Plane next;
+        HRESULT hr = device->CreateTexture2D(&desc, nullptr, next.texture.GetAddressOf());
+        if (FAILED(hr)) return hr;
+        hr = device->CreateShaderResourceView(next.texture.Get(), nullptr, next.srv.GetAddressOf());
+        if (FAILED(hr)) return hr;
+        hr = device->CreateUnorderedAccessView(next.texture.Get(), nullptr, next.uav.GetAddressOf());
+        if (SUCCEEDED(hr)) plane = std::move(next);
+        return hr;
+    }
 
     HRESULT Initialize(unsigned short value)
     {
@@ -169,20 +204,7 @@ struct Dx11ShroudMask::State {
         hr = device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr,
             shader.GetAddressOf());
         if (FAILED(hr)) return hr;
-
-        D3D11_TEXTURE2D_DESC desc{};
-        desc.Width = width;
-        desc.Height = height;
-        desc.MipLevels = desc.ArraySize = 1;
-        desc.Format = DXGI_FORMAT_R32_UINT;
-        desc.SampleDesc.Count = 1;
-        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-        ComPtr<ID3D11Texture2D> texture;
-        hr = device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf());
-        if (FAILED(hr)) return hr;
-        hr = device->CreateShaderResourceView(texture.Get(), nullptr, srv.GetAddressOf());
-        if (FAILED(hr)) return hr;
-        hr = device->CreateUnorderedAccessView(texture.Get(), nullptr, uav.GetAddressOf());
+        hr = CreatePlane(active);
         if (FAILED(hr)) return hr;
 
         D3D11_BUFFER_DESC cb{};
@@ -190,14 +212,15 @@ struct Dx11ShroudMask::State {
         cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         hr = device->CreateBuffer(&cb, nullptr, constants.GetAddressOf());
         if (FAILED(hr)) return hr;
-        Clear(value);
+        fillValue = value;
+        Clear();
         return S_OK;
     }
 
-    void Clear(unsigned short value)
+    void Clear()
     {
-        const unsigned values[4]{value, value, value, value};
-        context->ClearUnorderedAccessViewUint(uav.Get(), values);
+        const unsigned values[4]{fillValue, fillValue, fillValue, fillValue};
+        context->ClearUnorderedAccessViewUint(active.uav.Get(), values);
     }
 
     void Reset_Batch()
@@ -209,6 +232,7 @@ struct Dx11ShroudMask::State {
         commands.clear();
         pixels.clear();
         sources.fill({});
+        lights.clear();
     }
 
     bool Contains(const Rect& area) const noexcept
@@ -255,7 +279,8 @@ struct Dx11ShroudMask::State {
         y %= height;
         const auto first = (std::min)(h, height - y);
         Append(x, y, w, first, op, src, stride, value);
-        Append(x, 0, w, h - first, op, src + first * stride, stride, value);
+        Append(x, 0, w, h - first, op, src + first * stride, stride,
+            op == Operation::TileLight ? value + 60 * first : value);
     }
 
     void Append_Logical(const Rect& area, Operation op, unsigned src = 0,
@@ -267,7 +292,8 @@ struct Dx11ShroudMask::State {
         const auto x = start % width, y = start / width;
         const auto first = (std::min)(static_cast<unsigned>(area.Width), width - x);
         Append_Column(x, y, first, area.Height, op, src, stride, value);
-        Append_Column(0, y + 1, area.Width - first, area.Height, op, src + first, stride, value);
+        Append_Column(0, y + 1, area.Width - first, area.Height, op, src + first, stride,
+            op == Operation::TileLight ? value + first : value);
     }
 
     void Clear_Span(unsigned start, unsigned count, unsigned short value)
@@ -293,12 +319,12 @@ struct Dx11ShroudMask::State {
             if (SUCCEEDED(status)) status = gpuPixels.Upload(*device.Get(), *context.Get(), pixels);
             if (FAILED(status)) return status;
         }
-        if (pendingFill) Clear(fillValue);
+        if (pendingFill) Clear();
         if (count) {
             const unsigned size[4]{count, 0, 0, 0};
             context->UpdateSubresource(constants.Get(), 0, nullptr, size, 0, 0);
             auto* cb = constants.Get();
-            auto* output = uav.Get();
+            auto* output = active.uav.Get();
             ID3D11ShaderResourceView* inputs[]{gpuJobs.view.Get(), gpuLinks.view.Get(), gpuCommands.view.Get(),
                 pixels.empty() ? nullptr : gpuPixels.view.Get()};
             context->CSSetShader(shader.Get(), nullptr, 0);
@@ -348,7 +374,30 @@ void Dx11ShroudMask::Fill(unsigned short value) noexcept
     if (!state || FAILED(state->status)) return;
     state->Reset_Batch();
     state->pendingFill = true;
+    state->clearSpare = true;
     state->fillValue = value;
+}
+
+HRESULT Dx11ShroudMask::Move(const Rect& source, Point2D dest) noexcept
+{
+    if (!View() || state->offset || !state->Contains(source) ||
+        !state->Contains({dest, source.Width, source.Height})) return E_INVALIDARG;
+    auto& mask = *state;
+    // Alternate two planes so an overlapping scroll takes one GPU copy.
+    // Only a new mapping or reset can invalidate the area outside the viewport.
+    if (!mask.spare.texture) {
+        const auto hr = mask.CreatePlane(mask.spare);
+        if (FAILED(hr)) return hr;
+    }
+    std::swap(mask.active, mask.spare);
+    if (mask.clearSpare) {
+        mask.Clear();
+        mask.clearSpare = false;
+    }
+    const D3D11_BOX box{static_cast<UINT>(source.X), static_cast<UINT>(source.Y), 0,
+        static_cast<UINT>(source.X + source.Width), static_cast<UINT>(source.Y + source.Height), 1};
+    mask.context->CopySubresourceRegion(mask.active.texture.Get(), 0, dest.X, dest.Y, 0, mask.spare.texture.Get(), 0, &box);
+    return S_OK;
 }
 
 void Dx11ShroudMask::Pan(int x, int y, unsigned short value) noexcept
@@ -409,7 +458,12 @@ void Dx11ShroudMask::Stamp(const Raster::ShroudStamp& stamp) noexcept
 {
     if (!state || FAILED(state->status)) return;
     auto& mask = *state;
-    if (!mask.Contains(stamp.area) || stamp.frame < 0 || stamp.frame >= static_cast<int>(FramesPerAsset) ||
+    const bool diamond = stamp.op == Raster::ShroudOp::TileLight;
+    const bool light = diamond || stamp.op == Raster::ShroudOp::Light;
+    if (!mask.Contains(stamp.area) || stamp.frame < 0 ||
+        static_cast<unsigned>(stamp.frame) >= (light ? MaxCommands : FramesPerAsset) ||
+        (diamond && (stamp.tile.X < 0 || stamp.tile.Y < 0 || stamp.tile.X > 60 - stamp.area.Width ||
+            stamp.tile.Y > 30 - stamp.area.Height)) ||
         stamp.stride <= 0 || stamp.source.X < 0 || stamp.source.Y < 0 ||
         stamp.source.X > stamp.stride - stamp.area.Width ||
         (static_cast<std::size_t>(stamp.source.Y) + stamp.area.Height) * stamp.stride > stamp.pixels.size()) {
@@ -419,8 +473,11 @@ void Dx11ShroudMask::Stamp(const Raster::ShroudStamp& stamp) noexcept
 
     // Copy each used asset/frame slot once per batch. Later batches see any SHP
     // reload, and no borrowed asset pointer survives the call.
-    auto& source = mask.sources[stamp.frame + (stamp.asset == Raster::ShroudAsset::Fog ? FramesPerAsset : 0)];
+    const bool copy = stamp.op == Raster::ShroudOp::Copy;
     try {
+        if (light && stamp.frame >= mask.lights.size()) mask.lights.resize(stamp.frame + 1);
+        auto& source = light ? mask.lights[stamp.frame] : mask.sources[copy ? 2 * FramesPerAsset :
+            stamp.frame + (stamp.asset == Raster::ShroudAsset::Fog ? FramesPerAsset : 0)];
         if (source.start == End) {
             if (stamp.pixels.size() > MaxSourceBytes - mask.pixels.size()) {
                 mask.status = E_OUTOFMEMORY;
@@ -432,9 +489,10 @@ void Dx11ShroudMask::Stamp(const Raster::ShroudStamp& stamp) noexcept
             mask.status = E_INVALIDARG;
             return;
         }
-        const auto op = stamp.op == Raster::ShroudOp::Replace ? Operation::Replace : Operation::Darken;
+        const auto op = diamond ? Operation::TileLight : light ? Operation::Light : copy ? Operation::Copy :
+            stamp.op == Raster::ShroudOp::Replace ? Operation::Replace : Operation::Darken;
         mask.Append_Logical(stamp.area, op, source.start + stamp.source.X + stamp.source.Y * stamp.stride,
-            stamp.stride);
+            stamp.stride, diamond ? stamp.tile.Y * 60 + stamp.tile.X : 0);
     } catch (const std::bad_alloc&) {
         mask.status = E_OUTOFMEMORY;
     }
@@ -447,7 +505,7 @@ HRESULT Dx11ShroudMask::Apply()
 
 ID3D11ShaderResourceView* Dx11ShroudMask::View() const noexcept
 {
-    return state && SUCCEEDED(state->status) && state->jobs.empty() && !state->pendingFill ? state->srv.Get() : nullptr;
+    return state && SUCCEEDED(state->status) && state->jobs.empty() && !state->pendingFill ? state->active.srv.Get() : nullptr;
 }
 
 unsigned Dx11ShroudMask::Ring_Offset() const noexcept

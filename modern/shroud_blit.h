@@ -11,7 +11,7 @@ class SHPStruct;
 namespace Raster {
 
 enum class ShroudAsset { Shroud, Fog };
-enum class ShroudOp { Replace, Darken };
+enum class ShroudOp { Replace, Darken, Copy, Light, TileLight };
 
 struct ShroudStamp {
     Rect area; // Clipped destination relative to the tactical top, before ring mapping.
@@ -21,6 +21,7 @@ struct ShroudStamp {
     ShroudAsset asset;
     int frame;
     ShroudOp op;
+    Point2D tile{0, 0}; // First visible pixel within the 60x30 diamond, for TileLight.
 };
 
 class ShroudMaskTarget {

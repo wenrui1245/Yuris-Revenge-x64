@@ -11,6 +11,8 @@
 #include "rlerle.h"
 #include "game/gpu_sprite_batch.cpp"
 
+#include <algorithm>
+
 namespace {
 using namespace YR::Display;
 using Microsoft::WRL::ComPtr;
@@ -47,7 +49,21 @@ void Draw(ABuffer& alpha, Shape& cover, Shape& fog)
     Raster::DrawFogFrame(alpha, fog.file, 0, {2, Top}, Rect(32, Top + 8, 6, 6), Top);
 }
 
-bool Queue_Plane()
+Pixels Expected_Plane(ABuffer& reference, const Rect& source = View, const Rect& mapped = View)
+{
+    Pixels expected;
+    expected.fill(0xffff0000u | Background);
+    for (int y = 0; y < source.Height; ++y) {
+        for (int x = 0; x < source.Width; ++x) {
+            const auto address = reference.Get_Buffer_Offset({x + source.X, y + source.Y - Top});
+            expected[(y + mapped.Y) * Width + x + mapped.X] =
+                0xffffab00u | *reinterpret_cast<const unsigned short*>(address);
+        }
+    }
+    return expected;
+}
+
+bool Queue_Plane(const Rect& area = View)
 {
     std::array<unsigned short, 256> shades{};
     static std::array<unsigned short, 65536> palette{};
@@ -59,13 +75,44 @@ bool Queue_Plane()
     indices.fill(7);
     TerrainBatchScope terrain(CompositeSurface);
     TerrainCaptureGuard capture(*CompositeSurface, true);
-    auto* pixels = static_cast<unsigned short*>(CompositeSurface->Lock(View.Top_Left()));
+    auto* pixels = static_cast<unsigned short*>(CompositeSurface->Lock(area.Top_Left()));
     CHECK(pixels && capture);
     const TerrainDraw draw{CompositeSurface, pixels, CompositeSurface->Stride(), indices.data(), nullptr,
         nullptr, 0, reinterpret_cast<unsigned short*>(Shroud_Offset(*AlphaBuffer,
-            {0, 0}, MaskWidth, MaskHeight, true)), MaskWidth, 0, shades.data(), palette.data(), 65536};
-    CHECK(Try_Queue_Terrain_Extra(draw, View, MaskWidth));
+            {area.X, area.Y - Top}, area.Width, area.Height, true)), MaskWidth, 0, shades.data(), palette.data(), 65536};
+    CHECK(Try_Queue_Terrain_Extra(draw, area, MaskWidth));
     CompositeSurface->Unlock();
+    return true;
+}
+
+bool Publish_Plane(const Rect& source, const Rect& mapped, bool gpu)
+{
+    CHECK(Queue_Plane(Intersect(source, View)));
+    CHECK(Shroud_Deferred() == gpu);
+    SpriteCopyScope copy(VisibleSurface, mapped, CompositeSurface, source);
+    CHECK(Shroud_Deferred() == gpu);
+    CHECK(VisibleSurface->Blit_From(mapped, *CompositeSurface, source));
+    CHECK(Shroud_Deferred() == gpu);
+    copy.Commit();
+    CHECK(published.commands.size() == 1 && bool(published.shroud.Source()) == gpu);
+    return true;
+}
+
+bool Check_Replay(const Pixels& expected, bool fail)
+{
+    std::array<unsigned short, Width * Height> replay;
+    replay.fill(Background);
+    if (fail) {
+        Dx11Presenter unavailable;
+        Rgb565FrameView frame{replay.data(), Width, Height, Width * sizeof(unsigned short)};
+        long result = S_OK;
+        CHECK(!Try_Present_Sprites(unavailable, frame, true, result));
+        CHECK(FAILED(result) && frame.pixels == published.fallback.data() && published.commands.empty());
+        std::memcpy(replay.data(), frame.pixels, sizeof(replay));
+    } else {
+        Replay_Published(replay.data(), Width);
+    }
+    for (std::size_t i = 0; i < expected.size(); ++i) CHECK(replay[i] == (expected[i] & 0xffff));
     return true;
 }
 
@@ -121,9 +168,213 @@ bool Compare_GPU(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceCon
     context.CopyResource(staging.Get(), buffer.Get());
     D3D11_MAPPED_SUBRESOURCE mapped{};
     CHECK(SUCCEEDED(context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
-    const bool ok = !std::memcmp(expected.data(), mapped.pData, sizeof(expected));
+    const auto* actual = static_cast<const unsigned*>(mapped.pData);
+    const bool ok = !std::memcmp(expected.data(), actual, sizeof(expected));
+    if (!ok) {
+        const auto mismatch = std::mismatch(expected.begin(), expected.end(), actual);
+        const auto index = static_cast<int>(mismatch.first - expected.begin());
+        std::fprintf(stderr, "revision %u pixel (%d,%d) CPU=%08x GPU=%08x\n",
+            revision, index % Width, index / Width, *mismatch.first, *mismatch.second);
+    }
     context.Unmap(staging.Get(), 0);
     CHECK(ok);
+    return true;
+}
+
+bool Check_Updates(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    Dx11SpriteRaster raster;
+    auto& alpha = *AlphaBuffer;
+    ABuffer reference(View);
+    Shape first(90), second(110), fog(118);
+    Clear_Batch();
+    CHECK(CompositeSurface->Fill_Rect(Scene, Background) && VisibleSurface->Fill_Rect(Scene, Background));
+    CHECK(DepthBuffer->Fill(0xffff));
+    // Start on a nonuniform software image. The 0xfe under a transparent SHP pixel
+    // must be copied verbatim, not interpreted as another transparent stamp.
+    CHECK(alpha.Fill(23) && reference.Fill(23));
+    *reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({1, 0})) = 0xfe;
+    *reinterpret_cast<unsigned short*>(reference.Get_Buffer_Offset({1, 0})) = 0xfe;
+
+    const Rect inset(3, Top, MaskWidth - 5, MaskHeight);
+    const Point2D moves[]{{0, 0}, {0, 0}, {9, 4}, {-10, -6}, {0, 0}, {2, -2}};
+    Pixels skipped{};
+    for (unsigned pass = 0; pass < std::size(moves); ++pass) {
+        Clear_Batch();
+        const auto delta = moves[pass];
+        if (delta.X || delta.Y) {
+            // Both negative deltas cross the physical origin. Pan precedes
+            // Capture_Shroud, just as in the separate tactical pan pass.
+            reference.Pan(delta.X, delta.Y, 127);
+            alpha.Pan(delta.X, delta.Y, 127);
+            CHECK(Shroud_Deferred());
+        }
+        const Rect viewport = (pass == 1 || pass == 4) ? inset : View;
+        auto& cover = (pass & 1) ? second : first;
+        cover.pixels.fill(static_cast<unsigned char>(90 + 13 * pass));
+        cover.pixels[1] = 0xfe;
+        cover.pixels[5] = 255;
+        const auto update = [&](ABuffer& target) {
+            if (!pass) {
+                Draw(target, cover, fog);
+                return;
+            }
+            const auto strip = [&](const Rect& clip) {
+                Raster::DrawShroudFrame(target, cover.file, 0, clip.Top_Left(), clip, Top);
+            };
+            if (delta.X) strip({delta.X > 0 ? MaskWidth - delta.X : 0, Top,
+                std::abs(delta.X), MaskHeight});
+            if (delta.Y) strip({delta.X < 0 ? -delta.X : 0, delta.Y > 0 ? Top + MaskHeight - delta.Y : Top,
+                MaskWidth - std::abs(delta.X), std::abs(delta.Y)});
+            // Retain the rest of the preceding image. Clear only part of the
+            // overlap and darken across the CPU tile boundary twice.
+            const Rect dirty(30, Top + 4, 9, 5);
+            Raster::ClearShroudRect(target, {32, 5, 5, 3});
+            Raster::DrawShroudFrame(target, cover.file, 0, {31, Top + 4}, dirty, Top);
+            Raster::DrawFogFrame(target, fog.file, 0, {29, Top + 3}, dirty, Top);
+            Raster::DrawFogFrame(target, fog.file, 0, {28, Top + 3}, dirty, Top);
+            strip(Intersect(viewport, Rect(1, Top, 6, 3)));
+        };
+        update(reference);
+        {
+            auto target = Capture_Shroud(&alpha, viewport);
+            CHECK(target);
+            update(alpha);
+        }
+        cover.pixels.fill(0); // Later publications must own this version of the SHP.
+        CHECK(Shroud_Deferred());
+        const auto expected = Expected_Plane(reference);
+        const Rect read(31, Top + 5, 2, 1);
+        Shroud_Read(read);
+        Shroud_Read(read);
+        for (int x = read.X; x < read.X + read.Width; ++x) {
+            const auto word = Shroud_Offset(alpha, {x, read.Y - Top}, 1, 1, false);
+            CHECK(*reinterpret_cast<const unsigned short*>(word) == (expected[read.Y * Width + x] & 255));
+        }
+        CHECK(Shroud_Deferred());
+        if (pass == 5) CHECK(Check_Replay(skipped, false)); // New live writes cannot change the older scene.
+        CHECK(Publish_Plane(Scene, Scene, true));
+        if (pass == 4) {
+            skipped = expected;
+            continue; // A published frame need not reach the device.
+        }
+        CHECK(Compare_GPU(raster, device, context, expected, pass + 1));
+        CHECK(Check_Replay(expected, false));
+    }
+
+    // Republish the same live image with a cropped source and a different destination.
+    Clear_Batch();
+    CHECK(VisibleSurface->Fill_Rect(Scene, Background));
+    const Rect source(6, Top + 2, 57, 15), mapped(17, 8, 57, 15);
+    const auto cropped = Expected_Plane(reference, source, mapped);
+    CHECK(Publish_Plane(source, mapped, true));
+    CHECK(Compare_GPU(raster, device, context, cropped, 7));
+    ComPtr<ID3D11Device> replacement;
+    ComPtr<ID3D11DeviceContext> replacementContext;
+    CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr,
+        0, D3D11_SDK_VERSION, &replacement, nullptr, &replacementContext)));
+    CHECK(Compare_GPU(raster, *replacement.Get(), *replacementContext.Get(), cropped, 7));
+    CHECK(Shroud_Deferred());
+    Clear_Batch();
+    // A raw read must finish the entire ring, including pixels outside the last publication.
+    CHECK(Expected_Plane(alpha) == Expected_Plane(reference));
+    CHECK(!Shroud_Deferred() && alpha.Fill(42));
+    CHECK(Check_Replay(cropped, true));
+    return true;
+}
+
+bool Check_Offset_Ring(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    Clear_Batch();
+    const Rect shifted(4, Top, MaskWidth, MaskHeight);
+    const Rect plane(4, Top, MaskWidth - 4, MaskHeight);
+    ABuffer reference(shifted), shiftedAlpha(shifted);
+    auto* previous = AlphaBuffer;
+    AlphaBuffer = &shiftedAlpha;
+    Shape fog(95);
+    Dx11SpriteRaster raster;
+    CHECK(CompositeSurface->Fill_Rect(Scene, Background) && VisibleSurface->Fill_Rect(Scene, Background));
+    CHECK(DepthBuffer->Fill(0xffff) && shiftedAlpha.Fill(127));
+    const auto draw = [&](ABuffer& target) {
+        Raster::DrawFogFrame(target, fog.file, 0, shifted.Top_Left(), shifted, Top);
+    };
+    AlphaBuffer = &reference;
+    draw(reference);
+    AlphaBuffer = &shiftedAlpha;
+    {
+        auto capture = Capture_Shroud(AlphaBuffer, shifted);
+        CHECK(capture);
+        draw(shiftedAlpha);
+    }
+    const auto expected = Expected_Plane(reference, plane, plane);
+    CHECK(Publish_Plane(plane, plane, true));
+    CHECK(Compare_GPU(raster, device, context, expected, 1));
+    CHECK(Check_Replay(expected, false));
+    Clear_Batch();
+    // A legacy right-edge clear carries into the next row. Preserve that
+    // behavior even though the linear plane cannot represent the command.
+    const Rect edge(MaskWidth - 2, 3, 5, 4);
+    reference.Update(edge);
+    {
+        auto capture = Capture_Shroud(AlphaBuffer, shifted);
+        CHECK(capture);
+        Raster::ClearShroudRect(shiftedAlpha, edge);
+    }
+    CHECK(!Shroud_Deferred());
+    CHECK(Expected_Plane(shiftedAlpha) == Expected_Plane(reference));
+    CHECK(Check_Replay(expected, true));
+    AlphaBuffer = previous;
+    return true;
+}
+
+bool Check_History(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    // Cross two history checkpoints with and without a live read index. The
+    // first pan at each checkpoint changes both the row and the column.
+    Dx11SpriteRaster raster;
+    ABuffer reference(View);
+    auto& alpha = *AlphaBuffer;
+    Shape cover(113), fog(95);
+    reference.Set_Scroll(alpha.Get_Scroll());
+    Clear_Batch();
+    CHECK(alpha.Fill(127) && DepthBuffer->Fill(0xffff));
+    CHECK(CompositeSurface->Fill_Rect(Scene, Background) && VisibleSurface->Fill_Rect(Scene, Background));
+    unsigned revision = 0;
+    for (int i = 0; i <= 258; ++i) {
+        Clear_Batch();
+        if (i) {
+            const int x = (i % 11) - 5;
+            const int y = i % 2 ? 2 : -1;
+            reference.Pan(x, y, 127);
+            alpha.Pan(x, y, 127);
+            CHECK(Shroud_Deferred() && alpha.Get_Scroll_Delta(reference.Get_Scroll()) == 0);
+        }
+        const Rect dirty((i * 17) % 49, Top + (i * 7) % 10, 18, 9);
+        cover.pixels[0] = static_cast<unsigned char>(i);
+        const auto draw = [&](ABuffer& target) {
+            Raster::DrawShroudFrame(target, cover.file, 0, dirty.Top_Left(), dirty, Top);
+            Raster::DrawFogFrame(target, fog.file, 0, View.Top_Left(), {2, Top + 1, 63, 17}, Top);
+        };
+        draw(reference);
+        {
+            auto capture = Capture_Shroud(&alpha, View);
+            CHECK(capture);
+            draw(alpha);
+        }
+        if (i >= 128) {
+            const Point2D p((i * 11) % MaskWidth, (i * 3) % MaskHeight);
+            auto* read = reinterpret_cast<unsigned short*>(Shroud_Offset(alpha, p, 1, 1, false));
+            CHECK(*read == *reinterpret_cast<unsigned short*>(reference.Get_Buffer_Offset(p)));
+        }
+        if (i == 0 || i == 127 || i == 128 || i >= 255) {
+            const auto expected = Expected_Plane(reference);
+            CHECK(Publish_Plane(Scene, Scene, true));
+            CHECK(Compare_GPU(raster, device, context, expected, ++revision));
+            CHECK(Check_Replay(expected, false));
+        }
+    }
+    Clear_Batch();
+    CHECK(Expected_Plane(alpha) == Expected_Plane(reference));
     return true;
 }
 
@@ -137,9 +388,17 @@ bool Check(ID3D11Device& device, ID3D11DeviceContext& context)
     CHECK(alpha.Fill(127));
     CHECK(!Capture_Shroud(&alpha, View, true)); // No live hardware frame.
     batch.frameActive = true;
-    CHECK(!Capture_Shroud(&alpha, View, false)); // Partial redraw or alpha shapes.
+    CHECK(!Capture_Shroud(&alpha, View, false)); // Explicit software path.
     CHECK(!Capture_Shroud(&alpha, Rect(1, Top, MaskWidth, MaskHeight), true));
-    CHECK(alpha.Fill(23) && !Capture_Shroud(&alpha, View, true));
+    CHECK(alpha.Fill(256));
+    {
+        auto target = Capture_Shroud(&alpha, View);
+        CHECK(target);
+        Raster::DrawFogFrame(alpha, fog.file, 0, View.Top_Left(), {0, Top, 1, 1}, Top);
+    }
+    CHECK(!Shroud_Deferred());
+    CHECK(*reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({0, 0})) == 237);
+    CHECK(*reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({1, 0})) == 256);
 
     for (unsigned revision = 1; revision <= 4; ++revision) {
         const bool gpu = revision == 2 || revision == 3;
@@ -148,14 +407,7 @@ bool Check(ID3D11Device& device, ID3D11DeviceContext& context)
         cover.pixels[MaskWidth - 1] = static_cast<unsigned char>(86 + revision);
         reference.Fill(127);
         Draw(reference, cover, fog);
-        Pixels expected;
-        expected.fill(0xffff0000u | Background);
-        for (int y = 0; y < MaskHeight; ++y) {
-            for (int x = 0; x < MaskWidth; ++x) {
-                const auto shade = *reinterpret_cast<unsigned short*>(reference.Get_Buffer_Offset({x, y}));
-                expected[(y + Top) * Width + x] = 0xffffab00u | shade;
-            }
-        }
+        const auto expected = Expected_Plane(reference);
         batch.frameActive = false;
         CHECK(CompositeSurface->Fill_Rect(Scene, Background));
         CHECK(VisibleSurface->Fill_Rect(Scene, Background));
@@ -177,20 +429,7 @@ bool Check(ID3D11Device& device, ID3D11DeviceContext& context)
             CHECK(*reinterpret_cast<unsigned short*>(Shroud_Offset(alpha, {0, 0}, 1, 1, false)) == *first);
             CHECK(*first == (expected[Top * Width] & 255));
         }
-        CHECK(Queue_Plane());
-        CHECK(Shroud_Deferred() == gpu);
-        {
-            SpriteCopyScope copy(VisibleSurface, Scene, CompositeSurface, Scene);
-            CHECK(Shroud_Deferred() == gpu);
-            CHECK(VisibleSurface->Blit_From(Scene, *CompositeSurface, Scene));
-            CHECK(Shroud_Deferred() == gpu);
-            copy.Commit();
-        }
-        if (published.commands.size() != 1 || bool(published.shroud.Source()) != gpu) {
-            std::fprintf(stderr, "revision=%u draws=%zu active=%d published=%d\n",
-                revision, published.commands.size(), Shroud_Deferred(), !!published.shroud.Source());
-            return false;
-        }
+        CHECK(Publish_Plane(Scene, Scene, gpu));
         if (gpu) CHECK(*last == 127 && Shroud_Deferred());
         CHECK(Compare_GPU(raster, device, context, expected, revision));
         if (gpu) {
@@ -211,19 +450,7 @@ bool Check(ID3D11Device& device, ID3D11DeviceContext& context)
         // Replace the live ring before simulating a failed GPU presentation.
         Clear_Batch();
         CHECK(alpha.Fill(42));
-        std::array<unsigned short, Width * Height> replay;
-        replay.fill(Background);
-        if (revision == 3) {
-            Dx11Presenter unavailable;
-            Rgb565FrameView frame{replay.data(), Width, Height, Width * sizeof(unsigned short)};
-            long result = S_OK;
-            CHECK(!Try_Present_Sprites(unavailable, frame, true, result));
-            CHECK(FAILED(result) && frame.pixels == published.fallback.data() && published.commands.empty());
-            std::memcpy(replay.data(), frame.pixels, sizeof(replay));
-        } else {
-            Replay_Published(replay.data(), Width);
-        }
-        for (std::size_t i = 0; i < expected.size(); ++i) CHECK(replay[i] == (expected[i] & 0xffff));
+        CHECK(Check_Replay(expected, revision == 3));
     }
     // An unsupported atlas collision aborts capture in order, including subsequent fog stamps.
     Shape alternate(20);
@@ -244,9 +471,11 @@ bool Check(ID3D11Device& device, ID3D11DeviceContext& context)
     }
     CHECK(Shroud_Deferred());
     alpha.Pan(1, 0, 127);
-    CHECK(!Shroud_Deferred());
+    CHECK(Shroud_Deferred());
     CHECK(*reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({7, 1})) == 1);
-    return true;
+    CHECK(!Shroud_Deferred());
+    return Check_Updates(device, context) && Check_Offset_Ring(device, context) &&
+        Check_History(device, context);
 }
 } // namespace
 
@@ -281,6 +510,6 @@ int main(int argc, char** argv)
     DepthBuffer = nullptr;
     AlphaBuffer = nullptr;
     if (!ok) return 1;
-    std::printf("PASS: logical GPU shroud, CPU dirty reads, replay, pan and native transitions on %s.\n", argv[1]);
+    std::printf("PASS: GPU shroud, dirty reads, pan, offset viewports, checkpoints and replay on %s.\n", argv[1]);
     return 0;
 }

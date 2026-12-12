@@ -87,7 +87,7 @@ void Compare(ID3D11Device& device, ID3D11DeviceContext& gpu, Dx11Page& layer,
         for (int x = 0; x < page.size.cx; ++x) {
             const auto p = y * page.size.cx + x;
             const auto color = expected[y * (reference.Stride() / 2) + x];
-            if (result[p] != color || replay[p] != color) {
+            if (result[p] != color || (!page.scroll && replay[p] != color)) {
                 std::fprintf(stderr, "at %d,%d original=%04x gpu=%04x fallback=%04x\n",
                     x, y, color, result[p], replay[p]);
                 std::exit(2);
@@ -330,6 +330,47 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
     Compare(device, gpu, layer, splash, original);
     layer.Reset_Page();
     std::puts("PASS GLSLMD.SHP centered startup page and text");
+
+    GamePage credits;
+    credits.type = PageType::Credits;
+    credits.size = {257, 117};
+    DSurface lines(257, 117, true), visible(257, 117, true);
+    Check(layer.Begin(device, credits.size), "credits resource");
+    for (int tick = 0; tick < 38; ++tick) {
+        const bool fresh = tick == 0 || tick == 24;
+        if (tick == 24) {
+            layer = {};
+            Check(layer.Begin(device, credits.size), "restore credits");
+        }
+        credits.Begin_Credits(fresh);
+        lines.Fill(0);
+        auto draw = [&](Surface& output) {
+            LTRBStruct bounds{7, 98 - tick * 2, 220, 116};
+            OwnerDraw::DrawWideText(&output, L"Studio Team", &bounds, BitFont::Instance, 0x80ffff, 1, 0, 0, 0, 0);
+            LTRBStruct top{7, 32 - tick * 2, 220, 116};
+            OwnerDraw::DrawWideText(&output, L"Lead", &top, BitFont::Instance, 0x80ffff, 2, 0, 0, 0, 0);
+        };
+        draw(lines);
+        {
+            PageCapture capture(&visible, &credits.background);
+            draw(visible);
+        }
+        credits.Fade_Credits();
+        for (int y = 0; y < 32; ++y) {
+            Rect top(0, y, 257, 1), bottom(0, 116 - y, 257, 1);
+            ODFillRectTrans(&top, &lines, 0, (std::min)(255, 256 - y * 8));
+            ODFillRectTrans(&bottom, &lines, 0, (std::min)(255, 256 - y * 8));
+        }
+        if (fresh) visible.Blit_From(lines);
+        else {
+            Rect top(0, 0, 257, 34), bottom(0, 83, 257, 34);
+            visible.Blit_From(top, lines, top);
+            visible.Blit_From(Rect(0, 32, 257, 51), visible, Rect(0, 34, 257, 51));
+            visible.Blit_From(bottom, lines, bottom);
+        }
+        Compare(device, gpu, layer, credits, visible);
+    }
+    std::puts("PASS credits scroll, two 32-row fades, band seams and restart");
 }
 } // namespace
 

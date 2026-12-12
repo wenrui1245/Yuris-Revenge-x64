@@ -136,6 +136,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
             }
             screen.restore = false;
         }
+        if (gamePage.visible && !game.page.View() && gamePage.restore) gamePage.restore();
         HRESULT result = S_FALSE;
         const bool read = source([&](const WindowPresentation::FrameView& frame) {
             Rgb565FrameView rgb565{frame.pixels, static_cast<std::uint32_t>(frame.width),
@@ -159,7 +160,8 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                 }
                 result = game.presenter.Submit_Page(*game.page.View(), logical);
                 if (result == S_OK && !game.pageTraced) {
-                    Trace_Startup(gamePage.type == PageType::Startup ? "DX11 startup page" : "DX11 loading page", S_OK);
+                    Trace_Startup(gamePage.type == PageType::Startup ? "DX11 startup page" :
+                        gamePage.type == PageType::Credits ? "DX11 credits" : "DX11 loading page", S_OK);
                     game.pageTraced = true;
                 }
             } else if (screen.active && !changed && screen.backdrop.cx == logical.cx && screen.backdrop.cy == logical.cy) {

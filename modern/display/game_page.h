@@ -11,7 +11,7 @@ namespace YR::Display {
 // Source pixels and clipped drawing instructions survive MIX unload, closing
 // a preview and device replacement. There are no borrowed assets on replay.
 struct PageCommands {
-    enum Kind : unsigned { Fill, Outline, Shade, Image, Indexed, Glyph };
+    enum Kind : unsigned { Fill, Outline, Shade, Image, Indexed, Glyph, CreditsFade };
     struct Op {
         int x, y, w, h;
         unsigned kind, ink, offset, pitch;
@@ -84,8 +84,10 @@ struct PageCommands {
                     case Outline:
                         if (!x || !y || x == op.w - 1 || y == op.h - 1) out = static_cast<unsigned short>(op.ink);
                         break;
+                    case CreditsFade:
                     case Shade: {
-                        const unsigned keep = 255 - op.ink;
+                        const unsigned edge = (std::min)(y + op.y, height - 1 - y - op.y);
+                        const unsigned keep = op.kind == Shade ? 255 - op.ink : (edge ? edge * 8 - 1 : 0);
                         out = static_cast<unsigned short>(((out >> 11) * keep >> 8 << 11)
                             | (((out >> 5) & 63) * keep >> 8 << 5) | ((out & 31) * keep >> 8));
                         break;
@@ -192,12 +194,31 @@ bool Show_Game_Panel();
 bool Has_Parent_Preview(HWND dialog, HWND control, const void* source) noexcept;
 void Remove_Game_Preview(const void* source) noexcept;
 
-enum class PageType { Loading, Startup };
+enum class PageType { Loading, Startup, Credits };
 struct GamePage {
     PageType type{};
     SIZE size{};
     PageCommands background, overlay;
     bool visible{};
+    bool scroll{};
+    void (*restore)(){};
+
+    void Begin_Credits(bool fresh)
+    {
+        background.Clear();
+        scroll = !fresh;
+        if (fresh) background.Box(0, 0, size.cx, size.cy, 0);
+        else {
+            background.Box(0, 0, size.cx, 34, 0);
+            background.Box(0, size.cy - 34, size.cx, 34, 0);
+        }
+    }
+
+    void Fade_Credits()
+    {
+        background.Box(0, 0, size.cx, 32, 0, PageCommands::CreditsFade);
+        background.Box(0, size.cy - 32, size.cx, 32, 0, PageCommands::CreditsFade);
+    }
 };
 
 inline GamePage gamePage;

@@ -32,6 +32,9 @@
 #include "color.hh"
 #include "dialog.hh"
 #include <cstring>
+#if defined(YR_X64_DX11)
+#include "display/game_page.h"
+#endif
 
 // SYNTHETIC: GAMEMD 0x004C3BF0 SYMBOL
 // _$E6
@@ -169,6 +172,19 @@ static wchar_t * Expand_Credits_Labels(char const * text)
 	*out = 0;
 	return(DAT_008A0F5C);
 }
+
+#if defined(YR_X64_DX11)
+static void Record_Credits(bool fresh)
+{
+	using namespace YR::Display;
+	gamePage.Begin_Credits(fresh);
+	PageCapture capture(DAT_008A0F58, &gamePage.background);
+	// Use the existing ordered layout pass. Render rejects all entries
+	// outside the two bands except on restoration of the complete page.
+	for (int i = EgoList.Count() - 1; i >= 0; --i) EgoList[i]->Render(fresh);
+	gamePage.Fade_Credits();
+}
+#endif
 
 // FUNCTION: GAMEMD 0x004C3E30
 void Show_Who_Was_Responsible (void)
@@ -315,11 +331,31 @@ void Show_Who_Was_Responsible (void)
 
 	Theme.Stop();
 
+#if defined(YR_X64_DX11)
+	using namespace YR::Display;
+	bool gpuCredits = VideoModeHeight > 66 && VisibleSurface && VisibleSurface->Get_Rect() == HiddenSurface->Get_Rect()
+		&& VideoModeWidth == HiddenSurface->Get_Width() && VideoModeHeight == HiddenSurface->Get_Height()
+		&& Begin_Game_Page(PageType::Credits, VideoModeWidth, VideoModeHeight);
+	if (gpuCredits) {
+		// Only a layout and glyph-lock target. No software scroll copy.
+		DAT_008A0F58 = HiddenSurface;
+		gamePage.restore = [] { Record_Credits(true); };
+		gamePage.Begin_Credits(true);
+		if (!Show_Game_Page()) {
+			Close_Game_Page();
+			gpuCredits = false;
+		}
+	}
+	if (!gpuCredits) {
+#endif
 	HiddenSurface->Fill(0);
 	Update_Visible_Surface();
 
 	DAT_008A0F58 = new DSurface(VisibleRect.Width, VisibleRect.Height);
 	DAT_008A0F58->Blit_From(*HiddenSurface);
+#if defined(YR_X64_DX11)
+	}
+#endif
 
 	Keyboard->Clear();
 
@@ -346,7 +382,11 @@ void Show_Who_Was_Responsible (void)
 		if (SurfacesRestored) {
 			SurfacesRestored = false;
 			fresh = true;
+#if defined(YR_X64_DX11)
+			if (!gpuCredits && !WindowedMode) {
+#else
 			if (!WindowedMode) {
+#endif
 				VisibleSurface->Fill(0);
 				DAT_008A0F58->Fill(0);
 			}
@@ -371,6 +411,18 @@ void Show_Who_Was_Responsible (void)
 			}
 		}
 
+#if defined(YR_X64_DX11)
+		if (gpuCredits && GameInFocus) {
+			Record_Credits(fresh || !gamePage.visible);
+			if (!Show_Game_Page()) {
+				Close_Game_Page();
+				gpuCredits = false;
+				fresh = true;
+				DAT_008A0F58 = new DSurface(VisibleRect.Width, VisibleRect.Height);
+			}
+		}
+		if (!gpuCredits) {
+#endif
 		Rect scroll_dest(0, 32, VideoModeWidth, VideoModeHeight - 66);
 		Rect scroll_source(0, 34, VideoModeWidth, VideoModeHeight - 66);
 		Rect top_band(0, 0, VideoModeWidth, 34);
@@ -411,7 +463,12 @@ void Show_Who_Was_Responsible (void)
 			}
 		}
 
+#if defined(YR_X64_DX11)
+		}
+		fresh = gpuCredits && !GameInFocus;
+#else
 		fresh = false;
+#endif
 
 		Call_Back();
 
@@ -436,6 +493,12 @@ void Show_Who_Was_Responsible (void)
 		while (TickCount - time < frame * speed && !Keyboard->Check()) {}
 	}
 
+#if defined(YR_X64_DX11)
+	if (gpuCredits) {
+		Close_Game_Page();
+		DAT_008A0F58 = nullptr;
+	}
+#endif
 	HiddenSurface->Fill(0);
 	Update_Visible_Surface();
 
@@ -447,6 +510,9 @@ void Show_Who_Was_Responsible (void)
 	Options.Set_Score_Volume(oldvolume, false);
 
 	delete DAT_008A0F58;
+#if defined(YR_X64_DX11)
+	DAT_008A0F58 = nullptr;
+#endif
 
 	delete [] credits;
 

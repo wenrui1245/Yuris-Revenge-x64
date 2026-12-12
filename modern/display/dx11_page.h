@@ -116,6 +116,23 @@ public:
     bool Render(ID3D11Device& device, ID3D11DeviceContext& context, const GamePage& page)
     {
         if (size.cx != page.size.cx || size.cy != page.size.cy || !background.target) return false;
+        if (page.type == PageType::Credits) {
+            if (!page.scroll) {
+                built = Draw(context, device, background, page.background);
+                return built;
+            }
+            if (!built || size.cy <= 66 || (!composite.buffer && !composite.Create(device, size.cx * size.cy))
+                || !Draw(context, device, composite, page.background)) return false;
+            // The original copies rows [34,h-32) to [32,h-34) after
+            // painting the top band. The old bottom's first two rows
+            // enter the middle without being dimmed a second time.
+            const unsigned pitch = size.cx * 4;
+            const D3D11_BOX rows{34 * pitch, 0, 0, (size.cy - 32) * pitch, 1, 1};
+            context.CopySubresourceRegion(composite.buffer.Get(), 0, 32 * pitch, 0, 0,
+                background.buffer.Get(), 0, &rows);
+            std::swap(composite, background);
+            return true;
+        }
         if (!built) {
             if (!Draw(context, device, background, page.background)) return false;
             built = true;
@@ -189,7 +206,8 @@ void CS(uint3 id : SV_DispatchThreadID) {
     uint color = op.ink;
     if (op.kind == 1) {
         if (all(id.xy > 0u) && all(id.xy + 1u < op.extent)) return;
-    } else if (op.kind == 2) {
+    } else if (op.kind == 2 || op.kind == 6) {
+        if (op.kind == 6) color = min(255u, 256u - 8u * min(p.y, size.y - 1u - p.y));
         uint old = pixels[dest];
         uint3 rgb = uint3(old >> 11, (old >> 5) & 63u, old & 31u);
         rgb = (rgb * (255u - color)) >> 8;

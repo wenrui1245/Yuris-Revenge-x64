@@ -13030,14 +13030,10 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 							}
 #if defined(YR_X64_DX11)
 							using namespace YR::Display;
-							const int id = GetDlgCtrlID(window);
+							const auto slot = Score_Pcx_Slot(WS_Top_Window_ID(), GetDlgCtrlID(window));
 							bool submitted = false;
-							if (WS_Top_Window_ID() == 0x108 && id >= 0x78f && id <= 0x798) {
-								// The two headers precede the eight player bars. Their
-								// transparent pixels expose the dimmed score background.
-								const int index = id == 0x78f ? 2 : id < 0x792 ? id - 0x790 : id - 0x78f;
+							if (slot != PanelSlot::Count) {
 								const RECT area{rect.X, rect.Y, rect.X + width, rect.Y + height};
-								const auto slot = PanelSlot(unsigned(PanelSlot::ScoreBar) + index);
 								if (HWND owner = Menu_Paint_Dialog(window)) {
 									if (auto* list = Begin_Game_Panel(owner, window, slot, area))
 										submitted = Page_Bitmap(*list, Rect(rect.X, rect.Y, width, height), *image, 0xf81f)

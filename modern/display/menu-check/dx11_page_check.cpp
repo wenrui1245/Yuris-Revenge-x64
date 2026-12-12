@@ -14,6 +14,7 @@
 #include "palette.h"
 #include "pk.h"
 #include "ramfile.h"
+#include "srfcache.h"
 #include "game/gpu_page_art.h"
 #include "game/gpu_pause_art.h"
 
@@ -203,6 +204,54 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& 
     std::puts("PASS pause, list selection, modal background and button, return to pause");
 }
 
+void Score_Status(ID3D11Device& device, ID3D11DeviceContext& gpu)
+{
+    constexpr auto host = Score_Pcx_Slot(0xbc6, 0x6d2), ready = Score_Pcx_Slot(0xbc6, 0x6d3);
+    static_assert(host == PanelSlot::ScoreBar && unsigned(ready) == unsigned(host) + 1);
+    static_assert(Score_Text_Slot(0xbc6, 0x6d2) == PanelSlot::Count
+        && Score_Text_Slot(0xbc6, 0x6d3) == PanelSlot::Count
+        && Score_Pcx_Slot(0x108, 0x6d2) == PanelSlot::Count
+        && Score_Pcx_Slot(0xbc6, 0x78f) == PanelSlot::Count
+        && Score_Pcx_Slot(0xbc6, 0x6d4) == PanelSlot::Count);
+    static_assert(Score_Pcx_Slot(0x108, 0x790) == host && Score_Pcx_Slot(0x108, 0x791) == ready
+        && unsigned(Score_Pcx_Slot(0x108, 0x78f)) == unsigned(host) + 2
+        && unsigned(Score_Pcx_Slot(0x108, 0x798)) + 1 == unsigned(PanelSlot::ScoreText));
+    SurfaceCacheClass cache;
+    Check(cache.CachePCX("wolhost.pcx") && cache.CachePCX("wolacpt.pcx"), "co-op PCX input");
+    const HWND owner = reinterpret_cast<HWND>(3014), one = reinterpret_cast<HWND>(1746);
+    const HWND two = reinterpret_cast<HWND>(1747);
+    const std::vector<unsigned short> base(800 * 600, 0x3926);
+    DSurface expected(800, 600, true);
+    expected.Fill(0x3926);
+    Dx11PagePanels panels;
+    auto record = [&](HWND control, PanelSlot slot, const char* filename, int y) {
+        auto* source = cache.GetSurface(filename);
+        Check(source != nullptr, filename);
+        const Rect rect(80, y, source->Get_Width(), source->Get_Height());
+        auto* list = panels.Begin(owner, control, slot, {80, y, 80 + rect.Width, y + rect.Height}, nullptr);
+        Check(list && Page_Bitmap(*list, rect, *source, 0xf81f) && panels.Commit(device, gpu), filename);
+        Check(cache.DrawTrans(rect, expected, *source, static_cast<short>(0xf81f)), "PCX reference");
+        cache.Remove(filename);
+        return rect;
+    };
+    record(one, host, "wolhost.pcx", 160);
+    const auto second = record(two, ready, "wolacpt.pcx", 196);
+    constexpr RECT clear[2]{}, cover[2]{{86, 161, 90, 167}, {85, 200, 90, 204}};
+    auto compare = [&](const RECT (&occlusion)[2], unsigned long long mask) {
+        Compare_Panels(device, gpu, expected, base.data(), occlusion, [&](SIZE client, SIZE logical) {
+            return panels.Draw(gpu, owner, client, logical, occlusion) == mask;
+        });
+    };
+    constexpr auto firstBit = 1ull << unsigned(host), secondBit = 1ull << unsigned(ready);
+    compare(clear, firstBit | secondBit);
+    compare(cover, firstBit | secondBit);
+    Check(panels.Remove(two) && !panels.Remove(two), "co-op ready cleared");
+    expected.Fill_Rect(second, 0x3926);
+    compare(clear, firstBit);
+    Check(panels.Remove(one) && !panels.Owner(), "co-op host cleared");
+    std::puts("PASS co-op host and ready PCX, occlusion, source release and hide");
+}
+
 void Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& drawer)
 {
     const HWND dialog = reinterpret_cast<HWND>(1), preview = reinterpret_cast<HWND>(2);
@@ -349,6 +398,7 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
         msg->Get_Width(), msg->Get_Height());
     Pause_Panels(device, gpu, drawer, bg, msg);
     Panels(device, gpu, drawer);
+    Score_Status(device, gpu);
     auto back = Load("LS800USTATES.SHP");
     auto bar = Load("PROGBARM.SHP");
     auto* art = reinterpret_cast<SHPStruct*>(back.data());

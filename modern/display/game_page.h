@@ -164,6 +164,18 @@ enum class PanelSlot : unsigned {
     ScoreAnimation, ScoreDecoration, ScoreBar, ScoreText = ScoreBar + 10, Count = ScoreText + 47
 };
 
+// The co-op dialog uses host and ready icons in place of the result bars.
+// Both dialogs can reuse these slots because changing owner retires the set.
+inline constexpr PanelSlot Score_Pcx_Slot(int dialog, int id)
+{
+    constexpr unsigned first = unsigned(PanelSlot::ScoreBar);
+    if (dialog == 0xbc6 && (id == 0x6d2 || id == 0x6d3)) return PanelSlot(first + id - 0x6d2);
+    if (dialog != 0x108 || id < 0x78f || id > 0x798) return PanelSlot::Count;
+    // Two headers precede the eight player bars in paint order.
+    const int index = id == 0x78f ? 2 : id < 0x792 ? id - 0x790 : id - 0x78f;
+    return PanelSlot(first + index);
+}
+
 // The multiplayer result has eight rows of five cells, five column
 // headings, a game number and an elapsed time. Dialogs are mutually exclusive.
 inline constexpr PanelSlot Score_Text_Slot(int dialog, int id)

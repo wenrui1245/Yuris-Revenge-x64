@@ -192,9 +192,8 @@ HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene)
 HRESULT Dx11Presenter::Submit_Page(ID3D11ShaderResourceView& pixels, SIZE logical)
 {
     if (!state || !deferredPresent || !state->target) return E_UNEXPECTED;
-    // The loading page consumed any earlier software damage. Refresh the base on return.
-    state->renderer.Invalidate_Base();
-    // This borrowed view must never replace the retained tactical scene.
+    // The borrowed page draws only into the back buffer. Keep both the
+    // RGB565 texture and the retained tactical scene intact under it.
     if (!state->renderer.Draw_Sprite_Scene(*state->context.Get(), *state->target.Get(),
             state->bufferWidth, state->bufferHeight, pixels, logical.cx, logical.cy)) return E_FAIL;
     const HRESULT result = state->device->GetDeviceRemovedReason();

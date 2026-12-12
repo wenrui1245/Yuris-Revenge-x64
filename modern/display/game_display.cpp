@@ -96,7 +96,7 @@ GameDisplay display;
 std::atomic<bool> framePending = false;
 // A paint request can be consumed before a frame can be borrowed (e.g.
 // while minimized). Retain invalidation until the source is actually read.
-PendingFrameDamage baseDirty;
+WindowFrameDamage baseDirty;
 
 bool Gpu_Movie_Enabled() noexcept
 {
@@ -166,18 +166,11 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
             Rgb565FrameView rgb565{frame.pixels, static_cast<std::uint32_t>(frame.width),
                 static_cast<std::uint32_t>(frame.height), frame.pitch};
             logical = {frame.width, frame.height};
-            auto damage = baseDirty.Take();
-            const bool changed = damage.Has_Update();
-            // The blocking player only invalidates the window. Keep its unchanged
-            // RGB565 backdrop on the device between YUV uploads and resizes.
-            if (changed && gamePage.visible) {
-                // Show_Game_Page retired previous damage even if the page
-                // was replaced before its first draw invalidated the base.
-                gamePage.visible = false;
-                damage = FrameDamage::Full();
-            }
-            const bool page = gamePage.visible && !screen.owner && !screen.vqa
+            const bool pageFits = !screen.owner && !screen.vqa
                 && gamePage.size.cx == logical.cx && gamePage.size.cy == logical.cy;
+            const auto damage = baseDirty.Take_For_Paint(gamePage.visible, pageFits);
+            const bool changed = damage.Has_Update();
+            const bool page = gamePage.visible && pageFits;
             if (page) {
                 if (!game.page.View()) {
                     ID3D11Device* device;
@@ -850,8 +843,8 @@ bool Show_Game_Page()
     ID3D11Device* device;
     ID3D11DeviceContext* gpu;
     if (!display.presenter.Get_Device(device, gpu) || !display.page.Render(*device, *gpu, gamePage)) return false;
-    // The page replaces pending software draws until a new base update arrives.
-    baseDirty.Take();
+    // Keep earlier writes even if another page replaces this one before paint.
+    baseDirty.Cover_With_Page();
     gamePage.visible = true;
     Request_Cursor_Present();
     return true;
@@ -891,7 +884,7 @@ void Stop_Game_Display() noexcept
     display.presented = false;
     display.gpuMenu = false;
     framePending.store(false, std::memory_order_relaxed);
-    baseDirty.Invalidate();
+    baseDirty.Reset();
 }
 
 void Request_Game_Present() noexcept

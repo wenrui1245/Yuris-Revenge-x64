@@ -105,6 +105,31 @@ private:
     alignas(Atomic::required_alignment) FrameDamage pending = FrameDamage::Full();
 };
 
+// A GPU page covers the RGB565 image without modifying it. Only the
+// presentation thread moves damage behind a page or exposes it again.
+// Writers (including the mouse thread) still use the atomic pending pair.
+class WindowFrameDamage : public PendingFrameDamage {
+public:
+    void Cover_With_Page() noexcept { covered = covered.With(Take()); }
+    FrameDamage Take_For_Paint(bool& pageVisible, bool pageFits) noexcept
+    {
+        const auto latest = Take();
+        if (latest.Has_Update()) pageVisible = false;
+        if (pageVisible && pageFits) return {};
+        if (!covered.Has_Update()) return latest;
+        const auto damage = covered.With(latest);
+        covered = {};
+        return damage;
+    }
+    void Reset() noexcept
+    {
+        covered = {};
+        Invalidate();
+    }
+private:
+    FrameDamage covered{};
+};
+
 void Request_Menu_Present(FrameDamage damage) noexcept;
 
 } // namespace YR::Display

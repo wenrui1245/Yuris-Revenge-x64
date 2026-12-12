@@ -934,6 +934,64 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
         };
         fullCopy();
         verify(false);
+        {
+            WindowFrameDamage writes;
+            bool shown = false;
+            Check(writes.Take_For_Paint(shown, true).edges == UINT64_MAX, "initial window damage");
+            const auto write = [&](int x, int y) {
+                const Rect pixel(x, y, 1, 1);
+                auto* data = static_cast<std::uint16_t*>(screen->Lock());
+                Check(data != nullptr, "lock covered menu edit");
+                data[y * stride + x] ^= 0x07e0;
+                Check(screen->Unlock(), "unlock covered menu edit");
+                writes.Merge(Copy_Menu_Frame(*visible, *screen, true, pixel, pixel));
+            };
+            write(3, 7);
+            writes.Cover_With_Page();
+            shown = true;
+            Check(!writes.Take_For_Paint(shown, true).Has_Update() && shown, "page holds earlier edit");
+            GamePage loading;
+            loading.size = size;
+            loading.background.Box(0, 0, size.cx, size.cy, 0x634d);
+            Dx11Page page;
+            Check(page.Begin(device, size) && page.Render(device, context, loading), "render loading cover");
+            constexpr SIZE scaled{1147, 803};
+            ComparePixels(device, context, frame, layer, size, scaled, settings, clear, 0,
+                [](POINT) { return 0x634d; }, MenuPlane::Control, [&] {
+                    ComPtr<ID3D11RenderTargetView> target;
+                    context.OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
+                    Check(target && frame.Draw_Sprite_Scene(context, *target.Get(), scaled.cx, scaled.cy,
+                        *page.View(), size.cx, size.cy), "draw loading cover");
+                });
+            // A second page can be superseded before WM_PAINT. Neither
+            // the covered edit nor the intervening write may disappear.
+            write(4, 7);
+            writes.Cover_With_Page();
+            write(size.cx - 1, size.cy - 1);
+            const auto resumed = upload(writes.Take_For_Paint(shown, true));
+            Check(!shown && resumed == 3, "coalesced writes around page");
+            verify(false);
+            writes.Cover_With_Page();
+            shown = true;
+            writes.Merge(FrameDamage::Unchanged_Copy());
+            Check(!upload(writes.Take_For_Paint(shown, true)) && !shown, "unchanged copy retires page");
+            write(9, 11);
+            writes.Cover_With_Page();
+            Check(upload(writes.Take_For_Paint(shown, true)) == 1, "explicit close before first paint");
+            verify(false);
+            const Rect untracked(37, 53, 1, 1);
+            Check(visible->Fill_Rect(untracked, 0xf81f) && screen->Fill_Rect(untracked, 0xf81f),
+                "unreported edit outside later copy");
+            writes.Invalidate();
+            writes.Cover_With_Page();
+            shown = true;
+            write(14, 17);
+            const auto unknown = upload(writes.Take_For_Paint(shown, true));
+            Check(!shown && unknown == unsigned(area.Size()), "covered unknown survives a local copy");
+            verify(false);
+            std::printf("PASS menu behind page %ld x %ld, coalesced %u, unchanged 0, close 1, unknown %u\n",
+                size.cx, size.cy, resumed, unknown);
+        }
         Check(!fullCopy(), "unchanged menu image uploaded");
         Check(layer.Set_Paint(context, settings, volume, paint), "cover menu change");
         auto* edit = static_cast<std::uint16_t*>(screen->Lock());

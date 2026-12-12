@@ -2830,6 +2830,9 @@ bool DSurface::Draw_Depth_Shaded_Line(Rect const & cliprect, Point2D const & sta
 
 	Bytes_Per_Pixel();
 #if defined(YR_X64_DX11)
+	if ((!LockCount || (LockCount == 1 && YR::Display::PrimitiveBatchScope::Covers(this))) &&
+		YR::Display::Try_Queue_Depth_Line(*this, start, end, clipped_rect.Y, zstart, zend, write_depth,
+			YR::Display::SceneRasterMode::DepthShadedLine, static_cast<unsigned short>(color))) return true;
 	const Rect affected = Effect_Line_Bounds(start, end);
 	YR::Display::SpriteAccessScope access(this, affected);
 #endif

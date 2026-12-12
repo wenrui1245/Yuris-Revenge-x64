@@ -8,7 +8,7 @@ namespace YR::Display {
 
 constexpr bool Is_Depth_Line(SceneRasterMode mode)
 {
-    return mode == SceneRasterMode::DepthGlowLine;
+    return mode == SceneRasterMode::DepthGlowLine || mode == SceneRasterMode::DepthShadedLine;
 }
 
 // One row per line stores (dx, |dy|, dz, steps) in firstColumn, pixelCount,
@@ -25,6 +25,7 @@ inline bool Valid_Depth_Line(const SpriteRasterCommand& c, const SpriteRasterRow
     if (c.voxelSlot != SpriteRasterCommand::NoVoxel || c.paletteOffset > 1 || unsigned(c.baseZ) > 65535u ||
         row.rleOffset || row.rleSize || d > 65535 || first >= past || past > d ||
         row.firstColumn > d || row.pixelCount > d || row.baseZ < -int(d) || row.baseZ > int(d)) return false;
+    if (c.mode == SceneRasterMode::DepthShadedLine && c.tint > 65535) return false;
     const auto extent = [&](unsigned delta) {
         return int(Line_Level(past - 1, delta, d) - Line_Level(first, delta, d) + 1);
     };

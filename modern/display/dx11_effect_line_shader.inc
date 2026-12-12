@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 R"(
 static const uint DepthGlowLineMode = 0x302u;
+static const uint DepthShadedLineMode = 0x303u;
 
 int3 ExpandLine565(uint pixel) {
     return int3((pixel >> 8) & 248u, (pixel >> 3) & 252u, (pixel << 3) & 248u);
@@ -36,8 +37,15 @@ void DrawDepthLine(Command c, uint row, uint firstX, uint end, uint scanline) {
         const uint dz = (i * uint(abs(slope.baseZ)) + bias) / d;
         const uint z = (uint(c.baseZ) + (up ? y : -y) + (slope.baseZ < 0 ? -dz : dz)) & 65535u;
         if (z >= (packed >> 16)) continue;
-        const int3 rgb = ExpandLine565(packed);
-        const uint color = PackLine565(min(255, rgb + ((asint(c.tint) * rgb) >> 8)));
+        uint color;
+        if (c.mode == DepthGlowLineMode) {
+            const int3 rgb = ExpandLine565(packed);
+            color = PackLine565(min(255, rgb + ((asint(c.tint) * rgb) >> 8)));
+        } else {
+            const int v = int(SceneAlpha(offset));
+            if (!v) continue;
+            color = v == 127 ? c.tint : PackLine565((ExpandLine565(c.tint) * v) >> 7);
+        }
         colorDepth[offset] = (c.depthWrite ? z << 16 : packed & 0xffff0000u) | color;
     }
 }

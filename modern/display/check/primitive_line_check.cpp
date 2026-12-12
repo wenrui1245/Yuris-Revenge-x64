@@ -536,6 +536,19 @@ bool Check_Glow(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& ta
     });
 }
 
+bool Check_Shaded(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& target, Surface& visible)
+{
+    return Compare_Depth_Lines(device, context, target, visible, SceneRasterMode::DepthShadedLine, [&] {
+        return target.Draw_Depth_Shaded_Line(Area, {3, 15}, {255, 15}, 0x1ffff, 0, 0, true)
+            && target.Draw_Depth_Shaded_Line(Area, {255, 15}, {3, 15}, 0, 0, 0, true)
+            && target.Draw_Depth_Shaded_Line({7, 6, 249, 120}, {-4, 85}, {240, -7}, 0x83f1, 40, -15, true)
+            && target.Draw_Depth_Shaded_Line(Area, {160, 11}, {126, 139}, 0x5678, -140, 55, true)
+            && target.Draw_Depth_Shaded_Line(Area, {170, 110}, {193, 2}, 0x1234, 60, 0, false)
+            && target.Draw_Depth_Shaded_Line(Area, {181, 10}, {181, 138}, Ink, -32766, -32642, true)
+            && target.Draw_Depth_Shaded_Line(Area, {81, 97}, {158, 20}, 0x4efb, -13, -160, true);
+    });
+}
+
 bool Check_Ellipses(Surface& target, Surface& reference)
 {
     Pixels expected, actual;
@@ -693,7 +706,8 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     const bool ok = Compare_Frame(device, context, *target, *visible) && Check_Access(*target) &&
         Check_Local_Blit(*target) && Check_Replay_Selection(*target, *visible) &&
         Compare_Masked(device, context, *target, *visible) &&
-        Check_Effects(*target) && Check_Glow(device, context, *target, *visible) && Check_Panned_Alpha(*target) && Check_Masked_Copies(*target, *reference) &&
+        Check_Effects(*target) && Check_Glow(device, context, *target, *visible) &&
+        Check_Shaded(device, context, *target, *visible) && Check_Panned_Alpha(*target) && Check_Masked_Copies(*target, *reference) &&
         Sweep(*target, *reference) && Check_Ellipses(*target, *reference);
     batch.frameActive = false;
     Clear_Batch();

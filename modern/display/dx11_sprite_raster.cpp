@@ -270,9 +270,10 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
         uint end = min(x + uint(command.width), lastX);
         if (row >= uint(command.height) || x >= lastX || end <= firstX) continue;
 
+        const bool depthLine = command.mode == DepthGlowLineMode || command.mode == DepthShadedLineMode;
         if (command.mode == MaskedLineMode || command.mode == ParametricLineMode ||
-            command.mode == MidpointEllipseMode || command.mode == DepthGlowLineMode) {
-            if (command.mode == DepthGlowLineMode) DrawDepthLine(command, row, firstX, end, scanline);
+            command.mode == MidpointEllipseMode || depthLine) {
+            if (depthLine) DrawDepthLine(command, row, firstX, end, scanline);
             else if (command.mode == MidpointEllipseMode) DrawEllipse(command, row, max(x, firstX), end, scanline);
             else DrawIntegerLine(command, row, firstX, end, scanline);
             continue;
@@ -433,6 +434,7 @@ static_assert(static_cast<unsigned>(SceneRasterMode::MaskedLine) == 21);
 static_assert(static_cast<unsigned>(SceneRasterMode::ParametricLine) == 0x300);
 static_assert(static_cast<unsigned>(SceneRasterMode::MidpointEllipse) == 0x301);
 static_assert(static_cast<unsigned>(SceneRasterMode::DepthGlowLine) == 0x302);
+static_assert(static_cast<unsigned>(SceneRasterMode::DepthShadedLine) == 0x303);
 static_assert(MaskedLineFlags::Steep == 1 && MaskedLineFlags::Up == 2 && MaskedLineFlags::OnZero == 4);
 static_assert(sizeof(SpriteRasterRow) == 28);
 static_assert(sizeof(BatchConstants) == 48);
@@ -866,6 +868,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
                 static_cast<unsigned>(command.height) > input.rows.size() - command.firstRow)
             || (!line && !ellipse && !depthLine && command.mode > SceneRasterMode::MaskedLine) || command.depthWrite > 1) return false;
         if (depthLine) {
+            if (command.mode != SceneRasterMode::DepthGlowLine && !planes.color && input.alpha.empty()) return false;
             if (!Valid_Depth_Line(command, input.rows[command.firstRow])) return false;
             continue;
         }

@@ -730,6 +730,7 @@ void Replay(const PendingDraw& pending)
 {
     const auto& command = pending.command;
     if (Is_Depth_Line(command.mode)) {
+        if (pending.alpha) Shroud_Read(Bounds(command));
         const SpriteLockScope suppress(pending.dest, pending.copy);
         auto* pixels = static_cast<unsigned short*>(pending.dest->Lock({command.x, command.y}));
         auto* copy = pending.copy ? static_cast<unsigned short*>(pending.copy->Lock({pending.copyX, pending.copyY})) : nullptr;
@@ -2055,7 +2056,8 @@ bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& en
     const Rect bounds(start.X, up ? end.Y : start.Y, dx + 1, dy + 1);
     if (!Contains(dest.Get_Rect(), bounds) || !Contains({0, zb.Y, zb.Width, zb.Height}, bounds) ||
         !Contains({0, ab.Y, ab.Width, ab.Height}, bounds) || zb.Width != DepthBuffer->Get_Buffer_Width() ||
-        ab.Width != AlphaBuffer->Get_Buffer_Width() || std::abs(1LL * endDepth - startDepth) > 65535) return false;
+        ab.Width != AlphaBuffer->Get_Buffer_Width() ||
+        (mode != SceneRasterMode::DepthGlowLine && ab.Width != zb.Width) || std::abs(1LL * endDepth - startDepth) > 65535) return false;
     const int dz = endDepth - startDepth;
     const unsigned length = (std::max)(dx, dy);
     const unsigned steps = (std::max)(length, unsigned(std::abs(dz)));
@@ -2066,6 +2068,10 @@ bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& en
     auto* const depth = reinterpret_cast<unsigned short*>(
         DepthBuffer->Get_Buffer_Offset({bounds.X, bounds.Y - zb.Y}));
     if (!depth) return false;
+    const bool lit = mode != SceneRasterMode::DepthGlowLine;
+    auto* const alpha = lit ? reinterpret_cast<unsigned short*>(Shroud_Offset(*AlphaBuffer,
+        {bounds.X, bounds.Y - ab.Y}, bounds.Width, bounds.Height, true)) : nullptr;
+    if (lit && !alpha) return false;
 
     BatchAppend append;
     const auto pendingBefore = batch.pending.size();
@@ -2082,7 +2088,8 @@ bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& en
             const SpriteRasterCommand c{start.X + x0, y, x1 - x0 + 1, y1 - y0 + 1, append.firstRow,
                 first | (past << 16), unsigned(up), z0, tint, mode, unsigned(writeDepth)};
             auto* z = Blit_Wrap_Z_Buffer(Depth_Row(depth, zb.Width, y - bounds.Y) + x0);
-            batch.pending.push_back({c, &dest, nullptr, 0, z, zb.Width, nullptr, 0});
+            auto* a = lit ? Blit_Wrap_A_Buffer(Alpha_Row(alpha, ab.Width, y - bounds.Y) + x0) : nullptr;
+            batch.pending.push_back({c, &dest, nullptr, 0, z, zb.Width, a, ab.Width});
         }
         append.committed = true;
         return true;

@@ -12,6 +12,13 @@ paint or pointer event. Numeric sliders reserve 50 pixels for the readout.
 The `yr_trackbar_layout_check` test in `modern/display/window_check` covers
 both layouts, including a resize after setting the value.
 
+During a focused DX11 match the game clips the pointer to the visible viewport
+in screen coordinates. The title bar and letterbox areas stay outside it.
+Menus, focus loss, minimization, interactive resizing and exit release the clip.
+The presentation timer checks for gameplay transitions without updating the
+system clip on every frame. The `yr_game_cursor_clip_check` test uses a fake
+desktop so it can exercise these transitions without trapping the user's mouse.
+
 ## Verify with hidden test windows
 
 Run from the repository root in an x64 Visual Studio Developer PowerShell.

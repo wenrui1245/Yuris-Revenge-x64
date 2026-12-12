@@ -5,6 +5,7 @@
 
 #include "always.h"
 #if defined(YR_X64_DX11)
+#include "display/game_cursor_clip.h"
 #include "game/gpu_sprite_batch.h"
 #endif
 
@@ -288,6 +289,9 @@ WWMouseClass::WWMouseClass(DSurface * surface, HWND window) :
 // FUNCTION: GAMEMD 0x007B88D0
 WWMouseClass::~WWMouseClass(void)
 {
+#if defined(YR_X64_DX11)
+	if (_Mouse == this) WindowPresentation::Update_Game_Cursor_Clip(hWnd, false);
+#endif
 	Block_Mouse();
 	if (_Mouse == this) {
 		_Mouse = 0;
@@ -618,6 +622,9 @@ void WWMouseClass::Capture_Mouse(void)
 		}
 		::ShowCursor(FALSE);
 		Unblock_Mouse();
+#if defined(YR_X64_DX11)
+		WindowPresentation::Update_Game_Cursor_Clip(hWnd, true);
+#endif
 	}
 }
 
@@ -633,6 +640,9 @@ void WWMouseClass::Release_Mouse(void)
 			while (::ShowCursor(TRUE) < 0) {}
 		}
 		Unblock_Mouse();
+#if defined(YR_X64_DX11)
+		WindowPresentation::Update_Game_Cursor_Clip(hWnd, false);
+#endif
 	}
 }
 

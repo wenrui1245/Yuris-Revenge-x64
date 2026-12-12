@@ -42,6 +42,7 @@
 #include <math.h>
 #include "geometry.h"
 #if defined(YR_X64_DX11)
+#include "display/game_cursor_clip.h"
 #include "display/game_display.h"
 #include "game/gpu_sprite_batch.h"
 #endif
@@ -192,6 +193,23 @@ extern int VideoModeWidth;
 extern int VideoModeHeight;
 void Trace_Startup(char const *stage, HRESULT result);
 
+static WindowPresentation::GameCursorClip GameCursor;
+
+void WindowPresentation::Update_Game_Cursor_Clip(HWND window, bool captured, bool refresh)
+{
+	if (!window || window != MainWindow) return;
+	const bool gameplay = captured && GameInFocus && GameActive && ScenarioActive && !ReadyToQuit
+		&& !SpecialDialog && !WS_Top_Window();
+	// Capture can predate scenario activation. Let the existing presentation
+	// timer catch that transition without touching user32 on steady frames.
+	static bool previous = false;
+	static SIZE logical{};
+	if (!refresh && previous == gameplay && logical.cx == VideoModeWidth && logical.cy == VideoModeHeight) return;
+	previous = gameplay;
+	logical = {VideoModeWidth, VideoModeHeight};
+	GameCursor.Update(window, logical, gameplay && GameWindow.Is_Attached(window));
+}
+
 static bool Can_Scale_Game_Window()
 {
 	return WindowedMode && GameActive && ScenarioActive && !SpecialDialog && !WS_Top_Window();
@@ -200,6 +218,7 @@ static bool Can_Scale_Game_Window()
 void YR::Display::Prepare_Game_Dialog_Window()
 {
 	const HWND window = MainWindow;
+	WindowPresentation::Update_Game_Cursor_Clip(window, false);
 	if (!window || !WindowedMode || IsIconic(window)) return;
 	if (VideoModeWidth <= 0 || VideoModeHeight <= 0) return;
 
@@ -220,6 +239,11 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, WPARAM wParam, LPARA
 LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lParam)
 #endif
 {
+#if defined(YR_X64_DX11)
+	if (hwnd == MainWindow && GameCursor.On_Message(hwnd, message, wParam)) {
+		WindowPresentation::Update_Game_Cursor_Clip(hwnd, MouseCursor && MouseCursor->Is_Captured());
+	}
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (GameExit::Handle_Close_Request(hwnd, MainWindow, message, wParam, ReadyToQuit,
 		Active_Main_Menu, GameActive && ScenarioActive)) return 0;
@@ -288,7 +312,10 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			break;
 
 		case WM_TIMER:
-			if (YR::Display::Handle_Game_Present_Timer(hwnd, wParam)) return 0;
+			if (YR::Display::Handle_Game_Present_Timer(hwnd, wParam)) {
+				WindowPresentation::Update_Game_Cursor_Clip(hwnd, MouseCursor && MouseCursor->Is_Captured(), false);
+				return 0;
+			}
 			break;
 #endif
 

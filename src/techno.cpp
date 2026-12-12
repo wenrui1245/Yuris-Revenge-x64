@@ -4687,6 +4687,9 @@ bool TechnoClass::Can_Deploy_Now(void) const
 			return(((BuildingClass const *)this)->Class->FUN_00465D30());
 		case RTTI_UNIT: {
 			UnitClass const * unit = (UnitClass const *)this;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (IsWarpingIn() && unit->Class->Max_Passengers() > 0) return false;
+#endif
 			if (IsUnderEMP() || unit->CurrentTube >= TUBE_FIRST) return(false);
 			if (unit->Class->DeploysInto == NULL && unit->Class->Max_Passengers() == 0 && !unit->Class->IsSimpleDeployer && BunkerLinkedItem == NULL && !unit->FUN_00746D00()) return(false);
 			if (unit->Class->DeploysInto != NULL && unit->ParasiteEatingMe != NULL) return(false);

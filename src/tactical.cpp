@@ -670,6 +670,13 @@ void Tactical::Render_Fogged_Objects(Rect const & xpanrect, Rect const & ypanrec
 // FUNCTION: GAMEMD 0x006D3660
 void Tactical::Render_Shroud(Rect const & xpanrect, Rect const & ypanrect, Rect const & cliprect, bool fullredraw)
 {
+#if defined(YR_X64_DX11)
+	auto *lights = AlphaBuffer && AlphaShapes.Count() ? Raster::Active_Shroud_Mask(*AlphaBuffer) : nullptr;
+	auto draw_area = [&](Rect const & area) {
+		if (lights) YR::Display::Capture_Lit_Shroud(*this, *lights, area);
+		else Draw_Shroud(area);
+	};
+#endif
 	if (CellRedrawCount > 0 && !fullredraw) {
 		for (int i = 0; i < CellRedrawCount; i++) {
 			Coord coord = CellRedraw[i]->Cell_Coord();
@@ -681,17 +688,35 @@ void Tactical::Render_Shroud(Rect const & xpanrect, Rect const & ypanrect, Rect 
 			if (MainWindow) {
 				CellRedraw[i]->Draw_Shroud_And_Fog(pixel, cliprect);
 			}
+#if defined(YR_X64_DX11)
+			if (lights) {
+				YR::Display::Capture_Lit_Shroud(*this, *lights, cliprect, &pixel);
+				continue;
+			}
+#endif
 			AlphaShapeClass::Draw_In_Area(pixel, cliprect);
 		}
 	} else if (fullredraw) {
+#if defined(YR_X64_DX11)
+		draw_area(TacticalRect);
+#else
 		Draw_Shroud(TacticalRect);
+#endif
 	}
 
 	if (xpanrect.Is_Valid() && !fullredraw) {
+#if defined(YR_X64_DX11)
+		draw_area(xpanrect);
+#else
 		Draw_Shroud(xpanrect);
+#endif
 	}
 	if (ypanrect.Is_Valid() && !fullredraw) {
+#if defined(YR_X64_DX11)
+		draw_area(ypanrect);
+#else
 		Draw_Shroud(ypanrect);
+#endif
 	}
 
 	for (int i = 0; i < DirtyAreas.Count(); i++) {
@@ -708,7 +733,11 @@ void Tactical::Render_Shroud(Rect const & xpanrect, Rect const & ypanrect, Rect 
 #else
 			AlphaBuffer->Update(inter);
 #endif
+#if defined(YR_X64_DX11)
+			draw_area(inter);
+#else
 			Draw_Shroud(inter);
+#endif
 		}
 	}
 }
@@ -962,8 +991,7 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 				Wipe_Depth(fullredraw, xoffset, yoffset, bounds);
 #if defined(YR_X64_DX11)
 				{
-					const auto mask = YR::Display::Capture_Shroud(AlphaBuffer, TacticalRect,
-						AlphaShapes.Count() == 0);
+					const auto mask = YR::Display::Capture_Shroud(AlphaBuffer, TacticalRect);
 					Render_Shroud(xpanrect, ypanrect, bounds, fullredraw);
 				}
 #else

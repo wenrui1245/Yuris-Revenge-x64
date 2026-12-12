@@ -33,6 +33,8 @@ protected:
     ~ShroudMaskTarget() = default;
 };
 
+ShroudMaskTarget* Active_Shroud_Mask(const ABuffer& alpha) noexcept;
+
 // Install only while the target owns tactical alpha. The caller must handle other alpha
 // writers and route all readers to the target, or rebuild on the CPU if submission fails.
 class ShroudMaskScope {

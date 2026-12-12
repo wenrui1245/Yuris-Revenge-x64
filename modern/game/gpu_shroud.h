@@ -7,6 +7,8 @@
 
 #include <optional>
 
+class Tactical;
+
 namespace YR::Display {
 
 // The live ring may retain deferred writes across background and pan passes.
@@ -15,6 +17,8 @@ void Shroud_Reset(ABuffer& alpha, bool uniform) noexcept;
 void Shroud_Flush(ABuffer& alpha) noexcept;
 bool Shroud_Pan(ABuffer& alpha, int x, int y) noexcept;
 std::optional<Raster::ShroudMaskScope> Capture_Shroud(ABuffer* alpha, const Rect& viewport, bool eligible = true) noexcept;
+void Capture_Lit_Shroud(Tactical& tactical, Raster::ShroudMaskTarget& target,
+    const Rect& clip, const Point2D* cell = nullptr);
 
 // Callers passing deferred=true queue a draw, or resolve the same rectangle before its CPU fallback.
 RasterBufferAddress Shroud_Offset(ABuffer& alpha, Point2D origin, int width, int height, bool deferred) noexcept;

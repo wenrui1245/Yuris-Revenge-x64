@@ -142,12 +142,26 @@ bool Check(ID3D11Device& device, ID3D11DeviceContext& context)
         reference.Pan(x, y, value);
         Raster::ClearShroudRect(reference, dirty);
         draws(reference, origin, clip);
+        // Vary the diamond origin independently of the physical ring split.
+        // Include the actual 0xfe byte: in a light it contributes brightness.
+        const Point2D tile(next(54), next(25));
+        for (int row = 0; row < 6; ++row) {
+            const int radius = 30 - 2 * std::abs(tile.Y + row - 15);
+            for (int col = 0; col < 7; ++col) {
+                if (tile.X + col < 30 - radius || tile.X + col >= 30 + radius) continue;
+                auto& alpha = *reinterpret_cast<unsigned short*>(
+                    reference.Get_Buffer_Offset({dirty.X + col, dirty.Y + row}));
+                alpha = static_cast<unsigned short>((std::min)(255, alpha * shroud.pixels[7 * row + col] / 127));
+            }
+        }
         {
             const Raster::ShroudMaskScope scope(routed, mask);
             draws(routed, {2, Top - 1}, Bounds);
             mask.Pan(x, y, value);
             Raster::ClearShroudRect(routed, dirty);
             draws(routed, origin, clip);
+            mask.Stamp({{dirty.X, dirty.Y, 7, 6}, {0, 0}, 7, shroud.pixels,
+                Raster::ShroudAsset::Shroud, 0, Raster::ShroudOp::TileLight, tile});
         }
         if (FAILED(mask.Apply()) || !Match(context, *staging.Get(), mask, reference, routed, i)) return false;
     }

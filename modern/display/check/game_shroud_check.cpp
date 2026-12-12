@@ -4,6 +4,9 @@
 #include "always.h"
 #include "geometry.h"
 #include "_rect.h"
+#include "alphashp.h"
+#include "cell.h"
+#include "tactical.h"
 #include "blit.h"
 #include "bsurface.h"
 #include "dsurface.h"
@@ -283,6 +286,112 @@ bool Check_Updates(ID3D11Device& device, ID3D11DeviceContext& context)
     return true;
 }
 
+bool Check_Lights(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    Dx11SpriteRaster raster;
+    Tactical tactical;
+    TacticalRect = View;
+    CellClass cell;
+    cell.Set_CellID({0, 0});
+    const auto center = tactical.Coord_To_Pixel_Absolute(cell.Cell_Coord());
+    tactical.TacPixelX = center.X - 33;
+    tactical.TacPixelY = center.Y - 10;
+    const Point2D camera(tactical.TacPixelX, tactical.TacPixelY);
+    const Rect empty(0, 0, 0, 0);
+    Shape bright(200), dim(88), cover(179), fog(103);
+    auto& frame = bright.file.Frames[0];
+    frame.Left = 2;
+    frame.Top = 1;
+    frame.Width = 44;
+    frame.Height = 15;
+    AlphaShapeClass moving, fixed, shared, hidden;
+    moving.ImageData = shared.ImageData = &bright.file;
+    fixed.ImageData = hidden.ImageData = &dim.file;
+    moving.LightFrame = fixed.LightFrame = shared.LightFrame = 0;
+    moving.DrawRect = Rect(-1, 0, 48, 17) + camera;
+    fixed.DrawRect = Rect(20, -2, MaskWidth, MaskHeight) + camera;
+    shared.DrawRect = Rect(44, 5, 48, 17) + camera;
+    hidden.DrawRect = fixed.DrawRect;
+    ABuffer reference(View);
+    auto& alpha = *AlphaBuffer;
+    Clear_Batch();
+    CHECK(CompositeSurface->Fill_Rect(Scene, Background) && VisibleSurface->Fill_Rect(Scene, Background));
+    CHECK(DepthBuffer->Fill(0xffff) && alpha.Fill(127));
+    // The software side runs the original AlphaShapeClass methods. No window
+    // or game assets are needed: inject the same raw fog frames before each pass.
+    Pixels prior{};
+    for (unsigned pass = 0; pass < 7; ++pass) {
+        Clear_Batch();
+        Tactical::DirtyAreas.Clear();
+        tactical.CellRedrawCount = 0;
+        Rect clip = View, xStrip = empty, yStrip = empty;
+        const auto dirty = [&](Rect world) {
+            return Tactical::DirtyAreas.Add(DirtyAreaStruct(world -
+                Point2D(tactical.TacPixelX, tactical.TacPixelY), true));
+        };
+        if (pass == 1) {
+            CHECK(dirty(moving.DrawRect));
+            moving.DrawRect += Point2D(13, 2);
+            CHECK(dirty(moving.DrawRect));
+            bright.pixels[1] = 0;
+        } else if (pass == 2 || pass == 5) {
+            tactical.CellRedraw[0] = &cell;
+            tactical.CellRedrawCount = 1;
+            clip = {7, Top + 2, 48, 16};
+        } else if (pass == 3) {
+            reference.Pan(-5, -3, 127);
+            alpha.Pan(-5, -3, 127);
+            tactical.TacPixelX -= 5;
+            tactical.TacPixelY -= 3;
+            xStrip = {0, Top, 5, MaskHeight};
+            yStrip = {5, Top, MaskWidth - 5, 3};
+            clip = {5, Top + 3, MaskWidth - 5, MaskHeight - 3};
+        } else if (pass == 4) {
+            moving.IsToDelete = true;
+            shared.LightFrame = -1;
+            CHECK(dirty(moving.DrawRect) && dirty(shared.DrawRect));
+        } else if (pass == 6) {
+            frame.Left = -3;
+            frame.Top = -2;
+            moving.IsToDelete = false;
+            CHECK(dirty(moving.DrawRect));
+            CHECK(Tactical::DirtyAreas.Add(DirtyAreaStruct({2, 1, 58, 17}, true)));
+        }
+        if (pass == 5) TacticalRect = {4, Top, MaskWidth - 5, MaskHeight};
+        const auto draw = [&](ABuffer& target) {
+            if (!pass) Draw(target, cover, fog);
+            tactical.Render_Shroud(xStrip, yStrip, clip, !pass);
+        };
+        AlphaBuffer = &reference;
+        draw(reference);
+        AlphaBuffer = &alpha;
+        const auto expected = Expected_Plane(reference);
+        CHECK(expected != prior);
+        prior = expected;
+        {
+            auto capture = Capture_Shroud(&alpha, TacticalRect);
+            CHECK(capture);
+            draw(alpha);
+        }
+        CHECK(Shroud_Deferred());
+        Shroud_Read({30, Top + 5, 5, 2});
+        const auto word = Shroud_Offset(alpha, {33, 6}, 1, 1, false);
+        CHECK(*reinterpret_cast<const unsigned short*>(word) == (expected[(Top + 6) * Width + 33] & 255));
+        CHECK(Publish_Plane(Scene, Scene, true));
+        CHECK(Compare_GPU(raster, device, context, expected, pass + 1));
+        CHECK(Check_Replay(expected, false));
+    }
+    Clear_Batch();
+    Tactical::DirtyAreas.Clear();
+    TacticalRect = View;
+    bright.pixels.fill(0);
+    dim.pixels.fill(0);
+    CHECK(Expected_Plane(alpha) == prior);
+    CHECK(alpha.Fill(23));
+    CHECK(Check_Replay(prior, true));
+    return true;
+}
+
 bool Check_Offset_Ring(ID3D11Device& device, ID3D11DeviceContext& context)
 {
     Clear_Batch();
@@ -291,12 +400,20 @@ bool Check_Offset_Ring(ID3D11Device& device, ID3D11DeviceContext& context)
     ABuffer reference(shifted), shiftedAlpha(shifted);
     auto* previous = AlphaBuffer;
     AlphaBuffer = &shiftedAlpha;
-    Shape fog(95);
+    Shape cover(110), fog(95);
     Dx11SpriteRaster raster;
+    Tactical tactical;
+    TacticalRect = shifted;
+    AlphaShapeClass light;
+    light.LightFrame = 0;
+    light.DrawRect = {3, 2, MaskWidth, MaskHeight};
+    light.ImageData = &cover.file;
     CHECK(CompositeSurface->Fill_Rect(Scene, Background) && VisibleSurface->Fill_Rect(Scene, Background));
     CHECK(DepthBuffer->Fill(0xffff) && shiftedAlpha.Fill(127));
     const auto draw = [&](ABuffer& target) {
         Raster::DrawFogFrame(target, fog.file, 0, shifted.Top_Left(), shifted, Top);
+        const Rect empty(0, 0, 0, 0);
+        tactical.Render_Shroud(empty, empty, shifted, true);
     };
     AlphaBuffer = &reference;
     draw(reference);
@@ -323,6 +440,7 @@ bool Check_Offset_Ring(ID3D11Device& device, ID3D11DeviceContext& context)
     CHECK(!Shroud_Deferred());
     CHECK(Expected_Plane(shiftedAlpha) == Expected_Plane(reference));
     CHECK(Check_Replay(expected, true));
+    TacticalRect = View;
     AlphaBuffer = previous;
     return true;
 }
@@ -474,8 +592,8 @@ bool Check(ID3D11Device& device, ID3D11DeviceContext& context)
     CHECK(Shroud_Deferred());
     CHECK(*reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({7, 1})) == 1);
     CHECK(!Shroud_Deferred());
-    return Check_Updates(device, context) && Check_Offset_Ring(device, context) &&
-        Check_History(device, context);
+    return Check_Updates(device, context) && Check_Lights(device, context) &&
+        Check_Offset_Ring(device, context) && Check_History(device, context);
 }
 } // namespace
 
@@ -510,6 +628,6 @@ int main(int argc, char** argv)
     DepthBuffer = nullptr;
     AlphaBuffer = nullptr;
     if (!ok) return 1;
-    std::printf("PASS: GPU shroud, dirty reads, pan, offset viewports, checkpoints and replay on %s.\n", argv[1]);
+    std::printf("PASS: GPU shroud, moving lights, dirty reads, pan, offset viewports, checkpoints and replay on %s.\n", argv[1]);
     return 0;
 }

@@ -475,7 +475,7 @@ int XSurface::Get_Pixel(Point2D const & point) const
 {
 	int color = 0;
 #if defined(YR_X64_DX11)
-	void * pointer = YR::Display::Lock_Sprite_Pixel(*this, point);
+	void * pointer = YR::Display::Lock_Sprite_Pixel(*this, point, YR::Display::PixelAccess::Read);
 #else
 	void * pointer = ((Surface*)this)->Lock(point);
 #endif
@@ -494,7 +494,7 @@ int XSurface::Get_Pixel(Point2D const & point) const
 bool XSurface::Put_Pixel(Point2D const & point, int color)
 {
 #if defined(YR_X64_DX11)
-	void * pointer = YR::Display::Lock_Sprite_Pixel(*this, point);
+	void * pointer = YR::Display::Lock_Sprite_Pixel(*this, point, YR::Display::PixelAccess::Write);
 #else
 	void * pointer = Lock(point);
 #endif

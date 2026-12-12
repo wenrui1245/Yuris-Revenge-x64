@@ -241,6 +241,7 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
     const Rect& sourceBounds);
 void Flush_Sprite_Batch();
 void Flush_Before_Surface_Access(const Surface* surface);
-void* Lock_Sprite_Pixel(const Surface& surface, const Point2D& point);
+enum class PixelAccess { Read, Write };
+void* Lock_Sprite_Pixel(const Surface& surface, const Point2D& point, PixelAccess access);
 
 } // namespace YR::Display

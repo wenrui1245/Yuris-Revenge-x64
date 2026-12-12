@@ -3001,13 +3001,15 @@ void Flush_Before_Surface_Access(const Surface* surface)
     Materialize(surface, nullptr, "DSurface.Lock");
 }
 
-void* Lock_Sprite_Pixel(const Surface& surface, const Point2D& point)
+void* Lock_Sprite_Pixel(const Surface& surface, const Point2D& point, PixelAccess access)
 {
     // Respect a base-only inspection or a replay already in progress.
     if (!Requires_Access(&surface) || !surface.Get_Rect().Is_Point_Within(point)) return surface.Lock(point);
     const Rect area(point.X, point.Y, 1, 1);
     const SpriteLockScope suppress(&surface);
-    Damage_Terrain_Base(&surface, area);
+    // Get_Pixel returns a value. Replay records any real writes to both
+    // backing surfaces, including predecessors outside the requested pixel.
+    if (access == PixelAccess::Write) Damage_Terrain_Base(&surface, area);
     Materialize(&surface, &area, "XSurface.pixel");
     return surface.Lock(point);
 }

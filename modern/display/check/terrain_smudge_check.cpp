@@ -657,6 +657,10 @@ struct Fixture {
             return CompositeSurface->Get_Pixel({x, y});
         };
         CHECK(background(full) && background(0));
+        // Reads borrow no writable pointers. Without a replay there is
+        // nothing to restore, even after touching opposite corners.
+        CHECK(TileSurface->Get_Pixel({1, Top}) == Background &&
+            CompositeSurface->Get_Pixel_Clip({Width - 1, Height - 1}, View) == Background && background(0));
         // Distant terrain and foreground writes should not span the entire view.
         CHECK(CompositeSurface->Put_Pixel({1, Top}, 0x1234));
         CHECK(TileSurface->Put_Pixel({Width - 1, Height - 1}, 0x4321));
@@ -733,7 +737,9 @@ struct Fixture {
             SpriteLockScope inspect(CompositeSurface);
             return CompositeSurface->Get_Pixel({x, y});
         };
-        CHECK(begin() && shift(2, 0) && shift(-2, 0));
+        CHECK(begin() && shift(2, 0));
+        CHECK(TileSurface->Get_Pixel({10, Top}) == Background &&
+            CompositeSurface->Get_Pixel({right, Height - 1}) == Background && shift(-2, 0));
         CHECK(CompositeSurface->Put_Pixel({10, Top}, 0xf800));
         CHECK(shift(2, both) && read(10, Top) == Background);
         CHECK(begin(true) && shift(-2, both) && read(right - 2, Height - 1) == 0x007f);

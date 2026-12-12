@@ -149,6 +149,7 @@ struct NativeSceneChanges {
     ScenePlaneDamage color;
     ScenePlaneDamage depth;
     ScenePlaneDamage alpha;
+    ScenePlaneScroll scroll{}; // Apply before damage only on an exact revision match.
 };
 
 // A deferred alpha plane can rebuild its view on the actual rendering device.

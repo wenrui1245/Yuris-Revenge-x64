@@ -146,6 +146,7 @@ struct SpriteTables {
 
 struct FrozenScene;
 struct Batch {
+    Point2D pan{0, 0};
     std::shared_ptr<FrozenScene> chrono;
     const Surface* surface = nullptr;
     const Surface* terrainSurface = nullptr;
@@ -361,6 +362,7 @@ bool Overlaps(const Coverage<FirstRow>& first, const Coverage<SecondRow>& second
 
 void Clear_Batch()
 {
+    batch.pan = {0, 0};
     batch.chrono.reset();
     batch.pending.clear();
     batch.rows.clear();
@@ -1851,6 +1853,63 @@ SpriteCopyScope::~SpriteCopyScope()
     copyScope = parent;
 }
 
+void Set_Scene_Pan(int dx, int dy) noexcept
+{
+    if (batch.frameActive) batch.pan = {dx, dy};
+}
+
+static void Pan_Visible_Base(Surface* dest, const Rect& target, unsigned short* color, int pitch)
+{
+    const auto delta = batch.pan;
+    batch.pan = {0, 0};
+    auto& changes = published.changes;
+    const auto& world = published.mapped;
+    if (published.surface != dest || published.commands.empty() || !changes.previousRevision ||
+        changes.scroll.planes || published.outsideMapping || !Contains(target, world) ||
+        delta.X <= -world.Width || delta.X >= world.Width ||
+        delta.Y <= -world.Height || delta.Y >= world.Height) return;
+
+    const auto src = Intersect(world, world - delta);
+    const auto dst = src + delta;
+    ScenePlaneScroll move{{unsigned(src.X), unsigned(src.Y), unsigned(src.X + src.Width),
+        unsigned(src.Y + src.Height)}, unsigned(dst.X), unsigned(dst.Y)};
+    const auto shift = [&](unsigned short* data, int stride, Point2D origin, unsigned plane) {
+        const auto offset = [&](Point2D p) {
+            return data + std::size_t(p.Y - origin.Y) * stride + (p.X - origin.X);
+        };
+        auto* from = offset(src.Top_Left());
+        auto* to = offset(dst.Top_Left());
+        // Avoid copying a blank base just because the camera moved. These
+        // probes select a baseline only. Every new byte is still compared.
+        const auto different = [&](int y) {
+            const auto i = std::size_t(y) * stride;
+            return std::memcmp(from + i, to + i, (std::min)(src.Width, 32) * sizeof(*data)) != 0;
+        };
+        if (!different(src.Height / 2) && !different(0) && !different(src.Height - 1)) return;
+        // Move the previous snapshot before differencing the real, potentially
+        // edited rings. Vertical order protects unread rows during a diagonal pan.
+        for (int i = 0; i < src.Height; ++i) {
+            const auto row = std::size_t(delta.Y > 0 ? src.Height - 1 - i : i) * stride;
+            std::memmove(to + row, from + row, src.Width * sizeof(*data));
+        }
+        move.planes |= plane;
+    };
+    if (!changes.color.right) shift(color, pitch, target.Top_Left(), ScenePlaneScroll::Color);
+    if (!changes.depth.right && published.depthContent.right) {
+        shift(published.depth.data(), published.width, {0, 0}, ScenePlaneScroll::Depth);
+        if (move.planes & ScenePlaneScroll::Depth) {
+            auto& content = published.depthContent;
+            const Rect old(content.left, content.top, content.right - content.left, content.bottom - content.top);
+            const auto moved = Intersect(old, src) + delta;
+            if (moved.Is_Valid()) content.Include({unsigned(moved.X), unsigned(moved.Y),
+                unsigned(moved.X + moved.Width), unsigned(moved.Y + moved.Height)});
+        }
+    }
+    if (!changes.alpha.right && !published.shroud.Source() && !Shroud_Deferred())
+        shift(published.alpha.data(), published.width, {0, 0}, ScenePlaneScroll::Alpha);
+    changes.scroll = move;
+}
+
 static bool Copy_Visible_Rows(Surface* dest, const Rect& destRect, const Surface* source, const Rect& sourceRect,
     bool world = false)
 {
@@ -1859,6 +1918,7 @@ static bool Copy_Visible_Rows(Surface* dest, const Rect& destRect, const Surface
     const auto* in = static_cast<const unsigned short*>(source->Lock(sourceRect.Top_Left()));
     if (in) {
         const int fromPitch = source->Stride() / 2, toPitch = dest->Stride() / 2;
+        if (world && (batch.pan.X || batch.pan.Y)) Pan_Visible_Base(dest, destRect, out, toPitch);
         const bool packed = fromPitch == destRect.Width && toPitch == destRect.Width;
         for (int y = 0; y < destRect.Height; ++y) {
             int x = 0;

@@ -92,6 +92,7 @@ private:
 };
 
 class Dx11Presenter;
+void Set_Scene_Pan(int dx, int dy) noexcept;
 struct Rgb565FrameView;
 struct VoxelProjectionInput;
 bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool baseChanged, long& result);

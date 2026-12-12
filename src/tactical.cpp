@@ -922,6 +922,10 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 	int yoffset = LastTacPixelY - TacPixelY;
 
 	if (drawpass == DRAW_PASS_PAN) {
+#if defined(YR_X64_DX11)
+		// A camera delta is a copy hint only. Compare all CPU edits even on a full rebuild.
+		YR::Display::Set_Scene_Pan(xoffset, yoffset);
+#endif
 		if (abs(xoffset) < TacticalRect.Width && abs(yoffset) < TacticalRect.Height) {
 			scrolled_off_screen = false;
 		} else {

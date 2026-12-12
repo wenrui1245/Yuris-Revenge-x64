@@ -996,6 +996,11 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
             || planes.pitch < input.width * sizeof(unsigned short)
             || planes.pitch > (std::numeric_limits<UINT>::max)()) return false;
         const auto& changes = planes.changes;
+        const auto& move = changes.scroll;
+        if (move.planes && ((move.planes & ~ScenePlaneScroll::All)
+            || !IsValidSceneRect(move.source, input.width, input.height) || !move.source.Area()
+            || move.x > input.width - (move.source.right - move.source.left)
+            || move.y > input.height - (move.source.bottom - move.source.top))) return false;
         if (changes.revision && changes.previousRevision
             && (!IsValidSceneRect(changes.color, input.width, input.height)
                 || !IsValidSceneRect(changes.depth, input.width, input.height)
@@ -1237,6 +1242,7 @@ struct Dx11SpriteRaster::State {
     ComPtr<ID3D11Buffer> constants;
     InputBuffer alpha;
     ScenePlane baseColor, baseDepth, baseAlpha;
+    ComPtr<ID3D11Texture2D> scrollScratch;
     bool externalAlpha = false;
     std::uint64_t nativeSceneRevision = 0;
     InputBuffer commands;
@@ -1386,6 +1392,32 @@ struct Dx11SpriteRaster::State {
             && binIndices.Ensure(*device.Get(), static_cast<UINT>(cpuBinIndices.size()), sizeof(unsigned));
     }
 
+    bool ScrollPlanes(ID3D11DeviceContext& context, const ScenePlaneScroll& move, bool external)
+    {
+        // CopySubresourceRegion cannot portably overlap one subresource.
+        // Reuse one R16 scratch texture for all three planes, allocated on
+        // the first pan only. No shader bindings and no CPU readback.
+        if (!scrollScratch) {
+            D3D11_TEXTURE2D_DESC desc{};
+            baseColor.texture->GetDesc(&desc);
+            desc.BindFlags = 0;
+#ifndef YR_MODERN_BUILD
+            if (nativeSceneAllocationCheck && !nativeSceneAllocationCheck()) return false;
+#endif
+            if (FAILED(device->CreateTexture2D(&desc, nullptr, &scrollScratch))) return false;
+        }
+        const auto& s = move.source;
+        const D3D11_BOX box{s.left, s.top, 0, s.right, s.bottom, 1};
+        const auto copy = [&](ScenePlane& plane) {
+            context.CopySubresourceRegion(scrollScratch.Get(), 0, s.left, s.top, 0, plane.texture.Get(), 0, &box);
+            context.CopySubresourceRegion(plane.texture.Get(), 0, move.x, move.y, 0, scrollScratch.Get(), 0, &box);
+        };
+        if (move.planes & ScenePlaneScroll::Color) copy(baseColor);
+        if (move.planes & ScenePlaneScroll::Depth) copy(baseDepth);
+        if ((move.planes & ScenePlaneScroll::Alpha) && !external && !externalAlpha) copy(baseAlpha);
+        return true;
+    }
+
     bool RestoreNativeScene(ID3D11DeviceContext& context, const SpriteRasterInput& input)
     {
         const bool external = input.planes.alphaSource != nullptr;
@@ -1393,6 +1425,7 @@ struct Dx11SpriteRaster::State {
             // Invalidate before replacing any member. A failed resize can leave
             // a mix of texture sizes, and the retry may reuse successful allocations.
             nativeSceneRevision = 0;
+            scrollScratch.Reset();
             if (!baseColor.Ensure(*device.Get(), input.width, input.height, true)
                 || !baseDepth.Ensure(*device.Get(), input.width, input.height, true)) return false;
         }
@@ -1405,7 +1438,8 @@ struct Dx11SpriteRaster::State {
         const UINT stride = input.width * sizeof(unsigned short);
         const bool same = changes.revision && changes.revision == nativeSceneRevision;
         const bool incremental = changes.revision && nativeSceneRevision
-            && changes.previousRevision == nativeSceneRevision;
+            && changes.previousRevision == nativeSceneRevision
+            && (same || !changes.scroll.planes || ScrollPlanes(context, changes.scroll, external));
         if (!same) {
             const auto& color = changes.color;
             if (!incremental || !color.patches || !color.patches->SubmitSparse(color, [&](ScenePlaneRect box) {

@@ -58,7 +58,7 @@ constexpr auto tables = [] {
     return table;
 }();
 
-std::array<unsigned, 6> uploads{};
+std::array<unsigned, 3 * 64> uploads{};
 unsigned uploadCount = 0;
 unsigned allocationCount = 0;
 unsigned allocationLimit = 3;
@@ -290,6 +290,52 @@ int CheckAlphaSwitch(Device& owner)
     return CheckRender(raster, owner, scene, scene.Native({4, 3}), {}, "resident CPU alpha");
 }
 
+int CheckScroll(Device& owner)
+{
+    Dx11SpriteRaster raster;
+    Scene scene(19, 11, 0x3520);
+    const auto full = scene.PlaneBytes();
+    scene.alpha[7 * 19 + 14] = 17;
+    if (CheckRender(raster, owner, scene, scene.Native({1}), {full, full, full}, "initial pan baseline")) return 1;
+    const auto pan = [&](NativeSceneChanges change) {
+        const auto old = scene;
+        const auto& m = change.scroll;
+        for (unsigned y = m.source.top; y < m.source.bottom; ++y) {
+            for (unsigned x = m.source.left; x < m.source.right; ++x) {
+                const auto dx = m.x + x - m.source.left, dy = m.y + y - m.source.top;
+                scene.color[dy * scene.stride + dx] = old.color[y * scene.stride + x];
+                scene.depth[dy * scene.width + dx] = old.depth[y * scene.width + x];
+                scene.alpha[dy * scene.width + dx] = old.alpha[y * scene.width + x];
+            }
+        }
+        return scene.Native(change);
+    };
+    NativeSceneChanges move{2, 1};
+    move.scroll = {{1, 1, 16, 9}, 4, 3, ScenePlaneScroll::All};
+    allocationLimit = 0;
+    if (CheckRender(raster, owner, scene, pan(move), {full, full, full}, "scratch allocation fallback")) return 1;
+    allocationLimit = 3;
+    move = {3, 2};
+    move.scroll = {{4, 3, 19, 11}, 1, 1, ScenePlaneScroll::All};
+    if (CheckRender(raster, owner, scene, pan(move), {}, "reverse scroll") ||
+        CheckAllocations(1, "first scratch") ||
+        CheckRender(raster, owner, scene, scene.Native(move), {}, "do not scroll twice")) return 1;
+    move = {4, 3, {5, 3, 6, 4}};
+    move.scroll = {{1, 1, 16, 9}, 4, 3, ScenePlaneScroll::All};
+    auto input = pan(move);
+    scene.color[3 * scene.stride + 5] = 0xdead;
+    if (CheckRender(raster, owner, scene, input, {2}, "apply CPU edit after scroll") ||
+        CheckAllocations(0, "reused scroll scratch")) return 1;
+    move = {6, 5};
+    move.scroll = {{4, 3, 19, 11}, 1, 1, ScenePlaneScroll::All};
+    if (CheckRender(raster, owner, scene, pan(move), {full, full, full}, "missed pan rebuild")) return 1;
+    move.scroll.x = 9;
+    uploadCount = 0;
+    if (raster.Render(*owner.device.Get(), *owner.context.Get(), scene.Native(move)) || uploadCount)
+        return Fail("scroll bounds", "invalid destination accepted");
+    return 0;
+}
+
 int CheckTerrainExtra(Device& owner)
 {
     Dx11SpriteRaster raster;
@@ -415,9 +461,11 @@ int CheckPublication(Device& owner)
         std::copy_n(scene.color.data() + y * scene.stride, w, pixels + y * (source->Stride() / 2));
     source->Unlock();
     unsigned revision = 0;
-    const auto check = [&](const char* stage, std::initializer_list<unsigned> expected, bool submit = true) {
+    const auto check = [&](const char* stage, std::initializer_list<unsigned> expected, bool submit = true,
+                           Point2D motion = {0, 0}) {
         Clear_Batch();
         batch.frameActive = true;
+        Set_Scene_Pan(motion.X, motion.Y);
         if (!Try_Queue_Spark(*source, scene.command.x, scene.command.y, SpriteZ, 255, 0, 0))
             return Fail(stage, "queue spark");
         {
@@ -426,6 +474,8 @@ int CheckPublication(Device& owner)
             copy.Commit();
         }
         if (published.commands.size() != 1) return Fail(stage, "publish command");
+        if ((motion.X || motion.Y) && published.changes.scroll.planes != ScenePlaneScroll::All)
+            return Fail(stage, "missing scene plane movement");
         Clear_Batch();
         batch.frameActive = false;
         for (int y = 0; y < h; ++y) {
@@ -495,6 +545,26 @@ int CheckPublication(Device& owner)
     if (check("remove both occluders", {})) return 1;
     z.Set(z.Get_Buffer_Offset({w - 1, h - 2}), 1, 0);
     if (check("last depth sample", {2})) return 1;
+    for (int y = 1; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            *reinterpret_cast<unsigned short*>(z.Get_Buffer_Offset({x, y - 1})) = 200 + y * w + x;
+            *reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({x, y - 1})) = 20 + x + y;
+        }
+    }
+    if (check("seed two independent physical rings", {w * (h - 1) * 2, w * (h - 1) * 2})) return 1;
+    const auto previous = scene;
+    z.Pan(-3, -1, 0xffff);
+    alpha.Pan(-3, -1, 127);
+    for (int y = 2; y < h; ++y)
+        for (int x = 3; x < w; ++x)
+            if (!paint(x, y, previous.color[(y - 1) * previous.stride + x - 3])) return 1;
+    if (!paint(6, 2, 0x9421)) return 1;
+    if (CanClearRect(owner)) {
+        if (check("diagonal pan preserves edits, ring origins and top border",
+            {2, 134, 66}, true, {3, 1})) return 1;
+    } else if (check("diagonal pan without ClearView",
+        {2, 134, 66, 134, 66}, true, {3, 1})) return 1;
+    if (!alpha.Fill(127) || !z.Fill(0xffff) || check("clear shifted rings", {(w - 3) * (h - 2) * 2})) return 1;
     Clear_Batch();
     z.Fill(1);
     const auto* replay = static_cast<const unsigned short*>(dest->Lock());
@@ -530,6 +600,7 @@ int CheckPlanes(Device& owner, D3D_DRIVER_TYPE driver)
         CheckRippleGame(owner) || CheckWaveGame(owner)) return 1;
 #endif
     if (CheckDepthClear(owner) || CheckColorClear(owner) || CheckTerrainExtra(owner) || CheckAlphaSwitch(owner)) return 1;
+    if (CheckScroll(owner)) return 1;
     Dx11SpriteRaster raster;
     Scene scene(19, 11, 0x4120);
     const auto full = scene.PlaneBytes();

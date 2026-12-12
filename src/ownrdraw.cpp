@@ -3190,6 +3190,9 @@ int FUN_0060A230(HWND window);
 int FUN_0060A300(HWND window);
 extern Rect *DAT_00B0FC28;
 extern int DAT_007F5BE4;
+#if defined(YR_X64_DX11)
+bool __fastcall Is_Web_Browser_Visible(void);
+#endif
 // A piece's slide phase at a step: -1 before it starts, -2 once its six frames are done.
 static inline int Slide_Phase(int delta)
 {
@@ -3309,9 +3312,57 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 		steps = last_start + 6;
 	}
 
+#if defined(YR_X64_DX11)
+	YR::Display::MenuSlide slide;
+	const auto slideItem = reinterpret_cast<HWND>(&slide);
+	bool gpuSlide = !animate_buttons && !animate_top_panel && !animate_main_screen
+		&& record && record->DialogID == IDD_MAIN_MENU && YR::Display::Game_Menu_Enabled()
+		&& GameInFocus && !ScenarioActive && VisibleSurface
+		&& static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()
+		&& WS_Top_Window() == dialog && IsWindowVisible(dialog) && !Is_Web_Browser_Visible();
+	int replayUntil = -1;
+	if (gpuSlide) {
+		// Previously presented pixels can belong to the outgoing menu. Only
+		// the original strip under the moving rows is needed for index zero.
+		if (from.X < 0 || from.Y < 0 || from.Width <= 0 || from.Height <= 0
+			|| from.X + from.Width > window.Width || from.Y + from.Height > window.Height) {
+			gpuSlide = false;
+		} else if (auto *base = AlternateSurface->Lock(Point2D(from.X, from.Y))) {
+			try {
+				slide.paint.Image({from.X, from.Y, from.X + from.Width, from.Y + from.Height},
+					{from.Width, from.Height}, base, AlternateSurface->Stride());
+			} catch (const std::bad_alloc &) {
+				gpuSlide = false;
+			}
+			AlternateSurface->Unlock();
+		} else gpuSlide = false;
+	}
+#endif
 	for (int step = 0; step < steps; step++) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (!reverse && last_visible_step >= 0 && step > last_visible_step) break;
+#endif
+#if defined(YR_X64_DX11)
+		if (gpuSlide) {
+			try {
+				slide.Step(OwnerDraw::SmallButtonAnimShape, button_convert, button_row, count, buttons,
+					any, DAT_00B0FC28->Y - button_row.Height, reverse, step, order);
+				if (!slide.paint.failed && reverse && step < first_visible_step) continue;
+				if (YR::Display::Set_Menu_Paint(dialog, slideItem, slide.paint, YR::Display::MenuPlane::Control)) {
+					static_cast<DSurface *>(VisibleSurface)->Present_Window_Frame();
+					Audio_Update();
+					Sleep(30);
+					continue;
+				}
+			} catch (const std::bad_alloc &) {
+			}
+			// Recover accumulated transparent rows in the software surface.
+			// Do not replay presentation, audio, timing or notifications.
+			YR::Display::Remove_Game_Menu_Item(slideItem);
+			gpuSlide = false;
+			replayUntil = step;
+			step = 0;
+		}
 #endif
 		if (animate_buttons) {
 			Point2D point = FUN_0072A9C0(&button_panel);
@@ -3403,6 +3454,9 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (reverse && step < first_visible_step) continue;
+#if defined(YR_X64_DX11)
+		if (step < replayUntil) continue;
+#endif
 #endif
 		VisibleSurface->Lock();
 		AlternateSurface->Lock();
@@ -3418,6 +3472,9 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 		Audio_Update();
 		Sleep(30);
 	}
+#if defined(YR_X64_DX11)
+	if (gpuSlide) YR::Display::Remove_Game_Menu_Item(slideItem);
+#endif
 	delete [] order;
 	if (reverse) {
 		VocClass::PlayGlobal(Rule->ShellButtonSlideSound, 1.0f, 0x2000);

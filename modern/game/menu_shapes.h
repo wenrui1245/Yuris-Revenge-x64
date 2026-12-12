@@ -79,4 +79,45 @@ inline void Menu_Shape(MenuPaint& paint, const SHPStruct* shape, ConvertClass* d
     art.Draw(paint, at, clip);
 }
 
+// The main menu slides only the button rows. Partly transparent phases
+// accumulate, including the lead-in steps which are never presented. Each
+// distinct SHP frame is decoded once for this transition. Keep at most one
+// command per change of phase per row, with no per-frame lookup by HWND.
+struct MenuSlide {
+    MenuPaint paint;
+    MenuShapeFrame frames[17];
+    unsigned previous[32]{};
+
+    void Step(const SHPStruct* buttons, ConvertClass* convert, const Rect& row, int count, int active,
+        bool exitButton, int exitY, bool reverse, int step, const int* order)
+    {
+        if (count < 1 || count > 32 || active < 0 || active + int(exitButton) > count) {
+            paint.failed = true;
+            return;
+        }
+        const RECT clip{row.X, row.Y, row.X + row.Width, row.Y + row.Height * count};
+        // The existing sequence staggers rows at different steps. Each
+        // visible row has its own phase. No hidden windows are queried.
+        for (int i = 0; i < count; ++i) {
+            const bool last = exitButton && i == count - 1;
+            const bool empty = !last && i >= active;
+            const int phase = step - order[i];
+            const int start = empty ? 0 : 1;
+            const int frame = phase < 0 ? (reverse ? 10 : start)
+                : phase >= 6 ? (reverse ? start : 10)
+                : (empty ? 11 : 5) + (reverse ? 5 - phase : phase);
+            if (previous[i] == unsigned(frame + 1)) continue;
+            auto& art = frames[frame];
+            if (!art.ready) art.Load(paint, buttons, convert, frame);
+            if (paint.failed || art.bounds.Y < 0 || art.bounds.Y + art.bounds.Height > row.Height
+                || (last && exitY != row.Y + i * row.Height)) {
+                paint.failed = true;
+                return;
+            }
+            previous[i] = frame + 1;
+            art.Draw(paint, {row.X, row.Y + row.Height * i}, clip);
+        }
+    }
+};
+
 } // namespace YR::Display

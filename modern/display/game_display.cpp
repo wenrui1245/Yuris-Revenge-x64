@@ -66,6 +66,7 @@ struct GameDisplay {
     HRESULT lastFailure = S_OK;
     HRESULT lastCursorFailure = S_OK;
     unsigned tracedMenuItems = 0;
+    SIZE menuBase{};
     bool presented = false;
     bool gpuMenu = false;
 
@@ -164,8 +165,14 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
             } else if (screen.active && !changed && screen.backdrop.cx == logical.cx && screen.backdrop.cy == logical.cy) {
                 result = game.presenter.Redraw();
             } else if (!Try_Present_Sprites(game.presenter, rgb565, changed, result)) {
-                result = game.presenter.Submit(rgb565);
+                // A new menu layer does not invalidate the software base.
+                // Never reuse a tactical scene as a dialog background.
+                const bool reuse = !changed && game.Show_Menu() && !game.presenter.Retains_Sprite_Scene()
+                    && game.menuBase.cx == logical.cx && game.menuBase.cy == logical.cy;
+                result = reuse ? game.presenter.Redraw() : game.presenter.Submit(rgb565);
             }
+            game.menuBase = !page && result == S_OK && game.Show_Menu() && !game.presenter.Retains_Sprite_Scene()
+                ? logical : SIZE{};
             if (screen.active) screen.backdrop = result == S_OK ? logical : SIZE{};
             if (result == S_OK) {
                 if (screen.active) {
@@ -239,6 +246,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
         game.radar.Release_Device();
         game.page = {};
         game.panels = {};
+        game.menuBase = {};
         game.menu = {};
         result = Initialize_Presenter(game.presenter, window);
         if (result == S_OK && menu && IsWindowVisible(menu)) {
@@ -623,6 +631,7 @@ void Stop_Game_Display() noexcept
     display.lastFailure = S_OK;
     display.lastCursorFailure = S_OK;
     display.tracedMenuItems = 0;
+    display.menuBase = {};
     display.presented = false;
     display.gpuMenu = false;
     framePending.store(false, std::memory_order_relaxed);

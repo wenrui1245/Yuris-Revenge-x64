@@ -380,6 +380,38 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
     }
     std::printf("PASS SDBTNANM.SHP %dx%d, %d frames against Draw_Shape\n",
         button.Get_Width(), button.Get_Height(), button.Get_Count());
+    for (bool reverse : {true, false}) {
+        for (bool exitButton : {true, false}) {
+            MenuSlide slide;
+            const int order[] = {1, 2};
+            const Rect row(8, 5, button.Get_Width(), button.Get_Height());
+            Check(reference->Fill(BaseColor), "initial button strip");
+            for (int step = 0; step < 9; ++step) {
+                slide.Step(&button, &buttonDrawer, row, 2, 1, exitButton, row.Y + row.Height, reverse, step, order);
+                for (int i = 0; i < 2; ++i) {
+                    const bool empty = i && !exitButton;
+                    const int phase = step - order[i];
+                    const int start = empty ? 0 : 1;
+                    const int frameId = phase < 0 ? (reverse ? 10 : start) : phase >= 6 ? (reverse ? start : 10)
+                        : (empty ? (reverse ? 16 : 11) : (reverse ? 10 : 5)) + phase * (reverse ? -1 : 1);
+                    Draw_Shape(*reference, buttonDrawer, reinterpret_cast<const ShapeSet*>(&button), frameId,
+                        Point2D(row.X, row.Y + i * row.Height), reference->Get_Rect(), SHAPE_WIN_REL);
+                }
+                if (reverse && step < 2) continue;
+                Check(layer.Set_Paint(context, settings, volume, slide.paint), "menu slide");
+                const auto* pixels = static_cast<const std::uint16_t*>(reference->Lock());
+                const int stride = reference->Stride() / 2;
+                ComparePixels(device, context, frame, layer, logical, step % 2 ? SIZE{517, 197} : logical,
+                    settings, clear, MenuPaintDrawn, [&](POINT p) { return pixels[p.y * stride + p.x]; });
+                reference->Unlock();
+            }
+        }
+    }
+    std::puts("PASS opening and closing transitions including hidden steps, empty rows and exit buttons");
+    // Restore the control under the tooltip for the next comparison.
+    paint.Reset();
+    paint.Fill({12, 9, 35, 25}, 0xfff0);
+    Check(layer.Set_Paint(context, settings, volume, paint), "control beneath tooltip");
     const HWND tip = reinterpret_cast<HWND>(78);
     constexpr RECT tooltipCover[2]{{10, 12, 65, 36}, {125, 5, 182, 27}};
     paint.Reset();

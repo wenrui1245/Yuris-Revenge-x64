@@ -31,6 +31,11 @@
 #include "vqa_buffer_callbacks.h"
 #include "vqa_file_stream.h"
 #include "vqa_full_frame.h"
+#if defined(YR_X64_DX11)
+#include "display/vqa_plane.h"
+#include "surface.h"
+long VQA_Configure_Buffer(VQAHandleP*);
+#endif
 #endif
 
 long __cdecl VQAMixFileHandler(VQAHandle * vqa, long action, void * buffer, long nbytes);
@@ -204,6 +209,12 @@ VQAClass::VQAClass(char const * filename, int flags, VQA_SURF_LOCK_CALLBACK surf
 	SurfaceLockCallback = surface_lock;
 	SurfaceUnlockCallback = surface_unlock;
 	SurfaceDrawCallback = surface_draw;
+#if defined(YR_X64_DX11)
+	if (Has_Movie_Buffer()) {
+		Config.ImageBuf = nullptr;
+		memset(Palette, 0, sizeof(Palette));
+	}
+#endif
 	IsFileOpen = false;
 	IsOpen = false;
 
@@ -369,6 +380,29 @@ void VQAClass::Set_DirectDraw_Palette(void)
 	Set_Palette(Palette);
 }
 
+#if defined(YR_X64_DX11)
+void VQAClass::Set_Movie_Palette(const void* bytes, long count)
+{
+	// Short CPL chunks replace only their prefix. Keep the original six-bit
+	// triples for GPU lookup and for replay after device replacement.
+	if (!bytes || count <= 0 || count > sizeof(Palette)) return;
+	memcpy(Palette, bytes, count);
+	HasPaletteChanged = true;
+}
+
+bool VQAClass::Movie_Plane(YR::Display::VqaPlane& plane) const
+{
+	if (!IsOpen || !Has_Movie_Buffer()) return false;
+	const auto& drawer = reinterpret_cast<const VQAHandleP*>(Handle)->Drawer;
+	using Format = YR::Display::VqaPlane::Format;
+	const auto format = DesiredColorMode == 0 ? Format::Indexed
+		: PrimaryColorMode == -1 ? Format::RGB555 : Format::RGB565;
+	plane = {format, drawer.ImageBuf, Width, Height, drawer.ImageWidth * (DesiredColorMode == 0 ? 1 : 2),
+		reinterpret_cast<const unsigned char*>(Palette), HasPaletteChanged};
+	return plane.pixels != nullptr;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x007597A0
 bool VQAClass::Open_And_Load_Buffers(void)
 {
@@ -381,6 +415,17 @@ bool VQAClass::Open_And_Load_Buffers(void)
 	DesiredColorMode = vqap->ColorMode;
 	Width = vqap->ImageWidth;
 	Height = vqap->ImageHeight;
+#if defined(YR_X64_DX11)
+	// One image at decoder resolution. VQALib owns it through pause,
+	// skipped blocks and rewind, and releases it from VQA_Close.
+	if (Has_Movie_Buffer() && (Width <= 0 || Height <= 0 || Width > 8192 || Height > 8192
+		|| (DesiredColorMode != 0 && DesiredColorMode != 1 && DesiredColorMode != 4)
+		|| VQA_Configure_Buffer(vqap) != VQAERR_NONE)) {
+		VQA_Close(Handle);
+		Handle = nullptr;
+		return false;
+	}
+#endif
 
 	IsOpen = true;
 
@@ -534,7 +579,11 @@ int VQAClass::Play_VQA(int last_frame_to_play, bool nobreakout)
 			errval = VQA_Play(Handle, VQAMODE_WALK, 0);
 
 			if (errval >= VQAERR_OK) {
-				if (HasPaletteChanged) {
+				if (HasPaletteChanged
+#if defined(YR_X64_DX11)
+					&& !Has_Movie_Buffer()
+#endif
+				) {
 					Set_DirectDraw_Palette();
 					HasPaletteChanged = false;
 				}
@@ -544,6 +593,9 @@ int VQAClass::Play_VQA(int last_frame_to_play, bool nobreakout)
 				if (SurfaceDrawCallback) {
 					SurfaceDrawCallback();
 				}
+#if defined(YR_X64_DX11)
+				if (Has_Movie_Buffer()) HasPaletteChanged = false;
+#endif
 			}
 
 			if (errval >= VQAERR_OK) {
@@ -637,7 +689,11 @@ bool VQAClass::Advance_Frame(bool & finished)
 	if (GameInFocus == true && !IsPaused) {
 		int res = VQA_Play(Handle, VQAMODE_WALK, 0);
 		if (res >= VQAERR_OK) {
-			if (HasPaletteChanged) {
+			if (HasPaletteChanged
+#if defined(YR_X64_DX11)
+				&& !Has_Movie_Buffer()
+#endif
+			) {
 				Set_DirectDraw_Palette();
 				HasPaletteChanged = false;
 			}
@@ -647,6 +703,9 @@ bool VQAClass::Advance_Frame(bool & finished)
 			if (SurfaceDrawCallback) {
 				SurfaceDrawCallback();
 			}
+#if defined(YR_X64_DX11)
+			if (Has_Movie_Buffer()) HasPaletteChanged = false;
+#endif
 			CurrentFrame = res + 1;
 			return(true);
 		}
@@ -702,6 +761,12 @@ void VQAClass::Reset_VQA(void)
 {
 	VQA_Reset(Handle);
 	if (Subtitles != NULL) {
+#if defined(YR_X64_DX11)
+		if (Has_Movie_Buffer() && Subtitles->SubSurface && Subtitles->CaptionRect.Is_Valid()) {
+			Subtitles->SubSurface->Fill_Rect(Subtitles->CaptionRect, 0);
+			Subtitles->CaptionRect = Rect(0, 0, 0, 0);
+		}
+#endif
 		Subtitles->Reset();
 	}
 }
@@ -774,6 +839,9 @@ int VQAClass::Get_VQA_Height(void) const
 // FUNCTION: GAMEMD 0x00759F90
 void *VQAClass::Handle_Lock_Event(void)
 {
+#if defined(YR_X64_DX11)
+	if (Has_Movie_Buffer()) return nullptr; // VQA_UnVQFrame uses Drawer.ImageBuf
+#endif
 	return(SurfaceLockCallback());
 }
 
@@ -781,6 +849,9 @@ void *VQAClass::Handle_Lock_Event(void)
 // FUNCTION: GAMEMD 0x00759FA0
 bool VQAClass::Handle_Unlock_Event(void)
 {
+#if defined(YR_X64_DX11)
+	if (Has_Movie_Buffer()) return true;
+#endif
 	return(SurfaceUnlockCallback());
 }
 
@@ -1024,6 +1095,12 @@ long __cdecl VQAEventHandler(VQAHandle * vqa, long action, void * buffer, long n
 
 	switch (action) {
 		case VQAEVENT_PALETTE:
+#if defined(YR_X64_DX11)
+			if (_this->Has_Movie_Buffer()) {
+				_this->Set_Movie_Palette(buffer, nbytes);
+				break;
+			}
+#endif
 			VQAScalePalette((unsigned char *)buffer);
 			_this->Handle_Palette_Event((unsigned char *)buffer);
 			error = 0;

@@ -21,6 +21,9 @@
 #include <string.h>
 #include <cmath>
 #include "geometry.h"
+#if defined(YR_X64_DX11)
+#include "display/game_vqa_frame.h"
+#endif
 
 VQHandle * CurrentVQ;
 
@@ -105,6 +108,26 @@ void Movie_Blit_Frame(Surface const &surface, Rect const &source, Rect destinati
 }
 #endif
 
+#if defined(YR_X64_DX11)
+bool YR::Display::Repaint_Vqa_Frame(VQHandle* movie)
+{
+	if (!movie || !movie->VQA || !VisibleSurface || VisibleSurface->Is_Locked() || !HiddenSurface) return false;
+	VqaPlane frame{};
+	const auto& source = movie->InitialRect;
+	const auto& dest = movie->StretchRect;
+	if (!movie->VQA->Movie_Plane(frame) || !source.Is_Valid() || !dest.Is_Valid()
+		|| source.Width > frame.width || source.Height > frame.height) return false;
+	frame.width = source.Width;
+	frame.height = source.Height;
+	if (!Try_Upload_Vqa_Movie(movie, frame, dest.X, dest.Y, dest.Width, dest.Height,
+		HiddenSurface->Get_Width(), HiddenSurface->Get_Height(), source.X, source.Y, movie->Subtitles)) {
+		return Copy_Vqa_Fallback(*movie, frame);
+	}
+	Movie_Request_Redraw(VisibleSurface);
+	return true;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x005BF8B0
 bool Movie_Unlock_Surface(void)
 {
@@ -148,6 +171,13 @@ void Movie_Blit_To_Screen(void)
 // FUNCTION: GAMEMD 0x005BF950
 void Movie_Blit_Subtitled(void)
 {
+#if defined(YR_X64_DX11)
+	// The palette and the timed subtitle are final only after VQA_Play.
+	if (CurrentVQ->VQA->Has_Movie_Buffer()) {
+		YR::Display::Repaint_Vqa_Frame(CurrentVQ);
+		return;
+	}
+#endif
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	RECT rect;
 #endif
@@ -212,7 +242,14 @@ VQHandle * Movie_Create(char const * name, Surface * surface, Rect rect1, Rect r
 			callback = Movie_Blit_Subtitled;
 		}
 
+#if defined(YR_X64_DX11)
+		const bool buffered = fullscreen && !Get_Option(OPTION_NO_BUFFER)
+			&& DSurface::Get_Primary_Color_Mode() == COLORMODE_565;
+		handle->VQA = new VQAClass(name, flags, buffered ? nullptr : Movie_Lock_Surface,
+			buffered ? nullptr : Movie_Unlock_Surface, callback);
+#else
 		handle->VQA = new VQAClass(name, flags, Movie_Lock_Surface, Movie_Unlock_Surface, callback);
+#endif
 		if (handle->VQA == NULL) {
 			delete handle;
 			return(NULL);
@@ -247,12 +284,22 @@ VQHandle * Movie_Create(char const * name, Surface * surface, Rect rect1, Rect r
 		handle->InitialRect = Intersect(rect1, irect1);
 		handle->StretchRect = Intersect(rect2, irect2);
 
-		if (cmode == 1 || cmode == 4) {
-			handle->VQA->Set_Primary_Color_Mode(DSurface::Get_Primary_Color_Mode());
-		}
-
 		handle->DrawSurface = surface;
-		handle->VQA->Set_Draw_Buffer(NULL, surface->Stride() / surface->Bytes_Per_Pixel(), surface->Get_Height());
+#if defined(YR_X64_DX11)
+		// Leave codebooks in native RGB555. The alternate-row decoder
+		// requires its original table and emits pretranslated RGB565.
+		if (buffered) {
+			if (cmode == 1 && Get_Option(OPTION_ALTERNATE_UNVQ)) {
+				handle->VQA->Set_Primary_Color_Mode(COLORMODE_565);
+			}
+		} else
+#endif
+		{
+			if (cmode == 1 || cmode == 4) {
+				handle->VQA->Set_Primary_Color_Mode(DSurface::Get_Primary_Color_Mode());
+			}
+			handle->VQA->Set_Draw_Buffer(NULL, surface->Stride() / surface->Bytes_Per_Pixel(), surface->Get_Height());
+		}
 		handle->Subtitles = Subtitles_Open(name);
 		if (handle->Subtitles != NULL) {
 			handle->VQA->Subtitles = handle->Subtitles;
@@ -267,6 +314,9 @@ VQHandle * Movie_Create(char const * name, Surface * surface, Rect rect1, Rect r
 void Movie_Destroy(VQHandle * handle)
 {
 	if (handle != NULL) {
+#if defined(YR_X64_DX11)
+		YR::Display::Unregister_Vqa_Movie(handle);
+#endif
 		if (handle->VQA != NULL) {
 			handle->VQA->Close_And_Free_VQA();
 			delete handle->VQA;
@@ -286,6 +336,9 @@ void Movie_Play(VQHandle *movie, bool hide_mouse, ThemeType theme, bool user_bre
 	if (CurrentVQ == NULL) {
 		movie->IsInitialized = true;
 		CurrentVQ = movie;
+#if defined(YR_X64_DX11)
+		if (movie->VQA->Has_Movie_Buffer()) YR::Display::Register_Vqa_Movie(movie);
+#endif
 		int start_frame = 0;
 		int end_frame = -1;
 		int iterations = 0;
@@ -332,6 +385,9 @@ void Movie_Play(VQHandle *movie, bool hide_mouse, ThemeType theme, bool user_bre
 			}
 		}
 
+#if defined(YR_X64_DX11)
+		YR::Display::Unregister_Vqa_Movie(movie);
+#endif
 		if (hide_mouse) {
 			Show_Mouse();
 		}
@@ -382,6 +438,13 @@ void Movie_Resume(VQHandle * handle)
 void Movie_Update_Visible_Surface(void)
 {
 	if (CurrentVQ != NULL) {
+#if defined(YR_X64_DX11)
+		if (CurrentVQ->VQA->Has_Movie_Buffer()) {
+			if (YR::Display::Vqa_Frame_Active(CurrentVQ)) Movie_Request_Redraw(VisibleSurface);
+			else YR::Display::Repaint_Vqa_Frame(CurrentVQ);
+			return;
+		}
+#endif
 		AlternateSurface->Fill(0);
 		Update_Visible_Surface(false, AlternateSurface);
 		Movie_Blit_To_Screen();
@@ -410,6 +473,9 @@ VQHandle::VQHandle(void) :
 // FUNCTION: GAMEMD 0x005C01F0
 VQHandle::~VQHandle(void)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::Unregister_Vqa_Movie(this);
+#endif
 	if (VQA != NULL) {
 		VQA->Close_And_Free_VQA();
 		VQAClass * vqa = VQA;

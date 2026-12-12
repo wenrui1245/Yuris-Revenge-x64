@@ -17,6 +17,9 @@
 #include "ramfile.h"
 #include "subtitle.h"
 #include "vector.h"
+#include "vqa.h"
+#include "vqafile.h"
+#include "vqoption.h"
 #include "wwmous.h"
 #include "game/gpu_hud_shape.h"
 
@@ -127,6 +130,8 @@ void Compare(BinkHandle& player, SIZE client, unsigned short backdrop, bool soft
     });
     Check(display.fullscreen.active == !software && (software || display.fullscreen.traced), "fullscreen state");
 }
+
+#include "vqa_movie_check.inl"
 
 BinkHandle* playing;
 bool seen;
@@ -468,6 +473,7 @@ int main(int argc, char** argv)
     VisibleSurface = primary.get();
     primary->Set_As_Window_Surface();
     SetEnvironmentVariableW(L"YR_X64_GPU_MOVIE", L"1");
+    Check_Vqa_Playback(driver);
     Run("A00_F00E.BIK");
     Run("A01_F00E.BIK");
     Check_Recovery(driver);

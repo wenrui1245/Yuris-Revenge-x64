@@ -32,6 +32,7 @@ struct MenuMovie {
 struct FullscreenMovie {
     BinkInfo* owner = nullptr;
     BinkHandle* player = nullptr;
+    VQHandle* vqa = nullptr;
     MovieCaption caption;
     Dx11MovieLayer layer;
     POINT position{};
@@ -71,7 +72,7 @@ struct GameDisplay {
     bool Show_Menu() const noexcept
     {
         // Ownership spans seeks and software frames as well as GPU draws.
-        return !fullscreen.owner && (movie.dialog || menu.Has_Items() || panels.Owner());
+        return !fullscreen.owner && !fullscreen.vqa && (movie.dialog || menu.Has_Items() || panels.Owner());
     }
 };
 
@@ -126,7 +127,9 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
             // Before borrowing the base, re-submit the paused decoder image.
             // If the new device rejects the planes the player writes this
             // same frame to VisibleSurface. Never present just its backdrop.
-            if (!Repaint_Fullscreen_Frame(screen.owner, screen.player, screen.position.x, screen.position.y)) {
+            const bool restored = screen.vqa ? Repaint_Vqa_Frame(screen.vqa)
+                : Repaint_Fullscreen_Frame(screen.owner, screen.player, screen.position.x, screen.position.y);
+            if (!restored) {
                 Request_Cursor_Present();
                 return S_FALSE;
             }
@@ -141,7 +144,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
             // The blocking player only invalidates the window. Keep its unchanged
             // RGB565 backdrop on the device between YUV uploads and resizes.
             if (changed) gamePage.visible = false;
-            const bool page = gamePage.visible && !screen.owner
+            const bool page = gamePage.visible && !screen.owner && !screen.vqa
                 && gamePage.size.cx == logical.cx && gamePage.size.cy == logical.cy;
             if (page) {
                 if (!game.page.View()) {
@@ -171,7 +174,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                     constexpr RECT noCover[2]{};
                     if (game.presenter.Get_Device(device, renderContext)
                         && screen.layer.Draw(*renderContext, client, logical, noCover) && !screen.traced) {
-                        Trace_Startup("DX11 fullscreen movie", S_OK);
+                        Trace_Startup(screen.vqa ? "DX11 VQA movie" : "DX11 fullscreen movie", S_OK);
                         screen.traced = true;
                     }
                 } else if (!page && game.Show_Menu()) {
@@ -203,7 +206,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                         }
                     }
                 }
-                if (!page && game.radar.visible && !screen.owner && !game.Show_Menu()) {
+                if (!page && game.radar.visible && !screen.owner && !screen.vqa && !game.Show_Menu()) {
                     ID3D11Device* device;
                     ID3D11DeviceContext* renderContext;
                     if (game.presenter.Get_Device(device, renderContext)
@@ -319,6 +322,49 @@ void Register_Fullscreen_Movie(BinkInfo* movie, BinkHandle* player) noexcept
 bool Fullscreen_Frame_Active(BinkInfo* movie) noexcept
 {
     return display.fullscreen.active && display.fullscreen.owner == movie;
+}
+
+void Register_Vqa_Movie(VQHandle* movie) noexcept
+{
+    if (!display.window) return;
+    display.fullscreen = {};
+    display.fullscreen.vqa = movie;
+    display.fullscreen.enabled = Gpu_Movie_Enabled();
+}
+
+void Unregister_Vqa_Movie(VQHandle* movie) noexcept
+{
+    if (!movie || movie != display.fullscreen.vqa) return;
+    display.fullscreen = {};
+    Request_Cursor_Present();
+}
+
+bool Vqa_Frame_Active(VQHandle* movie) noexcept
+{
+    return display.fullscreen.vqa == movie && (display.fullscreen.active || display.fullscreen.restore);
+}
+
+bool Try_Upload_Vqa_Movie(VQHandle* movie, const VqaPlane& frame,
+    int x, int y, int width, int height, int canvasWidth, int canvasHeight,
+    int sourceX, int sourceY, MovieSubtitles* subtitles)
+{
+    auto& screen = display.fullscreen;
+    if (screen.vqa != movie) return false;
+    ID3D11Device* device;
+    ID3D11DeviceContext* context;
+    if (!screen.enabled || !display.presenter.Get_Device(device, context)
+        || !screen.layer.Upload_Vqa(*device, *context, frame, {x, y}, {width, height})
+        || !screen.caption.Update(screen.layer, *device, *context, subtitles,
+            canvasWidth, canvasHeight, sourceX, sourceY)) {
+        screen.active = false;
+        screen.backdrop = {};
+        screen.layer = {};
+        screen.caption = {};
+        return false;
+    }
+    screen.active = true;
+    screen.restore = false;
+    return true;
 }
 
 void Clear_Radar_Movie() noexcept

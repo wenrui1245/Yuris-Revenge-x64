@@ -4,6 +4,7 @@
 struct BinkInfo;
 class BinkHandle;
 class MovieSubtitles;
+struct VQHandle;
 struct ID3D11Device;
 struct ID3D11DeviceContext;
 
@@ -29,6 +30,15 @@ bool Update_Bink_Caption(MovieCaption&, Dx11MovieLayer&, ID3D11Device&, ID3D11De
 bool Try_Upload_Fullscreen_Movie(BinkInfo* movie, int x, int y);
 void Discard_Fullscreen_Frame(BinkInfo* movie) noexcept;
 void Unregister_Movie(BinkInfo* movie) noexcept;
+
+struct VqaPlane;
+void Register_Vqa_Movie(VQHandle* movie) noexcept;
+void Unregister_Vqa_Movie(VQHandle* movie) noexcept;
+bool Vqa_Frame_Active(VQHandle* movie) noexcept;
+bool Try_Upload_Vqa_Movie(VQHandle* movie, const VqaPlane& frame,
+    int x, int y, int width, int height, int canvasWidth, int canvasHeight,
+    int sourceX, int sourceY, MovieSubtitles* subtitles);
+bool Repaint_Vqa_Frame(VQHandle* movie);
 
 // Sidebar coordinates until the corresponding sidebar copy succeeds.
 bool Try_Upload_Radar_Movie(BinkInfo* movie, int x, int y);

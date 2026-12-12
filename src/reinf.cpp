@@ -205,6 +205,10 @@ bool __fastcall Do_Reinforcements(TeamTypeClass const * teamtype, WAYPOINT wp)
 	bool drop_pod = false;
 	if (teamtype->IsDroppod) {
 		drop_pod = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto *owner = teamtype->Get_House();
+		if (!owner || !AresDrop::Plane(*owner)) return false;
+#endif
 	}
 	FootClass * object = _Create_Group(teamtype);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

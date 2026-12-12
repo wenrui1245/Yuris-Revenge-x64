@@ -93,6 +93,20 @@ namespace Unsorted { }
 #include "game/gpu_sprite_batch.h"
 #include "game/unit_voxel_projection.h"
 #include "xsurface.h"
+
+namespace YR::Display {
+constinit UnitVoxelPoseCache UnitVoxelPoses{};
+
+void Invalidate_Unit_Voxel_Poses()
+{
+	UnitVoxelPoses.Invalidate();
+}
+
+void Invalidate_Unit_Voxel_Model(const VoxelLibrary& model)
+{
+	UnitVoxelPoses.Invalidate_Model(model);
+}
+}
 #endif
 
 
@@ -2035,12 +2049,27 @@ static inline bool Is_Cached(VoxelIndexClass * cache, int key)
 
 #include "voxfacing.h"
 
+#if defined(YR_X64_DX11)
+static bool Unit_Voxel_Bridge_Fudge(const UnitClass& unit)
+{
+	if (!unit.Class->TooBigToFitUnderBridge) return false;
+	if (unit.Is_Z_Fudge_Bridge() && unit.Get_Z_Fudge_Column() == 0) return true;
+	if (!unit.NavCom) return false;
+	const auto* radio = unit.FUN_0065AD40(0);
+	return radio && radio->Fetch_RTTI() == RTTI_BUILDING
+		&& static_cast<const BuildingClass*>(radio)->Class->IsWeaponsFactory;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0073B140
 void UnitClass::Unit_Blit_Voxel(Surface * surface, Point2D drawpoint, Rect cliprect, int brightness, WORD tint)
 {
 	if (Map[Center_Coord().As_Cell()].Is_Shrouded()) {
 		tint = 0;
 	}
+#if defined(YR_X64_DX11)
+	const bool fudge = Unit_Voxel_Bridge_Fudge(*this);
+#else
 	bool fudge = false;
 	if (Class->TooBigToFitUnderBridge) {
 		if (Is_Z_Fudge_Bridge() && Get_Z_Fudge_Column() == 0) {
@@ -2054,6 +2083,7 @@ void UnitClass::Unit_Blit_Voxel(Surface * surface, Point2D drawpoint, Rect clipr
 			}
 		}
 	}
+#endif
 	int predoffset = 0;
 	unsigned flags = SHAPE_ALPHA | SHAPE_ZGRAD;
 	switch (Visual_Character()) {
@@ -2162,13 +2192,12 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	UnitCompositeDirtyRect = RECT_NONE;
 
 #if defined(YR_X64_DX11)
-	// Cache keys quantize the pose and can reuse a different matrix. Some ground
-	// shadows also inspect the CPU silhouette. Keep those draws on their original path.
-	const bool uncached = key == -1 || Class->DisableVoxelCache;
-	const bool canCapture = uncached && old_surface && old_surface == CompositeSurface
+	// A keyed part can only use the pose captured for its original RLE entry.
+	const bool useCachedParts = key != -1 && !Class->DisableVoxelCache;
+	const bool canCapture = old_surface && old_surface == CompositeSurface
 		&& YR::Display::Is_Sprite_Capture_Active(old_surface)
 		&& !Class->UseBuffer && !VoxelDrawSystem::EnableZBuffer
-		&& !Class->TooBigToFitUnderBridge && !IsSinking && SinkingYOffset <= 0
+		&& !IsSinking && SinkingYOffset <= 0
 		&& !IsBeingWarpedOut() && !IsWarpingIn() && Visual_Character() == VISUAL_NORMAL
 		&& !(House->Is_Player_Control() && IsDisguised());
 
@@ -2202,15 +2231,32 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		Rect clip;
 		Matrix3D matrix;
 		ShapeFlags_Type flags;
+		const YR::Display::CachedUnitVoxelPart* cached;
 	};
 	std::array<PartDraw, YR::Display::Dx11VoxelRaster::MaxParts> parts;
 	unsigned partCount = 0;
 	bool cachedMatrices = false;
+	const int partBrightness = brightness;
+	const auto draw_pending_parts = [&] {
+		for (const auto& part : std::span(parts).first(partCount)) {
+			Draw_A_VXL(*part.voxel, part.frame, part.key, part.cache, part.clip, drawpoint, part.matrix,
+				partBrightness, part.flags, 0);
+		}
+		partCount = 0;
+	};
 	const auto draw_part = [&](const VoxelDataStruct& voxel, int partFrame, int partKey, VoxelIndexClass* cache,
 		const Rect& partClip, const Point2D& point, const Matrix3D& matrix, int light, ShapeFlags_Type flags, int partTint) {
 		if (canProject) {
-			parts[partCount++] = {&voxel, partFrame, partKey, cache, partClip, matrix, flags};
-			return;
+			const auto* entry = useCachedParts && cache && partKey != -1 ? (*cache)[partKey] : nullptr;
+			const auto* cached = entry ? YR::Display::UnitVoxelPoses.Find(*entry, voxel.VoxLib) : nullptr;
+			if (!useCachedParts || cached) {
+				parts[partCount++] = {&voxel, partFrame, partKey, cache, partClip, matrix, flags, cached};
+				return;
+			}
+			// A miss can clear legacy indices while building its RLE entry.
+			// Draw it at the original point before testing any remaining parts.
+			canProject = false;
+			draw_pending_parts();
 		}
 		Draw_A_VXL(voxel, partFrame, partKey, cache, partClip, point, matrix, light, flags, partTint);
 	};
@@ -2332,9 +2378,6 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		SinkingYOffset = TacticalMap->TacPixelY + xdrawpoint.Y + UnitCompositeDirtyRect.Y + UnitCompositeDirtyRect.Height - 128;
 	}
 
-#if defined(YR_X64_DX11)
-	const int partBrightness = brightness;
-#endif
 	brightness = Apparent_Brightness(brightness);
 	if (IsIronCurtained()) {
 		brightness = GetEffectTintIntensity(brightness);
@@ -2370,18 +2413,21 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 #if defined(YR_X64_DX11)
 	bool projected = false;
 	if (canProject) {
-		if (!cachedMatrices) {
+		if (useCachedParts || !cachedMatrices) {
 			YR::Display::UnitVoxelProjection projection;
 			const Point2D anchor = Point2D(Locomotion->Draw_Point()) + drawpoint;
 			bool ready = true;
 			for (const auto& part : std::span(parts).first(partCount)) {
-				if (!projection.Add(*part.voxel, part.frame, part.matrix, anchor, cliprect)) {
+				const bool added = part.cached ? projection.Add(*part.cached, anchor, cliprect)
+					: projection.Add(*part.voxel, part.frame, part.matrix, anchor, cliprect);
+				if (!added) {
 					ready = false;
 					break;
 				}
 			}
 			const auto input = projection.View(static_cast<const unsigned char*>(EightBitDrawer->Get_Translate_Table()));
-			if (ready && input.parts.size() > 1 && projection.Bounds().Is_Valid()) {
+			if (ready && input.parts.size() > 1 && projection.Bounds().Is_Valid()
+				&& (projection.Bounds().Height <= 16 || !Unit_Voxel_Bridge_Fudge(*this))) {
 				const Rect dirty = projection.Bounds();
 				Rect source = dirty;
 				Rect dest(dirty.X + xdrawpoint.X - 128, dirty.Y + xdrawpoint.Y - 128, dirty.Width, dirty.Height);
@@ -2396,12 +2442,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 				}
 			}
 		}
-		if (!projected) {
-			for (const auto& part : std::span(parts).first(partCount)) {
-				Draw_A_VXL(*part.voxel, part.frame, part.key, part.cache, part.clip, drawpoint, part.matrix,
-					partBrightness, part.flags, 0);
-			}
-		}
+		if (!projected) draw_pending_parts();
 	}
 	if (!projected) Unit_Blit_Voxel(old_surface, xdrawpoint, rect, brightness, tint);
 #else

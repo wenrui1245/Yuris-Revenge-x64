@@ -120,6 +120,7 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #if defined(YR_X64_DX11)
 #include "display/dx11_voxel_raster.h"
 #include "game/gpu_sprite_batch.h"
+#include "game/unit_voxel_projection.h"
 #include "motlib.h"
 #endif
 
@@ -6709,13 +6710,29 @@ void TechnoClass::Draw_Voxel(VoxelDataStruct const & voxeldata, int frame, int k
 
 		if (key != -1) {
 			StaticBufferClass::Entry * data = VoxelStaticBuffer.Add(*VoxelDrawSystem::Get_Surface(), region);
+#if defined(YR_X64_DX11)
+			bool added = data != NULL && cache->Add_Index(key, data);
+			if (!added) {
+				const bool needsNewEntry = data == NULL;
+#else
 			if (data == NULL || !cache->Add_Index(key, data)) {
+#endif
 				Class_Of()->Clear_Voxel_Indexes();
 				if (data == NULL) {
 					data = VoxelStaticBuffer.Add(*VoxelDrawSystem::Get_Surface(), region);
 				}
+#if defined(YR_X64_DX11)
+				added = cache->Add_Index(key, data) && needsNewEntry;
+#else
 				cache->Add_Index(key, data);
+#endif
 			}
+#if defined(YR_X64_DX11)
+			if (added && data && RTTI == RTTI_UNIT && static_cast<const UnitClass*>(this)->TerrainPalette
+				&& !Techno_Type_Class()->UseBuffer && voxeldata.VoxLib->Get_Layer_Count() == 1) {
+				YR::Display::UnitVoxelPoses.Remember(*data, *voxeldata.VoxLib, region);
+			}
+#endif
 		}
 	}
 }

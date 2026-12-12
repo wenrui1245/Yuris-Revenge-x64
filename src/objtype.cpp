@@ -970,6 +970,10 @@ ObjectTypeClass const * ObjectTypeClass::From_Name(char const * name)
 }
 
 // FUNCTION: GAMEMD 0x005F99E0
+#if defined(YR_X64_DX11)
+namespace YR::Display { void Invalidate_Unit_Voxel_Poses(); }
+#endif
+
 void ObjectTypeClass::Clear_Voxel_Indexes(void)
 {
 	for (int classid = 0; classid < ObjectTypes.Count(); classid++) {
@@ -977,6 +981,9 @@ void ObjectTypeClass::Clear_Voxel_Indexes(void)
 	}
 
 	VoxelStaticBuffer.Reset();
+#if defined(YR_X64_DX11)
+	YR::Display::Invalidate_Unit_Voxel_Poses();
+#endif
 }
 
 // SYNTHETIC: GAMEMD 0x005F9AE0

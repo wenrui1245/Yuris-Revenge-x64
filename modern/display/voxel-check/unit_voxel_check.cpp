@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Off-screen test using a local installation's Rhino tank VXL, HVA and VPL data.
+// Off-screen test using a local installation's Rhino and Grizzly VXL, HVA and VPL data.
 #define INCLUDE_COM
 #include "always.h"
 #include "geometry.h"
@@ -9,6 +9,7 @@
 #include "bsurface.h"
 #include "ccfile.h"
 #include "cd.h"
+#include "cell.h"
 #include "drive.h"
 #include "house.h"
 #include "houstype.h"
@@ -25,8 +26,10 @@
 #include "unit.h"
 #include "unittype.h"
 #include "voxdrsys.h"
+#include "voxfacing.h"
 
 #include "game/gpu_sprite_batch.cpp"
+#include "game/unit_voxel_projection.h"
 
 extern const char Keys[];
 extern "C" unsigned char VoxelPaletteTranslateTable[MAX_PALETTE_LOOKUP_ENTRIES][VOXEL_PALETTE_SIZE];
@@ -40,6 +43,12 @@ constexpr int Width = 96, Height = 80;
 constexpr unsigned short Background = 0x39e7;
 const Rect Area(0, 0, Width, Height);
 using Pixels = std::array<unsigned, Width * Height>;
+using BarrelPixels = std::array<std::uint8_t, Dx11VoxelRaster::Pixels>;
+
+auto Projection_Transform(const VoxelProjectionInput& layer)
+{
+    return std::array{layer.origin, layer.stepX, layer.stepY, layer.stepZ};
+}
 
 struct ColorSetup : DSurface {
     static void Set_RGB565()
@@ -138,7 +147,8 @@ bool Compare_GPU(ID3D11Device& device, ID3D11DeviceContext& context,
 }
 
 bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
-    Vehicle& unit, DirType facing, const Point2D& point, const Rect& clip, Pixels& expected, bool withShadow = false)
+    Vehicle& unit, DirType facing, const Point2D& point, const Rect& clip, Pixels& expected, bool withShadow = false,
+    const DirType* hotBarrelPitch = nullptr, BarrelPixels* barrelPixels = nullptr)
 {
     unit.SecondaryFacing.Set(facing);
     const auto draw = [&] { unit.Unit_Draw_Voxel(point, clip, 1200, 0); };
@@ -158,7 +168,7 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
         // The first draw builds the contour-dependent shadow with the indexed
         // body path. Its cache entry then allows a projection on the next draw.
         fill();
-        batch.frameActive = true;
+        batch.frameActive = hotBarrelPitch == nullptr;
         {
             SpriteBatchScope sprites(LogicalSurface);
             draw();
@@ -170,6 +180,18 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
         }
         Flush_Sprite_Batch();
         batch.frameActive = false;
+    }
+    std::array<std::uint32_t, 4> firstBarrelTransform{};
+    if (hotBarrelPitch) {
+        CCFileClass unrelated("HTNKBARL.VXL");
+        {
+            VoxelLibrary temporary(unrelated);
+            if (temporary.Load_Failed()) return false;
+        }
+        const auto* entry = unit.Class->AuxVoxel2Index[0];
+        const auto* pose = entry ? UnitVoxelPoses.Find(*entry, unit.Class->AuxVoxel2.VoxLib) : nullptr;
+        if (!pose || !unit.BarrelPitch.Set(*hotBarrelPitch)) return false;
+        firstBarrelTransform = Projection_Transform(pose->layer);
     }
     fill();
     Pixels blank, actual;
@@ -188,6 +210,16 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
         || (withShadow && batch.pending.back().command.mode != SceneRasterMode::ShadowSprite)) {
         std::fputs("The vehicle entry point failed to queue the three parts and expected shadow\n", stderr);
         return false;
+    }
+    if (hotBarrelPitch) {
+        const auto& parts = batch.pending.front().voxel->projection.parts;
+        const auto& barrel = parts[Is_Barrel_Ahead(unit.SecondaryFacing) ? 2 : 1].layer;
+        if (barrel.bytes.size() != static_cast<unsigned>(unit.Class->AuxVoxel2.VoxLib->Get_Data_Size())
+            || Projection_Transform(barrel) != firstBarrelTransform) {
+            std::fputs("The GPU barrel used the current pitch instead of the indexed pose\n", stderr);
+            return false;
+        }
+        if (barrelPixels) Replay_Voxel_Projection(barrel, *barrelPixels);
     }
     // The draw must own both the shared VPL and the mutable normals of each part.
     std::array<std::uint8_t, sizeof(VoxelPaletteTranslateTable)> vpl;
@@ -243,8 +275,14 @@ int main(int argc, char** argv)
     if (!Load_Part(type.Voxel, "HTNK.VXL", "HTNK.HVA")
         || !Load_Part(type.AuxVoxel, "HTNKTUR.VXL", "HTNKTUR.HVA")
         || !Load_Part(type.AuxVoxel2, "HTNKBARL.VXL", "HTNKBARL.HVA")) return 1;
+    UnitTypeClass grizzlyType("DX11MTNK");
+    if (!Load_Part(grizzlyType.Voxel, "MTNK.VXL", "MTNK.HVA")
+        || !Load_Part(grizzlyType.AuxVoxel, "MTNKTUR.VXL", "MTNKTUR.HVA")
+        || !Load_Part(grizzlyType.AuxVoxel2, "MTNKBARL.VXL", "MTNKBARL.HVA")) return 1;
     CCFileClass vpl("VOXELS.VPL");
     if (VoxelDrawSystem::Load_VPL_File(vpl)) return 1;
+    Set_Voxel_Camera_Angle(DefaultCameraAngle);
+    Set_Voxel_Light_Angle(DefaultLightAngle);
     VoxelDrawSystem::Enable_Lighting();
     Init_Voxel_Matrices();
 
@@ -306,6 +344,84 @@ int main(int argc, char** argv)
         std::fputs("Vehicle animation cache did not retain the keyed indexed path\n", stderr);
         return 1;
     }
+
+    grizzlyType.IsTurretEquipped = true;
+    grizzlyType.NoShadow = false;
+    grizzlyType.Speed = SPEED_TRACK;
+    grizzlyType.TooBigToFitUnderBridge = true; // A tall unit on open ground still uses one gradient.
+    Vehicle grizzly(grizzlyType, owner);
+    const DirType north(DIR_N << 8), east(DIR_E << 8);
+    grizzly.PrimaryFacing.Set(north);
+
+    // Warm every default key without a frame batch, then draw with a new pitch
+    // that shares the same key. The projected parameters must come from the cache.
+    Pixels firstPose, reusedPose;
+    BarrelPixels firstBarrel, reusedBarrel;
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    if (!Run_Pose(*device.Get(), *context.Get(), raster, grizzly, north, {43, 38}, Area, firstPose, true, &north, &firstBarrel)) return 1;
+    const auto* hull = grizzlyType.VoxelIndex[0];
+    const auto* turret = grizzlyType.AuxVoxelIndex[0];
+    const auto* barrel = grizzlyType.AuxVoxel2Index[0];
+    if (!hull || !turret || !barrel || grizzlyType.ShadowVoxelIndex.Count() != 1) {
+        std::fputs("The Grizzly did not create the default key 0 entries and ground shadow\n", stderr);
+        return 1;
+    }
+
+    const auto draw_cached_frame = [&](auto check) {
+        batch.frameActive = true;
+        {
+            SpriteBatchScope sprites(LogicalSurface);
+            grizzly.Unit_Draw_Voxel({43, 38}, Area, 1200, 0);
+        }
+        const bool ok = check();
+        Flush_Sprite_Batch();
+        batch.frameActive = false;
+        Clear_Batch();
+        return ok;
+    };
+    // The same type only needs the split while actually under a bridge.
+    auto& cell = Map[grizzly.Get_Cell()];
+    cell.IsUnderBridge = true;
+    const bool bridgeSplit = draw_cached_frame([&] {
+        const auto projected = std::ranges::count_if(batch.pending, [](const auto& draw) { return bool(draw.voxel); });
+        const auto indexed = std::ranges::count_if(batch.pending, [](const auto& draw) {
+            return draw.command.mode == SceneRasterMode::IndexedSprite;
+        });
+        if (projected == 0 && indexed == 2) return true;
+        std::fprintf(stderr, "Bridge check: under=%d, fudge=%d, column=%d, projected=%td, indexed=%td\n",
+            bool(cell.IsUnderBridge), grizzly.Is_Z_Fudge_Bridge(), grizzly.Get_Z_Fudge_Column(), projected, indexed);
+        return false;
+    });
+    cell.IsUnderBridge = false;
+    if (!bridgeSplit) {
+        std::fputs("The bridge's two depth gradients did not retain the indexed path\n", stderr);
+        return 1;
+    }
+    // Change the packed bytes in the same VoxelLibrary. Its live RLE entry
+    // still represents the earlier asset, so it must now take the CPU path.
+    CCFileClass replacement("HTNKBARL.VXL");
+    auto& model = *grizzlyType.AuxVoxel2.VoxLib;
+    const int oldSize = model.Get_Data_Size();
+    if (!model.Read_File(replacement, 0) || oldSize == model.Get_Data_Size()) return 1;
+    const bool fellBack = draw_cached_frame([&] {
+        return grizzlyType.AuxVoxel2Index[0] == barrel
+            && std::ranges::none_of(batch.pending, [](const auto& draw) { return bool(draw.voxel); });
+    });
+    if (!fellBack) {
+        std::fputs("Replacing VXL bytes in place left a stale projected pose\n", stderr);
+        return 1;
+    }
+    // The hull precedes the barrel in both cold draws. Rebuild the same keys
+    // at the same addresses with the replacement data and compare the barrel independently.
+    grizzly.BarrelPitch.Set(east);
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    if (!Run_Pose(*device.Get(), *context.Get(), raster, grizzly, north, {43, 38}, Area, reusedPose, true, &north, &reusedBarrel)) return 1;
+    if (grizzlyType.VoxelIndex[0] != hull || grizzlyType.AuxVoxel2Index[0] != barrel || firstBarrel == reusedBarrel) {
+        std::fprintf(stderr, "Reset asset check: hull reused = %d, barrel reused = %d, barrel pixels changed = %d\n",
+            grizzlyType.VoxelIndex[0] == hull, grizzlyType.AuxVoxel2Index[0] == barrel, firstBarrel != reusedBarrel);
+        return 1;
+    }
+    std::printf("PASS %s: MTNK key 0 hits and cached ground shadow match CPU RGB565/Z, with in-place reload and arena reuse.\n", argv[1]);
     std::printf("PASS %s: Rhino draw orders, clipping, ground shadow, keyed animation and both replay paths match CPU RGB565/Z.\n", argv[1]);
     return 0;
 }

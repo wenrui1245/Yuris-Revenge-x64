@@ -175,6 +175,10 @@ VoxelLibrary::~VoxelLibrary(void)
 }
 
 // FUNCTION: GAMEMD 0x00755D60
+#if defined(YR_X64_DX11)
+namespace YR::Display { void Invalidate_Unit_Voxel_Model(const VoxelLibrary& model); }
+#endif
+
 void VoxelLibrary::Clear(void)
 {
 	if (LayerHeaders != NULL) {
@@ -188,6 +192,9 @@ void VoxelLibrary::Clear(void)
 	LayerInfos = NULL;
 
 	if (Data != NULL) {
+#if defined(YR_X64_DX11)
+		YR::Display::Invalidate_Unit_Voxel_Model(*this);
+#endif
 		delete [] Data;
 	}
 	Data = NULL;

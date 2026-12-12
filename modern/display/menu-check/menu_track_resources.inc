@@ -24,6 +24,8 @@ void DrawBeveledBorder(Surface&, const Rect&, int, int);
 int __fastcall DrawWideText(Surface*, const wchar_t*, LTRBStruct*, BitFont*, unsigned, int, int, int, int, int);
 }
 
+#include "game/menu_controls.h"
+
 namespace {
 struct TrackColors : DSurface {
     static void Init()
@@ -192,6 +194,65 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
             }, focused != 0);
         }
     }
+    for (const char* name : {"cce_i.pcx", "cue_i.pcx", "cce_il.pcx", "cce_ir.pcx"}) {
+        auto* box = image(name);
+        for (int alpha : {-1, OwnerDraw::DisabledOverlayAlpha}) {
+            comparePaint([&] {
+                Rect rect(9, 6, 18, 18);
+                if (MenuCapture::current) Menu_Image(paint, Menu_Rect(rect), box, false, {}, {}, alpha);
+                else {
+                    Check(reference->Blit_From(rect, *box, box->Get_Rect()), "checkbox");
+                    if (alpha >= 0) ODFillRectTrans(&rect, reference.get(), 0, alpha);
+                }
+                LTRBStruct clip{35, 6, 232, 24};
+                OwnerDraw::DrawWideText(reference.get(), L"Enable \u4e2d\u6587", &clip, font,
+                    alpha < 0 ? OwnerDraw::PrimaryTextColor : OwnerDraw::DisabledTextColor, 4, 12, 0, 0, 0);
+            }, alpha >= 0);
+        }
+    }
+    for (int h : {24, 30}) {
+        for (bool down : {false, true}) {
+            auto piece = [&](const char* label) {
+                char name[32];
+                sprintf_s(name, "b%ce_%si%d.pcx", down ? 'd' : 'u', label, h);
+                return image(name);
+            };
+            auto* l = piece("l");
+            auto* m = piece("m");
+            auto* r = piece("r");
+            for (bool radio : {false, true}) for (bool disabled : {false, true}) {
+                if (down && disabled) continue;
+                const int width = radio ? 213 : 99;
+                std::unique_ptr<DSurface> bg(DSurface::Create_Memory_Surface(width + 1, h + 5));
+                Check(bg && bg->Fill(0x5b8f), "button background");
+                comparePaint([&] {
+                    Rect area(11, 6, width, h + 4);
+                    const int top = area.Y + 2 + (down ? 2 : 0);
+                    if (MenuCapture::current) {
+                        Menu_Button(paint, Menu_Rect(area), bg.get(), nullptr, L"Test \u4e2d\u6587", font,
+                            reference.get(), down, disabled, radio);
+                        return;
+                    }
+                    Check(reference->Blit_From(Rect(11, 6, width + 1, h + 5), *bg, bg->Get_Rect()), "button bg");
+                    Check(reference->Blit_From(Rect(11, top, 7, h), *l, Rect(0, 0, 7, h)), "button left");
+                    Check(SurfaceCache.Draw(Rect(18, top, width - 10, m->Get_Height()), *reference, *m),
+                        "button middle");
+                    const int rh = r->Get_Height();
+                    Check(reference->Blit_From(Rect(width + 1, top, 10, rh), *r, Rect(0, 0, 10, rh)), "button right");
+                    LTRBStruct clip{11 + (down ? 2 : 0), top + (down ? 5 : 1), 9 + width,
+                        top + l->Get_Height() - (radio ? 2 : 0)};
+                    OwnerDraw::DrawWideText(reference.get(), L"Test \u4e2d\u6587", &clip, font,
+                        OwnerDraw::PrimaryTextColor, 5, 12, 0, 0, 0);
+                    if (disabled) ODFillRectTrans(&area, reference.get(), 0, 128);
+                }, radio != down);
+            }
+        }
+    }
+    comparePaint([&] {
+        if (MenuCapture::current) Menu_Bevel(paint, {8, 3, 219, 51});
+        else OwnerDraw::DrawBeveledBorder(*reference, Rect(10, 5, 207, 44), 2, -1);
+    }, true);
+    std::puts("PASS original checkbox, button, radio and bevel software comparison");
     GameInFocus = previousFocus;
     Check(layer.Remove(volume) && !layer.Has_Items(), "remove menu paint");
     std::printf("PASS text and edit software comparison, GAME.FNT Chinese indices %u %u\n",

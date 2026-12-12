@@ -88,7 +88,7 @@ public:
         }
         auto it = batches.find(window);
         if (it == batches.end() && batches.size() >= 128) return false;
-        const UINT header = 4 + UINT(paint.quads.size() * sizeof(MenuPaint::Quad));
+        const UINT header = 24 + UINT(paint.quads.size() * sizeof(MenuPaint::Quad));
         const UINT required = header + UINT(paint.bytes.size());
         Batch fresh;
         auto& destination = it == batches.end() ? fresh : it->second;
@@ -113,7 +113,9 @@ public:
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (FAILED(context.Map(upload.data.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
         *static_cast<UINT*>(mapped.pData) = header;
-        std::memcpy(static_cast<char*>(mapped.pData) + 4, paint.quads.data(), header - 4);
+        static_cast<UINT*>(mapped.pData)[1] = UINT(paint.alpha + 1);
+        std::memcpy(static_cast<char*>(mapped.pData) + 8, &paint.dim, 16);
+        std::memcpy(static_cast<char*>(mapped.pData) + 24, paint.quads.data(), header - 24);
         if (!paint.bytes.empty()) std::memcpy(static_cast<char*>(mapped.pData) + header, paint.bytes.data(), paint.bytes.size());
         context.Unmap(upload.data.Get(), 0);
         if (it == batches.end()) it = batches.try_emplace(window).first;
@@ -185,7 +187,7 @@ struct Vertex {
 };
 Vertex VS(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     Vertex o;
-    uint i = 1 + 12 * instance;
+    uint i = 6 + 12 * instance;
     o.bounds = int4(src[i], src[i+1], src[i+2], src[i+3]);
     o.image = uint4(src[i+4], src[0] + src[i+5], src[i+6], src[i+7]);
     o.style = uint4(src[i+8], src[i+9], src[i+10], src[i+11]);
@@ -204,13 +206,33 @@ float4 PS(Vertex v) : SV_TARGET {
     int2 p = int2(((client * 2u + 1u) * logical) / (2u * extent));
     if ((plane == 0 && Inside(p,drop)) || (plane < 2 && Inside(p,tip))) discard;
     uint2 q = uint2(p - v.bounds.xy);
+    uint2 size = uint2(v.bounds.zw - v.bounds.xy);
     uint color = v.style.x;
     if (v.image.x == 1) {
         uint x = q.x + v.image.w;
         uint bits = ByteAt(v.image.y + v.image.z * q.y + (x >> 3));
         if (!(bits & (128u >> (x & 7u)))) discard;
+    } else if (v.image.x == 2 || v.image.x == 3) {
+        uint2 wh = v.style.yz;
+        uint2 xy = v.image.x == 2 ? q * wh / size : (q + (max(size, wh) - size) / 2u) % wh;
+        uint address = v.image.y + xy.y * v.image.z + 2u * xy.x;
+        color = ByteAt(address) | (ByteAt(address + 1u) << 8);
+        if (color == v.style.w) discard;
+        if (v.image.w != 0) {
+            uint3 mask = uint3(0xf800,0x07e0,0x001f);
+            uint3 result = ((((color & mask) * (256u - v.image.w))
+                + ((v.style.x & mask) * (v.image.w - 1u))) >> 8) & mask;
+            color = result.r | result.g | result.b;
+        }
+    } else if (v.image.x == 4) {
+        uint2 d = size - q - 1u;
+        uint i = min(min(q.x,q.y),min(d.x,d.y));
+        if (i >= 2 || (q.y == i && q.x >= v.image.z && q.x < v.image.w && d.x > i)) discard;
+        if ((q.x == i && d.y == i) || (q.y == i && d.x == i)) color = v.style.z;
+        else color = ((q.x == i || q.y == i) == (i == 0)) ? v.style.x : v.style.y;
     }
     uint3 rgb = uint3(color >> 11, (color >> 5) & 63u, color & 31u);
+    if (src[1] && Inside(p,int4(src[2],src[3],src[4],src[5]))) rgb = (rgb * (256u - src[1])) >> 8;
     rgb = (rgb << uint3(3,2,3)) | (rgb >> uint3(2,4,2));
     return float4(float3(rgb) / 255.0f, 1.0f);
 }

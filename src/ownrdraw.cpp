@@ -6597,6 +6597,19 @@ ConvertClass *GetSideButtonConvert(void);
 ConvertClass *FUN_0072B050(void);
 extern RGBClass DAT_00B0FA94;
 
+#if defined(YR_X64_DX11)
+#include "game/menu_controls.h"
+
+static bool Try_Menu_Button(HWND window, OwnerDraw::WinData &data, RECT rect, int state, LONG style, bool radio)
+{
+	return Try_Menu_Paint(window, Menu_Paint_Dialog(window), AlternateSurface, [&](YR::Display::MenuPaint &paint) {
+		Surface *image = data.image && (state & 1) && data.altImage ? data.altImage : data.image;
+		YR::Display::Menu_Button(paint, rect, data.cachedSurface, image, data.text, data.Font,
+			AlternateSurface, (state & 1) != 0, (style & WS_DISABLED) != 0, radio);
+	});
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00612B70
 LRESULT CALLBACK OwnerDraw::OwnerDrawButtonHandler(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
@@ -6664,6 +6677,9 @@ LRESULT CALLBACK OwnerDraw::OwnerDrawButtonHandler(HWND window, UINT message, WP
 
 	case WM_PAINT: {
 		if (data->skipDraw) {
+#if defined(YR_X64_DX11)
+			YR::Display::Remove_Game_Menu_Item(window);
+#endif
 			ValidateRect(window, NULL);
 			return 0;
 		}
@@ -6688,6 +6704,9 @@ LRESULT CALLBACK OwnerDraw::OwnerDrawButtonHandler(HWND window, UINT message, WP
 		}
 
 		if (data->LayoutBand != 0) {
+#if defined(YR_X64_DX11)
+			YR::Display::Remove_Game_Menu_Item(window);
+#endif
 			ConvertClass *convert = NULL;
 			ShapeSet const *shape = NULL;
 			int frame = 0;
@@ -6749,6 +6768,12 @@ LRESULT CALLBACK OwnerDraw::OwnerDrawButtonHandler(HWND window, UINT message, WP
 			}
 
 		} else if (data->image != NULL) {
+#if defined(YR_X64_DX11)
+			if (Try_Menu_Button(window, *data, drect, state, style, false)) {
+				ValidateRect(window, NULL);
+				return 0;
+			}
+#endif
 			image = data->image;
 			if ((state & 1) && data->altImage != NULL) {
 				image = data->altImage;
@@ -6772,6 +6797,12 @@ LRESULT CALLBACK OwnerDraw::OwnerDrawButtonHandler(HWND window, UINT message, WP
 				VocClass::PlayGlobal(Rule->GenericClick, 1.0f, 0x2000);
 			}
 			_prev_state = updown;
+#if defined(YR_X64_DX11)
+			if (Try_Menu_Button(window, *data, drect, state, style, false)) {
+				ValidateRect(window, NULL);
+				return 0;
+			}
+#endif
 
 			int widths[2] = {7, 7};
 			int margins[2] = {10, 10};
@@ -7607,6 +7638,22 @@ LRESULT CALLBACK OwnerDraw::CheckBoxButtonHandler(HWND window, UINT message, WPA
 				sprintf(name, "c%ce_i.pcx", letter);
 			}
 			Surface *image = SurfaceCache.GetSurface(name, NULL);
+#if defined(YR_X64_DX11)
+			if (Try_Menu_Paint(window, Menu_Paint_Dialog(window), AlternateSurface, [&](YR::Display::MenuPaint &paint) {
+				const bool disabled = (style & WS_DISABLED) != 0;
+				YR::Display::Menu_Image(paint, YR::Display::Menu_Rect(drect), image, false, {}, {},
+					disabled ? OwnerDraw::DisabledOverlayAlpha : -1);
+				if (data->text) {
+					RECT clip = trect;
+					clip.left += 26;
+					DrawWideText(AlternateSurface, data->text, (LTRBStruct *)&clip, data->Font,
+						disabled ? DisabledTextColor : PrimaryTextColor, 4, 12, 0, 0, 0);
+				}
+			})) {
+				ValidateRect(window, NULL);
+				return 0;
+			}
+#endif
 			int image_height = image->Get_Height();
 			Rect srect(0, 0, image->Get_Width(), image_height);
 			AlternateSurface->Blit_From(drect, *image, srect, false, true);
@@ -7737,6 +7784,12 @@ LRESULT CALLBACK OwnerDraw::AutoRadioButtonHandler(HWND window, UINT message, WP
 			surface->Blit_From(dest, *AlternateSurface, src);
 		}
 
+#if defined(YR_X64_DX11)
+		if (Try_Menu_Button(window, *data, drect, state, style, true)) {
+			ValidateRect(window, NULL);
+			return 0;
+		}
+#endif
 		if (data->image != NULL) {
 			image = data->image;
 			if ((state & 1) && data->altImage != NULL) {
@@ -9546,6 +9599,17 @@ LRESULT CALLBACK OwnerDraw::GroupBoxButtonHandler(HWND window, UINT message, WPA
 
 			Rect caption(area.left + 10, area.top, width, area.bottom - area.top);
 
+#if defined(YR_X64_DX11)
+			if (Try_Menu_Paint(window, Menu_Paint_Dialog(window), AlternateSurface, [&](YR::Display::MenuPaint &paint) {
+				PrintTextFixedLength(OD_CONTROL_COLOR(Groupbox, PrimaryTextColor), NULL, caption, text, wcslen(text), 0, 0, AlternateSurface, 0);
+				if (*text && (text_width <= 0 || text_width + 12 > width - 2)) paint.failed = true;
+				YR::Display::Menu_Bevel(paint, {area.left, middle_y, area.right, area.bottom},
+					*text ? 9 : 0, *text ? text_width + 12 : 0);
+			})) {
+				ValidateRect(window, NULL);
+				return 0;
+			}
+#endif
 			PrintTextFixedLength(OD_CONTROL_COLOR(Groupbox, PrimaryTextColor), NULL, caption, text, wcslen(text), 0, 0, AlternateSurface, 0);
 
 			int shades[2] = {BevelLightColor, BevelShadowColor};

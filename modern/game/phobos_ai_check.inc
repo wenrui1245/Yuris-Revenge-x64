@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "game/phobos_ai.h"
+#include "script.h"
+#include "taskforc.h"
+#include "aitrig.h"
+#include "cell.h"
+#include "map.h"
+#include "_map.h"
+#include "zone.hh"
+
+int __fastcall Find_Compatible_Passability_Row(int, int);
+namespace YR::Tests {
+struct AIReachability {
+    static void Run(void (*check)(bool, const char *))
+    {
+        HouseTypeClass country("PHOBOSENEMY");
+        HouseClass owner(&country), farEnemy(&country), nearEnemy(&country), equal(&country);
+        const auto arrayLength = Map.Array.Length();
+        const Cell coords[] = {Cell(10,10), Cell(30,30), Cell(12,12), Cell(12,12)};
+        CellClass cells[3];
+        CellClass *saved[3];
+        const int slots[] = {10+10*MAP_CELL_H, 30+30*MAP_CELL_H, 12+12*MAP_CELL_H};
+        Map.Array.Resize(MAX(arrayLength, slots[1]+1));
+        for (int i=0;i<3;++i) {
+            saved[i] = slots[i] < arrayLength ? Map.Array[slots[i]] : nullptr;
+            cells[i].CellID = coords[i];
+            Map.Array[slots[i]] = &cells[i];
+        }
+        owner.BaseCenter=coords[0];farEnemy.BaseCenter=coords[1];
+        nearEnemy.BaseCenter=equal.BaseCenter=coords[2];
+        owner.Allies=1u<<owner.HeapID;
+        check(YR::AI::Closest_Enemy(owner)==&nearEnemy,
+            "Phobos A01 actual candidate centers prefer the nearer enemy and registration-order ties");
+        owner.Allies |= 1u << nearEnemy.HeapID;
+        check(YR::AI::Closest_Enemy(owner)==&equal,
+            "Phobos A01 an allied nearest house cannot consume enemy selection");
+        equal.IsDefeated=true;
+        check(YR::AI::Closest_Enemy(owner)==&farEnemy,
+            "Phobos A01 defeated candidates are skipped");
+        farEnemy.BaseCenter=farEnemy.BaseSpawnCell=CELL_NONE;
+        check(!YR::AI::Closest_Enemy(owner),
+            "Phobos A01 enemy without a base center is not a candidate");
+        nearEnemy.IsDefeated=equal.IsDefeated=true;
+        farEnemy.BaseCenter=coords[1];
+        std::swap(owner.BaseCenter,farEnemy.BaseCenter);
+        check(YR::AI::Closest_Enemy(owner)==&farEnemy,
+            "Phobos A01 swapping base positions keeps the remaining valid opponent selectable");
+        for(int i=0;i<3;++i) Map.Array[slots[i]]=saved[i];
+        Map.Array.Resize(arrayLength);
+
+        ScriptTypeClass script("PHOBOSSCRIPT");
+        TaskForceClass task("PHOBOSTASK");
+        TeamTypeClass team("PHOBOSTEAM");
+        UnitTypeClass transport("PHOBOSTRANSPORT"), passenger("PHOBOSPASSENGER");
+        transport.Naval=true;
+        transport.MaxPassengers=2;
+        transport.MZone=MZONE_AMPHIBIOUS;
+        passenger.MZone=MZONE_NORMAL;
+        task.ClassCount=1;
+        task.Members[0]=EnlistedMemberClass(1,&transport);
+        team.TaskForce=&task;
+        team.Script=&script;
+        script.MissionCount=1;
+        script.MissionList[0]=TeamMissionClass(TMISSION_GUARD,0);
+        team.Process_Task_Force();
+        check(!team.field_F0,
+            "Phobos A02 a local guard script does not require a route to an enemy base");
+        script.MissionList[0]=TeamMissionClass(TMISSION_DO,MISSION_GUARD);
+        check(!YR::AI::Requires_Target_Reachability(&script),
+            "Phobos A02 a guard mission assignment stays local");
+        script.MissionList[0]=TeamMissionClass(TMISSION_DO,MISSION_ATTACK);
+        check(YR::AI::Requires_Target_Reachability(&script),
+            "Phobos A02 an attack mission assignment retains reachability checks");
+        script.MissionList[0]=TeamMissionClass(TMISSION_LOOP,0);
+        check(YR::AI::Requires_Target_Reachability(&script),
+            "Phobos A02 jumps conservatively preserve the original route requirement");
+        script.MissionList[0]=TeamMissionClass(static_cast<TeamMissionType>(999),0);
+        check(YR::AI::Requires_Target_Reachability(&script),
+            "Phobos A02 unknown actions preserve route checks");
+        script.MissionList[0]=TeamMissionClass(TMISSION_ATTACK,0);
+        team.Process_Task_Force();
+        const auto emptyZone=team.field_EC;
+        transport.InitialPayload.Types.Add(&passenger);
+        team.Process_Task_Force();
+        check(team.field_EC==Find_Compatible_Passability_Row(passenger.MZone,emptyZone) && team.field_F0,
+            "Phobos A02 initial passengers contribute movement constraints at task force processing");
+        transport.InitialPayload.Counts.Add(0);
+        team.Process_Task_Force();
+        check(team.field_EC==emptyZone,
+            "Phobos A02 an explicit zero initial passenger count adds no movement constraint");
+
+        AITriggerTypeClass trigger("PHOBOSREACH");
+        const auto play=Map.PlayRect;
+        auto *oldCells=Map.CellZones;
+        const int oldCount=Map.CellZoneCount;
+        unsigned short *oldZones[MZONE_COUNT];
+        CellZoneStruct zoneCells[32];
+        for(auto &cell:zoneCells) cell.ZoneID=0;
+        zoneCells[10].ZoneID=1;zoneCells[20].ZoneID=2;
+        unsigned short zones[MZONE_COUNT][3]{};
+        for(int i=0;i<MZONE_COUNT;++i) {
+            oldZones[i]=Map.Zones[i];Map.Zones[i]=zones[i];
+            zones[i][1]=1;zones[i][2]=1;
+        }
+        Map.PlayRect=Rect(0,0,4,4);Map.CellZones=zoneCells;Map.CellZoneCount=32;
+        owner.BaseCenter=Cell(1,1);farEnemy.BaseCenter=Cell(2,2);
+        team.field_F0=true;team.field_F1=true;
+        bool amphibious=true;
+        for(auto zone:{MZONE_AMPHIBIOUS,MZONE_AMPHIBIOUS_CRUSHER,MZONE_AMPHIBIOUS_DESTROYER,MZONE_FLYER}) {
+            team.field_EC=zone;
+            amphibious &= trigger.FUN_0041FEE0(&team,&owner,&farEnemy);
+        }
+        check(amphibious,
+            "Phobos A02 connected amphibious and flying transport teams bypass the sea-transfer branch");
+        team.field_EC=MZONE_NORMAL;
+        check(!trigger.FUN_0041FEE0(&team,&owner,&farEnemy),
+            "Phobos A02 ordinary naval transport gating retains its same-land-zone behavior");
+        zones[MZONE_NORMAL][2]=2;
+        check(trigger.FUN_0041FEE0(&team,&owner,&farEnemy),
+            "Phobos A02 separated land zones can use a connected amphibious transport route");
+        zones[MZONE_AMPHIBIOUS][2]=2;
+        check(!trigger.FUN_0041FEE0(&team,&owner,&farEnemy),
+            "Phobos A02 disconnected transport routes remain rejected");
+        Map.PlayRect=play;Map.CellZones=oldCells;Map.CellZoneCount=oldCount;
+        for(int i=0;i<MZONE_COUNT;++i) Map.Zones[i]=oldZones[i];
+    }
+};
+}

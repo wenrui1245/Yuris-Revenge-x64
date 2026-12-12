@@ -42,8 +42,14 @@ class TeamTypeClass;
 class CCINIClass;
 class CRCEngine;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace YR::Tests { struct AIReachability; }
+#endif
 class AITriggerTypeClass : public AbstractTypeClass
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    friend struct YR::Tests::AIReachability;
+#endif
 		typedef AbstractTypeClass BASECLASS;
 
 	public:

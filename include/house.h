@@ -99,9 +99,16 @@ struct BasePlanningCellContainer {
 	static int __cdecl Comparator(const void * a, const void * b);
 };
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace YR::Tests { struct AIReachability; }
+#endif
 class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, public IConnectionPointContainer
 {
 		typedef AbstractClass BASECLASS;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        friend struct YR::Tests::AIReachability;
+#endif
+
 
 	public:
 

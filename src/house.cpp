@@ -3438,11 +3438,39 @@ void HouseClass::Recalc_Center(void)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/phobos_ai.h"
+HouseClass *YR::AI::Closest_Enemy(HouseClass const &owner)
+{
+    const Coord center = owner.FUN_0050DF30();
+    if (center == COORD_NONE) return nullptr;
+    int closest = INT_MAX;
+    HouseClass *chosen = nullptr;
+    // Reuse the original enemy-pick scan. No persistent distance cache or second pass.
+    for (HousesType id = HOUSE_FIRST; id < Houses.Count(); ++id) {
+        auto *candidate = Houses[id];
+        if (!candidate || candidate == &owner || !candidate->Class ||
+            candidate->Class->IsMultiplayPassive || candidate->IsDefeated || owner.Is_Ally(candidate)) continue;
+        const Coord target = candidate->FUN_0050DF30();
+        if (target == COORD_NONE) continue;
+        const int distance = (target - center).Length();
+        if (distance < closest) {
+            closest = distance;
+            chosen = candidate;
+        }
+    }
+    return chosen;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004FD500
 int HouseClass::Expert_AI(void)
 {
 	if (PickEnemyTimer == 0) {
 		if (Enemy == HOUSE_NONE && Session.Type != GAME_NORMAL && !Class->IsMultiplayPassive) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            if (auto *enemy = YR::AI::Closest_Enemy(*this)) Add_Anger(1, enemy);
+#else
 			Coord center = FUN_0050DF30();
 			if (center != COORD_NONE) {
 				int close = INT_MAX;
@@ -3463,6 +3491,7 @@ int HouseClass::Expert_AI(void)
 					Add_Anger(1, enemy);
 				}
 			}
+#endif
 		}
 	}
 

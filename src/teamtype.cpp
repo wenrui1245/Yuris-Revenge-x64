@@ -709,6 +709,45 @@ TeamClass * TeamTypeClass::Find_First_Of_Type(void)
 	return(NULL);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/phobos_ai.h"
+bool YR::AI::Requires_Target_Reachability(ScriptTypeClass const *script)
+{
+    if (!script || script->MissionCount <= 0 || script->MissionCount > MAX_TEAM_MISSIONS) return true;
+    // Run when task force metadata is rebuilt, never during AI trigger polling.
+    // Only explicitly local actions qualify. Jumps, replacements and unknown actions
+    // retain the original reachability requirement.
+    for (int i = 0; i < script->MissionCount; ++i) {
+        auto const &action = script->MissionList[i];
+        switch (action.Mission) {
+        case TMISSION_GUARD:
+        case TMISSION_IDLE_ANIM:
+        case TMISSION_SET_GLOBAL:
+        case TMISSION_CLEAR_GLOBAL:
+        case TMISSION_SET_LOCAL:
+        case TMISSION_CLEAR_LOCAL:
+        case TMISSION_PLAY_SPEECH:
+        case TMISSION_PLAY_SOUND:
+        case TMISSION_PLAY_MOVIE:
+        case TMISSION_PLAY_MUSIC:
+        case TMISSION_FORCE_FACING:
+        case TMISSION_FULLY_LOADED:
+        case TMISSION_SUCCESS:
+        case TMISSION_FLASH:
+        case TMISSION_TALK_BUBBLE:
+            break;
+        case TMISSION_DO:
+            if (action.Data.Mission != MISSION_GUARD && action.Data.Mission != MISSION_GUARD_AREA &&
+                action.Data.Mission != MISSION_STICKY && action.Data.Mission != MISSION_SLEEP) return true;
+            break;
+        default:
+            return true;
+        }
+    }
+    return false;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006F1FA0
 void TeamTypeClass::Process_Task_Force(void)
 {
@@ -725,7 +764,24 @@ void TeamTypeClass::Process_Task_Force(void)
 			}
 		}
 		field_EC = Find_Compatible_Passability_Row(type->MZone, field_EC);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        // Payload passengers contribute their movement constraints at metadata load time.
+        int room = type->MaxPassengers;
+        for (int p = 0; p < type->InitialPayload.Types.Count() && room > 0; ++p) {
+            auto *passenger = type->InitialPayload.Types[p];
+            if (!passenger || passenger->InitialPayload.Types.Count() ||
+                (passenger->Fetch_RTTI() != RTTI_INFANTRYTYPE && passenger->Fetch_RTTI() != RTTI_UNITTYPE)) continue;
+            int count = type->InitialPayload.Counts.Count() ?
+                type->InitialPayload.Counts[p < type->InitialPayload.Counts.Count() ? p : type->InitialPayload.Counts.Count() - 1] : 1;
+            if (count <= 0) continue;
+            field_EC = Find_Compatible_Passability_Row(passenger->MZone, field_EC);
+            room -= MIN(count, room);
+        }
+#endif
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (!YR::AI::Requires_Target_Reachability(Script)) field_F0 = false;
+#endif
 	if (IsBaseDefense) {
 		field_F0 = false;
 	}

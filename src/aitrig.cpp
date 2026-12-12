@@ -1086,7 +1086,13 @@ bool AITriggerTypeClass::FUN_0041FEE0(TeamTypeClass *team, HouseClass *house, Ho
 	Cell a = house->Get_Base_Center();
 	Cell b = enemy->Get_Base_Center();
 	MZoneType mz = (MZoneType)team->field_EC;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    const bool transport = mz != MZONE_AMPHIBIOUS && mz != MZONE_AMPHIBIOUS_CRUSHER &&
+        mz != MZONE_AMPHIBIOUS_DESTROYER && mz != MZONE_FLYER;
+    if (team->field_F1 && transport) {
+#else
 	if (team->field_F1) {
+#endif
 		int zb = Map.Get_Cell_Zone(&b, mz, false);
 		int za = Map.Get_Cell_Zone(&a, mz, false);
 		if (za != zb) {

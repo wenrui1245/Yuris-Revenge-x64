@@ -6,8 +6,6 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 
-#include <vector>
-
 namespace YR::Display {
 
 class Dx11FrameRenderer {
@@ -27,7 +25,6 @@ private:
     Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> frameTexture;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> frameView;
-    std::vector<std::uint32_t> convertedPixels;
     UINT frameWidth = 0;
     UINT frameHeight = 0;
 };

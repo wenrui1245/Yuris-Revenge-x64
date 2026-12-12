@@ -8,6 +8,7 @@
 #include <cstring>
 #include <limits>
 #include <span>
+#include <vector>
 
 #if !defined(_M_X64) && !defined(__x86_64__)
 #error Use an x64 compiler for this check.
@@ -500,23 +501,59 @@ int CheckWindowPresenter(Dx11Driver driver, Rgb565FrameView input, bool supports
     return code;
 }
 
-} // namespace
+// Start on an unaligned address and use an odd pitch. The padding is nonzero.
+alignas(std::uint16_t) constexpr std::array<std::uint8_t, 19> PaddedRgb565Input{
+    0xff, 0x00, 0xf8, 0xe0, 0x07, 0x1f, 0x00, 0x55, 0xaa, 0xff,
+    0x00, 0x00, 0xef, 0x7b, 0xff, 0xff, 0x55, 0xaa, 0xff,
+};
 
-int main(int argc, char** argv)
+int CheckAllRgb565(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11DeviceContext& context)
 {
-    if (argc != 2 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
-    const bool warp = !std::strcmp(argv[1], "warp");
-    ComPtr<ID3D11Device> device;
-    ComPtr<ID3D11DeviceContext> context;
-    HRESULT result = D3D11CreateDevice(nullptr, warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE,
-        nullptr, D3D11_CREATE_DEVICE_SINGLETHREADED, nullptr, 0, D3D11_SDK_VERSION,
-        device.GetAddressOf(), nullptr, context.GetAddressOf());
-    if (!warp && FAILED(result)) {
-        std::printf("Hardware D3D11 device unavailable (0x%08lX).\n", static_cast<unsigned long>(result));
-        return 77;
+    constexpr UINT width = 256;
+    constexpr UINT height = 256;
+    std::vector<std::uint16_t> source(width * height);
+    std::vector<std::uint32_t> expected(source.size());
+    for (std::uint32_t color = 0; color < source.size(); ++color) {
+        source[color] = static_cast<std::uint16_t>(color);
+        const auto red = color / 2048;
+        const auto green = color / 32 % 64;
+        const auto blue = color % 32;
+        expected[color] = 0xff000000u | ((red * 8 + red / 4) << 16)
+            | ((green * 4 + green / 16) << 8) | (blue * 8 + blue / 4);
     }
-    if (FAILED(result)) return Fail("Create WARP device", result);
 
+    const HRESULT result = renderer.Upload(device, context,
+        {source.data(), width, height, width * sizeof(source[0])});
+    if (FAILED(result)) return Fail("Upload all RGB565 colors", result);
+    return CompareDraw(renderer, device, context, width, height, expected.data());
+}
+
+int CheckLargePitch(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    constexpr std::size_t pitch = std::size_t{1} << 32;
+    constexpr std::uint16_t top = 0xf800;
+    constexpr std::uint16_t bottom = 0x001f;
+    // Reserve the address range and commit only the pages containing the two rows.
+    auto* source = static_cast<std::byte*>(VirtualAlloc(nullptr, pitch + sizeof(bottom), MEM_RESERVE, PAGE_NOACCESS));
+    if (!source) return Fail("Reserve address space for a large RGB565 pitch", HRESULT_FROM_WIN32(GetLastError()));
+    if (!VirtualAlloc(source, sizeof(top), MEM_COMMIT, PAGE_READWRITE)
+        || !VirtualAlloc(source + pitch, sizeof(bottom), MEM_COMMIT, PAGE_READWRITE)) {
+        const DWORD error = GetLastError();
+        VirtualFree(source, 0, MEM_RELEASE);
+        return Fail("Commit RGB565 rows", HRESULT_FROM_WIN32(error));
+    }
+    std::memcpy(source, &top, sizeof(top));
+    std::memcpy(source + pitch, &bottom, sizeof(bottom));
+    const HRESULT result = renderer.Upload(device, context, {source, 1, 2, pitch});
+    VirtualFree(source, 0, MEM_RELEASE);
+    if (FAILED(result)) return Fail("Upload RGB565 with pitch wider than UINT", result);
+
+    constexpr std::array<std::uint32_t, 2> expected{0xffff0000, 0xff0000ff};
+    return CompareDraw(renderer, device, context, 1, 2, expected.data());
+}
+
+int CheckFramePixels(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11DeviceContext& context)
+{
     constexpr std::uint32_t black = 0xff000000;
     constexpr std::uint32_t red = 0xffff0000;
     constexpr std::uint32_t green = 0xff00ff00;
@@ -530,13 +567,75 @@ int main(int argc, char** argv)
         black, black, black, gray,  gray,  white, white, black,
         black, black, black, gray,  gray,  white, white, black,
     };
-    // Start on an unaligned address and use an odd pitch. The padding is nonzero.
-    constexpr std::array<std::uint8_t, 19> input{
-        0xff, 0x00, 0xf8, 0xe0, 0x07, 0x1f, 0x00, 0x55, 0xaa, 0xff,
-        0x00, 0x00, 0xef, 0x7b, 0xff, 0xff, 0x55, 0xaa, 0xff,
+    constexpr std::array resized{
+        black, black, black, black, black, black, black,
+        red,   red,   green, green, green, blue,  blue,
+        red,   red,   green, green, green, blue,  blue,
+        black, black, gray,  gray,  gray,  white, white,
+        black, black, gray,  gray,  gray,  white, white,
+        black, black, black, black, black, black, black,
     };
-    auto source = input;
+    alignas(std::uint16_t) auto source = PaddedRgb565Input;
     const Rgb565FrameView view{source.data() + 1, 3, 2, 9};
+
+    HRESULT result = renderer.Upload(device, context, view);
+    if (FAILED(result)) return Fail("Upload RGB565 with padded pitch", result);
+    source.fill(0);
+    if (CompareDraw(renderer, device, context, 3, 2, expected.data())) return 1;
+    if (renderer.Upload(device, context, {source.data(), 3, 2, 5}) != E_INVALIDARG
+        || renderer.Upload(device, context,
+            {source.data(), 3, 3, (std::numeric_limits<std::size_t>::max)()}) != E_INVALIDARG) {
+        return Fail("Reject invalid input dimensions and pitch");
+    }
+    if (CompareDraw(renderer, device, context, 8, 4, letterboxed.data())
+        || CompareDraw(renderer, device, context, 7, 6, resized.data())) return 1;
+
+    source = PaddedRgb565Input;
+    constexpr std::uint16_t replacement = 0xffff;
+    std::memcpy(source.data() + 1, &replacement, sizeof(replacement));
+    auto updated = expected;
+    updated[0] = white;
+    result = renderer.Upload(device, context, view);
+    if (FAILED(result)) return Fail("Replace an RGB565 frame without changing its dimensions", result);
+    if (CompareDraw(renderer, device, context, 3, 2, updated.data())
+        || CheckAllRgb565(renderer, device, context)
+        || CheckLargePitch(renderer, device, context)) return 1;
+
+    std::printf("All 65536 RGB565 colors, padded rows, retained redraw, point sampling and letterboxing passed "
+        "(feature level 0x%04X).\n", static_cast<unsigned>(device.GetFeatureLevel()));
+    return 0;
+}
+
+int CheckMinimumFeatureLevel(D3D_DRIVER_TYPE driver)
+{
+    constexpr D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_10_0;
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    HRESULT result = D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_SINGLETHREADED,
+        &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf());
+    if (FAILED(result)) return Fail("Create feature level 10_0 device", result);
+    Dx11FrameRenderer renderer;
+    result = renderer.Initialize(*device.Get());
+    if (FAILED(result)) return Fail("Initialize feature level 10_0 frame renderer", result);
+    return CheckFramePixels(renderer, *device.Get(), *context.Get());
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    if (argc != 2 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
+    const bool warp = !std::strcmp(argv[1], "warp");
+    const D3D_DRIVER_TYPE driver = warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE;
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    HRESULT result = D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_SINGLETHREADED,
+        nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf());
+    if (!warp && FAILED(result)) {
+        std::printf("Hardware D3D11 device unavailable (0x%08lX).\n", static_cast<unsigned long>(result));
+        return 77;
+    }
+    if (FAILED(result)) return Fail("Create WARP device", result);
 
     Dx11FrameRenderer renderer;
     result = renderer.Initialize(*device.Get());
@@ -545,19 +644,10 @@ int main(int argc, char** argv)
         (Check_Read_Only_Depth(renderer, *device.Get(), *context.Get())
             || Check_Spotlight(*device.Get(), *context.Get())
             || Check_Scene_Increment(*device.Get(), *context.Get(), warp))) return 1;
-    result = renderer.Upload(*device.Get(), *context.Get(), view);
-    if (FAILED(result)) return Fail("Upload RGB565 with padded pitch", result);
-    source.fill(0);
-    if (CompareDraw(renderer, *device.Get(), *context.Get(), 3, 2, expected.data())) return 1;
-    if (renderer.Upload(*device.Get(), *context.Get(), {source.data(), 3, 2, 5}) != E_INVALIDARG
-        || renderer.Upload(*device.Get(), *context.Get(),
-            {source.data(), 3, 3, (std::numeric_limits<std::size_t>::max)()}) != E_INVALIDARG) {
-        return Fail("Reject invalid input dimensions and pitch");
-    }
-    if (CompareDraw(renderer, *device.Get(), *context.Get(), 8, 4, letterboxed.data())) return 1;
+    if (CheckFramePixels(renderer, *device.Get(), *context.Get())
+        || (device->GetFeatureLevel() > D3D_FEATURE_LEVEL_10_0 && CheckMinimumFeatureLevel(driver))) return 1;
 
-    std::puts("RGB565, padded rows, retained image, point sampling and letterboxing passed.");
-    const Rgb565FrameView windowInput{input.data() + 1, 3, 2, 9};
+    const Rgb565FrameView windowInput{PaddedRgb565Input.data() + 1, 3, 2, 9};
     return CheckWindowPresenter(warp ? Dx11Driver::WarpOnly : Dx11Driver::HardwareOnly,
         windowInput, device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0);
 }

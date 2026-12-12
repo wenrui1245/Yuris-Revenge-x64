@@ -4,9 +4,7 @@
 #include <d3dcompiler.h>
 
 #include <algorithm>
-#include <cstring>
 #include <limits>
-#include <new>
 #include <utility>
 
 namespace YR::Display {
@@ -15,7 +13,7 @@ namespace {
 using Microsoft::WRL::ComPtr;
 
 constexpr char FrameShader[] = R"(
-Texture2D frame : register(t0);
+Texture2D<float> frame : register(t0);
 SamplerState nearestSampler : register(s0);
 struct Vertex {
     float4 position : SV_POSITION;
@@ -28,7 +26,14 @@ Vertex VS(uint id : SV_VertexID) {
     return output;
 }
 float4 PS(Vertex input) : SV_TARGET {
-    return frame.Sample(nearestSampler, input.uv);
+    // Point-sampled R16_UNORM carries the complete RGB565 word.
+    uint color = (uint)(frame.Sample(nearestSampler, input.uv) * 65535.0f + 0.5f);
+    uint red = color >> 11;
+    uint green = (color >> 5) & 63u;
+    uint blue = color & 31u;
+    uint3 rgb = uint3((red << 3) | (red >> 2), (green << 2) | (green >> 4),
+        (blue << 3) | (blue >> 2));
+    return float4(float3(rgb) / 255.0f, 1.0f);
 }
 )";
 
@@ -70,19 +75,6 @@ HRESULT CompileShader(const char* entry, const char* target, ID3DBlob** shader)
 {
     return D3DCompile(FrameShader, sizeof(FrameShader) - 1, "DX11 frame", nullptr, nullptr,
         entry, target, D3DCOMPILE_ENABLE_STRICTNESS, 0, shader, nullptr);
-}
-
-std::uint32_t ExpandRgb565(const std::byte* source)
-{
-    std::uint16_t pixel;
-    std::memcpy(&pixel, source, sizeof(pixel));
-    const std::uint32_t red = pixel >> 11;
-    const std::uint32_t green = (pixel >> 5) & 63;
-    const std::uint32_t blue = pixel & 31;
-    const auto red8 = (red << 3) | (red >> 2);
-    const auto green8 = (green << 2) | (green >> 4);
-    const auto blue8 = (blue << 3) | (blue >> 2);
-    return 0xff000000u | (red8 << 16) | (green8 << 8) | blue8;
 }
 
 D3D11_VIEWPORT FitViewport(UINT width, UINT height, UINT sourceWidth, UINT sourceHeight)
@@ -177,7 +169,7 @@ HRESULT Dx11FrameRenderer::Upload(ID3D11Device& device, ID3D11DeviceContext& con
         desc.Width = frame.width;
         desc.Height = frame.height;
         desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
-        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.Format = DXGI_FORMAT_R16_UNORM;
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 
         ComPtr<ID3D11Texture2D> texture;
@@ -187,31 +179,27 @@ HRESULT Dx11FrameRenderer::Upload(ID3D11Device& device, ID3D11DeviceContext& con
         result = device.CreateShaderResourceView(texture.Get(), nullptr, view.GetAddressOf());
         if (FAILED(result)) return result;
 
-        try {
-            convertedPixels.resize(std::size_t(frame.width) * frame.height);
-        } catch (const std::bad_alloc&) {
-            return E_OUTOFMEMORY;
-        }
         frameTexture = std::move(texture);
         frameView = std::move(view);
         frameWidth = frame.width;
         frameHeight = frame.height;
     }
 
-    const auto* source = static_cast<const std::byte*>(frame.pixels);
-    for (UINT y = 0; y < frameHeight; ++y) {
-        const auto* row = source + frame.pitch * y;
-        auto* dest = convertedPixels.data() + std::size_t(frameWidth) * y;
-        for (UINT x = 0; x < frameWidth; ++x) {
-            dest[x] = ExpandRgb565(row + sizeof(std::uint16_t) * x);
-        }
-    }
-
     // A previous draw may still bind this texture as an input.
     ID3D11ShaderResourceView* unbind = nullptr;
     context.PSSetShaderResources(0, 1, &unbind);
-    context.UpdateSubresource(frameTexture.Get(), 0, nullptr, convertedPixels.data(),
-        static_cast<UINT>(frameWidth * sizeof(std::uint32_t)), 0);
+    const auto pitch = frame.height == 1 ? rowBytes : frame.pitch;
+    if (pitch <= (std::numeric_limits<UINT>::max)()) {
+        context.UpdateSubresource(frameTexture.Get(), 0, nullptr, frame.pixels, static_cast<UINT>(pitch), 0);
+    } else {
+        // The frame's size_t pitch can exceed the UINT accepted by D3D11.
+        const auto* source = static_cast<const std::byte*>(frame.pixels);
+        for (UINT y = 0; y < frame.height; ++y) {
+            const D3D11_BOX row{0, y, 0, frame.width, y + 1, 1};
+            context.UpdateSubresource(frameTexture.Get(), 0, &row, source + pitch * y,
+                static_cast<UINT>(rowBytes), 0);
+        }
+    }
     return device.GetDeviceRemovedReason();
 }
 

@@ -85,6 +85,13 @@ bool Render(ID3D11Device& device, ID3D11DeviceContext& context, Surface& visible
             (expectedAlpha ? (*expectedAlpha)[i] : 0))) continue;
         std::fprintf(stderr, "bad RGB565/Z/alpha at %zu,%zu: %08x vs %04x/%04x\n",
             i % Width, i / Width, pixel, expected[i], depth);
+        for (const auto& cmd : input.commands) {
+            if (!Bounds(cmd).Is_Point_Within({int(i % Width), int(i / Width)})) continue;
+            const auto& data = input.rows[cmd.firstRow];
+            std::fprintf(stderr, "mode %u (%d,%d) %dx%d tint=%04x params=%u/%u/%d row=%u/%u\n",
+                unsigned(cmd.mode), cmd.x, cmd.y, cmd.width, cmd.height, cmd.tint,
+                cmd.shadeOffset, cmd.paletteOffset, cmd.baseZ, data.firstColumn, data.pixelCount);
+        }
         ok = false;
         break;
     }
@@ -133,6 +140,9 @@ bool Draw(Surface& target)
         && target.Draw_Ellipse({144, 72}, 117, 58, Area, Ink)
         && target.Draw_Ellipse({64, 53}, 15, 48, window, 0xf800)
         && target.Draw_Ellipse({-7, 123}, 86, 43, Area, 0x7bef)
+        && target.Draw_Ellipse({170, 64}, 0, 51, Area, 0xcccc)
+        && target.Draw_Ellipse({170, 64}, 80, 0, Area, 0xeeee)
+        && target.Draw_Ellipse({1020, 77}, 1015, 1015, Area, 0x2222)
         && target.Draw_Ellipse({43, 32}, 0, 0, Area, 0xbbbb);
 }
 
@@ -158,13 +168,12 @@ bool Compare_Frame(ID3D11Device& device, ID3D11DeviceContext& context, Surface& 
     }
     target.Unlock();
     const auto count = batch.pending.size();
-    if (!Check(count > 80 && count < 160, "unexpected command count")) return false;
+    if (!Check(count > 80 && count < 160 && batch.bytes.empty(), "unexpected command count")) return false;
     for (const auto& draw : batch.pending) {
         const auto& cmd = draw.command;
         if (!Check(!cmd.depthWrite && !draw.depth && !draw.alpha &&
             (cmd.mode == SceneRasterMode::Solid || cmd.mode == SceneRasterMode::ParametricLine ||
-             (cmd.mode == SceneRasterMode::GlyphMask &&
-             cmd.width <= 32 && cmd.height <= 32)), "invalid primitive bounds/depth")) return false;
+             cmd.mode == SceneRasterMode::MidpointEllipse), "invalid primitive bounds/depth")) return false;
     }
     {
         SpriteLockScope inspect(&target);
@@ -467,7 +476,7 @@ bool Check_Ellipses(Surface& target, Surface& reference)
             if (!reference.Draw_Ellipse(center, rx, ry, clip, Ink) || !Read(reference, expected)) return false;
             batch.frameActive = true;
             if (!target.Draw_Ellipse(center, rx, ry, clip, Ink) || batch.pending.empty() ||
-                batch.pending.size() > 24 || !Read(target, actual) || actual != expected) {
+                batch.pending.size() > 24 || !batch.bytes.empty() || batch.rows.size() != 1 || !Read(target, actual) || actual != expected) {
                 std::fprintf(stderr, "ellipse mismatch at rx=%d ry=%d\n", rx, ry);
                 return false;
             }

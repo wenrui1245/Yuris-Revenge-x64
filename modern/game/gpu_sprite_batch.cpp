@@ -5,6 +5,7 @@
 
 #include "display/dx11_sprite_raster.h"
 #include "game/gpu_sprite_coverage.h"
+#include "game/gpu_midpoint_ellipse.h"
 #include "game/gpu_sidebar_hud.h"
 #include "display/game_display.h"
 #include "display/gpu_path_trace.h"
@@ -578,6 +579,12 @@ bool Is_Color_Mask(SceneRasterMode mode)
     return mode == SceneRasterMode::Spotlight || mode == SceneRasterMode::GlyphMask || mode == SceneRasterMode::Solid;
 }
 
+bool Is_Integer_Primitive(SceneRasterMode mode)
+{
+    return mode == SceneRasterMode::MaskedLine || mode == SceneRasterMode::ParametricLine ||
+        mode == SceneRasterMode::MidpointEllipse;
+}
+
 unsigned Row_Index(const SpriteRasterCommand& command, unsigned y)
 {
     return command.firstRow + (command.mode == SceneRasterMode::Solid ? 0 : y);
@@ -621,6 +628,22 @@ template<class ReadAlpha>
 void Replay_Integer_Line(const SpriteRasterCommand& command, const SpriteRasterRow& slope,
     unsigned short* pixels, int pitch, ReadAlpha readAlpha, unsigned short* copy = nullptr, int copyPitch = 0)
 {
+    if (command.mode == SceneRasterMode::MidpointEllipse) {
+        const int cx = command.baseZ, cy = int(command.shadeOffset);
+        const int rx = slope.firstColumn, ry = slope.pixelCount;
+        const bool steep = command.paletteOffset != 0;
+        const MidpointArc arc = steep ? MidpointArc{ry, rx} : MidpointArc{rx, ry};
+        // Recovery only. Each major step has at most one covered sample.
+        for (int i = 0; i < (steep ? command.height : command.width); ++i) {
+            const int j = arc.Across(std::abs(i - (steep ? cy : cx)));
+            const int x = steep ? (cx > 0 ? cx - j : cx + j) : i;
+            const int y = steep ? i : (cy > 0 ? cy - j : cy + j);
+            if (x < 0 || x >= command.width || y < 0 || y >= command.height) continue;
+            if (pixels) pixels[y * pitch + x] = static_cast<unsigned short>(command.tint);
+            if (copy) copy[y * copyPitch + x] = static_cast<unsigned short>(command.tint);
+        }
+        return;
+    }
     const bool steep = command.paletteOffset & MaskedLineFlags::Steep;
     const bool up = command.paletteOffset & MaskedLineFlags::Up;
     const bool onZero = command.paletteOffset & MaskedLineFlags::OnZero;
@@ -706,7 +729,7 @@ void Replay(const PendingDraw& pending)
         Shroud_Read(Bounds(command));
     }
     auto* copy = pending.copy;
-    if (command.mode == SceneRasterMode::MaskedLine || command.mode == SceneRasterMode::ParametricLine) {
+    if (Is_Integer_Primitive(command.mode)) {
         Replay_Pending_Line(pending);
         return;
     }
@@ -792,7 +815,7 @@ void Replay_Published(unsigned short* pixels, int pitch, const char* reason = "e
     published.shroud.Replay(published.alpha, published.width);
     auto* bytes = reinterpret_cast<unsigned char*>(published.bytes.data());
     for (const auto& command : published.commands) {
-        if (command.mode == SceneRasterMode::MaskedLine || command.mode == SceneRasterMode::ParametricLine) {
+        if (Is_Integer_Primitive(command.mode)) {
             const auto* alpha = published.alpha.data() + command.y * published.width + command.x;
             Replay_Integer_Line(command, published.rows[command.firstRow], pixels + command.y * pitch + command.x,
                 pitch, [&](int x, int y) { return alpha[y * published.width + x]; });
@@ -1119,8 +1142,7 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
             if (command.mode == SceneRasterMode::LitSprite) ++published.foregroundLit;
         }
         // Masked lines use the mapped scene alpha directly and never own a Z span.
-        if (Is_Color_Mask(command.mode) || command.mode == SceneRasterMode::MaskedLine ||
-            command.mode == SceneRasterMode::ParametricLine) continue;
+        if (Is_Color_Mask(command.mode) || Is_Integer_Primitive(command.mode)) continue;
         const bool inside = Contains(mapped, Bounds(command));
         if (!inside) published.outsideMapping = true;
         // A standard command already has its exact ring spans in the snapshot.
@@ -1897,32 +1919,6 @@ bool Try_Queue_Fill(Surface& dest, const Rect& bounds, unsigned short color)
     return true;
 }
 
-// Each block is at most 32x32. The GPU and both replay paths consume the
-// existing MSB-first glyph format, with one mask word per visible scanline.
-template<class RowMask>
-static void Append_Mask_Block(Surface& dest, const Rect& area, unsigned short color, bool up, RowMask mask)
-{
-    const auto firstRow = static_cast<unsigned>(batch.rows.size());
-    const auto rowBytes = static_cast<unsigned>(area.Width + 7) / 8;
-    const auto firstByte = static_cast<unsigned>(batch.bytes.size() * sizeof(unsigned));
-    unsigned any = 0;
-    for (int row = 0; row < area.Height; ++row) {
-        const auto bits = mask(row);
-        any |= bits;
-        const unsigned byte = firstByte + 4u * (up ? area.Height - 1 - row : row);
-        batch.bytes.push_back(_byteswap_ulong(bits));
-        batch.rows.push_back({byte, rowBytes, SpriteRasterRow::FlatDepth});
-    }
-    if (!any) {
-        batch.bytes.resize(firstByte / sizeof(unsigned));
-        batch.rows.resize(firstRow);
-        return;
-    }
-    const SpriteRasterCommand command{area.X, area.Y, area.Width, area.Height, firstRow,
-        0, 0, 0, color, SceneRasterMode::GlyphMask, 0};
-    batch.pending.push_back({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
-}
-
 static bool Queue_Integer_Line(bool masked, Surface& dest, const Point2D& start, const Point2D& end, unsigned short color,
     bool drawOnZeroAlpha, const bool* pattern, int phase, int direction)
 {
@@ -2007,66 +2003,50 @@ bool Try_Queue_Masked_Line(Surface& dest, const Point2D& start, const Point2D& e
 bool Try_Queue_Ellipse(Surface& dest, const Point2D& center, int rx, int ry,
     const Rect& clip, unsigned short color)
 {
-    if (!Can_Queue_Glyphs(&dest) || rx <= 0 || ry <= 0 || !Contains(dest.Get_Rect(), clip)) return false;
-    // Only use the midpoint recurrence in the range where the original
-    // signed 32-bit products are representable.
+    if (!Can_Queue_Glyphs(&dest) || rx < 0 || ry < 0 || !Contains(dest.Get_Rect(), clip)) return false;
     if (rx > 32767 || ry > 32767 || 2LL * rx * ry * (std::max)(rx, ry) > INT_MAX) return false;
 
-    // Walk one quadrant in two arcs, as in XSurface::Draw_Ellipse. A block
-    // stores just the horizontal runs, reused for all four reflections.
-    const auto arc = [&](bool steep, int along, int across) {
-        const long long a2 = 1LL * along * along, b2 = 1LL * across * across;
-        int i = 0, j = across;
-        long long major = 0, minor = 2 * across * a2;
-        long long decision = a2 / 4 - across * a2;
-        const auto more = [&] { return steep ? major <= minor : major < minor; };
-        do {
-            struct Span { int left, right; };
-            Span spans[32];
-            const int first = i, outer = j;
-            int count = 0;
-            do {
-                const int x = steep ? j : i;
-                const int row = steep ? i - first : outer - j;
-                if (row == count) spans[count++] = {x, x};
-                else spans[row].right = x;
-                decision += b2 + major;
-                if (decision >= 0) {
-                    minor -= 2 * a2;
-                    decision -= minor;
-                    --j;
-                }
-                major += 2 * b2;
-                ++i;
-            } while (i - first < 32 && more());
-
-            const int left = steep ? spans[count - 1].left : first;
-            const int right = steep ? outer : i - 1;
-            const int top = steep ? first : outer - count + 1;
-            const auto reflect = [&](bool west, bool north) {
-                const int x = center.X + (west ? -right : left);
-                const int y = center.Y + (north ? 1 - top - count : top);
-                const Rect area = Intersect(clip, Rect(x, y, right - left + 1, count));
-                if (!area.Is_Valid()) return;
-                Append_Mask_Block(dest, area, color, false, [&](int row) {
-                    const int dy = std::abs(area.Y + row - center.Y);
-                    const auto span = spans[steep ? dy - first : outer - dy];
-                    const int begin = (std::max)(0, center.X - area.X + (west ? -span.right : span.left));
-                    const int end = (std::min)(area.Width, center.X - area.X + (west ? -span.left : span.right) + 1);
-                    return begin < end ? (~0u >> begin) & (~0u << (32 - end)) : 0u;
-                });
-            };
-            reflect(false, false);
-            reflect(true, false);
-            reflect(false, true);
-            reflect(true, true);
-        } while (more());
-    };
     BatchAppend append;
     const auto pendingBefore = batch.pending.size();
     try {
-        arc(false, rx, ry);
-        arc(true, ry, rx);
+        if (!rx || !ry) {
+            // Both original do/while arcs terminate after their initial point.
+            const auto dot = [&](Point2D p) {
+                if (clip.Is_Point_Within(p)) Append_Solid(dest, {p.X, p.Y, 1, 1}, color);
+            };
+            dot(center);
+            dot({center.X + rx, center.Y + ry});
+            dot({center.X - rx, center.Y - ry});
+        } else {
+            batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth, 0, 0, unsigned(rx), unsigned(ry)});
+            const auto arc = [&](bool steep, MidpointArc curve) {
+                const int past = curve.Past(steep);
+                // Two endpoints bound each monotone block of <=32 steps.
+                // Binning one large rectangle would touch the entire interior.
+                for (int first = 0; first < past; first += 32) {
+                    const int last = (std::min)(first + 31, past - 1);
+                    const int outer = curve.Across(first), inner = curve.Across(last);
+                    const int left = steep ? inner : first, right = steep ? outer : last;
+                    const int top = steep ? first : inner, bottom = steep ? last : outer;
+                    const auto reflect = [&](bool west, bool north) {
+                        const int x = center.X + (west ? -right : left);
+                        const int y = center.Y + (north ? -bottom : top);
+                        const Rect area = Intersect(clip, Rect(x, y, right - left + 1, bottom - top + 1));
+                        if (!area.Is_Valid()) return;
+                        const SpriteRasterCommand command{area.X, area.Y, area.Width, area.Height,
+                            append.firstRow, unsigned(center.Y - area.Y), unsigned(steep), center.X - area.X,
+                            color, SceneRasterMode::MidpointEllipse, 0};
+                        batch.pending.push_back({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
+                    };
+                    reflect(false, false);
+                    reflect(true, false);
+                    reflect(false, true);
+                    reflect(true, true);
+                }
+            };
+            arc(false, {rx, ry});
+            arc(true, {ry, rx});
+        }
         append.committed = true;
         return true;
     } catch (const std::bad_alloc&) {

@@ -62,6 +62,7 @@ static const uint Warp25Mode = 15u;
 static const uint Warp25UnlitMode = 18u;
 static const uint MaskedLineMode = 21u;
 static const uint ParametricLineMode = 0x300u;
+static const uint MidpointEllipseMode = 0x301u;
 
 struct Row {
     uint rleOffset;
@@ -105,6 +106,67 @@ RWStructuredBuffer<uint> warpSnapshot : register(u1);
 uint SceneAlpha(uint offset) {
     if (nativePlanes != 0u) return baseAlpha.Load(int3(offset % width, offset / width, 0));
     return alphas[offset];
+}
+
+// SM5 has no int64. For t <= rx*ry < 2^20, split t² exactly into
+// 1024*high + low. The validated derivative bound keeps both sums signed.
+int2 EllipseSquare(int t) {
+    const int rem = t & 1023;
+    return int2((t >> 10) * (t + rem), rem * rem);
+}
+
+void DrawEllipse(Command command, uint row, uint first, uint limit, uint scanline) {
+    const Row radii = rows[command.firstRow];
+    const int rx = int(radii.firstColumn), ry = int(radii.pixelCount);
+    const int dy = abs(int(row) - asint(command.shadeOffset));
+    const bool steep = command.paletteOffset != 0u;
+    const int a = steep ? ry : rx;
+    const int2 base = EllipseSquare(dy * rx) - EllipseSquare(rx * ry);
+    for (uint column = first; column < limit; ++column) {
+        const int dx = abs(int(column - uint(command.x)) - command.baseZ);
+        const int2 diff = base + EllipseSquare(dx * ry);
+        const int j = steep ? dx : dy;
+        const int halfStep = j * a * a;
+        const int lo = diff.y + ((a * a) >> 2);
+        // F(i,j) < 0 <= F(i,j+1), with equality rounding inward.
+        if (diff.x + ((lo - halfStep) >> 10) < 0 && diff.x + ((lo + halfStep) >> 10) >= 0) {
+            const uint offset = scanline + column;
+            colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | command.tint;
+        }
+    }
+}
+
+void DrawIntegerLine(Command command, uint row, uint firstX, uint end, uint scanline) {
+    const uint x = uint(command.x);
+    const Row slope = rows[command.firstRow];
+    const bool steep = (command.paletteOffset & 1u) != 0u;
+    const bool up = (command.paletteOffset & 2u) != 0u;
+    const bool onZero = (command.paletteOffset & 4u) != 0u;
+    const uint v = up ? uint(command.height) - 1u - row : row;
+    const uint minor = slope.firstColumn, major = slope.pixelCount;
+    const uint remainder = uint(command.baseZ);
+    uint left = max(x, firstX);
+    uint right = end;
+    // One column on a steep line. Otherwise invert the integer step
+    // formula at the two row boundaries, visiting only covered pixels.
+    if (steep && minor != 0u) {
+        const uint column = x + (v * minor + remainder) / major;
+        left = max(left, column);
+        right = min(right, column + 1u);
+    } else if (minor != 0u) {
+        if (v != 0u) left = max(left, x + (v * major - remainder + minor - 1u) / minor);
+        if (v + 1u < uint(command.height))
+            right = min(right, x + ((v + 1u) * major - remainder + minor - 1u) / minor);
+    }
+    for (uint column = left; column < right; ++column) {
+        const uint step = steep ? v : column - x;
+        if ((command.shadeOffset & (1u << (step & 15u))) == 0u) continue;
+        const uint offset = scanline + column;
+        if (command.mode == MaskedLineMode) {
+            if ((SceneAlpha(offset) == 0u) != onZero) continue;
+        }
+        colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | command.tint;
+    }
 }
 
 uint ReadByte(uint index) {
@@ -204,35 +266,10 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
         uint end = min(x + uint(command.width), lastX);
         if (row >= uint(command.height) || x >= lastX || end <= firstX) continue;
 
-        if (command.mode == MaskedLineMode || command.mode == ParametricLineMode) {
-            const Row slope = rows[command.firstRow];
-            const bool steep = (command.paletteOffset & 1u) != 0u;
-            const bool up = (command.paletteOffset & 2u) != 0u;
-            const bool onZero = (command.paletteOffset & 4u) != 0u;
-            const uint v = up ? uint(command.height) - 1u - row : row;
-            const uint minor = slope.firstColumn, major = slope.pixelCount;
-            const uint remainder = uint(command.baseZ);
-            uint left = max(x, firstX);
-            // One column on a steep line. Otherwise invert the integer step
-            // formula at the two row boundaries, visiting only covered pixels.
-            if (steep && minor != 0u) {
-                const uint column = x + (v * minor + remainder) / major;
-                left = max(left, column);
-                end = min(end, column + 1u);
-            } else if (minor != 0u) {
-                if (v != 0u) left = max(left, x + (v * major - remainder + minor - 1u) / minor);
-                if (v + 1u < uint(command.height))
-                    end = min(end, x + ((v + 1u) * major - remainder + minor - 1u) / minor);
-            }
-            for (uint column = left; column < end; ++column) {
-                const uint step = steep ? v : column - x;
-                if ((command.shadeOffset & (1u << (step & 15u))) == 0u) continue;
-                const uint offset = scanline + column;
-                if (command.mode == MaskedLineMode) {
-                    if ((SceneAlpha(offset) == 0u) != onZero) continue;
-                }
-                colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | command.tint;
-            }
+        if (command.mode == MaskedLineMode || command.mode == ParametricLineMode ||
+            command.mode == MidpointEllipseMode) {
+            if (command.mode == MidpointEllipseMode) DrawEllipse(command, row, max(x, firstX), end, scanline);
+            else DrawIntegerLine(command, row, firstX, end, scanline);
             continue;
         }
         const Row data = rows[command.firstRow + (command.mode == SolidMode ? 0u : row)];
@@ -389,6 +426,7 @@ static_assert(static_cast<unsigned>(SceneRasterMode::Warp50Unlit) == 19);
 static_assert(static_cast<unsigned>(SceneRasterMode::Warp75Unlit) == 20);
 static_assert(static_cast<unsigned>(SceneRasterMode::MaskedLine) == 21);
 static_assert(static_cast<unsigned>(SceneRasterMode::ParametricLine) == 0x300);
+static_assert(static_cast<unsigned>(SceneRasterMode::MidpointEllipse) == 0x301);
 static_assert(MaskedLineFlags::Steep == 1 && MaskedLineFlags::Up == 2 && MaskedLineFlags::OnZero == 4);
 static_assert(sizeof(SpriteRasterRow) == 28);
 static_assert(sizeof(BatchConstants) == 48);
@@ -809,6 +847,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
 
     const auto byteCount = input.bytes.size_bytes();
     for (const auto& command : input.commands) {
+        const bool ellipse = command.mode == SceneRasterMode::MidpointEllipse;
         const bool line = command.mode == SceneRasterMode::MaskedLine || command.mode == SceneRasterMode::ParametricLine;
         if (command.x < 0 || command.y < 0 || command.width <= 0 || command.height <= 0
             || static_cast<unsigned>(command.x) >= input.width
@@ -816,9 +855,20 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
             || static_cast<unsigned>(command.width) > input.width - command.x
             || static_cast<unsigned>(command.height) > input.height - command.y
             || command.firstRow >= input.rows.size()
-            || (command.mode != SceneRasterMode::Solid && !line &&
+            || (command.mode != SceneRasterMode::Solid && !line && !ellipse &&
                 static_cast<unsigned>(command.height) > input.rows.size() - command.firstRow)
-            || (!line && command.mode > SceneRasterMode::MaskedLine) || command.depthWrite > 1) return false;
+            || (!line && !ellipse && command.mode > SceneRasterMode::MaskedLine) || command.depthWrite > 1) return false;
+        if (ellipse) {
+            const auto& radii = input.rows[command.firstRow];
+            const int rx = radii.firstColumn, ry = radii.pixelCount;
+            const int cx = command.baseZ, cy = int(command.shadeOffset);
+            if (rx <= 0 || ry <= 0 || rx > 32767 || ry > 32767 ||
+                2LL * rx * ry * (std::max)(rx, ry) > INT_MAX ||
+                cx > rx || cy > ry || cx < command.width - 1 - rx || cy < command.height - 1 - ry ||
+                command.voxelSlot != SpriteRasterCommand::NoVoxel || command.paletteOffset > 1 ||
+                command.depthWrite || command.tint > 0xffffu || radii.rleOffset || radii.rleSize) return false;
+            continue;
+        }
         if (line) {
             const auto& slope = input.rows[command.firstRow];
             const bool steep = command.paletteOffset & MaskedLineFlags::Steep;

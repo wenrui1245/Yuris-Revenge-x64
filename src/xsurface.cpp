@@ -823,6 +823,10 @@ bool XSurface::Blit_From(Rect const & dcliprect, Rect const & destrect, Surface 
 	if (trans) {
 		return(Bit_Blit(*this, dcliprect, destrect, source, scliprect, sourcerect, BlitTrans<unsigned short>()));
 	}
+#if defined(YR_X64_DX11)
+	if (dcliprect == Get_Rect() && scliprect == source.Get_Rect() &&
+		YR::Display::Try_Copy_Sidebar_Base(*this, destrect, source, sourcerect)) return true;
+#endif
 	return(Bit_Blit(*this, dcliprect, destrect, source, scliprect, sourcerect, BlitPlain<unsigned short>()));
 #else
 	Rect drect = destrect;

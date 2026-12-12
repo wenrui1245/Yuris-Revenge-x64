@@ -950,11 +950,8 @@ SpriteCopyScope::~SpriteCopyScope()
     copyScope = parent;
 }
 
-bool SpriteCopyScope::Copy_Visible_Base()
+static bool Copy_Visible_Rows(Surface* dest, const Rect& destRect, const Surface* source, const Rect& sourceRect)
 {
-    if (!tracksCopies || dest != VisibleSurface || source != CompositeSurface ||
-        dest->Bytes_Per_Pixel() != 2 || source->Bytes_Per_Pixel() != 2 ||
-        dest->Is_Direct_Draw() || source->Is_Direct_Draw()) return false;
     auto* out = static_cast<unsigned short*>(dest->Lock(destRect.Top_Left()));
     if (!out) return false;
     const auto* in = static_cast<const unsigned short*>(source->Lock(sourceRect.Top_Left()));
@@ -965,10 +962,34 @@ bool SpriteCopyScope::Copy_Visible_Base()
                 destRect.X, destRect.Y + y, published.changes.color);
         }
         source->Unlock();
-        trackedColor = true;
     }
     dest->Unlock();
+    return in != nullptr;
+}
+
+bool SpriteCopyScope::Copy_Visible_Base()
+{
+    if (!tracksCopies || dest != VisibleSurface || source != CompositeSurface ||
+        dest->Bytes_Per_Pixel() != 2 || source->Bytes_Per_Pixel() != 2 ||
+        dest->Is_Direct_Draw() || source->Is_Direct_Draw()) return false;
+    trackedColor = Copy_Visible_Rows(dest, destRect, source, sourceRect);
     return trackedColor;
+}
+
+bool Try_Copy_Sidebar_Base(Surface& dest, const Rect& destRect, const Surface& source, const Rect& sourceRect)
+{
+    if (!batch.frameActive || &dest != VisibleSurface || &source != SidebarSurface || &source == &dest ||
+        dest.Is_Direct_Draw() || source.Is_Direct_Draw() || dest.Bytes_Per_Pixel() != 2 || source.Bytes_Per_Pixel() != 2 ||
+        destRect.Width != sourceRect.Width || destRect.Height != sourceRect.Height ||
+        !Contains(dest.Get_Rect(), destRect) || !Contains(source.Get_Rect(), sourceRect)) return false;
+
+    // The access scope resolves dependencies and ordinarily invalidates the
+    // entire destination. Only this opaque copy can replace that conservative
+    // invalidation with the actual changed spans. Retain earlier damage.
+    const auto prior = published.changes.color;
+    SpriteAccessScope access(&dest, destRect, &source, &sourceRect);
+    published.changes.color = prior;
+    return Copy_Visible_Rows(&dest, destRect, &source, sourceRect);
 }
 
 void SpriteCopyScope::Commit()

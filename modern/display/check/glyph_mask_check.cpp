@@ -236,9 +236,31 @@ bool Check_Changes(Surface& target, Surface& visible, ZBuffer& depth, ABuffer& a
     visible.Fill_Rect(Rect(8, 11, 1, 1), 123);
     if (!Check(same(changes.color, {8, 11, 9, 12}) && !published.commands.empty(),
         "visible write outside the scene was lost")) return false;
+    {
+        std::unique_ptr<DSurface> side(DSurface::Create_Memory_Surface(4, Height));
+        if (!side) return false;
+        SidebarSurface = side.get();
+        const Rect left(1, 0, 4, Height), right(Width - 4, 0, 4, Height);
+        const Rect src = side->Get_Rect();
+        side->Fill_Rect(src, Background);
+        batch.frameActive = true;
+        const bool stable = visible.Blit_From(left, *side, src) && same(changes.color, {8, 11, 9, 12});
+        side->Fill_Rect(Rect(2, 13, 1, 1), Ink);
+        const bool updated = visible.Blit_From(left, *side, src) && same(changes.color, {3, 11, 9, 14});
+        changes = {0, 13};
+        const bool rightSide = visible.Blit_From(right, *side, src) &&
+            same(changes.color, {Width - 2, 13, Width, Height});
+        changes = {0, 14};
+        const bool repeated = visible.Blit_From(right, *side, src) && same(changes.color, {});
+        batch.frameActive = false;
+        SidebarSurface = nullptr;
+        if (!Check(stable && updated && rightSide && repeated && !published.commands.empty(),
+            "side copy lost earlier damage or uploaded an unchanged sidebar")) return false;
+    }
     Pixels actual{};
     if (!Read(visible, actual) || !Check(actual[0] == Ink && actual[9 * Width + 7] == Ink &&
-        actual[11 * Width + 8] == 123 && actual.back() == 1 && published.commands.empty(),
+        actual[11 * Width + 8] == 123 && actual[13 * Width + 3] == Ink &&
+        actual[13 * Width + Width - 2] == Ink && actual.back() == Background && published.commands.empty(),
         "published replay used a stale base")) return false;
     depth.Fill(Z);
     alpha.Fill(0);

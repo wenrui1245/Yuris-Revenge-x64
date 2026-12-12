@@ -64,6 +64,8 @@ RLE 扭曲按原先的 25%、50%、75% 混合与有无光照分为六种模式�
 
 更新区域跨帧累积到场景提交成功，再推进版本。清空命令、切换表面、尺寸或设备变化、纹理分配失败及打包输入切换均需重建相应基线。用 `dx11_scene_planes_warp` 和 `dx11_scene_planes_hardware` 核对实际上传字节和画面，用 `-Fixture glyph_mask_check` 检查游戏端发布、跨帧累积、可见表面局部写入和回放。
 
+侧栏的等尺寸不透明复制沿用相同的变化检测，只缩小此次复制的颜色更新。先前的修改、表面依赖及透明和裁剪复制仍按原语义处理。固定和移动镜头各测 241 帧，侧栏复制优化前后每组颜色平面实际传输分别为 49,344,000 和 1,830,344 字节，130 个完全未变帧不再上传颜色，呈现前图像一致。这是同一地图与窗口尺寸的传输量，未计入命令和素材上传。
+
 **复测**　在 VS2026/v145 x64 环境中分别配置和构建 [呈现器](display/check)、[窗口](display/window_check)及[地形](terrain/check)的独立 CMake 工程，地形需提供 `TIBSUN_CODE_DIR`。对各构建目录执行 `ctest --test-dir <构建目录> -C Release --output-on-failure`。根工程另有 `voxel_projection_hardware` 和 `voxel_projection_warp`。整机 Release 链接后运行 [check_battlefield_anim.ps1](display/check/check_battlefield_anim.ps1) 并传入 `-BuildDirectory` 和 `-OutputDirectory`。WARP 仅供软件设备对照，硬件项退出码 77 表示跳过。
 
 ## 现有 C++ 路径

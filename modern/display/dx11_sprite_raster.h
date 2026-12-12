@@ -8,6 +8,7 @@
 #include <span>
 
 #include "dx11_voxel_raster.h"
+#include "scene_plane_damage.h"
 
 struct ID3D11Device;
 struct ID3D11DeviceContext;
@@ -37,6 +38,8 @@ enum class SceneRasterMode : unsigned {
     Warp25Unlit = 18,
     Warp50Unlit = 19,
     Warp75Unlit = 20,
+    MidpointEllipse = 0x301, // One clipped quadrant block. Relative center in baseZ/shadeOffset.
+    ParametricLine = 0x300, // Ordinary XSurface lines share the integer slope and dash representation.
     MaskedLine = 21, // RGB565 line gated by zero/nonzero scene alpha, no Z test or write.
 };
 
@@ -110,13 +113,6 @@ struct MaskedLineFlags {
     static constexpr unsigned OnZero = 4;
 };
 
-struct ScenePlaneRect {
-    unsigned left{};
-    unsigned top{};
-    unsigned right{};
-    unsigned bottom{};
-};
-
 struct NativeSceneChanges {
     // A nonzero revision identifies immutable plane contents across submissions to
     // one raster, including source changes. Zero uploads all three planes.
@@ -125,9 +121,9 @@ struct NativeSceneChanges {
     // Half-open scene rectangles covering every change since previousRevision.
     // An empty rectangle means the plane is unchanged. Zero previousRevision
     // requests a full upload for a new revision.
-    ScenePlaneRect color;
-    ScenePlaneRect depth;
-    ScenePlaneRect alpha;
+    ScenePlaneDamage color;
+    ScenePlaneDamage depth;
+    ScenePlaneDamage alpha;
 };
 
 // A deferred alpha plane can rebuild its view on the actual rendering device.

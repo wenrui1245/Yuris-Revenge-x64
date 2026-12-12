@@ -85,6 +85,13 @@ bool Render(ID3D11Device& device, ID3D11DeviceContext& context, Surface& visible
             (expectedAlpha ? (*expectedAlpha)[i] : 0))) continue;
         std::fprintf(stderr, "bad RGB565/Z/alpha at %zu,%zu: %08x vs %04x/%04x\n",
             i % Width, i / Width, pixel, expected[i], depth);
+        for (const auto& cmd : input.commands) {
+            if (!Bounds(cmd).Is_Point_Within({int(i % Width), int(i / Width)})) continue;
+            const auto& data = input.rows[cmd.firstRow];
+            std::fprintf(stderr, "mode %u (%d,%d) %dx%d tint=%04x params=%u/%u/%d row=%u/%u\n",
+                unsigned(cmd.mode), cmd.x, cmd.y, cmd.width, cmd.height, cmd.tint,
+                cmd.shadeOffset, cmd.paletteOffset, cmd.baseZ, data.firstColumn, data.pixelCount);
+        }
         ok = false;
         break;
     }
@@ -133,6 +140,9 @@ bool Draw(Surface& target)
         && target.Draw_Ellipse({144, 72}, 117, 58, Area, Ink)
         && target.Draw_Ellipse({64, 53}, 15, 48, window, 0xf800)
         && target.Draw_Ellipse({-7, 123}, 86, 43, Area, 0x7bef)
+        && target.Draw_Ellipse({170, 64}, 0, 51, Area, 0xcccc)
+        && target.Draw_Ellipse({170, 64}, 80, 0, Area, 0xeeee)
+        && target.Draw_Ellipse({1020, 77}, 1015, 1015, Area, 0x2222)
         && target.Draw_Ellipse({43, 32}, 0, 0, Area, 0xbbbb);
 }
 
@@ -158,12 +168,12 @@ bool Compare_Frame(ID3D11Device& device, ID3D11DeviceContext& context, Surface& 
     }
     target.Unlock();
     const auto count = batch.pending.size();
-    if (!Check(count > 80 && count < 160, "unexpected command count")) return false;
+    if (!Check(count > 80 && count < 160 && batch.bytes.empty(), "unexpected command count")) return false;
     for (const auto& draw : batch.pending) {
         const auto& cmd = draw.command;
         if (!Check(!cmd.depthWrite && !draw.depth && !draw.alpha &&
-            (cmd.mode == SceneRasterMode::Solid || (cmd.mode == SceneRasterMode::GlyphMask &&
-             cmd.width <= 32 && cmd.height <= 32)), "invalid primitive bounds/depth")) return false;
+            (cmd.mode == SceneRasterMode::Solid || cmd.mode == SceneRasterMode::ParametricLine ||
+             cmd.mode == SceneRasterMode::MidpointEllipse), "invalid primitive bounds/depth")) return false;
     }
     {
         SpriteLockScope inspect(&target);
@@ -208,6 +218,66 @@ bool Check_Access(Surface& target)
     }
     target.Unlock();
     return Check(immediate && !PrimitiveBatchScope::Covers(&target), "ordinary lock deferred a line");
+}
+
+bool Check_Replay_Selection(DSurface& target, DSurface& visible)
+{
+    Clear_Batch();
+    batch.frameActive = false;
+    if (!target.Fill_Rect(Area, Background)) return false;
+    batch.frameActive = true;
+    if (!target.Fill_Rect({5, 2, 3, 1}, 1) || !target.Fill_Rect({7, 2, 3, 1}, 2) ||
+        !target.Fill_Rect({9, 2, 3, 1}, 3) || !target.Fill_Rect({16, 2, 1, 1}, 4)) return false;
+    // Only the last span straddles the copy. Its chained predecessors must replay.
+    const Rect crop(10, 0, 10, 4);
+    {
+        SpriteCopyScope copy(&visible, crop, &target, crop);
+        if (!Check(batch.pending.size() == 1 && copy.Copy_Visible_Base(), "partial copy missed dependencies"))
+            return false;
+        copy.Commit();
+    }
+    if (published.commands.size() != 1 || visible.Get_Pixel({10, 2}) != 3 ||
+        published.commands.size() != 1 || target.Get_Pixel({5, 2}) != 1 || target.Get_Pixel({7, 2}) != 2)
+        return false;
+    {
+        SpriteCopyScope copy(&visible, Area, &target, Area);
+        if (!Check(published.commands.size() == 1 && batch.pending.size() == 1 && copy.Copy_Visible_Base(),
+                "full replacement replayed the old or new scene")) return false;
+        copy.Commit();
+    }
+    if (visible.Get_Pixel({16, 2}) != 4 || !published.commands.empty()) return false;
+    return target.Get_Pixel({16, 2}) == 4 && batch.pending.empty();
+}
+
+bool Check_Local_Blit(DSurface& target)
+{
+    Clear_Batch();
+    batch.frameActive = false;
+    if (!target.Fill_Rect(Area, Background)) return false;
+    batch.frameActive = true;
+    if (!target.Fill_Rect({256, 100, 4, 4}, Ink) || !target.Fill_Rect({8, 6, 4, 2}, Ink)
+        || !target.Fill_Rect({10, 6, 1, 1}, 0) || !target.Fill_Rect({6, 6, 1, 1}, Z)
+        || batch.pending.size() != 4) return false;
+    // Clipping the left four destination pixels skips the first two source pixels.
+    // The overlapping transparent stretch needs the pre-write source, including zero.
+    if (!Check(target.Blit_From({9, 6, 8, 4}, {-4, 0, 12, 4}, target, Area, {6, 6, 6, 2}, true)
+            && batch.pending.size() == 2, "stretch replayed unrelated commands")) return false;
+    if (!Check(target.Get_Pixel({9, 6}) == Ink && target.Get_Pixel_Clip({10, 6}, Area) == Ink
+            && target.Get_Pixel({13, 6}) == Background && target.Get_Pixel({16, 6}) == Ink
+            && target.Put_Pixel({15, 7}, Z) && target.Put_Pixel_Clip({16, 7}, Z, Area)
+            && batch.pending.size() == 2, "point access lost the pending batch or changed the sampling phase")) return false;
+    {
+        SpriteLockScope inspect(&target);
+        if (target.Get_Pixel({6, 6}) != Background || batch.pending.size() != 2) return false;
+    }
+    if (!target.Blit_From({90, 70, 1, 1}, target, {6, 6, 1, 1}) ||
+        target.Get_Pixel({90, 70}) != Z || batch.pending.size() != 1) return false;
+    auto* held = static_cast<unsigned short*>(target.Lock());
+    if (!held) return false;
+    const bool ok = batch.pending.empty() && held[100 * Width + 256] == Ink &&
+        target.Fill_Rect({15, 7, 2, 1}, Ink) && held[7 * Width + 16] == Ink && batch.pending.empty();
+    target.Unlock();
+    return Check(ok, "ordinary lock or nested fill failed to materialize");
 }
 
 bool Draw_Masked(Surface& target)
@@ -406,7 +476,7 @@ bool Check_Ellipses(Surface& target, Surface& reference)
             if (!reference.Draw_Ellipse(center, rx, ry, clip, Ink) || !Read(reference, expected)) return false;
             batch.frameActive = true;
             if (!target.Draw_Ellipse(center, rx, ry, clip, Ink) || batch.pending.empty() ||
-                batch.pending.size() > 24 || !Read(target, actual) || actual != expected) {
+                batch.pending.size() > 24 || !batch.bytes.empty() || batch.rows.size() != 1 || !Read(target, actual) || actual != expected) {
                 std::fprintf(stderr, "ellipse mismatch at rx=%d ry=%d\n", rx, ry);
                 return false;
             }
@@ -500,6 +570,7 @@ bool Sweep(Surface& target, Surface& reference)
             if (!reference.Draw_Line(start, end, Ink) || !Read(reference, expected)) return false;
             batch.frameActive = true;
             if (!target.Draw_Line(start, end, Ink) || batch.pending.empty() || batch.pending.size() > 3 ||
+                batch.rows.size() != 1 || !batch.bytes.empty() ||
                 ((!dx || !dy) && (batch.pending.size() != 1 || !batch.bytes.empty())) ||
                 !Read(target, actual) || actual != expected || !batch.pending.empty()) {
                 std::fprintf(stderr, "replay mismatch at dx=%d dy=%d\n", dx, dy);
@@ -507,7 +578,7 @@ bool Sweep(Surface& target, Surface& reference)
             }
             const int phase = (dx + dy) & 15;
             const int next = reference.Draw_Dashed_Line(end, start, 0, pattern, phase);
-            if (target.Draw_Dashed_Line(end, start, 0, pattern, phase) != next ||
+            if (target.Draw_Dashed_Line(end, start, 0, pattern, phase) != next || !batch.bytes.empty() ||
                 !Read(reference, expected) || !Read(target, actual) || expected != actual) {
                 std::fprintf(stderr, "dash mask or phase mismatch at dx=%d dy=%d\n", dx, dy);
                 return false;
@@ -546,6 +617,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     LogicalSurface = CompositeSurface = target.get();
     VisibleSurface = visible.get();
     const bool ok = Compare_Frame(device, context, *target, *visible) && Check_Access(*target) &&
+        Check_Local_Blit(*target) && Check_Replay_Selection(*target, *visible) &&
         Compare_Masked(device, context, *target, *visible) &&
         Check_Effects(*target) && Check_Panned_Alpha(*target) && Check_Masked_Copies(*target, *reference) &&
         Sweep(*target, *reference) && Check_Ellipses(*target, *reference);

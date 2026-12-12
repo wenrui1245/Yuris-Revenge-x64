@@ -7,6 +7,7 @@
 #if defined(YR_X64_DX11)
 #include "display/game_display.h"
 #include "display/game_menu.h"
+#include "display/menu_paint.h"
 #include "convert.h"
 #include "resource_ids.h"
 #endif
@@ -5870,6 +5871,29 @@ static HWND Menu_Paint_Dialog(HWND control, bool pauseSlider = false)
 	return dialog;
 }
 
+static thread_local YR::Display::MenuPaint MenuCommands;
+
+template<class Paint>
+static bool Try_Menu_Paint(HWND window, HWND dialog, Surface *surface, Paint draw,
+	YR::Display::MenuPlane plane = YR::Display::MenuPlane::Control)
+{
+	using namespace YR::Display;
+	if (dialog && surface && !MenuCapture::current && ODRComponentMask == 0xf800
+		&& ODGComponentMask == 0x07e0 && ODBComponentMask == 0x001f) {
+		auto &commands = MenuCommands;
+		commands.Reset();
+		try {
+			MenuCapture capture(commands, surface);
+			draw(commands);
+			if (Set_Menu_Paint(dialog, window, commands, plane)) return true;
+		} catch (const std::bad_alloc &) {
+			// No captured command has modified the software backing surface.
+		}
+	}
+	Remove_Game_Menu_Item(window);
+	return false;
+}
+
 static void Remove_Menu_Item_On_Window_Change(HWND control, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	if (message == WM_SHOWWINDOW && !wparam) {
@@ -5889,6 +5913,9 @@ void __fastcall FUN_0072AA10(Rect * rect, int dx, int dy);
 // FUNCTION: GAMEMD 0x00610CA0
 LRESULT CALLBACK OwnerDraw::DefaultHandler(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
+#if defined(YR_X64_DX11)
+	Remove_Menu_Item_On_Window_Change(window, message, wparam, lparam);
+#endif
 	static POINT min_update_rect = {0xFFFFFF, 0xFFFFFF};
 	static POINT max_update_rect;
 	static int num_rect_updates;
@@ -7220,6 +7247,14 @@ LRESULT CALLBACK OwnerDraw::EditHandler(HWND window, UINT message, WPARAM wparam
 			text_rect.Height = display_rect.bottom - display_rect.top + 1;
 
 			LONG text_style = GetWindowLong(window, GWL_STYLE);
+#if defined(YR_X64_DX11)
+			if (!Try_Menu_Paint(window, Menu_Paint_Dialog(is_combo ? GetParent(window) : window), AlternateSurface,
+				[&](YR::Display::MenuPaint &) {
+					Rect copy = text_rect;
+					FUN_00623880(AlternateSurface, &copy, _buffer, cursor, data->Font, OD_CONTROL_COLOR(Edit, OwnerDraw::PrimaryTextColor),
+						&data->scrollStart, data->hasFocus, (text_style & ES_PASSWORD) != 0, 0, 0);
+				}))
+#endif
 			FUN_00623880(AlternateSurface, &text_rect, _buffer, cursor, data->Font, OD_CONTROL_COLOR(Edit, OwnerDraw::PrimaryTextColor), &data->scrollStart, data->hasFocus, (text_style & ES_PASSWORD) != 0, 0, 0);
 
 			ValidateRect(window, NULL);
@@ -7409,10 +7444,22 @@ LRESULT CALLBACK OwnerDraw::NewEditHandler(HWND window, UINT message, WPARAM wpa
 				text_rect.Width = display_rect.right - display_rect.left + 1;
 				text_rect.Height = display_rect.bottom - display_rect.top + 1;
 				DAT_00AC48C8 = data->caretBlink;
+#if defined(YR_X64_DX11)
+				if (!Try_Menu_Paint(window, Menu_Paint_Dialog(is_combo ? parent : window), AlternateSurface,
+					[&](YR::Display::MenuPaint &) {
+						Rect copy = text_rect;
+						FUN_00623880(AlternateSurface, &copy, data->editText->get(), data->caretIndex, data->Font,
+							PrimaryTextColor, &data->scrollStart, data->hasFocus, (data->styleFlags & ES_PASSWORD) != 0, 0, 0);
+					})) {
+					DAT_00AC48C8 = data->caretBlink;
+#endif
 				FUN_00623880(AlternateSurface, &text_rect, data->editText->get(),
 				data->caretIndex, data->Font, OD_CONTROL_COLOR(Edit, PrimaryTextColor),
 				&data->scrollStart, data->hasFocus,
 				(data->styleFlags & ES_PASSWORD) != 0, 0, 0);
+#if defined(YR_X64_DX11)
+				}
+#endif
 				ValidateRect(window, NULL);
 			}
 			if (message == WM_CONTEXTMENU) {
@@ -11383,6 +11430,14 @@ void __fastcall FUN_00623880(
 		}
 	}
 	if (ime && caret_x > 0 && !DAT_00AC48C8) {
+#if defined(YR_X64_DX11)
+		if (auto* capture = YR::Display::MenuCapture::current; capture && capture->surface == surface) {
+			capture->paint.Fill({caret_x, rect->Y, caret_x + 2, rect->Y + rect->Height - 1},
+				OD_Blend_Color(0, OwnerDraw::CaretColor, 0xff));
+			DAT_00AC48C8 = 0;
+			return;
+		}
+#endif
 		ODDrawEdgeGlow(
 			*surface, Point2D(caret_x, rect->Y),
 			Point2D(caret_x, rect->Y + rect->Height - 2),
@@ -12440,6 +12495,12 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 				if (style & WS_DISABLED) {
 					color = OD_CONTROL_COLOR(LabelDisabled, DisabledTextColor);
 				}
+#if defined(YR_X64_DX11)
+				if (!Try_Menu_Paint(window, Menu_Paint_Dialog(window), AlternateSurface, [&](YR::Display::MenuPaint &) {
+					DrawWideText(AlternateSurface, data->text, (LTRBStruct *)&text_rect, data->Font, color,
+						draw_flags, data->StaticTextFlags, 0, data->StaticTextRevealCount, data->StaticColorAdjust);
+				}))
+#endif
 				DrawWideText(AlternateSurface, data->text, (LTRBStruct *)&text_rect, data->Font, color, draw_flags, data->StaticTextFlags, 0, data->StaticTextRevealCount, data->StaticColorAdjust);
 				if (data->StaticSoundIndex != -1) {
 					VocClass::PlayGlobal(data->StaticSoundIndex, 1.0f, 0x2000, NULL);
@@ -12453,8 +12514,15 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 						}
 					}
 				}
+#if defined(YR_X64_DX11)
+			} else {
+				YR::Display::Remove_Game_Menu_Item(window);
+#endif
 			}
 		} else {
+#if defined(YR_X64_DX11)
+			if (data->StaticDrawMode != 4) YR::Display::Remove_Game_Menu_Item(window);
+#endif
 			bool pcx = data->StaticDrawMode == 2;
 			bool shape = data->StaticDrawMode == 3;
 			bool animated = data->StaticDrawMode == 4;

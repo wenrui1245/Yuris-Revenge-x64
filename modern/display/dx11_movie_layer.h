@@ -26,12 +26,14 @@ class Dx11MovieLayer {
         RECT occlusion[2];
         UINT fullRange;
         UINT padding[3];
+        RECT caption;
     };
-    static_assert(sizeof(Geometry) == 80);
+    static_assert(sizeof(Geometry) == 96);
     static constexpr char PixelShader[] = R"(
 Texture2D<uint> luma : register(t0);
 Texture2D<uint> cb : register(t1);
 Texture2D<uint> cr : register(t2);
+Texture2D<uint> subtitle : register(t3);
 cbuffer Geometry : register(b0) {
     uint2 logical;
     uint2 origin;
@@ -39,6 +41,7 @@ cbuffer Geometry : register(b0) {
     int2 topLeft;
     int4 cover[2];
     uint fullRange;
+    int4 caption;
 };
 bool Inside(int2 p, int4 rect) {
     return all(p >= rect.xy) && all(p < rect.zw);
@@ -52,6 +55,12 @@ float4 PS(float4 position : SV_POSITION) : SV_TARGET {
     uint u = cb.Load(int3(p / 2u, 0));
     uint v = cr.Load(int3(p / 2u, 0));
     uint color = fullRange ? Movie_RGB565_Full(y, u, v, p) : Movie_RGB565(y, u, v, p);
+    // Both the colour key and the placement belong to the decoded image,
+    // before it is cropped or scaled to the window.
+    [branch] if (Inside(int2(p), caption)) {
+        uint ink = subtitle.Load(int3(int2(p) - caption.xy, 0));
+        if (ink != 0u) color = ink;
+    }
     uint3 rgb = uint3(color >> 11, (color >> 5) & 63u, color & 31u);
     rgb = (rgb << uint3(3, 2, 3)) | (rgb >> uint3(2, 4, 2));
     return float4(float3(rgb) / 255.0f, 1.0f);
@@ -122,6 +131,37 @@ public:
         return true;
     }
 
+    void Clear_Caption() noexcept { caption = {}; }
+
+    // Only the changed glyph rectangle is borrowed, synchronously. Keep a
+    // single texture at the subtitle canvas capacity across cue changes.
+    bool Set_Caption(ID3D11Device& device, ID3D11DeviceContext& context,
+        RECT area, SIZE canvas, const void* pixels, int pitch)
+    {
+        const LONG w = area.right - area.left, h = area.bottom - area.top;
+        if (!ready || !pixels || w <= 0 || h <= 0 || canvas.cx < w || canvas.cy < h
+            || canvas.cx > 8192 || canvas.cy > 8192 || pitch < w * 2) return false;
+        if (capacity.cx != canvas.cx || capacity.cy != canvas.cy) {
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width = canvas.cx;
+            desc.Height = canvas.cy;
+            desc.Format = DXGI_FORMAT_R16_UINT;
+            desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            Texture texture;
+            View view;
+            if (FAILED(device.CreateTexture2D(&desc, nullptr, &texture))
+                || FAILED(device.CreateShaderResourceView(texture.Get(), nullptr, &view))) return false;
+            subtitle = std::move(texture);
+            subtitleView = std::move(view);
+            capacity = canvas;
+        }
+        const D3D11_BOX box{0, 0, 0, UINT(w), UINT(h), 1};
+        context.UpdateSubresource(subtitle.Get(), 0, &box, pixels, pitch, 0);
+        caption = area;
+        return true;
+    }
+
     bool Draw(ID3D11DeviceContext& context, SIZE client, SIZE logical, const RECT (&cover)[2]) const
     {
         const RECT viewport = WindowPresentation::Fit_Viewport(client, logical);
@@ -134,20 +174,20 @@ public:
         if (left >= right || top >= bottom) return false;
         const D3D11_VIEWPORT area{float(left), float(top), float(right - left), float(bottom - top), 0, 1};
         const Geometry data{logical, {viewport.left, viewport.top}, extent, position,
-            {cover[0], cover[1]}, UINT(fullRange), {}};
+            {cover[0], cover[1]}, UINT(fullRange), {}, caption};
         context.UpdateSubresource(geometry.Get(), 0, nullptr, &data, 0, 0);
-        ID3D11ShaderResourceView* sources[]{views[0].Get(), views[1].Get(), views[2].Get()};
+        ID3D11ShaderResourceView* sources[]{views[0].Get(), views[1].Get(), views[2].Get(), subtitleView.Get()};
         context.PSSetShader(shader.Get(), nullptr, 0);
         context.PSSetConstantBuffers(0, 1, geometry.GetAddressOf());
-        context.PSSetShaderResources(0, 3, sources);
+        context.PSSetShaderResources(0, 4, sources);
         context.RSSetViewports(1, &area);
         context.Draw(3, 0);
         const D3D11_VIEWPORT restore{float(viewport.left), float(viewport.top),
             float(extent.cx), float(extent.cy), 0, 1};
         context.RSSetViewports(1, &restore);
-        ID3D11ShaderResourceView* empty[3]{};
+        ID3D11ShaderResourceView* empty[4]{};
         ID3D11Buffer* unbound = nullptr;
-        context.PSSetShaderResources(0, 3, empty);
+        context.PSSetShaderResources(0, 4, empty);
         context.PSSetConstantBuffers(0, 1, &unbound);
         return true;
     }
@@ -157,6 +197,10 @@ private:
     std::array<View, 3> views;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> shader;
     Microsoft::WRL::ComPtr<ID3D11Buffer> geometry;
+    Texture subtitle;
+    View subtitleView;
+    RECT caption{};
+    SIZE capacity{};
     SIZE size{};
     POINT position{};
     std::uint64_t serial{};

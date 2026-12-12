@@ -7,6 +7,7 @@
 #include "bink/bridge.h"
 #if defined(YR_X64_DX11)
 #include "display/game_movie.h"
+#include "display/dx11_movie_layer.h"
 #endif
 #endif
 #include "always.h"
@@ -60,8 +61,6 @@ static bool Copy_Native_Bink_Frame(BinkInfo * movie, Surface * surface, int x, i
 		return true;
 	}
 #if defined(YR_X64_DX11)
-	if (surface == VisibleSurface && format == LegacyBink::rgb565
-		&& YR::Display::Try_Upload_Fullscreen_Movie(movie, x, y)) return true;
 	if (surface == AlternateSurface && format == LegacyBink::rgb565
 		&& YR::Display::Try_Upload_Menu_Movie(movie, x, y)) return true;
 #endif
@@ -91,11 +90,53 @@ static bool Copy_Native_Bink_Frame(BinkInfo * movie, Surface * surface, int x, i
 }
 
 #if defined(YR_X64_DX11)
-bool YR::Display::Repaint_Fullscreen_Frame(BinkInfo* movie, int x, int y)
+bool YR::Display::MovieCaption::Update(Dx11MovieLayer& layer, ID3D11Device& device,
+	ID3D11DeviceContext& context, MovieSubtitles* subs, int width, int height, int offsetX, int offsetY)
 {
-	return VisibleSurface && !VisibleSurface->Is_Locked()
-		&& static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()
-		&& Copy_Native_Bink_Frame(movie, VisibleSurface, x, y, LegacyBink::rgb565);
+	if (!subs || !subs->mSubTitles || subs->Callback || !subs->SubSurface
+		|| subs->CaptionRect.Width <= 0 || subs->CaptionRect.Height <= 0) {
+		if (cue) layer.Clear_Caption();
+		cue = nullptr;
+		return true;
+	}
+	// Process renders each immutable cue once, even when consecutive cues
+	// have identical bounds. Never retain a pointer into the locked surface.
+	const void* identity = subs->mActiveSubTitle ? static_cast<void*>(subs->mActiveSubTitle) : subs;
+	if (cue == identity) return true;
+	auto& image = *subs->SubSurface;
+	const auto size = image.Get_Rect();
+	const auto glyphs = Intersect(size, subs->CaptionRect);
+	if (glyphs.Width <= 0 || glyphs.Height <= 0) {
+		layer.Clear_Caption();
+		cue = identity;
+		return true;
+	}
+	const LONG x = (width - size.Width) / 2 + glyphs.X - offsetX;
+	const LONG y = height - size.Height + glyphs.Y - offsetY;
+	if (image.Bytes_Per_Pixel() != 2) return false;
+	const auto pixels = image.Lock(Point2D(glyphs.X, glyphs.Y));
+	if (!pixels) return false;
+	const bool ok = layer.Set_Caption(device, context, {x, y, x + glyphs.Width, y + glyphs.Height},
+		{size.Width, size.Height}, pixels, image.Stride());
+	if (!image.Unlock() || !ok) return false;
+	cue = identity;
+	return true;
+}
+
+bool YR::Display::Update_Bink_Caption(MovieCaption& caption, Dx11MovieLayer& layer, ID3D11Device& device,
+	ID3D11DeviceContext& context, BinkHandle& player)
+{
+	return caption.Update(layer, device, context, player.Subtitles, player.DestRect.Width, player.DestRect.Height);
+}
+
+bool YR::Display::Repaint_Fullscreen_Frame(BinkInfo* movie, BinkHandle* player, int x, int y)
+{
+	if (!VisibleSurface || VisibleSurface->Is_Locked()
+		|| !static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()) return false;
+	if (Try_Upload_Fullscreen_Movie(movie, x, y)) return true;
+	if (!Copy_Native_Bink_Frame(movie, VisibleSurface, x, y, LegacyBink::rgb565)) return false;
+	if (player) player->Draw_Subtitle(VisibleSurface);
+	return true;
 }
 #endif
 #else
@@ -355,12 +396,13 @@ void BinkHandle::FUN_00432C70(void)
 	Finished = false;
 #if defined(YR_X64_DX11)
 	// Play_Movie uses Flag to disallow skipping, not to select a target.
-	// Keep subtitle composition (HiddenSurface) and radar (SidebarSurface)
-	// on their original surfaces, even between two subtitle cues.
-	const bool fullscreen = DrawSurface && DrawSurface == VisibleSurface
-		&& static_cast<DSurface *>(DrawSurface)->Uses_Window_Presentation()
-		&& CopyFlags == LegacyBink::rgb565 && (!Subtitles || !Subtitles->mSubTitles);
-	if (fullscreen) YR::Display::Register_Fullscreen_Movie(Bink);
+	// HiddenSurface is the blocking player's software composition target.
+	// Owner-drawn menu and sidebar players never enter this registration.
+	const bool fullscreen = VisibleSurface && DrawSurface
+		&& (DrawSurface == VisibleSurface || DrawSurface == HiddenSurface)
+		&& static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()
+		&& CopyFlags == LegacyBink::rgb565;
+	if (fullscreen) YR::Display::Register_Fullscreen_Movie(Bink, Subtitles && Subtitles->mSubTitles ? this : nullptr);
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	BinkPause(Bink, 0);
@@ -399,7 +441,10 @@ void BinkHandle::FUN_00432C70(void)
 #endif
 		} else if (Draw_Frame(DrawSurface, DestRect.X, DestRect.Y)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			Movie_Blit_Frame(*DrawSurface, DestRect, DestRect);
+#if defined(YR_X64_DX11)
+			if (!YR::Display::Fullscreen_Frame_Active(Bink))
+#endif
+				Movie_Blit_Frame(*DrawSurface, DestRect, DestRect);
 #else
 			RECT rc;
 			GetClientRect(MainWindow, &rc);
@@ -484,10 +529,15 @@ bool BinkHandle::Draw_Frame(Surface * surface, int x, int y)
 		bool subtitle = false;
 		if (Subtitles != NULL) {
 			subtitle = Subtitles->Process(Bink->FrameNum * FrameDelay);
+#if !defined(YR_X64_DX11)
 			if (subtitle) {
 				Erase_Subtitle(surface);
 			}
+#endif
 		}
+#if defined(YR_X64_DX11)
+		Copy_Frame(surface, x, y, subtitle);
+#else
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Copy_Native_Bink_Frame(Bink, surface, x, y, CopyFlags);
 #else
@@ -506,6 +556,7 @@ bool BinkHandle::Draw_Frame(Surface * surface, int x, int y)
 		Draw_Subtitle(surface);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Movie_Request_Redraw(surface);
+#endif
 #endif
 		StartFrame = Bink->FrameNum;
 		BinkNextFrame(Bink);
@@ -553,6 +604,9 @@ void BinkHandle::Redraw(void)
 // FUNCTION: GAMEMD 0x00433180
 void BinkHandle::Redraw_Frame(Surface * surface, int x, int y)
 {
+#if defined(YR_X64_DX11)
+	Copy_Frame(surface, x, y, true);
+#else
 	Erase_Subtitle(surface);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Copy_Native_Bink_Frame(Bink, surface, x, y, CopyFlags);
@@ -569,11 +623,19 @@ void BinkHandle::Redraw_Frame(Surface * surface, int x, int y)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Movie_Request_Redraw(surface);
 #endif
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004331F0
 void BinkHandle::Copy_Frame(Surface * surface, int x, int y, bool subtitle)
 {
+#if defined(YR_X64_DX11)
+	if (surface == DrawSurface && CopyFlags == LegacyBink::rgb565
+		&& YR::Display::Try_Upload_Fullscreen_Movie(Bink, x, y)) {
+		Movie_Request_Redraw(VisibleSurface);
+		return;
+	}
+#endif
 	if (subtitle) {
 		Erase_Subtitle(surface);
 	}

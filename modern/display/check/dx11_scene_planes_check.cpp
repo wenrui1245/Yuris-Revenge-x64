@@ -150,6 +150,10 @@ int CheckPixels(Device& owner, ID3D11ShaderResourceView& view, const Scene& scen
         if (scene.command.mode == SceneRasterMode::LitSprite && i == sprite && scene.depth[i] > SpriteZ) {
             expected = (expected & 0xffff0000u) | (scene.alpha[i] == 17 ? Lit : Unlit);
         }
+        if (scene.command.mode == SceneRasterMode::Spark && i == sprite && scene.depth[i] > SpriteZ && scene.alpha[i]) {
+            const unsigned red = scene.alpha[i] < 127 ? (255u * scene.alpha[i]) >> 7 : 255u;
+            expected = (expected & 0xffff0000u) | ((red >> 3) << 11);
+        }
         if (actual[i] == expected) continue;
         std::fprintf(stderr, "%s at (%u,%u): expected %08X, got %08X\n", stage,
             i % scene.width, i / scene.width, expected, actual[i]);
@@ -168,9 +172,21 @@ int CheckRender(Dx11SpriteRaster& raster, Device& owner, const Scene& scene,
     auto* view = raster.Render(*owner.device.Get(), *owner.context.Get(), input);
     if (!view) return Fail(stage, "render failed");
     if (uploadCount != expected.size() || !std::equal(expected.begin(), expected.end(), uploads.begin())) {
+        std::fprintf(stderr, "%s: %u uploads, first sizes", stage, uploadCount);
+        for (unsigned i = 0; i < (std::min)(uploadCount, unsigned(uploads.size())); ++i)
+            std::fprintf(stderr, " %u", uploads[i]);
+        std::fputc('\n', stderr);
         return Fail(stage, "unexpected plane upload counts or byte sizes");
     }
     return CheckPixels(owner, *view, scene, stage);
+}
+
+bool CanClearRect(Device& owner)
+{
+    ComPtr<ID3D11DeviceContext1> extended;
+    D3D11_FEATURE_DATA_D3D11_OPTIONS options{};
+    return SUCCEEDED(owner.device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &options, sizeof(options)))
+        && options.ClearView && SUCCEEDED(owner.context.As(&extended));
 }
 
 int CheckColorClear(Device& owner)
@@ -198,12 +214,8 @@ int CheckColorClear(Device& owner)
         std::fill_n(scene.color.data() + y * scene.stride + world.left, world.right - world.left, 0xf81f);
     }
     input.planes.changes = {5, 4, world};
-    ComPtr<ID3D11DeviceContext1> extended;
-    D3D11_FEATURE_DATA_D3D11_OPTIONS options{};
-    const bool canClearRect = SUCCEEDED(owner.device->CheckFeatureSupport(
-        D3D11_FEATURE_D3D11_OPTIONS, &options, sizeof(options))) && options.ClearView && SUCCEEDED(owner.context.As(&extended));
     if (CheckRender(raster, owner, scene, input,
-        canClearRect ? std::initializer_list<unsigned>{} : std::initializer_list<unsigned>{306},
+        CanClearRect(owner) ? std::initializer_list<unsigned>{} : std::initializer_list<unsigned>{306},
         "world-only fill preserves resident borders")) return 1;
     std::fill(scene.color.begin(), scene.color.end(), 0);
     input.planes.world = {0, 0, scene.width, scene.height};
@@ -214,6 +226,52 @@ int CheckColorClear(Device& owner)
     if (raster.Render(*owner.device.Get(), *owner.context.Get(), input) || uploadCount)
         return Fail("invalid world", "accepted or modified a plane");
     return 0;
+}
+
+int CheckAlphaSwitch(Device& owner)
+{
+    struct Mask : NativeAlphaSource {
+        ComPtr<ID3D11ShaderResourceView> view;
+        ID3D11ShaderResourceView* Resolve(ID3D11Device&, ID3D11DeviceContext&, unsigned, unsigned) noexcept override
+        {
+            return view.Get();
+        }
+    } mask;
+    Dx11SpriteRaster raster;
+    Scene scene(19, 11, 0x12ad);
+    const auto full = scene.PlaneBytes();
+    constexpr unsigned sprite = 9 * 19 + 17;
+    scene.alpha[sprite] = 17;
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = scene.width;
+    desc.Height = scene.height;
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R16_UINT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    const D3D11_SUBRESOURCE_DATA data{scene.alpha.data(), scene.width * 2};
+    ComPtr<ID3D11Texture2D> texture;
+    if (FAILED(owner.device->CreateTexture2D(&desc, &data, &texture)) ||
+        FAILED(owner.device->CreateShaderResourceView(texture.Get(), nullptr, &mask.view)))
+        return Fail("external alpha", "create mask");
+    const auto deferred = [&](NativeSceneChanges changes) {
+        auto input = scene.Native(changes);
+        input.planes.alpha = {};
+        input.planes.alphaSource = &mask;
+        return input;
+    };
+    if (CheckRender(raster, owner, scene, deferred({1}), {full, full}, "start on deferred alpha")) return 1;
+    scene.alpha[sprite] = 0;
+    allocationCount = allocationLimit = uploadCount = 0;
+    if (raster.Render(*owner.device.Get(), *owner.context.Get(), scene.Native({2, 1})) ||
+        allocationCount != 1 || uploadCount) return Fail("alpha allocation", "modified color or depth");
+    allocationLimit = 3;
+    if (CheckRender(raster, owner, scene, scene.Native({2, 1}), {full}, "retry only CPU alpha")) return 1;
+    scene.alpha[sprite] = 17;
+    scene.color[0] = 0x1337;
+    if (CheckRender(raster, owner, scene, deferred({3, 2, {0, 0, 1, 1}}), {2}, "alpha switch with color edit"))
+        return 1;
+    if (CheckRender(raster, owner, scene, scene.Native({3}), {full}, "same revision source switch")) return 1;
+    return CheckRender(raster, owner, scene, scene.Native({4, 3}), {}, "resident CPU alpha");
 }
 
 int CheckTerrainExtra(Device& owner)
@@ -314,6 +372,7 @@ int CheckPublication(Device& owner)
     constexpr int w = 67, h = 13;
     const Rect visible(0, 0, w, h), ring(0, 1, w, h - 1);
     Scene scene(w, h, 0x2345);
+    scene.command.mode = SceneRasterMode::Spark;
     std::unique_ptr<DSurface> source(DSurface::Create_Memory_Surface(w, h));
     std::unique_ptr<DSurface> dest(DSurface::Create_Memory_Surface(w, h));
     if (!source || !dest) return Fail("publication", "memory surface");
@@ -351,12 +410,15 @@ int CheckPublication(Device& owner)
             copy.Commit();
         }
         if (published.commands.size() != 1) return Fail(stage, "publish command");
+        Clear_Batch();
+        batch.frameActive = false;
         for (int y = 0; y < h; ++y) {
             for (int x = 0; x < w; ++x) {
                 scene.depth[y * w + x] = y ? *reinterpret_cast<unsigned short*>(z.Get_Buffer_Offset({x, y - 1})) : 0xffff;
+                scene.alpha[y * w + x] = y ? *reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({x, y - 1})) : 127;
             }
         }
-        if (published.depth != scene.depth) return Fail(stage, "ring snapshot differs");
+        if (published.depth != scene.depth || published.alpha != scene.alpha) return Fail(stage, "ring snapshot differs");
         if (!submit) return 0;
         SpriteLockScope lock(dest.get());
         const auto* color = dest->Lock();
@@ -372,12 +434,45 @@ int CheckPublication(Device& owner)
     };
     const auto full = scene.PlaneBytes();
     if (check("publish clear ring", {full, full}) || check("reuse clear ring", {})) return 1;
+    const auto paint = [&](int x, int y, unsigned short value) {
+        scene.color[y * scene.stride + x] = value;
+        return source->Put_Pixel({x, y}, value);
+    };
+    if (!paint(0, 0, 0x1414) || !paint(w - 1, 0, 0x2577) || !paint(w - 1, h - 1, 0x2828))
+        return Fail("sparse RGB565", "write corners");
+    if (check("nonuniform RGB565 corners including two on one row", {2, 2, 2})) return 1;
+    if (!paint(0, h - 1, 0x1717) || check("skip RGB565 submission", {}, false) ||
+        !paint(w - 1, 0, 0xd6b5) || check("retain disjoint edits across missed RGB565 submission", {2, 2}) ||
+        check("static nonuniform RGB565", {})) return 1;
     z.Pan(-3, 0, 0xffff);
     z.Pan(0, -1, 0xffff);
+    alpha.Pan(-5, 0, 127);
+    alpha.Pan(0, -1, 127);
+    *reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({0, 0})) = 0xfe;
+    *reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({w - 1, h - 2})) = 0x1234;
+    if (check("independent Alpha ring corners", {2, 2}) ||
+        published.alpha[w] != 0xfe || published.alpha.back() != 0x1234) return 1;
+    *reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({scene.command.x, scene.command.y - 1})) = 0;
+    if (check("zero alpha suppresses spark", {2})) return 1;
+    *reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({scene.command.x, scene.command.y - 1})) = 56;
+    if (check("dim spark at wrapped alpha", {2})) return 1;
+    if (!alpha.Fill(127) || check("restore sparse alpha", {2, 2, 2})) return 1;
     if (Clear_Depth_Rows(z.Get_Buffer_Offset({0, 0}), ring) != ring.Height)
         return Fail("pan", "clear prefix missed the wrap");
     z.Set(z.Get_Buffer_Offset({scene.command.x, scene.command.y - 1}), 1, 99);
     if (check("wrapped Z occlusion", {2})) return 1;
+    *reinterpret_cast<unsigned short*>(z.Get_Buffer_Offset({0, 0})) = 18;
+    z.Set(z.Get_Buffer_Offset({w - 1, 0}), 1, 53);
+    if (check("distant Z updates with borrowed write", {2, 2})) return 1;
+    z.Set(z.Get_Buffer_Offset({w - 1, 0}), 1, 0xffff);
+    if (check("local Z clear with two surviving occluders",
+        CanClearRect(owner) ? std::initializer_list<unsigned>{} : std::initializer_list<unsigned>{2})) return 1;
+    z.Set(z.Get_Buffer_Offset({3, 0}), 3, 20);
+    if (check("Z island", {6})) return 1;
+    z.Set(z.Get_Buffer_Offset({3, 0}), 1, 0xffff);
+    if (check("skip first Z clear", {}, false)) return 1;
+    z.Set(z.Get_Buffer_Offset({5, 0}), 1, 0xffff);
+    if (check("preserve unchanged Z inside merged clears", {6})) return 1;
     z.Set(z.Get_Buffer_Offset({1, 0}), 1, 7);
     if (check("missed publication", {}, false)) return 1;
     z.Fill(0xffff);
@@ -409,7 +504,7 @@ int CheckPlanes(Device& owner, D3D_DRIVER_TYPE driver)
 #ifdef YR_MODERN_BUILD
     if (CheckPublication(owner)) return 1;
 #endif
-    if (CheckDepthClear(owner) || CheckColorClear(owner) || CheckTerrainExtra(owner)) return 1;
+    if (CheckDepthClear(owner) || CheckColorClear(owner) || CheckTerrainExtra(owner) || CheckAlphaSwitch(owner)) return 1;
     Dx11SpriteRaster raster;
     Scene scene(19, 11, 0x4120);
     const auto full = scene.PlaneBytes();

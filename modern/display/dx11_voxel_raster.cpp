@@ -76,6 +76,12 @@ uint SkipStep(uint count) {
 [numthreads(64, 1, 1)]
 void Project(uint3 dispatch : SV_DispatchThreadID) {
     uint lane = dispatch.x;
+    // A later layer must win even if the accumulated order needs more
+    // than 24 bits. Keep all indices, including explicit zero overwrites.
+    if ((flags & 8u) != 0) {
+        projected[slot * 65536 + lane] &= 255u;
+        return;
+    }
     if (lane >= xCount * yCount) return;
     uint y = lane / xCount;
     uint x = lane % xCount;
@@ -230,14 +236,10 @@ bool Is_Valid_Voxel_Projection(const VoxelProjectionInput& input, unsigned* laye
             || !fits(part.destX, part.destY, part.width, part.height)) return false;
         if (part.extra.count > VoxelExtraLayers::Max) return false;
         if (part.extra.count) {
-            // The eight low bits are the palette index, leaving 24 bits for
-            // the last-writer order across all layers in one scratch plane.
-            auto volume = LayerVolume(part.layer);
+            if (part.extra.View().size() != part.extra.count) return false;
             for (const auto& transform : part.extra.View()) {
                 const auto layer = transform.View(part.layer);
                 if (!IsValidLayer(layer)) return false;
-                volume += LayerVolume(layer);
-                if (volume > 0xffffffu) return false;
             }
             count += part.extra.count;
         }
@@ -549,8 +551,19 @@ struct Dx11VoxelRaster::State {
         if (!extra.empty()) {
             auto order = LayerVolume(input);
             for (const auto& layer : extra) {
+                const auto volume = layer.xCount * layer.yCount * layer.zCount;
+                if (volume > 0xffffffu - order) {
+                    // One bounded GPU pass over this plane only at an order
+                    // overflow. Every individual 255^3 layer fits by itself.
+                    Constants reset{};
+                    reset.slot = slot;
+                    reset.flags = 8u;
+                    context.UpdateSubresource(constants.Get(), 0, nullptr, &reset, 0, 0);
+                    context.Dispatch(Pixels / 64, 1, 1);
+                    order = 0;
+                }
                 dispatch(layer, order);
-                order += layer.xCount * layer.yCount * layer.zCount;
+                order += volume;
             }
         }
         ID3D11ShaderResourceView* noSources[2]{};
@@ -625,7 +638,9 @@ ID3D11ShaderResourceView* Dx11VoxelRaster::Project(ID3D11Device& device,
         unsigned count;
         if (!Is_Valid_Voxel_Projection(input, &count)) return false;
         layers += count;
-        return layers <= MaxLayers;
+        // A single vehicle can have up to three 64-layer parts. It uses one
+        // final slot and streams each part into its existing scratch plane.
+        return layers <= MaxLayers || projections.size() == 1;
     };
     if (device.GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0
         || context.GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE || projections.empty()

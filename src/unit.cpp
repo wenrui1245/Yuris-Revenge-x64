@@ -100,16 +100,24 @@ namespace Unsorted { }
 #include "xsurface.h"
 
 namespace YR::Display {
-constinit UnitVoxelPoseCache UnitVoxelPoses{};
+UnitVoxelPoseCache UnitVoxelPoses{};
+
+// Overflow transforms have shared ownership. Asset destructors in other
+// translation units can outlive the cache during process teardown.
+static bool posesLive;
+static struct UnitVoxelLifetime {
+	UnitVoxelLifetime() { posesLive = true; }
+	~UnitVoxelLifetime() { posesLive = false; }
+} poseLifetime;
 
 void Invalidate_Unit_Voxel_Poses()
 {
-	UnitVoxelPoses.Invalidate();
+	if (posesLive) UnitVoxelPoses.Invalidate();
 }
 
 void Invalidate_Unit_Voxel_Model(const VoxelLibrary& model)
 {
-	UnitVoxelPoses.Invalidate_Model(model);
+	if (posesLive) UnitVoxelPoses.Invalidate_Model(model);
 }
 }
 #endif

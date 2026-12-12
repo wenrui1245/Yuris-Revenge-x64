@@ -2,6 +2,7 @@
 #pragma once
 
 #include "game_menu.h"
+#include "dx11_menu_paint.h"
 #include "trackbar_layout.h"
 #include "window_viewport.h"
 
@@ -20,12 +21,21 @@ namespace YR::Display {
 class Dx11MenuLayer {
 public:
     HWND Owner() const noexcept { return owner; }
-    bool Has_Items() const noexcept { return visible != 0; }
+    bool Has_Items() const noexcept { return visible != 0 || !paint.Empty(); }
+
+    bool Set_Paint(ID3D11DeviceContext& context, HWND dialog, HWND window,
+        const MenuPaint& list, MenuPlane plane = MenuPlane::Control)
+    {
+        if (!dialog || !window || list.failed) return false;
+        Select(dialog);
+        return paint.Set(context, window, list, plane);
+    }
 
     void Select(HWND dialog) noexcept
     {
         if (owner == dialog) return;
         owner = dialog;
+        paint.Clear();
         visible = 0;
         gripSize = {};
         numberFont = 0;
@@ -37,8 +47,9 @@ public:
     {
         const unsigned before = visible;
         if (window == owner) {
+            const bool hadItems = Has_Items();
             Select(nullptr);
-            return before != 0;
+            return hadItems;
         }
         // Hide/destroy and software fallback only provide an HWND. Check
         // at most nine visible slots on those events instead of maintaining
@@ -47,7 +58,7 @@ public:
             const unsigned slot = std::countr_zero(pending);
             if (items[slot].window == window) visible &= ~(1u << slot);
         }
-        return before != visible;
+        return paint.Remove(window) || before != visible;
     }
 
     bool Upload_Grip(ID3D11DeviceContext& context, HWND dialog, SIZE size,
@@ -175,9 +186,10 @@ public:
     unsigned Draw(ID3D11DeviceContext& context, HWND dialog, SIZE client, SIZE logical,
         const RECT (&occlusion)[2]) const
     {
-        if (!visible || owner != dialog) return 0;
+        if (!Has_Items() || owner != dialog) return 0;
         const RECT viewport = WindowPresentation::Fit_Viewport(client, logical);
         if (IsRectEmpty(&viewport)) return 0;
+        if (!visible) return paint.Draw(context, logical, viewport, occlusion);
         const SIZE extent{viewport.right - viewport.left, viewport.bottom - viewport.top};
         unsigned submitted = 0;
         context.PSSetShader(shader.Get(), nullptr, 0);
@@ -220,7 +232,7 @@ public:
         context.PSSetShaderResources(0, numberFont ? 6 : 2, noViews);
         ID3D11Buffer* noBuffers[2]{};
         context.PSSetConstantBuffers(0, 2, noBuffers);
-        return submitted;
+        return submitted | paint.Draw(context, logical, viewport, occlusion);
     }
 
 private:
@@ -463,6 +475,7 @@ float4 PS(float4 position : SV_POSITION) : SV_TARGET {
 )";
 
     HWND owner{};
+    Dx11MenuPaint paint;
     unsigned visible{};
     SIZE gripSize{};
     bool initialized{};

@@ -33,10 +33,21 @@ if ($LASTEXITCODE) { throw 'Production tactical compilation failed.' }
 & cl.exe @flags "/Fo$blit" "$repo/src/blit.cpp"
 if ($LASTEXITCODE) { throw 'Production blit compilation failed.' }
 
+$primitiveObjects = @()
+if ($Fixture -eq 'primitive_line_check') {
+    foreach ($unit in 'modern/display/dx11_sprite_raster', 'src/dsurface', 'src/xsurface') {
+        $object = Join-Path $output ((Split-Path -Leaf $unit) + '.obj')
+        & cl.exe @flags "/Fo$object" "$repo/$unit.cpp"
+        if ($LASTEXITCODE) { throw "$unit compilation failed." }
+        $primitiveObjects += '"' + $object + '"'
+    }
+}
+
 # The fixture includes the unmodified production queue to inspect off-screen
 # submission. Relink the changed files and the queue against the remaining game objects.
 $objects = Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj'
 $inputs = foreach ($object in $objects) {
+    if ($Fixture -eq 'primitive_line_check' -and $object.Name -in 'dx11_sprite_raster.obj', 'dsurface.obj', 'xsurface.obj') { continue }
     if ($object.Name -notin 'tactical.obj', 'blit.obj', 'gpu_sprite_batch.obj') {
         '"' + $object.FullName + '"'
     }
@@ -47,7 +58,7 @@ $exe = Join-Path $output "$Fixture.exe"
 $response = Join-Path $output 'link.rsp'
 $arguments = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO',
     ('/OUT:"' + $exe + '"'), ('"' + $fixtureObject + '"'), ('"' + $tactical + '"'), ('"' + $blit + '"')) +
-    $inputs + @('"' + "$build/Release/yr_modern_core.lib" + '"') + $dependencies.Libraries
+    $primitiveObjects + $inputs + @('"' + "$build/Release/yr_modern_core.lib" + '"') + $dependencies.Libraries
 [IO.File]::WriteAllLines($response, $arguments, [Text.Encoding]::Unicode)
 & link.exe "@$response"
 if ($LASTEXITCODE) { throw "$Fixture link failed." }

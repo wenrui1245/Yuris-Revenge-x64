@@ -61,6 +61,8 @@ static const uint SolidMode = 14u;
 static const uint Warp25Mode = 15u;
 static const uint Warp25UnlitMode = 18u;
 static const uint MaskedLineMode = 21u;
+static const uint ParametricLineMode = 0x300u;
+static const uint MidpointEllipseMode = 0x301u;
 
 struct Row {
     uint rleOffset;
@@ -82,7 +84,7 @@ cbuffer Batch : register(b0) {
     uint commandEnd;
     uint2 threadOrigin;
     uint initializeScene;
-    uint padding;
+    uint voxelBase;
 };
 
 StructuredBuffer<uint> alphas : register(t0);
@@ -104,6 +106,67 @@ RWStructuredBuffer<uint> warpSnapshot : register(u1);
 uint SceneAlpha(uint offset) {
     if (nativePlanes != 0u) return baseAlpha.Load(int3(offset % width, offset / width, 0));
     return alphas[offset];
+}
+
+// SM5 has no int64. For t <= rx*ry < 2^20, split t² exactly into
+// 1024*high + low. The validated derivative bound keeps both sums signed.
+int2 EllipseSquare(int t) {
+    const int rem = t & 1023;
+    return int2((t >> 10) * (t + rem), rem * rem);
+}
+
+void DrawEllipse(Command command, uint row, uint first, uint limit, uint scanline) {
+    const Row radii = rows[command.firstRow];
+    const int rx = int(radii.firstColumn), ry = int(radii.pixelCount);
+    const int dy = abs(int(row) - asint(command.shadeOffset));
+    const bool steep = command.paletteOffset != 0u;
+    const int a = steep ? ry : rx;
+    const int2 base = EllipseSquare(dy * rx) - EllipseSquare(rx * ry);
+    for (uint column = first; column < limit; ++column) {
+        const int dx = abs(int(column - uint(command.x)) - command.baseZ);
+        const int2 diff = base + EllipseSquare(dx * ry);
+        const int j = steep ? dx : dy;
+        const int halfStep = j * a * a;
+        const int lo = diff.y + ((a * a) >> 2);
+        // F(i,j) < 0 <= F(i,j+1), with equality rounding inward.
+        if (diff.x + ((lo - halfStep) >> 10) < 0 && diff.x + ((lo + halfStep) >> 10) >= 0) {
+            const uint offset = scanline + column;
+            colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | command.tint;
+        }
+    }
+}
+
+void DrawIntegerLine(Command command, uint row, uint firstX, uint end, uint scanline) {
+    const uint x = uint(command.x);
+    const Row slope = rows[command.firstRow];
+    const bool steep = (command.paletteOffset & 1u) != 0u;
+    const bool up = (command.paletteOffset & 2u) != 0u;
+    const bool onZero = (command.paletteOffset & 4u) != 0u;
+    const uint v = up ? uint(command.height) - 1u - row : row;
+    const uint minor = slope.firstColumn, major = slope.pixelCount;
+    const uint remainder = uint(command.baseZ);
+    uint left = max(x, firstX);
+    uint right = end;
+    // One column on a steep line. Otherwise invert the integer step
+    // formula at the two row boundaries, visiting only covered pixels.
+    if (steep && minor != 0u) {
+        const uint column = x + (v * minor + remainder) / major;
+        left = max(left, column);
+        right = min(right, column + 1u);
+    } else if (minor != 0u) {
+        if (v != 0u) left = max(left, x + (v * major - remainder + minor - 1u) / minor);
+        if (v + 1u < uint(command.height))
+            right = min(right, x + ((v + 1u) * major - remainder + minor - 1u) / minor);
+    }
+    for (uint column = left; column < right; ++column) {
+        const uint step = steep ? v : column - x;
+        if ((command.shadeOffset & (1u << (step & 15u))) == 0u) continue;
+        const uint offset = scanline + column;
+        if (command.mode == MaskedLineMode) {
+            if ((SceneAlpha(offset) == 0u) != onZero) continue;
+        }
+        colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | command.tint;
+    }
 }
 
 uint ReadByte(uint index) {
@@ -203,33 +266,10 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
         uint end = min(x + uint(command.width), lastX);
         if (row >= uint(command.height) || x >= lastX || end <= firstX) continue;
 
-        if (command.mode == MaskedLineMode) {
-            const Row slope = rows[command.firstRow];
-            const bool steep = (command.paletteOffset & 1u) != 0u;
-            const bool up = (command.paletteOffset & 2u) != 0u;
-            const bool onZero = (command.paletteOffset & 4u) != 0u;
-            const uint v = up ? uint(command.height) - 1u - row : row;
-            const uint minor = slope.firstColumn, major = slope.pixelCount;
-            const uint remainder = uint(command.baseZ);
-            uint left = max(x, firstX);
-            // One column on a steep line. Otherwise invert the integer step
-            // formula at the two row boundaries, visiting only covered pixels.
-            if (steep && minor != 0u) {
-                const uint column = x + (v * minor + remainder) / major;
-                left = max(left, column);
-                end = min(end, column + 1u);
-            } else if (minor != 0u) {
-                if (v != 0u) left = max(left, x + (v * major - remainder + minor - 1u) / minor);
-                if (v + 1u < uint(command.height))
-                    end = min(end, x + ((v + 1u) * major - remainder + minor - 1u) / minor);
-            }
-            for (uint column = left; column < end; ++column) {
-                const uint step = steep ? v : column - x;
-                if ((command.shadeOffset & (1u << (step & 15u))) == 0u) continue;
-                const uint offset = scanline + column;
-                if ((SceneAlpha(offset) == 0u) != onZero) continue;
-                colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | command.tint;
-            }
+        if (command.mode == MaskedLineMode || command.mode == ParametricLineMode ||
+            command.mode == MidpointEllipseMode) {
+            if (command.mode == MidpointEllipseMode) DrawEllipse(command, row, max(x, firstX), end, scanline);
+            else DrawIntegerLine(command, row, firstX, end, scanline);
             continue;
         }
         const Row data = rows[command.firstRow + (command.mode == SolidMode ? 0u : row)];
@@ -290,7 +330,7 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
                 if (command.mode == IndexedMode) {
                     index = ReadByte(data.rleOffset + (column - x));
                 } else {
-                    uint source = command.voxelSlot * 65536u + (command.voxelY + row) * 256u + command.voxelX;
+                    uint source = (command.voxelSlot - voxelBase) * 65536u + (command.voxelY + row) * 256u + command.voxelX;
                     index = projected[source + column - x] & 255u;
                 }
                 if (index == 0u) continue;
@@ -358,7 +398,7 @@ struct BatchConstants {
     unsigned commandEnd;
     unsigned threadOrigin[2];
     unsigned initializeScene;
-    unsigned padding;
+    unsigned voxelBase;
 };
 
 static_assert(sizeof(unsigned) == 4 && sizeof(int) == 4);
@@ -385,6 +425,8 @@ static_assert(static_cast<unsigned>(SceneRasterMode::Warp25Unlit) == 18);
 static_assert(static_cast<unsigned>(SceneRasterMode::Warp50Unlit) == 19);
 static_assert(static_cast<unsigned>(SceneRasterMode::Warp75Unlit) == 20);
 static_assert(static_cast<unsigned>(SceneRasterMode::MaskedLine) == 21);
+static_assert(static_cast<unsigned>(SceneRasterMode::ParametricLine) == 0x300);
+static_assert(static_cast<unsigned>(SceneRasterMode::MidpointEllipse) == 0x301);
 static_assert(MaskedLineFlags::Steep == 1 && MaskedLineFlags::Up == 2 && MaskedLineFlags::OnZero == 4);
 static_assert(sizeof(SpriteRasterRow) == 28);
 static_assert(sizeof(BatchConstants) == 48);
@@ -474,6 +516,50 @@ struct ScenePlane {
             nativeSceneUploadCheck((rect.right - rect.left) * (rect.bottom - rect.top) * sizeof(unsigned short));
         }
 #endif
+    }
+
+    void RestoreDepth(ID3D11DeviceContext& context, ID3D11DeviceContext1* clearContext,
+        const NativeScenePlanes& planes, ScenePlaneDamage damage)
+    {
+        if (!damage.Area()) return;
+        constexpr float farZ[4]{65535.0f};
+        const UINT stride = width * sizeof(unsigned short);
+        if (target && planes.depthContent && !planes.depthContent->Area()) {
+            context.ClearRenderTargetView(target.Get(), farZ);
+            return;
+        }
+
+        const auto restore = [&](ScenePlaneRect box) {
+            if (target && clearContext && box.Area() < width * height) {
+                // A coalesced box may enclose an unchanged, nearer occluder.
+                // Only verify the proposed clear, stopping at the first survivor.
+                bool clear = true;
+                for (UINT y = box.top; clear && y < box.bottom; ++y) {
+                    const auto* row = planes.depth.data() + std::size_t(y) * width;
+                    clear = std::all_of(row + box.left, row + box.right, [](unsigned short z) {
+                        return z == 0xffffu;
+                    });
+                }
+                if (clear) {
+                    const D3D11_RECT rect{LONG(box.left), LONG(box.top), LONG(box.right), LONG(box.bottom)};
+                    clearContext->ClearView(target.Get(), farZ, &rect, 1);
+                    return;
+                }
+            }
+            Upload(context, planes.depth.data(), stride, box);
+        };
+        if (damage.patches && damage.patches->SubmitSparse(damage, restore)) return;
+        if (target && planes.depthContent) {
+            const auto content = *planes.depthContent;
+            // Clearing the entire texture requires restoring every surviving
+            // sample, including unchanged islands outside the dirty box.
+            if (content.Area() < damage.Area() && damage.Area() - content.Area() >= width * height / 2) {
+                context.ClearRenderTargetView(target.Get(), farZ);
+                Upload(context, planes.depth.data(), stride, content);
+                return;
+            }
+        }
+        restore(damage);
     }
 
     void RestoreColor(ID3D11DeviceContext& context, ID3D11DeviceContext1* clearContext,
@@ -629,9 +715,44 @@ struct CommandBin {
     unsigned count;
 };
 
-struct WarpPass {
+// Only one atlas is live. Its slots are relative to the current range in
+// the published scene, even if a consumer references earlier slots again.
+struct ProjectionRange {
+    UINT first{}, count{};
+
+    bool Contains(UINT slot) const { return slot - first < count; }
+};
+
+ProjectionRange NextProjections(std::span<const VoxelProjectionInput> inputs, UINT first)
+{
+    constexpr std::size_t byteBudget = 32u * 1024 * 1024;
+    ProjectionRange range{first};
+    unsigned layers = 0;
+    std::size_t bytes = 0;
+    // Size each submitted projection once per range. Shared transforms cost
+    // a dispatch each, but only one model snapshot per part (at most three).
+    for (const auto& input : inputs.subspan(first)) {
+        if (input.parts.size() > Dx11VoxelRaster::MaxParts) break;
+        unsigned nextLayers = input.parts.empty() ? 1u : 0u;
+        auto nextBytes = input.bytes.size();
+        for (const auto& part : input.parts) {
+            nextLayers += 1 + part.extra.count;
+            nextBytes += part.layer.bytes.size();
+        }
+        if (range.count && (layers + nextLayers > Dx11VoxelRaster::MaxLayers
+            || bytes + nextBytes > byteBudget)) break;
+        ++range.count;
+        layers += nextLayers;
+        bytes += nextBytes;
+        if (layers >= Dx11VoxelRaster::MaxLayers || bytes >= byteBudget) break;
+    }
+    return range;
+}
+
+struct ScenePass {
     UINT command;
     RECT precedingCoverage;
+    ProjectionRange projections{}; // Empty for a warp snapshot.
 };
 
 RECT CommandRect(const SpriteRasterCommand& command)
@@ -640,7 +761,7 @@ RECT CommandRect(const SpriteRasterCommand& command)
 }
 
 bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& bins,
-    std::vector<unsigned>& indices, std::vector<WarpPass>* warpPasses, RECT& trailingCoverage)
+    std::vector<unsigned>& indices, std::vector<ScenePass>* passes, RECT& trailingCoverage, ProjectionRange range)
 {
     const auto across = RoundUpGroups(input.width, PixelsPerThread);
     const auto down = RoundUpGroups(input.height, GroupHeight);
@@ -666,18 +787,24 @@ bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& b
     }
     indices.resize(count);
     const RECT empty{static_cast<LONG>(input.width), static_cast<LONG>(input.height), 0, 0};
-    if (warpPasses) {
-        warpPasses->clear();
+    if (passes) {
+        passes->clear();
         trailingCoverage = empty;
     }
     // Every bin traverses commands in original draw order.
     for (unsigned i = 0; i < input.commands.size(); ++i) {
         const auto& command = input.commands[i];
         visit(command, [&](CommandBin& bin) { indices[bin.first + bin.count++] = i; });
-        if (!warpPasses) continue;
+        if (!passes) continue;
         // Record the dispatch boundaries in the existing ordered command walk.
+        if (command.voxelSlot != SpriteRasterCommand::NoVoxel && !range.Contains(command.voxelSlot)) {
+            range = NextProjections(input.voxels, command.voxelSlot);
+            if (!range.count) return false;
+            passes->push_back({i, trailingCoverage, range});
+            trailingCoverage = empty;
+        }
         if (Is_Warp(command.mode)) {
-            warpPasses->push_back({i, trailingCoverage});
+            passes->push_back({i, trailingCoverage});
             trailingCoverage = empty;
             continue;
         }
@@ -716,28 +843,42 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
     if (!FitsBuffer(input.commands) || !FitsBuffer(input.rows)
         || !FitsBuffer(input.bytes) || !FitsBuffer(input.tables)
         || input.commands.empty() || input.rows.empty()
-        || input.voxels.size() > Dx11VoxelRaster::MaxLayers) return false;
+        || !FitsBuffer(input.voxels)) return false;
 
     const auto byteCount = input.bytes.size_bytes();
     for (const auto& command : input.commands) {
+        const bool ellipse = command.mode == SceneRasterMode::MidpointEllipse;
+        const bool line = command.mode == SceneRasterMode::MaskedLine || command.mode == SceneRasterMode::ParametricLine;
         if (command.x < 0 || command.y < 0 || command.width <= 0 || command.height <= 0
             || static_cast<unsigned>(command.x) >= input.width
             || static_cast<unsigned>(command.y) >= input.height
             || static_cast<unsigned>(command.width) > input.width - command.x
             || static_cast<unsigned>(command.height) > input.height - command.y
             || command.firstRow >= input.rows.size()
-            || (command.mode != SceneRasterMode::Solid && command.mode != SceneRasterMode::MaskedLine &&
+            || (command.mode != SceneRasterMode::Solid && !line && !ellipse &&
                 static_cast<unsigned>(command.height) > input.rows.size() - command.firstRow)
-            || command.mode > SceneRasterMode::MaskedLine || command.depthWrite > 1) return false;
-        if (command.mode == SceneRasterMode::MaskedLine) {
+            || (!line && !ellipse && command.mode > SceneRasterMode::MaskedLine) || command.depthWrite > 1) return false;
+        if (ellipse) {
+            const auto& radii = input.rows[command.firstRow];
+            const int rx = radii.firstColumn, ry = radii.pixelCount;
+            const int cx = command.baseZ, cy = int(command.shadeOffset);
+            if (rx <= 0 || ry <= 0 || rx > 32767 || ry > 32767 ||
+                2LL * rx * ry * (std::max)(rx, ry) > INT_MAX ||
+                cx > rx || cy > ry || cx < command.width - 1 - rx || cy < command.height - 1 - ry ||
+                command.voxelSlot != SpriteRasterCommand::NoVoxel || command.paletteOffset > 1 ||
+                command.depthWrite || command.tint > 0xffffu || radii.rleOffset || radii.rleSize) return false;
+            continue;
+        }
+        if (line) {
             const auto& slope = input.rows[command.firstRow];
             const bool steep = command.paletteOffset & MaskedLineFlags::Steep;
             const unsigned steps = steep ? command.height : command.width;
             const unsigned levels = steep ? command.width : command.height;
             const unsigned last = (steps - 1) * slope.firstColumn + command.baseZ;
-            if ((!planes.color && input.alpha.empty()) || command.voxelSlot != SpriteRasterCommand::NoVoxel ||
+            if ((command.mode == SceneRasterMode::MaskedLine && !planes.color && input.alpha.empty()) ||
+                command.voxelSlot != SpriteRasterCommand::NoVoxel ||
                 command.depthWrite || command.tint > 0xffffu || command.shadeOffset > 0xffffu ||
-                command.paletteOffset > 7u || slope.rleOffset || slope.rleSize ||
+                command.paletteOffset > (command.mode == SceneRasterMode::MaskedLine ? 7u : 3u) || slope.rleOffset || slope.rleSize ||
                 slope.pixelCount > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || slope.firstColumn > slope.pixelCount ||
                 static_cast<unsigned>(command.baseZ) >= slope.pixelCount ||
                 last - (levels - 1) * slope.pixelCount >= slope.pixelCount) return false;
@@ -849,8 +990,8 @@ struct Dx11SpriteRaster::State {
     ComPtr<ID3D11UnorderedAccessView> warpOutput;
     ComPtr<ID3D11ShaderResourceView> warpInput;
     UINT warpCapacity = 0;
-    std::vector<WarpPass> warpPasses;
-    RECT warpTrailingCoverage{};
+    std::vector<ScenePass> passes;
+    RECT trailingCoverage{};
     ComPtr<ID3D11Buffer> constants;
     InputBuffer alpha;
     ScenePlane baseColor, baseDepth, baseAlpha;
@@ -965,11 +1106,11 @@ struct Dx11SpriteRaster::State {
         return true;
     }
 
-    bool EnsureInputs(const SpriteRasterInput& input, bool hasWarp)
+    bool EnsureInputs(const SpriteRasterInput& input, bool split, ProjectionRange range)
     {
         try {
             if (!BuildCommandBins(input, cpuBins, cpuBinIndices,
-                    hasWarp ? &warpPasses : nullptr, warpTrailingCoverage)) return false;
+                    split ? &passes : nullptr, trailingCoverage, range)) return false;
         } catch (const std::bad_alloc&) {
             return false;
         }
@@ -989,43 +1130,39 @@ struct Dx11SpriteRaster::State {
     bool RestoreNativeScene(ID3D11DeviceContext& context, const SpriteRasterInput& input)
     {
         const bool external = input.planes.alphaSource != nullptr;
-        if (external != externalAlpha) {
-            // A dirty rectangle relative to a GPU-generated plane cannot update the old CPU texture.
-            nativeSceneRevision = 0;
-            externalAlpha = external;
-        }
-        if (!baseColor.Matches(input.width, input.height) || !baseDepth.Matches(input.width, input.height)
-            || (!external && !baseAlpha.Matches(input.width, input.height))) {
+        if (!baseColor.Matches(input.width, input.height) || !baseDepth.Matches(input.width, input.height)) {
             // Invalidate before replacing any member. A failed resize can leave
             // a mix of texture sizes, and the retry may reuse successful allocations.
             nativeSceneRevision = 0;
             if (!baseColor.Ensure(*device.Get(), input.width, input.height, true)
-                || !baseDepth.Ensure(*device.Get(), input.width, input.height, true)
-                || (!external && !baseAlpha.Ensure(*device.Get(), input.width, input.height))) return false;
+                || !baseDepth.Ensure(*device.Get(), input.width, input.height, true)) return false;
         }
+        // A shroud source replaces only alpha. Do not discard the two other
+        // resident textures if CPU alpha is needed again or allocation fails.
+        if (!external && !baseAlpha.Ensure(*device.Get(), input.width, input.height)) return false;
         const auto& planes = input.planes;
         const auto& changes = planes.changes;
-        if (changes.revision && changes.revision == nativeSceneRevision) return true;
-
-        const bool incremental = changes.revision && nativeSceneRevision
-            && changes.previousRevision == nativeSceneRevision;
         const ScenePlaneRect full{0, 0, input.width, input.height};
         const UINT stride = input.width * sizeof(unsigned short);
-        baseColor.RestoreColor(context, clearContext.Get(), planes, incremental ? changes.color : full);
-        auto depth = incremental ? changes.depth : full;
-        if (baseDepth.target && planes.depthContent) {
-            const auto content = *planes.depthContent;
-            // A clear also removes old occluders. Restore every surviving sample,
-            // not just the damage, and keep small incremental edits on the old path.
-            const auto pixels = SceneArea(content);
-            if (pixels < SceneArea(depth) && (!pixels || SceneArea(depth) - pixels >= SceneArea(full) / 2)) {
-                constexpr float farZ[4]{65535.0f};
-                context.ClearRenderTargetView(baseDepth.target.Get(), farZ);
-                depth = content;
+        const bool same = changes.revision && changes.revision == nativeSceneRevision;
+        const bool incremental = changes.revision && nativeSceneRevision
+            && changes.previousRevision == nativeSceneRevision;
+        if (!same) {
+            const auto& color = changes.color;
+            if (!incremental || !color.patches || !color.patches->SubmitSparse(color, [&](ScenePlaneRect box) {
+                    baseColor.Upload(context, planes.color, static_cast<UINT>(planes.pitch), box);
+                })) {
+                baseColor.RestoreColor(context, clearContext.Get(), planes, incremental ? ScenePlaneRect(color) : full);
             }
+            baseDepth.RestoreDepth(context, clearContext.Get(), planes,
+                incremental ? changes.depth : ScenePlaneDamage(full));
         }
-        baseDepth.Upload(context, planes.depth.data(), stride, depth);
-        if (!external) baseAlpha.Upload(context, planes.alpha.data(), stride, incremental ? changes.alpha : full);
+        if (!external && (!same || externalAlpha)) {
+            const auto damage = incremental && !externalAlpha ? changes.alpha : ScenePlaneDamage(full);
+            const auto upload = [&](ScenePlaneRect box) { baseAlpha.Upload(context, planes.alpha.data(), stride, box); };
+            if (!damage.patches || !damage.patches->SubmitSparse(damage, upload)) upload(damage);
+        }
+        externalAlpha = external;
         nativeSceneRevision = changes.revision;
         return true;
     }
@@ -1087,17 +1224,19 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
         state = std::move(next);
     }
     auto& batch = *state;
-    if (!batch.EnsureInputs(input, warpPixels != 0) || !batch.EnsureWarpSnapshot(warpPixels)) return nullptr;
+    const auto initial = NextProjections(input.voxels, 0);
+    const bool split = warpPixels || initial.count != input.voxels.size();
+    if (!batch.EnsureInputs(input, split, initial) || !batch.EnsureWarpSnapshot(warpPixels)) return nullptr;
 
-    ID3D11ShaderResourceView* projected = nullptr;
-    if (!input.voxels.empty()) {
+    const auto project = [&](ProjectionRange range) -> ID3D11ShaderResourceView* {
         try {
-            projected = batch.voxels.Project(device, context, input.voxels);
+            return batch.voxels.Project(device, context, input.voxels.subspan(range.first, range.count));
         } catch (const std::bad_alloc&) {
             return nullptr;
         }
-        if (!projected) return nullptr;
-    }
+    };
+    auto* projected = initial.count ? project(initial) : nullptr;
+    if (!input.voxels.empty() && !projected) return nullptr;
 
     ID3D11ShaderResourceView* externalAlpha = nullptr;
     if (input.planes.alphaSource) {
@@ -1158,14 +1297,34 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
         constants.initializeScene = 0;
     };
     const auto count = static_cast<UINT>(input.commands.size());
-    if (!warpPixels) {
+    bool complete = true;
+    if (!split) {
         dispatch(0, count, full);
     } else {
         UINT first = 0;
-        for (const auto& pass : batch.warpPasses) {
+        for (const auto& pass : batch.passes) {
             const UINT i = pass.command;
             const auto& command = input.commands[i];
             dispatch(first, i, pass.precedingCoverage);
+            if (pass.projections.count) {
+                // Retain the scene UAV contents, unbind the old atlas before
+                // projecting into it and restore the scene bindings Project uses.
+                context.CSSetShaderResources(7, 1, &nullView);
+                context.CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
+                views[7] = project(pass.projections);
+                if (!views[7]) {
+                    complete = false;
+                    break;
+                }
+                constants.voxelBase = pass.projections.first;
+                context.CSSetShader(batch.shader.Get(), nullptr, 0);
+                context.CSSetConstantBuffers(0, 1, batch.constants.GetAddressOf());
+                context.CSSetShaderResources(0, 2, views);
+                context.CSSetShaderResources(7, 1, views + 7);
+                context.CSSetUnorderedAccessViews(0, 1, batch.colorDepthView.GetAddressOf(), nullptr);
+                first = i;
+                continue;
+            }
             // A Warp samples the scene after its predecessors. Because the
             // legacy walk is forward and every sample is at or after the
             // current pixel, all those values can be captured before it writes.
@@ -1185,7 +1344,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
             context.CSSetShaderResources(11, 1, &nullView);
             first = i + 1;
         }
-        dispatch(first, count, batch.warpTrailingCoverage);
+        if (complete) dispatch(first, count, batch.trailingCoverage);
     }
 
     ID3D11ShaderResourceView* nullViews[ARRAYSIZE(views)]{};
@@ -1195,7 +1354,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
     context.CSSetConstantBuffers(0, 1, &nullBuffer);
     context.CSSetShader(nullptr, nullptr, 0);
 
-    return SUCCEEDED(device.GetDeviceRemovedReason()) ? batch.sceneView.Get() : nullptr;
+    return complete && SUCCEEDED(device.GetDeviceRemovedReason()) ? batch.sceneView.Get() : nullptr;
 }
 
 } // namespace YR::Display

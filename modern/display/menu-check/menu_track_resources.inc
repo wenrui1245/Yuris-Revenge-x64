@@ -13,6 +13,8 @@
 #include <string>
 
 extern const char Keys[];
+extern bool GameInFocus;
+void __fastcall FUN_00623880(Surface*, Rect*, wchar_t*, int, BitFont*, unsigned, int*, int, int, int, int);
 void ODInitMasks();
 int ODColorToHiColor(COLORREF color);
 void __fastcall ODFillRectTrans(Rect*, Surface*, unsigned short, int);
@@ -141,6 +143,59 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
             reference->Unlock();
         }
     }
+    // Compare captured runs with the actual Win32 owner-draw text layout.
+    // No window or IME context is acquired by this fixture.
+    layer.Remove(settings);
+    const bool previousFocus = GameInFocus;
+    GameInFocus = true;
+    constexpr RECT covered[2]{{21, 6, 32, 21}, {135, 7, 153, 32}};
+    MenuPaint paint;
+    auto comparePaint = [&](auto draw, bool scaled) {
+        paint.Reset();
+        Check(reference->Fill(BaseColor), "reset before capture");
+        {
+            MenuCapture capture(paint, reference.get());
+            draw();
+        }
+        Check(layer.Set_Paint(context, settings, volume, paint), "upload menu paint");
+        auto* clean = static_cast<const std::uint16_t*>(reference->Lock());
+        Check(clean != nullptr, "capture check");
+        for (int row = 0; row < logical.cy; ++row)
+            for (int col = 0; col < logical.cx; ++col)
+                Check(clean[row * reference->Stride() / 2 + col] == BaseColor, "capture skipped CPU draw");
+        reference->Unlock();
+        draw();
+        const auto* pixels = static_cast<const std::uint16_t*>(reference->Lock());
+        const int stride = reference->Stride() / 2;
+        ComparePixels(device, context, frame, layer, logical, scaled ? SIZE{549, 121} : logical,
+            settings, scaled ? covered : clear, paint.quads.empty() ? 0 : MenuPaintDrawn,
+            [&](POINT p) { return pixels[p.y * stride + p.x]; });
+        reference->Unlock();
+    };
+    for (int reveal : {0, 1, 3, 7, 15}) {
+        for (int style : {16, 17, 18}) {
+            comparePaint([&] {
+                LTRBStruct clip{9, 6, 222, 36};
+                OwnerDraw::DrawWideText(reference.get(), L"Menu \u4e2d\u6587\tA\r\nHello!", &clip, font,
+                    OwnerDraw::PrimaryTextColor, style, 12, 0, reveal, 3);
+            }, (style + reveal) % 2 != 0);
+        }
+    }
+    for (int password : {0, 1}) {
+        for (int focused : {0, 1}) {
+            comparePaint([&] {
+                wchar_t value[] = L"Player \u4e2d\u6587 name";
+                int scroll = 0;
+                Rect area(9, 6, 98, 18);
+                FUN_00623880(reference.get(), &area, value, 9, font, OwnerDraw::PrimaryTextColor,
+                    &scroll, focused, password, 0, 0);
+            }, focused != 0);
+        }
+    }
+    GameInFocus = previousFocus;
+    Check(layer.Remove(volume) && !layer.Has_Items(), "remove menu paint");
+    std::printf("PASS text and edit software comparison, GAME.FNT Chinese indices %u %u\n",
+        f.SymbolTable[0x4e2d], f.SymbolTable[0x6587]);
     BitText::Instance = nullptr;
     std::puts("PASS original settings resources and software renderer, 26 track states");
 }

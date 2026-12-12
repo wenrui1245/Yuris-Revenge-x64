@@ -565,6 +565,43 @@ bool CheckLayeredPart(ID3D11Device& device, ID3D11DeviceContext& context)
     return replay == expected && view && Compare(device, context, *view, {&expected, 1});
 }
 
+bool CheckBufferedDepth(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    using namespace YR::Display;
+    // Lane 511 writes x=21 at depth 180. Lane 512 (next dispatch) writes
+    // x=20 and unconditionally lowers x=21 to 90. The final layer can now
+    // replace x=21 at depth 120. An independent max at each pixel would fail.
+    Fixture model{3, 255, 3, false, false};
+    model.input.origin = FixedXY(22 << 8, (70 << 8) + 255);
+    model.input.stepX = FixedXY(0xff00, 0);
+    model.input.stepY = model.input.stepZ = 0;
+    model.AddColumn(511, {0, 1, 11, 0, 1});
+    model.AddColumn(512, {0, 1, 22, 0, 1});
+    auto first = model.View();
+    first.depth = {14u << 8, 166u << 8, 0, 0, true};
+    VoxelProjectionPart part{first, 0, 0, 256, 256, 0, 0};
+    auto second = VoxelLayerTransform::From(first);
+    second.depth.origin = 120u << 8;
+    second.depth.stepX = 0;
+    second.stepX = 0;
+    second.reverse = true;
+    second.origin = FixedXY(21 << 8, (70 << 8) + 255);
+    second.startIndex = 2;
+    second.strideX = -1;
+    part.extra.count = 1;
+    part.extra.data[0] = second;
+    VoxelProjectionInput input{};
+    input.parts = {&part, 1};
+    Output expected{}, replay;
+    expected[70 * 256 + 20] = expected[70 * 256 + 21] = expected[70 * 256 + 22] = 22;
+    Replay_Voxel_Projection(input, replay);
+    Dx11VoxelRaster raster;
+    auto* view = raster.Project(device, context, {&input, 1});
+    if (expected != replay || !view || !Compare(device, context, *view, {&expected, 1})) return false;
+    part.extra.data[0].depth.enabled = false;
+    return !Is_Valid_Voxel_Projection(input);
+}
+
 bool CheckShadows(ID3D11Device& device, ID3D11DeviceContext& context)
 {
     using namespace YR::Display;
@@ -705,6 +742,10 @@ int main(int argc, char** argv)
     }
     if (!CheckProjection(*device.Get(), *context.Get())) return 1;
     if (!CheckModelReuse(*device.Get(), *context.Get(), type)) return 1;
+    if (!CheckBufferedDepth(*device.Get(), *context.Get())) {
+        std::fputs("Buffered neighbor write, dispatch or layer order mismatch\n", stderr);
+        return 1;
+    }
     if (!CheckShadows(*device.Get(), *context.Get())) {
         std::fputs("Voxel contour, cached shadow or detached shadow mismatch\n", stderr);
         return 1;

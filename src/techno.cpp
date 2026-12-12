@@ -7252,7 +7252,7 @@ void TechnoClass::Draw_Voxel(VoxelDataStruct const & voxeldata, int frame, int k
 		&& (!entry || pose)
 		&& LogicalSurface && LogicalSurface == CompositeSurface
 		&& negflags == SHAPE_NORMAL
-		&& !Techno_Type_Class()->UseBuffer && !VoxelDrawSystem::EnableZBuffer;
+		&& !VoxelDrawSystem::EnableZBuffer;
 	if (YR::Display::SpriteBatchScope sprites(directWorldVoxel ? LogicalSurface : nullptr);
 		directWorldVoxel && YR::Display::Is_Sprite_Capture_Active(LogicalSurface)
 		&& YR::Display::Try_Queue_World_Voxel(*this, *LogicalSurface, voxeldata, frame, matrix,
@@ -7310,9 +7310,8 @@ void TechnoClass::Draw_Voxel(VoxelDataStruct const & voxeldata, int frame, int k
 			}
 #if defined(YR_X64_DX11)
 			if (added && data && (worldVoxel || (RTTI == RTTI_UNIT && static_cast<const UnitClass*>(this)->TerrainPalette))
-				&& !Techno_Type_Class()->UseBuffer
 				&& voxeldata.VoxLib->Get_Layer_Count() <= YR::Display::VoxelExtraLayers::Max + 1) {
-				YR::Display::UnitVoxelPoses.Remember(*data, *voxeldata.VoxLib, region);
+				YR::Display::UnitVoxelPoses.Remember(*data, *voxeldata.VoxLib, region, Techno_Type_Class()->UseBuffer);
 			}
 #endif
 		}

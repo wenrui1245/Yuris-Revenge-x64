@@ -283,6 +283,7 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
     if (batch.pending.size() != (withShadow ? 2 : 1) || !batch.pending.front().voxel
         || batch.pending.front().command.mode != mode
         || batch.pending.front().voxel->projection.parts.size() != partsExpected
+        || batch.pending.front().voxel->projection.parts.front().layer.depth.enabled != bool(unit.Class->UseBuffer)
         || batch.pending.front().voxel->projection.parts.front().extra.count + 1 != bodyLayers
         || batch.pending.front().voxel->layerCount != bodyLayers + partsExpected - 1
         || (withShadow && batch.pending.back().command.mode != SceneRasterMode::ShadowSprite)) {
@@ -563,6 +564,8 @@ bool Check_World_Model(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
             || queued.rawSize != model.VoxLib->Get_Data_Size()
             || projection.parts.size() != unsigned(layers > 1)
             || (layers > 1 && projection.parts.front().extra.count + 1 != layers)) return false;
+        const auto& firstLayer = layers > 1 ? projection.parts.front().layer : projection;
+        if (firstLayer.depth.enabled != bool(object.Techno_Type_Class()->UseBuffer)) return false;
         const auto& cmd = batch.pending.front().command;
         if (hot) {
             for (int y = 0; y < cmd.height; ++y) {
@@ -584,6 +587,17 @@ bool Check_World_Model(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
             aircraft ? "aircraft" : "building", layers, batch.pending.size());
         return false;
     }
+    const_cast<TechnoTypeClass*>(object.Techno_Type_Class())->UseBuffer = true;
+    VoxelDrawSystem::Clear_Z_Buffer();
+    if (!check(-1, Start::Cold, {44, 38}, Area, 1200, 0x0401)
+        || !check(0, Start::Direct, {45, 37}, Area, 950, 0)
+        || !check(0, Start::Recovery, {71, 57}, {3, 6, 75, 62}, 1200, 0x0821)
+        || !check(0, Start::Rle, {45, 37}, Area, 950, 0)) {
+        std::fputs("UseBuffer world model mismatch\n", stderr);
+        return false;
+    }
+    const_cast<TechnoTypeClass*>(object.Techno_Type_Class())->UseBuffer = false;
+    VoxelDrawSystem::Clear_Z_Buffer();
     object.BeingWarpedOut = true;
     if (!aircraft) static_cast<BuildingClass&>(object).Class->DoubleThick = true;
     if (!check(0, Start::Cold, {44, 38}, Area, 1200, 0x0210)
@@ -766,6 +780,21 @@ int main(int argc, char** argv)
     unit.SinkingYOffset = 0;
     std::printf("PASS %s: first sinking offset, clipped waterline, RGB565/Z and replays.\n", argv[1]);
     UseVoxelCache = true;
+    type.UseBuffer = true;
+    VoxelDrawSystem::Clear_Z_Buffer();
+    Pixels buffered;
+    UseVoxelCache = false;
+    if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, buffered)
+        || buffered == unshadowed || VoxelDrawSystem::EnableZBuffer) return 1;
+    UseVoxelCache = true;
+    if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_S << 8), {13, 37},
+            Rect(3, 4, 80, 64), buffered, false, nullptr, nullptr, Bands::Normal, CacheStart::Cold)
+        || !Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_S << 8), {43, 38}, Area, buffered)
+        || VoxelDrawSystem::EnableZBuffer) return 1;
+    type.UseBuffer = false;
+    VoxelDrawSystem::Clear_Z_Buffer();
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    std::puts("PASS UseBuffer three-part vehicle, direct, clipped, cold, hot and both replays.");
     const auto effect = [&](SceneRasterMode mode, CacheStart start) {
         Pixels result;
         if (Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area,

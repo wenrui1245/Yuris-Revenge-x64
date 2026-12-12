@@ -17,6 +17,11 @@ namespace YR::Display {
 struct VoxelProjectionPart;
 struct VoxelShadowProjection;
 
+struct VoxelDepthTransform {
+    std::uint16_t origin{}, stepX{}, stepY{}, stepZ{};
+    bool enabled{};
+};
+
 struct VoxelProjectionInput {
     std::span<const std::uint8_t> bytes;
     std::span<const std::uint8_t> normalShades;
@@ -36,6 +41,7 @@ struct VoxelProjectionInput {
     int groundRows{};
     int groundZAdjust{};
     std::shared_ptr<const VoxelShadowProjection> shadow{};
+    VoxelDepthTransform depth{};
 };
 
 // A first shadow owns its original mask inputs, including the pose that
@@ -57,18 +63,21 @@ struct VoxelLayerTransform {
     std::uint32_t xCount, yCount, zCount;
     std::int32_t startIndex, strideX, strideY;
     bool reverse;
+    VoxelDepthTransform depth{};
 
     static VoxelLayerTransform From(const VoxelProjectionInput& layer)
     {
         return {layer.startTable, layer.endTable, layer.columnData, layer.origin, layer.stepX, layer.stepY,
             layer.stepZ, layer.xCount, layer.yCount, layer.zCount, layer.startIndex, layer.strideX,
-            layer.strideY, layer.reverse};
+            layer.strideY, layer.reverse, layer.depth};
     }
 
     VoxelProjectionInput View(const VoxelProjectionInput& first) const
     {
-        return {first.bytes, first.normalShades, first.palette, startTable, endTable, columnData,
+        VoxelProjectionInput layer{first.bytes, first.normalShades, first.palette, startTable, endTable, columnData,
             origin, stepX, stepY, stepZ, xCount, yCount, zCount, startIndex, strideX, strideY, reverse, first.lighting};
+        layer.depth = depth;
+        return layer;
     }
 };
 

@@ -41,10 +41,10 @@ inline bool Begin_Voxel_Part(VoxelLibrary& voxel, const MotionLibrary& motion, i
 }
 
 inline bool Prepare_Unit_Voxel_Part(const VoxelLibrary& model, VoxelProjectionInput& layer,
-    VoxelExtraLayers& extra, SurfaceRegion& region)
+    VoxelExtraLayers& extra, SurfaceRegion& region, bool useDepth)
 {
     const auto count = model.Get_Layer_Count();
-    if (count == 1) {
+    if (count == 1 && !useDepth) {
         return VoxelRenderData[0].VoxLib == &model && VoxelDrawSystem::Prepare_Dx11_Projection(layer, region);
     }
     if (!count || count > VoxelExtraLayers::Max + 1
@@ -68,11 +68,15 @@ inline bool Prepare_Unit_Voxel_Part(const VoxelLibrary& model, VoxelProjectionIn
     }
     // Independent single-layer crops would round the transforms differently.
     Vector3 center = 0.5f * (MaxVoxelBounds + MinVoxelBounds);
-    if (!order[0]->VoxLib->Prepare_Dx11_Projection(*order[0], center, layer)) return false;
+    const auto prepare = [&](unsigned i, VoxelProjectionInput& out) {
+        auto& draw = *order[useDepth ? count - 1 - i : i];
+        return draw.VoxLib->Prepare_Dx11_Projection(draw, center, out, useDepth);
+    };
+    if (!prepare(0, layer)) return false;
     std::array<VoxelLayerTransform, VoxelExtraLayers::Max> transforms;
     for (unsigned i = 1; i < count; ++i) {
         VoxelProjectionInput next{};
-        if (!order[i]->VoxLib->Prepare_Dx11_Projection(*order[i], center, next)
+        if (!prepare(i, next)
             || !Is_Valid_Voxel_Projection(next)) return false;
         transforms[i - 1] = VoxelLayerTransform::From(next);
     }
@@ -89,13 +93,13 @@ inline bool Prepare_Unit_Voxel_Part(const VoxelLibrary& model, VoxelProjectionIn
 // placeholder in a legacy index: its readers require actual RLE pixels.
 class UnitVoxelPoseCache {
 public:
-    void Remember(const StaticBufferClass::Entry& entry, const VoxelLibrary& model, const SurfaceRegion& rendered)
+    void Remember(const StaticBufferClass::Entry& entry, const VoxelLibrary& model, const SurfaceRegion& rendered, bool useDepth)
     {
         if (!Available(&entry, -1, model)) return;
         VoxelProjectionInput layer{};
         VoxelExtraLayers extra{};
         SurfaceRegion region;
-        if (!Prepare_Unit_Voxel_Part(model, layer, extra, region)
+        if (!Prepare_Unit_Voxel_Part(model, layer, extra, region, useDepth)
             || region.Point != rendered.Point || region.Bounds != rendered.Bounds
             || !Is_Valid_Voxel_Projection(layer)) return;
         Store(&entry, -1, model, layer, extra, region);
@@ -248,7 +252,7 @@ void Invalidate_Unit_Voxel_Model(const VoxelLibrary& model);
 
 class UnitVoxelProjection {
 public:
-    UnitVoxelProjection() = default;
+    explicit UnitVoxelProjection(bool depth) : useDepth(depth) {}
     UnitVoxelProjection(const UnitVoxelProjection&) = delete;
     UnitVoxelProjection& operator=(const UnitVoxelProjection&) = delete;
 
@@ -269,7 +273,7 @@ public:
         VoxelProjectionInput layer{};
         VoxelExtraLayers extra{};
         SurfaceRegion region;
-        if (count == parts.size() || !Prepare_Unit_Voxel_Part(voxel, layer, extra, region)) return false;
+        if (count == parts.size() || !Prepare_Unit_Voxel_Part(voxel, layer, extra, region, useDepth)) return false;
         if (layer.lighting) {
             if (matrix) {
                 VoxelDrawSystem::Precalculate_Light(&voxel, 0, 0, *matrix, VoxelCameraMatrix, VoxelLightSource, 3.0f);
@@ -311,6 +315,7 @@ private:
     std::array<std::array<std::uint8_t, 256>, Dx11VoxelRaster::MaxParts> normalShades;
     unsigned count = 0;
     Rect bounds = RECT_NONE;
+    bool useDepth;
 };
 
 } // namespace YR::Display

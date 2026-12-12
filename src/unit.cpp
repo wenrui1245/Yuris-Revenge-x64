@@ -2278,7 +2278,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	const bool useCachedParts = key != -1 && !Class->DisableVoxelCache;
 	const bool canCapture = old_surface && old_surface == CompositeSurface
 		&& YR::Display::Is_Sprite_Capture_Active(old_surface)
-		&& !Class->UseBuffer && !VoxelDrawSystem::EnableZBuffer && Visual_Character() != VISUAL_HIDDEN;
+		&& !VoxelDrawSystem::EnableZBuffer && Visual_Character() != VISUAL_HIDDEN;
 	unsigned partFlags = 0;
 	if (canCapture) {
 		if (IsBeingWarpedOut() || IsWarpingIn()) partFlags |= SHAPE_TRANSLUCENT50;
@@ -2307,7 +2307,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		const StaticBufferClass::Entry* entry;
 	};
 	std::array<PartDraw, YR::Display::Dx11VoxelRaster::MaxParts> parts;
-	YR::Display::UnitVoxelProjection projection;
+	YR::Display::UnitVoxelProjection projection(Class->UseBuffer);
 	const Point2D anchor = canProject ? Point2D(Locomotion->Draw_Point()) + drawpoint : drawpoint;
 	unsigned partCount = 0;
 	bool cachedMatrices = false;

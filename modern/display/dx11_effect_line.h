@@ -8,7 +8,8 @@ namespace YR::Display {
 
 constexpr bool Is_Depth_Line(SceneRasterMode mode)
 {
-    return mode == SceneRasterMode::DepthGlowLine || mode == SceneRasterMode::DepthShadedLine;
+    return mode == SceneRasterMode::DepthGlowLine || mode == SceneRasterMode::DepthShadedLine ||
+        mode == SceneRasterMode::DepthAntialiasLine;
 }
 
 // One row per line stores (dx, |dy|, dz, steps) in firstColumn, pixelCount,
@@ -21,6 +22,18 @@ inline unsigned Line_Level(unsigned step, unsigned delta, unsigned steps)
 
 inline bool Valid_Depth_Line(const SpriteRasterCommand& c, const SpriteRasterRow& row)
 {
+    if (c.mode == SceneRasterMode::DepthAntialiasLine) {
+        // AA owns both samples. shadeOffset contains the IEEE intensity,
+        // paletteOffset holds direction and the three enabled channels.
+        const bool steep = row.firstColumn <= row.pixelCount;
+        return c.voxelSlot == SpriteRasterCommand::NoVoxel && c.paletteOffset <= 15 &&
+            c.shadeOffset <= 0x3f800000u && unsigned(c.baseZ) <= 65535 && c.tint <= 0xffffff &&
+            !row.rleOffset && !row.rleSize && row.baseZ >= -65535 && row.baseZ <= 65535 &&
+            row.firstColumn == unsigned(c.width - 1 - int(steep)) &&
+            row.pixelCount == unsigned(c.height - 1 - int(!steep)) &&
+            c.width >= 2 && c.height >= 2 && row.leadSkip > 0 &&
+            unsigned(row.leadSkip) == (std::max)(row.firstColumn, row.pixelCount);
+    }
     const unsigned d = row.leadSkip, first = c.shadeOffset & 65535u, past = c.shadeOffset >> 16;
     if (c.voxelSlot != SpriteRasterCommand::NoVoxel || c.paletteOffset > 1 || unsigned(c.baseZ) > 65535u ||
         row.rleOffset || row.rleSize || d > 65535 || first >= past || past > d ||

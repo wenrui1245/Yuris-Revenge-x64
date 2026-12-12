@@ -49,4 +49,58 @@ void DrawDepthLine(Command c, uint row, uint firstX, uint end, uint scanline) {
         colorDepth[offset] = (c.depthWrite ? z << 16 : packed & 0xffff0000u) | color;
     }
 }
+int AntialiasGradient(int k) {
+    const int t = k - 128;
+    return 128 + ((t * t * t) >> 14);
+}
+
+uint AntialiasColor(uint before, Command c, int cov, uint weight) {
+    // Truncate double(weight)*float(intensity) exactly without shader doubles.
+    // The 24-bit mantissa times 256 fits in uint, smaller exponents yield zero.
+    const uint exponent = c.shadeOffset >> 23;
+    const uint mantissa = (c.shadeOffset & 0x7fffffu) | 0x800000u;
+    const int k = exponent < 119u ? 0 : int((weight * mantissa) >> (150u - exponent));
+    const int3 ink = int3((c.tint >> 16) & 255u, (c.tint >> 8) & 255u, c.tint & 255u);
+    const int3 back = ExpandLine565(before);
+    const int3 result = min(255, (cov * (ink * AntialiasGradient(k) + back * AntialiasGradient(256 - k))) >> 15);
+    return PackLine565((c.paletteOffset & uint3(8, 4, 2)) != 0u ? result : back);
+}
+
+// No raster thread may read its neighbor while the neighbor is drawing.
+// This ordered pass assigns each disjoint pair to one lane. In the legacy
+// shallow Z-major case color advances twice while Z advances once, so one
+// lane preserves the overlapping packed color/Z sequence for that line.
+[numthreads(64, 1, 1)]
+void RasterAntialias(uint3 thread : SV_DispatchThreadID) {
+    const Command c = commands[commandBegin];
+    const Row s = rows[c.firstRow];
+    const uint d = uint(s.leadSkip), dz = uint(abs(s.baseZ));
+    const bool steep = s.firstColumn <= s.pixelCount, up = (c.paletteOffset & 1u) != 0u;
+    const bool doubled = !steep && dz > d;
+    if (thread.x >= d || (doubled && thread.x != 0u)) return;
+    const uint grad = (min(s.firstColumn, s.pixelCount) << 8) / d;
+    const uint past = doubled ? (d + 1u) / 2u : thread.x + 1u;
+    for (uint i = thread.x; i < past; ++i) {
+        const uint t = i * grad, minor = t ? (t - 1u) >> 8 : 0u;
+        const uint x = steep ? minor : i, y = steep ? i : minor;
+        const uint row = up ? uint(c.height) - 1u - y : y;
+        const uint origin = (uint(c.y) + row) * width + uint(c.x);
+        const uint offset = origin + x;
+        const uint delta = (i * min(dz, d) + ((d - 1u) >> 1)) / d;
+        const uint z = (uint(c.baseZ) + (up ? y : -y) + (s.baseZ < 0 ? -delta : delta)) & 65535u;
+        if (z >= (colorDepth[offset] >> 16)) continue;
+        const int cov = int(SceneAlpha(offset));
+        if (!cov) continue;
+        const uint primary = doubled ? origin + 2u * i : offset;
+        const uint neighbor = primary + (steep ? 1u : up ? -width : width);
+        const uint a = colorDepth[primary], b = colorDepth[neighbor];
+        const uint w = t - (minor << 8);
+        const uint ca = AntialiasColor(steep ? a : b, c, cov, 256u - w);
+        const uint cb = AntialiasColor(steep ? b : a, c, cov, w);
+        const bool write = c.depthWrite != 0u;
+        colorDepth[primary] = ((write && primary == offset) ? z << 16 : a & 0xffff0000u) | ca;
+        colorDepth[neighbor] = (b & 0xffff0000u) | cb;
+        if (write && primary != offset) colorDepth[offset] = (z << 16) | (colorDepth[offset] & 65535u);
+    }
+}
 )"

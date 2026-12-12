@@ -1623,6 +1623,10 @@ bool DSurface::Draw_Depth_Antialiased_Line(Rect const & cliprect, Point2D const 
 		}
 
 #if defined(YR_X64_DX11)
+		if ((!LockCount || (LockCount == 1 && YR::Display::PrimitiveBatchScope::Covers(this))) &&
+			YR::Display::Try_Queue_Depth_Line(*this, start, end, clip.Y, alpha_start, alpha_end, write_depth,
+				YR::Display::SceneRasterMode::DepthAntialiasLine, (red << 16) | (green << 8) | blue,
+				(unsigned(blend_red) << 2) | (unsigned(blend_green) << 1) | unsigned(blend_blue), intensity)) return true;
 		const Rect affected = Effect_Line_Bounds(start, end, true);
 		YR::Display::SpriteAccessScope access(this, affected);
 #endif

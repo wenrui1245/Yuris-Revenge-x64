@@ -40,6 +40,7 @@ enum class SceneRasterMode : unsigned {
     Warp25Unlit = 18,
     Warp50Unlit = 19,
     Warp75Unlit = 20,
+    DepthAntialiasLine = 0x304,
     DepthShadedLine = 0x303,
     DepthGlowLine = 0x302,
     MidpointEllipse = 0x301, // One clipped quadrant block. Relative center in baseZ/shadeOffset.

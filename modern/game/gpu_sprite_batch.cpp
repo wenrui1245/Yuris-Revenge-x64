@@ -2241,7 +2241,8 @@ bool Try_Queue_Masked_Line(Surface& dest, const Point2D& start, const Point2D& e
 }
 
 bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& end, int clipY,
-    int startDepth, int endDepth, bool writeDepth, SceneRasterMode mode, unsigned tint)
+    int startDepth, int endDepth, bool writeDepth, SceneRasterMode mode, unsigned tint,
+    unsigned channels, float intensity)
 {
     if (!Is_Depth_Line(mode) || !Can_Queue_Primitive(&dest) || start.X > end.X ||
         DSurface::RedLeft != 3 || DSurface::RedRight != 11 || DSurface::GreenLeft != 2 ||
@@ -2251,14 +2252,23 @@ bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& en
     const bool up = end.Y < start.Y;
     const auto& zb = DepthBuffer->Get_Bounds();
     const auto& ab = AlphaBuffer->Get_Bounds();
-    const Rect bounds(start.X, up ? end.Y : start.Y, dx + 1, dy + 1);
+    const bool aa = mode == SceneRasterMode::DepthAntialiasLine;
+    Rect bounds(start.X, up ? end.Y : start.Y, dx + 1, dy + 1);
+    if (aa) {
+        if (ab.X || (!dx && !dy) || channels > 7 || !(intensity >= 0.0f && intensity <= 1.0f)) return false;
+        if (dx <= dy) ++bounds.Width;
+        else {
+            ++bounds.Height;
+            if (up) --bounds.Y;
+        }
+    }
     if (!Contains(dest.Get_Rect(), bounds) || !Contains({0, zb.Y, zb.Width, zb.Height}, bounds) ||
         !Contains({0, ab.Y, ab.Width, ab.Height}, bounds) || zb.Width != DepthBuffer->Get_Buffer_Width() ||
         ab.Width != AlphaBuffer->Get_Buffer_Width() ||
         (mode != SceneRasterMode::DepthGlowLine && ab.Width != zb.Width) || std::abs(1LL * endDepth - startDepth) > 65535) return false;
     const int dz = endDepth - startDepth;
     const unsigned length = (std::max)(dx, dy);
-    const unsigned steps = (std::max)(length, unsigned(std::abs(dz)));
+    const unsigned steps = aa ? length : (std::max)(length, unsigned(std::abs(dz)));
     if (!steps) return true;
     if (steps > 65535) return false;
     const int z0 = static_cast<unsigned short>(unsigned(startDepth) + DepthBuffer->Get_Scroll() +
@@ -2275,6 +2285,14 @@ bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& en
     const auto pendingBefore = batch.pending.size();
     try {
         batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth, dz, int(steps), unsigned(dx), unsigned(dy)});
+        if (aa) {
+            const SpriteRasterCommand c{bounds.X, bounds.Y, bounds.Width, bounds.Height, append.firstRow,
+                intensity == 0 ? 0 : std::bit_cast<unsigned>(intensity), (channels << 1) | unsigned(up),
+                z0, tint, mode, unsigned(writeDepth)};
+            batch.pending.push_back({c, &dest, nullptr, 0, depth, zb.Width, alpha, ab.Width});
+            append.committed = true;
+            return true;
+        }
         // One command per <=32 spatial steps keeps the existing local bins and
         // partial replay bounded even when several Z steps share one pixel.
         const unsigned block = length <= 32 ? steps : 32 * steps / length;

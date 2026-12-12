@@ -549,6 +549,23 @@ bool Check_Shaded(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& 
     });
 }
 
+bool Check_Antialias(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& target, Surface& visible)
+{
+    RGBClass ink(253, 190, 67), blue(15, 90, 255);
+    return Compare_Depth_Lines(device, context, target, visible, SceneRasterMode::DepthAntialiasLine, [&] {
+        const Rect clip(7, 6, 240, 125);
+        return !target.Draw_Depth_Antialiased_Line(Area, {3, 3}, {3, 3}, ink, 0, 0, true, true, true, true, 0.5f)
+            && target.Draw_Depth_Antialiased_Line(Area, {7, 2}, {260, 129}, ink, 0, 57, true, true, true, true, 0.7f)
+            && target.Draw_Depth_Antialiased_Line(clip, {258, 10}, {-8, 119}, blue, -17, 23, false, true, false, true, 0.625f)
+            && target.Draw_Depth_Antialiased_Line(Area, {3, 115}, {254, 15}, blue, 45, -410, true, false, true, true, 0.1f)
+            && target.Draw_Depth_Antialiased_Line(Area, {39, 3}, {41, 140}, ink, -202, 23, false, true, false, false, 0.85f)
+            && target.Draw_Depth_Antialiased_Line(Area, {14, 130}, {89, 10}, ink, -10, 35, true, true, false, true, 1.0f)
+            && target.Draw_Depth_Antialiased_Line(Area, {15, 9}, {136, 130}, blue, 30, 42, true, true, true, true, 0.45f)
+            && target.Draw_Depth_Antialiased_Line(Area, {72, 9}, {72, 128}, ink, -38, -38, false, true, true, true, 0.5f)
+            && target.Draw_Depth_Antialiased_Line(Area, {2, 69}, {230, 69}, ink, -56, -88, false, false, false, false, 0.0f);
+    });
+}
+
 bool Check_Ellipses(Surface& target, Surface& reference)
 {
     Pixels expected, actual;
@@ -707,7 +724,8 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
         Check_Local_Blit(*target) && Check_Replay_Selection(*target, *visible) &&
         Compare_Masked(device, context, *target, *visible) &&
         Check_Effects(*target) && Check_Glow(device, context, *target, *visible) &&
-        Check_Shaded(device, context, *target, *visible) && Check_Panned_Alpha(*target) && Check_Masked_Copies(*target, *reference) &&
+        Check_Shaded(device, context, *target, *visible) && Check_Antialias(device, context, *target, *visible) &&
+        Check_Panned_Alpha(*target) && Check_Masked_Copies(*target, *reference) &&
         Sweep(*target, *reference) && Check_Ellipses(*target, *reference);
     batch.frameActive = false;
     Clear_Batch();

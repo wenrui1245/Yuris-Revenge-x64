@@ -807,7 +807,7 @@ ProjectionRange NextProjections(std::span<const VoxelProjectionInput> inputs, UI
 struct ScenePass {
     UINT command;
     RECT precedingCoverage;
-    ProjectionRange projections{}; // Empty for a warp snapshot.
+    ProjectionRange projections{}; // Empty for snapshot and antialias passes.
 };
 
 RECT CommandRect(const SpriteRasterCommand& command)
@@ -822,6 +822,8 @@ bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& b
     const auto down = RoundUpGroups(input.height, GroupHeight);
     bins.assign(static_cast<std::size_t>(across) * down, {});
     auto visit = [&](const SpriteRasterCommand& command, auto apply) {
+        // AA has its own ordered dispatch and needs no rectangular bin entries.
+        if (command.mode == SceneRasterMode::DepthAntialiasLine) return;
         const auto x = static_cast<unsigned>(command.x) / PixelsPerThread;
         const auto y = static_cast<unsigned>(command.y) / GroupHeight;
         const auto right = static_cast<unsigned>(command.x + command.width - 1) / PixelsPerThread;
@@ -858,7 +860,8 @@ bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& b
             passes->push_back({i, trailingCoverage, range});
             trailingCoverage = empty;
         }
-        if (Is_Warp(command.mode) || Is_Scene_Effect(command.mode)) {
+        if (Is_Warp(command.mode) || Is_Scene_Effect(command.mode) ||
+            command.mode == SceneRasterMode::DepthAntialiasLine) {
             passes->push_back({i, trailingCoverage});
             trailingCoverage = empty;
             continue;
@@ -872,7 +875,7 @@ bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& b
     return true;
 }
 
-bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
+bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA)
 {
     if (!input.width || !input.height
         || input.width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION
@@ -929,6 +932,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
         if (depthLine) {
             if (command.mode != SceneRasterMode::DepthGlowLine && !planes.color && input.alpha.empty()) return false;
             if (!Valid_Depth_Line(command, input.rows[command.firstRow])) return false;
+            hasAA |= command.mode == SceneRasterMode::DepthAntialiasLine;
             continue;
         }
         if (ellipse) {
@@ -1064,6 +1068,7 @@ struct Dx11SpriteRaster::State {
     ComPtr<ID3D11DeviceContext1> clearContext;
     ComPtr<ID3D11ComputeShader> shader;
     ComPtr<ID3D11ComputeShader> warpShader;
+    ComPtr<ID3D11ComputeShader> antialiasShader;
     ComPtr<ID3D11UnorderedAccessView> warpOutput;
     ComPtr<ID3D11ShaderResourceView> warpInput;
     UINT warpCapacity = 0;
@@ -1288,9 +1293,10 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
     const SpriteRasterInput& input)
 {
     UINT warpPixels = 0;
+    bool hasAA = false;
     if (device.GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0
         || context.GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE
-        || !IsValid(input, warpPixels)) return nullptr;
+        || !IsValid(input, warpPixels, hasAA)) return nullptr;
 
     ComPtr<ID3D11Device> contextDevice;
     context.GetDevice(contextDevice.GetAddressOf());
@@ -1303,7 +1309,9 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
     }
     auto& batch = *state;
     const auto initial = NextProjections(input.voxels, 0);
-    const bool split = warpPixels || initial.count != input.voxels.size();
+    if (hasAA && !batch.antialiasShader &&
+        !CreateSpriteShader(device, "RasterAntialias", batch.antialiasShader.GetAddressOf())) return nullptr;
+    const bool split = hasAA || warpPixels || initial.count != input.voxels.size();
     if (!batch.EnsureInputs(input, split, initial) || !batch.EnsureWarpSnapshot(warpPixels)) return nullptr;
     if (input.radar && !batch.radar.Prepare(device, context, *input.radar)) return nullptr;
 
@@ -1334,8 +1342,10 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
 
     UploadBuffer(context, *batch.bins.buffer.Get(), 0, batch.cpuBins.data(),
         static_cast<UINT>(batch.cpuBins.size() * sizeof(CommandBin)));
-    UploadBuffer(context, *batch.binIndices.buffer.Get(), 0, batch.cpuBinIndices.data(),
-        static_cast<UINT>(batch.cpuBinIndices.size() * sizeof(unsigned)));
+    if (!batch.cpuBinIndices.empty()) {
+        UploadBuffer(context, *batch.binIndices.buffer.Get(), 0, batch.cpuBinIndices.data(),
+            static_cast<UINT>(batch.cpuBinIndices.size() * sizeof(unsigned)));
+    }
 
     BatchConstants constants{input.width, input.height,
         RoundUpGroups(input.width, PixelsPerThread), static_cast<UINT>(input.bytes.size_bytes()),
@@ -1403,6 +1413,18 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
                 context.CSSetShaderResources(7, 1, views + 7);
                 context.CSSetUnorderedAccessViews(0, 1, batch.colorDepthView.GetAddressOf(), nullptr);
                 first = i;
+                continue;
+            }
+            if (command.mode == SceneRasterMode::DepthAntialiasLine) {
+                const auto& slope = input.rows[command.firstRow];
+                const bool doubled = slope.firstColumn > slope.pixelCount &&
+                    std::abs(slope.baseZ) > slope.leadSkip;
+                constants.commandBegin = i;
+                context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
+                context.CSSetShader(batch.antialiasShader.Get(), nullptr, 0);
+                context.Dispatch(doubled ? 1u : RoundUpGroups(slope.leadSkip, 64), 1, 1);
+                context.CSSetShader(batch.shader.Get(), nullptr, 0);
+                first = i + 1;
                 continue;
             }
             // A Warp samples the scene after its predecessors. Because the

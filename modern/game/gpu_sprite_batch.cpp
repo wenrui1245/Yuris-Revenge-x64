@@ -1727,15 +1727,16 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
 {
     const Rect atlas{0, 0, Dx11VoxelRaster::Width, Dx11VoxelRaster::Height};
     constexpr std::size_t maxRawBytesPerBatch = 32 * 1024 * 1024;
+    unsigned newLayers;
     if (draw.zShape || draw.mode != SceneRasterMode::LitSprite || draw.depthWrite || draw.leadSkip ||
         draw.width != sourceBounds.Width || draw.height != sourceBounds.Height ||
         projection.groundRows < 0 || projection.groundRows > draw.height ||
-        !Contains(atlas, sourceBounds) || !Can_Queue(draw) || !Is_Valid_Voxel_Projection(projection)) return false;
+        !Contains(atlas, sourceBounds) || !Can_Queue(draw) || !Is_Valid_Voxel_Projection(projection, &newLayers)) return false;
 
     // Count only live pending draws so software materialization immediately frees capacity.
     const auto newRawBytes = OwnedVoxelProjection::Raw_Bytes(projection);
     std::size_t rawBytes = newRawBytes;
-    auto layers = projection.parts.empty() ? 1u : static_cast<unsigned>(projection.parts.size());
+    auto layers = newLayers;
     for (const auto& pending : batch.pending) {
         if (!pending.voxel) continue;
         rawBytes += pending.voxel->rawSize;
@@ -1745,7 +1746,10 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
 
     BatchAppend append;
     try {
-        auto voxel = std::make_shared<const OwnedVoxelProjection>(projection, sourceBounds, newRawBytes);
+        auto voxel = std::make_shared<OwnedVoxelProjection>(projection, sourceBounds, newRawBytes);
+        // The owned snapshot copies one blob per part. Each additional layer
+        // sharing that blob consumes a separate projection dispatch.
+        voxel->layerCount = newLayers;
         int baseZ = draw.baseZ;
         int zFraction = draw.zFraction;
         if (projection.groundRows) {

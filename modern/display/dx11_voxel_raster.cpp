@@ -89,7 +89,7 @@ void Project(uint3 dispatch : SV_DispatchThreadID) {
     uint bytesLeft = uint(last - first + 1);
     uint depthLeft = zCount;
     uint position = origin + x * stepX + y * stepY;
-    uint order = lane * zCount + 1;
+    uint order = (flags >> 8) + lane * zCount + 1;
     while (bytesLeft >= 3 && depthLeft > 0) {
         uint count = Byte(packed, cursor + (reverse ? 0u : 1u));
         uint runBytes = count * 2 + 3;
@@ -201,8 +201,16 @@ bool IsValidLayer(const VoxelProjectionInput& input)
         && input.endTable <= input.bytes.size() && tableBytes <= input.bytes.size() - input.endTable;
 }
 
-bool IsValid(const VoxelProjectionInput& input)
+unsigned LayerVolume(const VoxelProjectionInput& layer)
 {
+    return layer.xCount * layer.yCount * layer.zCount;
+}
+
+} // namespace
+
+bool Is_Valid_Voxel_Projection(const VoxelProjectionInput& input, unsigned* layers)
+{
+    if (layers) *layers = 1;
     if (input.parts.empty()) return input.indexTranslation.empty() && IsValidLayer(input);
     if (input.parts.size() > Dx11VoxelRaster::MaxParts || input.indexTranslation.size() != 256
         || input.lighting || !input.bytes.empty() || !input.normalShades.empty() || !input.palette.empty()) return false;
@@ -210,25 +218,33 @@ bool IsValid(const VoxelProjectionInput& input)
         return width && height && x < Dx11VoxelRaster::Width && y < Dx11VoxelRaster::Height
             && width <= Dx11VoxelRaster::Width - x && height <= Dx11VoxelRaster::Height - y;
     };
-    return std::ranges::all_of(input.parts, [&](const auto& part) {
-        return part.layer.parts.empty() && part.layer.indexTranslation.empty() && IsValidLayer(part.layer)
-            && fits(part.sourceX, part.sourceY, part.width, part.height)
-            && fits(part.destX, part.destY, part.width, part.height);
-    });
-}
-
-} // namespace
-
-
-bool Is_Valid_Voxel_Projection(const VoxelProjectionInput& input)
-{
-    return IsValid(input);
+    unsigned count = static_cast<unsigned>(input.parts.size());
+    for (const auto& part : input.parts) {
+        if (!part.layer.parts.empty() || !part.layer.indexTranslation.empty() || !IsValidLayer(part.layer)
+            || !fits(part.sourceX, part.sourceY, part.width, part.height)
+            || !fits(part.destX, part.destY, part.width, part.height)) return false;
+        if (part.extra.count > VoxelExtraLayers::Max) return false;
+        if (part.extra.count) {
+            // The eight low bits are the palette index, leaving 24 bits for
+            // the last-writer order across all layers in one scratch plane.
+            auto volume = LayerVolume(part.layer);
+            for (const auto& transform : part.extra.View()) {
+                const auto layer = transform.View(part.layer);
+                if (!IsValidLayer(layer)) return false;
+                volume += LayerVolume(layer);
+                if (volume > 0xffffffu) return false;
+            }
+            count += part.extra.count;
+        }
+    }
+    if (layers) *layers = count;
+    return true;
 }
 
 static void Replay_Layer(const VoxelProjectionInput& input,
-    std::span<std::uint8_t, Dx11VoxelRaster::Pixels> pixels)
+    std::span<std::uint8_t, Dx11VoxelRaster::Pixels> pixels, bool clear = true)
 {
-    std::ranges::fill(pixels, 0);
+    if (clear) std::ranges::fill(pixels, 0);
 
     const auto word = [&](unsigned offset) {
         // Column table offsets need not be four-byte aligned.
@@ -281,7 +297,7 @@ static void Replay_Layer(const VoxelProjectionInput& input,
 void Replay_Voxel_Projection(const VoxelProjectionInput& input,
     std::span<std::uint8_t, Dx11VoxelRaster::Pixels> pixels)
 {
-    if (!IsValid(input)) {
+    if (!Is_Valid_Voxel_Projection(input)) {
         std::ranges::fill(pixels, 0);
         return;
     }
@@ -294,6 +310,7 @@ void Replay_Voxel_Projection(const VoxelProjectionInput& input,
     std::array<std::uint8_t, Dx11VoxelRaster::Pixels> scratch;
     for (const auto& part : input.parts) {
         Replay_Layer(part.layer, scratch);
+        for (const auto& transform : part.extra.View()) Replay_Layer(transform.View(part.layer), scratch, false);
         for (unsigned row = 0; row < part.height; ++row) {
             const auto* source = scratch.data() + (part.sourceY + row) * Dx11VoxelRaster::Width + part.sourceX;
             auto* dest = pixels.data() + (part.destY + row) * Dx11VoxelRaster::Width + part.destX;
@@ -494,21 +511,33 @@ struct Dx11VoxelRaster::State {
         if (!model) return false;
         if (input.lighting) UpdateLighting(context, input);
         ID3D11ShaderResourceView* sources[] = {model, input.lighting ? lightingView.Get() : nullptr};
-        Constants params{input.xCount, input.yCount, input.zCount, static_cast<unsigned>(input.bytes.size()),
-            input.startTable, input.endTable, input.columnData, slot,
-            input.origin, input.stepX, input.stepY, input.stepZ,
-            input.startIndex, input.strideX, input.strideY,
-            static_cast<unsigned>(input.reverse) | (static_cast<unsigned>(input.lighting) << 1)};
-        if (part) {
-            params.flags |= 4u;
-            params.sourceX = part->sourceX;
-            params.sourceY = part->sourceY;
-            params.width = part->width;
-            params.height = part->height;
-        }
-        context.UpdateSubresource(constants.Get(), 0, nullptr, &params, 0, 0);
+        const auto dispatch = [&](const auto& layer, unsigned orderBase) {
+            Constants params{layer.xCount, layer.yCount, layer.zCount, static_cast<unsigned>(input.bytes.size()),
+                layer.startTable, layer.endTable, layer.columnData, slot,
+                layer.origin, layer.stepX, layer.stepY, layer.stepZ,
+                layer.startIndex, layer.strideX, layer.strideY,
+                (orderBase << 8) | static_cast<unsigned>(layer.reverse) | (static_cast<unsigned>(input.lighting) << 1)};
+            if (part) {
+                params.flags |= 4u;
+                params.sourceX = part->sourceX;
+                params.sourceY = part->sourceY;
+                params.width = part->width;
+                params.height = part->height;
+            }
+            context.UpdateSubresource(constants.Get(), 0, nullptr, &params, 0, 0);
+            context.Dispatch((layer.xCount * layer.yCount + 63u) / 64u, 1, 1);
+        };
         context.CSSetShaderResources(0, 2, sources);
-        context.Dispatch((input.xCount * input.yCount + 63u) / 64u, 1, 1);
+        dispatch(input, 0);
+        // Keep the same model, lighting, crop and target bound. Index zero
+        // overwrites within a part, becoming transparent only at Compose.
+        if (part && part->extra.count) {
+            auto order = LayerVolume(input);
+            for (const auto& layer : part->extra.View()) {
+                dispatch(layer, order);
+                order += layer.xCount * layer.yCount * layer.zCount;
+            }
+        }
         ID3D11ShaderResourceView* noSources[2]{};
         context.CSSetShaderResources(0, 2, noSources);
         return true;
@@ -578,8 +607,9 @@ ID3D11ShaderResourceView* Dx11VoxelRaster::Project(ID3D11Device& device,
 {
     unsigned layers = 0;
     const auto valid = [&](const VoxelProjectionInput& input) {
-        if (!IsValid(input)) return false;
-        layers += input.parts.empty() ? 1u : static_cast<unsigned>(input.parts.size());
+        unsigned count;
+        if (!Is_Valid_Voxel_Projection(input, &count)) return false;
+        layers += count;
         return layers <= MaxLayers;
     };
     if (device.GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0

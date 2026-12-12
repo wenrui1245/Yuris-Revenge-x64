@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Off-screen test using a local installation's Rhino and Grizzly VXL, HVA and VPL data.
+// Off-screen test using the local installation's vehicle VXL, HVA and VPL data.
 #define INCLUDE_COM
 #include "always.h"
 #include "geometry.h"
@@ -92,7 +92,10 @@ bool Load_Part(VoxelDataStruct& part, const char* vxl, const char* hva)
     }
     part.VoxLib = new VoxelLibrary(model, 0);
     part.MotLib = new MotionLibrary(motion);
-    return !part.VoxLib->Load_Failed() && !part.MotLib->Load_Failed();
+    if (part.VoxLib->Load_Failed() || part.MotLib->Load_Failed() || !part.VoxLib->Get_Layer_Count()) return false;
+    // Use the same HVA translation units as ObjectTypeClass's VXL loader.
+    part.MotLib->Scale(part.VoxLib->Get_Layer_Info(0, 0).Scale);
+    return true;
 }
 
 bool Read(Surface& surface, Pixels& result)
@@ -112,7 +115,7 @@ bool Read(Surface& surface, Pixels& result)
 bool Compare_GPU(ID3D11Device& device, ID3D11DeviceContext& context,
     Dx11SpriteRaster& raster, Surface& surface, const Pixels& expected)
 {
-    std::array<VoxelProjectionInput, 4> projections;
+    std::array<VoxelProjectionInput, Dx11VoxelRaster::MaxLayers> projections;
     if (published.voxels.size() > projections.size()) return false;
     std::ranges::transform(published.voxels, projections.begin(), [](const auto& v) { return v->projection; });
     SpriteLockScope lock(&surface);
@@ -149,6 +152,7 @@ bool Compare_GPU(ID3D11Device& device, ID3D11DeviceContext& context,
 }
 
 enum class Bands { Normal, Both, Ground, Vertical };
+enum class CacheStart { Current, Cold, AuxiliaryMiss, ShadowMiss };
 
 bool Check_Bands(const Vehicle& unit, Bands bands)
 {
@@ -176,10 +180,38 @@ bool Check_Bands(const Vehicle& unit, Bands bands)
     return true;
 }
 
+bool Check_Submission(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
+    const Pixels& blank, const Pixels& expected, unsigned draws)
+{
+    // The draw must own both the shared VPL and the mutable normals of each part.
+    std::array<std::uint8_t, sizeof(VoxelPaletteTranslateTable)> vpl;
+    std::memcpy(vpl.data(), VoxelPaletteTranslateTable, vpl.size());
+    std::memset(VoxelPaletteTranslateTable, 0, vpl.size());
+    bool copied = false;
+    Pixels actual;
+    {
+        SpriteLockScope inspect(LogicalSurface);
+        if (Read(*LogicalSurface, actual) && blank == actual) {
+            SpriteCopyScope copy(VisibleSurface, Area, LogicalSurface, Area);
+            copied = VisibleSurface->Blit_From(Area, *LogicalSurface, Area);
+            if (copied) copy.Commit();
+        }
+    }
+    const bool gpu = copied && published.voxels.size() == draws
+        && Compare_GPU(device, context, raster, *VisibleSurface, expected);
+    const bool publishedReplay = gpu && Read(*VisibleSurface, actual) && expected == actual;
+    Flush_Sprite_Batch();
+    const bool pendingReplay = Read(*LogicalSurface, actual) && expected == actual;
+    std::memcpy(VoxelPaletteTranslateTable, vpl.data(), vpl.size());
+    batch.frameActive = false;
+    Clear_Batch();
+    return gpu && publishedReplay && pendingReplay;
+}
+
 bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
     Vehicle& unit, DirType facing, const Point2D& point, const Rect& clip, Pixels& expected, bool withShadow = false,
     const DirType* hotBarrelPitch = nullptr, BarrelPixels* barrelPixels = nullptr, Bands bands = Bands::Normal,
-    bool cold = false)
+    CacheStart start = CacheStart::Current)
 {
     unit.SecondaryFacing.Set(facing);
     const auto draw = [&] { unit.Unit_Draw_Voxel(point, clip, 1200, 0); };
@@ -197,7 +229,15 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
     };
 
     batch.frameActive = false;
-    if (cold) ObjectTypeClass::Clear_Voxel_Indexes();
+    const auto prepare = [&] {
+        if (start == CacheStart::Cold) ObjectTypeClass::Clear_Voxel_Indexes();
+        if (start == CacheStart::AuxiliaryMiss) {
+            unit.Class->AuxVoxelIndex.Clear();
+            unit.Class->AuxVoxel2Index.Clear();
+        }
+        if (start == CacheStart::ShadowMiss) unit.Class->ShadowVoxelIndex.Clear();
+    };
+    prepare();
     if (hotBarrelPitch && unit.Class->ShadowVoxelIndex.Count() == 0) {
         fill();
         draw();
@@ -216,27 +256,32 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
         firstBarrelTransform = Projection_Transform(pose->layer);
     }
     fill();
-    Pixels blank, actual;
+    Pixels blank;
     if (!Read(*LogicalSurface, blank)) return false;
     draw();
     if (!Read(*LogicalSurface, expected) || blank == expected) return false;
 
     // The CPU reference must not supply the GPU run's first-use entries.
-    if (cold) ObjectTypeClass::Clear_Voxel_Indexes();
+    prepare();
     fill();
     batch.frameActive = true;
     {
         SpriteBatchScope sprites(LogicalSurface);
         draw();
     }
+    const auto partsExpected = unit.Class->IsTurretEquipped ? 3u : 1u;
+    const auto bodyLayers = unit.Class->Voxel.VoxLib->Get_Layer_Count();
     if (batch.pending.size() != (withShadow ? 2 : 1) || !batch.pending.front().voxel
-        || batch.pending.front().voxel->projection.parts.size() != 3
+        || batch.pending.front().voxel->projection.parts.size() != partsExpected
+        || batch.pending.front().voxel->projection.parts.front().extra.count + 1 != bodyLayers
+        || batch.pending.front().voxel->layerCount != bodyLayers + partsExpected - 1
         || (withShadow && batch.pending.back().command.mode != SceneRasterMode::ShadowSprite)) {
-        std::fputs("The vehicle entry point failed to queue the three parts and expected shadow\n", stderr);
+        std::fprintf(stderr, "Vehicle failed to queue %u parts, %u hull layers, shadow=%d (pending=%zu)\n",
+            partsExpected, bodyLayers, withShadow, batch.pending.size());
         return false;
     }
     if (!Check_Bands(unit, bands)) return false;
-    if (cold) {
+    if (start != CacheStart::Current) {
         const int entries = unit.Class->DisableVoxelCache ? 0 : 1;
         const int auxiliary = unit.Class->IsTurretEquipped ? entries : 0;
         if (unit.Class->VoxelIndex.Count() != entries || unit.Class->AuxVoxelIndex.Count() != auxiliary
@@ -263,60 +308,36 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
         }
         if (barrelPixels) Replay_Voxel_Projection(barrel, *barrelPixels);
     }
-    // The draw must own both the shared VPL and the mutable normals of each part.
-    std::array<std::uint8_t, sizeof(VoxelPaletteTranslateTable)> vpl;
-    std::memcpy(vpl.data(), VoxelPaletteTranslateTable, vpl.size());
-    std::memset(VoxelPaletteTranslateTable, 0, vpl.size());
-    bool copied = false;
-    {
-        SpriteLockScope inspect(LogicalSurface);
-        if (Read(*LogicalSurface, actual) && blank == actual) {
-            SpriteCopyScope copy(VisibleSurface, Area, LogicalSurface, Area);
-            copied = VisibleSurface->Blit_From(Area, *LogicalSurface, Area);
-            if (copied) copy.Commit();
-        }
-    }
-    const bool gpu = copied && published.voxels.size() == 1
-        && Compare_GPU(device, context, raster, *VisibleSurface, expected);
-    const bool publishedReplay = gpu && Read(*VisibleSurface, actual) && expected == actual;
-    Flush_Sprite_Batch();
-    const bool pendingReplay = Read(*LogicalSurface, actual) && expected == actual;
-    std::memcpy(VoxelPaletteTranslateTable, vpl.data(), vpl.size());
-    batch.frameActive = false;
-    Clear_Batch();
-    return gpu && publishedReplay && pendingReplay;
+    return Check_Submission(device, context, raster, blank, expected, 1);
 }
 
-bool Check_Full_Batch(Vehicle& unit)
+bool Check_Full_Batch(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, Vehicle& unit)
 {
     // Fill the batch with complete projections. The next cold draw must
     // submit both indexed bands without duplicating any of its parts.
-    const auto run = [&](bool capture, Pixels& pixels) {
-        LogicalSurface->Fill_Rect(Area, Background);
+    constexpr auto draws = Dx11VoxelRaster::MaxLayers / 3;
+    const auto draw = [&] {
         ObjectTypeClass::Clear_Voxel_Indexes();
-        constexpr auto draws = Dx11VoxelRaster::MaxLayers / 3;
-        batch.frameActive = capture;
-        {
-            SpriteBatchScope sprites(LogicalSurface);
-            for (unsigned i = 0; i < draws; ++i) unit.Unit_Draw_Voxel({19, 38}, Area, 1200, 0);
-            ObjectTypeClass::Clear_Voxel_Indexes();
-            unit.Unit_Draw_Voxel({72, 38}, Area, 1200, 0);
-        }
-        const bool full = !capture || (batch.pending.size() == draws + 2
-            && batch.pending[draws - 1].voxel
-            && batch.pending[draws].command.mode == SceneRasterMode::IndexedSprite
-            && batch.pending[draws + 1].command.mode == SceneRasterMode::IndexedSprite);
-        Flush_Sprite_Batch();
-        batch.frameActive = false;
-        Clear_Batch();
-        return full && Read(*LogicalSurface, pixels);
+        SpriteBatchScope sprites(LogicalSurface);
+        for (unsigned i = 0; i < draws; ++i) unit.Unit_Draw_Voxel({19, 38}, Area, 1200, 0);
+        ObjectTypeClass::Clear_Voxel_Indexes();
+        unit.Unit_Draw_Voxel({72, 38}, Area, 1200, 0);
     };
-    Pixels expected, actual;
+    Pixels expected, blank;
     auto& cell = Map[unit.Get_Cell()];
     cell.IsUnderBridge = true;
-    const bool ok = run(false, expected) && run(true, actual) && expected == actual;
+    LogicalSurface->Fill_Rect(Area, Background);
+    draw();
+    if (!Read(*LogicalSurface, expected)) return false;
+    LogicalSurface->Fill_Rect(Area, Background);
+    if (!Read(*LogicalSurface, blank)) return false;
+    batch.frameActive = true;
+    draw();
     cell.IsUnderBridge = false;
-    return ok;
+    return batch.pending.size() == draws + 2 && batch.pending[draws - 1].voxel
+        && batch.pending[draws].command.mode == SceneRasterMode::IndexedSprite
+        && batch.pending[draws + 1].command.mode == SceneRasterMode::IndexedSprite
+        && Check_Submission(device, context, raster, blank, expected, draws);
 }
 } // namespace
 
@@ -400,24 +421,32 @@ int main(int argc, char** argv)
     type.DisableVoxelCache = true;
     type.NoShadow = false;
     type.Speed = SPEED_TRACK;
-    if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, shadowed,
-            true, nullptr, nullptr, Bands::Normal, true)
-        || unshadowed == shadowed) return 1;
-    type.DisableVoxelCache = false;
     Pixels coldPose, warmPose;
+    if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, shadowed,
+            true, nullptr, nullptr, Bands::Normal, CacheStart::Cold)
+        || unshadowed == shadowed
+        || !Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, warmPose, true)
+        || warmPose != shadowed) return 1;
+    type.DisableVoxelCache = false;
     if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, coldPose,
-            true, nullptr, nullptr, Bands::Normal, true) || coldPose != shadowed
+            true, nullptr, nullptr, Bands::Normal, CacheStart::Cold) || coldPose != shadowed
         || !Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, warmPose, true)
         || warmPose != coldPose) return 1;
+    const auto* originalHull = type.VoxelIndex.Fetch_By_Position(0);
+    for (auto start : {CacheStart::AuxiliaryMiss, CacheStart::ShadowMiss}) {
+        if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area,
+                warmPose, true, nullptr, nullptr, Bands::Normal, start)
+            || warmPose != coldPose || type.VoxelIndex.Fetch_By_Position(0) != originalHull) return 1;
+    }
     type.NoShadow = true;
     if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_S << 8), {13, 37}, Rect(3, 4, 80, 64),
-            coldPose, false, nullptr, nullptr, Bands::Normal, true) || coldPose != clipped) return 1;
+            coldPose, false, nullptr, nullptr, Bands::Normal, CacheStart::Cold) || coldPose != clipped) return 1;
     type.TooBigToFitUnderBridge = true;
-    if (!Check_Full_Batch(unit)) {
+    if (!Check_Full_Batch(*device.Get(), *context.Get(), raster, unit)) {
         std::fputs("Full batch did not preserve the cold vehicle's two indexed bands\n", stderr);
         return 1;
     }
-    std::printf("PASS %s: cold keyed body, cold shadow with and without body cache, warm hit and contour cleanup.\n", argv[1]);
+    std::printf("PASS %s: cold, warm and mixed body/shadow caches, contour cleanup and full batch fallback.\n", argv[1]);
 
     grizzlyType.IsTurretEquipped = true;
     grizzlyType.NoShadow = false;
@@ -508,6 +537,33 @@ int main(int argc, char** argv)
             grizzlyType.VoxelIndex[0] == hull, grizzlyType.AuxVoxel2Index[0] == barrel, firstBarrel != reusedBarrel);
         return 1;
     }
+    const auto checkLayers = [&](const char* name, const char* vxl, const char* hva) {
+        UnitTypeClass modelType(name);
+        if (!Load_Part(modelType.Voxel, vxl, hva) || modelType.Voxel.VoxLib->Get_Layer_Count() != 3
+            || modelType.Voxel.MotLib->Get_Layer_Count() != 3) return false;
+        modelType.IsTurretEquipped = false;
+        modelType.NoShadow = true;
+        Vehicle layered(modelType, owner);
+        Pixels direct, cold, warm;
+        UseVoxelCache = false;
+        if (!Run_Pose(*device.Get(), *context.Get(), raster, layered, north, {43, 38}, Area, direct)) return false;
+        UseVoxelCache = true;
+        if (!Run_Pose(*device.Get(), *context.Get(), raster, layered, north, {43, 38}, Area, cold,
+                false, nullptr, nullptr, Bands::Normal, CacheStart::Cold) || direct != cold
+            || !Run_Pose(*device.Get(), *context.Get(), raster, layered, north, {43, 38}, Area, warm)
+            || cold != warm) return false;
+        layered.PrimaryFacing.Set(north);
+        layered.TotalFramesWalked = 1;
+        modelType.TooBigToFitUnderBridge = true;
+        return Run_Pose(*device.Get(), *context.Get(), raster, layered, north, {13, 37}, Rect(3, 4, 80, 64),
+            cold, false, nullptr, nullptr, Bands::Normal, CacheStart::Cold)
+            && Check_Full_Batch(*device.Get(), *context.Get(), raster, layered);
+    };
+    if (!checkLayers("DX11SCHP", "SCHP.VXL", "SCHP.HVA") || !checkLayers("DX11SHAD", "SHAD.VXL", "SHAD.HVA")) {
+        std::fputs("Three-layer vehicle projection failed\n", stderr);
+        return 1;
+    }
+    std::printf("PASS %s: SCHP and SHAD three-layer VXL, direct, cold, warm, clipped animation and layer budget.\n", argv[1]);
     std::printf("PASS %s: MTNK key 0 hits and cached ground shadow match CPU RGB565/Z, with in-place reload and arena reuse.\n", argv[1]);
     std::printf("PASS %s: Rhino draw orders, clipping, ground shadow, keyed animation and both replay paths match CPU RGB565/Z.\n", argv[1]);
     return 0;

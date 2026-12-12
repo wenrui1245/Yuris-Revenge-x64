@@ -6933,7 +6933,8 @@ void TechnoClass::Draw_Voxel(VoxelDataStruct const & voxeldata, int frame, int k
 			}
 #if defined(YR_X64_DX11)
 			if (added && data && RTTI == RTTI_UNIT && static_cast<const UnitClass*>(this)->TerrainPalette
-				&& !Techno_Type_Class()->UseBuffer && voxeldata.VoxLib->Get_Layer_Count() == 1) {
+				&& !Techno_Type_Class()->UseBuffer
+				&& voxeldata.VoxLib->Get_Layer_Count() <= YR::Display::VoxelExtraLayers::Max + 1) {
 				YR::Display::UnitVoxelPoses.Remember(*data, *voxeldata.VoxLib, region);
 			}
 #endif

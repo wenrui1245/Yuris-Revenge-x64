@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -31,10 +32,41 @@ struct VoxelProjectionInput {
     int groundZAdjust{};
 };
 
+// All layers of a part share its VXL blob, light tables and crop. Store only
+// the additional column layout and fixed-point transform in the pose and batch.
+struct VoxelLayerTransform {
+    std::uint32_t startTable, endTable, columnData;
+    std::uint32_t origin, stepX, stepY, stepZ;
+    std::uint32_t xCount, yCount, zCount;
+    std::int32_t startIndex, strideX, strideY;
+    bool reverse;
+
+    static VoxelLayerTransform From(const VoxelProjectionInput& layer)
+    {
+        return {layer.startTable, layer.endTable, layer.columnData, layer.origin, layer.stepX, layer.stepY,
+            layer.stepZ, layer.xCount, layer.yCount, layer.zCount, layer.startIndex, layer.strideX,
+            layer.strideY, layer.reverse};
+    }
+
+    VoxelProjectionInput View(const VoxelProjectionInput& first) const
+    {
+        return {first.bytes, first.normalShades, first.palette, startTable, endTable, columnData,
+            origin, stepX, stepY, stepZ, xCount, yCount, zCount, startIndex, strideX, strideY, reverse, first.lighting};
+    }
+};
+
+struct VoxelExtraLayers {
+    static constexpr unsigned Max = 2;
+    unsigned count{};
+    std::array<VoxelLayerTransform, Max> data{};
+    auto View() const { return std::span(data).first(count); }
+};
+
 struct VoxelProjectionPart {
     VoxelProjectionInput layer;
     unsigned sourceX, sourceY, width, height;
     unsigned destX, destY;
+    VoxelExtraLayers extra{};
 };
 
 class Dx11VoxelRaster {
@@ -70,7 +102,7 @@ private:
     std::unique_ptr<State> state;
 };
 
-bool Is_Valid_Voxel_Projection(const VoxelProjectionInput& input);
+bool Is_Valid_Voxel_Projection(const VoxelProjectionInput& input, unsigned* layers = nullptr);
 void Replay_Voxel_Projection(const VoxelProjectionInput& input,
     std::span<std::uint8_t, Dx11VoxelRaster::Pixels> pixels);
 

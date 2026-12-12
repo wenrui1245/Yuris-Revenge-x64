@@ -430,6 +430,48 @@ bool CheckScene(ID3D11Device& device, ID3D11DeviceContext& context)
     return compare(voxelOnly, "VXL-only scene");
 }
 
+bool CheckLayeredPart(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    using namespace YR::Display;
+    Fixture base{1, 1, 4, false, false}, overlay{1, 1, 4, false, false};
+    base.input.origin = overlay.input.origin = FixedXY(20 << 8, 70 << 8);
+    base.input.stepZ = overlay.input.stepZ = FixedXY(0x100, 0);
+    base.AddColumn(0, {0, 4, 77, 0, 77, 0, 77, 0, 77, 0, 4});
+    overlay.AddColumn(0, {0, 4, 11, 0, 22, 0, 0, 0, 44, 0, 4});
+    std::array parts{VoxelProjectionPart{base.View(), 20, 70, 4, 1, 129, 125},
+        VoxelProjectionPart{overlay.View(), 20, 70, 4, 1, 129, 125}};
+    auto& part = parts.back();
+    part.extra.count = 1;
+    part.extra.data[0] = VoxelLayerTransform::From(part.layer);
+    part.extra.data[0].origin -= 0x100; // The zero of layer two erases layer one's 22.
+    std::array<std::uint8_t, 256> translation{};
+    for (unsigned i = 0; i < translation.size(); ++i) translation[i] = static_cast<std::uint8_t>(i);
+    VoxelProjectionInput input{};
+    input.parts = parts;
+    input.indexTranslation = translation;
+    Output expected{}, replay;
+    constexpr std::array<std::uint8_t, 4> row{22, 77, 44, 44};
+    std::ranges::copy(row, expected.begin() + 125 * Dx11VoxelRaster::Width + 129);
+    Replay_Voxel_Projection(input, replay);
+    Dx11VoxelRaster raster;
+    auto* view = raster.Project(device, context, {&input, 1});
+    if (replay != expected || !view || !Compare(device, context, *view, {&expected, 1})) return false;
+
+    // Layer count, rather than the number of separately copied blobs, limits the batch.
+    std::array<VoxelProjectionInput, Dx11VoxelRaster::MaxLayers / 3 + 1> tooMany;
+    tooMany.fill(input);
+    if (raster.Project(device, context, tooMany)) return false;
+    part.extra.count = VoxelExtraLayers::Max + 1;
+    if (Is_Valid_Voxel_Projection(input)) return false;
+    part.extra.count = 1;
+    part.extra.data[0].columnData = UINT_MAX;
+    if (Is_Valid_Voxel_Projection(input)) return false;
+    Fixture large{255, 255, 255, false, false};
+    part.layer = large.View();
+    part.extra.data[0] = VoxelLayerTransform::From(part.layer);
+    return Is_Valid_Voxel_Projection(part.layer) && !Is_Valid_Voxel_Projection(input);
+}
+
 bool CheckVehicleParts(ID3D11Device& device, ID3D11DeviceContext& context)
 {
     Fixture hull{1, 1, 6, false, false};
@@ -509,6 +551,10 @@ int main(int argc, char** argv)
     if (!CheckModelCountLimit(*device.Get(), *context.Get())) return 1;
     if (!CheckModelByteLimit(*device.Get(), *context.Get())) return 1;
     if (!CheckScene(*device.Get(), *context.Get())) return 1;
+    if (!CheckLayeredPart(*device.Get(), *context.Get())) {
+        std::fputs("Layered vehicle overwrite or capacity check failed\n", stderr);
+        return 1;
+    }
     if (!CheckVehicleParts(*device.Get(), *context.Get())) {
         std::fputs("Vehicle part composition failed\n", stderr);
         return 1;
@@ -517,6 +563,6 @@ int main(int argc, char** argv)
     std::printf("%s VXL compute matched x64 production raster across 4 layers and atlas clearing\n",
         hardware ? "Hardware D3D11" : "WARP D3D11");
     std::puts("Mixed SHP and VXL composition and VXL-only composition matched expected color and depth");
-    std::puts("Vehicle part order, crop, index translation, residency and replay matched");
+    std::puts("Vehicle layer overwrite, order limits, crop, index translation, residency and replay matched");
     return 0;
 }

@@ -126,6 +126,62 @@ void Compare(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRender
     });
 }
 
+void TestMenuPaintLifecycle(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRenderer& frame,
+    HWND dialog, HWND modal)
+{
+    constexpr RECT clear[2]{};
+    constexpr RECT full{0, 0, 9, 6}, caption{-1, 1, 8, 4};
+    const HWND first = reinterpret_cast<HWND>(101), second = reinterpret_cast<HWND>(102);
+    Dx11MenuLayer layer;
+    MenuPaint list;
+    list.Fill(full, 0x641e);
+    Check(layer.Set_Paint(context, dialog, dialog, list, MenuPlane::Backdrop), "retain background");
+    list.Reset();
+    list.Fill(full, 0xe06a);
+    Check(layer.Set_Paint(context, dialog, first, list), "first overlapping control");
+    list.Reset();
+    constexpr unsigned char rows[]{0x08, 0x1c, 0x7b, 0xcf, 0x14, 0x85};
+    list.Glyph(caption, rows, 2, 4, 0x3f09);
+    Check(layer.Set_Paint(context, dialog, second, list), "second overlapping control");
+    list.Reset();
+    list.Glyph(caption, rows, 1, 4, 0);
+    Check(list.failed && !layer.Set_Paint(context, modal, second, list) && layer.Owner() == dialog,
+        "invalid glyph does not change owners");
+    constexpr unsigned mask = MenuBackdropDrawn | MenuPaintDrawn;
+    for (const SIZE client : {SIZE{4, 4}, SIZE{17, 13}, Logical}) {
+        ComparePixels(device, context, frame, layer, Logical, client, dialog, clear, mask, [&](POINT p) {
+            const int bit = p.x - caption.left + 4;
+            return Contains(caption, p) && (rows[2 * (p.y - 1) + bit / 8] & (128 >> (bit % 8))) ? 0x3f09 : 0xe06a;
+        });
+    }
+    list.Reset();
+    list.Fill(full, 0xfc00);
+    Check(layer.Set_Paint(context, dialog, first, list), "bring repainted control to front");
+    ComparePixels(device, context, frame, layer, Logical, Logical, dialog, clear, mask, [](POINT) { return 0xfc00; });
+    list.Reset();
+    Check(layer.Set_Paint(context, dialog, first, list) && !layer.Remove(first) && layer.Remove(second),
+        "empty title and hide");
+    ComparePixels(device, context, frame, layer, Logical, Logical, dialog, clear, MenuBackdropDrawn,
+        [](POINT) { return 0x641e; });
+    list.Fill(full, 0x8342);
+    Check(layer.Set_Paint(context, modal, second, list) && !layer.Has_Backdrop(dialog)
+        && !layer.Remove(dialog), "switch owner");
+    ComparePixels(device, context, frame, layer, Logical, Logical, dialog, clear, 0, [](POINT) { return BaseColor; });
+    layer = {};
+    Check(!layer.Owner() && !layer.Has_Items() && !layer.Remove(second), "device release");
+    Check(layer.Set_Paint(context, dialog, second, list), "repaint after device layer release");
+    ComparePixels(device, context, frame, layer, Logical, Logical, dialog, clear, MenuPaintDrawn,
+        [](POINT) { return 0x8342; });
+    for (std::uintptr_t i = 0; i < 127; ++i)
+        Check(layer.Set_Paint(context, dialog, reinterpret_cast<HWND>(200 + i), list), "bounded menu slot");
+    Check(!layer.Set_Paint(context, dialog, first, list), "reject over-capacity control");
+    Check(layer.Remove(second) && layer.Set_Paint(context, dialog, first, list), "reuse freed slot");
+    ComparePixels(device, context, frame, layer, Logical, Logical, dialog, clear, MenuPaintDrawn,
+        [](POINT) { return 0x8342; });
+    Check(layer.Remove(dialog) && !layer.Has_Items(), "remove entire dialog");
+    std::puts("PASS paint order, clipping, invalid runs, dialog changes, layer recreation and capacity");
+}
+
 constexpr SIZE SettingsSize{800, 600};
 constexpr int TrackPitch = 268;
 using Patch = std::array<std::uint16_t, TrackPitch * 22>;
@@ -500,6 +556,7 @@ int main(int argc, char** argv)
     Compare(*device.Get(), *context.Get(), frame, layer, {14, 8}, settings, clear, palette, false, {}, false);
     layer.Remove(settings);
     Check(!layer.Owner() && !layer.Has_Grip(settings), "remove dialog");
+    TestMenuPaintLifecycle(*device.Get(), *context.Get(), frame, settings, mainMenu);
     TestTracks(*device.Get(), *context.Get(), frame, settings, mainMenu);
     TestNumberedTracks(*device.Get(), *context.Get(), frame, settings, mainMenu);
 #if defined(YR_X64_DX11)

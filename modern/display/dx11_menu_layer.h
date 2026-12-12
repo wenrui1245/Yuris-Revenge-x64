@@ -36,9 +36,17 @@ public:
     bool Set_Paint(ID3D11DeviceContext& context, HWND dialog, HWND window,
         const MenuPaint& list, MenuPlane plane = MenuPlane::Control)
     {
-        if (!dialog || !window || list.failed) return false;
-        Select(dialog);
-        return paint.Set(context, window, list, plane);
+        if (!dialog || !window || list.failed || (plane == MenuPlane::Backdrop && dialog != window)) return false;
+        if (dialog == owner) return paint.Set(context, window, list, plane);
+        if (list.quads.empty()) return true;
+        // Commit an owner change only after its first upload succeeds.
+        // The old owner can remain visible if setup of a modal dialog fails.
+        if (!paint.Replace(context, window, list, plane)) return false;
+        owner = dialog;
+        visible = 0;
+        gripSize = {};
+        numberFont = 0;
+        return true;
     }
 
     void Select(HWND dialog) noexcept

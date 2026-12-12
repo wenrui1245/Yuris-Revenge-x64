@@ -62,8 +62,28 @@ class Dx11MenuPaint {
     }
 
 public:
+    // Intrusive links refer to the map's nodes. Only a move may transfer
+    // the device resources, since copying the links would alias the old UI.
+    Dx11MenuPaint() = default;
+    Dx11MenuPaint(const Dx11MenuPaint&) = delete;
+    Dx11MenuPaint& operator=(const Dx11MenuPaint&) = delete;
+    Dx11MenuPaint(Dx11MenuPaint&&) = default;
+    Dx11MenuPaint& operator=(Dx11MenuPaint&&) = default;
+
     bool Empty() const noexcept { return batches.empty(); }
     bool Has_Backdrop() const noexcept { return controls[3].head != nullptr; }
+    bool Replace(ID3D11DeviceContext& context, HWND window, const MenuPaint& paint, MenuPlane plane)
+    {
+        // A dialog change keeps the same device. Share its compiled shaders
+        // and constants until the replacement upload has committed.
+        Dx11MenuPaint next;
+        next.vertex = vertex;
+        next.pixel = pixel;
+        next.geometry = geometry;
+        if (!next.Set(context, window, paint, plane)) return false;
+        *this = std::move(next);
+        return true;
+    }
     void Clear() noexcept
     {
         batches.clear();
@@ -81,7 +101,8 @@ public:
 
     bool Set(ID3D11DeviceContext& context, HWND window, const MenuPaint& paint, MenuPlane plane)
     {
-        if (!window || paint.failed || unsigned(plane) > 3 || paint.quads.size() > MenuPaint::MaxQuads
+        if (!window || paint.failed || unsigned(plane) > 3 || paint.alpha < -1 || paint.alpha > 255
+            || paint.quads.size() > MenuPaint::MaxQuads
             || paint.bytes.size() > MenuPaint::MaxBytes) return false;
         if (paint.quads.empty()) {
             Remove(window);

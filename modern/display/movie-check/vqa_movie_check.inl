@@ -92,9 +92,9 @@ void Check_Vqa_Radar(const char* path, Dx11Driver driver)
         sidebar->Get_Rect(), 0, false));
     Check(movie && movie->VQA->Has_Movie_Buffer() && movie->Subtitles, "radar VQA open");
     {
-        VQMovieHandle player(movie.get());
+        VQMovieHandle player(movie.release());
         player.SetPosition(20, 50);
-        auto& subs = *movie->Subtitles;
+        auto& subs = *player.Player->Subtitles;
         subs.mSubTitles = new DynamicVectorClass<SubTitle*>;
         auto* cue = new SubTitle;
         cue->Set_Display_Time(0);
@@ -102,7 +102,7 @@ void Check_Vqa_Radar(const char* path, Dx11Driver driver)
         subs.mSubTitles->Add(cue);
         radarCues = 0;
         player.InitSubtitles(Radar_Cue);
-        Check(player.AdvanceFrame() && display.radar.vqa == movie.get() && !display.radar.visible
+        Check(player.AdvanceFrame() && display.radar.vqa == player.Player && !display.radar.visible
             && sidebar->Get_Pixel({20, 50}) == Base, "VQA radar native plane");
         player.Pause(true);
         publish();
@@ -162,12 +162,15 @@ void Check_Vqa_Playback(Dx11Driver driver)
         Check(VisibleSurface->Fill(Base) && hidden->Fill(0x1234), "VQA clear");
         Register_Vqa_Movie(movie.get());
         for (int frame = 0; frame < 3; ++frame) {
+            const bool holdPrimary = mode == 0 && frame == 1;
+            if (holdPrimary) Check(VisibleSurface->Lock() != nullptr, "hold primary during palette change");
             bool finished = false;
             const auto start = GetTickCount64();
             while (!Movie_Advance_Frame(movie.get(), finished)) {
                 Check(!finished && GetTickCount64() - start < 3000, "advance VQA");
                 Sleep(1);
             }
+            if (holdPrimary) Check(VisibleSurface->Unlock(), "release primary after palette change");
             Check(display.fullscreen.active && display.fullscreen.vqa == movie.get() &&
                 hidden->Get_Pixel({0, 0}) == 0x1234 && alternate->Get_Pixel({0, 0}) == 0x4321,
                 "VQA decoder bypasses CPU targets");

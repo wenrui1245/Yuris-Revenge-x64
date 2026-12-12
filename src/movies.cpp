@@ -121,14 +121,16 @@ static void Movie_Blit_Radar_Vqa()
 	YR::Display::VqaPlane plane{};
 	if (!YR::Display::Get_Radar_Vqa_Plane(CurrentVQ, plane)) return;
 	const auto& rect = CurrentVQ->InitialRect;
-	if (!YR::Display::Try_Upload_Radar_Vqa(CurrentVQ, plane, rect.X, rect.Y)) {
+	if (YR::Display::Try_Upload_Radar_Vqa(CurrentVQ, plane, rect.X, rect.Y)) {
+		CurrentVQ->VQA->Movie_Palette_Uploaded();
+	} else {
 		YR::Display::Copy_Vqa_Pixels(*CurrentVQ->DrawSurface, Rect(rect.X, rect.Y, plane.width, plane.height), plane);
 	}
 }
 
 bool YR::Display::Repaint_Vqa_Frame(VQHandle* movie)
 {
-	if (!movie || !movie->VQA || !VisibleSurface || VisibleSurface->Is_Locked() || !HiddenSurface) return false;
+	if (!movie || !movie->VQA || !VisibleSurface || !HiddenSurface) return false;
 	VqaPlane frame{};
 	const auto& source = movie->InitialRect;
 	const auto& dest = movie->StretchRect;
@@ -138,8 +140,11 @@ bool YR::Display::Repaint_Vqa_Frame(VQHandle* movie)
 	frame.height = source.Height;
 	if (!Try_Upload_Vqa_Movie(movie, frame, dest.X, dest.Y, dest.Width, dest.Height,
 		HiddenSurface->Get_Width(), HiddenSurface->Get_Height(), source.X, source.Y, movie->Subtitles)) {
-		return Copy_Vqa_Fallback(*movie, frame);
+		return !VisibleSurface->Is_Locked() && Copy_Vqa_Fallback(*movie, frame);
 	}
+	// A locked primary does not prevent uploading the independent decoder
+	// buffer. A failed submission must leave the palette dirty for retry.
+	movie->VQA->Movie_Palette_Uploaded();
 	Movie_Request_Redraw(VisibleSurface);
 	return true;
 }
@@ -239,6 +244,9 @@ VQHandle * Movie_Create(char const * name, Surface * surface, Rect rect1, Rect r
 	VQHandle *handle = new VQHandle;
 	if (handle != NULL) {
 		if (!CCFileClass(name).Is_Available()) {
+#if defined(YR_X64_DX11)
+			delete handle;
+#endif
 			return(NULL);
 		}
 		int flags = 0;
@@ -605,7 +613,13 @@ void VQMovieHandle::Blit(void)
 // FUNCTION: GAMEMD 0x005C0490
 VQMovieHandle::~VQMovieHandle(void)
 {
+#if defined(YR_X64_DX11)
+	// OwnerDraw_InitMovieHandle transfers the allocated player. Its
+	// destructor detaches the GPU frame before releasing the decoder.
+	delete Player;
+#else
 	Movie_Destroy(Player);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005C0510

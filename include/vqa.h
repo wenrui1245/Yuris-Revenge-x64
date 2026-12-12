@@ -106,6 +106,7 @@ class VQAClass
 		bool Has_Movie_Buffer() const { return !SurfaceLockCallback && (Config.DrawFlags & VQACFGF_BUFFER); }
 		bool Movie_Plane(YR::Display::VqaPlane& plane) const;
 		void Set_Movie_Palette(const void* bytes, long count);
+		void Movie_Palette_Uploaded() { HasPaletteChanged = false; }
 #endif
 		int Get_Desired_Color_Mode(void);
 		void Set_Primary_Color_Mode(int mode);

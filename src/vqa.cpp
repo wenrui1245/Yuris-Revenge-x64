@@ -595,9 +595,6 @@ int VQAClass::Play_VQA(int last_frame_to_play, bool nobreakout)
 				if (SurfaceDrawCallback) {
 					SurfaceDrawCallback();
 				}
-#if defined(YR_X64_DX11)
-				if (Has_Movie_Buffer()) HasPaletteChanged = false;
-#endif
 			}
 
 			if (errval >= VQAERR_OK) {
@@ -705,9 +702,6 @@ bool VQAClass::Advance_Frame(bool & finished)
 			if (SurfaceDrawCallback) {
 				SurfaceDrawCallback();
 			}
-#if defined(YR_X64_DX11)
-			if (Has_Movie_Buffer()) HasPaletteChanged = false;
-#endif
 			CurrentFrame = res + 1;
 			return(true);
 		}

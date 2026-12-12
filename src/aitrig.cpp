@@ -188,7 +188,11 @@ bool AITriggerTypeClass::ConditionMet(HouseClass *house, HouseClass *enemy, bool
 		return(false);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (enemy == NULL || (Rule->UseMinDefenseRule && house->BaseDefenseTeamCount < house->AI_Rule_Value(Rule->MinimumAIDefensiveTeams))) {
+#else
 	if (enemy == NULL || (Rule->UseMinDefenseRule && house->BaseDefenseTeamCount < Rule->MinimumAIDefensiveTeams[house->Difficulty])) {
+#endif
 		if (!basedefense) {
 			return(false);
 		}

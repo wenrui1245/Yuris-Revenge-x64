@@ -542,6 +542,7 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		bool Can_Create_Team(TeamTypeClass const * teamtype);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		DiffType AI_Difficulty() const;
+		int AI_Rule_Value(DynamicVectorClass<int> const & values) const;
 #endif
 
 		WaypointPathClass * Ensure_Path(PathType path);

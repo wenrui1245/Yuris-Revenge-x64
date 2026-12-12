@@ -1685,10 +1685,18 @@ void Multiplayer_Last_Minute_Fixups(bool official)
 		Houses[i]->Base.House = Houses[i];
 
 		if (!Houses[i]->IsHuman && !Houses[i]->Class->IsMultiplayPassive) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Houses[i]->PickEnemyTimer = Houses[i]->AI_Rule_Value(Rule->AIHateDelays);
+#else
 			Houses[i]->PickEnemyTimer = Rule->AIHateDelays[Houses[i]->Difficulty];
+#endif
 
 			int available_money = Houses[i]->Available_Money();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Houses[i]->Refund_Money((int)((Houses[i]->AI_Rule_Value(Rule->MultiplayerAICreditMultipliers) / 100.0) * available_money));
+#else
 			Houses[i]->Refund_Money((int)((Rule->MultiplayerAICreditMultipliers[Houses[i]->Difficulty] / 100.0) * available_money));
+#endif
 		}
 
 		if (Houses[i]->Class->IsMultiplayPassive) {

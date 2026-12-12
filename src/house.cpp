@@ -889,6 +889,16 @@ DiffType HouseClass::AI_Difficulty() const
 	}
 }
 
+int HouseClass::AI_Rule_Value(DynamicVectorClass<int> const & values) const
+{
+	// The file stores easy, normal, hard in that order. A short list repeats its last entry.
+	const int count = values.Count();
+	if (!count) return 0;
+	const unsigned level = static_cast<unsigned>(AI_Difficulty());
+	if (level >= DIFF_COUNT) return 0;
+	return values[level < static_cast<unsigned>(count) ? level : count - 1];
+}
+
 static bool Bypass_Team_Limit(HouseClass const & house)
 {
 	const auto difficulty = static_cast<unsigned>(house.AI_Difficulty());
@@ -1379,7 +1389,11 @@ void HouseClass::AI()
 				teams[index]->Create_One_Of(this);
 			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		TeamTime = CDTimerClass<FrameTimerClass>(AI_Rule_Value(Rule->TeamDelays));
+#else
 		TeamTime = CDTimerClass<FrameTimerClass>(Rule->TeamDelays[Difficulty]);
+#endif
 	}
 	if (PlayerPtr == this) {
 		if (!CurBuildings && Map.IsSellMode)
@@ -2294,7 +2308,11 @@ void HouseClass::FUN_004FAF00(SuperClass * super, Cell const * cell)
 	if (!Class->IsMultiplayPassive && !IsHuman && super != NULL && super->Class->AIDefendAgainst) {
 		CellClass * target = &Map[*cell];
 		if (FUN_0050DF30().Distance_To(target->Center_Coord()) > Rule->AISuperDefenseDistance) return;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int probability = AI_Rule_Value(Rule->AISuperDefenseProbability);
+#else
 		int probability = Rule->AISuperDefenseProbability[Difficulty];
+#endif
 		if (Random_Pick(0, 99) > probability) return;
 
 		if (ConYards.Count() > 0) {
@@ -3543,7 +3561,11 @@ int HouseClass::AI_Building(void)
 		BaseNodeClass saved(*node);
 		if (node->Type == DEFENSE || (BuildingTypes[node->Type] == Rule->WallTower && node->CellID == Cell(0, 0))) {
 			int nodeid = Base.Nodes.ID(node);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Random_Pick(0, 99) < AI_Rule_Value(Rule->AIPickWallDefensePercent) && Add_Wall_Nodes(nodeid)) {
+#else
 			if (Random_Pick(0, 99) < Rule->AIPickWallDefensePercent[Difficulty] && Add_Wall_Nodes(nodeid)) {
+#endif
 				Base.Nodes.Delete_Index(Base.Nodes.ID(saved));
 				return(1);
 			}
@@ -3614,9 +3636,17 @@ int HouseClass::AI_Unit(void)
 	UnitTypeClass const * harvtype = Get_First_Ownable(Rule->HarvesterUnit);
 	if (harvtype != NULL) {
 		int gatherers = CountResourceGatherers;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int wanted = AI_Rule_Value(Rule->HarvestersPerRefinery) * CountResourceDestinations;
+#else
 		int wanted = Rule->HarvestersPerRefinery[Difficulty] * CountResourceDestinations;
+#endif
 		if (FirstBuildableFromArray(Rule->BuildRefinery) == NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			wanted = AI_Rule_Value(Rule->AISlaveMinerNumber);
+#else
 			wanted = Rule->AISlaveMinerNumber[Difficulty];
+#endif
 		}
 		if (IQ >= Rule->IQHarvester && !IsTiberiumShort && !Is_Human_Player() && wanted > gatherers) {
 			if ((unsigned int)harvtype->Level <= (unsigned int)Control.TechLevel) {
@@ -3624,7 +3654,11 @@ int HouseClass::AI_Unit(void)
 				return(TICKS_PER_SECOND);
 			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	} else if (CountResourceGatherers < AI_Rule_Value(Rule->AISlaveMinerNumber)) {
+#else
 	} else if (CountResourceGatherers < Rule->AISlaveMinerNumber[Difficulty]) {
+#endif
 		BuildingTypeClass const * ref = (BuildingTypeClass const *)FirstBuildableFromArray(Rule->BuildRefinery);
 		if (ref != NULL && ref->UndeploysInto != NULL) {
 			BuildUnit = ref->UndeploysInto->HeapID;
@@ -3696,7 +3730,11 @@ int HouseClass::AI_Unit(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Random_Double(0, 0x7FFFFFFE) < AI_Rule_Value(Rule->FillEarliestTeamProbability) / 100.0) {
+#else
 	if (Random_Double(0, 0x7FFFFFFE) < Rule->FillEarliestTeamProbability[Difficulty] / 100.0) {
+#endif
 		BuildUnit = lasttype;
 	} else {
 		if (bestcount) {
@@ -3776,7 +3814,11 @@ int HouseClass::AI_Infantry(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Random_Double(0, 0x7FFFFFFE) < AI_Rule_Value(Rule->FillEarliestTeamProbability) / 100.0) {
+#else
 	if (Random_Double(0, 0x7FFFFFFE) < Rule->FillEarliestTeamProbability[Difficulty] / 100.0) {
+#endif
 		BuildInfantry = lasttype;
 	} else {
 		if (bestcount) {
@@ -3856,7 +3898,11 @@ int HouseClass::AI_Aircraft(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Random_Double(0, 0x7FFFFFFE) < AI_Rule_Value(Rule->FillEarliestTeamProbability) / 100.0) {
+#else
 	if (Random_Double(0, 0x7FFFFFFE) < Rule->FillEarliestTeamProbability[Difficulty] / 100.0) {
+#endif
 		BuildAircraft = lasttype;
 	} else {
 		if (bestcount) {
@@ -4350,7 +4396,11 @@ void HouseClass::Read_INI(CCINIClass const & ini)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	TeamTime = 175 * HeapID + AI_Rule_Value(Rule->TeamDelays);
+#else
 	TeamTime = 175 * HeapID + Rule->TeamDelays[Difficulty];
+#endif
 
 	Base.Read_INI((CCINIClass &)ini, name);
 	Base.House = this;
@@ -6110,8 +6160,16 @@ void HouseClass::Make_Base_Nodes(void)
 	}
 
 	BuildingTypeClass const * ref = (BuildingTypeClass const *)FirstBuildableFromArray(Rule->BuildRefinery);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int refcount = Get_First_Ownable(Rule->HarvesterUnit) ? AI_Rule_Value(Rule->AIExtraRefineries)
+#else
 	int refcount = Get_First_Ownable(Rule->HarvesterUnit) ? Rule->AIExtraRefineries[Difficulty]
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+														  : AI_Rule_Value(Rule->AISlaveMinerNumber) - 1;
+#else
 														  : Rule->AISlaveMinerNumber[Difficulty] - 1;
+#endif
 	int refpos = 0;
 	for (index = 0; index < startingqueue.Count() - 1; index++) {
 		if (startingqueue[index] == ref) {
@@ -6135,11 +6193,23 @@ void HouseClass::Make_Base_Nodes(void)
 	}
 	int defenses = 0;
 	if (side == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		defenses = AI_Rule_Value(Rule->AlliedBaseDefenseCounts);
+#else
 		defenses = Rule->AlliedBaseDefenseCounts[Difficulty];
+#endif
 	} else if (side == 1) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		defenses = AI_Rule_Value(Rule->SovietBaseDefenseCounts);
+#else
 		defenses = Rule->SovietBaseDefenseCounts[Difficulty];
+#endif
 	} else if (side == 2) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		defenses = AI_Rule_Value(Rule->ThirdBaseDefenseCounts);
+#else
 		defenses = Rule->ThirdBaseDefenseCounts[Difficulty];
+#endif
 	}
 	for (int j = 0; j < defenses; ++j) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -6724,11 +6794,23 @@ void HouseClass::Calculate_Enemy_Predictions(void)
 	armor = enemy->TotalOwnedVehicleCost + 3000;
 	infantry = enemy->TotalOwnedInfantryCost + 3000;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	range = (int)((AI_Rule_Value(Rule->AIForcePredictionFudge) * 0.01f) * air);
+#else
 	range = (int)((Rule->AIForcePredictionFudge[Difficulty] * 0.01f) * air);
+#endif
 	air += Scen->RandomNumber(-range, range);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	range2 = (int)((AI_Rule_Value(Rule->AIForcePredictionFudge) * 0.01f) * armor);
+#else
 	range2 = (int)((Rule->AIForcePredictionFudge[Difficulty] * 0.01f) * armor);
+#endif
 	armor += Scen->RandomNumber(-range2, range2);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	range3 = (int)((AI_Rule_Value(Rule->AIForcePredictionFudge) * 0.01f) * infantry);
+#else
 	range3 = (int)((Rule->AIForcePredictionFudge[Difficulty] * 0.01f) * infantry);
+#endif
 	infantry += Scen->RandomNumber(-range3, range3);
 	if ((total = air + armor + infantry) <= 0) {
 fallback:
@@ -8358,7 +8440,11 @@ bool HouseClass::FUN_0050CAD0(BaseNodeClass * node)
 	}
 	BuildingTypeClass * btype = BuildingTypes[node->Type];
 	if (btype->ResourceDestination && btype->ResourceGatherer) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool r = CountResourceGatherers < AI_Rule_Value(Rule->AISlaveMinerNumber);
+#else
 		bool r = CountResourceGatherers < Rule->AISlaveMinerNumber[Difficulty];
+#endif
 		return r;
 	}
 	if (Session.Type == GAME_NORMAL) {
@@ -8420,11 +8506,23 @@ Cell HouseClass::PickIonCannonTarget(void)
 				case RTTI_UNIT: {
 					UnitTypeClass const * unittype = ((UnitClass *)techno)->Class;
 					if (unittype->Harvester) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						value = AI_Rule_Value(Rule->AIIonCannonHarvesterValue);
+#else
 						value = Rule->AIIonCannonHarvesterValue[Difficulty];
+#endif
 					} else if (Rule->BuildConst.Is_In_List(unittype->DeploysInto)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						value = AI_Rule_Value(Rule->AIIonCannonMCVValue);
+#else
 						value = Rule->AIIonCannonMCVValue[Difficulty];
+#endif
 					} else if (unittype->MaxPassengers > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						value = AI_Rule_Value(Rule->AIIonCannonAPCValue);
+#else
 						value = Rule->AIIonCannonAPCValue[Difficulty];
+#endif
 					} else {
 						value = 2;
 					}
@@ -8434,21 +8532,53 @@ Cell HouseClass::PickIonCannonTarget(void)
 				case RTTI_BUILDING: {
 					BuildingTypeClass const * builtype = ((BuildingClass *)techno)->Class;
 					if (builtype->ToBuild == RTTI_BUILDINGTYPE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						value = AI_Rule_Value(Rule->AIIonCannonConYardValue);
+#else
 						value = Rule->AIIonCannonConYardValue[Difficulty];
+#endif
 					} else if (builtype->ToBuild == RTTI_UNITTYPE && !builtype->Naval) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						value = AI_Rule_Value(Rule->AIIonCannonWarFactoryValue);
+#else
 						value = Rule->AIIonCannonWarFactoryValue[Difficulty];
+#endif
 					} else if (builtype->Power > builtype->Drain) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						value = AI_Rule_Value(Rule->AIIonCannonPowerValue);
+#else
 						value = Rule->AIIonCannonPowerValue[Difficulty];
+#endif
 					} else if (builtype->IsBaseDefense) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						value = AI_Rule_Value(Rule->AIIonCannonBaseDefenseValue);
+#else
 						value = Rule->AIIonCannonBaseDefenseValue[Difficulty];
+#endif
 					} else if (builtype->IsPlug) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						value = AI_Rule_Value(Rule->AIIonCannonPlugValue);
+#else
 						value = Rule->AIIonCannonPlugValue[Difficulty];
+#endif
 					} else if (builtype->IsTemple) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						value = AI_Rule_Value(Rule->AIIonCannonTempleValue);
+#else
 						value = Rule->AIIonCannonTempleValue[Difficulty];
+#endif
 					} else if (builtype->IsHoverPad) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						value = AI_Rule_Value(Rule->AIIonCannonHelipadValue);
+#else
 						value = Rule->AIIonCannonHelipadValue[Difficulty];
+#endif
 					} else if (Rule->BuildTech.Is_In_List(builtype)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						value = AI_Rule_Value(Rule->AIIonCannonTechCenterValue);
+#else
 						value = Rule->AIIonCannonTechCenterValue[Difficulty];
+#endif
 					} else {
 						value = 4;
 					}
@@ -8458,9 +8588,17 @@ Cell HouseClass::PickIonCannonTarget(void)
 				case RTTI_INFANTRY: {
 					InfantryTypeClass const * inftype = ((InfantryClass *)techno)->Class;
 					if (inftype->IsEngineer) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						value = AI_Rule_Value(Rule->AIIonCannonEngineerValue);
+#else
 						value = Rule->AIIonCannonEngineerValue[Difficulty];
+#endif
 					} else if (inftype->IsVehicleThief) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						value = AI_Rule_Value(Rule->AIIonCannonThiefValue);
+#else
 						value = Rule->AIIonCannonThiefValue[Difficulty];
+#endif
 					} else {
 						value = 2;
 					}

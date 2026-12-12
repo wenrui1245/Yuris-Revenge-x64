@@ -2721,7 +2721,11 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 					int slot = Storage.First_Used_Slot();
 					HouseClass * owner = building->Owner_HouseClass();
 					int purifiers = owner->NumOrePurifiers;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (!owner->IsHuman && Session.Type != GAME_NORMAL) purifiers += owner->AI_Rule_Value(Rule->AIVirtualPurifiers);
+#else
 					if (!owner->IsHuman && Session.Type != GAME_NORMAL) purifiers += Rule->AIVirtualPurifiers[owner->Difficulty];
+#endif
 					float amount = slot != -1 ? Storage.Get_Amount(slot) : 0.0f;
 					float bonus = (float)purifiers * Rule->PurifierBonus * amount;
 					float removed;

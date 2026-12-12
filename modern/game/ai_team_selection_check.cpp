@@ -65,6 +65,13 @@ void Check_Limited_Trigger(HouseClass& house, RulesClass& rules, UnitTypeClass& 
     CCINIClass easy;
     Add_Trigger(easy, "easy_only", team, 5000, "1,0,0");
     AITriggerTypeClass::Read_All(easy, SCOPE_GLOBAL);
+    rules.TotalAITeamCap[0] = 0;
+    house.Difficulty = DIFF_HARD;
+    Require(Pick(house) == nullptr, "first TeamCap value limits easy opponents");
+    rules.TotalAITeamCap[0] = 6;
+    rules.TotalAITeamCap[2] = 0;
+    Require(Pick(house) == &team, "last TeamCap value does not limit easy opponents");
+    rules.TotalAITeamCap[2] = 6;
     type.BuildLimit = 1;
     house.UQuantity.Increment(type.HeapID);
     house.Difficulty = DIFF_HARD; // Easy opponent, hard handicap.
@@ -135,7 +142,7 @@ void Check_Pending_And_Limits(HouseClass& house, RulesClass& rules,
     auto other = std::unique_ptr<TeamClass>(unrelated.Create_One_Of(&house));
     Require(other != nullptr, "register an unrelated squad");
     auto otherScript = std::unique_ptr<ScriptClass>(other->Script);
-    rules.TotalAITeamCap[house.Difficulty] = 1;
+    rules.TotalAITeamCap[house.AI_Difficulty()] = 1;
     Require(Pick(house) == nullptr && Teams.Count() == 1, "a full house cap suppresses creation");
     other.reset();
 }

@@ -223,8 +223,16 @@ SUGGESTED_TEAM_LIST TeamTypeClass::Suggested_New_Team(HouseClass * house, bool)
 		}
 
 		skip_base_defense = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (team_count < house->AI_Rule_Value(Rule->TotalAITeamCap) || defense_team_count < team_count / 2) {
+#else
 		if (team_count < Rule->TotalAITeamCap[house->Difficulty] || defense_team_count < team_count / 2) {
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (defense_team_count > house->AI_Rule_Value(Rule->MaximumAIDefensiveTeams)) {
+#else
 			if (defense_team_count > Rule->MaximumAIDefensiveTeams[house->Difficulty]) {
+#endif
 				skip_base_defense = true;
 			}
 		} else {
@@ -248,7 +256,11 @@ SUGGESTED_TEAM_LIST TeamTypeClass::Suggested_New_Team(HouseClass * house, bool)
 			}
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (team_count < house->AI_Rule_Value(Rule->TotalAITeamCap)) {
+#else
 		if (team_count < Rule->TotalAITeamCap[house->Difficulty]) {
+#endif
 			DiscreteDistributionClass<AITriggerTypeClass> trigdist;
 			bool found_override = false;
 			for (i = 0; i < AITriggerTypes.Count(); i++) {

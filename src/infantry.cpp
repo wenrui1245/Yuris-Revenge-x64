@@ -3340,7 +3340,11 @@ deployed:
 		return(-1);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Owner_HouseClass()->Is_Human_Player() && Class->Deployer && Class->DeployFire && Class->UndeployDelay <= -1 && NavCom == NULL && CurrentMissionStartTime + House->AI_Rule_Value(Rule->AIAutoDeployFrameDelay) < Frame) {
+#else
 	if (!Owner_HouseClass()->Is_Human_Player() && Class->Deployer && Class->DeployFire && Class->UndeployDelay <= -1 && NavCom == NULL && CurrentMissionStartTime + Rule->AIAutoDeployFrameDelay[House->Difficulty] < Frame) {
+#endif
 		if (ArchiveTarget != NULL) {
 			if (ArchiveTarget->Center_Coord().As_Cell() != Center_Coord().As_Cell()) {
 				return(-1);
@@ -3996,7 +4000,11 @@ void InfantryClass::FUN_00522D50(TechnoClass * building)
 		HouseClass * house = building->House;
 		int purifiers = house->NumOrePurifiers;
 		if (!house->IsHuman && Session.Type != GAME_NORMAL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			purifiers += house->AI_Rule_Value(Rule->AIVirtualPurifiers);
+#else
 			purifiers += Rule->AIVirtualPurifiers[house->Difficulty];
+#endif
 		}
 		float amount;
 		if (slot != -1) {

@@ -1880,7 +1880,11 @@ bool TechnoClass::CanAutoTargetObject(
 		if (object->DisguiseBlinkTimer == 0
 			|| House->Is_Human_Player()
 			|| Random_Pick(0, 99)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				> House->AI_Rule_Value(Rule->DisabledDisguiseDetectionPercent)) {
+#else
 				> Rule->DisabledDisguiseDetectionPercent[House->Difficulty]) {
+#endif
 			return(false);
 		}
 	}

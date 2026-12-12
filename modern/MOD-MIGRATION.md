@@ -4,15 +4,16 @@
 
 ## AI 难度顺序
 
-**按简单、中等、困难填写 `AllowBypassBuildLimit`。** 已经按 Ares 3.0p1 说明填写的 MOD 可以保留原值。曾为了适应旧引擎编号而反写这个标签的 MOD，需要交换第一项和第三项。地图里的覆盖值也要一起检查。
+所有按 AI 难度填写的标签固定按**简单、中等、困难**排列。引擎不猜测旧顺序。迁移原版倒序列表时，交换第一项与第三项，同时检查规则和地图覆盖。例如原来表示“困难 30，中等 20，简单 10”的 `TotalAITeamCap=30,20,10` 改写为 `TotalAITeamCap=10,20,30`。
 
-| 配置或入口 | 第一项 | 第二项 | 第三项 | 迁移操作 |
-| --- | --- | --- | --- | --- |
-| `[GlobalControls] AllowBypassBuildLimit` | 简单 | 中等 | 困难 | 按这个顺序填写 |
-| `[AITriggerTypes]` 条目末尾的难度开关 | 简单 | 中等 | 困难 | 保留原顺序 |
-| 旧版遭遇战中直接按电脑让步等级索引的 `TeamDelays`、`TotalAITeamCap` | 困难 | 中等 | 简单 | 保留原顺序 |
+以下 32 个旧标签改按正序解释。整数列表少于三项时，缺少的后续难度沿用最后一项。空列表读取为零。
 
-旧引擎的遭遇战界面把简单电脑写为让步等级 2，困难电脑写为 0。直接拿让步等级读取正序配置会把简单和困难对调。x64 的 AI 触发器和小队建造上限现在共用 `HouseClass::AI_Difficulty()`，返回简单 0、中等 1、困难 2。战役取关卡难度。遭遇战取电脑实际生效的难度，包含原有让步调整。旧规则列表和联机槽位仍保留各自的编码，勿批量反转所有三项列表。
+- `[General]` 编队和经济相关的 `TeamDelays`、`AIHateDelays`、`FillEarliestTeamProbability`、`MinimumAIDefensiveTeams`、`MaximumAIDefensiveTeams`、`TotalAITeamCap`、`MultiplayerAICM`、`AIVirtualPurifiers`、`AISlaveMinerNumber`、`HarvestersPerRefinery`、`AIExtraRefineries`。
+- `[General]` 防御和单位相关的 `AlliedBaseDefenseCounts`、`SovietBaseDefenseCounts`、`ThirdBaseDefenseCounts`、`AIPickWallDefensePercent`、`DisabledDisguiseDetectionPercent`、`AIAutoDeployFrameDelay`、`AISuperDefenseProbability`。
+- `[General]` 的 13 个 `AIIonCannon*Value` 目标权重列表。
+- `[AI]` 的 `AIForcePredictionFudge`。
+
+`AllowBypassBuildLimit` 和 `[AITriggerTypes]` 末尾的难度开关已经按正序填写，无需再交换。不要反转按行为分配概率的 `AICapture*`、单位清单、伞兵数量或其他和难度无关的数组。战役取关卡难度，遭遇战取电脑实际生效的难度。电脑让步系数与联机槽位编码保持原有含义。
 
 ## AI 小队的建造上限
 
@@ -31,4 +32,4 @@ AllowBypassBuildLimit=no,no,yes
 
 ## 存档
 
-本次新增难度配置后，x64 存档布局更新为 `0x64000004`。请重新开局。游戏只加载格式和布局版本均与当前程序一致的存档，旧档不做转换。
+本次新增难度配置后，x64 存档布局更新为 `0x64000005`。请重新开局。游戏只加载格式和布局版本均与当前程序一致的存档，旧档不做转换。

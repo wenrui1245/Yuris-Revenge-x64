@@ -177,7 +177,11 @@ static bool _Create_Paradrop(TeamTypeClass const * teamtype, FootClass * object,
 // FUNCTION: GAMEMD 0x0065D8E0
 bool __fastcall Do_Reinforcements(TeamTypeClass const * teamtype, WAYPOINT wp)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!teamtype || !teamtype->TaskForce || !teamtype->TaskForce->ClassCount) return false;
+#else
 	if (!teamtype || !teamtype->TaskForce->ClassCount) return false;
+#endif
 	if (teamtype->Script == NULL || teamtype->Script->MissionCount == 0) {
 		TeamMissionClass mission(TMISSION_GUARD, 0);
 		if (teamtype->Script == NULL) {
@@ -195,6 +199,9 @@ bool __fastcall Do_Reinforcements(TeamTypeClass const * teamtype, WAYPOINT wp)
 		drop_pod = true;
 	}
 	FootClass * object = _Create_Group(teamtype);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!object || !object->Team) return false;
+#endif
 	object->Team->IsDeleteTypeWhenDone = false;
 	if (!object) return false;
 	bool atwaypoint = wp != -1;
@@ -226,7 +233,13 @@ bool __fastcall Do_Reinforcements(TeamTypeClass const * teamtype, WAYPOINT wp)
 // FUNCTION: GAMEMD 0x0065DD30
 FootClass * _Create_Group(TeamTypeClass const * teamtype)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HouseClass *owner = teamtype->Get_House();
+	if (!owner || owner->IsDefeated) return nullptr;
+	TeamClass *team = new TeamClass(teamtype, owner);
+#else
 	TeamClass * team = new TeamClass(teamtype, teamtype->Get_House());
+#endif
 	if (team != NULL) {
 		team->Force_Active();
 	}
@@ -632,7 +645,11 @@ void __fastcall Remember_Radar_Event_Cell(Cell const & cell);
 // FUNCTION: GAMEMD 0x0065EC30
 bool __fastcall Do_Chrono_Reinforcements(TeamTypeClass const * teamtype, WAYPOINT wp)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!teamtype || !teamtype->TaskForce || !teamtype->TaskForce->ClassCount) return false;
+#else
 	if (!teamtype || !teamtype->TaskForce->ClassCount) return(false);
+#endif
 
 	ScriptTypeClass * script = teamtype->Script;
 	if (!script || script->MissionCount == 0) {
@@ -649,6 +666,9 @@ bool __fastcall Do_Chrono_Reinforcements(TeamTypeClass const * teamtype, WAYPOIN
 	}
 
 	FootClass * object = _Create_Group(teamtype);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!object || !object->Team) return false;
+#endif
 	object->Team->IsDeleteTypeWhenDone = false;
 	if (!object) {
 		return(false);

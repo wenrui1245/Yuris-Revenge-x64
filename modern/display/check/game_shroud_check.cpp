@@ -617,6 +617,12 @@ bool Check(ID3D11Device& device, ID3D11DeviceContext& context)
             CHECK(*last == 127);
             if (revision == 2) {
                 // The same immutable scene must recreate its mask after a device change.
+                published.uploaded = true;
+                published.changes.previousRevision = 23;
+                batch.checkedDevice = &device;
+                Release_Sprite_Device();
+                CHECK(!batch.checkedDevice && !published.uploaded && !published.changes.previousRevision &&
+                    published.shroud.Source() && published.commands.size() == 1);
                 ComPtr<ID3D11Device> replacement;
                 ComPtr<ID3D11DeviceContext> replacementContext;
                 CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr,

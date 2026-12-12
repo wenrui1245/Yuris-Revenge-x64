@@ -2,6 +2,7 @@
 #pragma once
 
 #include "display/dx11_sprite_raster.h"
+#include "display/dx11_shroud_mask.h"
 #include "shroud_blit.h"
 #include "raster_buffer_address.h"
 
@@ -26,7 +27,6 @@ void Shroud_Read(const Rect& screen) noexcept;
 bool Shroud_Deferred() noexcept;
 
 struct ShroudImage;
-class Dx11ShroudMask;
 
 // The presenting thread only touches this copy under the existing scene mutex.
 // Neither the SHP assets nor the live ABuffer are borrowed by the snapshot.
@@ -36,6 +36,12 @@ public:
     ~PublishedShroud();
     bool Capture(const Rect& source, const Rect& mapped) noexcept;
     void Reset() noexcept;
+    void Release_Device() noexcept
+    {
+        mask.reset();
+        owner = nullptr;
+        rendered.reset();
+    }
     NativeAlphaSource* Source() noexcept { return image ? this : nullptr; }
     void Replay(std::span<unsigned short> alpha, unsigned width) const noexcept;
     ID3D11ShaderResourceView* Resolve(ID3D11Device& device, ID3D11DeviceContext& context,

@@ -10,6 +10,13 @@ struct FrozenScene {
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
     bool replayed = false;
 
+    void Release_Device() noexcept
+    {
+        view.Reset();
+        owner = nullptr;
+        scene.shroud.Release_Device();
+    }
+
     ChronoView Resolve(Dx11Presenter& presenter)
     {
         ID3D11Device* device = nullptr;

@@ -503,9 +503,7 @@ bool PublishedShroud::Capture(const Rect& plane, const Rect& mapped) noexcept
 void PublishedShroud::Reset() noexcept
 {
     image.reset();
-    mask.reset();
-    owner = nullptr;
-    rendered.reset();
+    Release_Device();
 }
 
 void PublishedShroud::Replay(std::span<unsigned short> alpha, unsigned width) const noexcept

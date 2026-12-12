@@ -95,6 +95,7 @@ class Dx11Presenter;
 struct Rgb565FrameView;
 struct VoxelProjectionInput;
 bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool baseChanged, long& result);
+void Release_Sprite_Device() noexcept;
 void Forget_Sprite_Surface(const Surface* surface);
 bool Try_Copy_Sidebar_Base(Surface& dest, const Rect& destRect, const Surface& source, const Rect& sourceRect);
 

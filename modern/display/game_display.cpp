@@ -2,6 +2,8 @@
 #include "game_display.h"
 
 #include "dx11_presenter.h"
+#include "device_recovery.h"
+#include "gpu_path_trace.h"
 #include "dx11_menu_layer.h"
 #include "dx11_movie_layer.h"
 #include "dx11_radar_movie.h"
@@ -63,6 +65,8 @@ struct GameDisplay {
     std::uint64_t tracedPanels{};
     bool pageTraced = false;
     HWND window = nullptr;
+    HWND restoreMenu = nullptr;
+    DisplayRecovery recovery;
     HRESULT lastFailure = S_OK;
     HRESULT lastCursorFailure = S_OK;
     unsigned tracedMenuItems = 0;
@@ -119,6 +123,7 @@ HRESULT Initialize_Presenter(Dx11Presenter& presenter, HWND window)
 SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPresentation::FrameSource& source)
 {
     auto& game = *static_cast<GameDisplay*>(context);
+    if (game.recovery.retryAt && !game.recovery.Due(GetTickCount64())) return {};
     SIZE logical{};
     unsigned menuDrawn = 0;
     const auto draw = [&]() -> HRESULT {
@@ -231,7 +236,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                     }
                 }
                 const HRESULT overlay = game.presenter.Draw_Cursor(Get_Game_Cursor(), logical);
-                if (overlay == DXGI_ERROR_DEVICE_REMOVED || overlay == DXGI_ERROR_DEVICE_RESET) result = overlay;
+                if (Device_Lost(overlay)) result = overlay;
                 else if (FAILED(overlay) && overlay != game.lastCursorFailure) Trace_Startup("DX11 cursor failed", overlay);
                 game.lastCursorFailure = overlay;
             }
@@ -241,13 +246,25 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
 
     // Resizing, swap-chain Present and device recovery run without either
     // source lock. Recovery takes a fresh view for its second upload.
-    HRESULT result = game.presenter.Resize(client.cx, client.cy);
-    if (result == S_OK) result = game.presenter.Draw_Then_Present(draw);
+    const auto present = [&]() {
+        const HRESULT size = game.presenter.Resize(client.cx, client.cy);
+        return size == S_OK ? game.presenter.Draw_Then_Present(draw) : size;
+    };
+    const auto lost = [&](HRESULT status) {
+        if (Device_Lost(status)) return true;
+        ID3D11Device* device;
+        ID3D11DeviceContext* immediate;
+        return FAILED(status) && game.presenter.Get_Device(device, immediate) &&
+            FAILED(device->GetDeviceRemovedReason());
+    };
+    HRESULT result = game.recovery.rebuild ? S_FALSE : present();
     if (game.window != window) return {};
-    if (result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET) {
-        Trace_Startup("DX11 device reset requested", result);
-        const HWND menu = game.movie.dialog ? game.movie.dialog :
-            (game.panels.Owner() ? game.panels.Owner() : game.menu.Owner());
+    if (game.recovery.rebuild || lost(result)) {
+        if (!game.recovery.rebuild) {
+            Trace_Startup("DX11 device reset requested", result);
+            game.restoreMenu = game.movie.dialog ? game.movie.dialog :
+                (game.panels.Owner() ? game.panels.Owner() : game.menu.Owner());
+        }
         game.movie.layer = {};
         game.movie.dialog = nullptr;
         game.fullscreen.Release_Device();
@@ -257,22 +274,41 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
         game.menuBase = {};
         game.fallbackDialog = nullptr;
         game.menu = {};
+        Release_Sprite_Device();
+        // Device restoration replays an active page from its commands. Only an
+        // actual software update should replace it with the RGB565 backdrop.
+        if (!gamePage.visible) baseDirty.Invalidate();
         result = Initialize_Presenter(game.presenter, window);
-        if (result == S_OK && menu && IsWindowVisible(menu)) {
+        Trace_Gpu_Path("recovery", "initialize", 0, 0, result);
+        if (game.window != window) return {};
+        game.recovery.rebuild = FAILED(result);
+        const HWND menu = game.restoreMenu;
+        if (result == S_OK) game.restoreMenu = nullptr;
+        if (result == S_OK && !gamePage.visible && menu && IsWindowVisible(menu)) {
             // Repaint the controls against the new device before presenting the
             // menu again. This runs after the previous frame released its locks.
             RedrawWindow(menu, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+            game.recovery.Restored();
             Request_Game_Present();
             return {};
         }
-        if (result == S_OK) result = game.presenter.Draw_Then_Present(draw);
+        if (result == S_OK) result = present();
         if (game.window != window) return {};
     }
     if (FAILED(result)) {
+        if (!gamePage.visible) baseDirty.Invalidate();
+        const bool replace = game.recovery.rebuild || lost(result);
+        if (replace || result == E_OUTOFMEMORY) {
+            game.recovery.Defer(GetTickCount64(), replace);
+            Trace_Gpu_Path("recovery", game.recovery.rebuild ? "retry_device" : "retry_frame", 0, 0, result);
+        } else {
+            game.recovery.Restored();
+        }
         if (result != game.lastFailure) Trace_Startup("DX11 present failed", result);
         game.lastFailure = result;
         return {};
     }
+    game.recovery.Restored();
     if (result == S_FALSE) return {};
     game.lastFailure = S_OK;
     constexpr unsigned decoration = 1u << static_cast<unsigned>(MenuItem::Decoration);
@@ -678,6 +714,9 @@ void Stop_Game_Display() noexcept
     display.page = {};
     display.panels = {};
     display.tracedPanels = 0;
+    display.restoreMenu = nullptr;
+    display.recovery.Restored();
+    Release_Sprite_Device();
     display.presenter.Reset();
     display.window = nullptr;
     display.lastFailure = S_OK;
@@ -720,6 +759,7 @@ void Present_Game_Window(HWND window)
 bool Handle_Game_Present_Timer(HWND window, WPARAM timer)
 {
     if (window != display.window || timer != presentTimer) return false;
+    if (display.recovery.retryAt && display.recovery.Due(GetTickCount64())) Request_Cursor_Present();
     Present_Game_Window(window);
     return true;
 }

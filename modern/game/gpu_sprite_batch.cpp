@@ -13,6 +13,7 @@
 #include "game/gpu_sidebar_hud.h"
 #include "display/game_display.h"
 #include "display/gpu_path_trace.h"
+#include "display/device_recovery.h"
 #include "display/dx11_presenter.h"
 #include "spotlight_brighten.h"
 #include "blitblit.h"
@@ -1928,6 +1929,26 @@ SpritePresentScope::~SpritePresentScope()
     if (mutex) ReleaseMutex(mutex);
 }
 
+void Release_Sprite_Device() noexcept
+{
+    batch.checkedDevice.Reset();
+    batch.device = nullptr;
+    batch.context = nullptr;
+    batch.hardware = false;
+    const SpritePresentScope guard(VisibleSurface);
+    if (!guard || !VisibleSurface) return;
+    // Keep the CPU snapshot and its commands. The replacement device owns
+    // neither the old light mask nor the previous scene revision.
+    // A transition can span multiple frames or still be frozen between cuts.
+    if (published.chrono) published.chrono->Release_Device();
+    if (batch.chrono && batch.chrono != published.chrono) batch.chrono->Release_Device();
+    if (chronoCue.frozen && chronoCue.frozen != batch.chrono && chronoCue.frozen != published.chrono)
+        chronoCue.frozen->Release_Device();
+    published.shroud.Release_Device();
+    published.uploaded = false;
+    published.changes.previousRevision = 0;
+}
+
 bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool baseChanged, long& result)
 {
     if (published.commands.empty() || published.surface != VisibleSurface ||
@@ -1983,7 +2004,8 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
             indexed += command.mode == SceneRasterMode::IndexedSprite;
             solid += command.mode == SceneRasterMode::Solid;
         }
-        const char* mode = FAILED(result) ? "cpu" : changed ? "gpu" : "gpu_reuse";
+        const char* mode = Device_Lost(result) ? "device_lost" :
+            FAILED(result) ? "cpu" : changed ? "gpu" : "gpu_reuse";
         const unsigned shroud = changed && result == S_OK && published.shroud.Source() != nullptr;
         const auto pips = changed && result == S_OK && published.commands.size() > published.hudStart
             ? published.commands.size() - published.hudStart : std::size_t{0};
@@ -1993,6 +2015,9 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
         std::fflush(file);
     }
     if (SUCCEEDED(result)) return true;
+    // The presenter will reacquire the source after rebuilding. Preserve
+    // the immutable scene for that retry, including its original Z plane.
+    if (Device_Lost(result)) return true;
 
     // Read_Window_Frame normally borrows these same pixels under an outer
     // lock. Only a detached paint view needs an independent recovery buffer.
@@ -2033,7 +2058,7 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
         published.voxels.clear();
         published.projections.clear();
         if (sidebarCopy.target == surface && !sidebarCopy.pending) sidebarCopy = {};
-        return result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET;
+        return false;
     }
     return true;
 }

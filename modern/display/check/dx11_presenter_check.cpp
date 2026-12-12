@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../dx11_frame_renderer.h"
+#include "../device_recovery.h"
 #include "../dx11_sprite_raster.h"
 #include "../../spotlight_brighten.h"
 #include <dxgi1_6.h>
@@ -820,6 +821,25 @@ int CheckMinimumFeatureLevel(D3D_DRIVER_TYPE driver)
     return CheckFramePixels(renderer, *device.Get(), *context.Get());
 }
 
+int CheckRecovery()
+{
+    if (Device_Lost(E_OUTOFMEMORY) || Device_Lost(E_INVALIDARG) || Device_Lost(S_FALSE) ||
+        !Device_Lost(DXGI_ERROR_DEVICE_REMOVED) || !Device_Lost(DXGI_ERROR_DEVICE_RESET) ||
+        !Device_Lost(DXGI_ERROR_DEVICE_HUNG) || !Device_Lost(DXGI_ERROR_DRIVER_INTERNAL_ERROR))
+        return Fail("Unexpected recovery classification");
+    DisplayRecovery retry;
+    if (retry.Due(10)) return Fail("Healthy presenter requested a rebuild");
+    retry.Defer(10, true);
+    if (retry.Due(259) || !retry.Due(260) || !retry.rebuild) return Fail("Missing device retry");
+    retry.Defer(260, true);
+    if (retry.Due(759) || !retry.Due(760) || !retry.rebuild) return Fail("Device retry backoff");
+    retry.Restored();
+    retry.Defer(1000, false);
+    if (retry.rebuild || !retry.Due(1250)) return Fail("Frame-only recovery");
+    retry.Restored();
+    return retry.Due(5000) || retry.rebuild ? Fail("Stale recovery state") : 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -827,6 +847,7 @@ int main(int argc, char** argv)
     const bool offscreen = argc == 3 && !std::strcmp(argv[2], "--offscreen");
     if ((!offscreen && argc != 2) || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
     const bool warp = !std::strcmp(argv[1], "warp");
+    if (CheckRecovery()) return 1;
     const D3D_DRIVER_TYPE driver = warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;

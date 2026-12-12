@@ -91,6 +91,9 @@ int CheckChronoGame(Device& owner, D3D_DRIVER_TYPE driver)
     Device replacement;
     if (FAILED(replacement.Create(driver))) return Fail("chrono game", "replacement device");
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> keep = first;
+    Release_Sprite_Device();
+    if (!published.chrono || published.chrono->owner || published.chrono->view || published.chrono->replayed)
+        return Fail("chrono game", "device release lost the cut or retained its GPU view");
     auto* retry = render(replacement);
     if (!retry || published.chrono->replayed) return Fail("chrono game", "device recovery");
     Replay_Published(reference.color.data(), int(reference.stride));

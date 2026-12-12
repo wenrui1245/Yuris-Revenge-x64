@@ -227,7 +227,10 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& 
 void Score_Status(ID3D11Device& device, ID3D11DeviceContext& gpu)
 {
     constexpr auto host = Score_Pcx_Slot(0xbc6, 0x6d2), ready = Score_Pcx_Slot(0xbc6, 0x6d3);
-    static_assert(host == PanelSlot::ScoreBar && unsigned(ready) == unsigned(host) + 1);
+    constexpr auto left = Score_Pcx_Slot(0xbc6, 0x6da), right = Score_Pcx_Slot(0xbc6, 0x6db);
+    static_assert(host == PanelSlot::ScoreBar && unsigned(ready) == unsigned(host) + 1
+        && unsigned(left) == unsigned(host) + 2 && unsigned(right) == unsigned(host) + 3
+        && Score_Pcx_Slot(0xbc6, 0x6dc) == PanelSlot::Count);
     static_assert(Score_Text_Slot(0xbc6, 0x6d2) == PanelSlot::Count
         && Score_Text_Slot(0xbc6, 0x6d3) == PanelSlot::Count
         && Score_Pcx_Slot(0x108, 0x6d2) == PanelSlot::Count
@@ -269,7 +272,14 @@ void Score_Status(ID3D11Device& device, ID3D11DeviceContext& gpu)
     expected.Fill_Rect(second, 0x3926);
     compare(clear, firstBit);
     Check(panels.Remove(one) && !panels.Owner(), "co-op host cleared");
-    std::puts("PASS co-op host and ready PCX, occlusion, source release and hide");
+    Check(cache.CachePCX("usai.pcx") && cache.CachePCX("rani.pcx"), "co-op country flags");
+    expected.Fill(0x3926);
+    const HWND a = reinterpret_cast<HWND>(1754), b = reinterpret_cast<HWND>(1755);
+    record(a, left, "usai.pcx", 160);
+    record(b, right, "rani.pcx", 196);
+    compare(cover, (1ull << unsigned(left)) | (1ull << unsigned(right)));
+    Check(panels.Remove(a) && panels.Remove(b) && !panels.Owner(), "co-op flags cleared");
+    std::puts("PASS co-op host and ready PCX, flags, occlusion, source release and hide");
 }
 
 void Progress_Panel(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& drawer, const char* asset)
@@ -407,6 +417,10 @@ void Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& drawer
         && !panels.Has_Preview(skirmish, campaign, &map) && !panels.Has_Preview(skirmish, frame1128, nullptr)
         && !panels.Has_Preview(skirmish, frame1128, &expected), "258 parent, then transparent child");
     Check(panels.Remove(frame1128) && !panels.Has_Preview(skirmish, frame1128, &map), "skip, hide or move");
+    const auto coop = reinterpret_cast<HWND>(3014);
+    paint(coop, &map);
+    Check(panels.Has_Preview(coop, frame1128, &map) && !panels.Has_Preview(skirmish, frame1128, &map)
+        && panels.Remove_Preview(&map) && !panels.Owner(), "co-op parent preview and release");
     paint(selectMap, &map);
     paint(selectMap, &expected);
     Check(!panels.Remove_Preview(&map) && panels.Has_Preview(selectMap, frame1128, &expected)

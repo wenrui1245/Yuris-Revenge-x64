@@ -1523,7 +1523,14 @@ struct Dx11SpriteRaster::State {
                 } else delta = false;
             }
             const auto damage = delta ? changes.alpha : ScenePlaneDamage(full);
-            const auto upload = [&](ScenePlaneRect box) { baseAlpha.Upload(context, planes.alpha.data(), stride, box); };
+            const auto upload = [&](ScenePlaneRect box) {
+                baseAlpha.Upload(context, planes.alpha.data(), stride, box);
+                if (Gpu_Path_Output()) {
+                    // Report actual submitted boxes, not the enclosing dirty bounds.
+                    Trace_Gpu_Path("scene_alpha", !box.Area() ? "retained" : delta ? "update" : "restore",
+                        box.Area() ? 1 : 0, box.Area());
+                }
+            };
             if (!damage.patches || !damage.patches->SubmitSparse(damage, upload)) upload(damage);
         }
         externalAlpha = external;

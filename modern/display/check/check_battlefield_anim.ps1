@@ -7,7 +7,7 @@ param(
     [string]$LinkMetadataDirectory = $BuildDirectory,
     [ValidateSet('battlefield_anim_check', 'terrain_sprite_check', 'game_cursor_check', 'airborne_sprite_check',
         'overlay_sprite_check', 'glyph_mask_check', 'indexed_sprite_check', 'fogged_sprite_check',
-        'game_shroud_check', 'primitive_line_check')]
+        'game_shroud_check', 'primitive_line_check', 'dx11_scene_planes_check')]
     [string]$Fixture = 'battlefield_anim_check'
 )
 
@@ -31,6 +31,9 @@ $blit = Join-Path $output 'blit.obj'
 $replaced = @('tactical.obj', 'blit.obj', 'gpu_sprite_batch.obj')
 $extra = @()
 $updated = @('modern/display/dx11_sprite_raster')
+if ($Fixture -eq 'dx11_scene_planes_check') {
+    $updated += 'modern/game/gpu_shroud'
+}
 if ($Fixture -eq 'game_shroud_check') {
     # The offscreen build measures bytes uploaded to the actual mask atlas.
     $flags += '/DYR_DX11_SHROUD_CHECK'
@@ -54,7 +57,13 @@ if ($Fixture -eq 'primitive_line_check') {
 foreach ($source in $updated) {
     $name = [IO.Path]::GetFileName($source) + '.obj'
     $object = Join-Path $output $name
-    & cl.exe @flags "/Fo$object" "$repo/$source.cpp"
+    $sourceFlags = $flags
+    if ($Fixture -eq 'dx11_scene_planes_check' -and $source -eq 'modern/display/dx11_sprite_raster') {
+        # Only the raster object needs standalone upload and allocation hooks.
+        # Keep the game queue, publication checks and OOM injection in the fixture.
+        $sourceFlags = ($flags -ne '/DYR_MODERN_BUILD') + @('/DWIN32_LEAN_AND_MEAN', '/DNOMINMAX')
+    }
+    & cl.exe @sourceFlags "/Fo$object" "$repo/$source.cpp"
     if ($LASTEXITCODE) { throw "$source compilation failed." }
     $replaced += $name
     $extra += '"' + $object + '"'
@@ -79,6 +88,7 @@ $arguments = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO
 & link.exe "@$response"
 if ($LASTEXITCODE) { throw "$Fixture link failed." }
 foreach ($device in 'warp', 'hardware') {
+    if ($Fixture -eq 'dx11_scene_planes_check') { Write-Host "Running game scene publication on $device" }
     Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory @($device)
     if ($device -eq 'hardware' -and $LASTEXITCODE -eq 77) { continue }
     if ($LASTEXITCODE) { throw "$Fixture failed on $device (exit $LASTEXITCODE)." }

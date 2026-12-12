@@ -246,6 +246,9 @@ namespace UI {
 	int __fastcall StandardWndProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 }
 #include "windlg.h"
+#if defined(YR_X64_DX11)
+#include "display/menu_paint.h"
+#endif
 extern int WestwoodOnline_GameID;
 extern Surface * AlternateSurface;
 void __fastcall FUN_00603D30(HWND item, Surface * surface);
@@ -266,6 +269,22 @@ static const int DAT_0082FD5C[8][5] = {
 static const int DAT_0082FDFC[2] = { 0x790, 0x791 };
 static const int DAT_0082FE04[8] = { 0x78f, 0x792, 0x793, 0x794, 0x795, 0x796, 0x797, 0x798 };
 
+#if defined(YR_X64_DX11)
+bool Get_MP_Score_Shade(HWND window, Rect& area)
+{
+	// The first paint can precede the score tally. Read only the two
+	// controls that bound the visible scoreboard, just as the CPU pass does.
+	if (Session.NumScores < 1 || Session.NumScores > 8) return false;
+	RECT first{}, last{};
+	const int id = DAT_0082FD5C[Session.NumScores - 1][4];
+	if (!Get_Display_Rect(GetDlgItem(window, 0x6d2), &first)
+		|| !Get_Display_Rect(GetDlgItem(window, id), &last)) return false;
+	area.Set(first.left, first.top, last.right - first.left, last.bottom - first.top);
+	FUN_0072AA10(&area, -4, -8);
+	return area.Is_Valid();
+}
+#endif
+
 // FUNCTION: GAMEMD 0x005C9B10
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 INT_PTR CALLBACK FUN_005C9B10(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
@@ -274,8 +293,10 @@ int CALLBACK FUN_005C9B10(HWND window, UINT message, WPARAM wparam, LPARAM lpara
 #endif
 {
 	wchar_t text[32];
+#if !defined(YR_X64_DX11)
 	RECT first;
 	RECT last;
+#endif
 	HWND item;
 	int i;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -379,6 +400,10 @@ int CALLBACK FUN_005C9B10(HWND window, UINT message, WPARAM wparam, LPARAM lpara
 			break;
 
 		case WM_PAINT:
+#if defined(YR_X64_DX11)
+			Rect rect;
+			if (YR::Display::Menu_Backdrop_Ready(window) || !Get_MP_Score_Shade(window, rect)) break;
+#else
 			item = GetDlgItem(window, 0x6d2);
 			Get_Display_Rect(item, &first);
 			int last_id = DAT_0082FD5C[Session.NumScores - 1][4];
@@ -386,6 +411,7 @@ int CALLBACK FUN_005C9B10(HWND window, UINT message, WPARAM wparam, LPARAM lpara
 			Get_Display_Rect(item, &last);
 			Rect rect(first.left, first.top, last.right - first.left, last.bottom - first.top);
 			FUN_0072AA10(&rect, -4, -8);
+#endif
 			ODFillRectTrans(&rect, AlternateSurface, 0, 0x9f);
 			break;
 	}

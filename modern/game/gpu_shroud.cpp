@@ -3,6 +3,7 @@
 #include "abuffer.h"
 #include "game/gpu_shroud.h"
 #include "display/dx11_shroud_mask.h"
+#include "display/gpu_path_trace.h"
 
 #include <algorithm>
 #include <array>
@@ -203,6 +204,10 @@ struct Capture final : Raster::ShroudMaskTarget {
             image->stamps.push_back({{0, 0, b.Width, b.Height}, {0, 0}, b.Width, image->seed,
                 Raster::ShroudAsset::Shroud, 0, Raster::ShroudOp::Copy});
             seed = false;
+        }
+        if (Gpu_Path_Output()) {
+            Trace_Gpu_Path("shroud", previous ? "delta" : image->stamps.empty() ? "clear" : "seed",
+                image->stamps.size(), image->stamps.empty() ? 0 : output.size);
         }
         fresh = start = false;
         return true;
@@ -405,6 +410,10 @@ struct Capture final : Raster::ShroudMaskTarget {
 
     void Flush() noexcept
     {
+        if (pending && !fresh && Gpu_Path_Output()) {
+            const GpuReplayAccess access{"Shroud.Flush", 0, 0, image->bounds.Width, image->bounds.Height};
+            Trace_Gpu_Path("shroud", "flush", image->count, 0, 0, &access);
+        }
         if (pending) Materialize();
         pending = nullptr;
     }

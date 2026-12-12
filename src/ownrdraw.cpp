@@ -10871,27 +10871,49 @@ extern SHPStruct *DAT_00B0FA74, *DAT_00B0FA38, *DAT_00B0FAE8, *DAT_00B0FA54;
 extern Rect *DAT_00B0FC24, *DAT_00B0FC2C;
 ConvertClass *FUN_0072E2A0(void);
 
-static bool Try_Main_Menu_Backdrop(HWND window, const OwnerDraw::WinData &data, const Rect &area)
+bool Get_MP_Score_Shade(HWND window, Rect& area);
+
+static bool Try_Menu_Backdrop(HWND window, const OwnerDraw::WinData &data, const Rect &area)
 {
 	using namespace YR::Display;
-	if (data.DialogID != IDD_MAIN_MENU || data.LayoutBand != 1 || data.HasTopPanelAnimation
-		|| data.HasButtonAnimation || data.HasMainScreenAnimation || !Menu_Backdrop_Available(window)
+	const bool score = data.DialogID == 0x108;
+	const bool coop = data.DialogID == 0xbc6;
+	const bool campaign = data.DialogID == 0x103;
+	const bool result = score || coop || campaign;
+	if ((!result && data.DialogID != IDD_MAIN_MENU) || data.LayoutBand != 1
+		|| data.HasTopPanelAnimation != coop || data.HasButtonAnimation != coop
+		|| data.HasMainScreenAnimation != campaign || !Menu_Backdrop_Available(window)
 		|| !GameInFocus || ScenarioActive || !VisibleSurface || !AlternateSurface || Session.FUN_0069BBE0()
 		|| !static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()
 		|| !FUN_0072E260() || window != WS_Top_Window() || !IsWindowVisible(window) || Is_Web_Browser_Visible()
 		|| area.X || area.Y || area.Width != VideoModeWidth || area.Height != VideoModeHeight) return false;
-	// Never cover a software movie with an opaque retained menu. Its first
-	// successful YUV upload invalidates the parent to enable this path.
-	const auto *movie = Find_Data(GetDlgItem(window, 0x71a));
-	if (movie && movie->StaticMovieHandle && !Menu_Movie_Ready(window)) return false;
+	// The first paint supplies the base for the software opening slide.
+	// Wait for its final invalidation and relinquish the layer before closing.
+	if (result && ((data.HasOpenAnimation && data.animState < 2)
+		|| data.HasFadeAnimation || !IsWindowEnabled(window))) return false;
+	if (coop && !DAT_00B0FC14) return false;
+	RECT shade{};
+	if (score) {
+		Rect box;
+		if (!Get_MP_Score_Shade(window, box)) return false;
+		shade = Menu_Rect(box);
+	} else if (!result) {
+		// Never cover a software movie with an opaque retained menu. Its first
+		// successful YUV upload invalidates the parent to enable this path.
+		const auto *movie = Find_Data(GetDlgItem(window, 0x71a));
+		if (movie && movie->StaticMovieHandle && !Menu_Movie_Ready(window)) return false;
+	}
 	// Draw mode changes toggle the empty slot artwork independently of
 	// WM_WINDOWPOSCHANGED. Retain the bit only while this layer exists.
 	static bool emptyRows;
-	if (Menu_Backdrop_Ready(window) && emptyRows == (data.Unknown_0D4 != 0)) {
+	static RECT previousShade{};
+	if (Menu_Backdrop_Ready(window) && emptyRows == (data.Unknown_0D4 != 0)
+		&& (!score || EqualRect(&shade, &previousShade))) {
 		Request_Cursor_Present();
 		return true;
 	}
 	emptyRows = data.Unknown_0D4 != 0;
+	previousShade = shade;
 	const bool compact = VideoModeWidth == 640;
 	const MenuBackdrop art{FUN_0072E280(), FUN_0072E2A0(), OwnerDraw::GetSmallButtonAnimConvert(),
 		data.StaticShapeDrawer, DAT_00B0FAF8, DAT_00B0FA74, OwnerDraw::SmallButtonAnimShape,
@@ -10899,7 +10921,9 @@ static bool Try_Main_Menu_Backdrop(HWND window, const OwnerDraw::WinData &data, 
 		compact ? data.DialogBackground : data.DialogBackgroundEx, *DAT_00B0FC20, *DAT_00B0FC24,
 		*DAT_00B0FC10, *DAT_00B0FC28, *DAT_00B0FC2C, *DAT_00B0FC1C, DAT_00B0FA20, data.Unknown_0D4 != 0};
 	return Try_Menu_Paint(window, window, AlternateSurface, [&](MenuPaint &paint) {
-		art.Build(paint, {area.Width, area.Height});
+		if (coop) art.Build_Coop(paint, {area.Width, area.Height}, DAT_00B0F9DC, DAT_00B0FC14->Top_Left());
+		else if (campaign) art.Build_Campaign(paint, {area.Width, area.Height}, DAT_00B0FB00);
+		else art.Build(paint, {area.Width, area.Height}, shade);
 	}, MenuPlane::Backdrop);
 }
 #endif
@@ -10928,7 +10952,7 @@ void __fastcall OwnerDraw::Paint(HWND window)
 
 	if (entry->paintDisabled == 0) {
 #if defined(YR_X64_DX11)
-		if (Try_Main_Menu_Backdrop(window, *entry, rFull)) return;
+		if (Try_Menu_Backdrop(window, *entry, rFull)) return;
 		if (YR::Display::Menu_Backdrop_Ready(window)) YR::Display::Remove_Game_Menu_Item(window);
 #endif
 		Surface * surf = entry->cachedSurface;
@@ -12980,11 +13004,17 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 						if (auto* score = Begin_Game_Panel(owner, window, slot, area)) {
 							PageCapture capture(AlternateSurface, score);
 							drawText();
-							if (!Show_Game_Panel()) Replay_Page(*AlternateSurface, *score);
+							if (!Show_Game_Panel()) {
+								Fail_Menu_Backdrop(owner);
+								Replay_Page(*AlternateSurface, *score);
+							}
 							submitted = true;
 						}
 					}
-					if (!submitted) Remove_Game_Menu_Item(window);
+					if (!submitted) {
+						Fail_Menu_Backdrop(GetParent(window));
+						Remove_Game_Menu_Item(window);
+					}
 				} else {
 					submitted = Try_Menu_Paint(window, Menu_Paint_Dialog(window), AlternateSurface,
 						[&](MenuPaint &) { drawText(); });
@@ -13025,8 +13055,12 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 					Rect src_rect(crect.left, crect.top, crect.right - crect.left, crect.bottom - crect.top);
 #if defined(YR_X64_DX11)
 					const HWND menu = GetParent(window);
-					if (pcx && YR::Display::Menu_Backdrop_Ready(menu)) YR::Display::Fail_Menu_Backdrop(menu);
-					if (!YR::Display::Menu_Backdrop_Ready(menu))
+					const auto slot = pcx ? YR::Display::Score_Pcx_Slot(WS_Top_Window_ID(), GetDlgCtrlID(window))
+						: YR::Display::PanelSlot::Count;
+					const bool softwarePcx = pcx && slot == YR::Display::PanelSlot::Count;
+					const bool retained = YR::Display::Menu_Backdrop_Ready(menu);
+					if (retained && softwarePcx) YR::Display::Fail_Menu_Backdrop(menu);
+					if (!retained || softwarePcx)
 #endif
 					AlternateSurface->Blit_From(dst_rect, *data->cachedSurface, src_rect);
 					if (pcx) {
@@ -13045,7 +13079,6 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 							}
 #if defined(YR_X64_DX11)
 							using namespace YR::Display;
-							const auto slot = Score_Pcx_Slot(WS_Top_Window_ID(), GetDlgCtrlID(window));
 							bool submitted = false;
 							if (slot != PanelSlot::Count) {
 								const RECT area{rect.X, rect.Y, rect.X + width, rect.Y + height};
@@ -13054,7 +13087,10 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 										submitted = Page_Bitmap(*list, Rect(rect.X, rect.Y, width, height), *image, 0xf81f)
 											&& Show_Game_Panel();
 								}
-								if (!submitted) Remove_Game_Menu_Item(window);
+								if (!submitted) {
+									Fail_Menu_Backdrop(menu);
+									Remove_Game_Menu_Item(window);
+								}
 							}
 							if (!submitted)
 #endif

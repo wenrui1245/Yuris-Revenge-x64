@@ -332,6 +332,77 @@ struct Fixture {
         return true;
     }
 
+    bool Check_Pan_Base(const Rect& view)
+    {
+        Clear_Batch();
+        published.commands.clear();
+        TacticalRect = TacticalDimensions = view;
+        const unsigned both = (2 * view.Width - 2) * view.Height;
+        const int right = view.X + view.Width - 1;
+        const auto copy = [&]() {
+            SpriteCopyScope copy(CompositeSurface, view, TileSurface, view);
+            CHECK(copy.Copy_Terrain_Base() || CompositeSurface->Blit_From(view, *TileSurface, view));
+            copy.Commit();
+            CHECK(batch.terrain.tile == TileSurface);
+            return true;
+        };
+        const auto begin = [&](bool mixed = false) {
+            batch.frameActive = false;
+            CHECK(DepthBuffer->Fill(0xffff) && AlphaBuffer->Fill(127));
+            CHECK(TileSurface->Fill_Rect(Scene, Background) && CompositeSurface->Fill_Rect(Scene, 0));
+            if (view.X) CHECK(TileSurface->Put_Pixel({0, Top}, 0xabcd));
+            if (mixed) CHECK(TileSurface->Put_Pixel({right, Height - 1}, 0x007f));
+            batch.frameActive = true;
+            CHECK(Begin_Terrain_Frame(view, false));
+            Set_Scene_Pan(0, 0);
+            CHECK(copy());
+            return true;
+        };
+        const auto shift = [&](int dx, unsigned expected) {
+            tactical.LastTacPixelX = tactical.TacPixelX;
+            tactical.LastTacPixelY = tactical.TacPixelY;
+            tactical.TacPixelX -= dx;
+            tactical.IsToRedraw = true;
+            SurfaceWork work;
+            surfaceWork = &work;
+            tactical.Render(CompositeSurface, false, DRAW_PASS_PAN);
+            const bool copied = copy();
+            surfaceWork = nullptr;
+            if (work.blit.pixels != expected)
+                std::fprintf(stderr, "Pan expected %u copied pixels, got %zu\n", expected, work.blit.pixels);
+            CHECK(copied && work.blit.pixels == expected);
+            return true;
+        };
+        const auto read = [](int x, int y) {
+            SpriteLockScope inspect(CompositeSurface);
+            return CompositeSurface->Get_Pixel({x, y});
+        };
+        CHECK(begin() && shift(2, 0) && shift(-2, 0));
+        CHECK(CompositeSurface->Put_Pixel({10, Top}, 0xf800));
+        CHECK(shift(2, both) && read(10, Top) == Background);
+        CHECK(begin(true) && shift(-2, both) && read(right - 2, Height - 1) == 0x007f);
+        CHECK(shift(2, both) && read(right, Height - 1) == 0x007f);
+        CHECK(begin() && shift(-2, 0));
+        auto* raw = static_cast<unsigned short*>(TileSurface->Lock({10, Top}));
+        CHECK(raw);
+        *raw = 0x1234;
+        TileSurface->Unlock();
+        CHECK(shift(2, both) && read(12, Top) == 0x1234);
+        CHECK(begin() && shift(-2, 0));
+        Release_Sprite_Device();
+        CHECK(shift(2, both));
+        CHECK(begin() && shift(-2, 0));
+        CHECK(TileSurface->Put_Pixel({10, Top}, 0x4321));
+        CHECK(!Begin_Terrain_Frame(view, false));
+        Set_Scene_Pan(0, 0);
+        CHECK(copy() && shift(2, both) && read(12, Top) == 0x4321);
+        CHECK(begin() && shift(-2, 0));
+        TacticalRect = TacticalDimensions = View;
+        Clear_Batch();
+        batch.frameActive = false;
+        return true;
+    }
+
     bool Check_Retained(const SHPStruct& shape)
     {
         Clear_Batch();
@@ -411,14 +482,19 @@ struct Fixture {
             tactical.TacPixelX -= dx;
             tactical.TacPixelY -= dy;
             tactical.IsToRedraw = true;
+            SurfaceWork work;
+            surfaceWork = &work;
             tactical.Render(CompositeSurface, false, DRAW_PASS_PAN);
+            const bool copied = blit();
+            surfaceWork = nullptr;
+            CHECK(copied && work.blit.calls == 0);
             if (!batch.reusingTerrain || batch.pending.size() != remaining)
                 std::fprintf(stderr, "pan (%d,%d) reuse=%d pending=%zu/%u rows=%zu/%zu\n", dx, dy,
                     batch.reusingTerrain, batch.pending.size(), remaining, batch.rows.size(), rows);
             CHECK(batch.reusingTerrain && batch.pending.size() == remaining);
             CHECK(clippedEdge ? batch.rows.size() > rows : batch.rows.size() == rows);
             CHECK(batch.pending.front().dest == TileSurface);
-            CHECK(blit() && publish(expected));
+            CHECK(publish(expected));
             return true;
         };
         CHECK(pan(5, 2, moved) && TileSurface != oldTile);
@@ -647,7 +723,8 @@ int main(int argc, char** argv)
         c.TileBrightness = 860;
     }
     Fixture fixture{*device.Get(), *context.Get(), tactical, cells[0], smudge};
-    bool ok = fixture.Check_Terrain_Restore();
+    bool ok = fixture.Check_Terrain_Restore() && fixture.Check_Pan_Base(View) &&
+        fixture.Check_Pan_Base(Rect(3, Top, Width - 6, Height - Top));
     for (bool rle : {true, false}) {
         if (!ok) break;
         Shape shape(rle);
@@ -680,7 +757,7 @@ int main(int argc, char** argv)
     DepthBuffer = nullptr;
     AlphaBuffer = nullptr;
     if (!ok) return 1;
-    std::printf("PASS terrain smudges: sparse base restore, RLE/raw, retained foreground removal, pan/reverse/clip, ring resets, "
+    std::printf("PASS terrain smudges: sparse base restore, solid pan, RLE/raw, retained foreground removal, pan/reverse/clip, ring resets, "
         "full/dirty/cell, 2x2 removal, depth, order, shroud and replay on %s.\n", argv[1]);
     return 0;
 }

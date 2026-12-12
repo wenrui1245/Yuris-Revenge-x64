@@ -154,6 +154,41 @@ struct TerrainBase {
     const Surface* composite{};
     ScenePlaneDamage damage;
     ScenePlanePatches patches;
+    std::uint64_t probed{};
+    Rect probedView{0, 0, 0, 0};
+    bool solid{};
+
+    // Compare the entire RGB565 view only on the first clean pan of a
+    // retained stream. Fill history alone cannot certify borrowed rows.
+    // Adjacent words prove a packed view. With padding, compare each later
+    // row against the first solid row, ignoring all pixels outside the view.
+    static bool Uniform(const unsigned short* pixels, int stride, const Rect& view)
+    {
+        const auto* first = pixels + std::size_t(view.Y) * stride + view.X;
+        const auto width = std::size_t(view.Width);
+        const auto words = view.Width == stride ? width * view.Height : width;
+        if (std::memcmp(first, first + 1, (words - 1) * sizeof(*first))) return false;
+        if (view.Width != stride) {
+            for (int y = 1; y < view.Height; ++y) {
+                if (std::memcmp(first, first + std::size_t(y) * stride, width * sizeof(*first))) return false;
+            }
+        }
+        return true;
+    }
+
+    bool Can_Pan(const TerrainHistory& history, const unsigned short* pixels, int stride)
+    {
+        // A mixed or invalidated result lasts until a new terrain stream.
+        // Retrying on every dirty pan would replace two copies with a scan.
+        if (!tile || tile != TileSurface || composite != CompositeSurface || damage.right ||
+            (probed == history.id && !solid) || tile->Is_Locked() || !tile->Can_Lock()) return false;
+        if (probed != history.id) {
+            probed = history.id;
+            probedView = history.view;
+            solid = Uniform(pixels, stride, history.view);
+        }
+        return solid;
+    }
 
     bool Tracks(const Surface* surface) const
     {
@@ -162,6 +197,7 @@ struct TerrainBase {
 
     void Begin(const TerrainHistory& history)
     {
+        if (tile != history.tile || composite != history.composite || probedView != history.view) solid = false;
         tile = history.tile;
         composite = history.composite;
         if (!tile) return;
@@ -401,6 +437,7 @@ void Damage_Terrain_Base(const Surface* surface, const Rect& rect)
     if (!base.Tracks(surface)) return;
     const auto area = Intersect(rect, batch.terrain.view);
     if (area.Is_Valid()) {
+        if (surface == base.tile) base.solid = false;
         base.patches.Add(base.damage, {unsigned(area.X), unsigned(area.Y),
             unsigned(area.X + area.Width), unsigned(area.Y + area.Height)});
     }
@@ -2148,20 +2185,29 @@ bool Pan_Terrain_Frame(const Rect& destRect, const Rect& sourceRect)
     if (!batch.frameActive || !batch.reusingTerrain ||
         !Contains(batch.terrain.view, destRect) || !Contains(batch.terrain.view, sourceRect)) return false;
     auto* dest = CompositeSurface;
-    batch.base.tile = nullptr;
     // Clip retained draws before moving the rings. Unsupported edges still
     // replay against their original rows. Completely hidden draws retire.
     SpriteCopyScope copy(dest, destRect, TileSurface, sourceRect, true);
+    const bool borrowed = dest->Is_Locked();
     auto* pixels = static_cast<unsigned short*>(dest->Lock());
     if (!pixels) {
         Flush_Sprite_Batch();
         return false;
     }
     const int pitch = dest->Stride();
+    const bool same = !borrowed && destRect.Width == sourceRect.Width && destRect.Height == sourceRect.Height &&
+        batch.base.Can_Pan(batch.terrain, pixels, pitch / 2);
     dest->Unlock();
-    if (!dest->Blit_From(destRect, *TileSurface, sourceRect)) {
-        Flush_Sprite_Batch();
-        return false;
+    if (same) {
+        // Tactical swaps the surfaces after moving the Z and alpha rings.
+        // Both CPU bases still agree, including the newly exposed strips.
+        std::swap(batch.base.tile, batch.base.composite);
+    } else {
+        batch.base.tile = nullptr;
+        if (!dest->Blit_From(destRect, *TileSurface, sourceRect)) {
+            Flush_Sprite_Batch();
+            return false;
+        }
     }
     const auto shift = destRect.Top_Left() - sourceRect.Top_Left();
     std::size_t kept = 0;
@@ -2273,7 +2319,7 @@ bool SpriteCopyScope::Copy_Terrain_Base()
 {
     const auto& base = batch.base;
     if (!tracksCopies || !batch.reusingTerrain || source != base.tile || dest != base.composite ||
-        source != TileSurface || dest != CompositeSurface || batch.pan.X || batch.pan.Y ||
+        source != TileSurface || dest != CompositeSurface || ((batch.pan.X || batch.pan.Y) && !base.solid) ||
         sourceRect != destRect || sourceRect != batch.terrain.view ||
         source->Is_Locked() || dest->Is_Locked()) return false;
     if (!base.damage.right) return true;

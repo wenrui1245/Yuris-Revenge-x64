@@ -325,22 +325,28 @@ VQHandle * Movie_Create(char const * name, Surface * surface, Rect rect1, Rect r
 		handle->InitialRect = Intersect(rect1, irect1);
 		handle->StretchRect = Intersect(rect2, irect2);
 
-		handle->DrawSurface = surface;
 #if defined(YR_X64_DX11)
+		handle->DrawSurface = surface;
 		// Leave codebooks in native RGB555. The alternate-row decoder
 		// requires its original table and emits pretranslated RGB565.
 		if (buffered) {
 			if (cmode == 1 && Get_Option(OPTION_ALTERNATE_UNVQ)) {
 				handle->VQA->Set_Primary_Color_Mode(COLORMODE_565);
 			}
-		} else
-#endif
-		{
+		} else {
 			if (cmode == 1 || cmode == 4) {
 				handle->VQA->Set_Primary_Color_Mode(DSurface::Get_Primary_Color_Mode());
 			}
 			handle->VQA->Set_Draw_Buffer(NULL, surface->Stride() / surface->Bytes_Per_Pixel(), surface->Get_Height());
 		}
+#else
+		if (cmode == 1 || cmode == 4) {
+			handle->VQA->Set_Primary_Color_Mode(DSurface::Get_Primary_Color_Mode());
+		}
+
+		handle->DrawSurface = surface;
+		handle->VQA->Set_Draw_Buffer(NULL, surface->Stride() / surface->Bytes_Per_Pixel(), surface->Get_Height());
+#endif
 		handle->Subtitles = Subtitles_Open(name);
 		if (handle->Subtitles != NULL) {
 			handle->VQA->Subtitles = handle->Subtitles;

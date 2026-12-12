@@ -581,11 +581,11 @@ int VQAClass::Play_VQA(int last_frame_to_play, bool nobreakout)
 			errval = VQA_Play(Handle, VQAMODE_WALK, 0);
 
 			if (errval >= VQAERR_OK) {
-				if (HasPaletteChanged
 #if defined(YR_X64_DX11)
-					&& !Has_Movie_Buffer()
+				if (HasPaletteChanged && !Has_Movie_Buffer()) {
+#else
+				if (HasPaletteChanged) {
 #endif
-				) {
 					Set_DirectDraw_Palette();
 					HasPaletteChanged = false;
 				}
@@ -688,11 +688,11 @@ bool VQAClass::Advance_Frame(bool & finished)
 	if (GameInFocus == true && !IsPaused) {
 		int res = VQA_Play(Handle, VQAMODE_WALK, 0);
 		if (res >= VQAERR_OK) {
-			if (HasPaletteChanged
 #if defined(YR_X64_DX11)
-				&& !Has_Movie_Buffer()
+			if (HasPaletteChanged && !Has_Movie_Buffer()) {
+#else
+			if (HasPaletteChanged) {
 #endif
-			) {
 				Set_DirectDraw_Palette();
 				HasPaletteChanged = false;
 			}

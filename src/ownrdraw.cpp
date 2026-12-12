@@ -8626,6 +8626,11 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 		}
 		OwnerDraw::DrawBeveledBorder(*AlternateSurface, rect, 2, color);
 
+#if !defined(YR_X64_DX11)
+		Rect text_area = rect;
+		text_area.Width = rect.Width - 20;
+#endif
+
 		Rect arrow_rect = rect;
 		arrow_rect.X = display_rect.right - 19;
 		arrow_rect.Y += 1;
@@ -8637,9 +8642,9 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 
 #if defined(YR_X64_DX11)
 		}
-#endif
 		Rect text_area = rect;
 		text_area.Width = rect.Width - 20;
+#endif
 		if ((style & 3) == 3) {
 			int sel = CallWindowProc(proc, window, CB_GETCURSEL, 0, 0);
 			HWND owner = window;

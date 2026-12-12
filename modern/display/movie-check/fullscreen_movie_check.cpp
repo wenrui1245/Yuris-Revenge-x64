@@ -7,10 +7,14 @@
 #include "geometry.h"
 #include "_keyboar.h"
 #include "_surface.h"
+#include "_xmouse.h"
 #include "cd.h"
 #include "bitfont.h"
 #include "bsurface.h"
 #include "dsurface.h"
+#include "globals.h"
+#include "goptions.h"
+#include "gscreen.h"
 #include "ini.h"
 #include "keyboard.h"
 #include "mixfile.h"
@@ -34,6 +38,13 @@ extern "C" {
 #include <string>
 
 extern const char Keys[];
+void __fastcall Darken_Surface(Surface*, bool);
+extern int VideoModeWidth, VideoModeHeight;
+extern bool DAT_00B0FBE0;
+void Load_Interface_Shapes();
+void Load_Interface_Palettes();
+void __fastcall Layout_Interface_Art(int, int);
+void Free_Interface_Art();
 
 namespace {
 using namespace YR::Display;
@@ -186,6 +197,165 @@ void Run(const char* name)
     player.Close();
     Check(!display.fullscreen.owner && !display.fullscreen.active, "close releases owner");
     std::printf("PASS %s: native MIX, blocking playback, skip, pause, seek, resize and RGB565 reference.\n", name);
+}
+
+// Exercise the legacy software cursor callbacks without capturing the OS mouse.
+struct BackdropMouse final : Mouse {
+    void Draw_Mouse(Surface* surface, bool) override
+    {
+        Check(surface == HiddenSurface && surface->Fill_Rect(Rect(31, 23, 1, 1), Caption), "draw cursor");
+    }
+    void Erase_Mouse(Surface* surface, bool) override
+    {
+        Check(surface == HiddenSurface && surface->Fill_Rect(Rect(31, 23, 1, 1), 0), "restore cursor");
+    }
+    void Set_Cursor(const Point2D&, const ShapeSet*, int) override {}
+    bool Is_Hidden() const override { return false; }
+    void Hide_Mouse() override {}
+    void Show_Mouse() override {}
+    void Release_Mouse() override {}
+    void Capture_Mouse() override {}
+    bool Is_Captured() const override { return false; }
+    void Conditional_Hide_Mouse(Rect) override {}
+    void Conditional_Show_Mouse() override {}
+    int Get_Mouse_State() const override { return 0; }
+    int Get_Mouse_X() const override { return 31; }
+    int Get_Mouse_Y() const override { return 23; }
+    Point2D Get_Mouse_Point() const override { return {31, 23}; }
+    void Set_Mouse_Point(int, int) override {}
+    void Convert_Coordinate(int&, int&) const override {}
+};
+
+void Check_Front_End_Copy(Dx11Driver driver)
+{
+    constexpr SIZE size{800, 600}, scaled{1173, 793};
+    auto* previous = static_cast<DSurface*>(VisibleSurface);
+    auto primary = std::unique_ptr<DSurface>(DSurface::Create_Memory_Surface(size.cx, size.cy));
+    auto hidden = std::unique_ptr<DSurface>(DSurface::Create_Memory_Surface(size.cx, size.cy));
+    Check(primary && hidden && !HiddenSurface && !AlternateSurface && !MouseCursor && !IsWindowVisible(MainWindow),
+        "front end surfaces");
+    const bool sidebarRight = Options.IsSidebarOnRight;
+    Options.IsSidebarOnRight = true;
+    HiddenSurface = hidden.get();
+    VisibleSurface = primary.get();
+    primary->Set_As_Window_Surface();
+    const auto black = [](POINT) { return 0; };
+    Compare_Pixels(size, 0, true, black);
+    // Inspect the real publication, then give the same damage to the
+    // swap-chain draw. Keep cursor paints coalesced with the base.
+    const auto expect = [&](FrameDamage expected) {
+        const auto damage = baseDirty.Take();
+        Check(framePending.exchange(false) && damage.edges == expected.edges && damage.second == expected.second
+            && !primary->Is_Locked() && !hidden->Is_Locked(), "front end damage and locks");
+        baseDirty.Merge(damage);
+    };
+    framePending.store(false);
+    Update_Visible_Surface(true, HiddenSurface);
+    Update_Visible_Surface(false, HiddenSurface);
+    expect(FrameDamage::Unchanged_Copy());
+    Compare_Pixels(scaled, 0, true, black);
+    BackdropMouse mouse;
+    MouseCursor = &mouse;
+    Update_Visible_Surface(true, HiddenSurface);
+    MouseCursor = nullptr;
+    Check(hidden->Get_Pixel({31, 23}) == 0, "cursor restored on source");
+    expect(FrameDamage::Region({31, 23, 32, 24}));
+    Compare_Pixels(size, 0, false, [](POINT p) { return p.x == 31 && p.y == 23 ? Caption : 0; });
+
+    BinkHandle player("A01_F00E.BIK");
+    Check(player.Bink && player.Bink->Width == size.cx && player.Bink->Height == size.cy, "front end movie");
+    player.FUN_00432BD0(31);
+    Check(LegacyBink::BinkDoFrame(player.Bink), "decode front end background");
+    int pitch{};
+    const auto* rgb = LegacyBink::Frame_Pixels(player.Bink, LegacyBink::rgb565, pitch);
+    auto* dest = static_cast<unsigned char*>(hidden->Lock());
+    Check(rgb && dest && pitch >= size.cx * 2, "front end movie rows");
+    for (int y = 0; y < size.cy; ++y) std::memcpy(dest + y * hidden->Stride(), rgb + y * pitch, size.cx * 2);
+    Check(hidden->Unlock(), "front end movie unlock");
+    const auto pixel = [&](POINT p) { return reinterpret_cast<const unsigned short*>(rgb + p.y * pitch)[p.x]; };
+    Update_Visible_Surface(true, HiddenSurface);
+    Compare_Pixels(size, 0, false, pixel);
+
+    display.gpuMenu = true;
+    Check(Begin_Game_Page(PageType::Startup, size.cx, size.cy), "front end startup");
+    gamePage.background.Box(0, 0, size.cx, size.cy, Base);
+    Check(Show_Game_Page(), "cover front end");
+    Compare_Pixels(scaled, 0, false, [](POINT) { return Base; });
+    Update_Visible_Surface(false, HiddenSurface);
+    expect(FrameDamage::Unchanged_Copy());
+    Compare_Pixels(size, 0, false, pixel);
+    Check(!gamePage.visible, "unchanged copy exposes backdrop");
+    Close_Game_Page();
+    display.gpuMenu = false;
+
+    const auto edit = pixel({71, 53}) ^ 0xffff;
+    const auto second = pixel({697, 501}) ^ 0x07e0;
+    Check(hidden->Fill_Rect(Rect(71, 53, 1, 1), edit), "first hidden edit");
+    Update_Visible_Surface(false, HiddenSurface);
+    Request_Cursor_Present();
+    Check(hidden->Fill_Rect(Rect(697, 501, 1, 1), second), "second hidden edit");
+    Update_Visible_Surface(true, HiddenSurface);
+    expect(FrameDamage::Region({71, 53, 72, 54}).With(FrameDamage::Region({697, 501, 698, 502})));
+    const auto changed = [&](POINT p) {
+        return p.x == 71 && p.y == 53 ? edit : p.x == 697 && p.y == 501 ? second : pixel(p);
+    };
+    Compare_Pixels(scaled, 0, false, changed);
+    Check(SUCCEEDED(display.presenter.Initialize(MainWindow, driver)), "replace front end device");
+    Update_Visible_Surface(false, HiddenSurface);
+    expect(FrameDamage::Unchanged_Copy());
+    Compare_Pixels(size, 0, false, changed);
+
+    Check(hidden->Fill(0), "clear movie backdrop");
+    Update_Visible_Surface(true, HiddenSurface);
+    expect(FrameDamage::Black(size.cx, size.cy));
+    Compare_Pixels(size, 0, true, black);
+    // Darken_Surface actually draws the shell artwork. Resolve its
+    // palettes against the same neutral archives as the menu check.
+    const int width = VideoModeWidth, height = VideoModeHeight;
+    VideoModeWidth = size.cx;
+    VideoModeHeight = size.cy;
+    AlternateSurface = hidden.get();
+    Check(MixFileClass::Offset("MNSCRNL.SHP") && MixFileClass::Offset("SHELL.PAL"), "neutral shell archives");
+    Load_Interface_Shapes();
+    Load_Interface_Palettes();
+    Layout_Interface_Art(size.cx, size.cy);
+    DAT_00B0FBE0 = true;
+    const auto shell = [&](SIZE client, bool repeat) {
+        Darken_Surface(nullptr, true);
+        if (repeat) expect(FrameDamage::Unchanged_Copy());
+        const auto* art = static_cast<const unsigned short*>(hidden->Lock());
+        Check(art != nullptr, "shell artwork");
+        Compare_Pixels(client, 0, false, [&](POINT p) { return art[p.y * size.cx + p.x]; });
+        Check(hidden->Unlock(), "release shell artwork");
+    };
+    shell(size, false);
+    shell(scaled, true);
+    Free_Interface_Art();
+    VideoModeWidth = width;
+    VideoModeHeight = height;
+    AlternateSurface = nullptr;
+    display.pauseRegion.shellBackdrop = false;
+    Check(primary->Lock() != nullptr && hidden->Fill(Base), "nested writer");
+    Update_Visible_Surface(false, HiddenSurface);
+    Check(primary->Is_Locked() && !baseDirty.Take().Has_Update() && primary->Unlock(), "outer lock owns damage");
+    Update_Visible_Surface(false, HiddenSurface);
+    expect(FrameDamage::Full());
+    Compare_Pixels(size, Base, true, [](POINT) { return Base; });
+    HiddenSurface = VisibleSurface;
+    Update_Visible_Surface(false, HiddenSurface);
+    HiddenSurface = hidden.get();
+    Compare_Pixels(size, Base, true, [](POINT) { return Base; });
+    auto replacement = std::unique_ptr<DSurface>(DSurface::Create_Memory_Surface(size.cx, size.cy));
+    Check(replacement && replacement->Fill(Caption), "same-size replacement");
+    VisibleSurface = replacement.get();
+    replacement->Set_As_Window_Surface();
+    Compare_Pixels(size, Caption, true, [](POINT) { return Caption; });
+    player.Close();
+    VisibleSurface = previous;
+    previous->Set_As_Window_Surface();
+    HiddenSurface = nullptr;
+    Options.IsSidebarOnRight = sidebarRight;
+    std::puts("PASS Update_Visible_Surface: startup, MIX, page, coalescing, device, clear and unknown writer.");
 }
 
 void Check_Recovery(Dx11Driver driver)
@@ -575,6 +745,8 @@ int main(int argc, char** argv)
             MixFileClass cachemd("CACHEMD.MIX", &key), cache("CACHE.MIX", &key);
             MixFileClass localmd("LOCALMD.MIX", &key), local("LOCAL.MIX", &key);
             Check_Timed_Captions(timed, driver);
+            MixFileClass ntrlmd("NTRLMD.MIX", &key), neutral("NEUTRAL.MIX", &key);
+            Check_Front_End_Copy(driver);
         }
     }
     Stop_Game_Display();

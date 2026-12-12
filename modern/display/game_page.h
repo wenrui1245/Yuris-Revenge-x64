@@ -161,7 +161,8 @@ struct PageCapture {
 
 enum class PanelSlot : unsigned {
     Preview, Campaign0, Campaign1, Campaign2, Campaign3,
-    ScoreAnimation, ScoreDecoration, ScoreBar, ScoreText = ScoreBar + 10, Count = ScoreText + 47
+    ScoreAnimation, ScoreDecoration, ScoreBar, ScoreText = ScoreBar + 10, Count = ScoreText + 47,
+    MapProgress = Campaign3 // Map generation and campaign selection have different owners.
 };
 
 // The co-op dialog uses host and ready icons in place of the result bars.

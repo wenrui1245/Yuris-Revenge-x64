@@ -91,6 +91,12 @@ public:
             && item.control == control && item.source == source;
     }
 
+    bool Has_Map_Progress() const noexcept
+    {
+        constexpr unsigned slot = unsigned(PanelSlot::MapProgress);
+        return (visible & (1ull << slot)) && items[slot].source == owner;
+    }
+
     bool Remove_Preview(const void* source)
     {
         auto& item = items[unsigned(PanelSlot::Preview)];

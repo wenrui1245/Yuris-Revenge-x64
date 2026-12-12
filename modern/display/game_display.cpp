@@ -70,6 +70,7 @@ struct GameDisplay {
     bool pauseTraced{}, confirmationTraced{};
     std::uint64_t tracedPanels{};
     bool pageTraced = false;
+    bool mapProgressTraced = false;
     HWND window = nullptr;
     HWND restoreMenu = nullptr;
     DisplayRecovery recovery;
@@ -254,7 +255,14 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                         }
                         if (menu == game.panels.Owner()) {
                             const auto drawn = game.panels.Draw(*renderContext, menu, client, logical, occlusion);
-                            const auto first = drawn & ~game.tracedPanels;
+                            constexpr auto mapBar = 1ull << unsigned(PanelSlot::MapProgress);
+                            const auto progress = (drawn & mapBar) && game.panels.Has_Map_Progress();
+                            if (progress && !game.mapProgressTraced) {
+                                Trace_Startup("DX11 map generation progress", S_OK);
+                                game.mapProgressTraced = true;
+                            }
+                            const auto items = progress ? drawn & ~mapBar : drawn;
+                            const auto first = items & ~game.tracedPanels;
                             if (first & 1) Trace_Startup("DX11 map preview", S_OK);
                             if (first & 30) Trace_Startup("DX11 campaign icon", S_OK);
                             constexpr auto scoreArt = ((1ull << unsigned(PanelSlot::ScoreText)) - 1)
@@ -262,7 +270,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                             if ((first & scoreArt) && !(game.tracedPanels & scoreArt)) Trace_Startup("DX11 score art", S_OK);
                             if ((first >> unsigned(PanelSlot::ScoreText)) && !(game.tracedPanels >> unsigned(PanelSlot::ScoreText)))
                                 Trace_Startup("DX11 score text", S_OK);
-                            game.tracedPanels |= drawn;
+                            game.tracedPanels |= items;
                         }
                         if (menu == game.menu.Owner()) {
                             menuDrawn |= game.menu.Draw(*renderContext, menu, client, logical, occlusion);
@@ -778,7 +786,12 @@ void Clear_Pause_Art(HWND window, bool popup)
 
 PageCommands* Begin_Game_Panel(HWND dialog, HWND control, PanelSlot slot, RECT area, const void* source)
 {
-    if (!display.gpuMenu || !IsWindowVisible(control) || !IsWindowEnabled(dialog)) return nullptr;
+    if (!display.gpuMenu || !IsWindowEnabled(dialog)) return nullptr;
+    // The hidden group box 1593 supplies the location, not the visibility,
+    // of the bar painted by the parent random-map dialog.
+    const bool progress = slot == PanelSlot::MapProgress && source == dialog && control
+        && GetParent(control) == dialog && GetDlgCtrlID(control) == 1593;
+    if (!progress && !IsWindowVisible(control)) return nullptr;
     RECT cover[2]{};
     if (Active_Game_Menu(cover) != dialog) return nullptr;
     return display.panels.Begin(dialog, control, slot, area, source);
@@ -858,6 +871,7 @@ void Stop_Game_Display() noexcept
     display.modal = nullptr;
     display.pauseTraced = display.confirmationTraced = false;
     display.tracedPanels = 0;
+    display.mapProgressTraced = false;
     display.restoreMenu = nullptr;
     display.recovery.Restored();
     display.hardware = {};

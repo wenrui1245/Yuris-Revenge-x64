@@ -13,6 +13,8 @@
 #include "ownrdraw.h"
 #include "palette.h"
 #include "pk.h"
+#include "progress.h"
+#include "scheme.h"
 #include "ramfile.h"
 #include "srfcache.h"
 #include "game/gpu_page_art.h"
@@ -270,6 +272,45 @@ void Score_Status(ID3D11Device& device, ID3D11DeviceContext& gpu)
     std::puts("PASS co-op host and ready PCX, occlusion, source release and hide");
 }
 
+void Progress_Panel(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& drawer, const char* asset)
+{
+    auto art = Load(asset);
+    ProgressScreenClass progress;
+    progress.Buffer = art.data();
+    progress.GraphicDrawer = &drawer;
+    progress.Field71 = true;
+    ColorScheme colors;
+    colors.HSV = HSVClass(11, 229, 213);
+    const HWND dialog = reinterpret_cast<HWND>(261), locator = reinterpret_cast<HWND>(1593);
+    const HWND preview = reinterpret_cast<HWND>(1128);
+    const RECT cover[2]{};
+    const std::vector<unsigned short> base(800 * 600, 0x3926);
+    DSurface expected(800, 600, true), scratch(800, 600, true);
+    Dx11PagePanels panels;
+    int width, height;
+    progress.Bar_Size(&width, &height);
+    const RECT rect{281, 346, 281 + width, 346 + height};
+    auto* other = panels.Begin(dialog, preview, PanelSlot::Preview, {614, 49, 699, 115}, &scratch);
+    Check(other && panels.Commit(device, gpu), "retain map preview");
+    for (int pct : {0, 1, 51, 100, 0}) {
+        expected.Fill(0x3926);
+        progress.Draw_Bar({281, 346}, pct / 100., &expected, &colors);
+        auto* commands = panels.Begin(dialog, locator, PanelSlot::MapProgress, rect, dialog);
+        Check(commands && !panels.Has_Map_Progress(), "pending map progress");
+        {
+            PageCapture record(&scratch, commands);
+            progress.Draw_Bar({281, 346}, pct / 100., &scratch, &colors);
+        }
+        Check(panels.Commit(device, gpu) && panels.Has_Map_Progress(), "map progress commit");
+        Compare_Panels(device, gpu, expected, base.data(), cover, [&](SIZE client, SIZE logical) {
+            return panels.Draw(gpu, dialog, client, logical, cover) == (1ull | (1ull << unsigned(PanelSlot::MapProgress)));
+        });
+    }
+    Check(panels.Remove(locator) && !panels.Has_Map_Progress() && panels.Has_Preview(dialog, preview, &scratch)
+        && panels.Remove(dialog) && !panels.Owner(), "clear progress without clearing preview");
+    std::printf("PASS %s Draw_Bar 0/1/51/100/0 with preview and cleanup\n", asset);
+}
+
 void Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& drawer)
 {
     const HWND dialog = reinterpret_cast<HWND>(1), preview = reinterpret_cast<HWND>(2);
@@ -417,6 +458,8 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
     Pause_Panels(device, gpu, drawer, bg, msg);
     Panels(device, gpu, drawer);
     Score_Status(device, gpu);
+    Progress_Panel(device, gpu, drawer, "PROGBAR2.SHP");
+    Progress_Panel(device, gpu, drawer, "SPLDBR.SHP");
     auto back = Load("LS800USTATES.SHP");
     auto bar = Load("PROGBARM.SHP");
     auto* art = reinterpret_cast<SHPStruct*>(back.data());

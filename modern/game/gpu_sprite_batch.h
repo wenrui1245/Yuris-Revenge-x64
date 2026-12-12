@@ -68,6 +68,8 @@ public:
     void Commit();
 
 private:
+    friend bool Pan_Terrain_Frame(const Rect&, const Rect&);
+    SpriteCopyScope(Surface* dest, const Rect& destRect, const Surface* source, const Rect& sourceRect, bool pan);
     SpriteLockScope locks;
     Surface* dest;
     const Surface* source;

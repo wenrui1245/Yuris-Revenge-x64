@@ -361,9 +361,10 @@ struct Fixture {
             CHECK(Copy(CompositeSurface, TileSurface) && Read_Composite(result));
             return true;
         };
-        Pixels initial, moved, clipped, clean, replay;
+        Pixels initial, moved, clipped, corner, clean, replay;
         batch.frameActive = false;
         CHECK(reference(initial, 0, 0) && reference(moved, 5, 2) && reference(clipped, 20, 0));
+        CHECK(reference(corner, -20, -20));
         cell.Smudge = SMUDGE_NONE;
         CHECK(reference(clean, 0, 0));
         CHECK(initial != clean && initial != moved);
@@ -402,17 +403,19 @@ struct Fixture {
         CHECK(blit() && publish(initial));
         CHECK(published.prefix.id == stream.id && published.prefix.rows == rows);
         auto* oldTile = TileSurface;
-        const auto pan = [&](int dx, int dy, const Pixels& expected, unsigned remaining = 2) {
+        const auto pan = [&](int dx, int dy, const Pixels& expected, bool clippedEdge = false) {
+            constexpr unsigned remaining = 2;
             tactical.LastTacPixelX = tactical.TacPixelX;
             tactical.LastTacPixelY = tactical.TacPixelY;
             tactical.TacPixelX -= dx;
             tactical.TacPixelY -= dy;
             tactical.IsToRedraw = true;
             tactical.Render(CompositeSurface, false, DRAW_PASS_PAN);
-            if (!batch.reusingTerrain || batch.pending.size() != remaining || batch.rows.size() != rows)
+            if (!batch.reusingTerrain || batch.pending.size() != remaining)
                 std::fprintf(stderr, "pan (%d,%d) reuse=%d pending=%zu/%u rows=%zu/%zu\n", dx, dy,
                     batch.reusingTerrain, batch.pending.size(), remaining, batch.rows.size(), rows);
-            CHECK(batch.reusingTerrain && batch.pending.size() == remaining && batch.rows.size() == rows);
+            CHECK(batch.reusingTerrain && batch.pending.size() == remaining);
+            CHECK(clippedEdge ? batch.rows.size() > rows : batch.rows.size() == rows);
             CHECK(batch.pending.front().dest == TileSurface);
             CHECK(blit() && publish(expected));
             return true;
@@ -439,8 +442,21 @@ struct Fixture {
         CHECK(blit() && publish(initial));
         CHECK(published.prefix.id != stream.id);
         // The right edge now cuts through the diamond but misses the mark.
-        CHECK(pan(20, 0, clipped, 1));
+        CHECK(pan(20, 0, clipped, true));
+        CHECK(batch.pending.front().command.firstRow == rows && published.prefix.rows > rows);
+        CHECK(Read_Composite(replay) && replay == clipped);
         CHECK(DepthBuffer->Fill(0xffff) && Begin_Terrain_Frame(View, false) && batch.pending.empty());
+        camera(0, 0);
+        batch.frameActive = false;
+        CHECK(reset(0));
+        batch.frameActive = true;
+        LogicalSurface = TileSurface;
+        tactical.Render_Tiles(RECT_NONE, RECT_NONE, true);
+        // A simultaneous left/top cut advances the Z and alpha ring pointers
+        // as well as the first retained row and its source byte offsets.
+        CHECK(blit() && publish(initial) && pan(-20, -20, corner, true));
+        CHECK(Read_Composite(replay) && replay == corner);
+        CHECK(DepthBuffer->Fill(0xffff) && Begin_Terrain_Frame(View, false));
         camera(0, 0);
         batch.frameActive = false;
         CHECK(reset(0));

@@ -1964,8 +1964,62 @@ TerrainAccessScope::TerrainAccessScope(Surface* dest, const TerrainDiamond& diam
     Materialize(dest, &coverage, "TerrainAccessScope");
 }
 
+// A pan discards the uncovered part of the old tile surface. Clip only
+// retained commands here. Ordinary copies must still preserve both sides.
+static bool Clip_For_Pan(PendingDraw& pending, const Rect& source)
+{
+    auto& draw = pending.command;
+    if (!Is_Terrain(draw.mode) || pending.dest != TileSurface || pending.copy) return false;
+    const Rect kept = Intersect(Bounds(draw), source);
+    if (!kept.Is_Valid()) return false;
+    const unsigned left = kept.X - draw.x;
+    const unsigned top = kept.Y - draw.y;
+    unsigned first = draw.firstRow + top;
+    if (kept.Width != draw.width) {
+        // Existing rows belong to the immutable published prefix. Only a
+        // horizontal cut needs new spans. Visit each surviving row once to
+        // intersect its distinct TMP run without decoding or copying pixels.
+        if (batch.rows.size() + kept.Height > (1u << 18)) return false;
+        BatchAppend append;
+        try {
+            for (int y = 0; y < kept.Height; ++y) {
+                auto row = batch.rows[first + y];
+                const unsigned start = (std::max)(left, row.firstColumn);
+                const unsigned end = (std::min)(left + kept.Width, row.firstColumn + row.pixelCount);
+                const unsigned skip = start - row.firstColumn;
+                if (start < end) {
+                    row.rleOffset += skip;
+                    if (Has_Terrain_Depth(draw.mode)) row.depthOffset += skip;
+                }
+                row.firstColumn = start < end ? start - left : 0;
+                row.rleSize = row.pixelCount = start < end ? end - start : 0;
+                batch.rows.push_back(row);
+            }
+        } catch (const std::bad_alloc&) {
+            return false;
+        }
+        first = append.firstRow;
+        append.committed = true;
+    }
+    pending.destPixels += top * (pending.pitch / 2) + left;
+    if (pending.depth) pending.depth = Blit_Wrap_Z_Buffer(Depth_Row(pending.depth, pending.depthStride, top) + left);
+    pending.alpha = Blit_Wrap_A_Buffer(Alpha_Row(pending.alpha, pending.alphaStride, top) + left);
+    draw.x = kept.X;
+    draw.y = kept.Y;
+    draw.width = kept.Width;
+    draw.height = kept.Height;
+    draw.firstRow = first;
+    return true;
+}
+
 SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
     const Surface* source, const Rect& sourceRect)
+    : SpriteCopyScope(dest, destRect, source, sourceRect, false)
+{
+}
+
+SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
+    const Surface* source, const Rect& sourceRect, bool pan)
     : locks(dest, source), dest(dest), source(source), destRect(destRect), sourceRect(sourceRect),
       tracksCopies(batch.frameActive && dest != source &&
           destRect.Width == sourceRect.Width && destRect.Height == sourceRect.Height &&
@@ -2019,7 +2073,7 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
             if (Overlaps(Rect_Coverage(area), Rect_Coverage(sourceRect))
                 && !Can_Copy_Warp(pending, *source, sourceRect, *dest, destRect)) pending.replay = true;
         } else if (!Contains(sourceRect, area) && Overlaps(Coverage_On(pending, source), Rect_Coverage(sourceRect))) {
-            pending.replay = true;
+            pending.replay = !pan || !Clip_For_Pan(pending, sourceRect);
         }
         selected += pending.replay;
     }
@@ -2072,9 +2126,9 @@ bool Pan_Terrain_Frame(const Rect& destRect, const Rect& sourceRect)
         !Contains(batch.terrain.view, destRect) || !Contains(batch.terrain.view, sourceRect)) return false;
     auto* dest = CompositeSurface;
     batch.base.tile = nullptr;
-    // Resolve just the draws crossing the clip edge while their original
-    // depth and alpha rows are still valid. Completely hidden draws retire.
-    SpriteCopyScope copy(dest, destRect, TileSurface, sourceRect);
+    // Clip retained draws before moving the rings. Unsupported edges still
+    // replay against their original rows. Completely hidden draws retire.
+    SpriteCopyScope copy(dest, destRect, TileSurface, sourceRect, true);
     auto* pixels = static_cast<unsigned short*>(dest->Lock());
     if (!pixels) {
         Flush_Sprite_Batch();

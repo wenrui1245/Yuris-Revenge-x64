@@ -759,14 +759,14 @@ PageCommands* Begin_Pause_Control(HWND dialog, HWND control, PanelSlot slot, REC
     return panel.Begin_Control(dialog, control, slot, rect);
 }
 
-PageCommands* Begin_Pause_Edit_Frame(HWND dialog, HWND control, RECT outer, RECT field)
+PageCommands* Begin_Pause_Field(HWND dialog, HWND control, PanelSlot slot, RECT outer, RECT field)
 {
-    return display.pause.Begin_Edit_Frame(dialog, control, outer, field);
+    return display.pause.Begin_Field(dialog, control, slot, outer, field);
 }
 
-bool Pause_Edit_Ready(HWND dialog, HWND control, RECT outer)
+bool Pause_Field_Ready(HWND dialog, HWND control, PanelSlot slot, RECT outer)
 {
-    return display.pause.Edit_Ready(dialog, control, outer);
+    return display.pause.Field_Ready(dialog, control, slot, outer);
 }
 
 void Restore_Pause_Controls(void* pixels, unsigned pitch, RECT area)

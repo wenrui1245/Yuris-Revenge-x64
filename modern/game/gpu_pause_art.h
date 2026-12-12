@@ -7,6 +7,8 @@
 #include "resource_ids.h"
 #include "windlg.h"
 
+class BitFont;
+
 namespace YR::Display {
 
 inline bool Pause_Dialog(int id)
@@ -36,10 +38,71 @@ inline PanelSlot Pause_Label_Slot(int type, int id)
 
 void Bind_Pause_Labels(HWND dialog, int type);
 
+inline int Pause_List_ID(int type)
+{
+    if (type == IDD_MISSION_SAVE) return IDC_MISSION_SAVE_LIST;
+    if (type == IDD_MISSION_LOAD) return IDC_MISSION_LOAD_LIST;
+    if (type == IDD_MISSION_DELETE) return IDC_MISSION_DELETE_LIST;
+    return 0;
+}
+
+void Include_Pause_Scrollbar(HWND window, int id, PauseControls& controls);
+
+struct PauseCell {
+    const wchar_t* text;
+    unsigned color;
+};
+
+// Same three columns as LoadOptionsClass::OD_SUBCLASSED. A populated row
+// is the unit of work. No save files or off-screen rows are queried.
+class PauseRows {
+public:
+    inline static constexpr int X[]{2, 255, 315};
+    inline static constexpr int Width[]{249, 56, 0};
+
+    template<class Read>
+    static bool Record(PageCommands& list, Surface& surface, BitFont& font, RECT field,
+        int height, int first, int count, unsigned selection, Read read)
+    {
+        const int width = field.right - field.left;
+        if (width <= X[2] || height <= 0 || first < 0 || first > count || IsRectEmpty(&field)) return false;
+        const int visible = (std::min)(count - first, int(field.bottom - field.top) / height);
+        PageCapture capture(&surface, &list);
+        // Each visible row has independent strings and selection state. Read
+        // exactly those full rows once per invalidated list, never on present.
+        for (int i = 0; i < visible; ++i) {
+            PauseCell cells[3]{};
+            bool selected = false;
+            if (!read(first + i, cells, selected)) return false;
+            const int y = field.top + i * height;
+            if (selected) list.Box(field.left, y, width, height, selection);
+            if (!Print(surface, font, cells[0], {field.left + X[0], y, Width[0], height}, Width[0])
+                || !Print(surface, font, cells[1], {field.left + X[1], y, Width[1], height}, Width[1])
+                || !Print(surface, font, cells[2], {field.left + X[2], y, width, height}, width - X[2])) return false;
+        }
+        return true;
+    }
+
+private:
+    static bool Print(Surface& surface, BitFont& font, PauseCell cell, const Rect& area, int limit);
+};
+
 inline RECT Pause_Field_Frame(RECT rect)
 {
     InflateRect(&rect, 2, 2);
     return rect;
+}
+
+// The original sibling scroll bar paints last, including both bevel pixels.
+// Keep the list layout width, cropping only its final composited viewport.
+inline bool Clip_Pause_List(RECT& outer, RECT scrollbar)
+{
+    RECT overlap{};
+    if (!IntersectRect(&overlap, &outer, &scrollbar)) return true;
+    if (overlap.top != outer.top || overlap.bottom != outer.bottom || overlap.right != outer.right
+        || overlap.left <= outer.left) return false;
+    outer.right = overlap.left;
+    return true;
 }
 
 // CopyDimmedBackground uses OD_Blend_Color(pixel, 0, alpha). Reuse the
@@ -121,10 +184,11 @@ inline bool Pause_Control_Area(HWND dialog, int type, PauseControls& controls)
     // help line occupy separate artwork outside the background rectangle.
     if (type == IDD_OPT_CTRL_SP || type == IDD_OPT_CTRL_MP) return true;
     if (type == IDD_MISSION_ABORT) return Include_Pause_Control(dialog, -1, controls);
-    const int list = type == IDD_MISSION_LOAD ? IDC_MISSION_LOAD_LIST :
-        type == IDD_MISSION_SAVE ? IDC_MISSION_SAVE_LIST : IDC_MISSION_DELETE_LIST;
-    return Include_Pause_Control(dialog, 1036, controls) && Include_Pause_Control(dialog, list, controls)
-        && (type != IDD_MISSION_SAVE || Include_Pause_Control(dialog, IDC_MISSION_SAVE_DESC, controls));
+    const int list = Pause_List_ID(type);
+    if (!list || !Include_Pause_Control(dialog, 1036, controls) || !Include_Pause_Control(dialog, list, controls))
+        return false;
+    Include_Pause_Scrollbar(GetDlgItem(dialog, list), list, controls);
+    return type != IDD_MISSION_SAVE || Include_Pause_Control(dialog, IDC_MISSION_SAVE_DESC, controls);
 }
 
 inline Rect Pause_Rect(RECT r) { return {r.left, r.top, r.right - r.left, r.bottom - r.top}; }

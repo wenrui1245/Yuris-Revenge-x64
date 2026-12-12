@@ -11035,7 +11035,7 @@ static LRESULT CALLBACK Pause_Edit_Handler(HWND window, UINT message, WPARAM wpa
 			++field.right;
 			++field.bottom;
 			const RECT outer = Pause_Field_Frame(field);
-			if (Pause_Edit_Ready(dialog, window, outer)) {
+			if (Pause_Field_Ready(dialog, window, PanelSlot::PauseEditFrame, outer)) {
 				const auto ime = Read_Menu_Composition(data->hasFocus != 0);
 				int scroll = data->scrollStart;
 				auto text = Pause_Rect(field);
@@ -11063,6 +11063,21 @@ static LRESULT CALLBACK Pause_Edit_Handler(HWND window, UINT message, WPARAM wpa
 	return OwnerDraw::NewEditHandler(window, message, wparam, lparam);
 }
 
+static bool Prepare_Pause_Field(HWND dialog, HWND window, OwnerDraw::WinData& data,
+	YR::Display::PanelSlot slot, RECT field, RECT outer)
+{
+	using namespace YR::Display;
+	auto* list = Begin_Pause_Field(dialog, window, slot, outer, field);
+	if (!list) return false;
+	const unsigned light = OwnerDraw::BevelLightColor, shadow = OwnerDraw::BevelShadowColor;
+	const unsigned middle = (light & shadow) + (((light ^ shadow) & 0xfefefe) >> 1);
+	Record_Pause_Frame(*list, field, static_cast<unsigned char>(data.alpha),
+		ODColorToHiColor(light), ODColorToHiColor(shadow), ODColorToHiColor(middle));
+	if (!Show_Pause_Art(false)) return false;
+	if (data.cachedSurface) On_WM_NCDESTROY(window);
+	return true;
+}
+
 static void Bind_Pause_Edit(HWND dialog)
 {
 	using namespace YR::Display;
@@ -11081,21 +11096,148 @@ static void Bind_Pause_Edit(HWND dialog)
 		const auto lower = Pause_Bands(region.controls).lower;
 		RECT clipped{};
 		// Only the stock separate description band can own this backing.
-		if (IntersectRect(&clipped, &lower, &outer) && EqualRect(&clipped, &outer)) {
-			if (auto* list = Begin_Pause_Edit_Frame(dialog, edit, outer, field)) {
-				const unsigned light = OwnerDraw::BevelLightColor, shadow = OwnerDraw::BevelShadowColor;
-				const unsigned middle = (light & shadow) + (((light ^ shadow) & 0xfefefe) >> 1);
-				Record_Pause_Frame(*list, field, static_cast<unsigned char>(data->alpha),
-					ODColorToHiColor(light), ODColorToHiColor(shadow), ODColorToHiColor(middle));
-				if (Show_Pause_Art(false)) {
-					if (data->cachedSurface) On_WM_NCDESTROY(edit);
-					*handler = Pause_Edit_Handler;
-					return;
-				}
-			}
+		if (IntersectRect(&clipped, &lower, &outer) && EqualRect(&clipped, &outer)
+			&& Prepare_Pause_Field(dialog, edit, *data, PanelSlot::PauseEditFrame, field, outer)) {
+			*handler = Pause_Edit_Handler;
+			return;
 		}
 	}
 	Remove_Game_Menu_Item(edit);
+}
+
+void YR::Display::Include_Pause_Scrollbar(HWND window, int id, PauseControls& controls)
+{
+	// ListBoxHandler shrinks the list and creates its scrollbar as a sibling.
+	// Keep that sibling visible when the Load/Delete list forms its own band.
+	auto* data = Find_Data(window);
+	RECT scroll{};
+	if (data && reinterpret_cast<UINT_PTR>(data->attachedWindow) > 1
+		&& Get_Display_Rect(data->attachedWindow, &scroll) && !IsRectEmpty(&scroll))
+		Add_Pause_Control(controls, id, scroll);
+}
+
+bool YR::Display::PauseRows::Print(Surface& surface, BitFont& font, PauseCell cell, const Rect& area, int limit)
+{
+	if (!cell.text || !*cell.text) return true;
+	int width, height;
+	if (!font.GetTextDimension(cell.text, &width, &height, 0) || height != font.field_1C) return false;
+	wchar_t clipped[515];
+	if (width > limit) {
+		// File descriptions are single-line. Fit the prefix once instead
+		// of measuring every successively shorter string with three dots.
+		const int room = limit - font.String_Pixel_Width(L"...", 0);
+		if (room < 0) return false;
+		const auto keep = font.Chars_In_Width(cell.text, room, 511, 0);
+		std::memcpy(clipped, cell.text, keep * sizeof(wchar_t));
+		std::memcpy(clipped + keep, L"...", sizeof(L"..."));
+		cell.text = clipped;
+	}
+	OwnerDraw::PrintTextFixedLength(cell.color, &font, area, cell.text, int(wcslen(cell.text)), 0, 0, &surface, 0);
+	return true;
+}
+
+inline int Get_Item_Text(HWND window, int index, wchar_t* buffer, int size);
+
+static bool Pause_List_Field(HWND window, HWND scrollbar, RECT& field, RECT& outer)
+{
+	RECT client{};
+	if (!Get_Display_Rect(window, &field) || !GetClientRect(window, &client)
+		|| field.right - field.left != client.right || field.bottom - field.top != client.bottom) return false;
+	InflateRect(&field, -OwnerDraw::ControlInsetPx, -OwnerDraw::ControlInsetPx);
+	if (IsRectEmpty(&field) || field.right - field.left <= YR::Display::PauseRows::X[2]) return false;
+	outer = YR::Display::Pause_Field_Frame(field);
+	if (!scrollbar) return true;
+	RECT scroll{};
+	if (reinterpret_cast<UINT_PTR>(scrollbar) <= 1 || !Get_Display_Rect(scrollbar, &scroll)) return false;
+	InflateRect(&scroll, -OwnerDraw::ControlInsetPx, -OwnerDraw::ControlInsetPx);
+	return YR::Display::Clip_Pause_List(outer, YR::Display::Pause_Field_Frame(scroll));
+}
+
+static bool Paint_Pause_List(HWND window, OwnerDraw::WinData& data)
+{
+	using namespace YR::Display;
+	const HWND dialog = GetParent(window);
+	auto* columns = data.ListBox.columns;
+	if (!columns || columns->length() != 3 || !AlternateSurface || !data.Font || MenuCapture::current
+		|| PageCapture::current) return false;
+	const int count = int(SendMessage(window, LB_GETCOUNT, 0, 0));
+	const int height = int(SendMessage(window, LB_GETITEMHEIGHT, 0, 0));
+	// This query also runs the original scrollbar synchronization before
+	// we check the final field width. A resize retires both GPU layers.
+	const int first = int(SendMessage(window, LB_GETTOPINDEX, 0, 0));
+	RECT field{}, outer{};
+	if (!Pause_List_Field(window, data.attachedWindow, field, outer)
+		|| height <= 1 || count < 0 || (count > (field.bottom - field.top) / height) != bool(data.attachedWindow))
+		return false;
+	if (!Pause_Field_Ready(dialog, window, PanelSlot::PauseListFrame, outer)) return false;
+	OwnerDraw::ColumnData* cols[3]{};
+	// Resolve the three known columns once per list invalidation. Custom
+	// columns, pictures and ping bars keep their original owner draw.
+	for (int i = 0; i < 3; ++i) {
+		if (!columns->getPointer(&cols[i], i) || cols[i]->xPos != PauseRows::X[i]
+			|| cols[i]->width != PauseRows::Width[i]) return false;
+	}
+	const bool disabled = (GetWindowLong(window, GWL_STYLE) & WS_DISABLED) != 0;
+	const unsigned ink = OD_CONTROL_COLOR(List, OwnerDraw::PrimaryTextColor);
+	const unsigned dim = OD_CONTROL_COLOR(ListDisabled, OwnerDraw::DisabledTextColor);
+	const auto fill = ODColorToHiColor(OD_CONTROL_COLOR(ListSelection, OwnerDraw::ListSelectionFillColor));
+	wchar_t primary[512];
+	auto* output = Begin_Pause_Control(dialog, window, PanelSlot::PauseRows, outer, false);
+	return output && PauseRows::Record(*output, *AlternateSurface, *data.Font, field, height, first, count, fill,
+		[&](int index, PauseCell (&row)[3], bool& selected) {
+			int state = 0;
+			selected = data.ListBox.selStates && data.ListBox.selStates->get(state, index) && state > 0;
+			// Read only the name, date and time at this visible index.
+			for (int i = 0; i < 3; ++i) {
+				OwnerDraw::CellData* cell = nullptr;
+				if (!cols[i]->cells.getPointer(&cell, index) || cell->type == OwnerDraw::CellData::INVALID) continue;
+				if (cell->type == OwnerDraw::CellData::PRIMARY) {
+					if (i) return false;
+					Get_Item_Text(window, index, primary, 512);
+					row[i].text = primary;
+				} else if (cell->type == OwnerDraw::CellData::TEXT) row[i].text = cell->string.get();
+				else return false;
+				row[i].color = disabled ? dim : cell->color == -1 ? ink : unsigned(cell->color);
+			}
+			return true;
+		}) && Show_Pause_Art(false);
+}
+
+// DefaultHandler identifies ListBoxHandler by address when transferring
+// focus. Leave that mapping intact and intercept only a pending list paint.
+static LRESULT CALLBACK Pause_List_Handler(HWND window, UINT message, WPARAM wparam, LPARAM lparam,
+	UINT_PTR id, DWORD_PTR)
+{
+	if (message == WM_NCDESTROY) RemoveWindowSubclass(window, Pause_List_Handler, id);
+	if (message == WM_PAINT && GameInFocus) {
+		auto* data = Find_Data(window);
+		if (data && !data->paintDisabled && GetUpdateRect(window, nullptr, FALSE)) {
+			if (Paint_Pause_List(window, *data)) {
+				ValidateRect(window, nullptr);
+				if (reinterpret_cast<UINT_PTR>(data->attachedWindow) > 1)
+					InvalidateRect(data->attachedWindow, nullptr, FALSE);
+				return 0;
+			}
+			YR::Display::Remove_Game_Menu_Item(window);
+		}
+	}
+	return DefSubclassProc(window, message, wparam, lparam);
+}
+
+static void Bind_Pause_List(HWND dialog, int id)
+{
+	using namespace YR::Display;
+	HWND window = GetDlgItem(dialog, id);
+	WNDPROC handler = nullptr;
+	if (!window || !OwnerDraw::SubclassProcs.getValue(window, handler) || handler != OwnerDraw::ListBoxHandler) return;
+	auto* data = Find_Data(window);
+	RECT field{}, outer{};
+	if (data && (GetWindowLong(window, GWL_STYLE) & WS_VISIBLE)
+		&& Pause_List_Field(window, data->attachedWindow, field, outer)
+		&& SetWindowSubclass(window, Pause_List_Handler, id, 0)
+		&& Prepare_Pause_Field(dialog, window, *data, PanelSlot::PauseListFrame, field, outer)) return;
+	RemoveWindowSubclass(window, Pause_List_Handler, id);
+	Remove_Game_Menu_Item(window);
 }
 
 void YR::Display::Bind_Pause_Labels(HWND dialog, int type)
@@ -11119,6 +11261,7 @@ void YR::Display::Bind_Pause_Labels(HWND dialog, int type)
 	if (Confirmation_Dialog(type)) {
 		bind(IDC_MSGBOX_TEXT);
 	} else if (Pause_Dialog(type)) {
+		if (const auto list = Pause_List_ID(type)) Bind_Pause_List(dialog, list);
 		if (type == IDD_MISSION_SAVE) Bind_Pause_Edit(dialog);
 		bind(1685);
 		if (type == IDD_MISSION_ABORT) bind(-1);

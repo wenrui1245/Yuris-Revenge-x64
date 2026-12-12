@@ -53,16 +53,18 @@ public:
         return Begin(dialog, control, slot, rect, nullptr);
     }
 
-    PageCommands* Begin_Edit_Frame(HWND dialog, HWND control, RECT outer, RECT field) requires Retained
+    PageCommands* Begin_Field(HWND dialog, HWND control, PanelSlot slot, RECT outer, RECT field) requires Retained
     {
-        auto* list = Begin_Control(dialog, control, PanelSlot::PauseEditFrame, outer);
+        if (slot != PanelSlot::PauseEditFrame && slot != PanelSlot::PauseListFrame) return nullptr;
+        auto* list = Begin_Control(dialog, control, slot, outer);
         return list && list->Pause_Patch_From(lists[0], field) ? list : nullptr;
     }
 
-    bool Edit_Ready(HWND dialog, HWND control, RECT outer) const requires Retained
+    bool Field_Ready(HWND dialog, HWND control, PanelSlot slot, RECT outer) const requires Retained
     {
-        constexpr auto i = unsigned(PanelSlot::PauseEditFrame);
-        return owner == dialog && (visible & (1ull << i)) && items[i].control == control && EqualRect(&items[i].rect, &outer);
+        const auto i = unsigned(slot);
+        return owner == dialog && i < Capacity && (visible & (1ull << i)) && items[i].control == control
+            && EqualRect(&items[i].rect, &outer);
     }
 
     void Replay_Controls(void* pixels, unsigned pitch, RECT area) const requires Retained
@@ -72,8 +74,13 @@ public:
         for (auto bits = visible & ~1ull; bits; bits &= bits - 1) {
             const unsigned i = std::countr_zero(bits);
             RECT part{};
-            if (IntersectRect(&part, &items[i].rect, &area))
-                lists[i].Replay(pixels, pitch, area.right - area.left, area.bottom - area.top, {area.left, area.top});
+            if (IntersectRect(&part, &items[i].rect, &area)) {
+                // Mirror the panel viewport, including the edge hidden by a
+                // sibling scrollbar. The modal surface can have a wider pitch.
+                auto* dest = static_cast<unsigned char*>(pixels) + (part.top - area.top) * pitch
+                    + (part.left - area.left) * 2;
+                lists[i].Replay(dest, pitch, part.right - part.left, part.bottom - part.top, {part.left, part.top});
+            }
         }
     }
 
@@ -117,7 +124,7 @@ public:
                 if constexpr (Retained) lists[slot] = {};
                 visible &= ~(1ull << slot);
                 if constexpr (!Retained) return true;
-                // An edit owns both an immutable frame and a changing text layer.
+                // A field owns both an immutable frame and a changing text layer.
                 removed = true;
             }
         }

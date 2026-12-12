@@ -186,7 +186,7 @@ enum class PanelSlot : unsigned {
     ScoreAnimation, ScoreDecoration, ScoreBar, ScoreText = ScoreBar + 10, Count = ScoreText + 47,
     MapProgress = Campaign3, // Map generation and campaign selection have different owners.
     // Separate pause and confirmation sets. Slot zero is always the original art.
-    PauseArt = 0, PauseCaption, PauseTitle, PauseHelp, PauseEditFrame, PauseEdit, PauseCount
+    PauseArt = 0, PauseCaption, PauseTitle, PauseHelp, PauseEditFrame, PauseEdit, PauseListFrame, PauseRows, PauseCount
 };
 
 // The co-op dialog uses host, ready and two flags in place of result bars.
@@ -271,8 +271,8 @@ PageCommands* Begin_Pause_Art(HWND window, const PauseRegion& region, bool popup
 bool Show_Pause_Art(bool popup);
 PageCommands* Begin_Pause_Control(HWND dialog, HWND control, PanelSlot slot, RECT rect, bool popup);
 void Restore_Pause_Controls(void* pixels, unsigned pitch, RECT area);
-PageCommands* Begin_Pause_Edit_Frame(HWND dialog, HWND control, RECT outer, RECT field);
-bool Pause_Edit_Ready(HWND dialog, HWND control, RECT outer);
+PageCommands* Begin_Pause_Field(HWND dialog, HWND control, PanelSlot slot, RECT outer, RECT field);
+bool Pause_Field_Ready(HWND dialog, HWND control, PanelSlot slot, RECT outer);
 bool Pause_Underlay(PauseRegion& region);
 void Clear_Pause_Art(HWND window, bool popup);
 

@@ -181,6 +181,109 @@ void Check_Pause_Bands()
     Check(IsRectEmpty(&reordered.lower), "reordered custom delete controls");
 }
 
+void Pause_Save_List(ID3D11Device& device, ID3D11DeviceContext& gpu, Dx11PausePanels& pause,
+    HWND owner, Surface& cache, Surface& original, const PauseRegion& region, ConvertClass& drawer, SHPStruct* bg)
+{
+    Check(Pause_List_ID(IDD_MISSION_LOAD) == IDC_MISSION_LOAD_LIST
+        && Pause_List_ID(IDD_MISSION_SAVE) == IDC_MISSION_SAVE_LIST
+        && Pause_List_ID(IDD_MISSION_DELETE) == IDC_MISSION_DELETE_LIST
+        && !Pause_List_ID(IDD_OPT_CTRL_SP), "three pause lists only");
+    const HWND window = reinterpret_cast<HWND>(136);
+    const RECT field{126, 135, 510, 362}, none[2]{};
+    RECT outer = Pause_Field_Frame(field);
+    const RECT scrollbar{509, 133, 517, 364};
+    Check(!Clip_Pause_List(outer, {509, 194, 517, 364}) && Clip_Pause_List(outer, scrollbar)
+        && outer.right == scrollbar.left, "crop only a matching list scrollbar");
+    auto* frame = pause.Begin_Field(owner, window, PanelSlot::PauseListFrame, outer, field);
+    const unsigned light = OwnerDraw::BevelLightColor, shadow = OwnerDraw::BevelShadowColor;
+    const unsigned middle = (light & shadow) + (((light ^ shadow) & 0xfefefe) >> 1);
+    Check(frame && frame->storage.size() * 4 == 384 * 227 + 512, "list index patch once");
+    Record_Pause_Frame(*frame, field, 123, ODColorToHiColor(light), ODColorToHiColor(shadow), ODColorToHiColor(middle));
+    Check(pause.Commit(device, gpu), "save list frame");
+    DSurface cpu(800, 600, true), backing(800, 600, true), expected(800, 600, true);
+    cpu.Blit_From(cache);
+    cpu.Fill_Rect(Pause_Rect(outer), 0x5a18);
+    cpu.Fill_Rect(Pause_Rect(scrollbar), 0x3452);
+    backing.Blit_From(original);
+    auto content = Pause_Rect(field);
+    backing.Fill_Rect(content, 0);
+    Pause_Patch(backing, drawer, bg, {}, {}, field);
+    ODFillRectTrans(&content, &backing, 0, 123);
+    OwnerDraw::DrawBeveledBorder(backing, content, 2, -1);
+    auto& font = *BitFont::Instance;
+    const int h = font.field_1C + 2;
+    const bool oldFocus = GameInFocus;
+    GameInFocus = true;
+    const wchar_t* name = L"Mission 03 - a long description that will be truncated with an ellipsis";
+    const int top = 1553;
+    const auto vp = WindowPresentation::Fit_Viewport({1251, 793}, {800, 600});
+    const POINT client{vp.left + (vp.right - vp.left) * 250 / 800,
+        vp.top + (vp.bottom - vp.top) * (field.top + 2 * h + h / 2) / 600};
+    const auto hit = WindowPresentation::Map_Viewport_Point(vp, {800, 600}, client);
+    const int choice = top + (hit.logical.y - (field.top - 1)) / h;
+    Check(hit.inside && choice == top + 2, "non-integral click inside third list item");
+    auto draw = [&](int first, int count, int selected, bool enabled) {
+        const unsigned color = enabled ? 0xffe1c7 : 0x776655;
+        expected.Blit_From(backing);
+        const int rows = (std::min)(count - first, content.Height / h);
+        // Independent reference follows ListBoxHandler's original fitting rule.
+        for (int i = 0; i < rows; ++i) {
+            const int row = first + i, y = content.Y + i * h;
+            if (row == selected) expected.Fill_Rect({content.X, y, content.Width, h}, 0x7125);
+            auto cell = [&](int x, int width, const wchar_t* source) {
+                wchar_t text[515];
+                wcscpy(text, source);
+                int length = int(wcslen(text));
+                const int limit = (std::min)(width, content.Width - x);
+                while (length && font.String_Pixel_Width(text, 0) > limit) wcscpy(text + --length, L"...");
+                OwnerDraw::PrintTextFixedLength(color, &font, {content.X + x, y, width, h}, text,
+                    int(wcslen(text)), 0, 0, &expected, 0);
+            };
+            cell(2, 249, row % 2 ? name : L"New save");
+            cell(255, 56, L"12/12/26");
+            cell(315, content.Width, L"22:35:52");
+        }
+        expected.Fill_Rect(Pause_Rect(scrollbar), 0x3452);
+        auto* list = pause.Begin_Control(owner, window, PanelSlot::PauseRows, outer);
+        int reads = 0;
+        Check(list && PauseRows::Record(*list, cpu, font, field, h, first, count, 0x7125,
+            [&](int index, PauseCell (&cells)[3], bool& picked) {
+                Check(index == first + reads++, "direct visible row lookup");
+                picked = index == selected;
+                cells[0] = {index % 2 ? name : L"New save", color};
+                cells[1] = {L"12/12/26", color};
+                cells[2] = {L"22:35:52", color};
+                return true;
+            }) && reads == rows && pause.Commit(device, gpu), "visible list rows only");
+        Compare_Panels(device, gpu, expected, static_cast<const unsigned short*>(cpu.Lock()), none,
+            [&](SIZE clientSize, SIZE logical) { return pause.Draw(gpu, owner, clientSize, logical, none) != 0; });
+        cpu.Unlock();
+    };
+    draw(top, 60000, top, true);
+    draw(top, 60000, choice, true);
+    pause.Release_Device();
+    Check(pause.Recreate(device, gpu), "rebuild list with selected row");
+    const RECT popup{200, 147, 604, 423}, cover[2]{popup, {}};
+    const auto r = Pause_Rect(popup);
+    DSurface local(r.Width, r.Height, true), composed(800, 600, true);
+    local.Blit_From(local.Get_Rect(), cpu, r, false, true);
+    Pause_Modal_Base(local, drawer, bg, region, popup);
+    pause.Replay_Controls(local.Lock(), local.Stride(), popup);
+    local.Unlock();
+    composed.Blit_From(cpu);
+    composed.Blit_From(r, local, local.Get_Rect(), false, true);
+    Compare_Panels(device, gpu, expected, static_cast<const unsigned short*>(composed.Lock()), none,
+        [&](SIZE clientSize, SIZE logical) { return pause.Draw(gpu, owner, clientSize, logical, cover) != 0; });
+    composed.Unlock();
+    draw(top + 1, 60000, choice, false);
+    draw(0, 1, -1, true);
+    draw(0, 0, -1, true);
+    GameInFocus = oldFocus;
+    Check(pause.Remove(window) && !pause.Remove(window) && pause.Owner() == owner, "clear list and frame");
+    std::printf("PASS save/load/delete rows, scaled hit, selection, clipping, popup, disabled, empty, %d of 60000 rows read\n",
+        content.Height / h);
+}
+
 void Pause_Edit(ID3D11Device& device, ID3D11DeviceContext& gpu, Dx11PausePanels& pause, HWND owner,
     Surface& cache, Surface& original, const PauseRegion& region, ConvertClass& drawer, SHPStruct* bg)
 {
@@ -189,11 +292,11 @@ void Pause_Edit(ID3D11Device& device, ID3D11DeviceContext& gpu, Dx11PausePanels&
     const auto content = Pause_Rect(field);
     const auto light = unsigned(OwnerDraw::BevelLightColor), shadow = unsigned(OwnerDraw::BevelShadowColor);
     const auto middle = (light & shadow) + (((light ^ shadow) & 0xfefefe) >> 1);
-    auto* frame = pause.Begin_Edit_Frame(owner, edit, outer, field);
+    auto* frame = pause.Begin_Field(owner, edit, PanelSlot::PauseEditFrame, outer, field);
     Check(frame && frame->storage.size() * 4 < 15000, "only the edit index patch and palette");
     Record_Pause_Frame(*frame, field, 159, ODColorToHiColor(light), ODColorToHiColor(shadow), ODColorToHiColor(middle));
-    Check(pause.Commit(device, gpu) && pause.Edit_Ready(owner, edit, outer)
-        && !pause.Edit_Ready(owner, edit, field), "description frame and position");
+    Check(pause.Commit(device, gpu) && pause.Field_Ready(owner, edit, PanelSlot::PauseEditFrame, outer)
+        && !pause.Field_Ready(owner, edit, PanelSlot::PauseEditFrame, field), "description frame and position");
     DSurface backing(800, 600, true), expected(800, 600, true), cpu(800, 600, true);
     backing.Blit_From(original);
     backing.Fill_Rect(content, 0);
@@ -257,7 +360,7 @@ void Pause_Edit(ID3D11Device& device, ID3D11DeviceContext& gpu, Dx11PausePanels&
     input(empty, 0, true, false, {});
     input(empty, 0, false, false, {});
     GameInFocus = focused;
-    Check(pause.Remove(edit) && !pause.Remove(edit) && !pause.Edit_Ready(owner, edit, outer)
+    Check(pause.Remove(edit) && !pause.Remove(edit) && !pause.Field_Ready(owner, edit, PanelSlot::PauseEditFrame, outer)
         && pause.Owner() == owner, "remove both edit layers without losing the dialog");
     std::puts("PASS save description indexed frame, bevel, focus, selection replacement, IME, blink, partial popup and clear");
 }
@@ -346,6 +449,7 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, SHPStruct* bg,
         base.Unlock();
     };
     compare(expected, cache, false);
+    Pause_Save_List(device, gpu, pause, parent, cache, expected, region, drawer, bg);
     Pause_Edit(device, gpu, pause, parent, cache, expected, region, drawer, bg);
     compare(expected, cache, false);
     const Rect bounds = Pause_Rect(confirmation.bounds);

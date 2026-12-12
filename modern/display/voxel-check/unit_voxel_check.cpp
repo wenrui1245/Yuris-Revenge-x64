@@ -272,6 +272,9 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
     unit.SinkingYOffset = initialOffset;
     // The CPU reference must not supply the GPU run's first-use entries.
     prepare();
+    const int entries = unit.Class->VoxelIndex.Count();
+    const int turrets = unit.Class->AuxVoxelIndex.Count();
+    const int barrels = unit.Class->AuxVoxel2Index.Count();
     fill();
     batch.frameActive = true;
     {
@@ -300,10 +303,8 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
     }
     if (unit.SinkingYOffset != expectedOffset || !Check_Bands(unit, bands)) return false;
     if (start != CacheStart::Current) {
-        const int entries = unit.Class->DisableVoxelCache ? 0 : 1;
-        const int auxiliary = unit.Class->IsTurretEquipped ? entries : 0;
-        if (unit.Class->VoxelIndex.Count() != entries || unit.Class->AuxVoxelIndex.Count() != auxiliary
-            || unit.Class->AuxVoxel2Index.Count() != auxiliary || unit.Class->ShadowVoxelIndex.Count() != int(withShadow && !gpuShadow)) {
+        if (unit.Class->VoxelIndex.Count() != entries || unit.Class->AuxVoxelIndex.Count() != turrets
+            || unit.Class->AuxVoxel2Index.Count() != barrels || unit.Class->ShadowVoxelIndex.Count() != int(withShadow && !gpuShadow)) {
             std::fputs("First-use projection changed the original RLE cache population\n", stderr);
             return false;
         }
@@ -405,7 +406,8 @@ bool Check_Shadow_Reuse(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
         const bool untouched = center == 0x9b;
         center = previous;
         if (!untouched || batch.pending.size() != 2 || !batch.pending.back().voxel
-            || type.ShadowVoxelIndex.Count()) return false;
+            || type.ShadowVoxelIndex.Count() || type.VoxelIndex.Count()
+            || type.AuxVoxelIndex.Count() || type.AuxVoxel2Index.Count()) return false;
         const auto& pose = batch.pending.back().voxel->projection.shadow;
         if (!pose || !pose->contour || pose->reusable != (step != 3)) return false;
         if (step == 0) first = pose;
@@ -843,6 +845,11 @@ int main(int argc, char** argv)
     }
     std::puts("PASS first ground contour, hot key across turret changes, single-index clear and cache bypass.");
     type.DisableVoxelCache = false;
+    if (!Check_Shadow_Reuse(*device.Get(), *context.Get(), raster, unit)) {
+        std::fputs("Keyed body or shadow unexpectedly rasterized on the CPU\n", stderr);
+        return 1;
+    }
+    std::puts("PASS keyed vehicle body, turret, barrel and shadow without CPU projection.");
     if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, coldPose,
             true, nullptr, nullptr, Bands::Normal, CacheStart::Cold) || coldPose != shadowed
         || !Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, warmPose, true)

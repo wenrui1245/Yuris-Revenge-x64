@@ -7244,7 +7244,8 @@ void TechnoClass::Draw_Voxel(VoxelDataStruct const & voxeldata, int frame, int k
 	if (key != -1 && (!cache || Techno_Type_Class()->DisableVoxelCache)) key = -1;
 	auto* entry = key != -1 ? (*cache)[key] : nullptr;
 	const bool worldVoxel = RTTI == RTTI_AIRCRAFT || RTTI == RTTI_BUILDING;
-	const auto* pose = worldVoxel && key != -1
+	const bool indexedUnit = RTTI == RTTI_UNIT && static_cast<const UnitClass*>(this)->TerrainPalette;
+	const auto* pose = (worldVoxel || (indexedUnit && !entry)) && key != -1
 		? (entry ? YR::Display::UnitVoxelPoses.Find(*entry, voxeldata.VoxLib)
 		         : YR::Display::UnitVoxelPoses.Find_Direct(*cache, key, voxeldata.VoxLib))
 		: nullptr;

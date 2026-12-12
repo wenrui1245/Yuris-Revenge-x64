@@ -131,7 +131,10 @@ void Invalidate_Unit_Voxel_Model(const VoxelLibrary& model)
 
 void Invalidate_Voxel_Shadow_Index(const void* index)
 {
-	if (posesLive) ShadowPoses.Forget(index);
+	if (posesLive) {
+		ShadowPoses.Forget(index);
+		UnitVoxelPoses.Invalidate_Index(index);
+	}
 }
 }
 #endif
@@ -2304,7 +2307,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		Rect clip;
 		Matrix3D matrix;
 		ShapeFlags_Type flags;
-		const StaticBufferClass::Entry* entry;
+		bool reserved = false;
 	};
 	std::array<PartDraw, YR::Display::Dx11VoxelRaster::MaxParts> parts;
 	YR::Display::UnitVoxelProjection projection(Class->UseBuffer);
@@ -2313,6 +2316,11 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	bool cachedMatrices = false;
 	const int partBrightness = brightness;
 	const auto draw_pending_parts = [&] {
+		// Roll back the entire draw before RLE insertion can clear another
+		// key. Only the failed vehicle's (at most three) parts are involved.
+		for (const auto& part : std::span(parts).first(partCount)) {
+			if (part.reserved) YR::Display::UnitVoxelPoses.Drop_Direct(*part.cache, part.key);
+		}
 		for (const auto& part : std::span(parts).first(partCount)) {
 			Draw_A_VXL(*part.voxel, part.frame, part.key, part.cache, part.clip, drawpoint, part.matrix,
 				partBrightness, part.flags, 0);
@@ -2321,22 +2329,10 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	const auto draw_part = [&](const VoxelDataStruct& voxel, int partFrame, int partKey, VoxelIndexClass* cache,
 		const Rect& partClip, const Point2D& point, const Matrix3D& matrix, int light, ShapeFlags_Type flags, int partTint) {
 		if (canProject) {
-			const auto* entry = (!composited || partFlags) && useCachedParts && cache && partKey != -1 ? (*cache)[partKey] : nullptr;
-			if (!composited && useCachedParts && !entry) {
-				// A first-use RLE insertion can reset every index, including
-				// the shadow. Preserve the original order and complete the contour.
-				draw_pending_parts();
-				composited = true;
-			}
-			if (!composited || useCachedParts)
-				parts[partCount++] = {&voxel, partFrame, partKey, cache, partClip, matrix, flags, entry};
-			if (!composited) return;
+			parts[partCount++] = {&voxel, partFrame, partKey, cache, partClip, matrix, flags};
+			return;
 		}
 		Draw_A_VXL(voxel, partFrame, partKey, cache, partClip, point, matrix, light, flags, partTint);
-		if (canProject && !useCachedParts && voxel.VoxLib && voxel.MotLib) {
-			canProject = projection.Add_Prepared(*voxel.VoxLib, anchor, cliprect);
-			if (canProject && partFlags) projection.Remap_Last();
-		}
 	};
 #define Draw_A_VXL draw_part
 #endif
@@ -2503,22 +2499,32 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	if (canProject) {
 		if (useCachedParts || !cachedMatrices) {
 			bool ready = true;
-			for (const auto& part : std::span(parts).first(partCount)) {
-				if (useCachedParts) {
-					// Reacquire after any insertion. A reset or a pose-slot
-					// collision must leave the complete CPU composite intact.
-					const auto* entry = composited && part.cache && part.key != -1 ? (*part.cache)[part.key] : part.entry;
-					const auto* cached = entry ? YR::Display::UnitVoxelPoses.Find(*entry, part.voxel->VoxLib) : nullptr;
+			bool remap = false;
+			for (auto& part : std::span(parts).first(partCount)) {
+				const bool keyed = useCachedParts && part.cache && part.key != -1;
+				const auto* entry = keyed ? (*part.cache)[part.key] : nullptr;
+				const auto* model = part.voxel->VoxLib;
+				auto& poses = YR::Display::UnitVoxelPoses;
+				const auto* cached = !keyed ? nullptr : entry ? poses.Find(*entry, model)
+					: poses.Find_Direct(*part.cache, part.key, model);
+				if (entry || cached) {
 					ready = cached && projection.Add(*cached, anchor, cliprect);
-				} else {
+				} else if (model && part.voxel->MotLib) {
 					ready = projection.Add(*part.voxel, part.frame, part.matrix, anchor, cliprect);
+					if (ready && keyed) {
+						part.reserved = projection.Reserve_Last(*model, *part.cache, part.key, anchor);
+						ready = part.reserved;
+					}
+					if (ready && partFlags) {
+						projection.Remap_Last();
+						remap = true;
+					}
 				}
 				if (!ready) break;
-				if (partFlags && !part.entry && part.voxel->VoxLib && part.voxel->MotLib) projection.Remap_Last();
 			}
 			auto input = projection.View(static_cast<const unsigned char*>(EightBitDrawer->Get_Translate_Table()));
 			std::array<unsigned char, 512> tables;
-			if (ready && partFlags && (!useCachedParts || composited)) {
+			if (ready && remap) {
 				// Techno_Render_Voxel_Object applies the eight-bit remap on a
 				// cold part only. Resolve the mutable palette once (256 entries)
 				// rather than transforming any model pixels on the CPU.
@@ -2533,8 +2539,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 					tables.data() + 256, indices.data(), 256);
 				input.indexTranslation = tables;
 			}
-			if (ready && !input.parts.empty() && projection.Bounds().Is_Valid()
-				&& (!composited || projection.Bounds() == UnitCompositeDirtyRect)) {
+			if (ready && !input.parts.empty() && projection.Bounds().Is_Valid()) {
 				const Rect dirty = projection.Bounds();
 				Rect source = dirty;
 				Rect dest(dirty.X + xdrawpoint.X - 128, dirty.Y + xdrawpoint.Y - 128, dirty.Width, dirty.Height);

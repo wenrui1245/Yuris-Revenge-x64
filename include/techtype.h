@@ -376,8 +376,16 @@ class TechnoTypeClass : public ObjectTypeClass
 
 		bool IsCloakable;
 		bool GapGenerator;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int GapRadiusInCells;
+#else
 		char GapRadiusInCells;
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int SuperGapRadiusInCells;
+#else
 		char SuperGapRadiusInCells;
+#endif
 		bool Teleporter;
 		bool IsGattling;
 		int WeaponStages;

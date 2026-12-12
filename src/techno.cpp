@@ -2810,11 +2810,18 @@ void TechnoClass::CreateGap(void)
 		coord.Y += (Tactical::Z_Lepton_To_Pixel(coord.Z) / -30) << 8;
 		Cell center = coord.As_Cell();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int radius = GapRadius < 0 ? 0 : MIN(GapRadius, MAP_CELL_W + MAP_CELL_H);
+#else
 		int radius = GapRadius;
+#endif
 		for (int dx = -2 - radius; dx < radius + 2; dx++) {
 			for (int dy = -2 - radius; dy < radius + 2; dy++) {
 				if (dx * dx + dy * dy < (radius + 1) * (radius + 1)) {
 					Cell cell = center + Cell(dx, dy);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (cell.X < 0 || cell.Y < 0 || cell.X >= MAP_CELL_W || cell.Y >= MAP_CELL_H || !Map.Is_Valid(cell)) continue;
+#endif
 					if (!Owner_HouseClass()->Is_Player_Control() && !House->Is_Ally(PlayerPtr) && !PlayerPtr->IsDefeated) {
 						if (Map[cell].ShroudCounter != 1) {
 							if (Map[cell].ShroudCounter >= 0) {
@@ -2856,11 +2863,18 @@ void TechnoClass::DestroyGap(void)
 		coord.Y += (Tactical::Z_Lepton_To_Pixel(coord.Z) / -30) << 8;
 		Cell center = coord.As_Cell();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int radius = GapRadius < 0 ? 0 : MIN(GapRadius, MAP_CELL_W + MAP_CELL_H);
+#else
 		int radius = GapRadius;
+#endif
 		for (int dx = -2 - radius; dx < radius + 2; dx++) {
 			for (int dy = -2 - radius; dy < radius + 2; dy++) {
 				if (dx * dx + dy * dy < (radius + 1) * (radius + 1)) {
 					Cell cell = center + Cell(dx, dy);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (cell.X < 0 || cell.Y < 0 || cell.X >= MAP_CELL_W || cell.Y >= MAP_CELL_H || !Map.Is_Valid(cell)) continue;
+#endif
 					if (!Owner_HouseClass()->Is_Player_Control() && !House->Is_Ally(PlayerPtr) && !PlayerPtr->IsDefeated) {
 						--Map[cell].GapsCoveringThisCell;
 						if (PlayerPtr->SpySatActive && Map[cell].GapsCoveringThisCell <= 0) {

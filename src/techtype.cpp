@@ -785,8 +785,16 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		DamageSelf = ini.Get_Bool(IniName, "DamageSelf", DamageSelf);
 		IsCloakable = ini.Get_Bool(IniName, "Cloakable", IsCloakable);
 		GapGenerator = ini.Get_Bool(IniName, "GapGenerator", GapGenerator);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GapRadiusInCells = ini.Get_Int(IniName, "GapRadiusInCells", GapRadiusInCells);
+#else
 		GapRadiusInCells = static_cast<char>(ini.Get_Int(IniName, "GapRadiusInCells", GapRadiusInCells));
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		SuperGapRadiusInCells = ini.Get_Int(IniName, "SuperGapRadiusInCells", SuperGapRadiusInCells);
+#else
 		SuperGapRadiusInCells = static_cast<char>(ini.Get_Int(IniName, "SuperGapRadiusInCells", SuperGapRadiusInCells));
+#endif
 		Teleporter = ini.Get_Bool(IniName, "Teleporter", Teleporter);
 		IsScanner = ini.Get_Bool(IniName, "Sensors", IsScanner);
 		IsGattling = ini.Get_Bool(IniName, "IsGattling", IsGattling);

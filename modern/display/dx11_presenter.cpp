@@ -255,6 +255,14 @@ HRESULT Dx11Presenter::Redraw()
     if (!state) return E_UNEXPECTED;
     if (state->minimized) return S_FALSE;
     if (!state->target) return DXGI_ERROR_INVALID_CALL;
+    // A retained scene may be redrawn without any prior device operation.
+    // Avoid queuing work on a removed device for Reset to flush. A loss
+    // during the draw is still reported by Present after the source unlock.
+    if (deferredPresent) {
+        *deferredPresent = false;
+        const HRESULT reason = state->device->GetDeviceRemovedReason();
+        if (FAILED(reason)) return reason;
+    }
     if (state->scene) {
         if (!state->renderer.Draw_Sprite_Scene(*state->context.Get(), *state->target.Get(),
                 state->bufferWidth, state->bufferHeight, *state->scene, state->sceneWidth, state->sceneHeight)) {
@@ -265,9 +273,8 @@ HRESULT Dx11Presenter::Redraw()
         return S_FALSE;
     }
     if (deferredPresent) {
-        const HRESULT result = state->device->GetDeviceRemovedReason();
-        *deferredPresent = SUCCEEDED(result);
-        return result;
+        *deferredPresent = true;
+        return S_OK;
     }
     return state->swapChain->Present(1, 0);
 }

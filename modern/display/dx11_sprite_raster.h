@@ -168,7 +168,9 @@ static_assert(sizeof(OrderedRleChoice) == 16);
 // row. voxelX tags a word offset to this header and two words per discarded
 // pixel (Z/RGB565 and alpha). Only the retained rectangle writes the scene.
 struct OrderedRleCrop {
-    static constexpr unsigned MaxHidden = 4096; // 8 KiB of color scratch in software replay.
+    // Match the retained byte stream. Hidden pixels use two words each,
+    // including the temporary replay color in the spare bits of alpha.
+    static constexpr unsigned StreamWords = 1u << 21;
     unsigned pitch, width, left, top;
 
     unsigned Hidden(const SpriteRasterCommand& cmd) const

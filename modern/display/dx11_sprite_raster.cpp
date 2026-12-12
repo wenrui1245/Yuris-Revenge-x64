@@ -303,8 +303,16 @@ bool IsSceneEffect(uint mode) { return mode == WaveMode || mode == RippleMode; }
 uint CaptureEffect(Command cmd, uint2 pos);
 
 [numthreads(8, 8, 1)]
-void CaptureWarp(uint3 thread : SV_DispatchThreadID) {
+void CaptureWarp(uint3 thread : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
     const Command command = commands[commandBegin];
+    if (command.mode < Warp25Mode) {
+        // Cropped ordered RLE shares this UAV. One flat dispatch initializes
+        // the discarded slots, including transparent and Z-rejected pixels.
+        uint slot = (thread.x / 8u) * 64u + lane;
+        if (slot < threadOrigin.y)
+            warpSnapshot[slot] = spriteBytes.Load(threadOrigin.x + 8u * slot);
+        return;
+    }
     const uint columns = uint(command.width);
     if (thread.x >= columns || thread.y >= uint(command.height)) return;
     if (IsSceneEffect(command.mode)) {
@@ -577,12 +585,6 @@ void OrderedRLE() {
         uint4 crop = spriteBytes.Load4(offset);
         cmd.voxelX = crop.x;
         edge = uint4(crop.yzw, offset + 16u);
-        // Transparent and Z-rejected pixels still supply their old color.
-        // Later dispatches use the same UAV without reinitializing it.
-        if (threadOrigin.x == 0u) {
-            uint count = edge.z * edge.x + uint(cmd.height) * (edge.x - uint(cmd.width));
-            for (uint k = 0; k < count; ++k) warpSnapshot[k] = spriteBytes.Load(edge.w + 8u * k);
-        }
     }
     for (uint y = threadOrigin.x; y < threadOrigin.y; ++y) {
         Row data = rows[cmd.firstRow + y];
@@ -1216,7 +1218,8 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
                 if (crop.width > maxSide || crop.left > crop.width || walkWidth > crop.width - crop.left
                     || crop.top > maxSide || walkHeight > maxSide - crop.top) return false;
                 const auto hidden = crop.Hidden(command);
-                if (!hidden || hidden > OrderedRleCrop::MaxHidden || 2 * hidden > input.bytes.size() - first - 4)
+                if (!hidden || hidden > (OrderedRleCrop::StreamWords - 4) / 2
+                    || 2 * hidden > input.bytes.size() - first - 4)
                     return false;
                 warpPixels = (std::max)(warpPixels, hidden);
                 walkHeight += crop.top;
@@ -1921,8 +1924,17 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
                 constants.commandBegin = i;
                 UINT rows = command.height;
                 if (command.Cropped_RLE()) {
-                    rows += input.bytes[command.Crop_Word() + 3]; // Include the hidden top rows.
+                    OrderedRleCrop crop;
+                    std::memcpy(&crop, input.bytes.data() + command.Crop_Word(), sizeof(crop));
+                    rows += crop.top;
+                    // At most 16,384 groups under the retained stream bound.
+                    // All following row segments reuse these same slots.
+                    constants.threadOrigin[0] = (command.Crop_Word() + 4) * 4;
+                    constants.threadOrigin[1] = crop.Hidden(command);
+                    context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
                     context.CSSetUnorderedAccessViews(1, 1, batch.warpOutput.GetAddressOf(), nullptr);
+                    context.CSSetShader(batch.warpShader.Get(), nullptr, 0);
+                    context.Dispatch(RoundUpGroups(constants.threadOrigin[1], GroupWidth * GroupHeight), 1, 1);
                 }
                 context.CSSetShader(batch.orderedRleShader.Get(), nullptr, 0);
                 for (UINT y = 0; y < rows;) {

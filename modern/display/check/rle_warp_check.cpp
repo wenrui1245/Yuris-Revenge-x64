@@ -329,6 +329,88 @@ struct Fixture {
         return true;
     }
 
+    bool Pan_Depth_Stream(ID3D11Device& device, ID3D11DeviceContext& context, bool neighbors)
+    {
+        // Row 1024 reads the low signed byte of row 512, across two dispatch
+        // boundaries. Both surrounding commands overlap the ordered draw.
+        constexpr int columns = 128, rows = 1025, cut = 513;
+        constexpr unsigned background = 0x3186;
+        static_assert(cut * columns > SpriteRasterCommand::OrderedByteLimit);
+        const Rect shape(0, 0, columns, rows), dest(1, 0, columns, rows);
+        std::vector<unsigned char> stream((columns + 2) * rows, 1);
+        for (int y = 0; y < rows; ++y) {
+            auto* row = stream.data() + (columns + 2) * y;
+            row[0] = columns + 2;
+            row[1] = 0;
+        }
+        stream[(columns + 2) * (cut - 1) + 4] = 0;
+        stream[(columns + 2) * (cut - 1) + 5] = 2;
+        BSurface external(columns, rows, 1, stream.data());
+        std::array<unsigned short, 512> colors{};
+        colors.fill(0x0202);
+        RLEBlitTransXlatAlphaZReadWrite<unsigned short> body(colors.data(), 2);
+        RLEBlitTransDarkenZReadWrite<unsigned short> shade(HalfMask);
+        std::unique_ptr<DSurface> other(DSurface::Create_Memory_Surface(Width, Height));
+        if (!other) return false;
+        TileSurface = target.get();
+        CompositeSurface = other.get();
+        auto expected = std::make_unique<RleFramePixels>();
+        auto actual = std::make_unique<RleFramePixels>();
+        for (bool capture : {false, true}) {
+            if (!Reset(false, Height) || !target->Fill(background) || !depth.Fill(0xffff)) return false;
+            depth.Set(depth.Get_Buffer_Offset({dest.X + 1, cut - 1}), 1, 0);
+            batch.frameActive = capture;
+            const SpriteBatchScope scope(target.get());
+            const auto neighbor = [&](int x, int y) {
+                return RLE_Blit(*target, Screen, {x, y, ShapeWidth, ShapeHeight}, source, Shape, Shape, shade,
+                    IncomingDepth - 500 - depth.Get_Scroll_Delta(y), ZGRAD_GROUND, 1000, 0, &signedDepth, {0, 0});
+            };
+            if ((neighbors && !neighbor(3, cut + 1)) ||
+                !RLE_Blit(*target, Screen, dest, external, shape, shape, body,
+                    IncomingDepth - depth.Get_Scroll_Delta(0), ZGRAD_GROUND, 1000, 0, target.get(), dest.Top_Left())
+                || (neighbors && !neighbor(1, cut - 1))) return false;
+            if (!capture && !Read_CPU(*target, *expected)) return false;
+        }
+        const auto copy = [](Surface* to, Surface* from) {
+            SpriteCopyScope scope(to, Screen, from, Screen);
+            if (!to->Blit_From(Screen, *from, Screen)) return false;
+            scope.Commit();
+            return true;
+        };
+        const auto count = neighbors ? 3u : 1u;
+        const Rect from(0, cut, Width, Height - cut);
+        if (batch.pending.size() != count || !copy(CompositeSurface, TileSurface)
+            || !copy(VisibleSurface, CompositeSurface) || published.commands.size() != count
+            || !Readback(device, context, *actual, true) || !Compare(*expected, *actual)
+            || Begin_Terrain_Frame(Screen, false) || !Pan_Terrain_Frame(from - Point2D(0, cut), from)) return false;
+        if (!Require(batch.pending.size() == count && batch.pending[neighbors ? 1 : 0].command.Cropped_RLE(),
+                "large ordered edge replayed during pan")) return false;
+        depth.Pan(0, cut, 0xffff);
+        alpha.Pan(0, cut, 127);
+        CompositeSurface = target.get();
+        TileSurface = other.get();
+        std::memmove(expected->data(), expected->data() + Width * cut, Width * (Height - cut) * sizeof(unsigned));
+        std::fill_n(expected->data() + Width * (Height - cut), Width * cut, 0xffff0000u | background);
+        if (!copy(CompositeSurface, TileSurface) || !copy(VisibleSurface, CompositeSurface)
+            || published.commands.size() != count || !published.prefix.id
+            || !Readback(device, context, *actual, true) || !Compare(*expected, *actual)) return false;
+        const auto& cmd = published.commands[neighbors ? 1 : 0];
+        auto& packed = published.bytes[cmd.Crop_Word() + 4 + 2 * columns * (cut - 1)];
+        const auto saved = packed;
+        packed &= 0xffff;
+        const auto last = (rows - cut - 1) * Width + dest.X;
+        if (!Require(Readback(device, context, *actual) && (*actual)[last] != (*expected)[last],
+                "late signed Z ignored hidden write")) return false;
+        packed = saved;
+        const auto before = published.bytes;
+        const bool ok = Readback(device, context, *actual) && Compare(*expected, *actual)
+            && Read_CPU(*visible, *actual, true) && Compare(*expected, *actual) && published.bytes == before
+            && Read_CPU(*TileSurface, *actual) && Compare(*expected, *actual)
+            && Read_CPU(*CompositeSurface, *actual) && Compare(*expected, *actual) && batch.bytes == before;
+        TileSurface = nullptr;
+        return ok;
+    }
+
     bool Changed_Run(ID3D11Device& device, ID3D11DeviceContext& context)
     {
         // The first store shortens [0,3] to [0,1]. The next two opaque
@@ -836,6 +918,11 @@ int main(int argc, char** argv)
                     self ? "large shared stream failed" : "large shared depth failed")) return 1;
         }
     }
+    for (bool neighbors : {false, true}) {
+        Fixture<1441> pan;
+        if (!Require(pan.Pan_Depth_Stream(*device.Get(), *context.Get(), neighbors),
+                neighbors ? "overlapping ordered pan failed" : "large ordered pan failed")) return 1;
+    }
     Fixture<> fixture;
     std::array<unsigned short, 512> palette;
     for (unsigned i = 0; i < 256; ++i) {
@@ -939,7 +1026,8 @@ int main(int argc, char** argv)
     }
     std::printf("PASS: six RLE Warp and four unlit blends, native GPU, both replays, signed terrain pans, "
         "shared top skip, ordered aliases across dispatches, stale-input controls, live headers and rollback, bounds, "
-        "lock failures, cropped phases and ordered four-edge pans (%s, debug %s).\n",
+        "lock failures, cropped phases, ordered four-edge pans and 65664 hidden pixels with overlapping draws "
+        "(%s, debug %s).\n",
         argv[1], debug ? "on" : "unavailable");
     return 0;
 }

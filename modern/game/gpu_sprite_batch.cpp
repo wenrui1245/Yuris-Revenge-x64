@@ -766,7 +766,9 @@ void Decode_Row(const SpriteRasterCommand& command, const SpriteRasterRow& row,
     }
     // A transparent run can overshoot the clip. The Z shape starts at the first
     // token after the skip, while color, depth and alpha advance by the overshoot.
-    const int firstX = -remaining;
+    // A later terrain pan clips the already decoded row, including any
+    // overshoot. Its left cut must never restart the signed depth sequence.
+    const int firstX = -remaining - (zShape && !Is_Warp(command.mode) ? int(row.firstColumn) : 0);
     for (int x = firstX; x < command.width && source < end;) {
         const unsigned index = *source++;
         if (!index) {
@@ -774,7 +776,7 @@ void Decode_Row(const SpriteRasterCommand& command, const SpriteRasterRow& row,
             x += *source++;
             continue;
         }
-        drawPixel(x, index, zShape ? row.baseZ - zShape[x - firstX] : row.baseZ);
+        if (x >= 0) drawPixel(x, index, zShape ? row.baseZ - zShape[x - firstX] : row.baseZ);
         ++x;
     }
 }
@@ -2127,12 +2129,14 @@ static bool Clip_Pan_Row(SpriteRasterRow& row, SceneRasterMode mode, unsigned le
         row.rleOffset += left;
         row.rleSize = width;
         if (row.pixelCount) row.pixelCount = width;
+    } else if (left && row.depthOffset != SpriteRasterRow::FlatDepth) {
+        // The SHP skip has already established where Z starts, possibly
+        // after a transparent run. Clip in that coordinate system without
+        // walking the tokens on the CPU or changing the original row.
+        if (Is_Warp(mode) || std::uint64_t(row.firstColumn) + left + width > 65535u) return false;
+        row.firstColumn += left;
     } else if (left) {
-        // The RLE decoder preserves a transparent run crossing the new edge.
-        // A signed Z shape begins AFTER that run, so its offset cannot be
-        // advanced by the same amount. Keep the original replay in that case.
-        if (row.depthOffset != SpriteRasterRow::FlatDepth ||
-            left > unsigned((std::numeric_limits<int>::max)() - row.leadSkip)) return false;
+        if (left > unsigned((std::numeric_limits<int>::max)() - row.leadSkip)) return false;
         row.leadSkip += int(left);
     }
     return true;

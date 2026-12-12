@@ -73,7 +73,7 @@ struct Fixture {
         Clear_Batch();
         published.commands.clear();
         published.surface = nullptr;
-        VisibleSurface = CompositeSurface = nullptr;
+        TileSurface = VisibleSurface = CompositeSurface = nullptr;
         AlphaBuffer = nullptr;
         DepthBuffer = nullptr;
     }
@@ -217,17 +217,88 @@ struct Fixture {
             if (!Require(published.commands.empty(), "published neighbor access did not materialize Warp")) return false;
         }
 
-        const auto* pixels = static_cast<const unsigned short*>(visible->Lock());
+        return Read_CPU(*visible, frame, capture && delivery == Delivery::PublishedReplay);
+    }
+
+    bool Read_CPU(Surface& surface, RleFramePixels& frame, bool fromPublished = false)
+    {
+        const auto* pixels = static_cast<const unsigned short*>(surface.Lock());
         if (!pixels) return false;
         for (int y = 0; y < Height; ++y) {
             for (int x = 0; x < Width; ++x) {
-                const auto z = capture && delivery == Delivery::PublishedReplay ? published.depth[y * Width + x]
+                const auto z = fromPublished ? published.depth[y * Width + x]
                     : *reinterpret_cast<const unsigned short*>(depth.Get_Buffer_Offset({x, y}));
                 frame[y * Width + x] = (static_cast<unsigned>(z) << 16) | pixels[y * Width + x];
             }
         }
-        visible->Unlock();
+        surface.Unlock();
         return true;
+    }
+
+    bool Pan(ID3D11Device& device, ID3D11DeviceContext& context, const RLEBlitter& blitter)
+    {
+        constexpr unsigned background = 0x3186;
+        std::unique_ptr<DSurface> other(DSurface::Create_Memory_Surface(Width, Height));
+        if (!other) return false;
+        TileSurface = target.get();
+        CompositeSurface = other.get();
+        const auto draw = [&](bool capture) {
+            if (!Reset(false, Height) || !target->Fill(background) || !depth.Fill(0xffff)) return false;
+            batch.frameActive = capture;
+            const SpriteBatchScope scope(target.get());
+            return Draw_Warp(blitter, Screen, LeftClipped, true);
+        };
+        const auto copy = [](Surface* to, Surface* from) {
+            SpriteCopyScope scope(to, Screen, from, Screen);
+            if (!to->Blit_From(Screen, *from, Screen)) return false;
+            scope.Commit();
+            return true;
+        };
+        RleFramePixels expected{}, actual{};
+        if (!draw(false) || !Read_CPU(*target, expected) || !draw(true)
+            || !copy(CompositeSurface, TileSurface) || !copy(VisibleSurface, CompositeSurface)
+            || published.commands.size() != 1) return false;
+        const auto bytes = batch.bytes.size();
+        // Original skip of two overshoots by three. Cut inside that remainder,
+        // then inside a second transparent run, then through opaque pixels.
+        unsigned cut = 0;
+        for (int dx : {1, 6, 2}) {
+            cut += dx;
+            if (Begin_Terrain_Frame(Screen, false) ||
+                !Pan_Terrain_Frame({0, 0, Width - dx, Height}, {dx, 0, Width - dx, Height})) return false;
+            depth.Pan(dx, 0, 0xffff);
+            alpha.Pan(dx, 0, 127);
+            auto* previous = CompositeSurface;
+            CompositeSurface = static_cast<DSurface*>(TileSurface);
+            TileSurface = previous;
+            if (!Require(batch.pending.size() == 1 && batch.bytes.size() == bytes,
+                    "signed RLE pan replayed or copied pixels")
+                || !copy(CompositeSurface, TileSurface) || !copy(VisibleSurface, CompositeSurface)
+                || published.commands.size() != 1) return false;
+            const auto& row = published.rows[published.commands.front().firstRow];
+            if (row.leadSkip != 2 || row.firstColumn != cut || row.depthOffset == SpriteRasterRow::FlatDepth)
+                return false;
+            for (int y = 0; y < Height; ++y) {
+                auto* line = expected.data() + y * Width;
+                std::memmove(line, line + dx, (Width - dx) * sizeof(*line));
+                std::fill_n(line + Width - dx, dx, 0xffff0000u | background);
+            }
+            if (!Readback(device, context, actual) || !Compare(expected, actual)) return false;
+        }
+        const auto& command = published.commands.front();
+        auto& row = published.rows[command.firstRow];
+        const auto offset = row.depthOffset;
+        row.depthOffset = unsigned(published.bytes.size() * sizeof(unsigned)) - command.width;
+        if (!Require(!Readback(device, context, actual), "truncated pre-pan Z span accepted")) return false;
+        row.depthOffset = offset;
+        row.firstColumn = 65535;
+        if (!Require(!Readback(device, context, actual), "oversized depth cut accepted")) return false;
+        row.firstColumn = cut;
+        const bool ok = Read_CPU(*visible, actual, true) && Compare(expected, actual)
+            && Read_CPU(*CompositeSurface, actual) && Compare(expected, actual);
+        TileSurface = nullptr;
+        CompositeSurface = target.get();
+        return ok;
     }
 };
 } // namespace
@@ -286,6 +357,13 @@ int main(int argc, char** argv)
         }
     }
 
+    RLEBlitTransXlatAlphaZReadWrite<unsigned short> body(palette.data(), 2);
+    RLEBlitTransDarkenZReadWrite<unsigned short> shadow(HalfMask);
+    for (const RLEBlitter* test : std::array<const RLEBlitter*, 4>{&body, &shadow, &blend25, &write50}) {
+        Fixture pan;
+        if (!Require(pan.Pan(*device.Get(), *context.Get(), *test), "signed RLE terrain pan failed")) return 1;
+    }
+
     ComPtr<ID3D11InfoQueue> debug;
     if (SUCCEEDED(device.As(&debug))) {
         const auto count = debug->GetNumStoredMessages();
@@ -301,7 +379,7 @@ int main(int argc, char** argv)
             }
         }
     }
-    std::printf("PASS: six RLE Warp and four unlit blends, native GPU, both replays, neighbor write and both cropped phases (%s, debug %s).\n",
+    std::printf("PASS: six RLE Warp and four unlit blends, native GPU, both replays, signed terrain pans, neighbor write and both cropped phases (%s, debug %s).\n",
         argv[1], debug ? "on" : "unavailable");
     return 0;
 }

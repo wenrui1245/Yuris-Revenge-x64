@@ -666,12 +666,13 @@ struct Fixture {
         CHECK(batch.pending.back().command.x == 0 && batch.pending.back().command.width == 8);
         CHECK(Read_Composite(replay) && replay == mark);
         CHECK(DepthBuffer->Fill(0xffff) && Begin_Terrain_Frame(View, false));
-        // Right-only clipping keeps the original signed depth origin. Cutting
-        // a Z-shaped leading run must use the conservative ordered replay.
+        // A left cut accumulates independently of the signed shape's initial
+        // skip. Invalid cuts must still leave the previous row intact.
         SpriteRasterRow shaped{0, 9, 16, 123, 1};
         CHECK(Clip_Pan_Row(shaped, SceneRasterMode::LitSprite, 0, 7));
-        CHECK(!Clip_Pan_Row(shaped, SceneRasterMode::LitSprite, 2, 7));
-        CHECK(shaped.leadSkip == 1 && shaped.depthOffset == 16);
+        CHECK(Clip_Pan_Row(shaped, SceneRasterMode::LitSprite, 2, 5));
+        CHECK(!Clip_Pan_Row(shaped, SceneRasterMode::LitSprite, 65535, 1));
+        CHECK(shaped.leadSkip == 1 && shaped.depthOffset == 16 && shaped.firstColumn == 2);
         CHECK(restart() && blit() && AlphaBuffer->Fill(127) && Begin_Terrain_Frame(View, false));
         smudge.ImageData = nullptr;
         return true;

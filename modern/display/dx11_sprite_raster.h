@@ -125,7 +125,7 @@ struct SpriteRasterRow {
     unsigned depthOffset;
     int baseZ = 0; // Absolute row depth when depthOffset is FlatDepth.
     int leadSkip = 0; // Source pixels clipped from the left, or first glyph bit within a byte.
-    unsigned firstColumn = 0; // TMP span start, or the forward sample distance for Warp.
+    unsigned firstColumn = 0; // TMP span start, Warp distance, or left pan cut for signed-Z RLE.
     unsigned pixelCount = 0; // Also the raw index count for uncompressed shadow/blend rows.
 };
 

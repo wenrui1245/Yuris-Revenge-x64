@@ -467,7 +467,10 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
         }
 
         bool hasDepthShape = data.depthOffset != 0xffffffffu;
-        if (hasDepthShape && (data.depthOffset > byteCount || end - x > byteCount - data.depthOffset)) {
+        // Panning cuts the previously drawn sprite. Decode in its original
+        // coordinates to preserve Z across a transparent run at either edge.
+        uint cut = hasDepthShape && command.mode < Warp25Mode ? data.firstColumn : 0u;
+        if (hasDepthShape && (data.depthOffset > byteCount || end - x + cut > byteCount - data.depthOffset)) {
             return;
         }
 
@@ -487,7 +490,8 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
         // Match Skip_Leading_Pixels: leftover transparency advances the target
         // planes. The signed Z shape still begins at its clipped origin.
         uint decodedX = x + uint(-remaining);
-        for (uint column = decodedX; column < end;) {
+        uint keptBegin = max(firstX, x) + cut;
+        for (uint column = decodedX; column < end + cut;) {
             if (cursor == rleEnd) {
                 return;
             }
@@ -499,14 +503,15 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
                 column += ReadByte(cursor++);
                 continue;
             }
-            if (column >= firstX) {
+            if (column >= keptBegin) {
                 int z = data.baseZ;
                 if (hasDepthShape) {
                     int depth = int(ReadByte(data.depthOffset + column - decodedX));
                     if (depth >= 128) depth -= 256;
                     z = command.baseZ - depth;
                 }
-                if (!Composite(command, scanline + column, index, z, row * uint(command.width) + column - x)) return;
+                uint dest = column - cut;
+                if (!Composite(command, scanline + dest, index, z, row * uint(command.width) + dest - x)) return;
             }
             ++column;
         }
@@ -1236,7 +1241,8 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
                 row.rleSize != (static_cast<unsigned>(command.width) + row.leadSkip + 7u) / 8u)) return false;
             if (row.depthOffset != SpriteRasterRow::FlatDepth
                 && (row.depthOffset >= byteCount
-                    || static_cast<unsigned>(command.width) > byteCount - row.depthOffset
+                    || (!warp && row.firstColumn > 65535u - unsigned(command.width))
+                    || unsigned(command.width) + (warp ? 0u : row.firstColumn) > byteCount - row.depthOffset
                     || command.baseZ < (std::numeric_limits<int>::min)() + 127
                     || command.baseZ > (std::numeric_limits<int>::max)() - 128)) return false;
         }

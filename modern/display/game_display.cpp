@@ -2,6 +2,7 @@
 #include "game_display.h"
 
 #include "dx11_presenter.h"
+#include "dx11_menu_layer.h"
 #include "window_presentation.h"
 #include "game/gpu_sprite_batch.h"
 
@@ -18,10 +19,13 @@ namespace {
 
 struct GameDisplay {
     Dx11Presenter presenter;
+    Dx11MenuLayer menu;
     HWND window = nullptr;
     HRESULT lastFailure = S_OK;
     HRESULT lastCursorFailure = S_OK;
+    unsigned tracedMenuItems = 0;
     bool presented = false;
+    bool gpuMenu = false;
 };
 
 constexpr UINT_PTR presentTimer = 0xD311;
@@ -60,8 +64,10 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
 {
     auto& game = *static_cast<GameDisplay*>(context);
     SIZE logical{};
+    unsigned menuDrawn = 0;
     const auto draw = [&]() -> HRESULT {
         logical = {};
+        menuDrawn = 0;
         HRESULT result = S_FALSE;
         const bool read = source([&](const WindowPresentation::FrameView& frame) {
             Rgb565FrameView rgb565{frame.pixels, static_cast<std::uint32_t>(frame.width),
@@ -72,6 +78,15 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                 result = game.presenter.Submit(rgb565);
             }
             if (result == S_OK) {
+                if (game.menu.Has_Items()) {
+                    RECT occlusion[2]{};
+                    ID3D11Device* device;
+                    ID3D11DeviceContext* renderContext;
+                    const HWND menu = Active_Game_Menu(occlusion);
+                    if (menu == game.menu.Owner() && game.presenter.Get_Device(device, renderContext)) {
+                        menuDrawn = game.menu.Draw(*renderContext, menu, client, logical, occlusion);
+                    }
+                }
                 const HRESULT overlay = game.presenter.Draw_Cursor(Get_Game_Cursor(), logical);
                 if (overlay == DXGI_ERROR_DEVICE_REMOVED || overlay == DXGI_ERROR_DEVICE_RESET) result = overlay;
                 else if (FAILED(overlay) && overlay != game.lastCursorFailure) Trace_Startup("DX11 cursor failed", overlay);
@@ -88,7 +103,16 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
     if (game.window != window) return {};
     if (result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET) {
         Trace_Startup("DX11 device reset requested", result);
+        const HWND menu = game.menu.Owner();
+        game.menu = {};
         result = Initialize_Presenter(game.presenter, window);
+        if (result == S_OK && menu && IsWindowVisible(menu)) {
+            // Repaint the controls against the new device before presenting the
+            // menu again. This runs after the previous frame released its locks.
+            RedrawWindow(menu, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+            Request_Game_Present();
+            return {};
+        }
         if (result == S_OK) result = game.presenter.Draw_Then_Present(draw);
         if (game.window != window) return {};
     }
@@ -99,6 +123,14 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
     }
     if (result == S_FALSE) return {};
     game.lastFailure = S_OK;
+    constexpr unsigned decoration = 1u << static_cast<unsigned>(MenuItem::Decoration);
+    if ((menuDrawn & decoration) && !(game.tracedMenuItems & decoration)) {
+        Trace_Startup("DX11 menu decoration", result);
+    }
+    if ((menuDrawn & ~decoration) && !(game.tracedMenuItems & ~decoration)) {
+        Trace_Startup("DX11 menu grip", result);
+    }
+    game.tracedMenuItems |= menuDrawn;
     if (!game.presented && result == S_OK) {
         Trace_Startup("DX11 first present", result);
         game.presented = true;
@@ -123,7 +155,47 @@ HRESULT Start_Game_Display(HWND window, int width, int height)
         return E_FAIL;
     }
     display.window = window;
+    wchar_t menu[2]{};
+    const DWORD configured = GetEnvironmentVariableW(L"YR_X64_GPU_MENU", menu, 2);
+    display.gpuMenu = configured == 0 || (configured == 1 && menu[0] == L'1');
     return S_OK;
+}
+
+bool Game_Menu_Enabled() noexcept
+{
+    return display.gpuMenu;
+}
+
+bool Menu_Grip_Ready(HWND dialog) noexcept
+{
+    return display.menu.Has_Grip(dialog);
+}
+
+bool Upload_Menu_Grip(HWND dialog, SIZE size, const void* pixels, unsigned pitch)
+{
+    ID3D11Device* device;
+    ID3D11DeviceContext* context;
+    return display.gpuMenu && display.presenter.Get_Device(device, context)
+        && display.menu.Upload_Grip(*context, dialog, size, pixels, pitch);
+}
+
+bool Set_Menu_Grip(HWND dialog, HWND control, MenuItem item, RECT area, int disabledAlpha)
+{
+    return display.menu.Set_Grip(dialog, control, item, area, disabledAlpha);
+}
+
+bool Set_Menu_Decoration(HWND dialog, HWND control, RECT area, const std::uint8_t* indices,
+    const std::uint16_t* palette)
+{
+    ID3D11Device* device;
+    ID3D11DeviceContext* context;
+    return display.gpuMenu && display.presenter.Get_Device(device, context)
+        && display.menu.Set_Decoration(*context, dialog, control, area, indices, palette);
+}
+
+void Remove_Game_Menu_Item(HWND window) noexcept
+{
+    if (display.gpuMenu && display.menu.Remove(window)) Request_Cursor_Present();
 }
 
 bool Get_Game_D3D11_Device(ID3D11Device*& device, ID3D11DeviceContext*& context) noexcept
@@ -137,11 +209,14 @@ void Stop_Game_Display() noexcept
         KillTimer(display.window, presentTimer);
         WindowPresentation::GameWindow.Detach(display.window);
     }
+    display.menu = {};
     display.presenter.Reset();
     display.window = nullptr;
     display.lastFailure = S_OK;
     display.lastCursorFailure = S_OK;
+    display.tracedMenuItems = 0;
     display.presented = false;
+    display.gpuMenu = false;
     framePending.store(false, std::memory_order_relaxed);
     baseDirty.store(true, std::memory_order_relaxed);
 }

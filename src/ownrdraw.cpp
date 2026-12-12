@@ -6,6 +6,9 @@
 #include "always.h"
 #if defined(YR_X64_DX11)
 #include "display/game_display.h"
+#include "display/game_menu.h"
+#include "convert.h"
+#include "resource_ids.h"
 #endif
 #include "misc.h"
 #include "ownrdraw.h"
@@ -3036,6 +3039,9 @@ void FUN_00606740(HWND dialog, bool value)
 
 	if (OwnerDraw::Dialogs.getPointer(dialog, &data) && data != NULL) {
 		data->skipDraw = value;
+#if defined(YR_X64_DX11)
+		if (value) YR::Display::Remove_Game_Menu_Item(dialog);
+#endif
 	}
 }
 
@@ -5783,6 +5789,45 @@ void UpdateIMECompositionString(void);
 void __fastcall WideToCharString(char * dest, wchar_t const * src, int count);
 bool __fastcall Is_Web_Browser_Visible(void);
 
+#if defined(YR_X64_DX11)
+HWND YR::Display::Active_Game_Menu(RECT (&occlusion)[2]) noexcept
+{
+	HWND dialog = WS_Top_Window();
+	if (!dialog || ScenarioActive || !IsWindowVisible(dialog) || Is_Web_Browser_Visible()) return nullptr;
+	if (OwnerDraw::ComboDropActiveDropHwnd) {
+		Get_Display_Rect(OwnerDraw::ComboDropActiveDropHwnd, &occlusion[0]);
+	}
+	if (ODTooltip.isActive && !ODTooltip.isHidden) {
+		const Rect &bounds = ODTooltip.bounds;
+		occlusion[1] = {bounds.X, bounds.Y, bounds.X + bounds.Width, bounds.Y + bounds.Height};
+	}
+	return dialog;
+}
+
+static HWND Menu_Paint_Dialog(HWND control)
+{
+	if (!YR::Display::Game_Menu_Enabled() || !GameInFocus || ScenarioActive || !VisibleSurface
+		|| !static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()) return nullptr;
+	HWND dialog = GetParent(control);
+	if (!dialog || dialog != WS_Top_Window() || !IsWindowEnabled(dialog)
+		|| !IsWindowVisible(control) || Is_Web_Browser_Visible()) return nullptr;
+	return dialog;
+}
+
+static void Remove_Menu_Item_On_Window_Change(HWND control, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	if (message == WM_SHOWWINDOW && !wparam) {
+		YR::Display::Remove_Game_Menu_Item(control);
+	} else if (message == WM_WINDOWPOSCHANGED && lparam) {
+		const auto &position = *reinterpret_cast<const WINDOWPOS *>(lparam);
+		constexpr UINT unchanged = SWP_NOMOVE | SWP_NOSIZE;
+		if (position.flags & SWP_HIDEWINDOW || (position.flags & unchanged) != unchanged) {
+			YR::Display::Remove_Game_Menu_Item(control);
+		}
+	}
+}
+#endif
+
 void __fastcall FUN_0072AA10(Rect * rect, int dx, int dy);
 
 // FUNCTION: GAMEMD 0x00610CA0
@@ -6320,6 +6365,9 @@ LRESULT CALLBACK OwnerDraw::DefaultHandler(HWND window, UINT message, WPARAM wpa
 	}
 
 	if (message == WM_NCDESTROY) {
+#if defined(YR_X64_DX11)
+		YR::Display::Remove_Game_Menu_Item(window);
+#endif
 		On_WM_NCDESTROY(window);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		ODRemoveFromDict(window, TRUE);
@@ -8810,8 +8858,59 @@ LRESULT CALLBACK OwnerDraw::ProgressHandler(HWND window, UINT message, WPARAM wp
 
 // FUNCTION: GAMEMD 0x0061D950
 // OwnerDraw::TrackBarHandler
+#if defined(YR_X64_DX11)
+static bool Try_Draw_Menu_Grip(HWND control, const Rect &grip, Surface &image, int disabledAlpha,
+	LONG trackRight, bool showNumbers)
+{
+	using YR::Display::MenuItem;
+	const HWND dialog = Menu_Paint_Dialog(control);
+	if (!dialog || image.Bytes_Per_Pixel() != 2) return false;
+	switch (WS_Top_Window_ID()) {
+		case IDD_OPT_MAIN:
+		case IDD_SOUND_OPTIONS_DIALOG:
+		case IDD_SOUND_OPTIONS_DIALOG_LITE:
+			break;
+		default:
+			return false;
+	}
+	MenuItem item;
+	switch (GetDlgCtrlID(control)) {
+		case IDC_DETAIL_LEVEL_SLIDER: item = MenuItem::Detail; break;
+		case IDC_DIFFICULTY_SLIDER: item = MenuItem::Difficulty; break;
+		case IDC_SCROLL_SPEED_SLIDER: item = MenuItem::Scroll; break;
+		case IDC_MUSIC_VOLUME: item = MenuItem::Music; break;
+		case IDC_SOUND_VOLUME: item = MenuItem::Sound; break;
+		case IDC_VOICE_VOLUME: item = MenuItem::Voice; break;
+		default: return false;
+	}
+
+	const SIZE size{image.Get_Width(), image.Get_Height()};
+	const LONG width = (std::min)(LONG(grip.Width), size.cx);
+	const LONG height = (std::min)(LONG(grip.Height), size.cy);
+	// The legacy disabled overlay darkens the entire grip rectangle.
+	if (disabledAlpha >= 0 && (width != grip.Width || height != grip.Height
+		|| ODRComponentMask != 0xf800 || ODGComponentMask != 0x07e0 || ODBComponentMask != 0x001f)) return false;
+	const RECT area = YR::Display::Clip_Menu_Grip_To_Track(
+		{grip.X, grip.Y, grip.X + width, grip.Y + height}, trackRight, showNumbers);
+	if (IsRectEmpty(&area)) return false;
+	if (!YR::Display::Menu_Grip_Ready(dialog)) {
+		const int pitch = image.Stride();
+		if (pitch <= 0) return false;
+		const void *pixels = image.Lock();
+		if (!pixels) return false;
+		const bool uploaded = YR::Display::Upload_Menu_Grip(dialog, size, pixels, pitch);
+		image.Unlock();
+		if (!uploaded) return false;
+	}
+	return YR::Display::Set_Menu_Grip(dialog, control, item, area, disabledAlpha);
+}
+#endif
+
 LRESULT CALLBACK OwnerDraw::TrackBarHandler(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
+#if defined(YR_X64_DX11)
+	Remove_Menu_Item_On_Window_Change(window, message, wparam, lparam);
+#endif
 	bool play_click = true;
 
 	RECT client_rect;
@@ -9010,6 +9109,19 @@ LRESULT CALLBACK OwnerDraw::TrackBarHandler(HWND window, UINT message, WPARAM wp
 
 			Rect grip_rect(paint_rect.left + grip_left, paint_rect.top, grip_right - grip_left, paint_rect.bottom - paint_rect.top);
 			Surface *grip = SurfaceCache.GetSurface("trakgrip.pcx", NULL);
+#if defined(YR_X64_DX11)
+			int disabled = style & WS_DISABLED;
+			if (grip_right > disp_rect.Width - number_width
+				|| !Try_Draw_Menu_Grip(window, grip_rect, *grip, disabled ? OwnerDraw::DisabledOverlayAlpha : -1,
+					paint_rect.right - number_width, show_numbers != 0)) {
+				YR::Display::Remove_Game_Menu_Item(window);
+				Rect grip_src(0, 0, grip->Get_Width(), grip->Get_Height());
+				AlternateSurface->Blit_From(grip_rect, *grip, grip_src);
+				if (disabled) {
+					ODFillRectTrans(&grip_rect, AlternateSurface, 0, OwnerDraw::DisabledOverlayAlpha);
+				}
+			}
+#else
 			Rect grip_src;
 			grip_src.X = 0;
 			grip_src.Y = 0;
@@ -9021,6 +9133,7 @@ LRESULT CALLBACK OwnerDraw::TrackBarHandler(HWND window, UINT message, WPARAM wp
 			if (disabled) {
 				ODFillRectTrans(&grip_rect, AlternateSurface, 0, OwnerDraw::DisabledOverlayAlpha);
 			}
+#endif
 
 			int frame_color = ODColorToHiColor(OwnerDraw::DefaultBorderColor);
 			if (disabled) {
@@ -12007,8 +12120,51 @@ done:
 
 // FUNCTION: GAMEMD 0x006153E0
 // OwnerDraw::StaticHandler
+#if defined(YR_X64_DX11)
+static bool Try_Draw_Menu_Decoration(HWND control, const SHPStruct &shape, ConvertClass &drawer,
+	int frame, Point2D origin, const Rect &controlBounds)
+{
+	constexpr int sidebarDecoration = 0x71c;
+	if (!YR::Display::Game_Menu_Enabled() || GetDlgCtrlID(control) != sidebarDecoration) return false;
+	const HWND dialog = Menu_Paint_Dialog(control);
+	if (!dialog || WS_Top_Window_ID() != IDD_MAIN_MENU || drawer.Bytes_Per_Pixel() != 2) return false;
+	const SHPStruct *resource = &shape;
+	if (shape.Flags == -1) {
+		// The MIX cache returns a lazy reference for SHP files. Resolve it the
+		// same way Draw_Shape does before borrowing its current frame.
+		auto &reference = const_cast<SHPReference &>(static_cast<const SHPReference &>(shape));
+		if (!reference.Loaded) reference.Load();
+		resource = reference.Data;
+		if (!resource) return false;
+	}
+	const auto *pixels = resource->GetPixels(frame);
+	const auto *palette = static_cast<const std::uint16_t *>(drawer.Get_Translate_Table());
+	const Rect source = resource->GetFrameBounds(frame);
+	if (!pixels || !palette || source.Width <= 0 || source.Height <= 0
+		|| source.Width > int(YR::Display::MenuTextureLimit) || source.Height > int(YR::Display::MenuTextureLimit)) return false;
+	const LONG left = origin.X + source.X;
+	const LONG top = origin.Y + source.Y;
+	const RECT area{left, top, left + source.Width, top + source.Height};
+	if (area.left < controlBounds.X || area.top < controlBounds.Y
+		|| area.right > controlBounds.X + controlBounds.Width
+		|| area.bottom > controlBounds.Y + controlBounds.Height) return false;
+
+	// Draw_Shape receives SHAPE_WIN_REL without SHAPE_NOTRANS here. Its
+	// uncompressed blitter skips index zero regardless of HasTransparency.
+	if (!resource->HasCompression(frame)) return YR::Display::Set_Menu_Decoration(dialog, control, area, pixels, palette);
+	// Decode only the submitted asset frame. Transparent indices still leave the
+	// original background untouched when the GPU composites it.
+	std::uint8_t indices[YR::Display::MenuTextureLimit * YR::Display::MenuTextureLimit];
+	return YR::Display::Decode_Menu_Shp_Rows(pixels, source.Width, source.Height, indices)
+		&& YR::Display::Set_Menu_Decoration(dialog, control, area, indices, palette);
+}
+#endif
+
 LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
+#if defined(YR_X64_DX11)
+	Remove_Menu_Item_On_Window_Change(window, message, wparam, lparam);
+#endif
 	WinData *data = Find_Data(window);
 	RECT text_rect;
 	if (data == NULL) {
@@ -12046,6 +12202,9 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 		goto call_original;
 	case WM_PAINT: {
 		if (data->skipDraw) {
+#if defined(YR_X64_DX11)
+			YR::Display::Remove_Game_Menu_Item(window);
+#endif
 			ValidateRect(window, NULL);
 			break;
 		}
@@ -12056,6 +12215,9 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 		}
 #endif
 		if (data->StaticMovieHandle != NULL) {
+#if defined(YR_X64_DX11)
+			YR::Display::Remove_Game_Menu_Item(window);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			// A dialog repaint restores its background to AlternateSurface.
 			// Composite the current frame again before that surface is presented.
@@ -12166,7 +12328,14 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 							Point2D point(rect.X, rect.Y);
 							Rect bounds = AlternateSurface->Get_Rect();
 							int frame = data->StaticCurrentFrame;
+#if defined(YR_X64_DX11)
+							if (!drawer || !Try_Draw_Menu_Decoration(window, *shapes, *drawer, frame, point, dst_rect)) {
+								YR::Display::Remove_Game_Menu_Item(window);
+								Draw_Shape(*AlternateSurface, *drawer, (ShapeSet const *)shapes, frame, point, bounds, SHAPE_WIN_REL);
+							}
+#else
 							Draw_Shape(*AlternateSurface, *drawer, (ShapeSet const *)shapes, frame, point, bounds, SHAPE_WIN_REL);
+#endif
 							if (animated && data->StaticAnimationRunning) {
 								if (++frame >= data->StaticFrameCount) {
 									frame = 0;

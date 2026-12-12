@@ -219,11 +219,18 @@ bool Show_Game_Panel();
 bool Has_Parent_Preview(HWND dialog, HWND control, const void* source) noexcept;
 void Remove_Game_Preview(const void* source) noexcept;
 
+// Win32 clips the combined bounds in place. Keep the two control groups
+// as well so the panel can own the background between them.
+struct PauseControls : RECT {
+    RECT upper{}, lower{};
+    PauseControls() : RECT{} {}
+};
+
 // A modal can be painted before the dialog stack switches its top HWND.
 // Keep the two images independent until WM_NCDESTROY or replacement.
 struct PauseRegion {
     RECT bounds{};
-    RECT controls{};
+    PauseControls controls{};
     // WWMessageBox replaces VisibleSurface with shell art before opening.
     // Save/load wait dialogs instead preserve the current visible frame.
     bool shellBackdrop{};

@@ -149,8 +149,30 @@ void Compare_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, Surface& exp
     gpu.Unmap(staging.Get(), 0);
 }
 
-void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& drawer,
-    SHPStruct* bg, SHPStruct* msg)
+void Check_Pause_Bands()
+{
+    PauseControls fields;
+    Add_Pause_Control(fields, 1036, {125, 81, 511, 118});
+    Add_Pause_Control(fields, IDC_MISSION_LOAD_LIST, {125, 135, 511, 431});
+    const RECT clip{129, 79, 517, 405};
+    IntersectRect(&fields, &fields, &clip);
+    const auto bands = Pause_Bands(fields);
+    Check(bands.upper.left == clip.left && bands.upper.top == clip.top && bands.upper.bottom == 126
+        && bands.lower.top == 127 && bands.lower.right == clip.right && bands.lower.bottom == clip.bottom,
+        "load mask clipping and one uncovered row");
+    fields = {};
+    Add_Pause_Control(fields, IDC_MSGBOX_TEXT, {225, 193, 554, 353});
+    Add_Pause_Control(fields, IDCANCEL, {484, 357, 606, 382});
+    const auto merged = Pause_Bands(fields);
+    Check(IsRectEmpty(&merged.lower) && EqualRect(&merged.upper, &fields), "overlapping prompt and buttons");
+    fields = {};
+    Add_Pause_Control(fields, 1036, {125, 125, 511, 180});
+    Add_Pause_Control(fields, IDC_MISSION_DELETE_LIST, {125, 81, 511, 104});
+    const auto reordered = Pause_Bands(fields);
+    Check(IsRectEmpty(&reordered.lower), "reordered custom delete controls");
+}
+
+void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, SHPStruct* bg, SHPStruct* msg)
 {
     Check(Pause_Dialog(IDD_OPT_CTRL_SP) && Pause_Dialog(IDD_OPT_CTRL_MP) && Pause_Dialog(IDD_MISSION_ABORT)
         && Pause_Dialog(IDD_MISSION_LOAD) && Pause_Dialog(IDD_MISSION_DELETE) && Pause_Dialog(IDD_MISSION_SAVE)
@@ -159,24 +181,48 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& 
         && Confirmation_Dialog(294) && !Confirmation_Dialog(IDD_OPT_CTRL_SP), "pause dialog selection");
     PagePanelSet<1> pause, modal;
     const HWND parent = reinterpret_cast<HWND>(11), popup = reinterpret_cast<HWND>(12);
-    const PauseRegion region{{0, 0, 632, 568}, {117, 73, 519, 439}};
-    const PauseRegion confirmation{{174, 137, 625, 463}, {225, 193, 614, 455}};
+    Check_Pause_Bands();
+    PauseRegion region{{0, 0, 632, 568}};
+    Add_Pause_Control(region.controls, 1036, {125, 81, 511, 118});
+    Add_Pause_Control(region.controls, IDC_MISSION_SAVE_LIST, {125, 134, 511, 363});
+    Add_Pause_Control(region.controls, IDC_MISSION_SAVE_DESC, {126, 395, 512, 431});
+    PauseRegion confirmation{{174, 137, 625, 463}};
+    Add_Pause_Control(confirmation.controls, IDC_MSGBOX_TEXT, {233, 201, 558, 286});
+    Add_Pause_Control(confirmation.controls, IDC_MSGBOX_OK, {484, 357, 606, 382});
+    Add_Pause_Control(confirmation.controls, IDCANCEL, {484, 422, 606, 447});
+    Add_Pause_Control(confirmation.controls, 1455, {474, 390, 606, 415});
     const RECT none[2]{}, cover[2]{confirmation.bounds, {}};
     DSurface cache(800, 600, true), expected(800, 600, true);
+    auto palette = [](const char* name) {
+        auto bytes = Load(name);
+        Check(bytes.size() == PaletteClass::COLOR_COUNT * 3, name);
+        // Expand all 256 MIX colors once per fixture palette, as in FUN_0072ADE0.
+        for (auto& c : bytes) c <<= 2;
+        return PaletteClass(bytes.data());
+    };
+    auto bgPal = palette("UIBKGD.PAL"), msgPal = palette("DIALOG.PAL");
+    ConvertClass drawer(bgPal, bgPal, cache), dialog(msgPal, msgPal, cache);
     cache.Fill(0);
     expected.Fill(0);
     auto record = [&](PagePanelSet<1>& panel, HWND owner, const PauseRegion& mask, SHPStruct* image) {
         auto* list = panel.Begin(owner, owner, PanelSlot::Preview, mask.bounds, nullptr);
-        Check(list && Record_Pause_Art(*list, mask, drawer, image, owner == popup)
+        Check(list && Record_Pause_Art(*list, mask, owner == parent ? drawer : dialog, image, owner != parent)
             && panel.Commit(device, gpu), "pause panel");
     };
     record(pause, parent, region, bg);
     Draw_Shape(expected, drawer, reinterpret_cast<ShapeSet*>(bg), 0, {0, 0}, expected.Get_Rect(), SHAPE_WIN_REL);
+    const Point2D gap(347, 380);
+    const int sentinel = expected.Get_Pixel(gap) ^ 0xffff;
+    cache.Put_Pixel(gap, sentinel);
     Pause_Patch(cache, drawer, bg, {}, {}, region.controls);
+    Check(cache.Get_Pixel(gap) == sentinel, "save edit gap omitted from software");
     // This selection must survive opening, covering and closing the confirmation.
     const Rect selection(169, 167, 196, 12);
     cache.Fill_Rect(selection, 0x7125);
     expected.Fill_Rect(selection, 0x7125);
+    const Rect caret(318, 405, 2, 17);
+    cache.Fill_Rect(caret, 0);
+    expected.Fill_Rect(caret, 0);
     auto compare = [&](Surface& reference, Surface& base, bool open) {
         Compare_Panels(device, gpu, reference, static_cast<const unsigned short*>(base.Lock()), none,
             [&](SIZE client, SIZE logical) {
@@ -191,14 +237,25 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& 
     under.Blit_From(under.Get_Rect(), cache, bounds, false, true);
     Pause_Modal_Base(under, drawer, bg, region, confirmation.bounds);
     const POINT origin{bounds.X, bounds.Y};
-    Pause_Patch(under, drawer, msg, origin, origin, confirmation.controls);
+    const Point2D localGap(gap.X - origin.x, gap.Y - origin.y);
+    Check(under.Get_Pixel(localGap) == expected.Get_Pixel(gap)
+        && under.Get_Pixel({caret.X - origin.x, caret.Y - origin.y}) == 0, "modal backing and black caret");
+    under.Put_Pixel(localGap, sentinel);
+    Pause_Patch(under, dialog, msg, origin, origin, confirmation.controls);
+    Check(under.Get_Pixel(localGap) == sentinel, "uncovered prompt background omitted from software");
     composed.Blit_From(composed.Get_Rect(), cache, cache.Get_Rect(), false, true);
     composed.Blit_From(bounds, under, under.Get_Rect(), false, true);
     reference.Blit_From(reference.Get_Rect(), expected, expected.Get_Rect(), false, true);
-    Draw_Shape(reference, drawer, reinterpret_cast<ShapeSet*>(msg), 0, {0, 0}, bounds, SHAPE_WIN_REL);
+    Draw_Shape(reference, dialog, reinterpret_cast<ShapeSet*>(msg), 0, {0, 0}, bounds, SHAPE_WIN_REL);
     const Rect button(516, 426, 75, 16);
     composed.Fill_Rect(button, 0x8b75);
     reference.Fill_Rect(button, 0x8b75);
+    auto printPrompt = [](Surface& dest) {
+        LTRBStruct caption{233, 201, 558, 286};
+        OwnerDraw::DrawWideText(&dest, L"Overwrite this save?", &caption, BitFont::Instance, 0xe6c558, 17, 12, 0, 9, 1);
+    };
+    printPrompt(composed);
+    printPrompt(reference);
     record(modal, popup, confirmation, msg);
     compare(reference, composed, true);
     pause.Release_Device();
@@ -217,17 +274,42 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& 
     Compare_Panels(device, gpu, shell, static_cast<const unsigned short*>(shellFrame.Lock()), none,
         [&](SIZE client, SIZE logical) { return modal.Draw(gpu, popup, client, logical, none) != 0; });
     shellFrame.Unlock();
+    // A wait dialog replaces the confirmation in the single modal slot.
+    // Repaint the underlying prompt on return, then cancel and reopen it.
+    const HWND wait = reinterpret_cast<HWND>(13);
+    PauseRegion waiting{confirmation.bounds};
+    Add_Pause_Control(waiting.controls, IDC_MSGBOX_TEXT, {245, 282, 549, 330});
+    record(modal, wait, waiting, msg);
+    Check(!modal.Remove(popup) && modal.Owner() == wait, "late close of previous modal");
+    under.Blit_From(under.Get_Rect(), cache, bounds, false, true);
+    Pause_Modal_Base(under, drawer, bg, region, waiting.bounds);
+    Pause_Patch(under, dialog, msg, origin, origin, waiting.controls);
+    shellFrame.Blit_From(cache);
+    shellFrame.Blit_From(bounds, under, under.Get_Rect(), false, true);
+    shell.Blit_From(expected);
+    Draw_Shape(shell, dialog, reinterpret_cast<ShapeSet*>(msg), 0, {0, 0}, bounds, SHAPE_WIN_REL);
+    const Rect status(253, 299, 173, 13);
+    shellFrame.Fill_Rect(status, 0x1384);
+    shell.Fill_Rect(status, 0x1384);
+    Compare_Panels(device, gpu, shell, static_cast<const unsigned short*>(shellFrame.Lock()), none,
+        [&](SIZE client, SIZE logical) {
+            return pause.Draw(gpu, parent, client, logical, cover) && modal.Draw(gpu, wait, client, logical, none);
+        });
+    shellFrame.Unlock();
+    Check(modal.Remove(wait) && !modal.Owner(), "close wait");
+    record(modal, popup, confirmation, msg);
+    compare(reference, composed, true);
     Check(modal.Remove(popup) && modal.Recreate(device, gpu) && !modal.Owner()
         && !pause.Remove(popup) && pause.Owner() == parent, "close confirmation");
     compare(expected, cache, false);
-    Check(pause.Remove(parent) && !pause.Owner(), "close pause");
-    std::puts("PASS pause, list selection, modal background and button, return to pause");
+    record(modal, popup, confirmation, msg);
+    compare(reference, composed, true);
+    Check(modal.Remove(popup) && pause.Remove(parent) && !pause.Owner(), "close reopened prompt and pause");
+    std::puts("PASS save, selection, caret, split prompt and button masks, wait, cancel, reopen and close");
 
-    auto radarArt = Load("RADAR.SHP"), radarPalette = Load("SIDEBAR.PAL");
+    auto radarArt = Load("RADAR.SHP");
     auto* radar = reinterpret_cast<SHPStruct*>(radarArt.data());
-    // Convert the 256 MIX palette entries once, as for the main reference.
-    for (auto& c : radarPalette) c <<= 2;
-    PaletteClass pal(radarPalette.data());
+    auto pal = palette("SIDEBAR.PAL");
     ConvertClass side(pal, pal, cache);
     const Rect at(632, 48, 168, 110);
     constexpr RECT title{637, 2, 799, 23}, firstButton{653, 198, 800, 242};
@@ -305,6 +387,8 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& 
     composed.Unlock();
     expanded.controls = {};
     showRadar(expanded);
+    // The retained panel fills transparent background pixels with black.
+    expected.Fill_Rect(Pause_Rect(region.bounds), 0);
     Draw_Shape(expected, drawer, reinterpret_cast<ShapeSet*>(bg), 0, {0, 0}, expected.Get_Rect(), SHAPE_WIN_REL);
     compare(expected, cache, false);
     Check(pause.Remove(parent) && !pause.Owner(), "release pause radar");
@@ -558,7 +642,7 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
     auto* msg = reinterpret_cast<SHPStruct*>(dialogArt.data());
     std::printf("BKGDMD.SHP %dx%d PUDLGBGA.SHP %dx%d\n", bg->Get_Width(), bg->Get_Height(),
         msg->Get_Width(), msg->Get_Height());
-    Pause_Panels(device, gpu, drawer, bg, msg);
+    Pause_Panels(device, gpu, bg, msg);
     Panels(device, gpu, drawer);
     Score_Status(device, gpu);
     Progress_Panel(device, gpu, drawer, "PROGBAR2.SHP");

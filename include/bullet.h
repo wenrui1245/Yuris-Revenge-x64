@@ -18,8 +18,14 @@ class AnimClass;
 struct VoxelDataStruct;
 class Matrix3D;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace YR::Tests { struct TemporaryReferences; }
+#endif
 class BulletClass : public ObjectClass
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        friend struct YR::Tests::TemporaryReferences;
+#endif
 		typedef ObjectClass BASECLASS;
 
 	public:

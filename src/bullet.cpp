@@ -823,7 +823,11 @@ void BulletClass::Detach(AbstractClass const * target, bool all)
 {
 	BASECLASS::Detach(target, all);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (all && Payback == target) {
+#else
 	if (Payback == target) {
+#endif
 		Payback = NULL;
 	}
 	if (TarCom == target) {

@@ -6451,7 +6451,11 @@ void BuildingClass::Detach(AbstractClass const * target, bool all)
 		BuildingIndex::Synchronize(this);
 	}
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (all && WhomToRepay == target) {
+#else
 	if (WhomToRepay == target) {
+#endif
 		WhomToRepay = NULL;
 	}
 	if (AnimToTrack == target) {

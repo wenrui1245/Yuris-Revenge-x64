@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/shroud_changes.h"
+#include "game/spysat_cells.h"
 #include "game/map_pack.h"
 #include <array>
 #include "game/ares_firestorm.h"
@@ -5880,6 +5881,12 @@ void MapClass::Reshroud(HouseClass * house)
 		Reset_Iterator();
 		CellClass * cellptr = Iterate();
 		while (cellptr != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (YR::Game::Is_SpySat_Border_Cell(cellptr->CellID, PlayRect)) {
+				cellptr = Iterate();
+				continue;
+			}
+#endif
 			cellptr->IsMapped = false;
 			cellptr->IsVisible = false;
 			cellptr->ShroudCounter = 1;
@@ -5912,6 +5919,12 @@ void MapClass::Shroud_The_Map(HouseClass * house)
 		Reset_Iterator();
 		CellClass * cellptr = Iterate();
 		while (cellptr != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (YR::Game::Is_SpySat_Border_Cell(cellptr->CellID, PlayRect)) {
+				cellptr = Iterate();
+				continue;
+			}
+#endif
 			cellptr->IsMapped = false;
 			cellptr->IsVisible = false;
 			cellptr->IsFogMapped = false;

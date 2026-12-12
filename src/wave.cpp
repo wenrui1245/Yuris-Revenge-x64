@@ -434,7 +434,11 @@ void WaveClass::Detach(AbstractClass const * target, bool all)
 	if (Source == target) {
 		Source = NULL;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (all && Target == target) {
+#else
 	if (Target == target) {
+#endif
 		Target = NULL;
 	}
 }

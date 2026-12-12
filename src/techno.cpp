@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/shroud_changes.h"
+#include "game/spysat_cells.h"
 #include "game/ares_status.h"
 #include "game/ares_operator.h"
 #endif
@@ -3198,7 +3199,8 @@ void TechnoClass::CreateGap(void)
 				if (dx * dx + dy * dy < (radius + 1) * (radius + 1)) {
 					Cell cell = center + Cell(dx, dy);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					if (cell.X < 0 || cell.Y < 0 || cell.X >= MAP_CELL_W || cell.Y >= MAP_CELL_H || !Map.Is_Valid(cell)) continue;
+					if (cell.X < 0 || cell.Y < 0 || cell.X >= MAP_CELL_W || cell.Y >= MAP_CELL_H || !Map.Is_Valid(cell) ||
+						YR::Game::Is_SpySat_Border_Cell(cell, Map.PlayRect)) continue;
 #endif
 					if (!Owner_HouseClass()->Is_Player_Control() && !House->Is_Ally(PlayerPtr) && !PlayerPtr->IsDefeated) {
 						if (Map[cell].ShroudCounter != 1) {
@@ -3254,7 +3256,8 @@ void TechnoClass::DestroyGap(void)
 				if (dx * dx + dy * dy < (radius + 1) * (radius + 1)) {
 					Cell cell = center + Cell(dx, dy);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					if (cell.X < 0 || cell.Y < 0 || cell.X >= MAP_CELL_W || cell.Y >= MAP_CELL_H || !Map.Is_Valid(cell)) continue;
+					if (cell.X < 0 || cell.Y < 0 || cell.X >= MAP_CELL_W || cell.Y >= MAP_CELL_H || !Map.Is_Valid(cell) ||
+						YR::Game::Is_SpySat_Border_Cell(cell, Map.PlayRect)) continue;
 #endif
 					if (!Owner_HouseClass()->Is_Player_Control() && !House->Is_Ally(PlayerPtr) && !PlayerPtr->IsDefeated) {
 						--Map[cell].GapsCoveringThisCell;

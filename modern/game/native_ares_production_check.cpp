@@ -37,6 +37,7 @@
 #include "teamtype.h"
 #include "unittype.h"
 #include "unit.h"
+#include <array>
 #include <cstdio>
 #include <climits>
 #include <new>
@@ -187,10 +188,8 @@ void DeploymentLimits(HouseClass& owner, HouseTypeClass& country)
     Check(core.TechnoTypeClass::Read_INI(overlay) && core.DeploysInto == &deployed,
         "an unrelated map overlay preserves the deployed type reference");
     core.BuildLimit = deployed.BuildLimit = 1;
-    // A NoInit building provides the real building type without loading map art.
-    auto* building = new (new unsigned char[sizeof(BuildingClass)]{}) BuildingClass(NoInitClass());
-    building->Class = &deployed; building->House = &owner;
-    owner.Tracking_Add(building);
+    BuildingClass deployedForm(&deployed, &owner);
+    auto* building = &deployedForm;
     Check(owner.Can_Build(&core, true, false) == -1 && owner.FUN_0050B370(&core),
         "a deployed core exhausts the mobile type's current build limit");
     Check(owner.Can_Build(&deployed, true, false) == -1 && owner.FUN_0050B370(&deployed),
@@ -323,6 +322,18 @@ void ParallelQueues(RulesClass& rules, HouseTypeClass& country)
     Check(start(first) && start(second), "AI queue setting leaves player orders alone");
     cancel(first); cancel(second);
 }
+
+// Default construction registers the unit in Technos, Feet and Units without
+// creating a COM locomotor. The borrowed type and owner have no tracking entry.
+struct RegisteredUnit final : UnitClass {
+    RegisteredUnit(UnitTypeClass& type, HouseClass& owner) {
+        Class = &type;
+        House = &owner;
+        IsInLimbo = false;
+    }
+    ~RegisteredUnit() override { IsInLimbo = true; Class = nullptr; House = nullptr; }
+};
+
 void TeamLimits(RulesClass& rules, ScenarioClass& scenario, HouseTypeClass& country)
 {
     Session.Type = GAME_SKIRMISH;
@@ -438,27 +449,22 @@ void TeamLimits(RulesClass& rules, ScenarioClass& scenario, HouseTypeClass& coun
     Check(ai.AI_Difficulty() == DIFF_HARD && allowed(), "campaign uses the selected scenario difficulty");
     scenario.Difficulty = DIFF_EASY;
     Check(!allowed(), "campaign ignores the skirmish handicap for AI switches");
-    auto* recruit = new (new unsigned char[sizeof(UnitClass)]{}) UnitClass(NoInitClass());
-    recruit->Class = &tank;
-    recruit->House = &ai;
-    recruit->CurrentMission = recruit->MissionQueue = MISSION_NONE;
-    recruit->Strength = 10;
-    recruit->IsActive = true;
-    recruit->IsTeamRecruitable = recruit->IsAutocreateRecruitable = true;
-    Feet.Add(recruit);
+    RegisteredUnit recruit(tank, ai);
+    recruit.CurrentMission = recruit.MissionQueue = MISSION_NONE;
+    recruit.Strength = 10;
+    recruit.IsActive = true;
+    recruit.IsTeamRecruitable = recruit.IsAutocreateRecruitable = true;
     Check(!allowed(), "one recruit cannot satisfy two slots");
     tank.BuildLimit = 2;
     ai.UQuantity.Increment(tank.HeapID);
     Check(allowed(), "one recruit plus one build slot can fill a campaign team");
-    recruit->IsInLimbo = true;
+    recruit.IsInLimbo = true;
     Check(!allowed(), "limbo members cannot cover the missing slot");
-    recruit->IsInLimbo = false;
+    recruit.IsInLimbo = false;
     factory.IsInLimbo = true;
     Check(!allowed(), "no factory requires enough existing recruits");
     force.Members[0].Quantity = 1;
     Check(allowed(), "fully recruitable campaign team needs no factory");
-    Feet.Delete(recruit);
-    delete[] reinterpret_cast<unsigned char*>(recruit);
     ai.Buildings.Delete(&factory);
     scenario.Difficulty = DIFF_NORMAL;
 }
@@ -467,22 +473,19 @@ void HijackerAudit(HouseClass& owner, HouseTypeClass& country)
 {
     InfantryOrder thief("LIMITTHIEF"); VehicleOrder stolenType("LIMITSTOLEN");
     thief.IsVehicleThief = true; thief.BuildLimit = 1;
-    auto* stolen = new (new unsigned char[sizeof(UnitClass)]{}) UnitClass(NoInitClass());
-    stolen->Class = &stolenType; stolen->House = &owner;
-    stolen->EnteredByInfType = static_cast<InfantryType>(thief.HeapID);
-    Units.Add(stolen);
-    Check(owner.Can_Build(&thief, true, false) == -1 && owner.FUN_0050B370(&thief),
-        "the existing hijacker behavior counts passengers hidden inside stolen vehicles");
-    HouseClass other(&country); stolen->House = &other;
-    Check(owner.Can_Build(&thief, true, false) == 1 && !owner.FUN_0050B370(&thief) && other.FUN_0050B370(&thief),
-        "hijacker ownership follows the current stolen vehicle owner");
-    stolen->House = &owner; thief.BuildLimit = 2;
     {
+        RegisteredUnit stolen(stolenType, owner);
+        stolen.EnteredByInfType = static_cast<InfantryType>(thief.HeapID);
+        Check(owner.Can_Build(&thief, true, false) == -1 && owner.FUN_0050B370(&thief),
+            "the existing hijacker behavior counts passengers hidden inside stolen vehicles");
+        HouseClass other(&country); stolen.House = &other;
+        Check(owner.Can_Build(&thief, true, false) == 1 && !owner.FUN_0050B370(&thief) && other.FUN_0050B370(&thief),
+            "hijacker ownership follows the current stolen vehicle owner");
+        stolen.House = &owner; thief.BuildLimit = 2;
         Product infantry(thief, owner, RTTI_INFANTRY);
         Check(owner.Can_Build(&thief, true, false) == -1 && owner.FUN_0050B370(&thief),
             "visible and hidden hijackers both consume their shared type limit");
     }
-    Units.Delete(stolen);
     Check(!owner.FUN_0050B370(&thief), "removing a stolen vehicle releases its hidden hijacker contribution");
 }
 }
@@ -868,7 +871,12 @@ int main()
     Scen = &scenario;
     HouseTypeClass country("LIMITCOUNTRY");
     ParallelQueues(rules, country);
+    const auto registrations = [] {
+        return std::array{Technos.Count(), Feet.Count(), Units.Count(), Buildings.Count()};
+    };
+    const auto initial = registrations();
     TeamLimits(rules, scenario, country);
+    Check(registrations() == initial, "campaign team test releases all object registrations");
     VehicleOrder vehicle("LIMITVEH"), ship("LIMITSHIP"), other("LIMITOTHER");
     InfantryOrder infantry("LIMITINF");
     AircraftOrder plane("LIMITPLANE"), padPlane("LIMITPAD"), otherPad("LIMITPAD2");
@@ -973,7 +981,9 @@ int main()
     owner.AirportDocks = 8;
     Check(owner.FUN_0050B370(&padPlane), "spare docks cannot override an explicit zero limit");
     DeploymentLimits(owner, country);
+    Check(registrations() == initial, "deployment test releases all object registrations");
     HijackerAudit(owner, country);
+    Check(registrations() == initial, "hijacker limit test releases all object registrations");
     HijackCheck(owner, country);
     CounterReads();
     PreviewChanges();

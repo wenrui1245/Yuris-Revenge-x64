@@ -700,10 +700,41 @@ int CheckAllRgb565(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11Devi
             | ((green * 4 + green / 16) << 8) | (blue * 8 + blue / 4);
     }
 
-    const HRESULT result = renderer.Upload(device, context,
-        {source.data(), width, height, width * sizeof(source[0])});
-    if (FAILED(result)) return Fail("Upload all RGB565 colors", result);
-    return CompareDraw(renderer, device, context, width, height, expected.data());
+    constexpr UINT full = width * height;
+    const Rgb565FrameView input{source.data(), width, height, width * sizeof(source[0])};
+    const auto check = [&](FrameDamage dirty, UINT pixels) {
+        UINT actual{};
+        return SUCCEEDED(renderer.Upload(device, context, input, dirty, &actual)) && actual == pixels
+            && !CompareDraw(renderer, device, context, width, height, expected.data());
+    };
+    PendingFrameDamage pending;
+    if (!check(pending.Take(), full)) return Fail("Upload all RGB565 colors");
+
+    // The gap spans almost the entire frame. Deliberately leave an
+    // unreported change there until the unknown-damage submission.
+    std::swap(source.front(), source.back());
+    std::swap(expected.front(), expected.back());
+    source[full / 2] = 0xffff;
+    pending.Add({0, 0, 1, 1});
+    pending.Add({255, 255, 256, 256});
+    pending.Add({0, 0, 2, 1});
+    const auto corners = pending.Take();
+    if (!corners.second || !check(corners, 3) || !check(pending.Take(), 0))
+        return Fail("Sparse corners, third write and retained redraw");
+    pending.Merge(corners);
+    pending.Invalidate();
+    pending.Merge(corners);
+    expected[full / 2] = 0xffffffff;
+    if (!check(pending.Take(), full)) return Fail("Unknown damage lost during split writes");
+    source[full / 2] = 0;
+    expected[full / 2] = 0xff000000;
+    pending.Add({0, 0, 1, 1});
+    pending.Add({255, 255, 257, 256});
+    if (!check(pending.Take(), full)) return Fail("Out-of-bounds second rectangle");
+    renderer.Invalidate_Base();
+    if (!check(corners, full)) return Fail("Rebuild before split upload");
+    std::puts("RGB565 corner updates 3/65536 pixels, redraw 0, unknown, invalid and rebuilt 65536 each.");
+    return 0;
 }
 
 int CheckLargePitch(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11DeviceContext& context)

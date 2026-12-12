@@ -31,9 +31,13 @@ inline FrameDamage Copy_Menu_Frame(Surface& target, const Surface& source, bool 
     if (panelTo && panelFrom) damage = damage.With(copy(*panelTo, *panelFrom));
     if (input && !source.Unlock()) damage = FrameDamage::Full();
     if (output && damage.edges != FrameDamage::Full().edges) {
-        const auto r = damage.Area();
-        const Rect dirty(r.left, r.top, r.right - r.left, r.bottom - r.top);
-        if (visible->Unlock_Region(&dirty)) return damage;
+        // The window can consume only one RECT from Unlock_Region. Publish
+        // the pair atomically after the outer lock has actually retired.
+        const Rect unchanged(0, 0, 0, 0);
+        if (visible->Unlock_Region(&unchanged)) {
+            if (visible->Uses_Window_Presentation()) Request_Menu_Present(damage);
+            return damage;
+        }
     } else if (output && target.Unlock()) {
         return damage;
     }

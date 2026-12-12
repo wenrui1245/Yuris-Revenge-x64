@@ -154,8 +154,9 @@ HRESULT Dx11FrameRenderer::Initialize(ID3D11Device& device)
 }
 
 HRESULT Dx11FrameRenderer::Upload(ID3D11Device& device, ID3D11DeviceContext& context,
-    Rgb565FrameView frame, FrameDamage damage)
+    Rgb565FrameView frame, FrameDamage damage, UINT* uploadedPixels)
 {
+    if (uploadedPixels) *uploadedPixels = 0;
     const auto rowBytes = std::size_t(frame.width) * sizeof(std::uint16_t);
     if (!frame.pixels || !frame.width || !frame.height || frame.pitch < rowBytes
         || frame.width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION
@@ -196,30 +197,39 @@ HRESULT Dx11FrameRenderer::Upload(ID3D11Device& device, ID3D11DeviceContext& con
     // A previous draw may still bind this texture as an input.
     ID3D11ShaderResourceView* unbind = nullptr;
     context.PSSetShaderResources(0, 1, &unbind);
-    const auto r = damage.Area();
-    const bool partial = !replaced && r.left < r.right && r.top < r.bottom &&
-        UINT(r.right) <= frame.width && UINT(r.bottom) <= frame.height;
-    const D3D11_BOX box = partial
-        ? D3D11_BOX{UINT(r.left), UINT(r.top), 0, UINT(r.right), UINT(r.bottom), 1}
-        : D3D11_BOX{0, 0, 0, frame.width, frame.height, 1};
-    const auto* source = static_cast<const std::byte*>(frame.pixels) +
-        frame.pitch * box.top + sizeof(std::uint16_t) * box.left;
-    const UINT bytes = (box.right - box.left) * sizeof(std::uint16_t);
-    const auto pitch = box.bottom == box.top + 1 ? bytes : frame.pitch;
-    if (pitch <= (std::numeric_limits<UINT>::max)()) {
-        context.UpdateSubresource(frameTexture.Get(), 0, partial ? &box : nullptr, source, static_cast<UINT>(pitch), 0);
-    } else {
-        // The frame's size_t pitch can exceed the UINT accepted by D3D11.
-        for (UINT y = box.top; y < box.bottom; ++y) {
-            const D3D11_BOX row{box.left, y, 0, box.right, y + 1, 1};
-            context.UpdateSubresource(frameTexture.Get(), 0, &row, source + pitch * (y - box.top), bytes, 0);
+    const auto valid = [&](RECT r) {
+        return r.left < r.right && r.top < r.bottom &&
+            UINT(r.right) <= frame.width && UINT(r.bottom) <= frame.height;
+    };
+    const auto first = damage.First(), second = FrameDamage{damage.second}.First();
+    // Validate both before writing either. A new or invalid base always
+    // takes one complete transfer, independent of the pending rectangles.
+    const bool partial = !replaced && valid(first) && (!damage.second || valid(second));
+    const auto upload = [&](RECT r) {
+        const D3D11_BOX box{UINT(r.left), UINT(r.top), 0, UINT(r.right), UINT(r.bottom), 1};
+        const auto* source = static_cast<const std::byte*>(frame.pixels) +
+            frame.pitch * box.top + sizeof(std::uint16_t) * box.left;
+        const UINT bytes = (box.right - box.left) * sizeof(std::uint16_t);
+        const auto pitch = box.bottom == box.top + 1 ? bytes : frame.pitch;
+        if (pitch <= (std::numeric_limits<UINT>::max)()) {
+            context.UpdateSubresource(frameTexture.Get(), 0, partial ? &box : nullptr, source, static_cast<UINT>(pitch), 0);
+        } else {
+            // The frame's size_t pitch can exceed the UINT accepted by D3D11.
+            for (UINT y = box.top; y < box.bottom; ++y) {
+                const D3D11_BOX row{box.left, y, 0, box.right, y + 1, 1};
+                context.UpdateSubresource(frameTexture.Get(), 0, &row, source + pitch * (y - box.top), bytes, 0);
+            }
         }
-    }
+        return (box.right - box.left) * (box.bottom - box.top);
+    };
+    UINT pixels = upload(partial ? first : RECT{0, 0, LONG(frame.width), LONG(frame.height)});
+    if (partial && damage.second) pixels += upload(second);
+    if (uploadedPixels) *uploadedPixels = pixels;
     const auto result = device.GetDeviceRemovedReason();
     sourceAddress = SUCCEEDED(result) ? address : 0;
     sourcePitch = frame.pitch;
     Trace_Gpu_Path("base", replaced ? "surface" : partial ? "region" : "unknown",
-        0, std::size_t(box.right - box.left) * (box.bottom - box.top), result);
+        0, pixels, result);
     return result;
 }
 

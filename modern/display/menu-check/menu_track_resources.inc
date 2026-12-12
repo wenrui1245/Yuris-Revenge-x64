@@ -657,10 +657,12 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
         std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(size.cx, size.cy));
         Check(visible && visible->Fill(BaseColor), "menu transition surface");
         auto upload = [&](FrameDamage damage) {
+            UINT pixels{};
             const auto* src = visible->Lock();
             Check(src && SUCCEEDED(frame.Upload(device, context, {src, unsigned(size.cx), unsigned(size.cy),
-                unsigned(visible->Stride())}, damage)), "menu transition upload");
+                unsigned(visible->Stride())}, damage, &pixels)), "menu transition upload");
             Check(visible->Unlock(), "menu transition release");
+            return pixels;
         };
         upload(FrameDamage::Full());
         Rect strip = *DAT_00B0FC10;
@@ -675,11 +677,16 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
         auto compareCopy = [&](bool withPanel) {
             const auto dirty = Copy_Menu_Frame(*visible, *screen, true, strip, strip,
                 withPanel ? &main : nullptr, withPanel ? &main : nullptr);
-            const auto expected = FrameDamage::Region(Menu_Rect(strip)).With(
-                withPanel ? FrameDamage::Region(Menu_Rect(main)) : FrameDamage{});
-            Check(dirty.edges == expected.edges && !visible->Is_Locked() && !screen->Is_Locked(),
+            const auto panel = withPanel ? FrameDamage::Region(Menu_Rect(main)) : FrameDamage{};
+            Check(dirty.edges == FrameDamage::Region(Menu_Rect(strip)).edges && dirty.second == panel.edges
+                && !visible->Is_Locked() && !screen->Is_Locked(),
                 "transition damage and lock balance");
-            upload(dirty);
+            PendingFrameDamage pending;
+            pending.Take();
+            pending.Merge(dirty);
+            const auto pixels = upload(pending.Take());
+            Check(pixels == unsigned(strip.Width * strip.Height + (withPanel ? main.Width * main.Height : 0)),
+                "only the two clipped menu rectangles were transferred");
             const auto* ref = static_cast<const std::uint16_t*>(screen->Lock());
             constexpr RECT exposed[2]{};
             ComparePixels(device, context, frame, layer, size, size, settings, exposed, MenuPaintDrawn,
@@ -690,12 +697,16 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
                 });
             screen->Unlock();
             const auto edges = dirty.Area();
-            std::printf("PASS menu %s at %ld x %ld, upload %ld x %ld\n", withPanel ? "strip + panel" : "strip",
-                size.cx, size.cy, edges.right - edges.left, edges.bottom - edges.top);
+            std::printf("PASS menu %s at %ld x %ld, upload %u of %ld bounding pixels\n",
+                withPanel ? "strip + panel" : "strip", size.cx, size.cy, pixels,
+                (edges.right - edges.left) * (edges.bottom - edges.top));
         };
         compareCopy(false);
         Check(visible->Fill_Rect(Rect(0, 0, 1, 1), BaseColor), "restore marker");
+        const Rect gap(strip.X, main.Y, 1, 1);
+        Check(visible->Fill_Rect(gap, 0xffff), "marker between copied panels");
         compareCopy(true);
+        Check(visible->Fill_Rect(gap, BaseColor), "restore panel gap");
         Check(layer.Remove(volume), "release transition control");
         const Rect dest(-3, 12, 27, 28), src(12, -5, 27, 28);
         const auto clipped = Copy_Menu_Frame(*visible, *screen, true, dest, src);

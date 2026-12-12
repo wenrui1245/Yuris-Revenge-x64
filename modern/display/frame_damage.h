@@ -8,10 +8,11 @@
 namespace YR::Display {
 
 // Logical RGB565 pixels. Zero is a redraw, all ones means unknown damage.
-// A D3D11 surface fits four 16-bit edges. A single exchange consumes all
-// pending invalidations without losing a concurrent mouse or paint update.
+// A D3D11 rectangle fits four 16-bit edges. Keep a second rectangle for
+// independent writes such as a button strip and the main animation panel.
 struct FrameDamage {
     std::uint64_t edges = 0;
+    std::uint64_t second = 0;
     static constexpr FrameDamage Full() { return {UINT64_MAX}; }
     static constexpr FrameDamage Region(RECT r)
     {
@@ -20,34 +21,70 @@ struct FrameDamage {
         return {std::uint64_t(r.left) | std::uint64_t(r.top) << 16 |
             std::uint64_t(r.right) << 32 | std::uint64_t(r.bottom) << 48};
     }
-    constexpr RECT Area() const
+    constexpr RECT First() const
     {
         return {LONG(edges & 65535), LONG(edges >> 16 & 65535),
             LONG(edges >> 32 & 65535), LONG(edges >> 48)};
+    }
+    constexpr RECT Area() const
+    {
+        return second ? Bounds(First(), FrameDamage{second}.First()) : First();
     }
     constexpr FrameDamage With(FrameDamage update) const
     {
         if (!edges || update.edges == UINT64_MAX) return update;
         if (!update.edges || edges == UINT64_MAX) return *this;
-        const auto a = Area(), b = update.Area();
-        return Region({a.left < b.left ? a.left : b.left, a.top < b.top ? a.top : b.top,
-            a.right > b.right ? a.right : b.right, a.bottom > b.bottom ? a.bottom : b.bottom});
+        auto merged = Append(update.First());
+        return update.second ? merged.Append(FrameDamage{update.second}.First()) : merged;
+    }
+
+private:
+    static constexpr RECT Bounds(RECT a, RECT b)
+    {
+        return {a.left < b.left ? a.left : b.left, a.top < b.top ? a.top : b.top,
+            a.right > b.right ? a.right : b.right, a.bottom > b.bottom ? a.bottom : b.bottom};
+    }
+    static constexpr std::uint64_t Pixels(RECT r)
+    {
+        return std::uint64_t(r.right - r.left) * (r.bottom - r.top);
+    }
+    constexpr FrameDamage Append(RECT next) const
+    {
+        RECT a = First();
+        if (second) {
+            // On a third write evaluate the three possible merges directly.
+            // No growing list or traversal on a delayed presentation.
+            const RECT b = FrameDamage{second}.First();
+            const auto ab = Bounds(a, b), ac = Bounds(a, next), bc = Bounds(b, next);
+            const auto left = Pixels(ac) + Pixels(b), right = Pixels(a) + Pixels(bc);
+            if (Pixels(ab) + Pixels(next) <= (left < right ? left : right)) a = ab;
+            else if (left < right) { a = ac; next = b; }
+            else next = bc;
+        }
+        const auto box = Bounds(a, next);
+        // Pay for a second UpdateSubresource only to save at least 8 KiB.
+        if (Pixels(box) < Pixels(a) + Pixels(next) + 4096) return Region(box);
+        return {Region(a).edges, Region(next).edges};
     }
 };
 
 class PendingFrameDamage {
 public:
-    void Invalidate() noexcept { pending.store(UINT64_MAX, std::memory_order_relaxed); }
-    void Add(RECT area) noexcept
+    void Invalidate() noexcept { Atomic(pending).store(FrameDamage::Full(), std::memory_order_relaxed); }
+    void Add(RECT area) noexcept { Merge(FrameDamage::Region(area)); }
+    void Merge(FrameDamage update) noexcept
     {
-        const auto update = FrameDamage::Region(area);
-        auto before = pending.load(std::memory_order_relaxed);
-        while (!pending.compare_exchange_weak(before, FrameDamage{before}.With(update).edges,
-            std::memory_order_relaxed)) {}
+        FrameDamage before{};
+        while (!Atomic(pending).compare_exchange_weak(before, before.With(update), std::memory_order_relaxed)) {}
     }
-    FrameDamage Take() noexcept { return {pending.exchange(0, std::memory_order_relaxed)}; }
+    FrameDamage Take() noexcept { return Atomic(pending).exchange({}, std::memory_order_relaxed); }
 private:
-    std::atomic<std::uint64_t> pending{UINT64_MAX};
+    // MSVC x64 atomic_ref uses CMPXCHG16B. Both copies publish and retire
+    // together even when the mouse thread invalidates the base concurrently.
+    using Atomic = std::atomic_ref<FrameDamage>;
+    alignas(Atomic::required_alignment) FrameDamage pending = FrameDamage::Full();
 };
+
+void Request_Menu_Present(FrameDamage damage) noexcept;
 
 } // namespace YR::Display

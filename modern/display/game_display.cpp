@@ -901,6 +901,12 @@ void Request_Game_Present(RECT area) noexcept
     Request_Cursor_Present();
 }
 
+void Request_Menu_Present(FrameDamage damage) noexcept
+{
+    baseDirty.Merge(damage);
+    Request_Cursor_Present();
+}
+
 void Request_Cursor_Present() noexcept
 {
     // A cursor-only update leaves the retained scene intact. Coalesce moves

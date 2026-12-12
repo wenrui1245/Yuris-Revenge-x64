@@ -199,6 +199,8 @@ constinit PixelBorrows pixelBorrows;
 struct VisibleBase {
     const Surface* source{};
     Rect area{0, 0, 0, 0};
+    Point2D pan{0, 0};
+    Rect moved{0, 0, 0, 0};
     ScenePlaneDamage damage;
     ScenePlanePatches patches;
 
@@ -211,6 +213,32 @@ struct VisibleBase {
     }
 };
 
+Rect Color_Rect(ScenePlaneRect r)
+{
+    return {int(r.left), int(r.top), int(r.right - r.left), int(r.bottom - r.top)};
+}
+
+ScenePlaneRect Color_Box(const Rect& r)
+{
+    if (!r.Is_Valid()) return {};
+    return {unsigned(r.X), unsigned(r.Y), unsigned(r.X + r.Width), unsigned(r.Y + r.Height)};
+}
+
+// The swapped surfaces agree only inside the tactical view. Visit at most
+// four disjoint border strips, without combining them into a full-frame box.
+template<class Visit>
+void Outside_View(const Rect& area, const Rect& view, Visit visit)
+{
+    if (!area.Is_Valid() || area == view) return;
+    const auto cut = Intersect(area, view);
+    if (!cut.Is_Valid()) return visit(area);
+    const int right = cut.X + cut.Width, bottom = cut.Y + cut.Height;
+    if (cut.Y > area.Y) visit(Rect(area.X, area.Y, area.Width, cut.Y - area.Y));
+    if (bottom < area.Y + area.Height) visit(Rect(area.X, bottom, area.Width, area.Y + area.Height - bottom));
+    if (cut.X > area.X) visit(Rect(area.X, cut.Y, cut.X - area.X, cut.Height));
+    if (right < area.X + area.Width) visit(Rect(right, cut.Y, area.X + area.Width - right, cut.Height));
+}
+
 // The last successful tactical copy established identical CPU pixels. Keep
 // only subsequent CPU damage to either surface. Deferred draws do not change
 // either base until Replay. Unknown borrows abandon the equality guarantee.
@@ -220,27 +248,66 @@ struct TerrainBase {
     ScenePlaneDamage damage;
     ScenePlanePatches patches;
     std::uint64_t probed{};
+    ScenePlaneRect content{};
+    Rect restore{0, 0, 0, 0};
     Rect copiedView{0, 0, 0, 0};
     bool expired{};
     bool redrawing{};
-    bool solid{};
 
-    // Compare the RGB565 view on the first clean pan of a retained stream.
-    // Fill history alone cannot certify borrowed rows.
-    // Adjacent words prove a packed view. With padding, compare each later
-    // row against the first solid row, ignoring all pixels outside the view.
-    static bool Uniform(const unsigned short* pixels, int stride, const Rect& view)
+    // One probe per unexposed stream. Bound exceptions to the first word
+    // while checking for a flat base. Stop early on a dense first row.
+    static ScenePlaneRect Content(const unsigned short* pixels, int stride, const Rect& view)
     {
-        const auto* first = pixels + std::size_t(view.Y) * stride + view.X;
-        const auto width = std::size_t(view.Width);
-        const auto words = view.Width == stride ? width * view.Height : width;
-        if (std::memcmp(first, first + 1, (words - 1) * sizeof(*first))) return false;
-        if (view.Width != stride) {
-            for (int y = 1; y < view.Height; ++y) {
-                if (std::memcmp(first, first + std::size_t(y) * stride, width * sizeof(*first))) return false;
+        ScenePlaneRect box{};
+        const auto* row = pixels + std::size_t(view.Y) * stride + view.X;
+        const auto background = *row;
+        const auto plain = _mm_set1_epi16(background);
+        for (int y = 0; y < view.Height; ++y) {
+            int x = 0, left = view.Width, right = 0;
+            for (; x <= view.Width - 8; x += 8) {
+                const auto words = _mm_loadu_si128(reinterpret_cast<const __m128i*>(row + x));
+                const unsigned mask = _mm_movemask_epi8(_mm_cmpeq_epi16(words, plain)) ^ 0xffffu;
+                if (!mask) continue;
+                if (!right) left = x + std::countr_zero(mask) / 2;
+                right = x + int(std::bit_width(mask)) / 2;
             }
+            for (; x < view.Width; ++x) {
+                if (row[x] == background) continue;
+                if (!right) left = x;
+                right = x + 1;
+            }
+            if (right) {
+                if (!y && right - left >= view.Width / 2) {
+                    if (surfaceWork) surfaceWork->visibleCopy.Add(view.Width, 1);
+                    return Color_Box(view);
+                }
+                box.Include(Color_Box({view.X + left, view.Y + y, right - left, 1}));
+            }
+            if (y + 1 < view.Height) row += stride;
         }
-        return true;
+        if (surfaceWork) surfaceWork->visibleCopy.Add(view.Width, view.Height);
+        return box;
+    }
+
+    // Move only destinations whose old or incoming value can differ from
+    // the common background. Newly exposed strips retain the old composite,
+    // including foreground pixels. Never assume that they have been cleared.
+    void Pan(const TerrainHistory& history, const unsigned short* pixels, int stride,
+        const Rect& dest, const Rect& source, Point2D delta)
+    {
+        if (probed != history.id) {
+            content = Content(pixels, stride, history.view);
+            content.Include(damage); // The probe read the composite, not the tile.
+            probed = history.id;
+        }
+        auto prior = content;
+        prior.Include(damage);
+        auto next = Color_Box(Intersect(Color_Rect(content), source) + delta);
+        auto changed = next;
+        changed.Include(Color_Box(Intersect(Color_Rect(prior), dest)));
+        restore = Color_Rect(changed);
+        Outside_View(Color_Rect(prior), dest, [&](const Rect& r) { next.Include(Color_Box(r)); });
+        content = next;
     }
 
     bool Borrowed() const
@@ -251,13 +318,14 @@ struct TerrainBase {
     // An old unbounded pointer can write without a new Lock notification.
     // Only in this fallback, verify the actual view before omitting a blit.
     // Padded rows cannot include the neighboring panel in this comparison.
-    bool Matches_Pixels(const Rect& view) const
+    bool Matches_Pixels(const Rect& view, Point2D target) const
     {
         const auto* from = static_cast<const unsigned short*>(tile->Lock(view.Top_Left()));
         if (!from) return false;
-        const auto* to = static_cast<const unsigned short*>(composite->Lock(view.Top_Left()));
+        const auto* to = static_cast<const unsigned short*>(composite->Lock(target));
         bool same = to != nullptr;
         if (to) {
+            if (surfaceWork) surfaceWork->visibleCopy.Add(view.Width, view.Height);
             const int src = tile->Stride() / 2, dst = composite->Stride() / 2;
             const bool packed = src == view.Width && dst == view.Width;
             const auto bytes = std::size_t(view.Width) * sizeof(*from) * (packed ? view.Height : 1);
@@ -273,20 +341,6 @@ struct TerrainBase {
         return same;
     }
 
-    bool Can_Pan(const TerrainHistory& history, const unsigned short* pixels, int stride)
-    {
-        // A mixed or invalidated result lasts until a new terrain stream.
-        // Retrying on every dirty pan would replace two copies with a scan.
-        if (!tile || tile != TileSurface || composite != CompositeSurface || damage.right ||
-            (probed == history.id && !solid) || tile->Is_Locked() || !tile->Can_Lock()) return false;
-        const bool borrowed = Borrowed();
-        if (probed != history.id || borrowed) {
-            probed = history.id;
-            solid = Uniform(pixels, stride, history.view) && (!borrowed || Matches_Pixels(history.view));
-        }
-        return solid;
-    }
-
     bool Tracks(const Surface* surface) const
     {
         return tile && (surface == tile || surface == composite);
@@ -296,7 +350,8 @@ struct TerrainBase {
     // when the command stream has reached its retention limit.
     void Begin(const Surface* source, const Surface* dest, const Rect& area, bool streamExpired)
     {
-        if (tile != source || composite != dest || copiedView != area) solid = false;
+        if (tile != source || composite != dest || copiedView != area) probed = 0;
+        restore = {0, 0, 0, 0};
         tile = source;
         composite = dest;
         copiedView = area;
@@ -636,7 +691,7 @@ void Damage_Terrain_Base(const Surface* surface, const Rect& rect)
     if (!base.Tracks(surface)) return;
     const auto area = Intersect(rect, base.copiedView);
     if (area.Is_Valid()) {
-        if (surface == base.tile) base.solid = false;
+        if (surface == base.tile && base.probed) base.content.Include(Color_Box(area));
         base.patches.Add(base.damage, {unsigned(area.X), unsigned(area.Y),
             unsigned(area.X + area.Width), unsigned(area.Y + area.Height)});
     }
@@ -646,7 +701,7 @@ void Clear_Batch(bool keepCleanBase = false)
 {
     batch.visible.source = nullptr;
     auto& base = batch.base;
-    if (!keepCleanBase || base.damage.right || base.redrawing) {
+    if (!keepCleanBase || base.damage.right || base.restore.Is_Valid() || base.redrawing) {
         base.tile = nullptr;
         base.expired = false;
     }
@@ -2485,6 +2540,9 @@ void Set_Scene_Pan(int dx, int dy) noexcept
 bool Begin_Terrain_Frame(const Rect& view, bool full)
 {
     if (!batch.frameActive) return full;
+    // A skipped visible copy leaves a pending translation, unlike a missed
+    // GPU submit. Do not apply that mapping to another pair of surfaces.
+    if (batch.visible.pan.X || batch.visible.pan.Y) batch.visible.source = nullptr;
     auto& saved = batch.terrain;
     if (full || !saved.Matches(TileSurface, CompositeSurface, view)) {
         // Discard the entire draw stream. Only the exact, undamaged pair
@@ -2533,14 +2591,13 @@ bool SpriteCopyScope::Can_Reuse_Background(const Surface& dest, const Rect& area
 
     // Only an unbounded Lock can leave a writable alias after Unlock.
     // Reuse its existing verification path, never scan an unexposed pair.
-    return !base.Borrowed() || base.Matches_Pixels(area);
+    return !base.Borrowed() || base.Matches_Pixels(area, area.Top_Left());
 }
 
 bool Pan_Terrain_Frame(const Rect& destRect, const Rect& sourceRect)
 {
     if (!batch.frameActive || !batch.reusingTerrain ||
         !Contains(batch.terrain.view, destRect) || !Contains(batch.terrain.view, sourceRect)) return false;
-    batch.visible.source = nullptr;
     auto* dest = CompositeSurface;
     // Clip retained draws before moving the rings. Unsupported edges still
     // replay against their original rows. Completely hidden draws retire.
@@ -2552,21 +2609,37 @@ bool Pan_Terrain_Frame(const Rect& destRect, const Rect& sourceRect)
         return false;
     }
     const int pitch = dest->Stride();
-    const bool same = !borrowed && destRect.Width == sourceRect.Width && destRect.Height == sourceRect.Height &&
-        batch.base.Can_Pan(batch.terrain, pixels, pitch / 2);
+    const Point2D shift = destRect.Top_Left() - sourceRect.Top_Left();
+    auto& base = batch.base;
+    auto& visible = batch.visible;
+    const bool pair = !borrowed && base.tile && base.tile == TileSurface && base.composite == dest &&
+        base.copiedView == batch.terrain.view && destRect.Width == sourceRect.Width &&
+        destRect.Height == sourceRect.Height && !base.tile->Is_Locked() && base.tile->Can_Lock();
+    const bool exposed = pair && base.Borrowed();
+    const bool tracked = pair && !exposed && typeid(*base.tile) == typeid(DSurface) &&
+        typeid(*dest) == typeid(DSurface);
+    // A borrowed pointer can write between pan and background restore.
+    // Verify just this translated copy now, and the later copy at its use.
+    const bool same = exposed && !base.damage.right && base.Matches_Pixels(sourceRect, destRect.Top_Left());
+    if (tracked) base.Pan(batch.terrain, pixels, pitch / 2, destRect, sourceRect, shift);
     dest->Unlock();
-    if (same) {
-        // Tactical swaps the surfaces after moving the Z and alpha rings.
-        // Both CPU bases still agree, including the newly exposed strips.
-        std::swap(batch.base.tile, batch.base.composite);
+    if (tracked && visible.source == dest && shift == batch.pan && (shift.X || shift.Y)) {
+        // Tactical swaps the two surfaces. Prior differences between them
+        // are restored below. Only translate an exact old visible snapshot.
+        visible.source = base.tile;
+        visible.pan = shift;
+        visible.moved = !base.damage.right && !visible.damage.right && !published.visibleDamage.right &&
+            base.restore == destRect ? destRect : Rect(0, 0, 0, 0);
     } else {
-        batch.base.tile = nullptr;
-        if (!dest->Blit_From(destRect, *TileSurface, sourceRect)) {
-            Flush_Sprite_Batch();
-            return false;
-        }
+        visible.source = nullptr;
     }
-    const auto shift = destRect.Top_Left() - sourceRect.Top_Left();
+    const auto target = tracked ? base.restore : destRect;
+    if (!same && target.Is_Valid() && !dest->Blit_From(target, *TileSurface, target - shift)) {
+        Flush_Sprite_Batch();
+        return false;
+    }
+    if (same || tracked) std::swap(base.tile, base.composite);
+    else base.tile = nullptr;
     std::size_t kept = 0;
     // The physical Z/A addresses survive the corresponding ring pan. Only
     // color addresses move to the other backing surface. Compact in order.
@@ -2585,7 +2658,8 @@ bool Pan_Terrain_Frame(const Rect& destRect, const Rect& sourceRect)
     return true;
 }
 
-static void Pan_Visible_Base(Surface* dest, const Rect& target, unsigned short* color, int pitch)
+static bool Pan_Visible_Base(Surface* dest, const Rect& target, unsigned short* color, int pitch,
+    bool retained, const Rect& moved)
 {
     const auto delta = batch.pan;
     batch.pan = {0, 0};
@@ -2594,7 +2668,7 @@ static void Pan_Visible_Base(Surface* dest, const Rect& target, unsigned short* 
     if (published.surface != dest || published.commands.empty() || !changes.previousRevision ||
         changes.scroll.planes || published.outsideMapping || !Contains(target, world) ||
         delta.X <= -world.Width || delta.X >= world.Width ||
-        delta.Y <= -world.Height || delta.Y >= world.Height) return;
+        delta.Y <= -world.Height || delta.Y >= world.Height) return false;
 
     const auto src = Intersect(world, world - delta);
     const auto dst = src + delta;
@@ -2606,13 +2680,14 @@ static void Pan_Visible_Base(Surface* dest, const Rect& target, unsigned short* 
         };
         auto* from = offset(src.Top_Left());
         auto* to = offset(dst.Top_Left());
-        // Avoid copying a blank base just because the camera moved. These
-        // probes select a baseline only. Every new byte is still compared.
+        // Only the fallback planes select a baseline using samples. They
+        // still compare every mapped pixel. Retained color has an exact move.
         const auto different = [&](int y) {
             const auto i = std::size_t(y) * stride;
             return std::memcmp(from + i, to + i, (std::min)(src.Width, 32) * sizeof(*data)) != 0;
         };
-        if (!different(src.Height / 2) && !different(0) && !different(src.Height - 1)) return;
+        if (!(retained && plane == ScenePlaneScroll::Color) &&
+            !different(src.Height / 2) && !different(0) && !different(src.Height - 1)) return;
         // Move the previous snapshot before differencing the real, potentially
         // edited rings. Vertical order protects unread rows during a diagonal pan.
         for (int i = 0; i < src.Height; ++i) {
@@ -2620,8 +2695,15 @@ static void Pan_Visible_Base(Surface* dest, const Rect& target, unsigned short* 
             std::memmove(to + row, from + row, src.Width * sizeof(*data));
         }
         move.planes |= plane;
+        if (plane == ScenePlaneScroll::Color && surfaceWork) surfaceWork->blit.Add(src.Width, src.Height);
     };
-    if (!changes.color.right) shift(color, pitch, target.Top_Left(), ScenePlaneScroll::Color);
+    // A sparse pan leaves the resident background in place. For a dense
+    // pan CPU and GPU must translate exactly the same rectangle, and no
+    // unsubmitted color change may feed that translation.
+    const bool translate = retained ? moved == dst && !Color_Rect(changes.color).Is_Overlapping(src) :
+        !batch.terrain.id && !changes.color.right;
+    if (translate)
+        shift(color, pitch, target.Top_Left(), ScenePlaneScroll::Color);
     // Sparse Z compares old and new bands in place. Moving the entire
     // snapshot would both lose the old band mapping and copy untouched rows.
     if (!changes.depth.right && published.depthContent.right && !published.depthBands) {
@@ -2637,6 +2719,7 @@ static void Pan_Visible_Base(Surface* dest, const Rect& target, unsigned short* 
     if (!changes.alpha.right && !published.alpha.empty() && !published.shroud.Source() && !Shroud_Deferred())
         shift(published.alpha.data(), published.width, {0, 0}, ScenePlaneScroll::Alpha);
     changes.scroll = move;
+    return (move.planes & ScenePlaneScroll::Color) != 0;
 }
 
 static void Compare_Visible_Rows(unsigned short* out, int toPitch, const unsigned short* in, int fromPitch,
@@ -2674,9 +2757,11 @@ static bool Copy_Visible_Rows(Surface* dest, const Rect& destRect, const Surface
         typeid(*batch.terrain.tile) == typeid(DSurface) &&
         !pixelBorrows.Exposed(dest) && !pixelBorrows.Exposed(source);
     const bool pan = world && (batch.pan.X || batch.pan.Y);
-    const bool retained = track && !pan && batch.reusingTerrain && base.source == source &&
+    const bool retained = track && base.pan == batch.pan && batch.reusingTerrain && base.source == source &&
         base.area == sourceRect && published.surface == dest && published.worldCopy == destRect &&
         !published.commands.empty() && published.prefix.id == batch.terrain.id;
+    const auto moved = retained && pan && !published.visibleDamage.right && base.moved.Is_Valid() ?
+        base.moved + (destRect.Top_Left() - sourceRect.Top_Left()) : Rect(0, 0, 0, 0);
     if (world) {
         const auto& edit = published.visibleDamage;
         if (retained && edit.right) {
@@ -2692,10 +2777,10 @@ static bool Copy_Visible_Rows(Surface* dest, const Rect& destRect, const Surface
     const auto* in = static_cast<const unsigned short*>(source->Lock(sourceRect.Top_Left()));
     if (in) {
         const int fromPitch = source->Stride() / 2, toPitch = dest->Stride() / 2;
-        if (pan) Pan_Visible_Base(dest, destRect, out, toPitch);
+        const bool shifted = pan && Pan_Visible_Base(dest, destRect, out, toPitch, retained, moved);
         if (!retained) {
             Compare_Visible_Rows(out, toPitch, in, fromPitch, destRect, world);
-        } else if (base.damage.right) {
+        } else {
             // Only occupied buckets (at most 64), and only if their combined
             // area beats the bounding box. Clip once when recording writes.
             const auto compare = [&](ScenePlaneRect box) {
@@ -2703,11 +2788,21 @@ static bool Copy_Visible_Rows(Surface* dest, const Rect& destRect, const Surface
                 Compare_Visible_Rows(out + y * toPitch + x, toPitch, in + y * fromPitch + x, fromPitch,
                     {destRect.X + x, destRect.Y + y, int(box.right - box.left), int(box.bottom - box.top)}, true);
             };
-            if (!base.patches.SubmitSparse(base.damage, compare)) compare(base.damage);
+            if (pan) {
+                Outside_View(sourceRect, batch.terrain.view, [&](const Rect& r) { compare(Color_Box(r)); });
+                // Skipped submissions, clipped mappings or a different
+                // revision can prevent the GPU scroll. Compare the actual
+                // overlap in that case and retain accumulated upload damage.
+                if (!shifted && base.moved.Is_Overlapping(sourceRect))
+                    compare(Color_Box(Intersect(base.moved, sourceRect)));
+            }
+            if (base.damage.right && !base.patches.SubmitSparse(base.damage, compare)) compare(base.damage);
         }
         if (track) {
             base.source = source;
             base.area = sourceRect;
+            base.pan = {0, 0};
+            base.moved = {0, 0, 0, 0};
             base.damage = {};
             if (!retained) base.patches.SetSize(source->Get_Width(), source->Get_Height());
         }
@@ -2721,18 +2816,29 @@ bool SpriteCopyScope::Copy_Terrain_Base()
 {
     const auto& base = batch.base;
     if (!tracksCopies || !batch.reusingTerrain || source != base.tile || dest != base.composite ||
-        source != TileSurface || dest != CompositeSurface || ((batch.pan.X || batch.pan.Y) && !base.solid) ||
+        source != TileSurface || dest != CompositeSurface ||
         sourceRect != destRect || sourceRect != batch.terrain.view ||
         source->Is_Locked() || dest->Is_Locked()) return false;
-    if (base.Borrowed()) return !base.damage.right && base.Matches_Pixels(sourceRect);
+    if (base.Borrowed()) return !base.restore.Is_Valid() && !base.damage.right &&
+        base.Matches_Pixels(sourceRect, destRect.Top_Left());
+    if (base.restore.Is_Valid()) {
+        // Keep motion separate from paints made after the pan. A translated
+        // visible snapshot already accounts for this one exact restore.
+        auto& visible = batch.visible;
+        const auto* prior = visible.source;
+        if (visible.moved == base.restore) visible.source = nullptr;
+        if (!dest->Blit_From(base.restore, *source, base.restore)) return false;
+        visible.source = prior;
+    }
     if (!base.damage.right) return true;
 
     // One restore per retained background. Visit only occupied buckets (at
     // most 64) when their combined area beats one blit, never scan the view.
     bool ok = true;
     const auto restore = [&](ScenePlaneRect box) {
-        const Rect area(int(box.left), int(box.top), int(box.right - box.left), int(box.bottom - box.top));
-        if (ok) ok = dest->Blit_From(area, *source, area);
+        const auto area = Color_Rect(box);
+        if (Contains(base.restore, area)) batch.visible.Damage(dest, area);
+        else if (ok) ok = dest->Blit_From(area, *source, area);
     };
     if (!base.patches.SubmitSparse(base.damage, restore)) restore(base.damage);
     return ok;

@@ -204,7 +204,8 @@ bool Check_Background_Blit(int width, const Rect& area)
     AlphaBuffer = &alpha;
     CHECK(tile.Fill(Background) && composite.Fill(0));
     const auto point = area.Top_Left() + Point2D(1, 2);
-    CHECK(tile.Put_Pixel(point, 0xf800));
+    const bool sparse = width != 800;
+    if (sparse) CHECK(tile.Put_Pixel(point, 0xf800));
     batch.frameActive = true;
     const auto begin = [&](bool force = true) {
         CHECK(Begin_Terrain_Frame(area, force));
@@ -225,6 +226,50 @@ bool Check_Background_Blit(int width, const Rect& area)
     };
     const unsigned full = unsigned(area.Width * area.Height);
     CHECK(begin() && blit(full));
+    {
+        DSurface visible(width, 600);
+        VisibleSurface = &visible;
+        const auto publish = [&](unsigned visited) {
+            CHECK(Try_Queue_Fill(*CompositeSurface, {area.X + 30, area.Y, 1, 1}, 0x1234));
+            SurfaceWork work;
+            surfaceWork = &work;
+            SpriteCopyScope copy(&visible, area, CompositeSurface, area);
+            const bool ok = copy.Copy_Visible_Base();
+            surfaceWork = nullptr;
+            CHECK(ok && work.visibleCopy.pixels == visited && !work.blit.pixels);
+            copy.Commit();
+            return true;
+        };
+        const auto pan = [&](int dx, unsigned probe, unsigned span) {
+            CHECK(!Begin_Terrain_Frame(area, false));
+            Set_Scene_Pan(dx, 0);
+            const Point2D delta(dx, 0);
+            const auto src = Intersect(area, area - delta);
+            SurfaceWork work;
+            surfaceWork = &work;
+            CHECK(Pan_Terrain_Frame(src + delta, src));
+            depth.Pan(-dx, 0, 0xffff);
+            alpha.Pan(-dx, 0, 127);
+            auto* old = CompositeSurface;
+            CompositeSurface = static_cast<DSurface*>(TileSurface);
+            TileSurface = old;
+            SpriteCopyScope copy(CompositeSurface, area, TileSurface, area);
+            const bool ok = copy.Copy_Terrain_Base();
+            surfaceWork = nullptr;
+            CHECK(ok && work.blit.pixels == 2 * span && work.visibleCopy.pixels == probe);
+            copy.Commit();
+            return true;
+        };
+        // Its old position survives on the exposed left strip. The reverse
+        // pan must cover the envelope of both points and remove the copy.
+        CHECK(publish(full) && pan(4, full, sparse ? 1 : 0) && publish(sparse ? 1 : 0));
+        if (sparse) CHECK(visible.Get_Pixel(point) == 0xf800 && visible.Get_Pixel(point + Point2D(4, 0)) == 0xf800);
+        CHECK(pan(-4, 0, sparse ? 6 : 0) && publish(sparse ? 6 : 0));
+        CHECK(visible.Get_Pixel(point) == (sparse ? 0xf800 : Background) &&
+            visible.Get_Pixel(point + Point2D(4, 0)) == Background);
+        Forget_Sprite_Surface(&visible);
+        VisibleSurface = nullptr;
+    }
     const auto id = batch.terrain.id;
     CHECK(begin() && blit(0) && batch.terrain.id && batch.terrain.id != id);
     // Force the real retention budget check with a single new row.
@@ -659,6 +704,126 @@ struct Fixture {
         return true;
     }
 
+    bool Check_Color_Pan()
+    {
+        constexpr unsigned view = Width * (Height - Top), border = Width * Top;
+        constexpr unsigned overlap = (Width - 3) * (Height - Top - 2);
+        constexpr unsigned short blue = 0x001f, red = 0xf800;
+        Pixels tile, composite;
+        const auto copy = [&]() {
+            SpriteCopyScope copy(CompositeSurface, View, TileSurface, View);
+            CHECK(copy.Copy_Terrain_Base() || CompositeSurface->Blit_From(View, *TileSurface, View));
+            copy.Commit();
+            std::copy(tile.begin() + border, tile.end(), composite.begin() + border);
+            return true;
+        };
+        const auto publish = [&](unsigned compared, unsigned moved, bool submit = true) {
+            CHECK(Try_Queue_Fill(*CompositeSurface, {10, Top, 1, 1}, red));
+            SurfaceWork work;
+            surfaceWork = &work;
+            {
+                SpriteCopyScope copy(VisibleSurface, Scene, CompositeSurface, Scene);
+                const bool ok = copy.Copy_Visible_Base();
+                surfaceWork = nullptr;
+                CHECK(ok);
+                copy.Commit();
+            }
+            if (work.visibleCopy.pixels != compared || work.blit.pixels != moved)
+                std::fprintf(stderr, "Color pan compared %zu/%u, moved %zu/%u\n",
+                    work.visibleCopy.pixels, compared, work.blit.pixels, moved);
+            CHECK(work.visibleCopy.pixels == compared && work.blit.pixels == moved);
+            if (moved) CHECK((published.changes.scroll.planes & ScenePlaneScroll::Color) &&
+                published.changes.scroll.source.Area() == moved);
+            auto expected = composite;
+            expected[border + 10] = 0xffff0000u | red;
+            CHECK(!submit || Compare_GPU(raster, device, context, expected, true));
+            return true;
+        };
+        const auto start = [&](bool dense) {
+            Clear_Batch();
+            published.commands.clear();
+            batch.frameActive = false;
+            CHECK(DepthBuffer->Fill(0xffff) && AlphaBuffer->Fill(127));
+            CHECK(TileSurface->Fill(Background) && CompositeSurface->Fill(blue));
+            tile.fill(0xffff0000u | Background);
+            composite.fill(0xffff0000u | blue);
+            if (dense) {
+                SpriteLockScope initialize(TileSurface);
+                auto* p = static_cast<unsigned short*>(TileSurface->Lock());
+                CHECK(p);
+                for (unsigned i = border; i < tile.size(); ++i) {
+                    p[i] = static_cast<unsigned short>(i * 37);
+                    tile[i] = 0xffff0000u | p[i];
+                }
+                CHECK(TileSurface->Unlock());
+            }
+            batch.frameActive = true;
+            CHECK(Begin_Terrain_Frame(View, false) && copy() && publish(Width * Height, 0));
+            return true;
+        };
+        const auto pan = [&](int sign, unsigned probe, unsigned copied, bool edit = false) {
+            const Point2D delta(sign * 3, sign * 2);
+            const auto src = Intersect(View, View - delta);
+            const auto dst = src + delta;
+            // Independent full-copy reference, including the strips that
+            // stay on the old composite and the alternating top border.
+            for (int y = 0; y < src.Height; ++y) {
+                std::copy_n(tile.data() + (src.Y + y) * Width + src.X, src.Width,
+                    composite.data() + (dst.Y + y) * Width + dst.X);
+            }
+            tile.swap(composite);
+            tactical.LastTacPixelX = tactical.TacPixelX;
+            tactical.LastTacPixelY = tactical.TacPixelY;
+            tactical.TacPixelX -= delta.X;
+            tactical.TacPixelY -= delta.Y;
+            tactical.IsToRedraw = true;
+            SurfaceWork work;
+            surfaceWork = &work;
+            tactical.Render(CompositeSurface, false, DRAW_PASS_PAN);
+            if (edit) {
+                CHECK(TileSurface->Put_Pixel({47, 40}, blue));
+                tile[40 * Width + 47] = 0xffff0000u | blue;
+            }
+            const bool ok = copy();
+            surfaceWork = nullptr;
+            if (work.visibleCopy.pixels != probe || work.blit.pixels != copied)
+                std::fprintf(stderr, "Terrain pan probed %zu/%u, copied %zu/%u\n",
+                    work.visibleCopy.pixels, probe, work.blit.pixels, copied);
+            CHECK(ok && work.visibleCopy.pixels == probe && work.blit.pixels == copied);
+            return true;
+        };
+        CHECK(start(false) && pan(1, view, 0) && publish(border, 0));
+        CHECK(pan(-1, 0, 1, true) && publish(border + 1, 0));
+        // Both the old and incoming colored point fit a 4 by 3 rectangle.
+        CHECK(pan(1, 0, 24) && publish(border + 12, 0));
+        CHECK(pan(-1, 0, 24) && publish(border + 12, 0));
+        // A CPU foreground write in the uncovered strip stays on the new
+        // tile. Missing the whole visible copy must invalidate its mapping.
+        CHECK(start(false) && pan(-1, view, 0) && publish(border, 0));
+        CHECK(CompositeSurface->Put_Pixel({0, Top}, blue));
+        composite[border] = 0xffff0000u | blue;
+        CHECK(pan(1, 0, 1) && publish(border + 1, 0));
+        CHECK(pan(-1, 0, 2) && pan(1, 0, 0) && publish(Width * Height, 0));
+        CHECK(start(true) && pan(1, Width, 2 * overlap, true) && publish(border + 1, overlap));
+        CHECK(pan(-1, 0, 2 * overlap) && publish(border, overlap, false));
+        // The previous scroll is still pending. Preserve its order and
+        // replace only the next overlap plus the border before submitting.
+        CHECK(pan(1, 0, 2 * overlap) && publish(border + overlap, 0));
+        CHECK(pan(-1, 0, 2 * overlap) && publish(border, overlap));
+        Release_Sprite_Device();
+        auto expected = composite;
+        expected[border + 10] = 0xffff0000u | red;
+        Dx11SpriteRaster fresh;
+        CHECK(Compare_GPU(fresh, device, context, expected, true));
+        CHECK(VisibleSurface->Get_Pixel({10, Top}) == red && published.commands.empty());
+        CHECK(VisibleSurface->Get_Pixel({47, 40}) == (expected[40 * Width + 47] & 0xffffu));
+        Clear_Batch();
+        batch.frameActive = false;
+        std::printf("PASS RGB565 pan: first probe %u, solid border %u, sparse copies 24 + compare 12, "
+            "dense overlap %u, missed submit and recovery.\n", view, border, overlap);
+        return true;
+    }
+
     bool Check_Terrain_Restore()
     {
         Clear_Batch();
@@ -752,7 +917,7 @@ struct Fixture {
             CHECK(copy());
             return true;
         };
-        const auto shift = [&](int dx, unsigned expected) {
+        const auto shift = [&](int dx, unsigned expected, unsigned short* between = nullptr) {
             tactical.LastTacPixelX = tactical.TacPixelX;
             tactical.LastTacPixelY = tactical.TacPixelY;
             tactical.TacPixelX -= dx;
@@ -760,8 +925,10 @@ struct Fixture {
             SurfaceWork work;
             surfaceWork = &work;
             tactical.Render(CompositeSurface, false, DRAW_PASS_PAN);
+            if (between) *between = 0x1234;
             const bool copied = copy();
             surfaceWork = nullptr;
+            if (between) CHECK(work.visibleCopy.pixels == both);
             if (work.blit.pixels != expected)
                 std::fprintf(stderr, "Pan expected %u copied pixels, got %zu\n", expected, work.blit.pixels);
             CHECK(copied && work.blit.pixels == expected);
@@ -798,6 +965,11 @@ struct Fixture {
         Set_Scene_Pan(0, 0);
         CHECK(copy() && shift(2, both) && read(12, Top) == 0x4321);
         CHECK(begin() && shift(-2, 0));
+        // This pointer will belong to the new tile after the next swap.
+        // The overlap comparison cannot certify the subsequent restore.
+        auto* between = static_cast<unsigned short*>(CompositeSurface->Lock({10, Top}));
+        CHECK(between && CompositeSurface->Unlock() && begin());
+        CHECK(shift(2, view.Size(), between) && read(10, Top) == 0x1234);
         TacticalRect = TacticalDimensions = View;
         Clear_Batch();
         batch.frameActive = false;
@@ -1108,7 +1280,7 @@ int main(int argc, char** argv)
     Tactical tactical;
     if (!Check_Background_Blit(800, {0, 16, 632, 568}) ||
         !Check_Background_Blit(641, {3, 16, 632, 568})) return 1;
-    std::puts("PASS 632x568 background blit: redraw, expired history, odd stride and escaped pointers.");
+    std::puts("PASS 632x568 pan: one probe, solid 0/0, odd stride sparse 1/6 visible pixels, redraw and escaped pointers.");
     TacticalRect = TacticalDimensions = View;
     std::unique_ptr<DSurface> tile(DSurface::Create_Memory_Surface(Width, Height));
     std::unique_ptr<DSurface> composite(DSurface::Create_Memory_Surface(Width, Height));
@@ -1143,7 +1315,8 @@ int main(int argc, char** argv)
     }
     Fixture fixture{*device.Get(), *context.Get(), tactical, cells[0], smudge};
     bool ok = fixture.Check_Command_Bar(0) && fixture.Check_Command_Bar(3) &&
-        fixture.Check_Visible_Base() && fixture.Check_Terrain_Restore() && fixture.Check_Pan_Base(View) &&
+        fixture.Check_Visible_Base() && fixture.Check_Color_Pan() && fixture.Check_Terrain_Restore() &&
+        fixture.Check_Pan_Base(View) &&
         fixture.Check_Pan_Base(Rect(3, Top, Width - 6, Height - Top));
     for (bool rle : {true, false}) {
         if (!ok) break;

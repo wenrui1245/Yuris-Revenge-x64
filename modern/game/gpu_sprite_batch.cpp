@@ -492,7 +492,9 @@ bool Can_Queue(const SpriteDraw& draw)
     // pixel scan is necessary, but its logical origin must match the command.
     if (Shroud_Deferred()) {
         const auto& bounds = AlphaBuffer->Get_Bounds();
-        if (!Contains(bounds, {draw.x, draw.y, draw.width, draw.height}) ||
+        // Both ring offsets and the published mask use absolute screen X.
+        // A left-hand sidebar shifts the viewport, not the storage origin.
+        if (!Contains({0, bounds.Y, bounds.Width, bounds.Height}, {draw.x, draw.y, draw.width, draw.height}) ||
             reinterpret_cast<RasterBufferAddress>(draw.alpha) != Shroud_Offset(*AlphaBuffer,
                 {draw.x, draw.y - bounds.Y}, draw.width, draw.height, true)) return false;
         return true;
@@ -1784,7 +1786,12 @@ static bool Queue_Terrain(const TerrainDraw& draw, const Rect& area, const Terra
             if (a >= 256 || (draw.shadeTable[a] | 255) >= draw.paletteSize) return false;
         }
     }
-    if (!hasPixels) return !diamond;
+    // A clipped corner can intersect the TMP rectangle without touching
+    // the diamond. No color, depth or lighting work is required in that case.
+    if (!hasPixels) {
+        Trace_Gpu_Path("terrain_skip", diamond ? "empty_corner" : "transparent");
+        return true;
+    }
 
     BatchAppend append;
     try {
@@ -1820,13 +1827,17 @@ static bool Queue_Terrain(const TerrainDraw& draw, const Rect& area, const Terra
 bool Try_Queue_Terrain(const TerrainDraw& draw, const TerrainDiamond& diamond)
 {
     const auto& bounds = diamond.bounds;
-    return bounds.height <= TerrainDiamondRows &&
+    const bool queued = bounds.height <= TerrainDiamondRows &&
         Queue_Terrain(draw, {bounds.x, bounds.y, bounds.width, bounds.height}, &diamond, 0);
+    if (!queued) Trace_Gpu_Path("terrain_cpu", "diamond", 1);
+    return queued;
 }
 
 bool Try_Queue_Terrain_Extra(const TerrainDraw& draw, const Rect& bounds, int imageStride)
 {
-    return imageStride >= bounds.Width && Queue_Terrain(draw, bounds, nullptr, imageStride);
+    const bool queued = imageStride >= bounds.Width && Queue_Terrain(draw, bounds, nullptr, imageStride);
+    if (!queued) Trace_Gpu_Path("terrain_cpu", "extra", 1);
+    return queued;
 }
 
 bool Try_Queue_Sprite(const SpriteDraw& draw)

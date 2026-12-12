@@ -438,6 +438,24 @@ inline void Pause_Modal_Band(Surface& dest, ConvertClass& colors, SHPStruct* sha
     Pause_Patch(dest, colors, shape, {}, target, {part.left, hole.bottom, part.right, part.bottom});
 }
 
+// The validated description has a separate lower band. A list either
+// occupies the upper group (Save), its own lower group (Load/Delete) or
+// a merged band with no retained edit. Leave scrollbar and caption pixels
+// intact, even when only one of the two fields succeeded.
+inline void Pause_Control_Patches(Surface& dest, ConvertClass& colors, SHPStruct* shape,
+    const PauseControls& controls, const PauseFields& fields)
+{
+    auto patch = [&](RECT band) {
+        if (IsRectEmpty(&band)) return;
+        RECT part{};
+        const auto& omit = IntersectRect(&part, &band, &fields.list) ? fields.list : fields.edit;
+        Pause_Modal_Band(dest, colors, shape, {}, band, omit);
+    };
+    const auto bands = Pause_Bands(controls);
+    patch(bands.upper);
+    patch(bands.lower);
+}
+
 // Restore only the missing background beneath a modal. Each half contains
 // at most one control band, including when the popup starts in the gap.
 inline void Pause_Modal_Base(Surface& dest, ConvertClass& colors, SHPStruct* shape,

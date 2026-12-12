@@ -11023,6 +11023,32 @@ static LRESULT CALLBACK Pause_Label_Handler(HWND window, UINT message, WPARAM wp
 
 static YR::Display::MenuComposition Read_Menu_Composition(bool focused);
 
+static void Recover_Pause_Field(HWND window, YR::Display::PanelSlot slot)
+{
+	using namespace YR::Display;
+	const HWND dialog = GetParent(window);
+	if (!Missing_Pause_Field(dialog, slot)) return;
+	auto* owner = Find_Data(dialog);
+	auto* cache = owner ? owner->cachedSurface : nullptr;
+	if (cache && cache->Bytes_Per_Pixel() == 2) {
+		if (auto* pixels = cache->Lock()) {
+			Restore_Pause_Field(dialog, slot, pixels, cache->Stride(), {cache->Get_Width(), cache->Get_Height()});
+			cache->Unlock();
+		}
+	}
+}
+
+static void Invalidate_Pause_Field(HWND window, UINT message, WPARAM wparam, YR::Display::PanelSlot slot)
+{
+	// Native geometry changes drop the panel before the next WM_PAINT.
+	// Ask the parent to rebuild both the old footprint and the new mask.
+	if (message == WM_MOVE || message == WM_SIZE || (message == WM_SHOWWINDOW && !wparam)
+		|| message == WM_DESTROY) {
+		const HWND dialog = GetParent(window);
+		if (YR::Display::Missing_Pause_Field(dialog, slot)) InvalidateRect(dialog, nullptr, FALSE);
+	}
+}
+
 static LRESULT CALLBACK Pause_Edit_Handler(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	using namespace YR::Display;
@@ -11057,8 +11083,9 @@ static LRESULT CALLBACK Pause_Edit_Handler(HWND window, UINT message, WPARAM wpa
 				}
 			}
 		}
+		Recover_Pause_Field(window, PanelSlot::PauseEditFrame);
 		Remove_Game_Menu_Item(window);
-	}
+	} else Invalidate_Pause_Field(window, message, wparam, PanelSlot::PauseEditFrame);
 	// Preserve native focus handoff, selection, IME, input limits and timers.
 	return OwnerDraw::NewEditHandler(window, message, wparam, lparam);
 }
@@ -11211,16 +11238,17 @@ static LRESULT CALLBACK Pause_List_Handler(HWND window, UINT message, WPARAM wpa
 	if (message == WM_NCDESTROY) RemoveWindowSubclass(window, Pause_List_Handler, id);
 	if (message == WM_PAINT && GameInFocus) {
 		auto* data = Find_Data(window);
-		if (data && !data->paintDisabled && GetUpdateRect(window, nullptr, FALSE)) {
-			if (Paint_Pause_List(window, *data)) {
+		if (data && !data->paintDisabled) {
+			if (GetUpdateRect(window, nullptr, FALSE) && Paint_Pause_List(window, *data)) {
 				ValidateRect(window, nullptr);
 				if (reinterpret_cast<UINT_PTR>(data->attachedWindow) > 1)
 					InvalidateRect(data->attachedWindow, nullptr, FALSE);
 				return 0;
 			}
+			Recover_Pause_Field(window, YR::Display::PanelSlot::PauseListFrame);
 			YR::Display::Remove_Game_Menu_Item(window);
 		}
-	}
+	} else Invalidate_Pause_Field(window, message, wparam, YR::Display::PanelSlot::PauseListFrame);
 	return DefSubclassProc(window, message, wparam, lparam);
 }
 

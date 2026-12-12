@@ -3313,7 +3313,7 @@ static bool Pause_Background(HWND dialog, int type, Surface& surface, const Rect
 		|| !Show_Pause_Art(false)) return false;
 	retained = region;
 	Bind_Pause_Labels(dialog, type);
-	Pause_Patch(surface, colors, art, {}, {}, region.controls);
+	Pause_Control_Patches(surface, colors, art, region.controls, Omit_Pause_Fields(dialog));
 	Pause_Patch(surface, colors, art, {}, {}, {background.right, 0, area.Width, background.bottom});
 	Pause_Patch(surface, colors, art, {}, {}, {0, region.bounds.bottom, area.Width, area.Height});
 	return true;

@@ -67,6 +67,25 @@ public:
             && EqualRect(&items[i].rect, &outer);
     }
 
+    RECT Field_Bounds(PanelSlot slot) const requires Retained
+    {
+        const auto i = unsigned(slot);
+        return i < Capacity && (visible & (1ull << i)) ? items[i].rect : RECT{};
+    }
+
+    bool Recover_Field(void* pixels, unsigned pitch, SIZE size, RECT& field) const requires Retained
+    {
+        if (!(visible & 1) || !pixels || IsRectEmpty(&field) || field.left < 0 || field.top < 0
+            || field.right > size.cx || field.bottom > size.cy || pitch < size.cx * 2u) return false;
+        // Begin_Field verified the first two commands. Use the undecorated
+        // source even after a child move has discarded both of its images.
+        auto* dest = static_cast<unsigned char*>(pixels) + field.top * pitch + field.left * 2;
+        lists[0].Replay(dest, pitch, field.right - field.left, field.bottom - field.top,
+            {field.left, field.top}, 2);
+        field = {};
+        return true;
+    }
+
     void Replay_Controls(void* pixels, unsigned pitch, RECT area) const requires Retained
     {
         // Only a modal capture needs CPU pixels. Skip the art (bit zero)

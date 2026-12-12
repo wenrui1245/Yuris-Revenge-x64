@@ -769,6 +769,29 @@ bool Pause_Field_Ready(HWND dialog, HWND control, PanelSlot slot, RECT outer)
     return display.pause.Field_Ready(dialog, control, slot, outer);
 }
 
+PauseFields Omit_Pause_Fields(HWND dialog)
+{
+    if (display.pause.Owner() != dialog) return {};
+    auto& cuts = display.pauseRegion.omitted;
+    cuts = {display.pause.Field_Bounds(PanelSlot::PauseListFrame),
+        display.pause.Field_Bounds(PanelSlot::PauseEditFrame)};
+    return cuts;
+}
+
+bool Missing_Pause_Field(HWND dialog, PanelSlot slot)
+{
+    const auto& cuts = display.pauseRegion.omitted;
+    return dialog && display.pause.Owner() == dialog
+        && !IsRectEmpty(slot == PanelSlot::PauseListFrame ? &cuts.list : &cuts.edit);
+}
+
+void Restore_Pause_Field(HWND dialog, PanelSlot slot, void* pixels, unsigned pitch, SIZE size)
+{
+    if (display.pause.Owner() != dialog) return;
+    auto& cuts = display.pauseRegion.omitted;
+    display.pause.Recover_Field(pixels, pitch, size, slot == PanelSlot::PauseListFrame ? cuts.list : cuts.edit);
+}
+
 void Restore_Pause_Controls(void* pixels, unsigned pitch, RECT area)
 {
     display.pause.Replay_Controls(pixels, pitch, area);

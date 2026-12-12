@@ -181,6 +181,48 @@ void Check_Pause_Bands()
     Check(IsRectEmpty(&reordered.lower), "reordered custom delete controls");
 }
 
+void Pause_Field_Cache(ID3D11Device& device, ID3D11DeviceContext& gpu, Dx11PausePanels& pause,
+    HWND owner, const PauseRegion& region, ConvertClass& drawer, SHPStruct* bg)
+{
+    const HWND list = reinterpret_cast<HWND>(151), edit = reinterpret_cast<HWND>(152);
+    auto bind = [&](HWND item, PanelSlot slot, RECT field) {
+        auto* panel = pause.Begin_Field(owner, item, slot, Pause_Field_Frame(field), field);
+        Check(panel && pause.Commit(device, gpu), "bind field cache");
+    };
+    bind(list, PanelSlot::PauseListFrame, {126, 135, 510, 362});
+    bind(edit, PanelSlot::PauseEditFrame, {126, 395, 513, 432});
+    PauseFields fields{pause.Field_Bounds(PanelSlot::PauseListFrame), pause.Field_Bounds(PanelSlot::PauseEditFrame)};
+    DSurface patch(800, 600, true), reference(800, 600, true);
+    patch.Fill(0);
+    reference.Fill(0);
+    Pause_Patch(reference, drawer, bg, {}, {}, region.controls);
+    Pause_Control_Patches(patch, drawer, bg, region.controls, fields);
+    auto* pixels = static_cast<unsigned short*>(patch.Lock());
+    const auto* expected = static_cast<const unsigned short*>(reference.Lock());
+    const auto pitch = patch.Stride();
+    unsigned omitted = 0;
+    // Test only. Compare every pixel of the two control bands before and
+    // after fallback, including the caption, padded edges and uncovered gap.
+    for (int y = region.controls.top; y < region.controls.bottom; ++y) {
+        for (int x = region.controls.left; x < region.controls.right; ++x) {
+            const bool skip = PtInRect(&fields.list, {x, y}) || PtInRect(&fields.edit, {x, y});
+            const auto i = y * pitch / 2 + x;
+            Check(pixels[i] == (skip ? 0 : expected[i]), "only published fields omitted");
+            if (skip && expected[i]) ++omitted;
+        }
+    }
+    Check(omitted > 0 && pause.Remove(list) && pause.Remove(edit), "no child surface needed");
+    Check(!pause.Recover_Field(pixels, pitch, {200, 100}, fields.list) && !IsRectEmpty(&fields.list)
+        && pause.Recover_Field(pixels, pitch, {800, 600}, fields.list)
+        && !pause.Recover_Field(pixels, pitch, {800, 600}, fields.list)
+        && pause.Recover_Field(pixels, pitch, {800, 600}, fields.edit)
+        && IsRectEmpty(&fields.edit) && !std::memcmp(pixels, expected, pitch * 600),
+        "rebuild original pixels exactly once, without the mask, selection or shade");
+    reference.Unlock();
+    patch.Unlock();
+    std::printf("PASS lazy parent backing, %u nonblack pixels omitted, failed recovery, retry and child removal\n", omitted);
+}
+
 void Pause_Save_List(ID3D11Device& device, ID3D11DeviceContext& gpu, Dx11PausePanels& pause,
     HWND owner, Surface& cache, Surface& original, const PauseRegion& region, ConvertClass& drawer, SHPStruct* bg)
 {
@@ -425,6 +467,7 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, SHPStruct* bg,
     };
     Check(!pause.Begin_Control(parent, help, PanelSlot::PauseHelp, {2, 576, 480, 598}), "no orphan control");
     record(pause, parent, region, bg);
+    Pause_Field_Cache(device, gpu, pause, parent, region, drawer, bg);
     Check(!pause.Begin_Control(popup, help, PanelSlot::PauseHelp, {2, 576, 480, 598})
         && !pause.Begin_Control(parent, help, PanelSlot::PauseArt, region.bounds), "protect pause art and owner");
     Draw_Shape(expected, drawer, reinterpret_cast<ShapeSet*>(bg), 0, {0, 0}, expected.Get_Rect(), SHAPE_WIN_REL);

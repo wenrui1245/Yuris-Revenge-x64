@@ -4,6 +4,7 @@
 #include "game_menu.h"
 
 #include <algorithm>
+#include <span>
 #include <vector>
 
 namespace YR::Display {
@@ -86,12 +87,13 @@ struct PageCommands {
         return true;
     }
 
-    // Emergency materialization only. Replays the same ordered commands
-    // after a resource failure, never reading GPU memory or old MIX data.
-    void Replay(void* pixels, unsigned pitch, int width, int height, POINT target = {}) const
+    // A modal or fallback can reconstruct a clipped local surface. A field
+    // falling back needs just the black fill and SHP before the control masks.
+    void Replay(void* pixels, unsigned pitch, int width, int height, POINT target = {},
+        size_t limit = std::dynamic_extent) const
     {
         const auto* base = reinterpret_cast<const unsigned char*>(storage.data());
-        for (auto op : ops) {
+        for (auto op : std::span(ops).first((std::min)(limit, ops.size()))) {
             op.x += origin.x - target.x;
             op.y += origin.y - target.y;
             if (op.y >= height || op.y + op.h <= 0 || op.x >= width || op.x + op.w <= 0) continue;
@@ -250,11 +252,16 @@ struct PauseControls : RECT {
     PauseControls() : RECT{} {}
 };
 
+struct PauseFields {
+    RECT list{}, edit{};
+};
+
 // A modal can be painted before the dialog stack switches its top HWND.
 // Keep the two images independent until WM_NCDESTROY or replacement.
 struct PauseRegion {
     RECT bounds{};
     PauseControls controls{};
+    PauseFields omitted{}; // parent software backing supplied lazily on fallback
     // WWMessageBox replaces VisibleSurface with shell art before opening.
     // Save/load wait dialogs instead preserve the current visible frame.
     bool shellBackdrop{};
@@ -273,6 +280,9 @@ PageCommands* Begin_Pause_Control(HWND dialog, HWND control, PanelSlot slot, REC
 void Restore_Pause_Controls(void* pixels, unsigned pitch, RECT area);
 PageCommands* Begin_Pause_Field(HWND dialog, HWND control, PanelSlot slot, RECT outer, RECT field);
 bool Pause_Field_Ready(HWND dialog, HWND control, PanelSlot slot, RECT outer);
+PauseFields Omit_Pause_Fields(HWND dialog);
+bool Missing_Pause_Field(HWND dialog, PanelSlot slot);
+void Restore_Pause_Field(HWND dialog, PanelSlot slot, void* pixels, unsigned pitch, SIZE size);
 bool Pause_Underlay(PauseRegion& region);
 void Clear_Pause_Art(HWND window, bool popup);
 

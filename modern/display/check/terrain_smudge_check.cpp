@@ -391,6 +391,142 @@ struct Fixture {
         return true;
     }
 
+    bool Check_Visible_Base()
+    {
+        // Keep the deliberately escaped pointers separate from the surfaces
+        // used by the ordinary retained terrain and pan checks.
+        std::unique_ptr<DSurface> tile(DSurface::Create_Memory_Surface(Width, Height));
+        std::unique_ptr<DSurface> composite(DSurface::Create_Memory_Surface(Width, Height));
+        std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(Width, Height));
+        CHECK(tile && composite && visible);
+        struct Reset {
+            Surface* tile = TileSurface;
+            DSurface* composite = CompositeSurface;
+            Surface* visible = VisibleSurface;
+            ~Reset()
+            {
+                Clear_Batch();
+                batch.frameActive = false;
+                TileSurface = tile;
+                CompositeSurface = composite;
+                VisibleSurface = visible;
+            }
+        } reset;
+        TileSurface = tile.get();
+        CompositeSurface = composite.get();
+        VisibleSurface = visible.get();
+        Clear_Batch();
+        batch.frameActive = false;
+        constexpr unsigned full = Width * Height;
+        constexpr unsigned short red = 0xf800, blue = 0x001f;
+        CHECK(DepthBuffer->Fill(0xffff) && AlphaBuffer->Fill(127));
+        CHECK(tile->Fill(Background) && composite->Fill(Background) && visible->Fill(0));
+        CHECK(tile->Put_Pixel({0, Top}, blue));
+        Pixels expected;
+        expected.fill(0xffff0000u | Background);
+        expected[Top * Width] = 0xffff0000u | blue;
+        expected[Top * Width + 10] = 0xffff0000u | red;
+        batch.frameActive = true;
+        const auto background = [&](bool restart = false) {
+            CHECK(Begin_Terrain_Frame(View, false) == restart);
+            SpriteCopyScope copy(CompositeSurface, View, TileSurface, View);
+            CHECK(copy.Copy_Terrain_Base() || CompositeSurface->Blit_From(View, *TileSurface, View));
+            copy.Commit();
+            CHECK(batch.terrain.tile == TileSurface);
+            return true;
+        };
+        const auto publish = [&](unsigned visited, bool present = true,
+                                 const Rect& from = Scene, const Rect& to = Scene) {
+            CHECK(Try_Queue_Fill(*CompositeSurface, {10, Top, 1, 1}, red));
+            SurfaceWork work;
+            surfaceWork = &work;
+            {
+                SpriteCopyScope copy(VisibleSurface, to, CompositeSurface, from);
+                const bool copied = copy.Copy_Visible_Base();
+                surfaceWork = nullptr;
+                CHECK(copied);
+                copy.Commit();
+            }
+            if (work.visibleCopy.pixels != visited)
+                std::fprintf(stderr, "Expected %u compared pixels, got %zu\n", visited, work.visibleCopy.pixels);
+            CHECK(work.visibleCopy.pixels == visited && !published.commands.empty());
+            CHECK(!present || Compare_GPU(raster, device, context, expected, true));
+            return true;
+        };
+        CHECK(background(true) && publish(full) && background() && publish(0));
+        // Accumulate GPU damage even though the CPU copy became current.
+        CHECK(tile->Put_Pixel({1, Top}, red) && tile->Put_Pixel({Width - 1, Height - 1}, blue));
+        expected[Top * Width + 1] = 0xffff0000u | red;
+        expected.back() = 0xffff0000u | blue;
+        CHECK(background() && publish(2, false));
+        CHECK(tile->Put_Pixel({5, Top + 2}, red));
+        expected[(Top + 2) * Width + 5] = 0xffff0000u | red;
+        CHECK(background() && publish(1));
+        // The top border survives the background restore. The other edit
+        // is a transient CPU foreground pixel and must disappear next frame.
+        CHECK(background() && composite->Put_Pixel({0, 0}, red) &&
+            composite->Put_Pixel({Width - 2, Height - 1}, blue));
+        expected[0] = 0xffff0000u | red;
+        expected[full - 2] = 0xffff0000u | blue;
+        CHECK(publish(2));
+        expected[full - 2] = 0xffff0000u | Background;
+        CHECK(background() && publish(1) && background() && publish(0));
+        CHECK(background() && Try_Queue_Fill(*composite, {20, Top, 2, 1}, blue));
+        CHECK(composite->Get_Pixel({20, Top}) == blue);
+        expected[Top * Width + 20] = expected[Top * Width + 21] = 0xffff0000u | blue;
+        CHECK(publish(2));
+        expected[Top * Width + 20] = expected[Top * Width + 21] = 0xffff0000u | Background;
+        CHECK(background() && publish(2));
+        CHECK(visible->Put_Pixel({2, Top}, red) && background() && publish(1));
+        CHECK(background() && publish(0));
+        Set_Scene_Pan(1, 1);
+        CHECK(background() && publish(full) && background() && publish(0));
+        Release_Sprite_Device();
+        CHECK(background() && publish(full) && background() && publish(0));
+        Invalidate_Terrain_Frame();
+        CHECK(background(true) && publish(full) && background() && publish(0));
+
+        // An inset copy with a horizontal translation uses the source pitch
+        // for restore boxes and the screen origin for visible-side edits.
+        const Rect from(3, 0, Width - 6, Height), to(5, 0, Width - 6, Height);
+        auto original = expected;
+        expected[Top * Width + 10] = expected[(Top + 2) * Width + 5] = 0xffff0000u | Background;
+        expected[Top * Width + 12] = expected[(Top + 2) * Width + 7] = 0xffff0000u | red;
+        CHECK(background() && publish(from.Width * Height, true, from, to));
+        CHECK(background() && publish(0, true, from, to));
+        CHECK(tile->Put_Pixel({36, Top}, blue) && visible->Put_Pixel({90, Height - 1}, blue));
+        expected[Top * Width + 38] = original[Top * Width + 36] = 0xffff0000u | blue;
+        CHECK(background() && publish(2, true, from, to));
+        expected = original;
+        CHECK(background() && publish(full));
+
+        // A raw pointer can survive Unlock, a later successful copy and a
+        // new terrain stream. No subsequent write below takes another lock.
+        auto* raw = static_cast<unsigned short*>(composite->Lock());
+        CHECK(raw && composite->Unlock() && background() && publish(full));
+        CHECK(background());
+        raw[Width - 1] = blue;
+        expected[Width - 1] = 0xffff0000u | blue;
+        CHECK(publish(full));
+        raw[full - 1] = red;
+        CHECK(background() && publish(full));
+        auto* terrain = static_cast<unsigned short*>(tile->Lock());
+        CHECK(terrain && tile->Unlock() && background() && publish(full));
+        Invalidate_Terrain_Frame();
+        CHECK(background(true) && publish(full));
+        terrain[full - 1] = red;
+        expected.back() = 0xffff0000u | red;
+        CHECK(background() && publish(full));
+        auto* screen = static_cast<unsigned short*>(visible->Lock());
+        CHECK(screen && visible->Unlock() && background() && publish(full));
+        CHECK(background());
+        // The old GPU pixel differs even though both CPU pointers now agree.
+        raw[7] = screen[7] = blue;
+        expected[7] = 0xffff0000u | blue;
+        CHECK(publish(full));
+        return true;
+    }
+
     bool Check_Terrain_Restore()
     {
         Clear_Batch();
@@ -510,6 +646,11 @@ struct Fixture {
         *raw = 0x1234;
         TileSurface->Unlock();
         CHECK(shift(2, both) && read(12, Top) == 0x1234);
+        CHECK(begin() && shift(-2, 0));
+        // Two swaps brought the escaped tile pointer back to the source.
+        // A cached solid result cannot certify the next pan after a bare write.
+        *raw = 0x2345;
+        CHECK(shift(2, both) && read(12, Top) == 0x2345);
         CHECK(begin() && shift(-2, 0));
         Release_Sprite_Device();
         CHECK(shift(2, both));
@@ -847,7 +988,7 @@ int main(int argc, char** argv)
     }
     Fixture fixture{*device.Get(), *context.Get(), tactical, cells[0], smudge};
     bool ok = fixture.Check_Command_Bar(0) && fixture.Check_Command_Bar(3) &&
-        fixture.Check_Terrain_Restore() && fixture.Check_Pan_Base(View) &&
+        fixture.Check_Visible_Base() && fixture.Check_Terrain_Restore() && fixture.Check_Pan_Base(View) &&
         fixture.Check_Pan_Base(Rect(3, Top, Width - 6, Height - Top));
     for (bool rle : {true, false}) {
         if (!ok) break;
@@ -881,7 +1022,7 @@ int main(int argc, char** argv)
     DepthBuffer = nullptr;
     AlphaBuffer = nullptr;
     if (!ok) return 1;
-    std::printf("PASS terrain smudges: retained command bar, sparse base restore, solid pan, RLE/raw, retained foreground removal, pan/reverse/clip, ring resets, "
+    std::printf("PASS terrain smudges: retained command bar, visible RGB565 reuse and escaped writes, sparse base restore, solid pan, RLE/raw, retained foreground removal, pan/reverse/clip, ring resets, "
         "full/dirty/cell, 2x2 removal, depth, order, shroud and replay on %s.\n", argv[1]);
     return 0;
 }

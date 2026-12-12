@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -146,6 +147,67 @@ struct SpriteTables {
     std::vector<unsigned short> values;
 };
 
+// DSurface calls Flush_Before_Surface_Access even before a memory surface is
+// assigned its role. An unscoped Lock can escape across Unlock, a new stream,
+// a pan swapping the surfaces or a device reset. Remember that exposure until
+// destruction, independently of the game thread's terrain history. Never evict
+// an alias on a hash collision: that slot then always requires verification.
+struct PixelBorrows {
+    static constexpr std::uintptr_t collision = 1;
+    std::atomic<std::uintptr_t> slots[512]{};
+
+    auto& Slot(std::uintptr_t address)
+    {
+        return slots[(address * 0x9e3779b97f4a7c15ull) >> 55];
+    }
+
+    void Expose(const Surface* surface)
+    {
+        const auto address = reinterpret_cast<std::uintptr_t>(surface);
+        auto& slot = Slot(address);
+        const auto tag = slot.load(std::memory_order_relaxed);
+        if (tag == address || tag == collision) return;
+        std::uintptr_t empty = 0;
+        if (!slot.compare_exchange_strong(empty, address, std::memory_order_relaxed) && empty != address)
+            slot.store(collision, std::memory_order_relaxed);
+    }
+
+    bool Exposed(const Surface* surface)
+    {
+        const auto address = reinterpret_cast<std::uintptr_t>(surface);
+        const auto tag = Slot(address).load(std::memory_order_relaxed);
+        return tag == address || tag == collision;
+    }
+
+    void Forget(const Surface* surface)
+    {
+        auto address = reinterpret_cast<std::uintptr_t>(surface);
+        auto& slot = Slot(address);
+        if (address && slot.load(std::memory_order_relaxed) == address)
+            slot.compare_exchange_strong(address, 0, std::memory_order_relaxed);
+    }
+};
+
+constinit PixelBorrows pixelBorrows;
+
+// A successful Composite -> Visible copy proves equality for one mapping.
+// This damage follows CPU copies, independently of both the next background
+// restore and the GPU upload (which may skip several publications).
+struct VisibleBase {
+    const Surface* source{};
+    Rect area{0, 0, 0, 0};
+    ScenePlaneDamage damage;
+    ScenePlanePatches patches;
+
+    void Damage(const Surface* surface, const Rect& rect)
+    {
+        if (!source || surface != source) return;
+        const auto r = Intersect(rect, area);
+        if (r.Is_Valid()) patches.Add(damage, {unsigned(r.X), unsigned(r.Y),
+            unsigned(r.X + r.Width), unsigned(r.Y + r.Height)});
+    }
+};
+
 // The last successful tactical copy established identical CPU pixels. Keep
 // only subsequent CPU damage to either surface. Deferred draws do not change
 // either base until Replay. Unknown borrows abandon the equality guarantee.
@@ -158,8 +220,8 @@ struct TerrainBase {
     Rect probedView{0, 0, 0, 0};
     bool solid{};
 
-    // Compare the entire RGB565 view only on the first clean pan of a
-    // retained stream. Fill history alone cannot certify borrowed rows.
+    // Compare the RGB565 view on the first clean pan of a retained stream.
+    // Fill history alone cannot certify borrowed rows.
     // Adjacent words prove a packed view. With padding, compare each later
     // row against the first solid row, ignoring all pixels outside the view.
     static bool Uniform(const unsigned short* pixels, int stride, const Rect& view)
@@ -176,16 +238,47 @@ struct TerrainBase {
         return true;
     }
 
+    bool Borrowed() const
+    {
+        return pixelBorrows.Exposed(tile) || pixelBorrows.Exposed(composite);
+    }
+
+    // An old unbounded pointer can write without a new Lock notification.
+    // Only in this fallback, verify the actual view before omitting a blit.
+    // Padded rows cannot include the neighboring panel in this comparison.
+    bool Matches_Pixels(const Rect& view) const
+    {
+        const auto* from = static_cast<const unsigned short*>(tile->Lock(view.Top_Left()));
+        if (!from) return false;
+        const auto* to = static_cast<const unsigned short*>(composite->Lock(view.Top_Left()));
+        bool same = to != nullptr;
+        if (to) {
+            const int src = tile->Stride() / 2, dst = composite->Stride() / 2;
+            const bool packed = src == view.Width && dst == view.Width;
+            const auto bytes = std::size_t(view.Width) * sizeof(*from) * (packed ? view.Height : 1);
+            for (int y = 0; y < (packed ? 1 : view.Height); ++y) {
+                if (std::memcmp(from + y * src, to + y * dst, bytes)) {
+                    same = false;
+                    break;
+                }
+            }
+            composite->Unlock();
+        }
+        tile->Unlock();
+        return same;
+    }
+
     bool Can_Pan(const TerrainHistory& history, const unsigned short* pixels, int stride)
     {
         // A mixed or invalidated result lasts until a new terrain stream.
         // Retrying on every dirty pan would replace two copies with a scan.
         if (!tile || tile != TileSurface || composite != CompositeSurface || damage.right ||
             (probed == history.id && !solid) || tile->Is_Locked() || !tile->Can_Lock()) return false;
-        if (probed != history.id) {
+        const bool borrowed = Borrowed();
+        if (probed != history.id || borrowed) {
             probed = history.id;
             probedView = history.view;
-            solid = Uniform(pixels, stride, history.view);
+            solid = Uniform(pixels, stride, history.view) && (!borrowed || Matches_Pixels(history.view));
         }
         return solid;
     }
@@ -213,6 +306,7 @@ struct TerrainBase {
 struct FrozenScene;
 struct Batch {
     TerrainBase base;
+    VisibleBase visible;
     TerrainHistory terrain;
     bool reusingTerrain = false;
     Point2D pan{0, 0};
@@ -247,6 +341,7 @@ struct PublishedScene {
     unsigned height = 0;
     bool uploaded = false;
     NativeSceneChanges changes{};
+    ScenePlaneRect visibleDamage{};
     TerrainStreamPrefix prefix{};
     ScenePlanePatches colorPatches;
     ScenePlanePatches depthPatches;
@@ -526,6 +621,7 @@ bool Overlaps(const Coverage<FirstRow>& first, const Coverage<SecondRow>& second
 
 void Damage_Terrain_Base(const Surface* surface, const Rect& rect)
 {
+    batch.visible.Damage(surface, rect);
     auto& base = batch.base;
     if (!base.Tracks(surface)) return;
     const auto area = Intersect(rect, batch.terrain.view);
@@ -538,6 +634,7 @@ void Damage_Terrain_Base(const Surface* surface, const Rect& rect)
 
 void Clear_Batch()
 {
+    batch.visible.source = nullptr;
     batch.base.tile = nullptr;
     batch.terrain = {};
     batch.reusingTerrain = false;
@@ -1377,8 +1474,10 @@ void Materialize_Sidebar_Copy()
 {
     if (!sidebarCopy.pass || !Replay_Sidebar_Hud(*sidebarCopy.pass, *sidebarCopy.target, sidebarCopy.shift)) return;
     const auto bounds = sidebarCopy.Bounds();
-    published.colorPatches.Add(published.changes.color, {unsigned(bounds.X), unsigned(bounds.Y),
-        unsigned(bounds.X + bounds.Width), unsigned(bounds.Y + bounds.Height)});
+    const ScenePlaneRect edit{unsigned(bounds.X), unsigned(bounds.Y),
+        unsigned(bounds.X + bounds.Width), unsigned(bounds.Y + bounds.Height)};
+    if (bounds.Is_Overlapping(published.worldCopy)) published.visibleDamage.Include(edit);
+    published.colorPatches.Add(published.changes.color, edit);
     sidebarCopy = {};
     Trim_Published_Hud();
 }
@@ -1387,6 +1486,9 @@ template<class Row>
 void Materialize_Published(const Surface* surface, const Coverage<Row>* region, const char* caller)
 {
     if (surface != published.surface || published.commands.empty()) return;
+    // A separate present can consume GPU damage before the next tactical
+    // copy. Keep visible CPU edits under the same mouse mutex as replay.
+    if (!region) published.visibleDamage = {0, 0, published.width, published.height};
     // Visible writes outside the tactical copy (for example the sidebar) also
     // belong to the next submitted base, even when they miss all sprite bounds.
     if (region) {
@@ -1394,10 +1496,14 @@ void Materialize_Published(const Surface* surface, const Coverage<Row>* region, 
         if (r.x >= 0 && r.y >= 0 && r.width > 0 && r.height > 0 &&
             unsigned(r.x) + unsigned(r.width) <= published.width &&
             unsigned(r.y) + unsigned(r.height) <= published.height) {
-            published.colorPatches.Add(published.changes.color, {unsigned(r.x), unsigned(r.y),
-                unsigned(r.x + r.width), unsigned(r.y + r.height)});
+            const ScenePlaneRect edit{unsigned(r.x), unsigned(r.y),
+                unsigned(r.x + r.width), unsigned(r.y + r.height)};
+            if (published.worldCopy.Is_Overlapping({r.x, r.y, r.width, r.height}))
+                published.visibleDamage.Include(edit);
+            published.colorPatches.Add(published.changes.color, edit);
         } else {
             published.changes.color = {0, 0, published.width, published.height};
+            published.visibleDamage = published.changes.color;
         }
     }
     const bool barRead = published.bar && Hits_Hud(region, published.bar->art.bounds);
@@ -1592,6 +1698,7 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
     published.height = height;
     published.uploaded = false;
     published.worldCopy = destRect;
+    published.visibleDamage = trackedColor ? ScenePlaneRect{} : ScenePlaneRect{0, 0, width, height};
     const auto area = static_cast<std::size_t>(width) * height;
 
     // Keep a complete snapshot for replay and device recovery. Only changed
@@ -1613,7 +1720,11 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         published.depthPatches.SetSize(width, height);
         published.alphaPatches.SetSize(width, height);
     }
-    if (!trackedColor || !retained) changes.color = {0, 0, width, height};
+    // A retained terrain copy may find identical pixels in both CPU surfaces
+    // after a write through an old visible pointer. They no longer certify the
+    // GPU revision, even when the copy itself found no mismatching spans.
+    if (!trackedColor || !retained || (batch.terrain.tile && pixelBorrows.Exposed(dest)))
+        changes.color = {0, 0, width, height};
     if (!retained || published.outsideMapping || !planes.Is_Valid() ||
         published.mapped.X != mapped.X || published.mapped.Y != mapped.Y ||
         published.mapped.Width != mapped.Width || published.mapped.Height != mapped.Height) {
@@ -2096,7 +2207,12 @@ SpriteAccessScope::SpriteAccessScope(Surface* dest, const Rect& destRect,
 {
     if (copyingSidebarHud && dest == VisibleSurface && source == SidebarSurface) return;
     if (copyScope && copyScope->tracksCopies &&
-        dest == copyScope->dest && source == copyScope->source) return;
+        dest == copyScope->dest && source == copyScope->source) {
+        // Prep_For_Blit supplies the actual clipped restore, including a
+        // full fallback. A clean retained background never takes this path.
+        batch.visible.Damage(dest, destRect);
+        return;
+    }
     Damage_Terrain_Base(dest, destRect);
     if (source) Materialize(source, sourceRect, "SpriteAccessScope.source");
     Materialize(dest, &destRect, !source ? "SpriteAccessScope.draw" :
@@ -2291,6 +2407,7 @@ bool Begin_Terrain_Frame(const Rect& view, bool full)
 
 void Invalidate_Terrain_Frame() noexcept
 {
+    batch.visible.source = nullptr;
     batch.base.tile = nullptr;
     batch.terrain.tile = nullptr;
 }
@@ -2299,6 +2416,7 @@ bool Pan_Terrain_Frame(const Rect& destRect, const Rect& sourceRect)
 {
     if (!batch.frameActive || !batch.reusingTerrain ||
         !Contains(batch.terrain.view, destRect) || !Contains(batch.terrain.view, sourceRect)) return false;
+    batch.visible.source = nullptr;
     auto* dest = CompositeSurface;
     // Clip retained draws before moving the rings. Unsupported edges still
     // replay against their original rows. Completely hidden draws retire.
@@ -2395,38 +2513,81 @@ static void Pan_Visible_Base(Surface* dest, const Rect& target, unsigned short* 
     changes.scroll = move;
 }
 
+static void Compare_Visible_Rows(unsigned short* out, int toPitch, const unsigned short* in, int fromPitch,
+    const Rect& destRect, bool world)
+{
+    if (surfaceWork) surfaceWork->visibleCopy.Add(destRect.Width, destRect.Height);
+    const bool packed = fromPitch == destRect.Width && toPitch == destRect.Width;
+    for (int y = 0; y < destRect.Height; ++y) {
+        int x = 0;
+        if (world) {
+            // One vectorized mismatch can skip any number of complete
+            // packed rows. Never compare padding or a neighboring panel.
+            const auto* first = in + std::size_t(y) * fromPitch;
+            const auto count = std::size_t(destRect.Width) * (packed ? destRect.Height - y : 1);
+            const auto equal = std::size_t(std::mismatch(first, first + count, out + std::size_t(y) * toPitch).first - first);
+            if (equal == count) {
+                if (packed) break;
+                continue;
+            }
+            if (packed) y += static_cast<int>(equal / destRect.Width);
+            x = static_cast<int>(packed ? equal % destRect.Width : equal);
+        }
+        Replace_Span(out + y * toPitch + x, in + y * fromPitch + x, destRect.Width - x,
+            destRect.X + x, destRect.Y + y, published.changes.color, published.colorPatches);
+    }
+}
+
 static bool Copy_Visible_Rows(Surface* dest, const Rect& destRect, const Surface* source, const Rect& sourceRect,
     bool world = false)
 {
+    auto& base = batch.visible;
+    const bool track = world && batch.terrain.id && batch.terrain.tile && batch.base.tile == batch.terrain.tile &&
+        batch.base.composite == source && !dest->Is_Locked() && !source->Is_Locked() &&
+        typeid(*dest) == typeid(DSurface) && typeid(*source) == typeid(DSurface) &&
+        typeid(*batch.terrain.tile) == typeid(DSurface) &&
+        !pixelBorrows.Exposed(dest) && !pixelBorrows.Exposed(source);
+    const bool pan = world && (batch.pan.X || batch.pan.Y);
+    const bool retained = track && !pan && batch.reusingTerrain && base.source == source &&
+        base.area == sourceRect && published.surface == dest && published.worldCopy == destRect &&
+        !published.commands.empty() && published.prefix.id == batch.terrain.id;
+    if (world) {
+        const auto& edit = published.visibleDamage;
+        if (retained && edit.right) {
+            base.Damage(source, {int(edit.left) + sourceRect.X - destRect.X,
+                int(edit.top) + sourceRect.Y - destRect.Y, int(edit.right - edit.left), int(edit.bottom - edit.top)});
+        }
+        // Only Commit can make this exact source/destination mapping current.
+        published.visibleDamage = {0, 0, published.width, published.height};
+        base.source = nullptr;
+    }
     auto* out = static_cast<unsigned short*>(dest->Lock(destRect.Top_Left()));
     if (!out) return false;
     const auto* in = static_cast<const unsigned short*>(source->Lock(sourceRect.Top_Left()));
     if (in) {
         const int fromPitch = source->Stride() / 2, toPitch = dest->Stride() / 2;
-        if (world && (batch.pan.X || batch.pan.Y)) Pan_Visible_Base(dest, destRect, out, toPitch);
-        const bool packed = fromPitch == destRect.Width && toPitch == destRect.Width;
-        for (int y = 0; y < destRect.Height; ++y) {
-            int x = 0;
-            if (world) {
-                // One vectorized mismatch can skip any number of complete
-                // packed rows. Never compare padding or a neighboring panel.
-                const auto* first = in + std::size_t(y) * fromPitch;
-                const auto count = std::size_t(destRect.Width) * (packed ? destRect.Height - y : 1);
-                const auto equal = std::size_t(std::mismatch(first, first + count, out + std::size_t(y) * toPitch).first - first);
-                if (equal == count) {
-                    if (packed) break;
-                    continue;
-                }
-                if (packed) y += static_cast<int>(equal / destRect.Width);
-                x = static_cast<int>(packed ? equal % destRect.Width : equal);
-            }
-            Replace_Span(out + y * toPitch + x, in + y * fromPitch + x, destRect.Width - x,
-                destRect.X + x, destRect.Y + y, published.changes.color, published.colorPatches);
+        if (pan) Pan_Visible_Base(dest, destRect, out, toPitch);
+        if (!retained) {
+            Compare_Visible_Rows(out, toPitch, in, fromPitch, destRect, world);
+        } else if (base.damage.right) {
+            // Only occupied buckets (at most 64), and only if their combined
+            // area beats the bounding box. Clip once when recording writes.
+            const auto compare = [&](ScenePlaneRect box) {
+                const int x = int(box.left) - sourceRect.X, y = int(box.top) - sourceRect.Y;
+                Compare_Visible_Rows(out + y * toPitch + x, toPitch, in + y * fromPitch + x, fromPitch,
+                    {destRect.X + x, destRect.Y + y, int(box.right - box.left), int(box.bottom - box.top)}, true);
+            };
+            if (!base.patches.SubmitSparse(base.damage, compare)) compare(base.damage);
+        }
+        if (track) {
+            base.source = source;
+            base.area = sourceRect;
+            base.damage = {};
+            if (!retained) base.patches.SetSize(source->Get_Width(), source->Get_Height());
         }
         source->Unlock();
     }
     dest->Unlock();
-    if (in && surfaceWork) surfaceWork->visibleCopy.Add(destRect.Width, destRect.Height);
     return in != nullptr;
 }
 
@@ -2437,6 +2598,7 @@ bool SpriteCopyScope::Copy_Terrain_Base()
         source != TileSurface || dest != CompositeSurface || ((batch.pan.X || batch.pan.Y) && !base.solid) ||
         sourceRect != destRect || sourceRect != batch.terrain.view ||
         source->Is_Locked() || dest->Is_Locked()) return false;
+    if (base.Borrowed()) return !base.damage.right && base.Matches_Pixels(sourceRect);
     if (!base.damage.right) return true;
 
     // One restore per retained background. Visit only occupied buckets (at
@@ -2553,6 +2715,7 @@ SpritePresentScope::~SpritePresentScope()
 
 void Release_Sprite_Device() noexcept
 {
+    batch.visible.source = nullptr;
     batch.base.tile = nullptr;
     batch.checkedDevice.Reset();
     batch.device = nullptr;
@@ -2715,7 +2878,9 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
 
 void Forget_Sprite_Surface(const Surface* surface)
 {
+    pixelBorrows.Forget(surface);
     if (!Scene_Enabled()) return;
+    if (surface == batch.visible.source || surface == VisibleSurface) batch.visible.source = nullptr;
     if (batch.base.Tracks(surface)) batch.base.tile = nullptr;
     if (surface == batch.terrain.tile || surface == batch.terrain.composite) batch.terrain = {};
     const SpritePresentScope guard(surface);
@@ -2795,6 +2960,7 @@ static bool Requires_Access(const Surface* surface)
 void Flush_Before_Surface_Access(const Surface* surface)
 {
     if (!Requires_Access(surface)) return;
+    pixelBorrows.Expose(surface);
     if (batch.base.Tracks(surface)) batch.base.tile = nullptr;
     if (surfaceWork) ++surfaceWork->lock.calls;
     Materialize(surface, nullptr, "DSurface.Lock");
@@ -3484,6 +3650,7 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
 
 void Flush_Sprite_Batch()
 {
+    batch.visible.source = nullptr;
     batch.base.tile = nullptr;
     batch.terrain = {};
     batch.reusingTerrain = false;

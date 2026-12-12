@@ -550,6 +550,15 @@ void OrderedRLE() {
     const uint origin = uint(cmd.y) * width + uint(cmd.x);
     for (uint y = threadOrigin.x; y < threadOrigin.y; ++y) {
         Row data = rows[cmd.firstRow + y];
+        if (cmd.mode <= ShadowMode && data.firstColumn != 0u) {
+            uint4 choice = spriteBytes.Load4(data.firstColumn);
+            uint word = origin + (choice.x / cmd.voxelX) * width + (choice.x % cmd.voxelX) / 2u;
+            if ((colorDepth[word] & 65535u) != choice.y) {
+                data.rleOffset = choice.z;
+                data.pixelCount = choice.w;
+            }
+            data.firstColumn = 0u;
+        }
         const uint tokens = data.pixelCount - 0x80000000u;
         const uint depths = cmd.voxelY - 0x80000000u + y * (cmd.voxelX / 2u);
         int skip = data.leadSkip;
@@ -1315,9 +1324,20 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
             if (row.rleOffset >= byteCount || !row.rleSize || row.rleSize > byteCount - row.rleOffset
                 || row.leadSkip < 0) return false;
             if (ordered) {
-                if (row.rleSize > SpriteRasterCommand::OrderedByteLimit || (!warp && row.firstColumn)
+                if (row.rleSize > SpriteRasterCommand::OrderedByteLimit
                     || (command.voxelY && row.depthOffset == SpriteRasterRow::FlatDepth)
                     || (row.depthOffset != SpriteRasterRow::FlatDepth && row.baseZ != command.baseZ)) return false;
+                if (!warp && row.firstColumn) {
+                    if (command.mode > SceneRasterMode::ShadowSprite || (row.firstColumn & 3u)
+                        || row.firstColumn >= byteCount || sizeof(OrderedRleChoice) > byteCount - row.firstColumn)
+                        return false;
+                    OrderedRleChoice choice;
+                    std::memcpy(&choice, input.bytes.data() + row.firstColumn / 4, sizeof(choice));
+                    if ((choice.header & 1) || choice.header / command.voxelX >= UINT(&row - commandRows.data())
+                        || choice.header % command.voxelX >= 2u * command.width
+                        || choice.length < 3 || choice.length > 65535
+                        || choice.offset >= byteCount || row.rleSize > byteCount - choice.offset) return false;
+                }
                 // Only overflowing commands need storage. Record cuts in this
                 // validation pass instead of scanning the row stream again.
                 if (row.rleSize > remaining) {
@@ -1341,8 +1361,8 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
                 row.rleSize != (static_cast<unsigned>(command.width) + row.leadSkip + 7u) / 8u)) return false;
             if (row.depthOffset != SpriteRasterRow::FlatDepth
                 && (row.depthOffset >= byteCount
-                    || (!warp && row.firstColumn > 65535u - unsigned(command.width))
-                    || unsigned(command.width) + (warp ? 0u : row.firstColumn) > byteCount - row.depthOffset
+                    || (!ordered && !warp && row.firstColumn > 65535u - unsigned(command.width))
+                    || unsigned(command.width) + (ordered || warp ? 0u : row.firstColumn) > byteCount - row.depthOffset
                     || command.baseZ < (std::numeric_limits<int>::min)() + 127
                     || command.baseZ > (std::numeric_limits<int>::max)() - 128)) return false;
         }

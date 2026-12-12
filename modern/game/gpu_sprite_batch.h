@@ -207,7 +207,8 @@ bool Is_Sprite_Capture_Active(const Surface* surface);
 bool Configure_Sprite(SpriteDraw& draw, const RLEBlitter& blitter, int alpha, unsigned short tint);
 bool Try_Queue_Sprite(const SpriteDraw& draw);
 // Zero available means only the signed Z samples borrow the packed target.
-bool Try_Queue_Shared_RLE(const SpriteDraw& draw, std::size_t available, bool sharedDepth);
+// available is the resolved prefix. capacity also includes untouched trailing storage.
+bool Try_Queue_Shared_RLE(const SpriteDraw& draw, std::size_t available, bool sharedDepth, std::size_t capacity);
 bool Try_Queue_Spark(Surface& dest, int x, int y, int z, int red, int green, int blue);
 bool Can_Queue_Glyphs(const Surface* dest);
 // The tactical foreground holds one lock for the pass without borrowing pixels.

@@ -681,7 +681,8 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 		const auto skipped = std::size_t(sprite.encoded - start);
 		const bool queued = sharedSurface
 			? (!shared.capacity || skipped < shared.prefix) && YR::Display::Try_Queue_Shared_RLE(
-				sprite, shared.capacity ? shared.prefix - skipped : 0, zshape == &dest)
+				sprite, shared.capacity ? shared.prefix - skipped : 0, zshape == &dest,
+				shared.capacity ? shared.capacity - skipped : 0)
 			: YR::Display::Try_Queue_Sprite(sprite);
 		if (queued) return finish(true);
 	}
@@ -703,7 +704,22 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 		}
 
 		warp_offset ^= 3;
+#if defined(YR_X64_DX11)
+		if (shared.capacity) {
+			// Blit may have rewritten this length. Validate the jump before
+			// forming a pointer, and never take an unused final jump.
+			if (y + 1 < height) {
+				const auto* row = static_cast<const unsigned char*>(sbuffer);
+				const unsigned length = row[0] | (unsigned(row[1]) << 8);
+				if (length > shared.capacity - std::size_t(row - start)) return finish(false);
+				sbuffer = static_cast<unsigned char*>(sbuffer) + length;
+			}
+		} else {
+			sbuffer = ((unsigned char *)sbuffer) + (*(unsigned short *)sbuffer);
+		}
+#else
 		sbuffer = ((unsigned char *)sbuffer) + (*(unsigned short *)sbuffer);
+#endif
 		dbuffer = (void *)(((char *)dbuffer) + dstride);
 		if (DepthBuffer != NULL) {
 			zbuffer_offset += 2 * zbuffer_pitch;

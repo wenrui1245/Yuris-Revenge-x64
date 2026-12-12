@@ -148,9 +148,19 @@ struct SpriteRasterRow {
     unsigned depthOffset;
     int baseZ = 0; // Absolute row depth when depthOffset is FlatDepth.
     int leadSkip = 0; // Source pixels clipped from the left, or first glyph bit within a byte.
-    unsigned firstColumn = 0; // TMP span start, Warp distance, or left pan cut for signed-Z RLE.
+    unsigned firstColumn = 0; // TMP span, Warp phase, Z cut, or OrderedRleChoice byte offset.
     unsigned pixelCount = 0; // TMP or raw index count, or biased first token address for ordered RLE.
 };
+
+// A color store can change an aligned length word before the next SHP row
+// is located. The two bounded alternatives share the same token budget.
+struct OrderedRleChoice {
+    unsigned header; // Byte address relative to the original first store.
+    unsigned length; // Original word. The only other outcome selects offset/origin.
+    unsigned offset;
+    unsigned origin;
+};
+static_assert(sizeof(OrderedRleChoice) == 16);
 
 // MaskedLine shares one slope row across all blocks (firstColumn = minor,
 // pixelCount = major). The command's unused shadeOffset, paletteOffset and

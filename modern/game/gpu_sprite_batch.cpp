@@ -975,7 +975,19 @@ void Decode_Scene_Row(const SpriteRasterCommand& command, const SpriteRasterRow&
             return reinterpret_cast<const unsigned char*>(dest + (int(line) - y) * pitch) + column;
         return bytes + offset + i;
     };
-    Decode_RLE(command, row, [&](unsigned i) { return *sample(row.pixelCount, row.rleOffset, i); },
+    auto data = row;
+    if (command.mode <= SceneRasterMode::ShadowSprite && data.firstColumn) {
+        OrderedRleChoice choice;
+        std::memcpy(&choice, bytes + data.firstColumn, sizeof(choice));
+        const int line = int(choice.header / command.voxelX);
+        const int x = int(choice.header % command.voxelX) / 2;
+        if (dest[(line - y) * pitch + x] != choice.length) {
+            data.rleOffset = choice.offset;
+            data.pixelCount = choice.origin;
+        }
+        data.firstColumn = 0;
+    }
+    Decode_RLE(command, data, [&](unsigned i) { return *sample(data.pixelCount, data.rleOffset, i); },
         [&](int x, unsigned index, int i) {
             const auto* z = row.depthOffset == SpriteRasterRow::FlatDepth ? nullptr :
                 sample(command.voxelY + y * (command.voxelX / 2), row.depthOffset, i);
@@ -3351,8 +3363,79 @@ static bool Hits_RLE_Write(std::ptrdiff_t start, unsigned bytes, int row, const 
     return x < width || x + bytes > draw.pitch;
 }
 
+// Keep two cursors until they meet when an aligned store can produce
+// only one other length. The GPU still decides whether it writes.
+// A second independent fork would multiply work, so leave it to Blit.
+struct SharedRleWalk {
+    const unsigned char* alternate = nullptr;
+    OrderedRleChoice choice{};
+
+    bool Capture(const SpriteDraw& draw, const unsigned char* source, std::size_t available,
+        std::size_t capacity, int row, unsigned length, unsigned& span, unsigned& origin, unsigned& branch)
+    {
+        const auto* target = reinterpret_cast<const unsigned char*>(draw.destPixels);
+        const auto start = source - target;
+        const auto offset = std::size_t(source - draw.encoded);
+        const auto limit = 2 * (std::size_t(draw.leadSkip) + draw.width);
+        const bool last = row + 1 == draw.height;
+        const bool jump = Hits_RLE_Write(start, 2, row, draw);
+        if (length > capacity - offset || (!last && length > available - offset)) return false;
+        if (alternate == source) alternate = nullptr;
+        const bool live = Hits_RLE_Write(start + 2, span, row, draw);
+        if (live || alternate || length > available - offset) {
+            // Blit consumes tokens independently of the next-row jump.
+            // One nonempty SHP run costs at most two bytes per pixel.
+            if (limit > available - offset - 2 || limit > SpriteRasterCommand::OrderedByteLimit) return false;
+            span = alternate || length > available - offset ? unsigned(limit) : (std::max)(span, unsigned(limit));
+            if (live || alternate) origin = SpriteRasterCommand::AliasOrigin + unsigned(start + 2);
+        }
+        if (alternate) {
+            const auto at = std::size_t(alternate - draw.encoded);
+            if (jump || at + 2 + span > available || Hits_RLE_Write(alternate - target, 2, row, draw)) return false;
+            const unsigned other = alternate[0] | (unsigned(alternate[1]) << 8);
+            if (other < 3 || other > capacity - at || (!last && other > available - at)) return false;
+            choice.offset = Store_Bytes(alternate + 2, span);
+            choice.origin = SpriteRasterCommand::AliasOrigin + unsigned(alternate + 2 - target);
+            branch = Store_Bytes(&choice, sizeof(choice));
+            alternate += other;
+        } else if (jump && (!last || start < std::ptrdiff_t(row) * draw.pitch)) {
+            // fits() checks the incoming word before Blit. The jump reads
+            // it again after Blit. Validate both possible paths up front.
+            if (start & 1) return false;
+            unsigned changed;
+            if (draw.mode == SceneRasterMode::ShadowSprite) {
+                changed = (length >> 1) & draw.tint;
+            } else if (draw.mode == SceneRasterMode::LitSprite && start % draw.pitch == 0
+                && !draw.leadSkip && !Shroud_Deferred()) {
+                // Only a known first index can supply a palette word without
+                // decoding pixels or predicting a prior store or depth test.
+                const int writer = int(start / draw.pitch);
+                unsigned index = source[2];
+                if (writer != row) {
+                    const auto& prior = batch.rows[batch.rows.size() - row + writer];
+                    if (prior.pixelCount) return false;
+                    index = reinterpret_cast<const unsigned char*>(batch.bytes.data())[prior.rleOffset];
+                }
+                if (!index) return false;
+                const auto alpha = *Alpha_Row(draw.alpha, draw.alphaStride, writer);
+                if (alpha >= 256) return false;
+                const unsigned entry = draw.shadeTable[alpha] | index;
+                if (entry >= unsigned(draw.paletteSize)) return false;
+                changed = draw.palette[entry] | draw.tint;
+            } else return false;
+            if (changed < 3 || changed > capacity - offset) return false;
+            if (!last && changed != length) {
+                if (changed > available - offset) return false;
+                choice = {unsigned(start), length};
+                alternate = source + changed;
+            }
+        }
+        return true;
+    }
+};
+
 template<bool shared>
-static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sharedDepth)
+static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sharedDepth, std::size_t capacity = 0)
 {
     if (!draw.encoded || !Can_Queue(draw)) return false;
     BatchAppend append;
@@ -3360,6 +3443,7 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
         auto* source = draw.encoded;
         const bool sharedSource = available != 0;
         const auto* target = reinterpret_cast<const unsigned char*>(draw.destPixels);
+        SharedRleWalk walk;
         unsigned depthOrigin = 0;
         bool ordered = false;
         int baseZ = draw.baseZ;
@@ -3374,31 +3458,18 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
                 continue;
             }
             if constexpr (shared) {
-                if (sharedSource && available < 2) return false;
+                if (sharedSource && std::size_t(source - draw.encoded) + 2 > available) return false;
             }
             const unsigned length = source[0] | (static_cast<unsigned>(source[1]) << 8);
             if (length < 3) return false;
             unsigned tokenOrigin = 0;
             unsigned span = length - 2;
+            unsigned phase = warp ? draw.warpOffset ^ (3u * (row & 1)) : 0u;
             if constexpr (shared) {
                 if (sharedSource) {
-                    if (length > available) return false;
-                    const auto start = source - target;
-                    // The native blitter reads the length AFTER writing this
-                    // row. A mutable jump cannot use precomputed row starts.
-                    if (row + 1 < draw.height && Hits_RLE_Write(start, 2, row, draw)) return false;
-                    if (Hits_RLE_Write(start + 2, span, row, draw)) {
-                        // The length locates the next row, not the end of
-                        // Blit. A rewritten transparent count can make Blit
-                        // consume extra tokens. Each nonempty SHP run costs
-                        // at most two bytes per skipped or drawn pixel.
-                        const auto limit = 2 * (std::size_t(draw.leadSkip) + draw.width);
-                        if (limit > available - 2 || limit > SpriteRasterCommand::OrderedByteLimit) return false;
-                        span = (std::max)(span, unsigned(limit));
-                        tokenOrigin = SpriteRasterCommand::AliasOrigin + unsigned(start + 2);
-                        ordered = true;
-                    }
-                    available -= length;
+                    if (!walk.Capture(draw, source, available, capacity, row, length, span, tokenOrigin, phase))
+                        return false;
+                    ordered |= tokenOrigin != 0;
                 }
                 if (sharedDepth && !depthOrigin) {
                     const auto start = reinterpret_cast<const unsigned char*>(draw.zShape) - target;
@@ -3411,8 +3482,7 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
             const auto encodedOffset = Store_Bytes(source + 2, span);
             const auto depthOffset = draw.zShape ? Store_Bytes(draw.zShape + row * draw.zStride, draw.width)
                                                 : SpriteRasterRow::FlatDepth;
-            batch.rows.push_back({encodedOffset, span, depthOffset, baseZ, draw.leadSkip,
-                warp ? draw.warpOffset ^ (3u * (row & 1)) : 0u, tokenOrigin});
+            batch.rows.push_back({encodedOffset, span, depthOffset, baseZ, draw.leadSkip, phase, tokenOrigin});
             source += length;
             if (!draw.zShape) Advance_Row_Depth(draw, baseZ, zFraction);
         }
@@ -3445,13 +3515,13 @@ bool Try_Queue_Sprite(const SpriteDraw& draw)
     return Queue_Sprite<false>(draw, 0, false);
 }
 
-bool Try_Queue_Shared_RLE(const SpriteDraw& draw, std::size_t available, bool sharedDepth)
+bool Try_Queue_Shared_RLE(const SpriteDraw& draw, std::size_t available, bool sharedDepth, std::size_t capacity)
 {
     constexpr int maxSide = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
     return draw.mode != SceneRasterMode::IndexedSprite && draw.pitch > 0 && draw.pitch <= 2 * maxSide
         && draw.height <= maxSide && (available || sharedDepth)
         && (!sharedDepth || (draw.zShape && draw.zStride * 2LL == draw.pitch))
-        && Queue_Sprite<true>(draw, available, sharedDepth);
+        && available <= capacity && Queue_Sprite<true>(draw, available, sharedDepth, capacity);
 }
 
 static bool Can_Queue_Primitive(const Surface* dest)

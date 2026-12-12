@@ -361,25 +361,74 @@ struct Fixture {
         return true;
     }
 
-    bool Mutable_Header(const RLEBlitter& shadow)
+    bool Mutable_Header(ID3D11Device& device, ID3D11DeviceContext& context, const RLEBlitter& blitter,
+        bool sameRow, bool blocked)
+    {
+        // The first pixel can halve its own or the second row's length
+        // (20 -> 10). A blocked store leaves the original jump in place.
+        const int header = sameRow ? 0 : 20;
+        const Rect size(0, 0, 1, sameRow ? 2 : 3);
+        const Rect dest(header / 2, 0, size.Width, size.Height);
+        RleFramePixels expected{}, actual{};
+        for (bool capture : {false, true}) {
+            if (!Reset(false, Height) || !depth.Fill(0xffff)) return false;
+            auto* data = static_cast<unsigned char*>(target->Lock());
+            if (!data) return false;
+            std::memcpy(data, encoded.data(), sizeof(encoded));
+            data[header + 22] = 0;
+            data[header + 23] = 1;
+            target->Unlock();
+            if (blocked) depth.Set(depth.Get_Buffer_Offset(dest.Top_Left()), 1, 0);
+            batch.frameActive = capture;
+            const SpriteBatchScope scope(target.get());
+            if (!RLE_Blit(*target, Screen, dest, *target, size, size, blitter,
+                    IncomingDepth - depth.Get_Scroll_Delta(0), ZGRAD_GROUND, 1000, 0, &signedDepth, {0, 0})
+                || target->Is_Locked() || signedDepth.Is_Locked() || batch.capturing) return false;
+            if (!capture) {
+                if (!Read_CPU(*target, expected) ||
+                    ((expected[(size.Height - 1) * Width + dest.X] >> 16) == 0xffff) != blocked) return false;
+                continue;
+            }
+            if (!Publish_Shared(1) || !published.commands.front().Ordered_RLE()) return false;
+            auto& last = published.rows.back();
+            const auto choice = last.firstColumn;
+            if (!choice) return false;
+            last.firstColumn = 0;
+            if (!Readback(device, context, actual) ||
+                !Require((expected == actual) == blocked, "fixed jump control failed")) return false;
+            last.firstColumn = choice + 1;
+            if (!Require(!Readback(device, context, actual), "unaligned RLE choice accepted")) return false;
+            last.firstColumn = choice;
+            auto& address = published.bytes[choice / 4];
+            const auto saved = address;
+            address = unsigned(size.Height - 1) * target->Stride();
+            if (!Require(!Readback(device, context, actual), "forward RLE header accepted")) return false;
+            address = saved;
+            if (!Check_Shared(device, context, expected)) return false;
+        }
+        return true;
+    }
+
+    bool Invalid_Jump(const RLEBlitter& shadow)
     {
         if (!Reset(false, Height) || !depth.Fill(0xffff)) return false;
         auto* data = static_cast<unsigned char*>(target->Lock());
         if (!data) return false;
         std::memcpy(data, encoded.data(), sizeof(encoded));
-        data[42] = 0;
-        data[43] = 1;
+        data[30] = data[31] = 255;
         target->Unlock();
-        // First pixel halves the second length word (20 -> 10). Row two
-        // must therefore read opaque byte 32, not transparent byte 42.
+        // A changed jump leads to an invalid third row. Preserve the two
+        // preceding writes and the failure result, without leaving a batch.
         batch.frameActive = true;
         const SpriteBatchScope scope(target.get());
         const Rect size(0, 0, 1, 3);
-        if (!RLE_Blit(*target, Screen, {10, 0, 1, 3}, *target, size, size, shadow,
+        if (RLE_Blit(*target, Screen, {10, 0, 1, 3}, *target, size, size, shadow,
                 IncomingDepth - depth.Get_Scroll_Delta(0), ZGRAD_GROUND, 1000, 0, &signedDepth, {0, 0})
             || target->Is_Locked() || signedDepth.Is_Locked() || batch.capturing
             || !batch.pending.empty() || !batch.rows.empty() || !batch.bytes.empty()) return false;
-        return *reinterpret_cast<const unsigned short*>(depth.Get_Buffer_Offset({10, 2})) != 0xffff;
+        return *reinterpret_cast<const unsigned short*>(depth.Get_Buffer_Offset({10, 0})) != 0xffff
+            && *reinterpret_cast<const unsigned short*>(depth.Get_Buffer_Offset({10, 1})) != 0xffff
+            && *reinterpret_cast<const unsigned short*>(depth.Get_Buffer_Offset({10, 2})) == 0xffff;
     }
 
     bool Invalid_Shared(const RLEBlitter& blitter)
@@ -726,7 +775,17 @@ int main(int argc, char** argv)
         if (!Require(fixture.Ordered(*device.Get(), *context.Get(), *test),
                 "ordered dual RLE input failed")) return 1;
     }
-    if (!Require(fixture.Mutable_Header(shadow), "mutable RLE header rollback failed")) return 1;
+    std::array<unsigned short, 512> lengths{};
+    lengths[2] = lengths[258] = 10;
+    RLEBlitTransXlatAlphaZReadWrite<unsigned short> replaceLength(lengths.data(), 2);
+    for (bool sameRow : {false, true}) {
+        for (bool blocked : {false, true}) {
+            if (!Require(fixture.Mutable_Header(*device.Get(), *context.Get(), shadow, sameRow, blocked)
+                    && fixture.Mutable_Header(*device.Get(), *context.Get(), replaceLength, sameRow, blocked),
+                    "mutable RLE header failed")) return 1;
+        }
+    }
+    if (!Require(fixture.Invalid_Jump(shadow), "mutable RLE header rollback failed")) return 1;
     if (!Require(fixture.Changed_Run(*device.Get(), *context.Get()), "mutable RLE run failed")) return 1;
     for (const RLEBlitter* test : std::array<const RLEBlitter*, 4>{&body, &shadow, &blend25, &write50}) {
         Fixture<> pan;
@@ -753,7 +812,7 @@ int main(int argc, char** argv)
         }
     }
     std::printf("PASS: six RLE Warp and four unlit blends, native GPU, both replays, signed terrain pans, "
-        "shared top skip, ordered aliases across dispatches, stale-input controls, mutable header rollback, bounds, "
+        "shared top skip, ordered aliases across dispatches, stale-input controls, live headers and rollback, bounds, "
         "lock failures and cropped phases (%s, debug %s).\n",
         argv[1], debug ? "on" : "unavailable");
     return 0;

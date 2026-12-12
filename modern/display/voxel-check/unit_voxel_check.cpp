@@ -178,7 +178,8 @@ bool Check_Bands(const Vehicle& unit, Bands bands)
 
 bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
     Vehicle& unit, DirType facing, const Point2D& point, const Rect& clip, Pixels& expected, bool withShadow = false,
-    const DirType* hotBarrelPitch = nullptr, BarrelPixels* barrelPixels = nullptr, Bands bands = Bands::Normal)
+    const DirType* hotBarrelPitch = nullptr, BarrelPixels* barrelPixels = nullptr, Bands bands = Bands::Normal,
+    bool cold = false)
 {
     unit.SecondaryFacing.Set(facing);
     const auto draw = [&] { unit.Unit_Draw_Voxel(point, clip, 1200, 0); };
@@ -196,22 +197,11 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
     };
 
     batch.frameActive = false;
-    if (withShadow && unit.Class->ShadowVoxelIndex.Count() == 0) {
-        // The first draw builds the contour-dependent shadow with the indexed
-        // body path. Its cache entry then allows a projection on the next draw.
+    if (cold) ObjectTypeClass::Clear_Voxel_Indexes();
+    if (hotBarrelPitch && unit.Class->ShadowVoxelIndex.Count() == 0) {
         fill();
-        batch.frameActive = hotBarrelPitch == nullptr;
-        {
-            SpriteBatchScope sprites(LogicalSurface);
-            draw();
-        }
-        if (unit.Class->ShadowVoxelIndex.Count() == 0
-            || std::ranges::any_of(batch.pending, [](const auto& pending) { return bool(pending.voxel); })) {
-            std::fputs("A cold ground shadow should use the original indexed body\n", stderr);
-            return false;
-        }
-        Flush_Sprite_Batch();
-        batch.frameActive = false;
+        draw();
+        if (unit.Class->ShadowVoxelIndex.Count() == 0) return false;
     }
     std::array<std::uint32_t, 4> firstBarrelTransform{};
     if (hotBarrelPitch) {
@@ -231,6 +221,8 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
     draw();
     if (!Read(*LogicalSurface, expected) || blank == expected) return false;
 
+    // The CPU reference must not supply the GPU run's first-use entries.
+    if (cold) ObjectTypeClass::Clear_Voxel_Indexes();
     fill();
     batch.frameActive = true;
     {
@@ -244,6 +236,23 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
         return false;
     }
     if (!Check_Bands(unit, bands)) return false;
+    if (cold) {
+        const int entries = unit.Class->DisableVoxelCache ? 0 : 1;
+        const int auxiliary = unit.Class->IsTurretEquipped ? entries : 0;
+        if (unit.Class->VoxelIndex.Count() != entries || unit.Class->AuxVoxelIndex.Count() != auxiliary
+            || unit.Class->AuxVoxel2Index.Count() != auxiliary || unit.Class->ShadowVoxelIndex.Count() != int(withShadow)) {
+            std::fputs("First-use projection changed the original RLE cache population\n", stderr);
+            return false;
+        }
+        const auto* contour = static_cast<const unsigned char*>(EightBitSurface->Lock());
+        if (!contour) return false;
+        const bool cleared = std::all_of(contour, contour + Dx11VoxelRaster::Pixels, [](auto p) { return p == 0; });
+        EightBitSurface->Unlock();
+        if (!cleared) {
+            std::fputs("First-use projection left a stale shadow contour\n", stderr);
+            return false;
+        }
+    }
     if (hotBarrelPitch) {
         const auto& parts = batch.pending.front().voxel->projection.parts;
         const auto& barrel = parts[Is_Barrel_Ahead(unit.SecondaryFacing) ? 2 : 1].layer;
@@ -276,6 +285,38 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
     batch.frameActive = false;
     Clear_Batch();
     return gpu && publishedReplay && pendingReplay;
+}
+
+bool Check_Full_Batch(Vehicle& unit)
+{
+    // Fill the batch with complete projections. The next cold draw must
+    // submit both indexed bands without duplicating any of its parts.
+    const auto run = [&](bool capture, Pixels& pixels) {
+        LogicalSurface->Fill_Rect(Area, Background);
+        ObjectTypeClass::Clear_Voxel_Indexes();
+        constexpr auto draws = Dx11VoxelRaster::MaxLayers / 3;
+        batch.frameActive = capture;
+        {
+            SpriteBatchScope sprites(LogicalSurface);
+            for (unsigned i = 0; i < draws; ++i) unit.Unit_Draw_Voxel({19, 38}, Area, 1200, 0);
+            ObjectTypeClass::Clear_Voxel_Indexes();
+            unit.Unit_Draw_Voxel({72, 38}, Area, 1200, 0);
+        }
+        const bool full = !capture || (batch.pending.size() == draws + 2
+            && batch.pending[draws - 1].voxel
+            && batch.pending[draws].command.mode == SceneRasterMode::IndexedSprite
+            && batch.pending[draws + 1].command.mode == SceneRasterMode::IndexedSprite);
+        Flush_Sprite_Batch();
+        batch.frameActive = false;
+        Clear_Batch();
+        return full && Read(*LogicalSurface, pixels);
+    };
+    Pixels expected, actual;
+    auto& cell = Map[unit.Get_Cell()];
+    cell.IsUnderBridge = true;
+    const bool ok = run(false, expected) && run(true, actual) && expected == actual;
+    cell.IsUnderBridge = false;
+    return ok;
 }
 } // namespace
 
@@ -359,24 +400,24 @@ int main(int argc, char** argv)
     type.DisableVoxelCache = true;
     type.NoShadow = false;
     type.Speed = SPEED_TRACK;
-    if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, shadowed, true)
+    if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, shadowed,
+            true, nullptr, nullptr, Bands::Normal, true)
         || unshadowed == shadowed) return 1;
     type.DisableVoxelCache = false;
-    batch.frameActive = true;
-    {
-        SpriteBatchScope sprites(LogicalSurface);
-        unit.Unit_Draw_Voxel({43, 38}, Area, 1200, 0);
-    }
-    const bool cachedAnimation = type.VoxelIndex.Count() == 1 && type.AuxVoxelIndex.Count() == 1
-        && type.AuxVoxel2Index.Count() == 1
-        && std::ranges::none_of(batch.pending, [](const auto& pending) { return bool(pending.voxel); });
-    Flush_Sprite_Batch();
-    batch.frameActive = false;
-    Clear_Batch();
-    if (!cachedAnimation) {
-        std::fputs("Vehicle animation cache did not retain the keyed indexed path\n", stderr);
+    Pixels coldPose, warmPose;
+    if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, coldPose,
+            true, nullptr, nullptr, Bands::Normal, true) || coldPose != shadowed
+        || !Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, warmPose, true)
+        || warmPose != coldPose) return 1;
+    type.NoShadow = true;
+    if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_S << 8), {13, 37}, Rect(3, 4, 80, 64),
+            coldPose, false, nullptr, nullptr, Bands::Normal, true) || coldPose != clipped) return 1;
+    type.TooBigToFitUnderBridge = true;
+    if (!Check_Full_Batch(unit)) {
+        std::fputs("Full batch did not preserve the cold vehicle's two indexed bands\n", stderr);
         return 1;
     }
+    std::printf("PASS %s: cold keyed body, cold shadow with and without body cache, warm hit and contour cleanup.\n", argv[1]);
 
     grizzlyType.IsTurretEquipped = true;
     grizzlyType.NoShadow = false;

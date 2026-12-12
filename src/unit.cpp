@@ -2214,17 +2214,21 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		if (!plainShadow) return shadowKey;
 		return height <= 0 ? shadowKey | static_cast<int>(0x80000000u) : -1;
 	};
-	bool canProject = false;
+	bool canProject = canCapture;
+	bool composited = false;
 	bool preparedShadow = false;
 	Matrix3D shadowMatrix;
 	int preparedShadowKey = -1;
-	if (canCapture) {
-		canProject = In_Air() || Cloak != UNCLOAKED || Class->NoShadow || !Locomotion->Is_To_Have_Shadow();
-		if (!canProject && !Class->DisableShadowCache) {
+	if (canCapture && !In_Air() && Cloak == UNCLOAKED && !Class->NoShadow && Locomotion->Is_To_Have_Shadow()) {
+		canProject = !Class->DisableShadowCache;
+		if (canProject) {
 			shadowMatrix = shadow_transform(preparedShadowKey);
 			preparedShadow = true;
-			// A cache hit consumes the existing RLE shadow without reading EightBitSurface.
-			canProject = Is_Cached(&drawclass->ShadowVoxelIndex, ground_shadow_key(preparedShadowKey, Get_Height_AGL()));
+			const int shadowKey = ground_shadow_key(preparedShadowKey, Get_Height_AGL());
+			canProject = shadowKey != -1;
+			// The first shadow samples the actual indexed silhouette. Preserve
+			// it until Draw_Voxel_Shadow has built the original RLE entry.
+			composited = !Is_Cached(&drawclass->ShadowVoxelIndex, shadowKey);
 		}
 	}
 
@@ -2235,9 +2239,11 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		Rect clip;
 		Matrix3D matrix;
 		ShapeFlags_Type flags;
-		const YR::Display::CachedUnitVoxelPart* cached;
+		const StaticBufferClass::Entry* entry;
 	};
 	std::array<PartDraw, YR::Display::Dx11VoxelRaster::MaxParts> parts;
+	YR::Display::UnitVoxelProjection projection;
+	const Point2D anchor = canProject ? Point2D(Locomotion->Draw_Point()) + drawpoint : drawpoint;
 	unsigned partCount = 0;
 	bool cachedMatrices = false;
 	const int partBrightness = brightness;
@@ -2246,23 +2252,25 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			Draw_A_VXL(*part.voxel, part.frame, part.key, part.cache, part.clip, drawpoint, part.matrix,
 				partBrightness, part.flags, 0);
 		}
-		partCount = 0;
 	};
 	const auto draw_part = [&](const VoxelDataStruct& voxel, int partFrame, int partKey, VoxelIndexClass* cache,
 		const Rect& partClip, const Point2D& point, const Matrix3D& matrix, int light, ShapeFlags_Type flags, int partTint) {
 		if (canProject) {
-			const auto* entry = useCachedParts && cache && partKey != -1 ? (*cache)[partKey] : nullptr;
-			const auto* cached = entry ? YR::Display::UnitVoxelPoses.Find(*entry, voxel.VoxLib) : nullptr;
-			if (!useCachedParts || cached) {
-				parts[partCount++] = {&voxel, partFrame, partKey, cache, partClip, matrix, flags, cached};
-				return;
+			const auto* entry = !composited && useCachedParts && cache && partKey != -1 ? (*cache)[partKey] : nullptr;
+			if (!composited && useCachedParts && !entry) {
+				// A first-use RLE insertion can reset every index, including
+				// the shadow. Preserve the original order and complete the contour.
+				draw_pending_parts();
+				composited = true;
 			}
-			// A miss can clear legacy indices while building its RLE entry.
-			// Draw it at the original point before testing any remaining parts.
-			canProject = false;
-			draw_pending_parts();
+			if (!composited || useCachedParts)
+				parts[partCount++] = {&voxel, partFrame, partKey, cache, partClip, matrix, flags, entry};
+			if (!composited) return;
 		}
 		Draw_A_VXL(voxel, partFrame, partKey, cache, partClip, point, matrix, light, flags, partTint);
+		if (canProject && !useCachedParts && voxel.VoxLib && voxel.MotLib) {
+			canProject = projection.Add_Prepared(*voxel.VoxLib, anchor, cliprect);
+		}
 	};
 #define Draw_A_VXL draw_part
 #endif
@@ -2422,19 +2430,22 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	bool projected = false;
 	if (canProject) {
 		if (useCachedParts || !cachedMatrices) {
-			YR::Display::UnitVoxelProjection projection;
-			const Point2D anchor = Point2D(Locomotion->Draw_Point()) + drawpoint;
 			bool ready = true;
 			for (const auto& part : std::span(parts).first(partCount)) {
-				const bool added = part.cached ? projection.Add(*part.cached, anchor, cliprect)
-					: projection.Add(*part.voxel, part.frame, part.matrix, anchor, cliprect);
-				if (!added) {
-					ready = false;
-					break;
+				if (useCachedParts) {
+					// Reacquire after any insertion. A reset or a pose-slot
+					// collision must leave the complete CPU composite intact.
+					const auto* entry = composited && part.cache && part.key != -1 ? (*part.cache)[part.key] : part.entry;
+					const auto* cached = entry ? YR::Display::UnitVoxelPoses.Find(*entry, part.voxel->VoxLib) : nullptr;
+					ready = cached && projection.Add(*cached, anchor, cliprect);
+				} else {
+					ready = projection.Add(*part.voxel, part.frame, part.matrix, anchor, cliprect);
 				}
+				if (!ready) break;
 			}
 			auto input = projection.View(static_cast<const unsigned char*>(EightBitDrawer->Get_Translate_Table()));
-			if (ready && input.parts.size() > 1 && projection.Bounds().Is_Valid()) {
+			if (ready && !input.parts.empty() && projection.Bounds().Is_Valid()
+				&& (!composited || projection.Bounds() == UnitCompositeDirtyRect)) {
 				const Rect dirty = projection.Bounds();
 				Rect source = dirty;
 				Rect dest(dirty.X + xdrawpoint.X - 128, dirty.Y + xdrawpoint.Y - 128, dirty.Width, dirty.Height);
@@ -2457,7 +2468,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 				}
 			}
 		}
-		if (!projected) draw_pending_parts();
+		if (!projected && !composited) draw_pending_parts();
 	}
 	if (!projected) Unit_Blit_Voxel(old_surface, xdrawpoint, rect, brightness, tint);
 #else
@@ -2540,7 +2551,7 @@ plain:
 	}
 
 #if defined(YR_X64_DX11)
-	if (!projected) composite->Fill_Rect(dirty, 0);
+	if (!projected || composited) composite->Fill_Rect(dirty, 0);
 #else
 	composite->Fill_Rect(dirty, 0);
 #endif

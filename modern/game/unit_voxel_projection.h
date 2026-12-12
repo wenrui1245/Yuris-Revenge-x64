@@ -138,11 +138,21 @@ public:
 
         VoxelDrawSystem::Begin_Dx11_Projection();
         VoxelDrawSystem::Prep_For_Object(voxel, 0, 0, VoxelCameraMatrix * (matrix * motion->Get_Layer_Matrix(0, frame)));
+        return Add_Prepared(*voxel, anchor, atlas, &matrix);
+    }
+
+    // A cold shadow has just rendered its contour. Reuse the same transform
+    // and lights before the next Draw_A_VXL overwrites the legacy tables.
+    bool Add_Prepared(VoxelLibrary& voxel, const Point2D& anchor, const Rect& atlas, const Matrix3D* matrix = nullptr)
+    {
         VoxelProjectionInput layer{};
         SurfaceRegion region;
-        if (!VoxelDrawSystem::Prepare_Dx11_Projection(layer, region)) return false;
+        if (count == parts.size() || voxel.Get_Layer_Count() != 1
+            || !VoxelDrawSystem::Prepare_Dx11_Projection(layer, region)) return false;
         if (layer.lighting) {
-            VoxelDrawSystem::Precalculate_Light(voxel, 0, 0, matrix, VoxelCameraMatrix, VoxelLightSource, 3.0f);
+            if (matrix) {
+                VoxelDrawSystem::Precalculate_Light(&voxel, 0, 0, *matrix, VoxelCameraMatrix, VoxelLightSource, 3.0f);
+            }
             // The next part overwrites the legacy normal table.
             std::copy_n(layer.normalShades.begin(), normalShades[count].size(), normalShades[count].begin());
             layer.normalShades = normalShades[count];

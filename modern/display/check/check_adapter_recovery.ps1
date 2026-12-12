@@ -36,6 +36,19 @@ try {
     & link.exe "@$response"
     if ($LASTEXITCODE) { throw 'Adapter recovery link failed.' }
 
+    # D3D12 devices are per-process singletons for a given adapter. Each
+    # removal gets its own process, separate from the original DX11 suite.
+    foreach ($preference in 'high-performance', 'power-saving') {
+        foreach ($point in '--remove-redraw', '--remove-present') {
+            Invoke-X64RegressionFixture "$out/adapter_recovery_check.exe" $dependencies.RuntimeDirectory @($point, $preference)
+            if ($LASTEXITCODE -eq 77) {
+                Write-Host "SKIP $point $preference (local adapter or D3D11On12 device removal unavailable)"
+                continue
+            }
+            if ($LASTEXITCODE) { throw "$point $preference failed (exit $LASTEXITCODE)." }
+        }
+    }
+
     # A single process must carry its published scene through every transition.
     Invoke-X64RegressionFixture "$out/adapter_recovery_check.exe" $dependencies.RuntimeDirectory @()
     if ($LASTEXITCODE -eq 77) { Write-Host 'SKIP dual-adapter recovery (distinct local DXGI preferences required)'; return }

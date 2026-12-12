@@ -2,18 +2,70 @@
 // check_adapter_recovery.ps1 links the Release x64 objects without starting the game.
 #define INCLUDE_COM
 #include <d3d11.h>
+#include <d3d11on12.h>
 #include <dxgi1_6.h>
+#include <wrl/client.h>
 #include <array>
 #include <cstdio>
+#include <cstring>
 
 #include "../dx11_presenter.h"
 #include "game/gpu_sprite_batch.h"
 
 namespace {
+using Microsoft::WRL::ComPtr;
 enum class Fault { None, Hardware, All };
 Fault fault = Fault::None;
 unsigned rejectedHardware = 0, rejectedWarp = 0;
 bool injectReset = false;
+
+enum class Removal { None, Redraw, Present };
+
+// Each removal runs in a fresh fixture process. Only its first device is
+// 11-on-12. Keep both identities alive through recovery to rule out reuse.
+struct LocalDevice {
+    HMODULE runtime = nullptr;
+    ComPtr<ID3D12Device5> owner;
+    ComPtr<ID3D11Device> wrapped;
+    ComPtr<ID3D11On12Device1> bridge;
+    DWORD pid = 0;
+    HRESULT setup = E_PENDING;
+
+    ~LocalDevice()
+    {
+        bridge.Reset();
+        wrapped.Reset();
+        owner.Reset();
+        if (runtime) FreeLibrary(runtime);
+    }
+
+    HRESULT Create(IDXGIAdapter* adapter, UINT flags, const D3D_FEATURE_LEVEL* levels, UINT count,
+        ID3D11Device** device, D3D_FEATURE_LEVEL* level, ID3D11DeviceContext** context)
+    {
+        if (!adapter) return E_INVALIDARG;
+        // Keep the original DX11-only regression runnable without D3D12.
+        runtime = LoadLibraryExW(L"d3d12.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        const auto create = runtime ? reinterpret_cast<PFN_D3D12_CREATE_DEVICE>(
+            GetProcAddress(runtime, "D3D12CreateDevice")) : nullptr;
+        const auto wrap = reinterpret_cast<PFN_D3D11ON12_CREATE_DEVICE>(
+            GetProcAddress(GetModuleHandleW(L"d3d11.dll"), "D3D11On12CreateDevice"));
+        if (!create || !wrap) return DXGI_ERROR_UNSUPPORTED;
+        pid = GetCurrentProcessId();
+        HRESULT hr = create(adapter, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&owner));
+        if (FAILED(hr)) return hr;
+        D3D12_COMMAND_QUEUE_DESC desc{};
+        desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        ComPtr<ID3D12CommandQueue> queue;
+        hr = owner->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue));
+        if (FAILED(hr)) return hr;
+        IUnknown* direct = queue.Get();
+        hr = wrap(owner.Get(), flags, levels, count, &direct, 1, 0, device, context, level);
+        if (FAILED(hr)) return hr;
+        wrapped = *device;
+        return wrapped.As(&bridge);
+    }
+};
+LocalDevice* local = nullptr;
 
 // Fail only calls made by this copy of the presenter. Successful devices,
 // including WARP, always come from the system D3D11 runtime.
@@ -21,6 +73,8 @@ HRESULT CheckedCreate(IDXGIAdapter* adapter, D3D_DRIVER_TYPE driver, HMODULE sof
     const D3D_FEATURE_LEVEL* levels, UINT count, UINT sdk, ID3D11Device** device,
     D3D_FEATURE_LEVEL* level, ID3D11DeviceContext** context)
 {
+    if (local && local->setup == E_PENDING)
+        return local->setup = local->Create(adapter, flags, levels, count, device, level, context);
     if (fault != Fault::None && driver != D3D_DRIVER_TYPE_WARP) {
         ++rejectedHardware;
         return DXGI_ERROR_UNSUPPORTED;
@@ -47,9 +101,32 @@ bool CheckedSubmit(YR::Display::Dx11Presenter& presenter, YR::Display::Rgb565Fra
 #define D3D11CreateDevice CheckedCreate
 #include "../dx11_presenter.cpp"
 #undef D3D11CreateDevice
+
+namespace {
+// Observe the exact production draw and swap-chain results without replacing
+// either HRESULT. A non-empty logical size alone does not guarantee S_OK.
+struct ObservedPresenter final : YR::Display::Dx11Presenter {
+    unsigned attempts = 0;
+    HRESULT firstDraw{}, firstResult{}, lastResult{};
+
+    HRESULT Draw_Then_Present(const std::function<HRESULT()>& draw)
+    {
+        HRESULT status = E_PENDING;
+        lastResult = Dx11Presenter::Draw_Then_Present([&] { return status = draw(); });
+        if (++attempts == 1) {
+            firstDraw = status;
+            firstResult = lastResult;
+        }
+        return lastResult;
+    }
+};
+} // namespace
+
+#define Dx11Presenter ObservedPresenter
 #define Try_Present_Sprites CheckedSubmit
 #include "../game_display.cpp"
 #undef Try_Present_Sprites
+#undef Dx11Presenter
 
 #include "always.h"
 #include "geometry.h"
@@ -64,7 +141,6 @@ extern thread_local std::size_t shroudUploadBytes;
 
 namespace {
 using namespace YR::Display;
-using Microsoft::WRL::ComPtr;
 constexpr int Width = 37, Height = 17, Count = Width * Height;
 constexpr unsigned Background = 0x39e7;
 const Rect Area(0, 0, Width, Height);
@@ -93,12 +169,15 @@ bool CheckAdapter(ID3D11Device& device, const DXGI_ADAPTER_DESC1* expected)
     DXGI_ADAPTER_DESC1 desc{};
     CHECK(SUCCEEDED(device.QueryInterface(IID_PPV_ARGS(&dxgi))) && SUCCEEDED(dxgi->GetAdapter(&adapter)) &&
         SUCCEEDED(adapter.As(&actual)) && SUCCEEDED(actual->GetDesc1(&desc)));
-    std::printf("%s pid=%lu hwnd=%p %ls [%04X:%04X] LUID=%08lX:%08lX FL=%04X software=%u\n",
-        stage, GetCurrentProcessId(), static_cast<void*>(MainWindow), desc.Description, desc.VendorId, desc.DeviceId,
+    const HRESULT reason = device.GetDeviceRemovedReason();
+    std::printf("%s pid=%lu hwnd=%p d11=%p %ls [%04X:%04X] LUID=%08lX:%08lX FL=%04X software=%u reason=0x%08lX\n",
+        stage, GetCurrentProcessId(), static_cast<void*>(MainWindow), static_cast<void*>(&device),
+        desc.Description, desc.VendorId, desc.DeviceId,
         static_cast<DWORD>(desc.AdapterLuid.HighPart), desc.AdapterLuid.LowPart,
-        static_cast<unsigned>(device.GetFeatureLevel()), unsigned(bool(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)));
+        static_cast<unsigned>(device.GetFeatureLevel()), unsigned(bool(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)),
+        static_cast<DWORD>(reason));
     CHECK(!(desc.Flags & DXGI_ADAPTER_FLAG_REMOTE) && device.GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0);
-    CHECK(device.GetDeviceRemovedReason() == S_OK);
+    CHECK(reason == S_OK);
     CHECK(display.presenter.Uses_Warp() == !expected && bool(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == !expected);
     CHECK(!expected || (SameAdapter(desc, *expected) && desc.VendorId == expected->VendorId &&
         desc.DeviceId == expected->DeviceId));
@@ -218,28 +297,97 @@ bool Verify(const DXGI_ADAPTER_DESC1* expected, bool upload)
     return true;
 }
 
-bool Frame(const char* name, const DXGI_ADAPTER_DESC1* expected, bool upload)
+bool RemoveLocalDevice(const DXGI_ADAPTER_DESC1& expected)
+{
+    DWORD pid{};
+    CHECK(local && local->setup == S_OK && local->pid == GetCurrentProcessId());
+    CHECK(GetWindowThreadProcessId(MainWindow, &pid) == GetCurrentThreadId() && pid == local->pid &&
+        display.window == MainWindow && !IsWindowVisible(MainWindow) && !VisibleSurface->Is_Locked());
+    CHECK(!injectReset && fault == Fault::None && !display.recovery.rebuild && !display.recovery.retryAt);
+    ID3D11Device* device;
+    ID3D11DeviceContext* context;
+    CHECK(display.presenter.Get_Device(device, context) && device == local->wrapped.Get() &&
+        device == batch.checkedDevice.Get() && CheckAdapter(*device, &expected));
+    ComPtr<IUnknown> actual, created;
+    CHECK(SUCCEEDED(local->bridge->GetD3D12Device(IID_PPV_ARGS(&actual))) &&
+        SUCCEEDED(local->owner.As(&created)) && actual.Get() == created.Get());
+    const auto luid = local->owner->GetAdapterLuid();
+    CHECK(luid.HighPart == expected.AdapterLuid.HighPart && luid.LowPart == expected.AdapterLuid.LowPart);
+    const auto before12 = local->owner->GetDeviceRemovedReason(), before11 = device->GetDeviceRemovedReason();
+    CHECK(before12 == S_OK && before11 == S_OK);
+    local->owner->RemoveDevice();
+    const auto native = local->owner->GetDeviceRemovedReason(), wrapped = device->GetDeviceRemovedReason();
+    std::printf("  local RemoveDevice pid=%lu d12=%p d11=%p before12=0x%08lX before11=0x%08lX "
+        "after12=0x%08lX after11=0x%08lX\n",
+        pid, static_cast<void*>(local->owner.Get()), static_cast<void*>(device),
+        static_cast<DWORD>(before12), static_cast<DWORD>(before11),
+        static_cast<DWORD>(native), static_cast<DWORD>(wrapped));
+    CHECK(native == DXGI_ERROR_DEVICE_REMOVED && wrapped == DXGI_ERROR_DEVICE_REMOVED);
+    return true;
+}
+
+bool Frame(const char* name, const DXGI_ADAPTER_DESC1* expected, bool upload, Removal loss = Removal::None)
 {
     stage = name;
     shroudUploadBytes = 0;
-    const bool reset = injectReset;
+    auto& presenter = display.presenter;
+    presenter.attempts = 0;
+    const bool reset = injectReset || loss != Removal::None;
     unsigned reads = 0;
     bool verified = false;
+    bool removed = false;
+    if (loss == Removal::Redraw) {
+        CHECK(expected && RemoveLocalDevice(*expected));
+        removed = true;
+    }
     const auto size = Present_Game_Frame(&display, MainWindow, {Width, Height}, [&](const auto& consume) {
-        return Read_Window_Frame([&](const auto& frame) {
+        bool ready = false;
+        const bool read = Read_Window_Frame([&](const auto& frame) {
             ++reads;
-            const bool failing = injectReset;
+            const bool failing = reset && reads == 1;
             const bool fresh = !published.uploaded && !published.changes.previousRevision &&
                 !display.presenter.Retains_Sprite_Scene() && !batch.checkedDevice;
             consume(frame);
+            // Read back the old target too. Map completes this draw before
+            // retiring the 11-on-12 device, with no outstanding draw to flush.
+            if (loss == Removal::Present && reads == 1) ready = !fresh && Verify(expected, false);
             if (!failing) verified = fresh == upload && frame.pixels[1] == Background && Verify(expected, upload);
         });
+        // The old frame has been drawn and unlocked, but DXGI has not presented it.
+        if (loss == Removal::Present && reads == 1)
+            removed = read && ready && expected && RemoveLocalDevice(*expected);
+        return read;
     });
+    if (loss != Removal::None) {
+        std::printf("  draw=0x%08lX draw_then_present=0x%08lX retry=0x%08lX attempts=%u replacement=%p\n",
+            static_cast<DWORD>(presenter.firstDraw), static_cast<DWORD>(presenter.firstResult),
+            static_cast<DWORD>(presenter.lastResult), presenter.attempts, static_cast<void*>(batch.checkedDevice.Get()));
+        CHECK(removed && presenter.firstDraw == (loss == Removal::Redraw ? DXGI_ERROR_DEVICE_REMOVED : S_OK));
+        CHECK(presenter.firstResult == DXGI_ERROR_DEVICE_REMOVED && batch.checkedDevice.Get() != local->wrapped.Get());
+        CHECK(local->wrapped->GetDeviceRemovedReason() == DXGI_ERROR_DEVICE_REMOVED);
+    }
     CHECK(size.cx == Width && size.cy == Height && verified && !injectReset && reads == (reset ? 2u : 1u));
+    CHECK(presenter.attempts == reads && presenter.lastResult == S_OK);
     CHECK(!VisibleSurface->Is_Locked() && batch.checkedDevice && batch.checkedDevice->GetDeviceRemovedReason() == S_OK);
     CHECK(display.window == MainWindow && !IsWindowVisible(MainWindow) && !display.recovery.rebuild &&
         !display.recovery.retryAt && display.lastFailure == S_OK && bool(display.hardware.next) == !expected);
     std::printf("  scene=%d mask=%d mismatches=0 mask_upload=%zu reads=%u\n", Count, Count, shroudUploadBytes, reads);
+    return true;
+}
+
+bool RunRemoval(Removal loss, bool lowPower, const DXGI_ADAPTER_DESC1& expected, ABuffer& alpha)
+{
+    CHECK(SetEnvironmentVariableA("YR_X64_GPU_PREFERENCE", lowPower ? "power-saving" : "high-performance"));
+    const HRESULT hr = Start_Game_Display(MainWindow, Width, Height);
+    if (FAILED(local->setup)) {
+        std::printf("11-on-12 setup failed 0x%08lX\n", static_cast<DWORD>(local->setup));
+        return false;
+    }
+    CHECK(hr == S_OK && Publish(alpha));
+    CHECK(Frame("11-on-12-initial", &expected, true) && batch.checkedDevice.Get() == local->wrapped.Get());
+    CHECK(Frame("11-on-12-retained", &expected, false));
+    CHECK(Frame(loss == Removal::Redraw ? "remove-before-redraw" : "remove-before-present", &expected, true, loss));
+    CHECK(Frame("replacement-retained", &expected, false));
     return true;
 }
 
@@ -309,8 +457,19 @@ bool Run(const DXGI_ADAPTER_DESC1& high, const DXGI_ADAPTER_DESC1& low, ABuffer&
 }
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    Removal loss = Removal::None;
+    bool lowPower = false;
+    if (argc != 1) {
+        if (argc != 3) return 2;
+        if (!std::strcmp(argv[1], "--remove-redraw")) loss = Removal::Redraw;
+        else if (!std::strcmp(argv[1], "--remove-present")) loss = Removal::Present;
+        else return 2;
+        lowPower = !std::strcmp(argv[2], "power-saving");
+        if (!lowPower && std::strcmp(argv[2], "high-performance")) return 2;
+    }
     ComPtr<IDXGIFactory6> factory;
     DXGI_ADAPTER_DESC1 high{}, low{};
     HRESULT hr = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
@@ -321,8 +480,10 @@ int main()
         std::fprintf(stderr, "DXGI adapter query failed 0x%08lX\n", static_cast<DWORD>(hr));
         return 1;
     }
-    if (SameAdapter(high, low) || ((high.Flags | low.Flags) & (DXGI_ADAPTER_FLAG_REMOTE | DXGI_ADAPTER_FLAG_SOFTWARE)))
-        return 77;
+    const auto& expected = lowPower ? low : high;
+    const auto flags = loss == Removal::None ? high.Flags | low.Flags : expected.Flags;
+    if (((loss == Removal::None || lowPower) && SameAdapter(high, low)) ||
+        (flags & (DXGI_ADAPTER_FLAG_REMOTE | DXGI_ADAPTER_FLAG_SOFTWARE))) return 77;
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
     SetEnvironmentVariableA("YR_X64_GPU_TERRAIN", "1");
     SetEnvironmentVariableA("YR_X64_GPU_SHROUD", "1");
@@ -337,8 +498,11 @@ int main()
     surface->Set_As_Window_Surface();
     ABuffer alpha(Area);
     AlphaBuffer = &alpha;
-    const bool passed = Run(high, low, alpha);
+    LocalDevice test;
+    if (loss != Removal::None) local = &test;
+    const bool passed = local ? RunRemoval(loss, lowPower, expected, alpha) : Run(high, low, alpha);
     Stop_Game_Display();
+    local = nullptr;
     published.commands.clear();
     published.shroud.Reset();
     Shroud_Reset(alpha, false);
@@ -347,7 +511,11 @@ int main()
     surface.reset();
     DestroyWindow(MainWindow);
     MainWindow = nullptr;
+    if (test.setup == E_NOINTERFACE || test.setup == E_NOTIMPL || test.setup == DXGI_ERROR_UNSUPPORTED) return 77;
     if (!passed) return 1;
-    std::puts("PASS dual adapter recovery in one hidden window (injected failures, no physical removal).");
+    if (loss != Removal::None)
+        std::printf("PASS %s %s (runtime device removal, no physical removal).\n", argv[1], argv[2]);
+    else
+        std::puts("PASS dual adapter recovery in one hidden window (injected failures, no physical removal).");
     return 0;
 }

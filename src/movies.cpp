@@ -109,6 +109,23 @@ void Movie_Blit_Frame(Surface const &surface, Rect const &source, Rect destinati
 #endif
 
 #if defined(YR_X64_DX11)
+bool YR::Display::Get_Radar_Vqa_Plane(VQHandle* movie, VqaPlane& plane)
+{
+	return movie && movie->VQA && movie->VQA->Movie_Plane(plane);
+}
+
+static void Movie_Blit_Radar_Vqa()
+{
+	// Process() has already sent radar captions to the session callback.
+	// Publish the image only when the later sidebar blit succeeds.
+	YR::Display::VqaPlane plane{};
+	if (!YR::Display::Get_Radar_Vqa_Plane(CurrentVQ, plane)) return;
+	const auto& rect = CurrentVQ->InitialRect;
+	if (!YR::Display::Try_Upload_Radar_Vqa(CurrentVQ, plane, rect.X, rect.Y)) {
+		YR::Display::Copy_Vqa_Pixels(*CurrentVQ->DrawSurface, Rect(rect.X, rect.Y, plane.width, plane.height), plane);
+	}
+}
+
 bool YR::Display::Repaint_Vqa_Frame(VQHandle* movie)
 {
 	if (!movie || !movie->VQA || !VisibleSurface || VisibleSurface->Is_Locked() || !HiddenSurface) return false;
@@ -243,8 +260,10 @@ VQHandle * Movie_Create(char const * name, Surface * surface, Rect rect1, Rect r
 		}
 
 #if defined(YR_X64_DX11)
-		const bool buffered = fullscreen && !Get_Option(OPTION_NO_BUFFER)
+		const bool radar = !fullscreen && surface && surface == SidebarSurface;
+		const bool buffered = (fullscreen || radar) && !Get_Option(OPTION_NO_BUFFER)
 			&& DSurface::Get_Primary_Color_Mode() == COLORMODE_565;
+		if (buffered && radar) callback = Movie_Blit_Radar_Vqa;
 		handle->VQA = new VQAClass(name, flags, buffered ? nullptr : Movie_Lock_Surface,
 			buffered ? nullptr : Movie_Unlock_Surface, callback);
 #else
@@ -337,7 +356,8 @@ void Movie_Play(VQHandle *movie, bool hide_mouse, ThemeType theme, bool user_bre
 		movie->IsInitialized = true;
 		CurrentVQ = movie;
 #if defined(YR_X64_DX11)
-		if (movie->VQA->Has_Movie_Buffer()) YR::Display::Register_Vqa_Movie(movie);
+		if (movie->VQA->Has_Movie_Buffer() && movie->DrawSurface != SidebarSurface)
+			YR::Display::Register_Vqa_Movie(movie);
 #endif
 		int start_frame = 0;
 		int end_frame = -1;
@@ -440,6 +460,7 @@ void Movie_Update_Visible_Surface(void)
 	if (CurrentVQ != NULL) {
 #if defined(YR_X64_DX11)
 		if (CurrentVQ->VQA->Has_Movie_Buffer()) {
+			if (CurrentVQ->DrawSurface == SidebarSurface) return;
 			if (YR::Display::Vqa_Frame_Active(CurrentVQ)) Movie_Request_Redraw(VisibleSurface);
 			else YR::Display::Repaint_Vqa_Frame(CurrentVQ);
 			return;
@@ -562,6 +583,9 @@ void VQMovieHandle::InitSubtitles(void (__fastcall * callback)(void *))
 // FUNCTION: GAMEMD 0x005C03A0
 void VQMovieHandle::SeekToFrame(int frame)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::Discard_Radar_Vqa(Player);
+#endif
 	Player->VQA->Reset_VQA();
 	Player->VQA->Seek_To_Frame(frame);
 }

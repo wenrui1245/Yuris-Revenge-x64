@@ -2,6 +2,7 @@
 #pragma once
 
 #include "dx11_movie_layer.h"
+#include "game_movie.h"
 
 #include <cstring>
 #include <memory>
@@ -13,6 +14,7 @@ namespace YR::Display {
 struct Dx11RadarMovie {
     Dx11MovieLayer layer;
     BinkInfo* owner{};
+    VQHandle* vqa{};
     RECT bounds{}, tooltip{}, clip{}, cover[2]{};
     POINT shift{};
     bool visible{}, restore{}, traced{};
@@ -25,6 +27,17 @@ struct Dx11RadarMovie {
         if (movie != owner) *this = {};
         if (!layer.Upload(device, context, frame, origin)) return false;
         owner = movie;
+        bounds = {origin.x, origin.y, origin.x + frame.width, origin.y + frame.height};
+        visible = restore = false;
+        return true;
+    }
+
+    bool Upload_Vqa(ID3D11Device& device, ID3D11DeviceContext& context,
+        VQHandle* movie, const VqaPlane& frame, POINT origin)
+    {
+        if (vqa != movie) *this = {};
+        if (!layer.Upload_Vqa(device, context, frame, origin, {frame.width, frame.height})) return false;
+        vqa = movie;
         bounds = {origin.x, origin.y, origin.x + frame.width, origin.y + frame.height};
         visible = restore = false;
         return true;
@@ -66,9 +79,28 @@ struct Dx11RadarMovie {
         owner = nullptr;
     }
 
+    void Close_Vqa() noexcept
+    {
+        // Same delayed publication as Bink. Preserve the native plane and
+        // only the palette used by indexed video, never a composed sidebar.
+        VqaPlane frame{};
+        if (Get_Radar_Vqa_Plane(vqa, frame)) {
+            const auto bytes = std::size_t(frame.pitch) * frame.height;
+            const auto indexed = frame.format == VqaPlane::Format::Indexed;
+            tail.reset(new (std::nothrow) std::uint8_t[bytes + (indexed ? 768 : 0)]);
+            if (tail) {
+                savedVqa = frame;
+                savedVqa.pixels = static_cast<std::uint8_t*>(std::memcpy(tail.get(), frame.pixels, bytes));
+                savedVqa.palette = indexed ? static_cast<std::uint8_t*>(
+                    std::memcpy(tail.get() + bytes, frame.palette, 768)) : nullptr;
+            }
+        }
+        vqa = nullptr;
+    }
+
     void Release_Device() noexcept
     {
-        restore = owner || tail;
+        restore = owner || vqa || tail;
         layer = {};
     }
 
@@ -76,9 +108,16 @@ struct Dx11RadarMovie {
     {
         if (!visible) return false;
         if (restore) {
-            LegacyBink::VideoPlanes frame{};
-            if (owner && !LegacyBink::Frame_Planes(owner, frame)) return false;
-            if (!layer.Upload(device, context, owner ? frame : saved, {bounds.left, bounds.top})) return false;
+            const POINT origin{bounds.left, bounds.top};
+            if (vqa || savedVqa.pixels) {
+                VqaPlane plane = savedVqa;
+                if (vqa && !Get_Radar_Vqa_Plane(vqa, plane)) return false;
+                if (!layer.Upload_Vqa(device, context, plane, origin, {plane.width, plane.height})) return false;
+            } else {
+                LegacyBink::VideoPlanes frame{};
+                if (owner && !LegacyBink::Frame_Planes(owner, frame)) return false;
+                if (!layer.Upload(device, context, owner ? frame : saved, origin)) return false;
+            }
             restore = false;
         }
         return layer.Draw(context, client, logical, cover, shift, &clip);
@@ -87,6 +126,7 @@ struct Dx11RadarMovie {
 private:
     std::unique_ptr<std::uint8_t[]> tail;
     LegacyBink::VideoPlanes saved{};
+    VqaPlane savedVqa{};
 };
 
 } // namespace YR::Display

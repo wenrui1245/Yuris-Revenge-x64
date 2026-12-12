@@ -7,16 +7,15 @@
 namespace YR::Display {
 
 // Called only for explicit software playback or when D3D rejects the frame.
-// Convert just the movie into the existing hidden surface. Do not overwrite
+// Convert just the movie into the existing target surface. Do not overwrite
 // the decoder's indices or its RGB555 history while recovering.
-inline bool Copy_Vqa_Fallback(VQHandle& movie, const VqaPlane& frame)
+inline bool Copy_Vqa_Pixels(Surface& target, const Rect& src, const VqaPlane& frame)
 {
-    const Rect& src = movie.InitialRect;
-    if (!HiddenSurface || HiddenSurface->Bytes_Per_Pixel() != 2 || src.X < 0 || src.Y < 0
-        || src.X + src.Width > HiddenSurface->Get_Width() || src.Y + src.Height > HiddenSurface->Get_Height()) return false;
-    auto* output = static_cast<unsigned char*>(HiddenSurface->Lock(src.Top_Left()));
+    if (target.Bytes_Per_Pixel() != 2 || src.X < 0 || src.Y < 0
+        || src.X + src.Width > target.Get_Width() || src.Y + src.Height > target.Get_Height()) return false;
+    auto* output = static_cast<unsigned char*>(target.Lock(src.Top_Left()));
     if (!output) return false;
-    const int pitch = HiddenSurface->Stride();
+    const int pitch = target.Stride();
     // Fallback requires every source pixel once per rejected frame. A second
     // converted cache would add storage plus invalidation on delta/palette changes.
     for (int y = 0; y < src.Height; ++y) {
@@ -34,7 +33,13 @@ inline bool Copy_Vqa_Fallback(VQHandle& movie, const VqaPlane& frame)
             memcpy(dest, row, src.Width * 2);
         }
     }
-    if (!HiddenSurface->Unlock()) return false;
+    return target.Unlock();
+}
+
+inline bool Copy_Vqa_Fallback(VQHandle& movie, const VqaPlane& frame)
+{
+    const Rect& src = movie.InitialRect;
+    if (!Copy_Vqa_Pixels(*HiddenSurface, src, frame)) return false;
     if (auto* subs = movie.Subtitles; subs && subs->mSubTitles && subs->SubSurface && !subs->Callback) {
         const Rect canvas = subs->SubSurface->Get_Rect();
         const Rect dest((HiddenSurface->Get_Width() - canvas.Width) / 2,

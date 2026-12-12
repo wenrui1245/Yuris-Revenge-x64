@@ -60,6 +60,63 @@ void Make_Vqa(const char* path, int mode)
     Check(fwrite(file.data(), 1, file.size(), output) == file.size() && !fclose(output), "write VQA");
 }
 
+unsigned radarCues;
+void __fastcall Radar_Cue(void* data)
+{
+    Check(data && static_cast<SubTitle*>(data)->Get_Display_Time() == 0, "VQA radar cue");
+    ++radarCues;
+}
+
+void Check_Vqa_Radar(const char* path, Dx11Driver driver)
+{
+    auto sidebar = std::unique_ptr<DSurface>(DSurface::Create_Memory_Surface(168, Logical.cy));
+    Check(sidebar && sidebar->Fill(Base) && VisibleSurface->Fill(Base), "VQA sidebar clear");
+    SidebarSurface = sidebar.get();
+    Begin_Radar_Movie(true);
+    const auto publish = [&] {
+        Check(sidebar->Fill_Rect(Rect(22, 51, 2, 1), Caption), "VQA radar tooltip");
+        Cover_Radar_Movie(22, 51, 2, 1);
+        Check(Blit_Sidebar_Hud(*VisibleSurface, Rect(696, 48, 168, 110), *sidebar, Rect(0, 48, 168, 110)),
+            "VQA sidebar blit");
+        Copy_Radar_Movie(0, 48, 168, 110, 696, 0);
+        Compare_Pixels({1193, 661}, 0, false, [](POINT p) -> unsigned {
+            const int x = p.x - 716, y = p.y - 50;
+            if (x < 0 || x >= 8 || y < 0 || y >= 4) return Base;
+            if (x >= 2 && x < 4 && y == 1) return Caption;
+            return x < 4 ? 0xf800 : 0x07e0;
+        });
+    };
+    auto movie = std::unique_ptr<VQHandle>(Movie_Create(path, SidebarSurface, Rect(0, 0, 0, 0),
+        sidebar->Get_Rect(), 0, false));
+    Check(movie && movie->VQA->Has_Movie_Buffer() && movie->Subtitles, "radar VQA open");
+    {
+        VQMovieHandle player(movie.get());
+        player.SetPosition(20, 50);
+        auto& subs = *movie->Subtitles;
+        subs.mSubTitles = new DynamicVectorClass<SubTitle*>;
+        auto* cue = new SubTitle;
+        cue->Set_Display_Time(0);
+        cue->Set_Display_Duration(100);
+        subs.mSubTitles->Add(cue);
+        radarCues = 0;
+        player.InitSubtitles(Radar_Cue);
+        Check(player.AdvanceFrame() && display.radar.vqa == movie.get() && !display.radar.visible
+            && sidebar->Get_Pixel({20, 50}) == Base, "VQA radar native plane");
+        player.Pause(true);
+        publish();
+        display.radar.Release_Device();
+        Check(SUCCEEDED(display.presenter.Initialize(MainWindow, driver)), "replace VQA radar device");
+        publish();
+        Check(radarCues == 1, "device recovery did not replay subtitle notification");
+    }
+    Check(!display.radar.vqa, "VQA radar owner released");
+    display.radar.Release_Device();
+    Check(SUCCEEDED(display.presenter.Initialize(MainWindow, driver)), "closed VQA radar device");
+    publish();
+    Begin_Radar_Movie(false);
+    SidebarSurface = nullptr;
+}
+
 bool sawVqa;
 
 void CALLBACK Inspect_Vqa(HWND window, UINT, UINT_PTR timer, DWORD)
@@ -139,6 +196,7 @@ void Check_Vqa_Playback(Dx11Driver driver)
         Movie_Destroy(movie.get());
         Check(!display.fullscreen.vqa, "close VQA");
         if (!mode) {
+            Check_Vqa_Radar(path, driver);
             auto blocking = std::unique_ptr<VQHandle>(Movie_Create(path, AlternateSurface,
                 Rect(0, 0, 0, 0), dest, 0, true));
             sawVqa = false;

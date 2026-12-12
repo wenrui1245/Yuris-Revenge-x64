@@ -342,6 +342,7 @@ void Register_Vqa_Movie(VQHandle* movie) noexcept
 
 void Unregister_Vqa_Movie(VQHandle* movie) noexcept
 {
+    if (movie && movie == display.radar.vqa) display.radar.Close_Vqa();
     if (!movie || movie != display.fullscreen.vqa) return;
     display.fullscreen = {};
     Request_Cursor_Present();
@@ -408,6 +409,22 @@ bool Try_Upload_Radar_Movie(BinkInfo* movie, int x, int y)
         && display.radar.Upload(*device, *context, movie, {x, y})) return true;
     Clear_Radar_Movie();
     return false;
+}
+
+bool Try_Upload_Radar_Vqa(VQHandle* movie, const VqaPlane& plane, int x, int y)
+{
+    ID3D11Device* device;
+    ID3D11DeviceContext* context;
+    if (display.window && (display.radar.vqa == movie || Gpu_Movie_Enabled())
+        && display.presenter.Get_Device(device, context)
+        && display.radar.Upload_Vqa(*device, *context, movie, plane, {x, y})) return true;
+    Clear_Radar_Movie();
+    return false;
+}
+
+void Discard_Radar_Vqa(VQHandle* movie) noexcept
+{
+    if (movie && movie == display.radar.vqa) Clear_Radar_Movie();
 }
 
 void Discard_Fullscreen_Frame(BinkInfo* movie) noexcept

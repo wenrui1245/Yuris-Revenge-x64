@@ -42,6 +42,9 @@ bool Repaint_Vqa_Frame(VQHandle* movie);
 
 // Sidebar coordinates until the corresponding sidebar copy succeeds.
 bool Try_Upload_Radar_Movie(BinkInfo* movie, int x, int y);
+bool Try_Upload_Radar_Vqa(VQHandle* movie, const VqaPlane& plane, int x, int y);
+bool Get_Radar_Vqa_Plane(VQHandle* movie, VqaPlane& plane);
+void Discard_Radar_Vqa(VQHandle* movie) noexcept;
 void Begin_Radar_Movie(bool playing) noexcept;
 void Cover_Radar_Movie(int x, int y, int width, int height) noexcept;
 void Copy_Radar_Movie(int x, int y, int width, int height, int dx, int dy) noexcept;

@@ -102,7 +102,7 @@ class VQAClass
 		long Cache_VQA(unsigned long bytes_to_cache);
 
 #if defined(YR_X64_DX11)
-		// Buffered fullscreen playback leaves delta history in VQALib.
+		// Buffered movie playback leaves delta history in VQALib.
 		bool Has_Movie_Buffer() const { return !SurfaceLockCallback && (Config.DrawFlags & VQACFGF_BUFFER); }
 		bool Movie_Plane(YR::Display::VqaPlane& plane) const;
 		void Set_Movie_Palette(const void* bytes, long count);

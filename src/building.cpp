@@ -621,7 +621,11 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 			if (Transmit_Message(RADIO_NEED_TO_MOVE, from) == RADIO_ROGER || needs_to_move) {
 				param = (RadioMessageParam)this;
 				if (Class->IsDockUnload || Class->IsWeeder) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					param = (RadioMessageParam)&Map[Docking_Coord(As_Foot(from))];
+#else
 					param = (RadioMessageParam)&Map[Get_Cell() + Cell(3, 1)];
+#endif
 
 					if (Transmit_Message(RADIO_MOVE_HERE, param, from) == RADIO_YEA_NOW_WHAT) {
 						Transmit_Message(RADIO_TETHER, from);
@@ -3864,6 +3868,12 @@ Coord BuildingClass::Center_Coord(void) const
 // FUNCTION: GAMEMD 0x00447B20
 Coord BuildingClass::Docking_Coord(TechnoClass * docker) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->IsDockUnload) {
+		const auto &offset = Class->DockUnloadCell;
+		return Coord(Get_Cell() + Cell(offset.X, offset.Y), PositionCoord.Z);
+	}
+#endif
 	if (Class->IsWeeder) {
 		Cell cell = PositionCell + Cell(2, 1);
 		Coord coord = Coord(cell, 0);

@@ -112,6 +112,12 @@ StartInMultiplayerUnitCost=500
 - 开局清单支持步兵与载具，填 `<none>` 取消额外单位。只用正造价单位，避免预算无法耗尽。启用基地且设置 `WithConst` 时直接放置首个可用建造厂。省略固定单价时按参战方可用类型去重计算均价。
 - 实现依据为本地 3.0p1 的 `sidescountries/defaultside`、`defaultcountry`、`startinmultiplayer`、`customizableparachuteanimations` 与 `superweapons/types/paradrop`。类型名在规则加载时解析。每次投送按清单创建乘员，一次连接整条乘员链，避免逐次清点。开局复用一次收集的各方候选表，显式清单只读所列类型，默认清单需检查类型所属方和科技等级。未设单价时使用临时集合去重，避免跨局维护索引。存读档和移除类型只处理关联清单。
 
+## 矿车、矿场与基地建造数量
+
+- `Harvester.LongScan` 与 `Harvester.ShortScan` 按格设置搜索范围。奴隶使用自身短程值。奴隶矿场可设 `Harvester.ScanCorrection`。矿车的 `Harvester.TooFarDistance` 覆盖预订矿场的最远距离。移动奴隶矿场的 `Harvester.KickDelay` 单位为帧，填 -1 可关闭自动唤醒。省略时使用原全局设置。
+- 在 `artmd.ini` 矿场图像节中填写 `DockUnloadCell=3,1` 和 `DockUnloadFacing=8`。前者是相对矿场原点的格偏移，必须可通行，后者是 0 至 31 的朝向。示例是默认值。
+- 建筑节中 `AIBuildCounts=1,2,3` 和 `AIExtraCounts=0,1,2` 按简单、中等、困难设置基础建造数量与随机额外数量上限。此例困难时规划 3 至 5 座。基础数最低为 1，额外上限最低为 0。只在编制基地队列时记录需要额外建造的项，在首座之后随机插入各副本。复用已有入队路径，无配置时无额外队列扫描。依据 3.0p1 的 `harvesters`、`buildings/refineries`、`buildings/buildcount`。
+
 ## 存档
 
-本批修改涉及建造时间、阵营默认值和国家建筑配置。x64 存档布局更新为 `0x6400000F`。请重新开局。游戏只加载格式和布局版本均与当前程序一致的存档，旧档不做转换。
+本批修改涉及建造时间、阵营默认值和国家建筑配置。x64 存档布局更新为 `0x64000010`。请重新开局。游戏只加载格式和布局版本均与当前程序一致的存档，旧档不做转换。

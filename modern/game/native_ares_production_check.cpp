@@ -632,7 +632,37 @@ static void FactionDefaults(RulesClass &rules)
     owner.Make_Base_Nodes();
     Check(owner.Base.Nodes.Count() == 8 && owner.Base.Nodes[0].Type == yard.HeapID &&
         int(owner.Base.Nodes[7].Type) == -1, "a one-building AI plan accepts the side defense markers");
+    CCINIClass extra;
+    extra.Put_String(yard.Name(), "AIBuildCounts", "1,2,3");
+    extra.Put_String(yard.Name(), "AIExtraCounts", "0,0,0");
+    yard.Read_AI_Counts(extra);
+    owner.Make_Base_Nodes();
+    Check(owner.Base.Nodes.Count() == 10 && owner.Base.Nodes[2].Type == yard.HeapID,
+        "hard base plan includes two more copies of the first structure");
+    Scen->Difficulty = DIFF_EASY;
+    Check(yard.AI_Additional_Buildings(owner) == 0, "easy base plan uses the first count");
+    Scen->Difficulty = DIFF_HARD;
     rules.BuildConst.Clear();
+    CCINIClass art;
+    art.Put_String("IMAGETEST", "DockUnloadCell", "-1, 2");
+    art.Put_Int("IMAGETEST", "DockUnloadFacing", 19);
+    yard.Read_Dock(art, "IMAGETEST");
+    Check(yard.DockUnloadCell.X == -1 && yard.DockUnloadCell.Y == 2 && yard.DockUnloadFacing == 19,
+        "refinery docking uses the image offset and 32-way facing");
+    art.Put_String("IMAGETEST", "DockUnloadCell", "5");
+    art.Put_Int("IMAGETEST", "DockUnloadFacing", 32);
+    yard.Read_Dock(art, "IMAGETEST");
+    Check(yard.DockUnloadCell.X == -1 && yard.DockUnloadFacing == 19, "invalid dock fields preserve previous art");
+    CCINIClass harvest;
+    harvest.Put_Int(tank.Name(), "Harvester.LongScan", 12);
+    harvest.Put_Int(tank.Name(), "Harvester.ShortScan", 2);
+    harvest.Put_Int(tank.Name(), "Harvester.TooFarDistance", 0);
+    harvest.Put_Int(tank.Name(), "Harvester.KickDelay", -1);
+    Check(tank.TechnoTypeClass::Read_INI(harvest) && tank.Harvest.Long(8) == 12 &&
+        tank.Harvest.Short(9) == 2 && tank.Harvest.TooFarDistance == 0 && !tank.Harvest.Due(80, 10, 2),
+        "harvester range overrides preserve zero distance and disable periodic wakeup");
+    Check(crew.Harvest.Due(8, 5, 2) && !crew.Harvest.Due(7, 5, 2) &&
+        !crew.Harvest.Due(10, 5, INT_MAX), "inherited wake interval avoids signed overflow");
     plant.Level = 1;
     plant.IsUnbuildable = false;
     plant.BuildLimit = 1;

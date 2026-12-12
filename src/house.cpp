@@ -6210,6 +6210,19 @@ bool HouseClass::AI_Has_Prerequisites(TechnoTypeClass const * type, DynamicVecto
 	return(true);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+int BuildingTypeClass::AI_Additional_Buildings(HouseClass const &owner) const
+{
+	const unsigned level = static_cast<unsigned>(owner.AI_Difficulty());
+	if (level >= 3) return 0;
+	const int fixed = AIBuildCounts[level] - 1;
+	const int extra = AIExtraCounts[level];
+	// Each structure requires at least one map cell.
+	const int limit = 512 * 512;
+	if (fixed >= limit || extra > limit - fixed) return 0;
+	return fixed + (extra ? Scen->RandomNumber(0, extra) : 0);
+}
+#endif
 // FUNCTION: GAMEMD 0x005054B0
 void HouseClass::Make_Base_Nodes(void)
 {
@@ -6249,12 +6262,26 @@ void HouseClass::Make_Base_Nodes(void)
 	}
 	int buildable_count = buildables.Count();
 	DynamicVectorClass<BuildingTypeClass const *> startingqueue;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	struct Extra { int Position; int Copies; };
+	std::vector<Extra> additions;
+	auto enqueue = [&](BuildingTypeClass const *type) {
+		const int position = startingqueue.Count();
+		if (!startingqueue.Add(type)) return;
+		const int copies = type->AI_Additional_Buildings(*this);
+		if (copies) additions.push_back({position, copies});
+	};
+#endif
 
 	BuildingTypeClass const * conyard = (BuildingTypeClass const *)FirstBuildableFromArray(Rule->BuildConst);
 	for (index = 0; index < buildable_count; index++) {
 		if (conyard == buildables[index]) {
 			isadded[index] = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			enqueue(conyard);
+#else
 			startingqueue.Add(conyard);
+#endif
 			break;
 		}
 	}
@@ -6262,7 +6289,7 @@ void HouseClass::Make_Base_Nodes(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const int yard_count = startingqueue.Count();
 	if (auto *plant = (BuildingTypeClass const *)FirstBuildableFromArray(Rule->BuildPower))
-		startingqueue.Add(plant);
+		enqueue(plant);
 #else
 	startingqueue.Add((BuildingTypeClass const *)FirstBuildableFromArray(Rule->BuildPower));
 #endif
@@ -6322,7 +6349,11 @@ void HouseClass::Make_Base_Nodes(void)
 
 			if (AI_Has_Prerequisites(b, startingqueue, queued)) {
 				isadded[index] = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				enqueue(b);
+#else
 				startingqueue.Add(b);
+#endif
 
 				added = true;
 				unprocessed--;
@@ -6332,7 +6363,11 @@ void HouseClass::Make_Base_Nodes(void)
 		if (!added) {
 			if (plugid != -1) {
 				isadded[plugid] = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				enqueue(buildables[plugid]);
+#else
 				startingqueue.Add(buildables[plugid]);
+#endif
 				unprocessed--;
 			} else {
 				break;
@@ -6340,6 +6375,18 @@ void HouseClass::Make_Base_Nodes(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Back to front keeps earlier positions valid without rescanning the plan.
+	for (auto it = additions.rbegin(); it != additions.rend(); ++it) {
+		const int i = it->Position;
+		auto *type = startingqueue[i];
+		for (int j = 0; j < it->Copies; ++j) {
+			const int last = startingqueue.Count() - 1;
+			const int after = last > i ? Scen->RandomNumber(i, last) : i;
+			if (!startingqueue.Insert_After(after, type)) break;
+		}
+	}
+#endif
 	BuildingTypeClass const * ref = (BuildingTypeClass const *)FirstBuildableFromArray(Rule->BuildRefinery);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	int refcount = Get_First_Ownable(Rule->HarvesterUnit) ? AI_Rule_Value(Rule->AIExtraRefineries)

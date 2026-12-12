@@ -188,6 +188,7 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	BuildTime{-1, -1, -1, -1, -1, -1},
 	ParachuteAnim(nullptr),
+	Harvest{-1, -1, -1, -1, -2},
 #endif
 	MindControlRingOffset(140),
 	Cost(0),
@@ -882,6 +883,11 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		BuildTimeMultiplier = ini.Get_Float(IniName, "BuildTimeMultiplier", BuildTimeMultiplier);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		ParachuteAnim = AresDrop::ReadChute(ini, IniName, ParachuteAnim);
+		Harvest.LongScan = ini.Get_Int(IniName, "Harvester.LongScan", Harvest.LongScan);
+		Harvest.ShortScan = ini.Get_Int(IniName, "Harvester.ShortScan", Harvest.ShortScan);
+		Harvest.ScanCorrection = ini.Get_Int(IniName, "Harvester.ScanCorrection", Harvest.ScanCorrection);
+		Harvest.TooFarDistance = ini.Get_Int(IniName, "Harvester.TooFarDistance", Harvest.TooFarDistance);
+		Harvest.KickDelay = ini.Get_Int(IniName, "Harvester.KickDelay", Harvest.KickDelay);
 		BuildTime.Speed = ini.Get_Float(IniName, "BuildTime.Speed", BuildTime.Speed);
 		BuildTime.Cost = ini.Get_Int(IniName, "BuildTime.Cost", BuildTime.Cost);
 		BuildTime.LowPowerPenalty = ini.Get_Float(IniName, "BuildTime.LowPowerPenalty", BuildTime.LowPowerPenalty);
@@ -1449,6 +1455,11 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(Cost);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(ParachuteAnim ? int(ParachuteAnim->HeapID) : -1);
+	crc(Harvest.LongScan);
+	crc(Harvest.ShortScan);
+	crc(Harvest.ScanCorrection);
+	crc(Harvest.TooFarDistance);
+	crc(Harvest.KickDelay);
 	crc(BuildTime.Speed);
 	crc(BuildTime.Cost);
 	crc(BuildTime.LowPowerPenalty);

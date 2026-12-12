@@ -474,7 +474,11 @@ void UnitClass::AI(void)
 	if (Class->Harvester && !House->Is_Human_Player() && ::Frame - CurrentMissionStartTime > 300 && !Locomotion->Is_Moving()) {
 		BuildingClass * building = Map[Get_Coord()].Cell_Building();
 		if (building != NULL && building->Class->IsRefinery) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Get_Cell() == building->Docking_Coord(this).As_Cell()) {
+#else
 			if (Get_Cell() == building->Get_Cell() + Cell(3, 1)) {
+#endif
 				BuildingClass * cb = Map[Get_Coord()].Cell_Building();
 				if (HasAnyLink()) {
 					Transmit_Message(RADIO_OVER_OUT);
@@ -754,6 +758,20 @@ static inline bool _Has_Room(int maxpass, CargoClass const & cargo, RadioClass *
 }
 
 // FUNCTION: GAMEMD 0x00737430
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static Dir256 Unload_Facing(RadioClass *contact)
+{
+	auto *dock = contact && contact->Fetch_RTTI() == RTTI_BUILDING ? static_cast<BuildingClass *>(contact) : nullptr;
+	return dock && dock->Class->IsDockUnload ? static_cast<Dir256>(dock->Class->DockUnloadFacing * 8) : DIR_E;
+}
+
+static BuildingClass *Unload_Building(UnitClass *unit)
+{
+	auto *contact = unit->FUN_0065AD30(0);
+	if (contact && contact->RTTI == RTTI_BUILDING) return static_cast<BuildingClass *>(contact);
+	return Map[unit->Get_Cell() + AdjacentCell[FACING_W]].Cell_Building();
+}
+#endif
 RadioMessageType UnitClass::Receive_Message(RadioClass * from, RadioMessageType message, RadioMessageParam & param)
 {
 	int maxpass;
@@ -813,8 +831,14 @@ RadioMessageType UnitClass::Receive_Message(RadioClass * from, RadioMessageType 
 
 		case RADIO_BACKUP_NOW:
 			BASECLASS::Receive_Message(from, message, param);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!IsRotating && PrimaryFacing.Current().As_Dir256() != Unload_Facing(from)) {
+				DirType facing(Unload_Facing(from));
+				Locomotion->Do_Turn((DirStruct &)facing);
+#else
 			if (!IsRotating && PrimaryFacing.Current() != DIR_E) {
 				Locomotion->Do_Turn((DirStruct &)DirType(DIR_E));
+#endif
 			} else {
 				if (!Locomotion->Is_Moving()) {
 					TechnoClass * whom = FUN_0065AD30(0);
@@ -2720,8 +2744,15 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 		if (Ready_To_Next_Mission()) Commence();
 		return(1);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const Dir256 unloadFacing = Unload_Facing(FUN_0065AD30(0));
+	if (PrimaryFacing.Current().As_Dir256() != unloadFacing) {
+		DirType facing(unloadFacing);
+		if (!IsRotating) Locomotion->Do_Turn((DirStruct &)facing);
+#else
 	if (PrimaryFacing.Current().As_Dir256() != DIR_E) {
 		if (!IsRotating) Locomotion->Do_Turn((DirStruct &)DirType(DIR_E));
+#endif
 		return(5);
 	}
 	if (!IsDumping) {
@@ -2729,7 +2760,11 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 		Animation.Set_Stage(0);
 		Animation.Set_Rate(1);
 		if (Class->Harvester) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			BuildingClass *building = Unload_Building(this);
+#else
 			BuildingClass * building = Map[AdjacentCell[FACING_W] + PositionCell].Cell_Building();
+#endif
 			if (building != NULL) building->PlayNthAnim(BANIM_PRE_PRODUCTION, building->HealthRatio <= Rule->ConditionYellow, false, 0);
 		}
 		Status = 3;
@@ -2749,7 +2784,11 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 					}
 				}
 			} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				BuildingClass *building = Unload_Building(this);
+#else
 				BuildingClass * building = Map[PositionCell + AdjacentCell[FACING_W]].Cell_Building();
+#endif
 				bool active = false;
 				if (building != NULL && building->Class->IsRefinery) active = building->Anim_Active(BANIM_PRODUCTION);
 				if (active) return(1);
@@ -2767,7 +2806,11 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 			}
 			break;
 		case 3: {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			BuildingClass *building = Unload_Building(this);
+#else
 			BuildingClass * building = Map[PositionCell + AdjacentCell[FACING_W]].Cell_Building();
+#endif
 			if (building == NULL) {
 				if (HasAnyLink()) Transmit_Message(RADIO_OVER_OUT);
 				QueueMission(MISSION_HARVEST, true);
@@ -2868,7 +2911,11 @@ int UnitClass::Do_MISSION_HARVEST(void)
 				IsHarvesting = false;
 				bool ok;
 				if (Class->Weeder) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					ok = Goto_Weed(Class->Harvest.Long(Rule->TiberiumLongScan / CELL_LEPTON_W));
+#else
 					ok = Goto_Weed(Rule->TiberiumLongScan / CELL_LEPTON_W);
+#endif
 				} else {
 					IPersistPtr persist(Locomotion);
 					CLSID clsid;
@@ -2876,7 +2923,11 @@ int UnitClass::Do_MISSION_HARVEST(void)
 					if (clsid == CLSID_TeleportLocomotion && NavCom != NULL) {
 						Assign_Destination(NULL, true);
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					ok = Goto_Tiberium(Class->Harvest.Long(Rule->TiberiumLongScan / CELL_LEPTON_W), hastarget);
+#else
 					ok = Goto_Tiberium(Rule->TiberiumLongScan / CELL_LEPTON_W, hastarget);
+#endif
 				}
 				if (ok) {
 					IsHarvesting = true;
@@ -2917,9 +2968,17 @@ int UnitClass::Do_MISSION_HARVEST(void)
 					Status = FINDHOME;
 					Cell cell;
 					if (Class->Harvester) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						cell = ScanForTiberium(Class->Harvest.Short(Rule->TiberiumShortScan / CELL_LEPTON_W), false);
+#else
 						cell = ScanForTiberium(Rule->TiberiumShortScan / CELL_LEPTON_W, false);
+#endif
 					} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						cell = Search_For_Weed(Class->Harvest.Short(Rule->TiberiumShortScan / CELL_LEPTON_W));
+#else
 						cell = Search_For_Weed(Rule->TiberiumShortScan / CELL_LEPTON_W);
+#endif
 					}
 					if (cell != CELL_NONE) {
 						Assign_Archive_Target(&Map[cell]);
@@ -2930,9 +2989,17 @@ int UnitClass::Do_MISSION_HARVEST(void)
 				}
 				bool ok;
 				if (Class->Harvester) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					ok = Goto_Tiberium(Class->Harvest.Short(Rule->TiberiumShortScan / CELL_LEPTON_W), false);
+#else
 					ok = Goto_Tiberium(Rule->TiberiumShortScan / CELL_LEPTON_W, false);
+#endif
 				} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					ok = Goto_Weed(Class->Harvest.Short(Rule->TiberiumShortScan / CELL_LEPTON_W));
+#else
 					ok = Goto_Weed(Rule->TiberiumShortScan / CELL_LEPTON_W);
+#endif
 				}
 				if (!ok && NavCom == NULL) {
 					Assign_Archive_Target(NULL);
@@ -2952,11 +3019,17 @@ int UnitClass::Do_MISSION_HARVEST(void)
 			if (NavCom == NULL) {
 				BuildingClass * nearest = TryNearestDockBuilding((TypeList<BuildingTypeClass *> *)&Class->Dock, 0, 0);
 				bool close;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const int range = Class->Harvest.TooFarDistance >= 0 ? Class->Harvest.TooFarDistance :
+					(teleporter ? Rule->ChronoHarvTooFarDistance : Rule->HarvesterTooFarDistance);
+				close = nearest && Distance_To(nearest) <= static_cast<long long>(range) * CELL_LEPTON_W;
+#else
 				if (!teleporter) {
 					close = nearest != NULL && Distance_To(nearest) <= Rule->HarvesterTooFarDistance * CELL_LEPTON_W;
 				} else {
 					close = nearest != NULL && Distance_To(nearest) <= Rule->ChronoHarvTooFarDistance * CELL_LEPTON_W;
 				}
+#endif
 
 				// A refinery in range that answers takes over the docking.
 				if (close && Transmit_Message(RADIO_HELLO, nearest) == RADIO_ROGER) {
@@ -3580,7 +3653,11 @@ ActionType UnitClass::What_Action(Cell const & cell, bool check_fog, bool disall
 // FUNCTION: GAMEMD 0x00740810
 int UnitClass::Do_MISSION_GUARD(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (SlaveManager && Class->Harvest.Due(Frame, CurrentMissionStartTime, Rule->SlaveMinerKickFrameDelay) && SlaveManager->ShouldWakeUpNow()) {
+#else
 	if (SlaveManager != NULL && Rule->SlaveMinerKickFrameDelay + CurrentMissionStartTime < Frame && SlaveManager->ShouldWakeUpNow()) {
+#endif
 		SlaveManager->FUN_006B0CC0();
 		return(Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2));
 	}
@@ -4064,7 +4141,11 @@ void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 	BuildingClass * b = As_Building(target);
 
 	if (Get_Mission() == MISSION_UNLOAD || MissionQueue == MISSION_UNLOAD) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		BuildingClass *dock = Unload_Building(this);
+#else
 		BuildingClass * dock = Map[Get_Cell() + AdjacentCell[FACING_W]].Cell_Building();
+#endif
 		if (dock != NULL && Class->Harvester && dock->Anim_Active(BANIM_SPECIAL_ONE)) {
 			dock->End_Anim(BANIM_SPECIAL_ONE);
 		}
@@ -4694,7 +4775,11 @@ bool UnitClass::Limbo(void)
 // FUNCTION: GAMEMD 0x00744100
 int UnitClass::Do_MISSION_GUARD_AREA(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (SlaveManager && Class->Harvest.Due(Frame, CurrentMissionStartTime, Rule->SlaveMinerKickFrameDelay) && SlaveManager->ShouldWakeUpNow()) {
+#else
 	if (SlaveManager != NULL && Rule->SlaveMinerKickFrameDelay + CurrentMissionStartTime < Frame && SlaveManager->ShouldWakeUpNow()) {
+#endif
 		SlaveManager->FUN_006B0CC0();
 		return(Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2));
 	}

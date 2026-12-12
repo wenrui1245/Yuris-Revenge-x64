@@ -292,6 +292,10 @@ BuildingTypeClass::BuildingTypeClass(char const * ininame) :
 	DoubleThick(false),
 	IsFlat(false),
 	IsDockUnload(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	DockUnloadCell(3, 1), DockUnloadFacing(8),
+	AIBuildCounts{1, 1, 1}, AIExtraCounts{0, 0, 0},
+#endif
 	IsRecoilless(false),
 	IsHasStupidGuardMode(true),
 	IsBridgeRepairHut(false),
@@ -1177,6 +1181,9 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 		InfantryAbsorb = ini.Get_Bool(IniName, "InfantryAbsorb", InfantryAbsorb);
 		SecretLab = ini.Get_Bool(IniName, "SecretLab", SecretLab);
 		IsDockUnload = ini.Get_Bool(IniName, "DockUnload", IsDockUnload);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Read_AI_Counts(ini);
+#endif
 		IsGate = ini.Get_Bool(IniName, "Gate", IsGate);
 		IsSAM = ini.Get_Bool(IniName, "SAM", IsSAM);
 		IsConstructionYard = ini.Get_Bool(IniName, "ConstructionYard", IsConstructionYard);
@@ -1298,6 +1305,9 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 			AddOccupy[index] = ArtINI.Get_Point(GraphicName, key, Point2D(0xFFFF, 0xFFFF));
 		}
 		QueueingCell = ArtINI.Get_Point(GraphicName, "QueueingCell", Point2D(0, 0));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Read_Dock(ArtINI, GraphicName);
+#endif
 		OccupyList = OccupyLists[Size];
 		ExitList = ExitLists[Size];
 		ArtINI.Get_String(GraphicName, "Buildup", "", key, 16);
@@ -1504,6 +1514,12 @@ void BuildingTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(SecretLab);
 	crc(IsFlat);
 	crc(IsDockUnload);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(DockUnloadCell.X);
+	crc(DockUnloadCell.Y);
+	crc(DockUnloadFacing);
+	for (int i = 0; i < 3; ++i) { crc(AIBuildCounts[i]); crc(AIExtraCounts[i]); }
+#endif
 	crc(IsRecoilless);
 	crc(IsBridgeRepairHut);
 	crc(IsGate);
@@ -1993,3 +2009,31 @@ void const * BuildingTypeClass::BuildingZShape;
 void const * BuildingTypeClass::PowerOffShapes;
 
 void const * BuildingTypeClass::WrenchShapes;
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void BuildingTypeClass::Read_Dock(CCINIClass const &ini, char const *image)
+{
+	char value[64];
+	int x, y;
+	if (ini.Get_String(image, "DockUnloadCell", "", value, sizeof(value)) &&
+		sscanf(value, "%d , %d", &x, &y) == 2 && x > -512 && x < 512 && y > -512 && y < 512)
+		DockUnloadCell = Point2D(x, y);
+	const int facing = ini.Get_Int(image, "DockUnloadFacing", DockUnloadFacing);
+	if (facing >= 0 && facing < 32) DockUnloadFacing = facing;
+}
+
+void BuildingTypeClass::Read_AI_Counts(CCINIClass const &ini)
+{
+	auto read = [&](char const *key, int (&values)[3], int minimum) {
+		if (!ini.Is_Present(IniName, key)) return;
+		auto list = ini.Get_IntList(IniName, key, TypeList<int>());
+		if (!list.Count()) return;
+		for (int i = 0; i < 3; ++i) {
+			const int value = list[i < list.Count() ? i : list.Count() - 1];
+			values[i] = value < minimum ? minimum : value;
+		}
+	};
+	read("AIBuildCounts", AIBuildCounts, 1);
+	read("AIExtraCounts", AIExtraCounts, 0);
+}
+#endif

@@ -219,6 +219,16 @@ class TechnoTypeClass : public ObjectTypeClass
 			int Cost;
 		} BuildTime;
 		AnimTypeClass const *ParachuteAnim;
+		struct HarvestSettings {
+			int LongScan, ShortScan, ScanCorrection, TooFarDistance, KickDelay;
+			int Long(int fallback) const { return LongScan >= 0 ? LongScan : fallback; }
+			int Short(int fallback) const { return ShortScan >= 0 ? ShortScan : fallback; }
+			int Correction(int fallback) const { return ScanCorrection >= 0 ? ScanCorrection : fallback; }
+			bool Due(int now, int then, int fallback) const {
+				const int delay = KickDelay < -1 ? fallback : KickDelay;
+				return delay >= 0 && static_cast<long long>(now) - then > delay;
+			}
+		} Harvest;
 		void Detach(AbstractClass const *target, bool all = true) override;
 		int Build_Time_For(HouseClass const &owner) const;
 #endif

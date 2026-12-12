@@ -14,6 +14,10 @@ struct FrameDamage {
     std::uint64_t edges = 0;
     std::uint64_t second = 0;
     static constexpr FrameDamage Full() { return {UINT64_MAX}; }
+    // A completed menu copy can have no pixel changes and still supersede
+    // a loading page. Keep this distinct from a cursor-only paint.
+    static constexpr FrameDamage Unchanged_Copy() { return {0, UINT64_MAX}; }
+    constexpr bool Has_Update() const { return edges || second; }
     static constexpr FrameDamage Region(RECT r)
     {
         if (r.left < 0 || r.top < 0 || r.right <= r.left || r.bottom <= r.top ||
@@ -28,10 +32,11 @@ struct FrameDamage {
     }
     constexpr RECT Area() const
     {
-        return second ? Bounds(First(), FrameDamage{second}.First()) : First();
+        return edges && second ? Bounds(First(), FrameDamage{second}.First()) : First();
     }
     constexpr FrameDamage With(FrameDamage update) const
     {
+        if (!update.Has_Update()) return *this;
         if (!edges || update.edges == UINT64_MAX) return update;
         if (!update.edges || edges == UINT64_MAX) return *this;
         auto merged = Append(update.First());

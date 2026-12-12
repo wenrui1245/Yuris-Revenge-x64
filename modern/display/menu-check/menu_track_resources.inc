@@ -903,6 +903,47 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
         ComparePixels(device, context, frame, layer, size, {871, 631}, settings, clear, 0,
             [&](POINT p) { return result[p.y * stride + p.x]; });
         visible->Unlock();
+        // Owner draw may request another whole-dialog copy even when only
+        // a control changed. Use the original campaign art as the reference.
+        const auto fullCopy = [&] {
+            const auto dirty = Copy_Menu_Frame(*visible, *screen, true, area, area);
+            Check(!screen->Is_Locked() && !visible->Is_Locked(), "full copy lock balance");
+            return upload(dirty);
+        };
+        const auto verify = [&](bool overlay) {
+            const auto* ref = static_cast<const std::uint16_t*>(screen->Lock());
+            Check(ref != nullptr, "lock full menu reference");
+            constexpr RECT exposed[2]{};
+            ComparePixels(device, context, frame, layer, size, size, settings, exposed, overlay ? MenuPaintDrawn : 0,
+                [&](POINT p) { return overlay && Contains(control, p) ? 0x1234 : ref[p.y * stride + p.x]; });
+            Check(screen->Unlock(), "release full menu reference");
+        };
+        fullCopy();
+        verify(false);
+        Check(!fullCopy(), "unchanged menu image uploaded");
+        Check(layer.Set_Paint(context, settings, volume, paint), "cover menu change");
+        auto* edit = static_cast<std::uint16_t*>(screen->Lock());
+        Check(edit != nullptr, "lock menu edit");
+        edit[strip.Y * stride + strip.X] ^= 1;
+        Check(screen->Unlock() && fullCopy() == 1, "one changed menu pixel");
+        verify(true);
+        Check(layer.Remove(volume) && !fullCopy(), "reveal updated pixel without upload");
+        verify(false);
+        edit = static_cast<std::uint16_t*>(screen->Lock());
+        Check(edit != nullptr, "lock menu corners");
+        edit[0] ^= 0x8000;
+        edit[size.cy * stride - 1] ^= 1;
+        Check(screen->Unlock() && fullCopy() == 2, "two distant changes in a single menu copy");
+        verify(false);
+        Check(screen->Fill(0), "blank menu");
+        fullCopy();
+        verify(false);
+        Check(!fullCopy(), "unchanged blank menu uploaded");
+        frame.Invalidate_Base();
+        Check(fullCopy() == unsigned(area.Size()), "rebuild despite unchanged copy");
+        verify(false);
+        std::printf("PASS menu %ld x %ld, full-copy pixels repeated 0, covered 1, reveal 0, corners 2, "
+            "blank repeat 0, rebuild %d\n", size.cx, size.cy, area.Size());
         const Rect missing(size.cx, size.cy, 1, 1);
         Check(Copy_Menu_Frame(*visible, *screen, true, strip, strip, &missing, &missing).edges == UINT64_MAX
             && Copy_Menu_Frame(*visible, *screen, true, Rect(0, 0, 1, 1), Rect(0, 0, 2, 2)).edges == UINT64_MAX
@@ -913,8 +954,29 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
         PendingFrameDamage pending;
         pending.Add(clipped.Area());
         Check(pending.Take().edges == UINT64_MAX, "pending full update survives a clipped copy");
+        pending.Merge(FrameDamage::Unchanged_Copy());
+        const auto same = pending.Take();
+        Check(same.Has_Update() && !same.edges && !pending.Take().Has_Update(), "repeat retires page, not pixels");
+        pending.Merge(clipped);
+        pending.Merge(same);
+        Check(pending.Take().edges == clipped.edges, "repeat preserves a pending local update");
+        pending.Invalidate();
+        pending.Merge(same);
+        Check(pending.Take().edges == UINT64_MAX, "repeat preserves unknown damage");
         Free_Interface_Rects();
     }
+    // Odd pitch in pixels, an unaligned second row and the last scalar word.
+    const Rect odd(0, 0, 35, 7);
+    std::unique_ptr<DSurface> a(DSurface::Create_Memory_Surface(35, 7)), b(DSurface::Create_Memory_Surface(35, 7));
+    Check(a && b && a->Fill_Rect(Rect(15, 1, 20, 1), 0xabcd), "odd menu surface");
+    const auto tail = Copy_Menu_Frame(*b, *a, true, odd, odd);
+    Check(tail.edges == FrameDamage::Region({15, 1, 35, 2}).edges && !tail.second
+        && !Copy_Menu_Frame(*b, *a, true, odd, odd).edges, "SIMD and scalar tail");
+    Check(a->Fill_Rect(Rect(34, 6, 1, 1), 0xffff)
+        && Copy_Menu_Frame(*b, *a, true, odd, odd).edges == FrameDamage::Region({34, 6, 35, 7}).edges,
+        "final scalar pixel");
+    Check(b->Lock() && Copy_Menu_Frame(*b, *a, true, odd, odd).edges == UINT64_MAX && b->Unlock(),
+        "nested full copy retains unknown damage");
     FUN_0072EF60();
     FUN_0072F140();
     DAT_00B0FBE0 = false;

@@ -3,9 +3,72 @@
 
 #include "display/frame_damage.h"
 #include "display/game_display.h"
+#include "display/gpu_surface_trace.h"
 #include "dsurface.h"
 
+#include <bit>
+#include <cstring>
+#include <emmintrin.h>
+#include <typeinfo>
+
 namespace YR::Display {
+
+// Both memory surfaces own their packed RGB565 storage. Fold damage into
+// the required opaque copy: reuse source loads, omit equal blocks
+// and keep only the changed span of each row. No comparison pass or shadow.
+inline FrameDamage Copy_Menu_Base(Surface& target, const Surface& source, Rect dest, Rect src)
+{
+    bool overlap{};
+    void *output{}, *input{};
+    if (!XSurface::Prep_For_Blit(target, dest, source, src, overlap, output, input)) return FrameDamage::Full();
+    auto* out = static_cast<std::uint16_t*>(output);
+    const auto* in = static_cast<const std::uint16_t*>(input);
+    FrameDamage damage{};
+    RECT band{};
+    for (int y = 0; y < dest.Height; ++y) {
+        int left = dest.Width, right = 0, x = 0;
+        // Both extremes changed: no comparison can narrow this row.
+        if (out[0] != in[0] && out[dest.Width - 1] != in[dest.Width - 1]) {
+            std::memcpy(out, in, dest.Width * sizeof(*out));
+            left = 0;
+            right = x = dest.Width;
+        }
+        for (; x <= dest.Width - 16; x += 16) {
+            const auto* from = reinterpret_cast<const __m128i*>(in + x);
+            auto* to = reinterpret_cast<__m128i*>(out + x);
+            const auto a = _mm_loadu_si128(from), b = _mm_loadu_si128(from + 1);
+            const auto equal = _mm_packs_epi16(_mm_cmpeq_epi16(a, _mm_loadu_si128(to)),
+                _mm_cmpeq_epi16(b, _mm_loadu_si128(to + 1)));
+            const unsigned changed = unsigned(_mm_movemask_epi8(equal)) ^ 0xffffu;
+            if (!changed) continue;
+            _mm_storeu_si128(to, a);
+            _mm_storeu_si128(to + 1, b);
+            if (!right) left = x + std::countr_zero(changed);
+            right = x + int(std::bit_width(changed));
+        }
+        for (; x < dest.Width; ++x) {
+            const auto pixel = in[x];
+            if (out[x] == pixel) continue;
+            out[x] = pixel;
+            if (!right) left = x;
+            right = x + 1;
+        }
+        if (right) {
+            if (band.bottom == y && band.left == left && band.right == right) {
+                ++band.bottom;
+            } else {
+                if (band.right) damage = damage.With(FrameDamage::Region(band));
+                band = {left, y, right, y + 1};
+            }
+        }
+        out += dest.Width;
+        in += dest.Width;
+    }
+    if (surfaceWork) surfaceWork->blit.Add(dest.Width, dest.Height);
+    const bool released = target.Unlock();
+    if (!source.Unlock() || !released) return FrameDamage::Full();
+    return band.right ? damage.With(FrameDamage::Region(band)) : damage;
+}
 
 // Only these one or two opaque copies write the visible surface between the
 // outer locks. Nested Bit_Blit unlocks cannot report their individual damage.
@@ -17,6 +80,9 @@ inline FrameDamage Copy_Menu_Frame(Surface& target, const Surface& source, bool 
     const bool bounded = visible && &target != &source && !target.Is_Locked()
         && !target.Is_Direct_Draw() && !source.Is_Direct_Draw()
         && target.Bytes_Per_Pixel() == 2 && source.Bytes_Per_Pixel() == 2;
+    const bool whole = bounded && !panelTo && !panelFrom && !source.Is_Locked()
+        && to == from && to == target.Get_Rect() && from == source.Get_Rect()
+        && typeid(target) == typeid(DSurface) && typeid(source) == typeid(DSurface);
     const bool output = target.Lock() != nullptr;
     const bool input = source.Lock() != nullptr;
     const auto copy = [&](Rect dest, Rect src) {
@@ -27,7 +93,7 @@ inline FrameDamage Copy_Menu_Frame(Surface& target, const Surface& source, bool 
         if (!XSurface::Clip_Software_Copy(dest, d, d, src, s, s)) return FrameDamage::Full();
         return FrameDamage::Region({dest.X, dest.Y, dest.X + dest.Width, dest.Y + dest.Height});
     };
-    auto damage = copy(to, from);
+    auto damage = whole && output && input ? Copy_Menu_Base(target, source, to, from) : copy(to, from);
     if (panelTo && panelFrom) damage = damage.With(copy(*panelTo, *panelFrom));
     if (input && !source.Unlock()) damage = FrameDamage::Full();
     if (output && damage.edges != FrameDamage::Full().edges) {

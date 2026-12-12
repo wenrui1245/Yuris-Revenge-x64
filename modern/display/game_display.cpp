@@ -166,11 +166,16 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
             Rgb565FrameView rgb565{frame.pixels, static_cast<std::uint32_t>(frame.width),
                 static_cast<std::uint32_t>(frame.height), frame.pitch};
             logical = {frame.width, frame.height};
-            const auto damage = baseDirty.Take();
-            const bool changed = damage.edges != 0;
+            auto damage = baseDirty.Take();
+            const bool changed = damage.Has_Update();
             // The blocking player only invalidates the window. Keep its unchanged
             // RGB565 backdrop on the device between YUV uploads and resizes.
-            if (changed) gamePage.visible = false;
+            if (changed && gamePage.visible) {
+                // Show_Game_Page retired previous damage even if the page
+                // was replaced before its first draw invalidated the base.
+                gamePage.visible = false;
+                damage = FrameDamage::Full();
+            }
             const bool page = gamePage.visible && !screen.owner && !screen.vqa
                 && gamePage.size.cx == logical.cx && gamePage.size.cy == logical.cy;
             if (page) {
@@ -903,7 +908,7 @@ void Request_Game_Present(RECT area) noexcept
 
 void Request_Menu_Present(FrameDamage damage) noexcept
 {
-    baseDirty.Merge(damage);
+    baseDirty.Merge(damage.edges ? damage : FrameDamage::Unchanged_Copy());
     Request_Cursor_Present();
 }
 

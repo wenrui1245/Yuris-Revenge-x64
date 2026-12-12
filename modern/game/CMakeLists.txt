@@ -28,6 +28,7 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     gpu_sprite_batch.cpp
     endgame_shp.cpp
     shroud.cpp
+    window_pixels.manifest
     "${PROJECT_SOURCE_DIR}/src/resources/gamemd.rc")
 set_target_properties(yr_game_x64 PROPERTIES OUTPUT_NAME gamemd_x64)
 set(YR_GAME_DATA_DIR "" CACHE PATH "Installed Yuri's Revenge game data for Visual Studio debugging")

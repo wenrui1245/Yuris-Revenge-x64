@@ -235,6 +235,7 @@ if(BUILD_TESTING)
             target_link_libraries(yr_${check}_check PRIVATE yr_modern_core user32)
             add_test(NAME yr_${check}_check COMMAND yr_${check}_check)
         endforeach()
+        target_sources(yr_window_data_check PRIVATE modern/game/window_pixels.manifest)
     endif()
 
     add_executable(yr_modern_check modern/core_check.cpp)

@@ -98,9 +98,13 @@ HWND WS_Create_Dialog(HINSTANCE instance, int id, HWND parent, DLGPROC proc, BOO
 
 	Add_Modeless_Dialog(window);
 
+#if defined(YR_X64_DX11)
+	Resize_Dialogs(window);
+#else
 	EnumChildWindows(window, Resize_Dialog, TRUE);
 
 	Resize_Dialog(window, 0);
+#endif
 
 	slot->handle = window;
 	slot->id = id;
@@ -305,16 +309,40 @@ BOOL Get_Dialog_Resolution(unsigned short template_id, BOOL (__stdcall *dialog_p
 	return(1);
 }
 
+#if defined(YR_X64_DX11)
+struct DialogScale {
+	HWND dialog;
+	RECT units;
+};
+#endif
+
 // FUNCTION: GAMEMD 0x00775BA0
 void Resize_Dialogs(HWND window)
 {
+#if defined(YR_X64_DX11)
+	// Owner-drawn controls are positioned once in game pixels. Measure the
+	// IDD_TEMPLATE reference units using this dialog's font on this monitor.
+	DialogScale scale{window, {0, 0, 200, 100}};
+	if (!MapDialogRect(window, &scale.units) || scale.units.right <= 0 || scale.units.bottom <= 0) return;
+	SetDialogDpiChangeBehavior(window, DDC_DISABLE_ALL, DDC_DISABLE_ALL);
+	EnumChildWindows(window, Resize_Dialog, reinterpret_cast<LPARAM>(&scale));
+	Resize_Dialog(window, reinterpret_cast<LPARAM>(&scale));
+#else
 	EnumChildWindows(window, Resize_Dialog, 1);
 	Resize_Dialog(window, 0);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00775BC0
 BOOL CALLBACK Resize_Dialog(HWND window, LPARAM lParam)
 {
+#if defined(YR_X64_DX11)
+	const auto& scale = *reinterpret_cast<const DialogScale *>(lParam);
+	const LONG w = scale.units.right;
+	const LONG wheight = scale.units.bottom;
+	constexpr int resize_dialog_scale_x = 300;
+	constexpr int resize_dialog_scale_y = 163;
+#else
 	static int resize_dialog_width;
 	static int resize_dialog_height;
 	static int resize_dialog_scale_x = 300;
@@ -322,6 +350,7 @@ BOOL CALLBACK Resize_Dialog(HWND window, LPARAM lParam)
 
 	LONG w;
 	LONG wheight;
+#endif
 	RECT rcl;
 	RECT wrcl;
 
@@ -333,7 +362,11 @@ BOOL CALLBACK Resize_Dialog(HWND window, LPARAM lParam)
 		ComboBox_GetDroppedControlRect(window, &rcl);
 	}
 
+#if defined(YR_X64_DX11)
+	if (window != scale.dialog) {
+#else
 	if (lParam) {
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		HWND win = reinterpret_cast<HWND>(GetWindowLongPtr(window, GWLP_HWNDPARENT));
 #else
@@ -346,6 +379,7 @@ BOOL CALLBACK Resize_Dialog(HWND window, LPARAM lParam)
 		rcl.bottom -= wrcl.top;
 	}
 
+#if !defined(YR_X64_DX11)
 	if (resize_dialog_width == 0) {
 		HWND win = CreateDialogParam(ProgramInstance, (LPCSTR)198, NULL, Resize_Dialog_Proc, NULL);
 		GetClientRect(win, &wrcl);
@@ -358,6 +392,7 @@ BOOL CALLBACK Resize_Dialog(HWND window, LPARAM lParam)
 		w = resize_dialog_width;
 		wheight = resize_dialog_height;
 	}
+#endif
 
 	int width = resize_dialog_scale_x * (rcl.right - rcl.left + 1) / w;
 	int height = resize_dialog_scale_y * (rcl.bottom - rcl.top + 1) / wheight;

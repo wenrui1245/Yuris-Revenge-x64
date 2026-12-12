@@ -24,13 +24,38 @@ inline bool Restore_Window_Proc(HWND window, WNDPROC replacement, WNDPROC origin
     return current == replacement && Write_Pointer(window, GWLP_WNDPROC, original) != 0;
 }
 
+#if defined(_WIN64)
+inline bool Adjust_Frame(HWND window, UINT dpi, RECT& bounds)
+{
+    return dpi && AdjustWindowRectExForDpi(&bounds, GetWindowLongW(window, GWL_STYLE),
+        GetMenu(window) != nullptr, GetWindowLongW(window, GWL_EXSTYLE), dpi);
+}
+
+// WM_GETDPISCALEDSIZE includes any pending user resize. Only the non-client
+// frame changes with monitor DPI. Game pixels keep their physical dimensions.
+inline bool Scale_Window_Frame(HWND window, UINT dpi, SIZE& pending)
+{
+    RECT oldFrame{}, newFrame{};
+    if (!Adjust_Frame(window, GetDpiForWindow(window), oldFrame)
+        || !Adjust_Frame(window, dpi, newFrame)) return false;
+
+    pending.cx += (newFrame.right - newFrame.left) - (oldFrame.right - oldFrame.left);
+    pending.cy += (newFrame.bottom - newFrame.top) - (oldFrame.bottom - oldFrame.top);
+    return true;
+}
+#endif
+
 inline bool Resize_Centered(HWND window, int clientWidth, int clientHeight)
 {
     RECT bounds{0, 0, clientWidth, clientHeight};
+#if defined(_WIN64)
+    if (!Adjust_Frame(window, GetDpiForWindow(window), bounds)) return false;
+#else
     if (!AdjustWindowRectEx(&bounds, GetWindowLongW(window, GWL_STYLE),
         GetMenu(window) != nullptr, GetWindowLongW(window, GWL_EXSTYLE))) {
         return false;
     }
+#endif
 
     const LONG width = bounds.right - bounds.left;
     const LONG height = bounds.bottom - bounds.top;

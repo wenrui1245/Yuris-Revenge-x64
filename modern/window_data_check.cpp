@@ -69,6 +69,45 @@ public:
     int* address = nullptr;
 };
 
+#if defined(_WIN64)
+void Check_Pixel_Size(HINSTANCE instance, DWORD style)
+{
+    Window window(style, nullptr, instance);
+    const HWND hwnd = window.handle;
+    Require(AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(hwnd),
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2), "embed the same per-monitor manifest as the game");
+
+    const SIZE sizes[] = {{800, 600}, {1920, 1080}, {973, 621}};
+    for (const SIZE size : sizes) {
+        RECT outer{0, 0, size.cx, size.cy};
+        const auto flags = GetWindowLongW(hwnd, GWL_STYLE);
+        const auto extended = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        Require(AdjustWindowRectExForDpi(&outer, flags, FALSE, extended, GetDpiForWindow(hwnd)),
+            "compute pending size including current decorations");
+        const SIZE pending{outer.right - outer.left, outer.bottom - outer.top};
+
+        // Exercise a pending resize independent of the current window size.
+        const UINT scales[] = {96, 120, 144, 192};
+        for (const UINT dpi : scales) {
+            SIZE scaled = pending;
+            RECT expected{0, 0, size.cx, size.cy};
+            Require(AdjustWindowRectExForDpi(&expected, flags, FALSE, extended, dpi)
+                && WindowData::Scale_Window_Frame(hwnd, dpi, scaled)
+                && scaled.cx == expected.right - expected.left && scaled.cy == expected.bottom - expected.top,
+                "DPI changes preserve the pending game area, including manual resizes");
+        }
+
+        // A small desktop may cap a framed 1080p window at its maximum track size.
+        if (pending.cx > GetSystemMetrics(SM_CXMAXTRACK) || pending.cy > GetSystemMetrics(SM_CYMAXTRACK))
+            continue;
+        RECT client{};
+        Require(WindowData::Resize_Centered(hwnd, size.cx, size.cy)
+            && GetClientRect(hwnd, &client) && client.right == size.cx && client.bottom == size.cy,
+            "the requested client size is in physical pixels");
+    }
+}
+#endif
+
 void Check_Windows(HINSTANCE instance)
 {
     Test_Pointer marker;
@@ -115,6 +154,10 @@ int main()
     try {
         Require(RegisterClass(&windowClass) != 0, "register the hidden test window class");
         Check_Windows(windowClass.hInstance);
+#if defined(_WIN64)
+        Check_Pixel_Size(windowClass.hInstance, WS_SYSMENU | WS_CAPTION | WS_MINIMIZEBOX | WS_THICKFRAME | WS_CLIPCHILDREN);
+        Check_Pixel_Size(windowClass.hInstance, WS_POPUP | WS_CLIPCHILDREN);
+#endif
         Require(UnregisterClass(windowClass.lpszClassName, windowClass.hInstance) != 0,
             "destroy all test windows");
     } catch (const std::exception& error) {

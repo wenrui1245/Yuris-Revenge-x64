@@ -271,6 +271,22 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			return(0);
 
 #if defined(YR_X64_DX11)
+		case WM_GETDPISCALEDSIZE:
+			if (hwnd == MainWindow && lParam && !IsIconic(hwnd) && !IsZoomed(hwnd)) {
+				return WindowData::Scale_Window_Frame(hwnd, static_cast<UINT>(wParam),
+					*reinterpret_cast<SIZE *>(lParam));
+			}
+			break;
+
+		case WM_DPICHANGED:
+			if (hwnd == MainWindow && lParam && !IsIconic(hwnd) && !IsZoomed(hwnd)) {
+				const auto& bounds = *reinterpret_cast<const RECT *>(lParam);
+				SetWindowPos(hwnd, nullptr, bounds.left, bounds.top, bounds.right - bounds.left,
+					bounds.bottom - bounds.top, SWP_NOACTIVATE | SWP_NOZORDER);
+				return 0;
+			}
+			break;
+
 		case WM_TIMER:
 			if (YR::Display::Handle_Game_Present_Timer(hwnd, wParam)) return 0;
 			break;

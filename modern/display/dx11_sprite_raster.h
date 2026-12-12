@@ -152,6 +152,13 @@ struct NativeSceneChanges {
     ScenePlaneScroll scroll{}; // Apply before damage only on an exact revision match.
 };
 
+// A nonzero id identifies one append-only background stream. The counts
+// exclude transient foreground and HUD data appended after the tile copy.
+struct TerrainStreamPrefix {
+    std::uint64_t id{};
+    unsigned rows{}, words{}, tables{};
+};
+
 // A deferred alpha plane can rebuild its view on the actual rendering device.
 // The view must cover the entire scene, in logical pixel order (no ring offset).
 struct NativeAlphaSource {
@@ -177,6 +184,7 @@ struct NativeScenePlanes {
     // Candidate for a uniform RGB565 fill on a full upload. The borrowed
     // pixels are authoritative, including writes made after publication.
     ScenePlaneRect world{};
+    TerrainStreamPrefix terrain{};
 };
 
 struct ChronoView {

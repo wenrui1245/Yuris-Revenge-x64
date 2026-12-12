@@ -174,6 +174,7 @@ struct PublishedScene {
     unsigned height = 0;
     bool uploaded = false;
     NativeSceneChanges changes{};
+    TerrainStreamPrefix prefix{};
     ScenePlanePatches colorPatches;
     ScenePlanePatches depthPatches;
     ScenePlanePatches alphaPatches;
@@ -1409,9 +1410,19 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         }
     }
 
-    published.rows = batch.rows;
-    published.bytes = batch.bytes;
-    published.tables = batch.tables;
+    const auto prefix = batch.terrain.Prefix();
+    const auto prior = retained && prefix.id && prefix.id == published.prefix.id ?
+        published.prefix : TerrainStreamPrefix{};
+    // Once foreground rows have been removed, the background is append-only.
+    // Keep the complete published copy for software replay and device loss.
+    const auto snapshot = [](auto& out, const auto& in, unsigned keep) {
+        out.resize(keep);
+        out.insert(out.end(), in.begin() + keep, in.end());
+    };
+    snapshot(published.rows, batch.rows, prior.rows);
+    snapshot(published.bytes, batch.bytes, prior.words);
+    snapshot(published.tables, batch.tables, prior.tables);
+    published.prefix = prefix;
     for (const auto& pending : batch.pending) {
         const Rect bounds = Bounds_On(pending, source);
         if (!Contains(sourceRect, bounds)) continue;
@@ -2148,7 +2159,7 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
             published.projections,
             {frame.pixels, frame.pitch, published.depth,
                 mask ? std::span<const unsigned short>{} : std::span<const unsigned short>(published.alpha), changes, mask,
-                published.depthContent, published.World_Rect()},
+                published.depthContent, published.World_Rect(), published.prefix},
             published.commands.size() > published.hudStart ? sidebarCopy.Radar() : nullptr,
             published.chrono ? published.chrono->Resolve(presenter) : ChronoView{}};
         result = presenter.Submit_Sprite_Scene(input);

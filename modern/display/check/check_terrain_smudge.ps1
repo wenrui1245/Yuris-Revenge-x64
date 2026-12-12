@@ -23,18 +23,22 @@ $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/D
     "/I$build/legacy-headers", "/I$build/legacy-headers/vqalib", "/I$engine/modern")
 Push-Location -LiteralPath $out
 try {
-    & cl.exe @flags "$PSScriptRoot/terrain_smudge_check.cpp" "$repo/src/tactical.cpp" "$repo/src/smudtype.cpp" "$repo/src/cell.cpp"
+    $sources = @("$PSScriptRoot/terrain_smudge_check.cpp", "$repo/src/tactical.cpp", "$repo/src/smudtype.cpp",
+        "$repo/src/cell.cpp", "$repo/src/abuffer.cpp", "$repo/src/zbuffer.cpp",
+        "$engine/modern/display/dx11_sprite_raster.cpp", "$engine/modern/game/gpu_shroud.cpp")
+    $localObjects = $sources | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) + '.obj' }
+    & cl.exe @flags @sources
     if ($LASTEXITCODE) { throw 'Terrain smudge compilation failed.' }
     $objects = Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj'
     $inputs = foreach ($object in $objects) {
-        if ($object.Name -notin 'tactical.obj', 'smudtype.obj', 'cell.obj', 'gpu_sprite_batch.obj') {
+        if ($object.Name -ne 'gpu_sprite_batch.obj' -and $object.Name -notin $localObjects) {
             '"' + $object.FullName + '"'
         }
     }
     $exe = Join-Path $out 'terrain_smudge_check.exe'
     $arguments = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO',
-        '/OUT:terrain_smudge_check.exe', 'terrain_smudge_check.obj', 'tactical.obj', 'smudtype.obj', 'cell.obj') +
-        $inputs + @('"' + "$build/Release/yr_modern_core.lib" + '"') + $dependencies.Libraries
+        '/OUT:terrain_smudge_check.exe') + $localObjects + $inputs +
+        @('"' + "$build/Release/yr_modern_core.lib" + '"') + $dependencies.Libraries
     $response = Join-Path $out 'terrain_smudge.rsp'
     [IO.File]::WriteAllLines($response, $arguments, [Text.Encoding]::Unicode)
     & link.exe "@$response"

@@ -19,6 +19,13 @@ struct TerrainHistory {
     Rect view{0, 0, 0, 0};
     std::size_t rows{}, bytes{}, tables{}, lookups{};
     unsigned extensions{};
+    std::uint64_t id{};
+
+    TerrainStreamPrefix Prefix() const
+    {
+        if (!tile) return {};
+        return {id, unsigned(rows), unsigned(bytes), unsigned(tables)};
+    }
 
     template<class Pending>
     bool Mapped(const Pending& pending) const
@@ -61,6 +68,13 @@ struct TerrainHistory {
         }
         tile = source;
         composite = dest;
+        if (!id) {
+            // All tactical captures run on the game thread. A reset gets a
+            // fresh identity even when the same vectors and surfaces survive.
+            static std::uint64_t next = 0;
+            if (++next == 0) ++next;
+            id = next;
+        }
         depth = DepthBuffer;
         alpha = AlphaBuffer;
         scroll = depth->Get_Scroll();

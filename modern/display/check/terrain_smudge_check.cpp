@@ -133,7 +133,8 @@ bool Compare_GPU(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceCon
     auto* mask = published.shroud.Source();
     const SpriteRasterInput input{Width, Height, {}, {}, published.commands, published.rows,
         published.bytes, published.tables, {}, {pixels, static_cast<std::size_t>(VisibleSurface->Stride()),
-        published.depth, mask ? std::span<const unsigned short>{} : published.alpha, {}, mask}};
+        published.depth, mask ? std::span<const unsigned short>{} : published.alpha, {}, mask,
+        published.depthContent, published.World_Rect(), published.prefix}};
     auto* scene = raster.Render(device, context, input);
     VisibleSurface->Unlock();
     CHECK(scene);
@@ -332,8 +333,11 @@ struct Fixture {
         withForeground[10 * Width + 12] = (initial[10 * Width + 12] & 0xffff0000u) | 0x7be0u;
         CHECK(Try_Queue_Fill(*CompositeSurface, {12, 10, 1, 1}, 0x7be0));
         CHECK(publish(withForeground));
+        const auto stream = published.prefix;
+        CHECK(stream.id && stream.rows == rows && stream.words && stream.tables);
         CHECK(!Begin_Terrain_Frame(View, false) && batch.rows.size() == rows && batch.pending.size() == 2);
         CHECK(blit() && publish(initial));
+        CHECK(published.prefix.id == stream.id && published.prefix.rows == rows);
         auto* oldTile = TileSurface;
         const auto pan = [&](int dx, int dy, const Pixels& expected, unsigned remaining = 2) {
             tactical.LastTacPixelX = tactical.TacPixelX;
@@ -360,6 +364,7 @@ struct Fixture {
         tactical.Wipe_Depth(false, 0, 0, View);
         tactical.Render_Tiles(RECT_NONE, RECT_NONE, false);
         CHECK(blit() && publish(clean) && Read_Composite(replay) && replay == clean);
+        CHECK(published.prefix.id == stream.id && published.prefix.rows > rows);
         Tactical::DirtyAreas.Clear();
         CHECK(Begin_Terrain_Frame(Rect(1, Top, Width - 1, View.Height), false) && batch.pending.empty());
         cell.Smudge = smudge.HeapID;
@@ -369,6 +374,7 @@ struct Fixture {
         LogicalSurface = TileSurface;
         tactical.Render_Tiles(RECT_NONE, RECT_NONE, true);
         CHECK(blit() && publish(initial));
+        CHECK(published.prefix.id != stream.id);
         // The right edge now cuts through the diamond but misses the mark.
         CHECK(pan(20, 0, clipped, 1));
         CHECK(DepthBuffer->Fill(0xffff) && Begin_Terrain_Frame(View, false) && batch.pending.empty());

@@ -577,6 +577,7 @@ UINT NextCapacity(UINT available, UINT required, UINT maximum)
 #ifndef YR_MODERN_BUILD
 // The offscreen check observes actual uploads and can fail a texture allocation.
 thread_local void (*nativeSceneUploadCheck)(unsigned bytes) noexcept = nullptr;
+thread_local void (*terrainStreamUploadCheck)(unsigned bytes) noexcept = nullptr;
 thread_local bool (*nativeSceneAllocationCheck)() noexcept = nullptr;
 thread_local HRESULT (*bufferAllocationCheck)(UINT bytes) noexcept = nullptr;
 #endif
@@ -811,6 +812,46 @@ void UploadBuffer(ID3D11DeviceContext& context, ID3D11Buffer& buffer, UINT offse
     context.UpdateSubresource(&buffer, 0, &box, data, 0, 0);
 }
 
+struct TerrainInput : InputBuffer {
+    std::uint64_t id{};
+    unsigned retained{};
+
+    bool Reserve(ID3D11Device& device, ID3D11DeviceContext& context, UINT elements, UINT stride,
+        std::uint64_t stream, bool raw = false)
+    {
+        if (elements <= capacity) return true;
+        const auto keep = stream && id == stream ? retained : 0;
+        ComPtr<ID3D11Buffer> previous;
+        if (keep) previous = buffer;
+        if (!Ensure(device, elements, stride, raw)) return false;
+        if (keep) {
+            const D3D11_BOX prefix{0, 0, 0, keep * stride, 1, 1};
+            context.CopySubresourceRegion(buffer.Get(), 0, 0, 0, 0, previous.Get(), 0, &prefix);
+        } else {
+            // A later allocation or projection can still fail before Upload.
+            id = 0;
+            retained = 0;
+        }
+        return true;
+    }
+
+    template<class T>
+    void Upload(ID3D11DeviceContext& context, std::span<const T> values, std::uint64_t stream, unsigned count)
+    {
+        const auto first = stream && id == stream ? (std::min)(retained, count) : 0;
+        const auto tail = values.subspan(first);
+        if (!tail.empty()) {
+            const auto size = static_cast<UINT>(tail.size_bytes());
+            UploadBuffer(context, *buffer.Get(), static_cast<UINT>(first * sizeof(T)), tail.data(), size);
+#ifndef YR_MODERN_BUILD
+            if (terrainStreamUploadCheck) terrainStreamUploadCheck(size);
+#endif
+        }
+        id = stream;
+        retained = count;
+    }
+};
+
 #include "dx11_radar_gpu.inc"
 
 #ifndef YR_MODERN_BUILD
@@ -988,6 +1029,9 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
 
     const auto count = std::size_t(input.width) * input.height;
     const auto& planes = input.planes;
+    const auto& stream = planes.terrain;
+    if (stream.rows > input.rows.size() || stream.words > input.bytes.size() || stream.tables > input.tables.size() ||
+        (stream.id && !planes.color)) return false;
     if (planes.color) {
         if (!input.pixels.empty() || !input.alpha.empty() || planes.depth.size() != count
             || (planes.depthContent && !IsValidSceneRect(*planes.depthContent, input.width, input.height))
@@ -1224,6 +1268,11 @@ void Set_Native_Scene_Plane_Checks(void (*upload)(unsigned bytes) noexcept, bool
     nativeSceneUploadCheck = upload;
     nativeSceneAllocationCheck = allocate;
 }
+
+void Set_Terrain_Stream_Check(void (*upload)(unsigned bytes) noexcept) noexcept
+{
+    terrainStreamUploadCheck = upload;
+}
 #endif
 
 struct Dx11SpriteRaster::State {
@@ -1246,9 +1295,9 @@ struct Dx11SpriteRaster::State {
     bool externalAlpha = false;
     std::uint64_t nativeSceneRevision = 0;
     InputBuffer commands;
-    InputBuffer rows;
-    InputBuffer bytes;
-    InputBuffer tables;
+    TerrainInput rows;
+    TerrainInput bytes;
+    TerrainInput tables;
     InputBuffer bins;
     InputBuffer binIndices;
     std::vector<CommandBin> cpuBins;
@@ -1371,7 +1420,7 @@ struct Dx11SpriteRaster::State {
         return true;
     }
 
-    bool EnsureInputs(const SpriteRasterInput& input, bool split, ProjectionRange range)
+    bool EnsureInputs(ID3D11DeviceContext& context, const SpriteRasterInput& input, bool split, ProjectionRange range)
     {
         try {
             if (!BuildCommandBins(input, cpuBins, cpuBinIndices,
@@ -1384,10 +1433,11 @@ struct Dx11SpriteRaster::State {
         const auto alphaCapacity = alpha.capacity;
         if (!alpha.Ensure(*device.Get(), static_cast<UINT>(input.alpha.size()), sizeof(unsigned))) return false;
         if (alpha.capacity != alphaCapacity) cachedAlpha.clear();
+        const auto id = input.planes.terrain.id;
         return commands.Ensure(*device.Get(), static_cast<UINT>(input.commands.size()), sizeof(SpriteRasterCommand))
-            && rows.Ensure(*device.Get(), static_cast<UINT>(input.rows.size()), sizeof(SpriteRasterRow))
-            && bytes.Ensure(*device.Get(), static_cast<UINT>(input.bytes.size()), sizeof(unsigned), true)
-            && tables.Ensure(*device.Get(), static_cast<UINT>(input.tables.size()), sizeof(unsigned))
+            && rows.Reserve(*device.Get(), context, static_cast<UINT>(input.rows.size()), sizeof(SpriteRasterRow), id)
+            && bytes.Reserve(*device.Get(), context, static_cast<UINT>(input.bytes.size()), sizeof(unsigned), id, true)
+            && tables.Reserve(*device.Get(), context, static_cast<UINT>(input.tables.size()), sizeof(unsigned), id)
             && bins.Ensure(*device.Get(), static_cast<UINT>(cpuBins.size()), sizeof(CommandBin))
             && binIndices.Ensure(*device.Get(), static_cast<UINT>(cpuBinIndices.size()), sizeof(unsigned));
     }
@@ -1524,7 +1574,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
         !CreateSpriteShader(device, "RasterAntialias", batch.antialiasShader.GetAddressOf())) return nullptr;
     if (chrono && !batch.EnsureChrono(context, input.chrono)) return nullptr;
     const bool split = chrono || hasAA || warpPixels || initial.count != input.voxels.size();
-    if (!batch.EnsureInputs(input, split, initial) || !batch.EnsureWarpSnapshot(warpPixels)) return nullptr;
+    if (!batch.EnsureInputs(context, input, split, initial) || !batch.EnsureWarpSnapshot(warpPixels)) return nullptr;
     if (input.radar && !batch.radar.Prepare(device, context, *input.radar)) return nullptr;
 
     const auto project = [&](ProjectionRange range) -> ID3D11ShaderResourceView* {
@@ -1544,13 +1594,10 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
     }
     if (!batch.RestoreScene(context, input)) return nullptr;
     UploadBuffer(context, *batch.commands.buffer.Get(), 0, input.commands.data(), static_cast<UINT>(input.commands.size_bytes()));
-    UploadBuffer(context, *batch.rows.buffer.Get(), 0, input.rows.data(), static_cast<UINT>(input.rows.size_bytes()));
-    if (!input.bytes.empty()) {
-        UploadBuffer(context, *batch.bytes.buffer.Get(), 0, input.bytes.data(), static_cast<UINT>(input.bytes.size_bytes()));
-    }
-    if (!input.tables.empty()) {
-        UploadBuffer(context, *batch.tables.buffer.Get(), 0, input.tables.data(), static_cast<UINT>(input.tables.size_bytes()));
-    }
+    const auto& stream = input.planes.terrain;
+    batch.rows.Upload(context, input.rows, stream.id, stream.rows);
+    batch.bytes.Upload(context, input.bytes, stream.id, stream.words);
+    batch.tables.Upload(context, input.tables, stream.id, stream.tables);
 
     UploadBuffer(context, *batch.bins.buffer.Get(), 0, batch.cpuBins.data(),
         static_cast<UINT>(batch.cpuBins.size() * sizeof(CommandBin)));

@@ -38,6 +38,7 @@ extern Rect TacticalDimensions;
 
 namespace YR::Display {
 void Set_Native_Scene_Plane_Checks(void (*upload)(unsigned bytes) noexcept, bool (*allocate)() noexcept) noexcept;
+void Set_Terrain_Stream_Check(void (*upload)(unsigned bytes) noexcept) noexcept;
 }
 
 namespace {
@@ -288,6 +289,47 @@ int CheckAlphaSwitch(Device& owner)
         return 1;
     if (CheckRender(raster, owner, scene, scene.Native({3}), {full}, "same revision source switch")) return 1;
     return CheckRender(raster, owner, scene, scene.Native({4, 3}), {}, "resident CPU alpha");
+}
+
+int CheckTerrainStream(Device& owner)
+{
+    Dx11SpriteRaster raster;
+    Scene scene(19, 11, 0x4532);
+    auto input = scene.Native({1});
+    input.planes.terrain = {1, 1, 1, unsigned(tables.size())};
+    constexpr unsigned original = sizeof(rows) + sizeof(bytes) + sizeof(tables);
+    constexpr unsigned suffix = sizeof(SpriteRasterRow) + 2 * sizeof(unsigned);
+    static unsigned uploaded;
+    Set_Terrain_Stream_Check([](unsigned n) noexcept { uploaded += n; });
+    const auto render = [&](unsigned expected, const char* stage) {
+        uploaded = 0;
+        auto* view = raster.Render(*owner.device.Get(), *owner.context.Get(), input);
+        if (!view || uploaded != expected) return Fail(stage, "terrain stream byte count");
+        return CheckPixels(owner, *view, scene, stage);
+    };
+    if (render(original, "upload first terrain stream")) return 1;
+    --scene.command.x;
+    if (render(0, "move without transferring terrain data")) return 1;
+    std::array moreRows{rows.front(), rows.front()};
+    std::array moreBytes{1u, 0u};
+    auto moreTables = std::vector<unsigned>(tables.begin(), tables.end());
+    moreTables.push_back(0);
+    input.rows = moreRows;
+    input.bytes = moreBytes;
+    input.tables = moreTables;
+    if (render(suffix, "grow buffers preserving old prefix") ||
+        render(suffix, "transient suffix remains mutable")) return 1;
+    input.planes.terrain = {1, 2, 2, unsigned(moreTables.size())};
+    if (render(suffix, "extend immutable prefix") || render(0, "reuse extended prefix")) return 1;
+    input.planes.terrain.id = 2;
+    if (render(original + suffix, "replace stream in same storage")) return 1;
+    ++input.planes.terrain.rows;
+    if (raster.Render(*owner.device.Get(), *owner.context.Get(), input))
+        return Fail("invalid stream", "accepted out of bounds prefix");
+    input.planes.terrain = {};
+    if (render(original + suffix, "untracked foreground")) return 1;
+    Set_Terrain_Stream_Check(nullptr);
+    return 0;
 }
 
 int CheckScroll(Device& owner)
@@ -600,7 +642,7 @@ int CheckPlanes(Device& owner, D3D_DRIVER_TYPE driver)
         CheckRippleGame(owner) || CheckWaveGame(owner)) return 1;
 #endif
     if (CheckDepthClear(owner) || CheckColorClear(owner) || CheckTerrainExtra(owner) || CheckAlphaSwitch(owner)) return 1;
-    if (CheckScroll(owner)) return 1;
+    if (CheckScroll(owner) || CheckTerrainStream(owner)) return 1;
     Dx11SpriteRaster raster;
     Scene scene(19, 11, 0x4120);
     const auto full = scene.PlaneBytes();

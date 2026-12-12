@@ -344,6 +344,19 @@ void BinkHandle::FUN_00432BD0(int frame)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #if defined(YR_X64_DX11)
 	YR::Display::Discard_Fullscreen_Frame(Bink);
+	// The normal Process cursor only moves forward. Rewinding a local
+	// caption must also rewind its cursor, without replaying radar messages.
+	// Reuse Process on the next decoded frame so coincident and overlapping
+	// cues keep file order. This work is confined to explicit backward seeks.
+	if (Bink && (frame <= 0 || static_cast<unsigned>(frame) < Bink->FrameNum)
+		&& Subtitles && Subtitles->mSubTitleIndex && !Subtitles->Callback) {
+		if (Subtitles->SubSurface && Subtitles->CaptionRect.Is_Valid()) {
+			Subtitles->SubSurface->Fill_Rect(Subtitles->CaptionRect, 0);
+		}
+		Subtitles->PreviousRect = Subtitles->CaptionRect;
+		Subtitles->CaptionRect = Rect(0, 0, 0, 0);
+		Subtitles->Reset();
+	}
 #endif
 	BinkGoto(Bink, frame > 0 ? static_cast<unsigned int>(frame) : 1u);
 #else

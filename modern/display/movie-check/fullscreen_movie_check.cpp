@@ -8,6 +8,8 @@
 #include "_keyboar.h"
 #include "_surface.h"
 #include "cd.h"
+#include "bitfont.h"
+#include "bsurface.h"
 #include "dsurface.h"
 #include "ini.h"
 #include "keyboard.h"
@@ -27,6 +29,7 @@ extern "C" {
 #include <libavutil/cpu.h>
 }
 #include <vector>
+#include <string>
 
 extern const char Keys[];
 
@@ -415,6 +418,58 @@ void Check_Captions(Dx11Driver driver)
     HiddenSurface = nullptr;
 }
 
+void Check_Timed_Captions(BinkHandle& player, Dx11Driver driver)
+{
+    BitText text;
+    BitText::Instance = &text;
+    Check(BitFont::Instance && BitFont::Instance->InternalPTR, "original GAME.FNT");
+    Check(player.Bink && player.FrameDelay > 0 && VisibleSurface->Fill(Base), "timed BIK");
+    auto& subs = *player.Subtitles;
+    Check(!subs.mSubTitles, "unmodified MIX player");
+    subs.mSubTitles = new DynamicVectorClass<SubTitle*>;
+    subs.SubSurface = new BSurface(640, 255, 2);
+    Check(subs.SubSurface->Fill(0), "real caption canvas");
+    wchar_t label[] = L"Signal 37";
+    const auto cue = [&](unsigned frame, unsigned char green) {
+        auto* title = new SubTitle;
+        title->Set_Caption(label);
+        title->Set_Line_Position(3);
+        title->Set_Display_Time(frame * player.FrameDelay);
+        title->Set_Display_Duration(10 * player.FrameDelay);
+        title->Set_RGB_Color(255, green, 64);
+        subs.mSubTitles->Add(title);
+        return title;
+    };
+    auto* first = cue(10, 255);
+    auto* second = cue(20, 0);
+    Register_Fullscreen_Movie(player.Bink, &player);
+    for (int frame : {1, 10, 20, 30, 10, 1}) {
+        player.FUN_00432BD0(frame);
+        player.Pause(false);
+        Check(player.Render_Frame(), "decode timed frame");
+        player.Pause(true);
+        auto* expected = frame == 10 ? first : frame == 20 ? second : nullptr;
+        Check(subs.mActiveSubTitle == expected && subs.CaptionRect.Is_Valid() == !!expected, "cue time");
+        if (expected) {
+            bool ink = false;
+            const auto& area = subs.CaptionRect;
+            for (int y = 0; y < area.Height && !ink; ++y)
+                for (int x = 0; x < area.Width && !ink; ++x)
+                    ink = subs.SubSurface->Get_Pixel({area.X + x, area.Y + y}) != 0;
+            Check(ink, "original font rasterized a visible cue");
+        }
+        Compare(player, {1037, 723}, Base);
+        if (frame == 20) {
+            display.fullscreen.Release_Device();
+            Check(SUCCEEDED(display.presenter.Initialize(MainWindow, driver)), "replace font cue device");
+            Compare(player, Logical, Base);
+        }
+    }
+    player.Close();
+    BitText::Instance = nullptr;
+    std::printf("PASS GAME.FNT: BIK caption onset, replacement, expiry, recovery and backward seek.\n");
+}
+
 void Check_Fallback(bool captions, bool hidden = false)
 {
     SetEnvironmentVariableW(L"YR_X64_GPU_MOVIE", L"0");
@@ -487,6 +542,16 @@ int main(int argc, char** argv)
     if (argc == 4) {
         MixFileClass language(argv[3], &key);
         if (MixFileClass::Offset("EA_WWLOGO.BIK")) Run("EA_WWLOGO.BIK");
+        const std::string path = argv[3];
+        const auto dir = path.substr(0, path.find_last_of("/\\") + 1);
+        if (GetFileAttributesA((dir + "RA2.MIX").c_str()) != INVALID_FILE_ATTRIBUTES) {
+            BinkHandle timed("A01_F00E.BIK");
+            MixFileClass baseLanguage((dir + "LANGUAGE.MIX").c_str(), &key);
+            MixFileClass md((dir + "RA2MD.MIX").c_str(), &key), ra2((dir + "RA2.MIX").c_str(), &key);
+            MixFileClass cachemd("CACHEMD.MIX", &key), cache("CACHE.MIX", &key);
+            MixFileClass localmd("LOCALMD.MIX", &key), local("LOCAL.MIX", &key);
+            Check_Timed_Captions(timed, driver);
+        }
     }
     Stop_Game_Display();
     VisibleSurface = nullptr;

@@ -423,7 +423,11 @@ BuildingClass::~BuildingClass(void)
 	Class = NULL;
 	IsActive = false;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto & overpowerers = Overpowerers;
+#else
 	DynamicVectorClass<InfantryClass *> & overpowerers = Overpowerers;
+#endif
 	int max = overpowerers.Length();
 	overpowerers.Clear();
 	overpowerers.Resize(max, 0);
@@ -5885,7 +5889,11 @@ void BuildingClass::Detach(AbstractClass const * target, bool all)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (changed_upgrades) BuildingIndex::Synchronize(this);
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Overpowerers.Delete((TechnoClass *)target);
+#else
 	Overpowerers.Delete((InfantryClass *)target);
+#endif
 	if (ScenarioInit) {
 		Occupants.Delete((InfantryClass *)target);
 	}
@@ -7289,7 +7297,11 @@ bool BuildingClass::Is_Turret_Equipped(void) const
 }
 
 // FUNCTION: GAMEMD 0x00452820
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void BuildingClass::Rotate_Overpowerer(TechnoClass * infantry)
+#else
 void BuildingClass::Rotate_Overpowerer(InfantryClass * infantry)
+#endif
 {
 	Overpowerers.Delete(infantry);
 	Overpowerers.Add(infantry);
@@ -7824,7 +7836,11 @@ HRESULT STDMETHODCALLTYPE BuildingClass::Load(IStream * stream)
 		}
 
 		for (index = 0; index < count; index++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			TechnoClass * obj;
+#else
 			InfantryClass * obj;
+#endif
 			hr = stream->Read(&obj, sizeof(obj), NULL);
 			if (FAILED(hr)) {
 				return(hr);

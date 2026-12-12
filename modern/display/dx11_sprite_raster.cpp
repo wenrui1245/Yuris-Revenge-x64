@@ -3,6 +3,7 @@
 #include "dx11_effect_line.h"
 #include "dx11_scene_effects.h"
 #include "dx11_scene_effect_shader.h"
+#include "dx11_radar.h"
 #include "../terrain/dx11_tile_shader.h"
 
 #include <string>
@@ -103,6 +104,8 @@ Texture2D<uint> baseDepth : register(t9);
 Texture2D<uint> baseAlpha : register(t10);
 StructuredBuffer<uint> warpSamples : register(t11);
 StructuredBuffer<uint> sceneForWarp : register(t12);
+StructuredBuffer<uint> radarGround : register(t13);
+StructuredBuffer<uint> radarDots : register(t14);
 RWStructuredBuffer<uint> colorDepth : register(u0);
 RWStructuredBuffer<uint> warpSnapshot : register(u1);
 
@@ -286,6 +289,23 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
                 colorDepth[scanline + col] = warpSamples[row * uint(command.width) + col - x];
             continue;
         }
+        if (command.mode == 0x403u) {
+            for (uint column = max(x, firstX); column < end; ++column) {
+                uint index = row * uint(command.width) + column - x;
+                uint state = radarDots[index];
+                uint kind = state >> 24u;
+                uint color = radarGround[index];
+                if (kind == 1u) color = (color >> 1u) & 0x7befu;
+                if (kind == 2u) color = 0u;
+                if (kind == 3u || kind == 4u) {
+                    color = ((state >> 8u) & 0xf800u) | ((state >> 5u) & 0x7e0u) | ((state >> 3u) & 31u);
+                    if (kind == 4u) color ^= 65535u;
+                }
+                if (kind == 5u) color = state & 65535u;
+                colorDepth[scanline + column] = (colorDepth[scanline + column] & 0xffff0000u) | color;
+            }
+            continue;
+        }
         const bool depthLine = command.mode == DepthGlowLineMode || command.mode == DepthShadedLineMode;
         if (command.mode == MaskedLineMode || command.mode == ParametricLineMode ||
             command.mode == MidpointEllipseMode || depthLine) {
@@ -453,6 +473,7 @@ static_assert(static_cast<unsigned>(SceneRasterMode::ParametricLine) == 0x300);
 static_assert(static_cast<unsigned>(SceneRasterMode::MidpointEllipse) == 0x301);
 static_assert(static_cast<unsigned>(SceneRasterMode::DepthGlowLine) == 0x302);
 static_assert(static_cast<unsigned>(SceneRasterMode::DepthShadedLine) == 0x303);
+static_assert(static_cast<unsigned>(SceneRasterMode::Radar) == 0x403);
 static_assert(MaskedLineFlags::Steep == 1 && MaskedLineFlags::Up == 2 && MaskedLineFlags::OnZero == 4);
 static_assert(sizeof(SpriteRasterRow) == 28);
 static_assert(sizeof(BatchConstants) == 48);
@@ -679,6 +700,8 @@ void UploadBuffer(ID3D11DeviceContext& context, ID3D11Buffer& buffer, UINT offse
     context.UpdateSubresource(&buffer, 0, &box, data, 0, 0);
 }
 
+#include "dx11_radar_gpu.inc"
+
 #ifndef YR_MODERN_BUILD
 // Standalone presenter checks observe the bytes actually passed to UpdateSubresource.
 thread_local void (*sceneUploadCheck)(bool alpha, unsigned bytes) noexcept = nullptr;
@@ -871,6 +894,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
         || input.commands.empty() || input.rows.empty()
         || !FitsBuffer(input.voxels)) return false;
 
+    bool hasRadar = false;
     const auto byteCount = input.bytes.size_bytes();
     for (const auto& command : input.commands) {
         const bool depthLine = Is_Depth_Line(command.mode);
@@ -886,8 +910,14 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
             warpPixels = (std::max)(warpPixels, static_cast<unsigned>(command.width * command.height));
             continue;
         }
-        if (command.firstRow >= input.rows.size()
-            || (command.mode != SceneRasterMode::Solid && !line && !ellipse && !depthLine &&
+        if (command.firstRow >= input.rows.size()) return false;
+        if (command.mode == SceneRasterMode::Radar) {
+            if (hasRadar || !input.radar || !input.radar->Valid(command.width, command.height) ||
+                command.depthWrite || command.voxelSlot != SpriteRasterCommand::NoVoxel) return false;
+            hasRadar = true;
+            continue;
+        }
+        if ((command.mode != SceneRasterMode::Solid && !line && !ellipse && !depthLine &&
                 static_cast<unsigned>(command.height) > input.rows.size() - command.firstRow)
             || (!line && !ellipse && !depthLine && command.mode > SceneRasterMode::MaskedLine) || command.depthWrite > 1) return false;
         if (depthLine) {
@@ -985,7 +1015,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
                     || command.baseZ > (std::numeric_limits<int>::max)() - 128)) return false;
         }
     }
-    return true;
+    return hasRadar == (input.radar != nullptr);
 }
 
 bool CreateSpriteShader(ID3D11Device& device, const char* entry, ID3D11ComputeShader** shader)
@@ -1043,6 +1073,7 @@ struct Dx11SpriteRaster::State {
     std::vector<CommandBin> cpuBins;
     std::vector<unsigned> cpuBinIndices;
     Dx11VoxelRaster voxels;
+    RadarResources radar;
     std::vector<unsigned> cachedPixels;
     std::vector<unsigned> cachedAlpha;
     UINT sceneWidth = 0;
@@ -1264,6 +1295,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
     const auto initial = NextProjections(input.voxels, 0);
     const bool split = warpPixels || initial.count != input.voxels.size();
     if (!batch.EnsureInputs(input, split, initial) || !batch.EnsureWarpSnapshot(warpPixels)) return nullptr;
+    if (input.radar && !batch.radar.Prepare(device, context, *input.radar)) return nullptr;
 
     const auto project = [&](ProjectionRange range) -> ID3D11ShaderResourceView* {
         try {
@@ -1309,6 +1341,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
         input.planes.color ? batch.baseDepth.view.Get() : nullptr,
         externalAlpha ? externalAlpha : (input.planes.color ? batch.baseAlpha.view.Get() : nullptr),
         nullptr, nullptr,
+        input.radar ? batch.radar.ground.Get() : nullptr, input.radar ? batch.radar.points.srv.Get() : nullptr,
     };
     context.CSSetShader(batch.shader.Get(), nullptr, 0);
     context.CSSetConstantBuffers(0, 1, batch.constants.GetAddressOf());

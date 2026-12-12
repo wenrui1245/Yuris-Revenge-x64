@@ -11,6 +11,8 @@
 #include "palette.h"
 #include "pk.h"
 #include "ramfile.h"
+#include "radar.h"
+#include "bsurface.h"
 #include "shapebtn.h"
 #include "shapeset.h"
 #include "game/gpu_hud_shape.h"
@@ -495,6 +497,8 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
     return true;
 }
 
+#include "radar_map_check.inc"
+
 bool Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix)
 {
     ColorSetup::Set_RGB565();
@@ -510,6 +514,9 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix)
     ConvertClass ui(uiPalette, uiPalette, *sidebar);
     ConvertClass clocks(clockPalette, clockPalette, *sidebar);
     Dx11SpriteRaster raster;
+
+    if (!Check_Radar_Map(device, context, raster, 269, 233, 0) ||
+        !Check_Radar_Map(device, context, raster, 82, 47, 96)) return false;
 
     for (const int copyX : {0, Width - SideWidth}) {
         Shape raw(false), rle(true);

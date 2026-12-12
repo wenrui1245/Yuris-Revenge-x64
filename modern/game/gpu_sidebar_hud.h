@@ -2,6 +2,7 @@
 #pragma once
 
 #include "game/gpu_hud_shape.h"
+#include "game/gpu_radar.h"
 
 #include <array>
 #include <algorithm>
@@ -80,8 +81,13 @@ struct SidebarHudPass {
     Surface* target = nullptr;
     Rect bounds{0, 0, 0, 0};
     std::shared_ptr<SidebarHudShapes> shapes;
+    RadarMap radar;
+    Rect map{0, 0, 0, 0};
     Rect view{0, 0, 0, 0};
     unsigned short ink = 0;
+
+    Rect Radar_Bounds() const { return map.Is_Valid() ? map : view; }
+    void Update_Bounds() { bounds = shapes ? Union(shapes->bounds, Radar_Bounds()) : Radar_Bounds(); }
 
     bool Append(const HudShapeDraw& draw)
     {
@@ -97,7 +103,7 @@ struct SidebarHudPass {
             if (shapes->commands.empty()) shapes.reset();
             return false;
         }
-        bounds = Union(shapes->bounds, view);
+        Update_Bounds();
         return true;
     }
 
@@ -121,6 +127,10 @@ struct SidebarHudPass {
         // All solid edges share a single empty row, even after a nonempty tactical packet.
         const auto row = static_cast<unsigned>(outRows.size());
         outRows.push_back({0, 0, SpriteRasterRow::FlatDepth});
+        if (map.Is_Valid()) {
+            outCommands.push_back({map.X + shift.X, map.Y + shift.Y, map.Width, map.Height,
+                row, 0, 0, 0, 0, SceneRasterMode::Radar, 0});
+        }
         View_Edges([&](const Rect& edge) {
             outCommands.push_back({edge.X + shift.X, edge.Y + shift.Y, edge.Width, edge.Height,
                 row, 0, 0, 0, ink, SceneRasterMode::Solid, 0});
@@ -135,6 +145,7 @@ struct SidebarHudCopy {
     bool pending = false;
 
     Rect Bounds() const { return pass ? pass->bounds + shift : Rect(0, 0, 0, 0); }
+    const RadarMap* Radar() const { return pass && pass->map.Is_Valid() ? &pass->radar : nullptr; }
 };
 
 } // namespace YR::Display

@@ -856,6 +856,10 @@ void Replay_Published(unsigned short* pixels, int pitch, const char* reason = "e
                 pitch, [&](int x, int y) { return published.depth[(command.y + y) * published.width + command.x + x]; });
             continue;
         }
+        if (command.mode == SceneRasterMode::Radar) {
+            sidebarCopy.Radar()->Replay(pixels + command.y * pitch + command.x, pitch);
+            continue;
+        }
         if (Is_Depth_Line(command.mode)) {
             const auto offset = command.y * published.width + command.x;
             Replay_Depth_Line(command, published.rows[command.firstRow], pixels + command.y * pitch + command.x, pitch,
@@ -917,6 +921,10 @@ bool Replay_Sidebar_Hud(const SidebarHudPass& pass, const Surface& surface, cons
                     [&](int column, unsigned index, int) { dest[column] = shapes.palette[index]; });
             }
         }
+    }
+    if (pass.map.Is_Valid()) {
+        pass.radar.Replay(pixels + (pass.map.Y - pass.bounds.Y) * pitch + pass.map.X - pass.bounds.X,
+            static_cast<int>(pitch));
     }
     if (pass.view.Is_Valid()) {
         // Software access or frame cancellation needs only the outline, never its interior.
@@ -1251,7 +1259,7 @@ void Begin_Sidebar_Pips(Surface& target)
     SidebarHudPass previous;
     previous.bounds = sidebarPips->shapes->bounds;
     previous.shapes = std::move(sidebarPips->shapes);
-    if (Replay_Sidebar_Hud(previous, target, Point2D(0, 0))) sidebarPips->bounds = sidebarPips->view;
+    if (Replay_Sidebar_Hud(previous, target, Point2D(0, 0))) sidebarPips->Update_Bounds();
     else sidebarPips->shapes = std::move(previous.shapes);
 }
 
@@ -1278,7 +1286,7 @@ static bool Queue_Sidebar_Shape(Surface& target, const ConvertClass& convert, co
         button ? SHAPE_NORMAL : SHAPE_WIN_REL);
     if (!draw) return false;
     if (!sidebarPips) sidebarPips.emplace().target = &target;
-    if (sidebarPips->target != &target || draw->dest.Is_Overlapping(sidebarPips->view)) return false;
+    if (sidebarPips->target != &target || draw->dest.Is_Overlapping(sidebarPips->Radar_Bounds())) return false;
     if (!sidebarPips->Append(*draw)) {
         if (!sidebarPips->bounds.Is_Valid()) sidebarPips.reset();
         return false;
@@ -1300,6 +1308,40 @@ bool Try_Queue_Sidebar_Button(Surface& target, const ConvertClass& convert, cons
     return Queue_Sidebar_Shape(target, convert, shape, frame, point, window, true);
 }
 
+bool Radar_Enabled()
+{
+    return Sprites_Enabled() && DSurface::Get_Primary_Color_Mode() == COLORMODE_565;
+}
+
+bool Try_Queue_Radar_Map(Surface& target, const Surface& radar, const Rect& area,
+    const Rect& dirty, const Rect& view, unsigned short color)
+{
+    const Rect frame(area.X - 1, area.Y - 1, area.Width + 2, area.Height + 2);
+    if (!Can_Queue_Sidebar(target) || !Radar_Enabled() || !radarCapture.Matches(&radar) ||
+        target.Bytes_Per_Pixel() != 2 || !Contains(target.Get_Rect(), frame) || !Contains(area, view) ||
+        (sidebarPips && sidebarPips->target != &target)) return false;
+    const auto map = radarCapture.Snapshot();
+    if (!map.Valid(area.Width, area.Height) || radar.Get_Width() != area.Width ||
+        radar.Get_Height() != area.Height || (dirty.Is_Valid() && !dirty.Is_Overlapping(area))) return false;
+    if (sidebarPips && ((sidebarPips->shapes && sidebarPips->shapes->bounds.Is_Overlapping(frame)) ||
+        (sidebarPips->map.Is_Valid() && sidebarPips->map != area))) {
+        Materialize_Sidebar_Source();
+        if (sidebarPips) return false;
+    }
+    auto previous = std::exchange(sidebarPips, std::nullopt);
+    target.Draw_Rect(frame, color);
+    auto& pass = sidebarPips.emplace();
+    pass.target = &target;
+    if (previous) pass.shapes = std::move(previous->shapes);
+    pass.map = area;
+    pass.radar = map;
+    pass.view = view;
+    pass.ink = color;
+    pass.Update_Bounds();
+    sidebarHudUsed = true;
+    return true;
+}
+
 bool Try_Draw_Sidebar_Radar(Surface& target, const Surface& radar, const Rect& area,
     const Rect& dirty, const Rect& view, unsigned short color)
 {
@@ -1314,7 +1356,7 @@ bool Try_Draw_Sidebar_Radar(Surface& target, const Surface& radar, const Rect& a
     if (sidebarPips) {
         if (sidebarPips->target != &target) return false;
         const auto& old = sidebarPips->view;
-        if ((sidebarPips->shapes && sidebarPips->shapes->bounds.Is_Overlapping(frame)) ||
+        if (sidebarPips->map.Is_Valid() || (sidebarPips->shapes && sidebarPips->shapes->bounds.Is_Overlapping(frame)) ||
             (old.Is_Valid() && old != view && (!Contains(area, old) || !Contains(dirty, old)))) {
             Materialize_Sidebar_Source();
             if (sidebarPips) return false;
@@ -1346,6 +1388,17 @@ static bool Covers_Sidebar_Update(const Rect& destRect, const Rect& sourceRect)
     // A map patch can cross an unchanged edge. Moving the view must replace
     // both positions. Retained SHPs must be the very same immutable snapshot.
     const auto& prior = sidebarCopy.pass;
+    if (prior && (prior->map.Is_Valid() || sidebarPips->map.Is_Valid())) {
+        if (sidebarPips->map != prior->map) return false;
+        const auto covered = [&](const auto& oldLayer, const auto& next) {
+            if (oldLayer == next || Contains(sourceRect, sidebarPips->map)) return true;
+            if (oldLayer->revision != next->previous) return false;
+            const Rect changed(next->left, next->top, next->right - next->left, next->bottom - next->top);
+            return Contains(sourceRect, changed + sidebarPips->map.Top_Left());
+        };
+        if (!covered(prior->radar.terrain, sidebarPips->radar.terrain) ||
+            !covered(prior->radar.dots, sidebarPips->radar.dots)) return false;
+    }
     return prior && sidebarCopy.target == VisibleSurface && prior->target == sidebarPips->target &&
         sidebarCopy.shift == destRect.Top_Left() - sourceRect.Top_Left() &&
         prior->shapes == sidebarPips->shapes && sidebarPips->view.Is_Valid() &&
@@ -1635,7 +1688,8 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
             published.projections,
             {frame.pixels, frame.pitch, published.depth,
                 mask ? std::span<const unsigned short>{} : std::span<const unsigned short>(published.alpha), changes, mask,
-                published.depthContent, published.World_Rect()}};
+                published.depthContent, published.World_Rect()},
+            published.commands.size() > published.hudStart ? sidebarCopy.Radar() : nullptr};
         result = presenter.Submit_Sprite_Scene(input);
         if (result == S_OK) changes = {0, revision};
     } else {

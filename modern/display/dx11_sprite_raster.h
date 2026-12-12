@@ -16,6 +16,8 @@ struct ID3D11ShaderResourceView;
 
 namespace YR::Display {
 
+struct RadarMap;
+
 enum class SceneRasterMode : unsigned {
     LitSprite = 0,
     ShadowSprite = 1,
@@ -45,6 +47,7 @@ enum class SceneRasterMode : unsigned {
     MaskedLine = 21, // RGB565 line gated by zero/nonzero scene alpha, no Z test or write.
     Wave = 0x400, // Ordered scene samples, read-only depth.
     Ripple = 0x401, // Mirrored ion-blast displacement mask.
+    Radar = 0x403, // Retained terrain and visibility/house data, no scene depth access.
 };
 
 constexpr bool Is_Blend(SceneRasterMode mode)
@@ -171,6 +174,7 @@ struct SpriteRasterInput {
     std::span<const unsigned> tables; // Lit sprites and TMP use shade[alpha] and palette[index | shade].
     std::span<const VoxelProjectionInput> voxels{};
     NativeScenePlanes planes{}; // Alternative to packed pixels and 32-bit alpha.
+    const RadarMap* radar{}; // Borrowed from the immutable sidebar placement.
 };
 
 class Dx11SpriteRaster {

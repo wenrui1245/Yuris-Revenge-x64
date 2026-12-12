@@ -153,7 +153,8 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& 
     Check(Pause_Dialog(IDD_OPT_CTRL_SP) && Pause_Dialog(IDD_OPT_CTRL_MP) && Pause_Dialog(IDD_MISSION_ABORT)
         && Pause_Dialog(IDD_MISSION_LOAD) && Pause_Dialog(IDD_MISSION_DELETE) && Pause_Dialog(IDD_MISSION_SAVE)
         && !Pause_Dialog(IDD_MAIN_MENU) && Confirmation_Dialog(288) && Confirmation_Dialog(289)
-        && Confirmation_Dialog(IDD_MSGBOX_1), "pause dialog selection");
+        && Confirmation_Dialog(IDD_MSGBOX_1) && Confirmation_Dialog(252) && Confirmation_Dialog(269)
+        && Confirmation_Dialog(294) && !Confirmation_Dialog(IDD_OPT_CTRL_SP), "pause dialog selection");
     PagePanelSet<1> pause, modal;
     const HWND parent = reinterpret_cast<HWND>(11), popup = reinterpret_cast<HWND>(12);
     const PauseRegion region{{0, 0, 632, 568}, {117, 73, 519, 439}};
@@ -198,7 +199,24 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& 
     reference.Fill_Rect(button, 0x8b75);
     record(modal, popup, confirmation, msg);
     compare(reference, composed, true);
-    Check(modal.Remove(popup) && !pause.Remove(popup) && pause.Owner() == parent, "close confirmation");
+    pause.Release_Device();
+    modal.Release_Device();
+    pause.Release_Device();
+    Check(pause.Owner() == parent && modal.Owner() == popup, "pause retry retains commands");
+    Check(pause.Recreate(device, gpu) && modal.Recreate(device, gpu), "rebuild pause layers");
+    compare(reference, composed, true);
+    // The generic confirmation uses a replaced shell outside its window,
+    // while the transparent pixels inside still expose the selected list.
+    DSurface shell(800, 600, true), shellFrame(800, 600, true);
+    shell.Fill(0x452a);
+    shellFrame.Fill(0x452a);
+    shell.Blit_From(bounds, reference, bounds, false, true);
+    shellFrame.Blit_From(bounds, composed, bounds, false, true);
+    Compare_Panels(device, gpu, shell, static_cast<const unsigned short*>(shellFrame.Lock()), none,
+        [&](SIZE client, SIZE logical) { return modal.Draw(gpu, popup, client, logical, none) != 0; });
+    shellFrame.Unlock();
+    Check(modal.Remove(popup) && modal.Recreate(device, gpu) && !modal.Owner()
+        && !pause.Remove(popup) && pause.Owner() == parent, "close confirmation");
     compare(expected, cache, false);
     Check(pause.Remove(parent) && !pause.Owner(), "close pause");
     std::puts("PASS pause, list selection, modal background and button, return to pause");

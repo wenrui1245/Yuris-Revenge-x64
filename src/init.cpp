@@ -2563,6 +2563,9 @@ void __fastcall Darken_Surface(Surface * surface, bool flag)
 	surface->Blit_From(*image, false, true);
 	delete image;
 	if (flag) {
+#if defined(YR_X64_DX11)
+		if (surface == HiddenSurface) YR::Display::Pause_Shell_Backdrop();
+#endif
 		Update_Visible_Surface(false, surface);
 	}
 }

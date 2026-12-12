@@ -219,7 +219,11 @@ void Remove_Game_Preview(const void* source) noexcept;
 struct PauseRegion {
     RECT bounds{};
     RECT controls{};
+    // WWMessageBox replaces VisibleSurface with shell art before opening.
+    // Save/load wait dialogs instead preserve the current visible frame.
+    bool shellBackdrop{};
 };
+void Pause_Shell_Backdrop() noexcept;
 PageCommands* Begin_Pause_Art(HWND window, const PauseRegion& region, bool popup);
 bool Show_Pause_Art(bool popup);
 bool Pause_Underlay(PauseRegion& region);

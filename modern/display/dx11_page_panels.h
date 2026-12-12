@@ -43,6 +43,25 @@ public:
         return true;
     }
 
+    // The single-image pause layers each retain their complete source
+    // commands. Recreate them without re-entering dialog paint or depending
+    // on the MIX files still being open during a save/load operation.
+    void Release_Device() noexcept requires (Capacity == 1)
+    {
+        shared = {};
+        shader.Reset();
+        geometry.Reset();
+        items[0].image = {};
+    }
+
+    bool Recreate(ID3D11Device& device, ID3D11DeviceContext& context) requires (Capacity == 1)
+    {
+        Release_Device();
+        if (!visible) return true;
+        visible = 0;
+        return Commit(device, context);
+    }
+
     bool Remove(HWND window)
     {
         if (!window) return false;

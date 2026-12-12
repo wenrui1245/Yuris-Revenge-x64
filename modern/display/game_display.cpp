@@ -72,7 +72,6 @@ struct GameDisplay {
     bool pageTraced = false;
     HWND window = nullptr;
     HWND restoreMenu = nullptr;
-    HWND restorePause{}, restoreModal{};
     DisplayRecovery recovery;
     HardwareRetry hardware;
     HRESULT lastFailure = S_OK;
@@ -239,7 +238,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                             movie.traced = true;
                         }
                         const HWND pause = game.pause.Owner();
-                        if (pause && (menu == pause || (menu == game.modal && IsWindowVisible(pause)))) {
+                        if (pause && !game.pauseRegion.shellBackdrop && (menu == pause || menu == game.modal)) {
                             // Modal dialogs have buttons and a label but no dropdown.
                             const RECT cover[2]{menu == pause ? occlusion[0] : game.modalBounds, occlusion[1]};
                             if (game.pause.Draw(*renderContext, pause, client, logical, cover) && !game.pauseTraced) {
@@ -300,12 +299,10 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
             game.restoreMenu = game.movie.dialog ? game.movie.dialog :
                 (game.panels.Owner() ? game.panels.Owner() : game.menu.Owner());
         }
-        // The presenter can take more than one attempt to recover.
-        if (game.pause.Owner()) game.restorePause = game.pause.Owner();
-        if (game.modal) game.restoreModal = game.modal;
-        game.pause = {};
-        game.confirmation = {};
-        game.modal = nullptr;
+        // A failed initialization can be retried. Release old device
+        // resources now and retain the pause commands across retries.
+        game.pause.Release_Device();
+        game.confirmation.Release_Device();
         game.movie.layer = {};
         game.movie.dialog = nullptr;
         game.fullscreen.Release_Device();
@@ -325,14 +322,23 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
         game.recovery.rebuild = FAILED(result);
         game.hardware.Schedule(GetTickCount64(), result == S_OK && game.presenter.Uses_Warp());
         const HWND menu = game.restoreMenu;
-        const HWND pause = game.restorePause, modal = game.restoreModal;
-        if (result == S_OK) game.restoreMenu = game.restorePause = game.restoreModal = nullptr;
-        if (result == S_OK && !gamePage.visible && (pause || modal)) {
-            if (pause && IsWindowVisible(pause)) RedrawWindow(pause, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
-            if (modal && IsWindowVisible(modal)) RedrawWindow(modal, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
-            game.recovery.Restored();
-            Request_Game_Present();
-            return {};
+        if (result == S_OK) game.restoreMenu = nullptr;
+        const HWND pause = game.pause.Owner(), modal = game.confirmation.Owner();
+        if (result == S_OK && (pause || modal)) {
+            ID3D11Device* device{};
+            ID3D11DeviceContext* gpu{};
+            if (!game.presenter.Get_Device(device, gpu)
+                || !game.pause.Recreate(*device, *gpu) || !game.confirmation.Recreate(*device, *gpu)) {
+                game.pause = {};
+                game.confirmation = {};
+                if (!gamePage.visible) {
+                    if (pause && IsWindowVisible(pause)) RedrawWindow(pause, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+                    if (modal && IsWindowVisible(modal)) RedrawWindow(modal, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+                    game.recovery.Restored();
+                    Request_Game_Present();
+                    return {};
+                }
+            }
         }
         if (result == S_OK && !gamePage.visible && menu && IsWindowVisible(menu)) {
             // Repaint the controls against the new device before presenting the
@@ -713,8 +719,6 @@ void Remove_Game_Menu_Item(HWND window) noexcept
     const bool pause = display.pause.Remove(window);
     const bool popup = display.confirmation.Remove(window);
     if (window == display.modal) display.modal = nullptr;
-    if (window == display.restorePause) display.restorePause = nullptr;
-    if (window == display.restoreModal) display.restoreModal = nullptr;
     if (display.menu.Remove(window) || panel || pause || popup) Request_Cursor_Present();
 }
 
@@ -752,9 +756,16 @@ bool Show_Pause_Art(bool popup)
     return true;
 }
 
+void Pause_Shell_Backdrop() noexcept
+{
+    display.pauseRegion.shellBackdrop = true;
+}
+
 bool Pause_Underlay(PauseRegion& region)
 {
-    if (!display.pause.Owner() || !IsWindowVisible(display.pause.Owner())) return false;
+    // Save/load hides its parent HWND before drawing the wait message.
+    // AlternateSurface still contains the parent's partial background.
+    if (!display.pause.Owner()) return false;
     region = display.pauseRegion;
     return true;
 }
@@ -844,7 +855,7 @@ void Stop_Game_Display() noexcept
     display.panels = {};
     display.pause = {};
     display.confirmation = {};
-    display.modal = display.restorePause = display.restoreModal = nullptr;
+    display.modal = nullptr;
     display.pauseTraced = display.confirmationTraced = false;
     display.tracedPanels = 0;
     display.restoreMenu = nullptr;

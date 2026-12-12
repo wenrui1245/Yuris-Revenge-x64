@@ -10827,9 +10827,19 @@ static bool Paint_Pause_Confirmation(HWND dialog, int type, Surface& surface, co
 	auto* list = Begin_Pause_Art(dialog, region, true);
 	if (!list || !palette || !image || !Confirmation_Dialog(type)
 		|| !Include_Pause_Control(dialog, IDC_MSGBOX_TEXT, region.controls)) return false;
-	const int button = type == IDD_MSGBOX_3_SMALL ? IDOK : type == IDD_MSGBOX_1 ? 1472 : IDC_MSGBOX_OK;
-	if (!Include_Pause_Control(dialog, button, region.controls)
-		|| ((type == 288 || type == 289) && !Include_Pause_Control(dialog, IDCANCEL, region.controls))
+	int primary = IDC_MSGBOX_OK;
+	int secondary = 0;
+	switch (type) {
+	case IDD_MSGBOX_1: primary = 1472; break;
+	case IDD_MSGBOX_3_SMALL: primary = IDOK; break;
+	case 252: primary = IDOK; secondary = IDCANCEL; break;
+	case 269: primary = 1473; secondary = 1472; break;
+	case 288:
+	case 289: secondary = IDCANCEL; break;
+	case 294: primary = IDYES; secondary = IDNO; break;
+	}
+	if (!Include_Pause_Control(dialog, primary, region.controls)
+		|| (secondary && !Include_Pause_Control(dialog, secondary, region.controls))
 		|| (type == 289 && !Include_Pause_Control(dialog, 1455, region.controls))) return false;
 	IntersectRect(&region.controls, &region.controls, &region.bounds);
 	auto* shape = static_cast<SHPStruct*>(const_cast<void*>(image));

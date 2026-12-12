@@ -16,7 +16,8 @@ inline bool Pause_Dialog(int id)
 
 inline bool Confirmation_Dialog(int id)
 {
-    return id == IDD_MSGBOX_1 || id == IDD_MSGBOX_3 || id == IDD_MSGBOX_3_SMALL || id == 288 || id == 289;
+    return id == IDD_MSGBOX_1 || id == IDD_MSGBOX_3 || id == IDD_MSGBOX_3_SMALL
+        || id == 252 || id == 269 || id == 288 || id == 289 || id == 294;
 }
 
 inline bool Include_Pause_Control(HWND dialog, int id, RECT& bounds)

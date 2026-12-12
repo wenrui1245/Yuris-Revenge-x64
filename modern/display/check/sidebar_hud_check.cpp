@@ -699,6 +699,7 @@ bool Check_Cameos(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sprite
         SpriteLockScope suppress(visible.get());
         ok = Read(*visible, base) && (base[5*w+8] & 0xffff) == Sidebar &&
             commands.size() >= 12 && commands.size() <= 13 && commands[1].mode == SceneRasterMode::HudImage &&
+            commands[2].mode == SceneRasterMode::Solid && commands[2].shadeOffset == 0 &&
             commands[6].mode == SceneRasterMode::ShadowSprite && commands[7].mode == SceneRasterMode::Blend50 &&
             commands[8].mode == SceneRasterMode::HudShade && commands[9].mode == SceneRasterMode::GlyphMask &&
             Compare(device, context, raster, {w, h, base, light, commands, rows, bytes, tables}, expected);

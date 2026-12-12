@@ -390,6 +390,14 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
                     color = (rgb.r << 11) | (rgb.g << 5) | rgb.b;
                 } else if (command.mode == SolidMode) {
                     color = command.tint;
+                    if (command.shadeOffset != 0u) {
+                        // The original RGB565 blend weights sum to 255, then divide by 256.
+                        uint weight = command.shadeOffset - 1u;
+                        uint3 mask = uint3(0xf800u, 0x07e0u, 0x001fu);
+                        uint3 channels = ((color & mask) * weight + (packed & mask) * (255u - weight)) >> 8u;
+                        channels &= mask;
+                        color = channels.x | channels.y | channels.z;
+                    }
                 } else if (command.mode == HudShadeMode) {
                     uint3 masks = uint3(0xf800u, 0x07e0u, 0x001fu);
                     uint3 result = (((packed & masks) * command.tint) >> 8u) & masks;
@@ -1088,6 +1096,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
         }
         if (command.mode == SceneRasterMode::Solid || command.mode == SceneRasterMode::HudShade) {
             const auto& row = input.rows[command.firstRow];
+            if (command.mode == SceneRasterMode::Solid && command.shadeOffset > 256u) return false;
             if (command.mode == SceneRasterMode::HudShade && command.tint > 255u) return false;
             if (command.voxelSlot != SpriteRasterCommand::NoVoxel || command.depthWrite ||
                 command.tint > 0xffffu || row.rleOffset || row.rleSize) return false;

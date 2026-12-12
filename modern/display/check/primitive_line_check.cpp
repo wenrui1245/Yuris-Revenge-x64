@@ -148,9 +148,20 @@ bool Draw(Surface& target)
 
 bool Compare_Frame(ID3D11Device& device, ID3D11DeviceContext& context, Surface& target, Surface& visible)
 {
+    DSurface::RedRight = 11;
+    DSurface::GreenRight = 5;
+    DSurface::BlueRight = 0;
+    DSurface::RedLeft = DSurface::BlueLeft = 3;
+    DSurface::GreenLeft = 2;
+    const auto blend = [&]() {
+        return target.Fill_Rect_Trans({-2, 101, 40, 7}, RGBClass(233, 145, 53), 25) &&
+            target.Fill_Rect_Trans({10, 105, 120, 8}, RGBClass(0, 0, 0), 60) &&
+            target.Fill_Rect_Trans({13, 104, 14, 3}, RGBClass(0, 255, 255), 0) &&
+            target.Fill_Rect_Trans({270, 122, 25, 20}, RGBClass(255, 255, 255), 101);
+    };
     Pixels expected, actual, blank;
     blank.fill(Background);
-    if (!target.Fill_Rect(Area, Background) || !Draw(target) || !Read(target, expected)) return false;
+    if (!target.Fill_Rect(Area, Background) || !Draw(target) || !blend() || !Read(target, expected)) return false;
     if (!Check(expected[0] == 0xffff && expected[Width - 1] == 0x2345 && expected.back() == 0x2345 &&
         expected[Width + 2] == 0x07e0 && expected[2 * Width + 3] == 0x07e0 &&
         expected[3 * Width + 5] == Background && expected[5 * Width + 7] == Ink &&
@@ -165,6 +176,9 @@ bool Compare_Frame(ID3D11Device& device, ID3D11DeviceContext& context, Surface& 
     {
         PrimitiveBatchScope primitives(&target);
         if (!Draw(target)) return false;
+        const auto before = batch.pending.size();
+        if (!blend() || batch.pending.size() != before + 4 || batch.pending.back().command.shadeOffset != 256)
+            return false;
     }
     target.Unlock();
     const auto count = batch.pending.size();

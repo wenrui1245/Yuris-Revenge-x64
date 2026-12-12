@@ -212,6 +212,7 @@ private:
 };
 
 bool Try_Queue_Fill(Surface& dest, const Rect& bounds, unsigned short color);
+bool Try_Queue_Blended_Fill(Surface& dest, const Rect& bounds, unsigned short color, unsigned opacity);
 // Absolute clipped endpoints, ordered by increasing X as in XSurface::Draw_Line.
 bool Try_Queue_Line(Surface& dest, const Point2D& start, const Point2D& end, unsigned short color,
     const bool* pattern = nullptr, int phase = 0, int direction = 1);

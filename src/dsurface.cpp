@@ -1149,6 +1149,10 @@ bool DSurface::Fill_Rect_Trans(Rect const & xcliprect, const RGBClass & color, u
 	b_mask <<= (unsigned short)BlueRight;
 
 #if defined(YR_X64_DX11)
+	if (r_mask == 0xf800 && g_mask == 0x07e0 && b_mask == 0x001f &&
+		(!LockCount || (LockCount == 1 && YR::Display::PrimitiveBatchScope::Covers(this))) &&
+		YR::Display::Try_Queue_Blended_Fill(*this, cliprect,
+			Build_Hicolor_Pixel(color.Get_Red(), color.Get_Green(), color.Get_Blue()), opacity)) return true;
 	YR::Display::SpriteAccessScope access(this, cliprect);
 #endif
 	unsigned short *ptr = (unsigned short *)Lock(cliprect.Top_Left());

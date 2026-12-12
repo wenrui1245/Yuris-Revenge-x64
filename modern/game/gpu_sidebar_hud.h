@@ -110,8 +110,12 @@ struct SidebarHudShapes {
             command.x += shift.X;
             command.y += shift.Y;
             command.firstRow += rowOffset;
-            command.shadeOffset = shade;
-            command.paletteOffset += shade;
+            // Palette() reserves offset zero for draws without a table.
+            // Solid rectangles keep their opacity even after indexed draws.
+            if (command.paletteOffset) {
+                command.shadeOffset = shade;
+                command.paletteOffset += shade;
+            }
             outCommands.push_back(command);
         }
     }

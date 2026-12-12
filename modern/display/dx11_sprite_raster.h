@@ -98,7 +98,7 @@ struct SpriteRasterCommand {
     int width;
     int height;
     unsigned firstRow;
-    unsigned shadeOffset;
+    unsigned shadeOffset; // Solid: 0 for opaque, otherwise Fill_Rect_Trans weight + 1.
     unsigned paletteOffset;
     int baseZ;
     unsigned tint;

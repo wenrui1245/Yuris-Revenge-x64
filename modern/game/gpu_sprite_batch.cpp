@@ -615,7 +615,21 @@ void Replay_Mask_Row(unsigned short* dest, const unsigned char* bytes, const Spr
     const SpriteRasterCommand& command)
 {
     if (command.mode == SceneRasterMode::Solid) {
-        std::fill_n(dest, command.width, static_cast<unsigned short>(command.tint));
+        if (!command.shadeOffset) {
+            std::fill_n(dest, command.width, static_cast<unsigned short>(command.tint));
+            return;
+        }
+        // Only a CPU access or recovery needs these pixels. Each depends
+        // on its previous RGB565 value and the legacy divisor is 256.
+        const unsigned weight = command.shadeOffset - 1;
+        const auto channel = [&](unsigned before, unsigned mask) {
+            return (((command.tint & mask) * weight + (before & mask) * (255 - weight)) >> 8) & mask;
+        };
+        for (int x = 0; x < command.width; ++x) {
+            const unsigned before = dest[x];
+            dest[x] = static_cast<unsigned short>(channel(before, 0xf800) |
+                channel(before, 0x07e0) | channel(before, 0x001f));
+        }
         return;
     }
     if (command.mode == SceneRasterMode::HudShade) {
@@ -2348,14 +2362,28 @@ bool PrimitiveBatchScope::Covers(const Surface* target)
     return target == primitiveTarget;
 }
 
-static void Append_Solid(Surface& dest, const Rect& bounds, unsigned short color)
+static void Append_Solid(Surface& dest, const Rect& bounds, unsigned short color, unsigned mix = 0)
 {
     // All rows of a constant color share one empty descriptor.
     const auto first = static_cast<unsigned>(batch.rows.size());
     batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth});
     const SpriteRasterCommand command{bounds.X, bounds.Y, bounds.Width, bounds.Height,
-        first, 0, 0, 0, color, SceneRasterMode::Solid, 0};
+        first, mix, 0, 0, color, SceneRasterMode::Solid, 0};
     batch.pending.push_back({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
+}
+
+static bool Queue_Fill(Surface& dest, const Rect& bounds, unsigned short color, unsigned mix)
+{
+    if (!Can_Queue_Primitive(&dest) || bounds.X < 0 || bounds.Y < 0 || !bounds.Is_Valid() ||
+        bounds.Width > dest.Get_Width() - bounds.X || bounds.Height > dest.Get_Height() - bounds.Y) return false;
+    BatchAppend append;
+    try {
+        Append_Solid(dest, bounds, color, mix);
+        append.committed = true;
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+    return true;
 }
 
 bool Try_Queue_Fill(Surface& dest, const Rect& bounds, unsigned short color)
@@ -2363,16 +2391,12 @@ bool Try_Queue_Fill(Surface& dest, const Rect& bounds, unsigned short color)
     if (&dest == SidebarSurface && SidebarPanelScope::current && Can_Queue_Sidebar(dest) &&
         dest.Bytes_Per_Pixel() == 2 && Contains(dest.Get_Rect(), bounds))
         return Queue_Panel_Draw(dest, {bounds, nullptr, nullptr, 0, 0, 0, SceneRasterMode::Solid, color});
-    if (!Can_Queue_Primitive(&dest) || bounds.X < 0 || bounds.Y < 0 || !bounds.Is_Valid() ||
-        bounds.Width > dest.Get_Width() - bounds.X || bounds.Height > dest.Get_Height() - bounds.Y) return false;
-    BatchAppend append;
-    try {
-        Append_Solid(dest, bounds, color);
-        append.committed = true;
-    } catch (const std::bad_alloc&) {
-        return false;
-    }
-    return true;
+    return Queue_Fill(dest, bounds, color, 0);
+}
+
+bool Try_Queue_Blended_Fill(Surface& dest, const Rect& bounds, unsigned short color, unsigned opacity)
+{
+    return Queue_Fill(dest, bounds, color, 1 + (std::min)(opacity, 100u) * 255 / 100);
 }
 
 static bool Queue_Integer_Line(bool masked, Surface& dest, const Point2D& start, const Point2D& end, unsigned short color,

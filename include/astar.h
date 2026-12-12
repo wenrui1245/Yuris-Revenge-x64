@@ -22,8 +22,19 @@ template<class T> class DynamicVectorClass;
 template<class T> class TRect;
 typedef TRect<int> Rect;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace YR::Tests { struct AStarCapacity; }
+#endif
+
 class AStarClass
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        friend struct YR::Tests::AStarCapacity;
+        // The queue reserves slot zero. Pools hold stable node addresses for a search.
+        static constexpr int RegularCapacity = 131072;
+        static constexpr int HierCapacity = 10000;
+        static constexpr int HierPathCapacity = 500;
+#endif
 	public:
 		enum ObstacleAvoidanceType {
 			AVOIDANCE_NONE,
@@ -78,7 +89,11 @@ class AStarClass
 
 		struct RegularNodePool {
 
-			RegularNode Nodes[131072];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            RegularNode Nodes[RegularCapacity];
+#else
+            RegularNode Nodes[131072];
+#endif
 
 			int ActiveCount;
 			RegularNodePool(void) : ActiveCount(0) {}
@@ -86,7 +101,11 @@ class AStarClass
 
 		struct RegularOpenNodePool {
 
-			RegularOpenNode Nodes[65536];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            RegularOpenNode Nodes[RegularCapacity];
+#else
+            RegularOpenNode Nodes[65536];
+#endif
 
 			int ActiveCount;
 			RegularOpenNodePool(void) : ActiveCount(0) {}

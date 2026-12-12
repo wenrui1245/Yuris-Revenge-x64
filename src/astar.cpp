@@ -391,14 +391,34 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 				}
 
 				RegularOpenNode * new_node = Create_Node(working_node, working_to, to, movement_cost);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                if (!new_node) {
+                    working_node = NULL;
+                    goto breakout;
+                }
+#endif
 				if (temp_node == NULL) {
 					temp_node = new_node;
 				} else {
 					if (new_node->Score < temp_node->Score) {
-						RegularQueue->Insert(*temp_node);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                        if (!RegularQueue->Insert(*temp_node)) {
+                            working_node = NULL;
+                            goto breakout;
+                        }
+#else
+                        RegularQueue->Insert(*temp_node);
+#endif
 						temp_node = new_node;
 					} else {
-						RegularQueue->Insert(*new_node);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                        if (!RegularQueue->Insert(*new_node)) {
+                            working_node = NULL;
+                            goto breakout;
+                        }
+#else
+                        RegularQueue->Insert(*new_node);
+#endif
 					}
 				}
 
@@ -409,7 +429,12 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 					RegularBridgeVisited[node_index] = UniqueID;
 					RegularBridgeMovementCosts[node_index] = new_node->MovementCost;
 				}
-				if (subzone_id == HierSubzonePath[SUBZONE_FINE][HierNodeIndex + 1]) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                if (HierNodeIndex + 1 < HierSubzonePathCount[SUBZONE_FINE] &&
+                    subzone_id == HierSubzonePath[SUBZONE_FINE][HierNodeIndex + 1]) {
+#else
+                if (subzone_id == HierSubzonePath[SUBZONE_FINE][HierNodeIndex + 1]) {
+#endif
 					HierNodeIndex++;
 					HierLastNodeCell = neighbor_id;
 				}
@@ -434,7 +459,11 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 
 breakout:
 
-	if (tries == 10000 || working_node == NULL || tries == max_loops || working_node->PathLength < 2) {
+    if (tries == 10000 || working_node == NULL || tries == max_loops || working_node->PathLength < 2
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        || working_node->PathLength > static_cast<int>(ARRAY_SIZE(CellHeights))
+#endif
+        ) {
 		if (Avoidance != AVOIDANCE_NONE) {
 			Apply_Path_Collision_Avoidance(foot);
 		}
@@ -454,6 +483,11 @@ breakout:
 // FUNCTION: GAMEMD 0x0042A460
 AStarClass::RegularOpenNode * AStarClass::Create_Node(RegularOpenNode * parent, CellClass ** cell, Cell const & to, float movement_cost)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    // Check both counters before either changes, and before forming an out-of-range pointer.
+    if (RegularOpenNodes->ActiveCount >= RegularCapacity || RegularNodes->ActiveCount >= RegularCapacity)
+        return NULL;
+#endif
 	RegularOpenNode * open_node = &RegularOpenNodes->Nodes[RegularOpenNodes->ActiveCount++];
 	RegularNode * node_data = &RegularNodes->Nodes[RegularNodes->ActiveCount++];
 	node_data->CellSlot = cell;
@@ -561,8 +595,13 @@ AStarClass::AStarClass(void) :
 	HierNodeIndex(-1),
 	HierLastNodeCell(0,0)
 {
-	RegularQueue = new PriorityQueueClass<RegularOpenNode>(65536);
-	HierQueue = new PriorityQueueClass<AStarHierarchicalNode>(10000);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    RegularQueue = new PriorityQueueClass<RegularOpenNode>(RegularCapacity + 1);
+    HierQueue = new PriorityQueueClass<AStarHierarchicalNode>(HierCapacity + 1);
+#else
+    RegularQueue = new PriorityQueueClass<RegularOpenNode>(65536);
+    HierQueue = new PriorityQueueClass<AStarHierarchicalNode>(10000);
+#endif
 	RegularOpenNodes = new RegularOpenNodePool;
 	RegularNodes = new RegularNodePool;
 
@@ -579,7 +618,11 @@ AStarClass::AStarClass(void) :
 		memset(HierSubzonePath[i], 0, sizeof(HierSubzonePath[i]));
 		HierSubzonePathCount[i] = 0;
 	}
-	HierNodePool = new AStarHierarchicalNode[10000];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    HierNodePool = new AStarHierarchicalNode[HierCapacity];
+#else
+    HierNodePool = new AStarHierarchicalNode[10000];
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0042A900
@@ -659,7 +702,11 @@ FacingType Facing_Between(Cell const & cell1, Cell const & cell2)
 // FUNCTION: GAMEMD 0x0042AA90
 PathStruct * AStarClass::Build_Final_Path(RegularOpenNode *final_node, FacingType *moves)
 {
-	static PathStruct path;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (!final_node || !moves || final_node->PathLength <= 0 || final_node->PathLength > static_cast<int>(ARRAY_SIZE(CellHeights)))
+        return NULL;
+#endif
+    static PathStruct path;
 
 	path.Cost			= int(final_node->Score);
 	path.Length 		= final_node->PathLength;
@@ -1346,7 +1393,11 @@ bool AStarClass::Find_Path_Hierarchical(Cell const & from, Cell const & to, MZon
 			start_node->Score = 0.0;
 			start_node->Depth = 0;
 
-			HierQueue->Insert(*start_node);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            if (!HierQueue->Insert(*start_node)) return false;
+#else
+            HierQueue->Insert(*start_node);
+#endif
 			node_count++;
 			working_ids[start_subzone] = UniqueID;
 			costs[start_subzone] = 0.0;
@@ -1381,12 +1432,19 @@ bool AStarClass::Find_Path_Hierarchical(Cell const & from, Cell const & to, MZon
 
 					if ((working_ids[to_subzone] != UniqueID || costs[to_subzone] > score) && (is_coarse || coarser_final_ids[to_coarser_subzone] == UniqueID || passability == PASSABLE_CRUSH) && pass_table[passability] == TRAVERSAL_PASSABLE) {
 						if (no_banned_edges || !Subzone_Edge_Banned(from_subzone, to_subzone, subzone_level)) {
-							AStarHierarchicalNode * new_node = &HierNodePool[node_count];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                            if (node_count >= HierCapacity) return false;
+#endif
+                            AStarHierarchicalNode * new_node = &HierNodePool[node_count];
 							new_node->ParentIndex = best_node - HierNodePool;
 							new_node->SubzoneID = to_subzone;
 							new_node->Score = score;
 							new_node->Depth = best_node->Depth + 1;
-							HierQueue->Insert(*new_node);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                            if (!HierQueue->Insert(*new_node)) return false;
+#else
+                            HierQueue->Insert(*new_node);
+#endif
 							working_ids[to_subzone] = UniqueID;
 							costs[to_subzone] = score;
 							node_count++;
@@ -1400,7 +1458,11 @@ bool AStarClass::Find_Path_Hierarchical(Cell const & from, Cell const & to, MZon
 				return(false);
 			}
 
-			AStarHierarchicalNode * tail_node = best_node;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            // Reject an unrepresentable path before publishing any final IDs or indexing it.
+            if (best_node->Depth < 0 || best_node->Depth >= HierPathCapacity) return false;
+#endif
+            AStarHierarchicalNode * tail_node = best_node;
 			while (best_node->ParentIndex != -1) {
 				final_ids[best_node->SubzoneID] = UniqueID;
 				best_node = &HierNodePool[best_node->ParentIndex];

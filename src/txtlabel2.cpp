@@ -3226,7 +3226,7 @@ static SHPStruct* Pause_Image()
 static YR::Display::PauseRadarArt Pause_Radar_Art()
 {
 	return {OwnerDraw::GetSideButtonConvert(), DAT_00B0FB08, RadarFrameShape,
-		FUN_0072F510(), RadarAnimShape, DAT_00B0FA70};
+		FUN_0072F510(), RadarAnimShape, DAT_00B0FA70, DAT_00B0FA00};
 }
 
 void YR::Display::Restore_Pause_Modal_Base(Surface& surface, RECT area)
@@ -3258,17 +3258,29 @@ static bool Pause_Radar(HWND dialog, int type, YR::Display::PauseRegion& region,
 	const auto caption = GetDlgItem(dialog, 1684);
 	const bool untitled = type == IDD_MISSION_ABORT && !caption;
 	if (!untitled && !Get_Display_Rect(caption, &title)) return false;
+	RECT back{};
+	const bool haveBack = Get_Display_Rect(GetDlgItem(dialog, 1670), &back) && !IsRectEmpty(&back);
+	auto include = [&](int id) {
+		RECT item{};
+		if (!Get_Display_Rect(GetDlgItem(dialog, id), &item) || IsRectEmpty(&item)) return false;
+		UnionRect(&button, &button, &item);
+		return true;
+	};
+	bool known = haveBack;
 	if (type == IDD_MISSION_ABORT) {
 		// The restart/observe button can be hidden. Protect it even before
 		// the dialog has finished choosing its labels and visibility.
-		RECT restart{}, resume{};
-		if (!Get_Display_Rect(GetDlgItem(dialog, 1810), &restart) || IsRectEmpty(&restart)
-			|| !Get_Display_Rect(GetDlgItem(dialog, 1670), &resume) || IsRectEmpty(&resume)) return false;
-		button.top = (std::min)(button.top, (std::min)(restart.top, resume.top));
+		if (!haveBack || !include(1810)) return false;
+	} else if (type == IDD_OPT_CTRL_SP || type == IDD_OPT_CTRL_MP) {
+		known = haveBack && include(IDC_ABORT_MISSION) && (type == IDD_OPT_CTRL_MP
+			|| (include(IDC_LOAD_GAME) && include(IDC_SAVE_GAME) && include(IDC_DELETE_GAME)));
 	}
+	if (haveBack) button.top = (std::min)(button.top, back.top);
 	if (!Reserve_Pause_Radar(region, *DAT_00B0FC3C, *art.radar, width, title, button, untitled)) return false;
 	if (DAT_00B0FC38 && DAT_00B0FC44)
 		art.Trim(region, title, button, untitled, *DAT_00B0FC34, *DAT_00B0FC38, *DAT_00B0FC44);
+	if (known && DAT_00B0FC48)
+		art.Tiles(region, button, back, *DAT_00B0FC48, DAT_00B0FADC);
 	return true;
 }
 
@@ -3365,6 +3377,16 @@ void __fastcall FUN_0072F540(Surface * surface, Rect const * area, bool flag)
 #endif
 	pt.X = DAT_00B0FC48->X;
 	pt.Y = DAT_00B0FC48->Y;
+#if defined(YR_X64_DX11)
+	if (retained.tileCount) {
+		const RECT screen{0, 0, area->Width, area->Height};
+		auto& colors = *OwnerDraw::GetSideButtonConvert();
+		const int step = DAT_00B0FC48->Height;
+		YR::Display::Pause_Tile_Patch(*surface, colors, DAT_00B0FA00, retained.radar, pt.Y, retained.tileTop, screen);
+		YR::Display::Pause_Tile_Patch(*surface, colors, DAT_00B0FA00, retained.radar,
+			retained.tileTop + retained.tileCount * step, pt.Y + DAT_00B0FADC * step, screen);
+	} else
+#endif
 	for (int i = 0; i < DAT_00B0FADC; i++) {
 		Draw_Shape(*surface, *OwnerDraw::GetSideButtonConvert(), (ShapeSet const *)DAT_00B0FA00, 0, pt, *area, SHAPE_WIN_REL);
 		pt.Y += DAT_00B0FC48->Height;

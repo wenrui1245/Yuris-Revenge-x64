@@ -240,6 +240,7 @@ struct PauseRegion {
     int radarTopRows{}; // Bottom rows of TOP.SHP immediately above the radar.
     int radarBottomRows{}; // First rows of SIDE1.SHP below the radar.
     bool credits{}; // Entire CREDITS.SHP above TOP.SHP.
+    int tileTop{}, tileCount{}; // Uncovered SIDE2B.SHP tiles between button groups.
 };
 void Pause_Shell_Backdrop() noexcept;
 PageCommands* Begin_Pause_Art(HWND window, const PauseRegion& region, bool popup);

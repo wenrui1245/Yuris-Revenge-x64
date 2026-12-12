@@ -181,13 +181,55 @@ inline void Pause_Modal_Strip(Surface& dest, ConvertClass& colors, SHPStruct* im
         Pause_Patch(dest, colors, image, {radar.left, y - skip}, {popup.left, popup.top}, part);
 }
 
+inline constexpr int PauseTileHeight = 50;
+inline constexpr int MaxPauseTiles = 2048 / PauseTileHeight;
+
+// Each complete tile has the same indexed source. One dispatch uses a
+// separate destination per z slice, exactly as the page glyph batches do.
+inline bool Record_Pause_Tiles(PageCommands& list, const PauseRegion& region, ConvertClass& colors,
+    const SHPStruct& tile)
+{
+    const int height = tile.Get_Height();
+    if (height != PauseTileHeight || region.tileCount <= 0 || region.tileCount > MaxPauseTiles
+        || IsRectEmpty(&region.radar) || region.tileTop < region.radar.bottom
+        || region.tileTop + region.tileCount * height > region.bounds.bottom) return false;
+    const auto start = list.ops.size();
+    list.ops.reserve(start + region.tileCount);
+    if (!Record_Pause_Strip(list, colors, tile, region.radar, region.tileTop, height, 0)
+        || list.ops.size() == start) return false;
+    auto op = list.ops.back();
+    // A page command contains one destination. On dialog paint append at
+    // most 39 more 48-byte placements, without duplicating pixels or palette.
+    for (int i = 1; i < region.tileCount; ++i) {
+        op.y += height;
+        list.ops.push_back(op);
+    }
+    list.runs.back().count = region.tileCount;
+    return true;
+}
+
+// The software cache needs only the two occupied ends. A modal instead
+// restores the covered middle, starting directly at the first touched tile.
+inline void Pause_Tile_Patch(Surface& dest, ConvertClass& colors, SHPStruct* tile,
+    const RECT& radar, int top, int end, RECT area)
+{
+    const int h = tile->Get_Height();
+    if (h != PauseTileHeight || top >= end || area.bottom <= top || area.top >= end) return;
+    const int first = top + (std::max)(0, int(area.top) - top) / h * h;
+    end = (std::min)(end, int(area.bottom));
+    // Each SHP draw has one source origin. Visit only intersecting copies
+    // on a paint or modal capture, never during normal frame presentation.
+    for (int y = first; y < end; y += h)
+        Pause_Modal_Strip(dest, colors, tile, radar, y, h, 0, area);
+}
+
 // Borrow these resources only while painting. Device recreation uses the
 // indexed rows copied into PageCommands, never this view of the MIX data.
 struct PauseRadarArt {
     ConvertClass* side;
     SHPStruct *credits, *top;
     ConvertClass* radarColors;
-    SHPStruct *radar, *bottom;
+    SHPStruct *radar, *bottom, *tile;
 
     void Trim(PauseRegion& region, const RECT& title, const RECT& button, bool untitled,
         const Rect& heading, const Rect& above, const Rect& below) const
@@ -203,6 +245,24 @@ struct PauseRadarArt {
         if (bottom) region.radarBottomRows = Pause_Bottom_Rows(region, button, below, *bottom);
     }
 
+    void Tiles(PauseRegion& region, const RECT& buttons, const RECT& back, const Rect& at, int count) const
+    {
+        region.tileTop = region.tileCount = 0;
+        // Layout uses SIDE2.SHP for spacing but draws SIDE2B.SHP. Only the
+        // regular 50-row pitch is eligible (at most 40 tiles in a 2048 panel).
+        if (!side || !tile || !bottom || at.Height != PauseTileHeight || count <= 0 || count > MaxPauseTiles
+            || at.Y != region.radar.bottom + bottom->Get_Height() || !Pause_Strip_Frame(region.radar, at, *tile)
+            || IsRectEmpty(&buttons) || IsRectEmpty(&back)) return;
+        const int start = (std::max)(at.Y, int(buttons.bottom) + 8);
+        const int end = (std::min)(back.top - 8, region.bounds.bottom);
+        if (end <= start) return;
+        const int first = (start - at.Y + at.Height - 1) / at.Height;
+        const int last = (std::min)(count, (end - at.Y) / at.Height);
+        if (last <= first) return;
+        region.tileTop = at.Y + first * at.Height;
+        region.tileCount = last - first;
+    }
+
     bool Record(PageCommands& list, const PauseRegion& region) const
     {
         const auto& r = region.radar;
@@ -214,7 +274,8 @@ struct PauseRadarArt {
         if (upper && (!side || !top || !Record_Pause_Strip(list, *side, *top, r, r.top - upper, upper,
             top->Get_Height() - upper))) return false;
         if (!Page_Shape(list, *radarColors, radar, rect.Top_Left(), rect)) return false;
-        return !lower || (side && bottom && Record_Pause_Strip(list, *side, *bottom, r, r.bottom, lower, 0));
+        if (lower && (!side || !bottom || !Record_Pause_Strip(list, *side, *bottom, r, r.bottom, lower, 0))) return false;
+        return !region.tileCount || (side && tile && Record_Pause_Tiles(list, region, *side, *tile));
     }
 
     void Restore(Surface& dest, const PauseRegion& region, RECT popup) const
@@ -230,6 +291,9 @@ struct PauseRadarArt {
             Pause_Modal_Strip(dest, *radarColors, radar, r, r.top, r.bottom - r.top, 0, popup);
         if (lower && side && bottom)
             Pause_Modal_Strip(dest, *side, bottom, r, r.bottom, lower, 0, popup);
+        if (region.tileCount && side && tile)
+            Pause_Tile_Patch(dest, *side, tile, r, region.tileTop,
+                region.tileTop + region.tileCount * tile->Get_Height(), popup);
     }
 };
 

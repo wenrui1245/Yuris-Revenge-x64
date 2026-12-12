@@ -324,7 +324,10 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, SHPStruct* bg,
     auto creditsArt = Load("CREDITS.SHP"), bottomArt = Load("SIDE1.SHP");
     auto* credits = reinterpret_cast<SHPStruct*>(creditsArt.data());
     auto* bottom = reinterpret_cast<SHPStruct*>(bottomArt.data());
-    const PauseRadarArt art{&side, credits, top, &side, radar, bottom};
+    auto tileArt = Load("SIDE2B.SHP"), spacingArt = Load("SIDE2.SHP");
+    auto* tile = reinterpret_cast<SHPStruct*>(tileArt.data());
+    auto* spacing = reinterpret_cast<SHPStruct*>(spacingArt.data());
+    const PauseRadarArt art{&side, credits, top, &side, radar, bottom, tile};
     const Rect heading(632, 0, 168, 16), border(632, 16, 168, 32), below(632, 158, 168, 69);
     art.Trim(expanded, title, firstButton, false, heading, border, below);
     Check(!expanded.credits && expanded.radarTopRows == 17
@@ -337,6 +340,36 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, SHPStruct* bg,
         && !Pause_Bottom_Rows(expanded, firstButton, below, *top)
         && Pause_Bottom_Rows(expanded, {653, 260, 800, 285}, below, *bottom) == 69,
         "bottom bounds, button shadow and mismatched art");
+    const Rect pitch(632, 227, 168, spacing->Get_Height());
+    constexpr RECT back{653, 502, 778, 527}, screen{0, 0, 800, 600};
+    art.Tiles(expanded, firstButton, back, pitch, 6);
+    Check(expanded.tileTop == 277 && expanded.tileCount == 4, "save sidebar button gaps");
+    PageCommands copies;
+    Check(Record_Pause_Tiles(copies, expanded, side, *tile)
+        && copies.storage.size() * 4 == 168 * 50 + 512 && copies.runs.size() == 1 && copies.runs[0].count == 4
+        && copies.ops.size() == 4 && copies.ops.back().offset == copies.ops.front().offset
+        && copies.ops.back().palette == copies.ops.front().palette, "one SIDE2B source and dispatch");
+    auto other = expanded;
+    art.Tiles(other, {653, 227, 778, 352}, back, pitch, 6);
+    Check(other.tileTop == 377 && other.tileCount == 2, "five Esc buttons protected");
+    art.Tiles(other, firstButton, {653, 334, 778, 359}, pitch, 6);
+    Check(!other.tileCount, "partial gap not retained");
+    art.Tiles(other, firstButton, {653, 335, 778, 360}, pitch, 6);
+    Check(other.tileCount == 1 && other.tileTop == 277, "one complete tile up to shadow");
+    art.Tiles(other, firstButton, back, {632, 227, 168, 49}, 6);
+    Check(!other.tileCount, "custom tile spacing fallback");
+    art.Tiles(other, firstButton, back, pitch, MaxPauseTiles + 1);
+    Check(!other.tileCount, "oversized custom strip");
+    auto compressedTile = tileArt;
+    auto different = art;
+    different.tile = reinterpret_cast<SHPStruct*>(compressedTile.data());
+    static_cast<SHPFile*>(different.tile)->Frames[0].Flags |= 2;
+    different.Tiles(other, firstButton, back, pitch, 6);
+    Check(!other.tileCount, "compressed tile fallback");
+    other = expanded;
+    other.tileCount = MaxPauseTiles + 1;
+    Check(!Record_Pause_Tiles(copies, other, side, *tile) && copies.ops.size() == 4,
+        "invalid tile run rejected before recording");
     constexpr unsigned short untouched = 0x4163;
     cache.Fill_Rect(border, untouched);
     expected.Fill_Rect(border, untouched);
@@ -346,9 +379,18 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, SHPStruct* bg,
     Pause_Button_Base(cache, side, bottom, below, expanded.radarBottomRows);
     Draw_Shape(expected, side, reinterpret_cast<ShapeSet*>(top), 0, border.Top_Left(), expected.Get_Rect(), SHAPE_WIN_REL);
     Pause_Title_Base(cache, side, top, border, expanded.radarTopRows);
+    const Rect tiles(632, 227, 168, 300);
+    expected.Fill_Rect(tiles, untouched);
+    cache.Fill_Rect(tiles, untouched);
+    // Draw all six source tiles for the original reference once per device.
+    for (int y = tiles.Y; y < tiles.Y + tiles.Height; y += pitch.Height)
+        Draw_Shape(expected, side, reinterpret_cast<ShapeSet*>(tile), 0, {tiles.X, y}, expected.Get_Rect(), SHAPE_WIN_REL);
+    const int tileEnd = expanded.tileTop + expanded.tileCount * pitch.Height;
+    Pause_Tile_Patch(cache, side, tile, expanded.radar, tiles.Y, expanded.tileTop, screen);
+    Pause_Tile_Patch(cache, side, tile, expanded.radar, tileEnd, tiles.Y + tiles.Height, screen);
     const auto* cpu = static_cast<const unsigned short*>(cache.Lock());
     const auto* original = static_cast<const unsigned short*>(expected.Lock());
-    // Inspect both trim strips once per device. Final screen equality alone
+    // Inspect the trim and button strips once per device. Final screen equality alone
     // cannot detect a redundant CPU pass underneath the GPU overlay.
     const int oldStride = expected.Stride() / 2, cpuStride = cache.Stride() / 2;
     auto checkStrip = [&](const Rect& strip, int first, int end) {
@@ -365,9 +407,10 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, SHPStruct* bg,
     };
     const auto omitted = checkStrip(border, at.Y - expanded.radarTopRows, at.Y);
     const auto omittedBelow = checkStrip(below, below.Y, below.Y + expanded.radarBottomRows);
+    const auto omittedTiles = checkStrip(tiles, expanded.tileTop, tileEnd);
     expected.Unlock();
     cache.Unlock();
-    Check(omitted && omittedBelow, "nonempty trim rows moved off CPU");
+    Check(omitted && omittedBelow && omittedTiles, "nonempty trim rows moved off CPU");
     auto compressed = bottomArt;
     auto* custom = reinterpret_cast<SHPFile*>(compressed.data());
     custom->Frames[0].Flags |= 2;
@@ -389,6 +432,7 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, SHPStruct* bg,
         LTRBStruct caption{637, 2, 798, 22};
         OwnerDraw::DrawWideText(&dest, L"Save Game", &caption, BitFont::Instance, 0xe6c558, 17, 12, 0, 9, 1);
         dest.Fill_Rect(sideButton, 0x6141);
+        dest.Fill_Rect(Pause_Rect(back), 0x7125);
     };
     strips(cache);
     strips(expected);
@@ -399,21 +443,21 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, SHPStruct* bg,
     Check(pause.Recreate(device, gpu), "recover pause radar");
     compare(expected, cache, false);
     // A confirmation over the right edge captures only the affected patch.
-    const Rect crossing(487, 7, 226, 202);
-    DSurface local(crossing.Width, crossing.Height, true);
-    auto crossRadar = [&](const PauseRegion& layout) {
+    auto crossRadar = [&](const PauseRegion& layout, RECT popupArea) {
+        const auto crossing = Pause_Rect(popupArea);
+        DSurface local(crossing.Width, crossing.Height, true);
         local.Blit_From(local.Get_Rect(), cache, crossing, false, true);
-        constexpr RECT popupArea{487, 7, 713, 209};
         Pause_Modal_Base(local, drawer, bg, layout, popupArea);
         art.Restore(local, layout, popupArea);
         composed.Blit_From(composed.Get_Rect(), cache, cache.Get_Rect(), false, true);
         composed.Blit_From(crossing, local, local.Get_Rect(), false, true);
-        constexpr RECT popupCover[2]{popupArea, {}};
+        const RECT popupCover[2]{popupArea, {}};
         Compare_Panels(device, gpu, expected, static_cast<const unsigned short*>(composed.Lock()), none,
             [&](SIZE client, SIZE logical) { return pause.Draw(gpu, parent, client, logical, popupCover) != 0; });
         composed.Unlock();
     };
-    crossRadar(expanded);
+    crossRadar(expanded, {487, 7, 713, 509});
+    crossRadar(expanded, {664, 348, 761, 464});
     expanded.controls = {};
     showRadar(expanded);
     // The retained panel fills transparent background pixels with black.
@@ -450,11 +494,12 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, SHPStruct* bg,
     Pause_Button_Base(cache, side, bottom, below, abort.radarBottomRows);
     showRadar(abort);
     compare(expected, cache, false);
-    crossRadar(abort);
+    crossRadar(abort, {487, 7, 713, 209});
     pause.Release_Device();
     Check(pause.Recreate(device, gpu), "rebuild untitled strips");
     compare(expected, cache, false);
     Check(pause.Remove(parent) && !pause.Owner(), "close abort");
+    std::printf("PASS SIDE2B.SHP, 4 tiles, 1 dispatch, %u changed pixels omitted from software\n", omittedTiles);
     std::printf("PASS SIDE1.SHP, %d rows retained, %u changed pixels omitted from software, abort CREDITS+TOP+SIDE1 16+32+61\n",
         expanded.radarBottomRows, omittedBelow);
     std::puts("PASS pause radar, title and buttons, list mask, popup crossing, restore and teardown");

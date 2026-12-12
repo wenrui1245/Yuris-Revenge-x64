@@ -54,6 +54,7 @@ enum class SceneRasterMode : unsigned {
     Wave = 0x400, // Ordered scene samples, read-only depth.
     Ripple = 0x401, // Mirrored ion-blast displacement mask.
     Radar = 0x403, // Retained terrain and visibility/house data, no scene depth access.
+    RadarAlarm = 0x404, // One clipped gradient edge, endpoints in shadeOffset/paletteOffset.
 };
 
 constexpr bool Is_Blend(SceneRasterMode mode)

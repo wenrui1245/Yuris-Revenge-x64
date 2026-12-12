@@ -3,6 +3,7 @@
 
 #include "game/gpu_panel.h"
 #include "game/gpu_radar.h"
+#include "game/gpu_radar_overlays.h"
 
 #include <array>
 #include <algorithm>
@@ -177,6 +178,7 @@ struct SidebarHudPass {
     std::shared_ptr<SidebarHudShapes> shapes;
     std::shared_ptr<SidebarPanels> panels;
     RadarMap radar;
+    std::shared_ptr<const RadarOverlays> overlays;
     Rect map{0, 0, 0, 0};
     Rect view{0, 0, 0, 0};
     unsigned short ink = 0;
@@ -233,6 +235,7 @@ struct SidebarHudPass {
         if (map.Is_Valid()) {
             outCommands.push_back({map.X + shift.X, map.Y + shift.Y, map.Width, map.Height,
                 row, 0, 0, 0, 0, SceneRasterMode::Radar, 0});
+            if (overlays) overlays->Publish(shift + map.Top_Left(), outCommands, outRows, outBytes);
         }
         View_Edges([&](const Rect& edge) {
             outCommands.push_back({edge.X + shift.X, edge.Y + shift.Y, edge.Width, edge.Height,

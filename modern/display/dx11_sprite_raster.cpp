@@ -67,6 +67,7 @@ static const uint Warp25UnlitMode = 18u;
 static const uint MaskedLineMode = 21u;
 static const uint HudImageMode = 22u;
 static const uint HudShadeMode = 23u;
+static const uint RadarAlarmMode = 0x404u;
 static const uint ParametricLineMode = 0x300u;
 static const uint MidpointEllipseMode = 0x301u;
 static const uint PingPongGradientMode = 0x307u;
@@ -150,13 +151,17 @@ void DrawEllipse(Command command, uint row, uint first, uint limit, uint scanlin
 
 void DrawIntegerLine(Command command, uint row, uint firstX, uint end, uint scanline) {
     const uint x = uint(command.x);
+    const bool alarm = command.mode == RadarAlarmMode;
     const Row slope = rows[command.firstRow];
-    const bool steep = (command.paletteOffset & 1u) != 0u;
-    const bool up = (command.paletteOffset & 2u) != 0u;
+    const uint dx = uint(command.width) - 1u, dy = uint(command.height) - 1u;
+    const bool steep = alarm ? dy >= dx : (command.paletteOffset & 1u) != 0u;
+    const bool up = alarm ? command.baseZ != 0 : (command.paletteOffset & 2u) != 0u;
     const bool onZero = (command.paletteOffset & 4u) != 0u;
-    const uint v = up ? uint(command.height) - 1u - row : row;
-    const uint minor = slope.firstColumn, major = slope.pixelCount;
-    const uint remainder = uint(command.baseZ);
+    const uint v = up ? dy - row : row;
+    const uint minor = alarm ? min(dx, dy) : slope.firstColumn;
+    const uint major = alarm ? max(1u, max(dx, dy)) : slope.pixelCount;
+    // Gradient lines step on delta > 0, with both endpoints included.
+    const uint remainder = alarm ? (major - 1u) / 2u : uint(command.baseZ);
     uint left = max(x, firstX);
     uint right = end;
     // One column on a steep line. Otherwise invert the integer step
@@ -196,12 +201,23 @@ void DrawIntegerLine(Command command, uint row, uint firstX, uint end, uint scan
     }
     for (uint column = left; column < right; ++column) {
         const uint step = steep ? v : column - x;
-        if ((command.shadeOffset & (1u << (step & 15u))) == 0u) continue;
-        const uint offset = scanline + column;
-        if (command.mode == MaskedLineMode) {
-            if ((SceneAlpha(offset) == 0u) != onZero) continue;
+        uint ink = command.tint;
+        if (alarm) {
+            if (step * 4u >= slope.rleSize) return;
+            const float3 from = float3((command.shadeOffset >> uint3(16, 8, 0)) & 255u);
+            const float3 to = float3((command.paletteOffset >> uint3(16, 8, 0)) & 255u);
+            const float t = asfloat(spriteBytes.Load(slope.rleOffset + step * 4u));
+            precise float3 gradient = from * (1.0f - t) + to * t;
+            const uint3 rgb = uint3(clamp(gradient, 0.0f, 255.0f));
+            ink = ((rgb.r >> 3u) << 11u) | ((rgb.g >> 2u) << 5u) | (rgb.b >> 3u);
+        } else {
+            if ((command.shadeOffset & (1u << (step & 15u))) == 0u) continue;
+            if (command.mode == MaskedLineMode) {
+                if ((SceneAlpha(scanline + column) == 0u) != onZero) continue;
+            }
         }
-        colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | command.tint;
+        const uint offset = scanline + column;
+        colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | ink;
     }
 }
 
@@ -336,7 +352,8 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
         const bool depthLine = command.mode == DepthGlowLineMode || command.mode == DepthShadedLineMode ||
             command.mode == TrailLineMode || command.mode == RgbMultiplyingLineMode;
         if (command.mode == MaskedLineMode || command.mode == ParametricLineMode ||
-            command.mode == MidpointEllipseMode || command.mode == PingPongGradientMode || depthLine) {
+            command.mode == RadarAlarmMode || command.mode == MidpointEllipseMode ||
+            command.mode == PingPongGradientMode || depthLine) {
             if (depthLine) DrawDepthLine(command, row, firstX, end, scanline);
             else if (command.mode == MidpointEllipseMode) DrawEllipse(command, row, max(x, firstX), end, scanline);
             else DrawIntegerLine(command, row, firstX, end, scanline);
@@ -518,6 +535,7 @@ static_assert(static_cast<unsigned>(SceneRasterMode::TrailLine) == 0x305);
 static_assert(static_cast<unsigned>(SceneRasterMode::RgbMultiplyingLine) == 0x306);
 static_assert(static_cast<unsigned>(SceneRasterMode::PingPongGradient) == 0x307);
 static_assert(static_cast<unsigned>(SceneRasterMode::Radar) == 0x403);
+static_assert(static_cast<unsigned>(SceneRasterMode::RadarAlarm) == 0x404);
 static_assert(MaskedLineFlags::Steep == 1 && MaskedLineFlags::Up == 2 && MaskedLineFlags::OnZero == 4);
 static_assert(sizeof(SpriteRasterRow) == 28);
 static_assert(sizeof(BatchConstants) == 48);
@@ -963,6 +981,15 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA)
             if (hasRadar || !input.radar || !input.radar->Valid(command.width, command.height) ||
                 command.depthWrite || command.voxelSlot != SpriteRasterCommand::NoVoxel) return false;
             hasRadar = true;
+            continue;
+        }
+        if (command.mode == SceneRasterMode::RadarAlarm) {
+            const auto& row = input.rows[command.firstRow];
+            if (command.depthWrite || command.voxelSlot != SpriteRasterCommand::NoVoxel ||
+                command.width > 140 || command.height > 108 || unsigned(command.baseZ) > 1u ||
+                command.shadeOffset > 0xffffff || command.paletteOffset > 0xffffff ||
+                row.rleSize != 4u * (std::max)(command.width, command.height) || (row.rleOffset & 3u) ||
+                row.rleOffset > byteCount || row.rleSize > byteCount - row.rleOffset) return false;
             continue;
         }
         if ((command.mode != SceneRasterMode::Solid && command.mode != SceneRasterMode::HudShade &&

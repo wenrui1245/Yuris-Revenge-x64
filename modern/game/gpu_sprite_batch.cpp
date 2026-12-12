@@ -887,6 +887,12 @@ void Replay_Published(unsigned short* pixels, int pitch, const char* reason = "e
             sidebarCopy.Radar()->Replay(pixels + command.y * pitch + command.x, pitch);
             continue;
         }
+        if (command.mode == SceneRasterMode::RadarAlarm) {
+            const auto first = published.rows[command.firstRow].rleOffset / 4;
+            RadarOverlays::Replay_Line(command, published.bytes.data() + first,
+                pixels + command.y * pitch + command.x, pitch);
+            continue;
+        }
         if (Is_Depth_Line(command.mode)) {
             const auto offset = command.y * published.width + command.x;
             const auto alphaOrigin = offset - Line_Alpha_Back(command, published.rows[command.firstRow]);
@@ -958,8 +964,9 @@ bool Replay_Sidebar_Hud(const SidebarHudPass& pass, const Surface& surface, cons
     if (pass.panels) for (const auto& run : pass.panels->runs) if (run) replay(*run);
     if (pass.shapes) replay(*pass.shapes);
     if (pass.map.Is_Valid()) {
-        pass.radar.Replay(pixels + (pass.map.Y - pass.bounds.Y) * pitch + pass.map.X - pass.bounds.X,
-            static_cast<int>(pitch));
+        auto* dest = pixels + (pass.map.Y - pass.bounds.Y) * pitch + (pass.map.X - pass.bounds.X);
+        pass.radar.Replay(dest, static_cast<int>(pitch));
+        if (pass.overlays) pass.overlays->Replay(dest, static_cast<int>(pitch));
     }
     if (pass.view.Is_Valid()) {
         // Software access or frame cancellation needs only the outline, never its interior.
@@ -1045,6 +1052,7 @@ void Resolve_Sidebar_Area(const Rect& region)
         SidebarHudPass layer;
         if (shapes) layer.shapes = pass.shapes;
         if (view) {
+            layer.overlays = pass.overlays;
             layer.radar = pass.radar;
             layer.map = pass.map;
             layer.view = pass.view;
@@ -1054,6 +1062,7 @@ void Resolve_Sidebar_Area(const Rect& region)
         if (!Replay_Sidebar_Hud(layer, *pass.target, {0, 0})) return;
         if (shapes) pass.shapes.reset();
         if (view) {
+            pass.overlays.reset();
             pass.radar = {};
             pass.map = pass.view = Rect(0, 0, 0, 0);
         }
@@ -1431,6 +1440,8 @@ bool Try_Queue_Sidebar_Button(Surface& target, const ConvertClass& convert, cons
     return Queue_Sidebar_Shape(target, convert, shape, frame, point, window, true);
 }
 
+#include "game/gpu_radar_overlays.inc"
+
 bool Radar_Enabled()
 {
     return Sprites_Enabled() && DSurface::Get_Primary_Color_Mode() == COLORMODE_565;
@@ -1461,6 +1472,7 @@ bool Try_Queue_Radar_Map(Surface& target, const Surface& radar, const Rect& area
         pass.panels = std::move(previous->panels);
     }
     pass.map = area;
+    pass.overlays = RadarOverlayScope::Snapshot(radar);
     pass.radar = map;
     pass.view = view;
     pass.ink = color;
@@ -1521,6 +1533,11 @@ static bool Covers_Sidebar_Update(const Rect& destRect, const Rect& sourceRect)
     const auto& prior = sidebarCopy.pass;
     if (prior && (prior->map.Is_Valid() || sidebarPips->map.Is_Valid())) {
         if (sidebarPips->map != prior->map) return false;
+        if (prior->overlays != sidebarPips->overlays) {
+            const auto origin = sidebarPips->map.Top_Left();
+            if ((prior->overlays && !Contains(sourceRect, prior->overlays->bounds + origin)) ||
+                (sidebarPips->overlays && !Contains(sourceRect, sidebarPips->overlays->bounds + origin))) return false;
+        }
         const auto covered = [&](const auto& oldLayer, const auto& next) {
             if (oldLayer == next || Contains(sourceRect, sidebarPips->map)) return true;
             if (oldLayer->revision != next->previous) return false;

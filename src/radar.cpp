@@ -56,6 +56,7 @@
 #if defined(YR_X64_DX11)
 #include "game/gpu_hud_shape.h"
 #include "game/gpu_radar.h"
+#include "game/gpu_radar_overlays.h"
 #endif
 
 // SYNTHETIC: GAMEMD 0x00652660 SYMBOL
@@ -2043,10 +2044,9 @@ void RadarClass::Render_Radar(void)
 		PixelStack.Clear();
 
 #if defined(YR_X64_DX11)
-		const bool deferred = YR::Display::radarCapture.Matches(RadarSurface);
-		const bool softwareEffects = deferred && (!No_Radar_Events_Submitted() || (BeaconManager.AllocatedCount &&
-			::Frame % BeaconManager.RadarBeaconAnimPeriod < BeaconManager.RadarBeaconFrameCount));
-		if (softwareEffects) YR::Display::radarCapture.Restore(false);
+		YR::Display::RadarOverlayScope effects(RadarSurface);
+		if (effects.Active() && BeaconManager.AllocatedCount &&
+			::Frame % BeaconManager.RadarBeaconAnimPeriod < BeaconManager.RadarBeaconFrameCount) effects.Restore();
 #endif
 		RadarEventClass::Draw_Events();
 		BeaconManager.DrawRadar(RadarSurface, RadarSurface->Get_Rect());
@@ -2059,9 +2059,9 @@ void RadarClass::Render_Radar(void)
 			}
 
 #if defined(YR_X64_DX11)
-			const bool queued = deferred && !softwareEffects && YR::Display::Try_Queue_Radar_Map(*SidebarSurface,
+			const bool queued = effects.Active() && YR::Display::Try_Queue_Radar_Map(*SidebarSurface,
 				*RadarSurface, RadarRect, LastDrawRect, RadarViewRect, RadPHeight);
-			if (deferred && !softwareEffects && !queued) YR::Display::radarCapture.Restore(false);
+			if (!queued) effects.Restore();
 			if (!queued && (!RadarSurface || !YR::Display::Try_Draw_Sidebar_Radar(*SidebarSurface, *RadarSurface,
 				RadarRect, LastDrawRect, RadarViewRect, RadPHeight))) {
 #endif

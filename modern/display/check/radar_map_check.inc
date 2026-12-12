@@ -72,7 +72,10 @@ bool Check_Radar_Map(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Spr
         for (int x = 0; x < area.Width; ++x)
             if (!dot(x, y, (x + y) % 13 < 5 ? (x + y) % 13 : 0)) return false;
     }
-    const auto draw = [&](const Rect& camera, const Rect& dirty, bool newDevice = false) {
+    auto alert = make(area.Width, area.Height);
+    if (!alert) return false;
+    const auto draw = [&](const Rect& camera, const Rect& dirty, bool newDevice = false, int alarm = 0) {
+        RadarOverlayScope effects(image.get());
         for (int y = 0; y < area.Height; ++y) {
             for (int x = 0; x < area.Width; ++x) {
                 unsigned color = legacy->Image().Get_Pixel({x, y});
@@ -86,6 +89,22 @@ bool Check_Radar_Map(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Spr
                 }
                 expectedSide->Put_Pixel({area.X + x, area.Y + y}, color);
             }
+        }
+        if (alarm) {
+            if (!alert->Blit_From(local, *expectedSide, area)) return false;
+            const RGBClass from(alarm == 3 ? 0 : 255, alarm == 1 ? 0 : 255, alarm == 2 ? 0 : 255);
+            const RGBClass to(alarm == 3 ? 0 : 128, alarm == 1 ? 0 : 128, alarm == 2 ? 0 : 128);
+            const Point2D vertices[] = {{-10, 14}, {40, 77}, {62, 12}, {26, -9}, {-10, 14},
+                {17, 22}, {17, 65}, {91, 65}, {91, 0}, {91, 0}, {49, 42}, {43, 1}, {123, 13}, {165, 12}};
+            float step = alarm == 3 ? -0.02391f : 0.0625f, phase = 0.914f;
+            float expectedStep = step, expectedPhase = phase;
+            for (unsigned i = 1; i < std::size(vertices); ++i) {
+                alert->Draw_Ping_Pong_Gradient_Line(local, vertices[i-1], vertices[i], from, to,
+                    expectedStep, expectedPhase);
+                if (!RadarOverlayScope::Line(*image, vertices[i-1], vertices[i], from, to, step, phase) ||
+                    step != expectedStep || phase != expectedPhase) return false;
+            }
+            if (!expectedSide->Blit_From(area, *alert, local)) return false;
         }
         expectedSide->Draw_Rect(camera, border);
         expectedSide->Draw_Rect(frame, border);
@@ -115,6 +134,7 @@ bool Check_Radar_Map(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Spr
             sidebarCopy.Radar()};
         Dx11SpriteRaster fresh;
         const bool same = Compare(device, context, newDevice ? fresh : raster, input, expected);
+        if (!same) std::fprintf(stderr, "alarm %d, %zu commands\n", alarm, published.commands.size());
         visible->Unlock();
         return same;
     };
@@ -129,7 +149,9 @@ bool Check_Radar_Map(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Spr
     Rect update(23, 28, 2, 1);
     const Rect patch = legacy->Compute_Background(cells, update, false);
     ok = ok && radarCapture.Sample(background, source, columns, rows, patch, zoom, false) &&
-        draw(moved, patch + area.Top_Left()) && draw(moved, bounds, true);
+        draw(moved, patch + area.Top_Left()) && draw(moved, bounds, true) &&
+        draw(moved, area, false, 1) && draw(moved, area, false, 2) && draw(moved, area) &&
+        draw(moved, area, false, 3);
     if (ok) {
         const auto stable = radarCapture.Snapshot();
         ok = dot(1, 1, 4) && dot(2, 1, 3) && stable.dots != radarCapture.Snapshot().dots;
@@ -151,7 +173,7 @@ bool Check_Radar_Map(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Spr
     VisibleSurface = nullptr;
     DepthBuffer = nullptr;
     AlphaBuffer = nullptr;
-    std::printf("%s radar %dx%d -> %dx%d, RGB565, fog, shroud, house/flash, patch, scroll, cold upload, replay.\n",
+    std::printf("%s radar %dx%d -> %dx%d, RGB565, fog, shroud, house/flash, patch, scroll, alarms, cold upload, replay.\n",
         ok ? "PASS" : "FAIL", columns, rows, area.Width, area.Height);
     return ok;
 }

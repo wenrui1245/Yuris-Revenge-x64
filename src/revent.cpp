@@ -15,6 +15,9 @@
 #include "mouse.h"
 #include "rules.h"
 #include "vector.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_radar_overlays.h"
+#endif
 
 // SYNTHETIC: GAMEMD 0x0065F7A0 SYMBOL
 // _$E2
@@ -232,6 +235,10 @@ void RadarEventClass::Draw(void)
 
 
 	for (i = 0; i < ARRAY_SIZE(event_rect); i++) {
+#if defined(YR_X64_DX11)
+		if (YR::Display::RadarOverlayScope::Line(*Map.RadarSurface, event_rect[i],
+			event_rect[(i + 1) % 4], color1, color2, rate, color_factor)) continue;
+#endif
 		Map.RadarSurface->Draw_Ping_Pong_Gradient_Line(Map.RadarSurface->Get_Rect(), event_rect[i], event_rect[(i + 1) % 4], color1, color2, rate, color_factor);
 	}
 

@@ -20,7 +20,7 @@ Push-Location -LiteralPath $out
 try {
     # The fixture includes the production batch for queue and replay assertions.
     $sources = "$PSScriptRoot/$Fixture.cpp", "$repo/src/xsurface.cpp", "$repo/src/dsurface.cpp",
-        "$repo/src/abuffer.cpp", "$repo/modern/display/dx11_sprite_raster.cpp"
+        "$repo/src/abuffer.cpp", "$repo/src/blit.cpp", "$repo/modern/display/dx11_sprite_raster.cpp"
     & cl.exe @flags @sources
     if ($LASTEXITCODE) { throw 'Surface write compilation failed.' }
     $local = $sources | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) + '.obj' }

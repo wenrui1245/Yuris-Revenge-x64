@@ -110,6 +110,7 @@ bool Bit_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 		} else if (format != typeid(BlitPlain<unsigned short>) && format != typeid(BlitTrans<unsigned short>) &&
 			format != typeid(BlitPlain<unsigned char>) && format != typeid(BlitTrans<unsigned char>) &&
 			format != typeid(BlitPlainXlat<unsigned short>) && format != typeid(BlitTransXlat<unsigned short>) &&
+			format != typeid(BlitTransXlat<unsigned char>) && // Indexed voxel scratch never accesses the alpha ring.
 			format != typeid(BlitTransDarken<unsigned short>) && format != typeid(BlitTransLucent50<unsigned short>)) {
 			// Other formats include alpha writers. Resolve before giving them a writable pointer.
 			abuffer_offset = AlphaBuffer->Get_Buffer_Offset(pt);

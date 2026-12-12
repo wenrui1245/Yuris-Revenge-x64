@@ -4,6 +4,8 @@
 #include "always.h"
 #include "geometry.h"
 #include "msanim.h"
+#include "blit.h"
+#include "blitblit.h"
 #include "game/gpu_sprite_batch.cpp"
 
 namespace {
@@ -59,6 +61,35 @@ bool Check_Mask(ID3D11Device& device, ID3D11DeviceContext& context, PublishedShr
     return true;
 }
 
+// Eight-bit voxel scratch has a different pair of origins, a keyed
+// palette lookup and a dirty region smaller than either backing surface.
+bool Check_Indexed_Copy()
+{
+    constexpr int pitch = 257;
+    std::vector<unsigned char> pixels(pitch * pitch), actual(pixels.size(), 0x75);
+    std::array<unsigned char, 256> palette{};
+    for (unsigned i = 0; i < palette.size(); ++i) palette[i] = (i * 61 + 3) & 255;
+    for (unsigned i = 0; i < pixels.size(); ++i) pixels[i] = i % 5 ? i & 255 : 0;
+    const Rect from(103, 106, 51, 45), to(103, 99, 51, 45);
+    auto expected = actual;
+    for (int y = 0; y < to.Height; ++y) {
+        for (int x = 0; x < to.Width; ++x) {
+            const auto value = pixels[(from.Y + y) * pitch + from.X + x];
+            if (value) expected[(to.Y + y) * pitch + to.X + x] = palette[value];
+        }
+    }
+    BSurface source(pitch, pitch, 1, pixels.data()), dest(pitch, pitch, 1, actual.data());
+    BlitTransXlat<unsigned char> translate(palette.data());
+    CHECK(Shroud_Deferred());
+    CHECK(Bit_Blit(dest, to, source, from, translate) && actual == expected);
+    CHECK(Shroud_Deferred());
+    CHECK(dest.Fill_Rect(to, 0));
+    for (int y = 0; y < to.Height; ++y)
+        std::fill_n(expected.data() + (to.Y + y) * pitch + to.X, to.Width, 0);
+    CHECK(actual == expected && Shroud_Deferred());
+    return true;
+}
+
 bool Run(ID3D11Device& device, ID3D11DeviceContext& context, int width, int height)
 {
     constexpr unsigned page = DepthRingWrites::PageBytes / 2;
@@ -105,6 +136,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, int width, int heig
             Raster::Active_Shroud_Mask(ring)->Stamp({{0, 0, 3, 1}, {0, 0}, 3, stamp,
                 Raster::ShroudAsset::Shroud, 0, Raster::ShroudOp::Replace});
         }
+        CHECK(Check_Indexed_Copy());
         expected[0] = 45;
         expected[2] = 203;
         CHECK(Shroud_Deferred() && *last == 127 && raw[1] == 127 && mask.Capture(view, view));
@@ -112,6 +144,20 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, int width, int heig
         Shroud_Read({0, 0, 3, 1});
         CHECK(*last == 45 && raw[0] == 127 && raw[1] == 203);
         CHECK(Check_Clear(ring, raw, words, page + tail) && !Shroud_Deferred());
+
+        // A real alpha writer must still resolve the preceding mask. This
+        // write crosses the physical seam and leaves index zero untouched.
+        {
+            auto capture = Capture_Shroud(&ring, view);
+            CHECK(capture);
+            Raster::Active_Shroud_Mask(ring)->Stamp({{0, 0, 3, 1}, {0, 0}, 3, stamp,
+                Raster::ShroudAsset::Shroud, 0, Raster::ShroudOp::Replace});
+        }
+        std::array<unsigned char, 3> values{0, 17, 99};
+        BSurface source(3, 1, 1, values.data()), dest(3, 1, 1);
+        CHECK(Shroud_Deferred() && Bit_Blit(dest, dest.Get_Rect(), source, source.Get_Rect(),
+            BlitTransXlatWriteAlpha<unsigned char>()));
+        CHECK(!Shroud_Deferred() && *last == 45 && raw[0] == 17 && raw[1] == 99);
         CHECK(ring.Fill(0));
     }
     AlphaBuffer = nullptr;

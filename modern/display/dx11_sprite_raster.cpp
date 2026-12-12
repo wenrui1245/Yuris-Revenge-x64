@@ -61,6 +61,7 @@ static const uint SolidMode = 14u;
 static const uint Warp25Mode = 15u;
 static const uint Warp25UnlitMode = 18u;
 static const uint MaskedLineMode = 21u;
+static const uint ParametricLineMode = 0x300u;
 
 struct Row {
     uint rleOffset;
@@ -203,7 +204,7 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
         uint end = min(x + uint(command.width), lastX);
         if (row >= uint(command.height) || x >= lastX || end <= firstX) continue;
 
-        if (command.mode == MaskedLineMode) {
+        if (command.mode == MaskedLineMode || command.mode == ParametricLineMode) {
             const Row slope = rows[command.firstRow];
             const bool steep = (command.paletteOffset & 1u) != 0u;
             const bool up = (command.paletteOffset & 2u) != 0u;
@@ -227,7 +228,9 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
                 const uint step = steep ? v : column - x;
                 if ((command.shadeOffset & (1u << (step & 15u))) == 0u) continue;
                 const uint offset = scanline + column;
-                if ((SceneAlpha(offset) == 0u) != onZero) continue;
+                if (command.mode == MaskedLineMode) {
+                    if ((SceneAlpha(offset) == 0u) != onZero) continue;
+                }
                 colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | command.tint;
             }
             continue;
@@ -385,6 +388,7 @@ static_assert(static_cast<unsigned>(SceneRasterMode::Warp25Unlit) == 18);
 static_assert(static_cast<unsigned>(SceneRasterMode::Warp50Unlit) == 19);
 static_assert(static_cast<unsigned>(SceneRasterMode::Warp75Unlit) == 20);
 static_assert(static_cast<unsigned>(SceneRasterMode::MaskedLine) == 21);
+static_assert(static_cast<unsigned>(SceneRasterMode::ParametricLine) == 0x300);
 static_assert(MaskedLineFlags::Steep == 1 && MaskedLineFlags::Up == 2 && MaskedLineFlags::OnZero == 4);
 static_assert(sizeof(SpriteRasterRow) == 28);
 static_assert(sizeof(BatchConstants) == 48);
@@ -720,24 +724,26 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
 
     const auto byteCount = input.bytes.size_bytes();
     for (const auto& command : input.commands) {
+        const bool line = command.mode == SceneRasterMode::MaskedLine || command.mode == SceneRasterMode::ParametricLine;
         if (command.x < 0 || command.y < 0 || command.width <= 0 || command.height <= 0
             || static_cast<unsigned>(command.x) >= input.width
             || static_cast<unsigned>(command.y) >= input.height
             || static_cast<unsigned>(command.width) > input.width - command.x
             || static_cast<unsigned>(command.height) > input.height - command.y
             || command.firstRow >= input.rows.size()
-            || (command.mode != SceneRasterMode::Solid && command.mode != SceneRasterMode::MaskedLine &&
+            || (command.mode != SceneRasterMode::Solid && !line &&
                 static_cast<unsigned>(command.height) > input.rows.size() - command.firstRow)
-            || command.mode > SceneRasterMode::MaskedLine || command.depthWrite > 1) return false;
-        if (command.mode == SceneRasterMode::MaskedLine) {
+            || (!line && command.mode > SceneRasterMode::MaskedLine) || command.depthWrite > 1) return false;
+        if (line) {
             const auto& slope = input.rows[command.firstRow];
             const bool steep = command.paletteOffset & MaskedLineFlags::Steep;
             const unsigned steps = steep ? command.height : command.width;
             const unsigned levels = steep ? command.width : command.height;
             const unsigned last = (steps - 1) * slope.firstColumn + command.baseZ;
-            if ((!planes.color && input.alpha.empty()) || command.voxelSlot != SpriteRasterCommand::NoVoxel ||
+            if ((command.mode == SceneRasterMode::MaskedLine && !planes.color && input.alpha.empty()) ||
+                command.voxelSlot != SpriteRasterCommand::NoVoxel ||
                 command.depthWrite || command.tint > 0xffffu || command.shadeOffset > 0xffffu ||
-                command.paletteOffset > 7u || slope.rleOffset || slope.rleSize ||
+                command.paletteOffset > (command.mode == SceneRasterMode::MaskedLine ? 7u : 3u) || slope.rleOffset || slope.rleSize ||
                 slope.pixelCount > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || slope.firstColumn > slope.pixelCount ||
                 static_cast<unsigned>(command.baseZ) >= slope.pixelCount ||
                 last - (levels - 1) * slope.pixelCount >= slope.pixelCount) return false;

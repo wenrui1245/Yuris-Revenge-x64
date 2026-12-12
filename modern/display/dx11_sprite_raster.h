@@ -37,6 +37,7 @@ enum class SceneRasterMode : unsigned {
     Warp25Unlit = 18,
     Warp50Unlit = 19,
     Warp75Unlit = 20,
+    ParametricLine = 0x300, // Ordinary XSurface lines share the integer slope and dash representation.
     MaskedLine = 21, // RGB565 line gated by zero/nonzero scene alpha, no Z test or write.
 };
 

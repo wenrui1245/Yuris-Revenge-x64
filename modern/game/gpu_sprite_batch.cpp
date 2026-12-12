@@ -603,7 +603,7 @@ void Replay_Mask(Surface& surface, const Rect& bounds, const SpriteRasterCommand
 // Only software access or presentation failure needs these samples. Walk the
 // major steps in the affected block, never its entire bounding rectangle.
 template<class ReadAlpha>
-void Replay_Masked_Line(const SpriteRasterCommand& command, const SpriteRasterRow& slope,
+void Replay_Integer_Line(const SpriteRasterCommand& command, const SpriteRasterRow& slope,
     unsigned short* pixels, int pitch, ReadAlpha readAlpha, unsigned short* copy = nullptr, int copyPitch = 0)
 {
     const bool steep = command.paletteOffset & MaskedLineFlags::Steep;
@@ -617,7 +617,7 @@ void Replay_Masked_Line(const SpriteRasterCommand& command, const SpriteRasterRo
             const int x = steep ? level : step;
             const int row = steep ? step : level;
             const int y = up ? command.height - 1 - row : row;
-            if ((readAlpha(x, y) == 0) == onZero) {
+            if (command.mode == SceneRasterMode::ParametricLine || (readAlpha(x, y) == 0) == onZero) {
                 if (pixels) pixels[y * pitch + x] = static_cast<unsigned short>(command.tint);
                 if (copy) copy[y * copyPitch + x] = static_cast<unsigned short>(command.tint);
             }
@@ -637,10 +637,11 @@ void Replay_Pending_Line(const PendingDraw& pending)
     auto* pixels = static_cast<unsigned short*>(pending.dest->Lock({command.x, command.y}));
     auto* copy = pending.copy ? static_cast<unsigned short*>(pending.copy->Lock({pending.copyX, pending.copyY})) : nullptr;
     if (!pixels && !copy) return;
-    const auto first = Shroud_Offset(*AlphaBuffer, {command.x, command.y - AlphaBuffer->Get_Bounds().Y},
+    const bool masked = command.mode == SceneRasterMode::MaskedLine;
+    const auto first = !masked ? 0 : Shroud_Offset(*AlphaBuffer, {command.x, command.y - AlphaBuffer->Get_Bounds().Y},
         command.width, command.height, false);
-    const auto stride = AlphaBuffer->Get_Buffer_Width();
-    Replay_Masked_Line(command, batch.rows[command.firstRow], pixels, pending.dest->Stride() / 2, [&](int x, int y) {
+    const auto stride = masked ? AlphaBuffer->Get_Buffer_Width() : 0;
+    Replay_Integer_Line(command, batch.rows[command.firstRow], pixels, pending.dest->Stride() / 2, [&](int x, int y) {
         const auto address = AlphaBuffer->Wrap_Overflow(first + (y * stride + x) * sizeof(unsigned short));
         return *reinterpret_cast<const unsigned short*>(address);
     }, copy, copy ? pending.copy->Stride() / 2 : 0);
@@ -690,7 +691,7 @@ void Replay(const PendingDraw& pending)
         Shroud_Read(Bounds(command));
     }
     auto* copy = pending.copy;
-    if (command.mode == SceneRasterMode::MaskedLine) {
+    if (command.mode == SceneRasterMode::MaskedLine || command.mode == SceneRasterMode::ParametricLine) {
         Replay_Pending_Line(pending);
         return;
     }
@@ -771,9 +772,9 @@ void Replay_Published(unsigned short* pixels, int pitch)
     published.shroud.Replay(published.alpha, published.width);
     auto* bytes = reinterpret_cast<unsigned char*>(published.bytes.data());
     for (const auto& command : published.commands) {
-        if (command.mode == SceneRasterMode::MaskedLine) {
+        if (command.mode == SceneRasterMode::MaskedLine || command.mode == SceneRasterMode::ParametricLine) {
             const auto* alpha = published.alpha.data() + command.y * published.width + command.x;
-            Replay_Masked_Line(command, published.rows[command.firstRow], pixels + command.y * pitch + command.x,
+            Replay_Integer_Line(command, published.rows[command.firstRow], pixels + command.y * pitch + command.x,
                 pitch, [&](int x, int y) { return alpha[y * published.width + x]; });
             continue;
         }
@@ -1089,7 +1090,8 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
             if (command.mode == SceneRasterMode::LitSprite) ++published.foregroundLit;
         }
         // Masked lines use the mapped scene alpha directly and never own a Z span.
-        if (Is_Color_Mask(command.mode) || command.mode == SceneRasterMode::MaskedLine) continue;
+        if (Is_Color_Mask(command.mode) || command.mode == SceneRasterMode::MaskedLine ||
+            command.mode == SceneRasterMode::ParametricLine) continue;
         const bool inside = Contains(mapped, Bounds(command));
         if (!inside) published.outsideMapping = true;
         // A standard command already has its exact ring spans in the snapshot.
@@ -1862,100 +1864,7 @@ static void Append_Mask_Block(Surface& dest, const Rect& area, unsigned short co
     batch.pending.push_back({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
 }
 
-bool Try_Queue_Line(Surface& dest, const Point2D& start, const Point2D& end, unsigned short color,
-    const bool* pattern, int phase, int direction)
-{
-    if (!Can_Queue_Glyphs(&dest) || start.X < 0 || start.X > end.X || end.X >= dest.Get_Width() ||
-        start.Y < 0 || end.Y < 0 || start.Y >= dest.Get_Height() || end.Y >= dest.Get_Height()) return false;
-
-    const int dx = end.X - start.X;
-    const int dy = std::abs(end.Y - start.Y);
-    const bool up = end.Y < start.Y;
-    const bool steep = dy >= dx;
-    const int major = steep ? dy : dx;
-    const int minor = steep ? dx : dy;
-    const int steps = major + (minor == 0);
-    unsigned dashes = ~0u;
-    if (pattern) {
-        // Sample at most one period. A block spans exactly two periods, so
-        // the same mask applies to every block, even when traversing backwards.
-        const int period = (std::min)(16, steps);
-        unsigned bits = 0;
-        for (int i = 0; i < period; ++i) {
-            if (pattern[(phase + i * direction) & 15]) bits |= 0x80000000u >> i;
-        }
-        if (!bits) return true;
-        if (bits != (~0u << (32 - period))) dashes = bits | (bits >> 16);
-    }
-    BatchAppend append;
-    const auto pendingBefore = batch.pending.size();
-    try {
-        if (!minor && dashes == ~0u) {
-            Append_Solid(dest, {start.X, up ? end.Y : start.Y, dx + 1, dy + 1}, color);
-            append.committed = true;
-            return true;
-        }
-
-        // XSurface steps the minor axis only for delta > 0 (ties round down)
-        // and omits the final diagonal point. Keep that phase across blocks.
-        const int bias = (major - 1) / 2;
-        const auto offset = [=](int step) {
-            return static_cast<int>((1LL * step * minor + bias) / major);
-        };
-        const auto pastRun = [=](int level) {
-            // First step of the next minor coordinate, capped at the omitted end.
-            return level >= minor ? major :
-                static_cast<int>((1LL * (level + 1) * major - bias + minor - 1) / minor);
-        };
-
-        // Limit both the mask raster work and replay bounds to 32 major steps.
-        // Long axis-aligned runs use one solid instead. No surface pixel reads.
-        for (int first = 0; first < steps;) {
-            int past = first + (std::min)(32, steps - first);
-            const int low = offset(first);
-            const int high = offset(past - 1);
-            const bool solid = low == high && dashes == ~0u;
-            if (solid) past = pastRun(low);
-            const int x = start.X + (steep ? low : first);
-            const int y = up ? start.Y - (steep ? past - 1 : high) : start.Y + (steep ? first : low);
-            const int width = steep ? high - low + 1 : past - first;
-            const int height = steep ? past - first : high - low + 1;
-            if (solid) {
-                Append_Solid(dest, {x, y, width, height}, color);
-            } else if (steep) {
-                // One column per row. Carry the remainder rather than dividing
-                // for every sample, including across reversed and dashed runs.
-                auto error = 1LL * first * minor + bias - 1LL * low * major;
-                unsigned column = 0x80000000u;
-                Append_Mask_Block(dest, {x, y, width, height}, color, up, [&](int row) {
-                    const auto bits = (dashes & (0x80000000u >> row)) ? column : 0u;
-                    error += minor;
-                    if (error >= major) {
-                        error -= major;
-                        column >>= 1;
-                    }
-                    return bits;
-                });
-            } else {
-                int left = 0;
-                Append_Mask_Block(dest, {x, y, width, height}, color, up, [&](int row) {
-                    const int right = row + 1 == height ? width : pastRun(low + row) - first;
-                    const unsigned bits = dashes & (~0u >> left) & (~0u << (32 - right));
-                    left = right;
-                    return bits;
-                });
-            }
-            first = past;
-        }
-        append.committed = true;
-        return true;
-    } catch (const std::bad_alloc&) {
-        batch.pending.resize(pendingBefore);
-        return false;
-    }
-}
-
-bool Try_Queue_Masked_Line(Surface& dest, const Point2D& start, const Point2D& end, unsigned short color,
+static bool Queue_Integer_Line(bool masked, Surface& dest, const Point2D& start, const Point2D& end, unsigned short color,
     bool drawOnZeroAlpha, const bool* pattern, int phase, int direction)
 {
     if (!Can_Queue_Glyphs(&dest) || start.X < 0 || start.X > end.X || end.X >= dest.Get_Width() ||
@@ -1967,13 +1876,15 @@ bool Try_Queue_Masked_Line(Surface& dest, const Point2D& start, const Point2D& e
     const int major = steep ? dy : dx;
     const int minor = steep ? dx : dy;
     const int steps = major + (minor == 0);
-    // Publish maps the intersection of both scene planes. DSurface indexes
-    // the ring by absolute X and by Y relative to the top of the viewport.
-    const auto& a = AlphaBuffer->Get_Bounds();
-    const auto& z = DepthBuffer->Get_Bounds();
-    const Rect bounds(start.X, up ? end.Y : start.Y, dx + 1, dy + 1);
-    if (major >= D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || !Contains(a, bounds) || end.X >= a.Width ||
-        !Contains({0, z.Y, z.Width, z.Height}, bounds) || a.Width != AlphaBuffer->Get_Buffer_Width()) return false;
+    if (major >= D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) return false;
+    if (masked) {
+        // DSurface indexes the ring by absolute X and Y relative to the viewport.
+        const auto& a = AlphaBuffer->Get_Bounds();
+        const auto& z = DepthBuffer->Get_Bounds();
+        const Rect bounds(start.X, up ? end.Y : start.Y, dx + 1, dy + 1);
+        if (!Contains(a, bounds) || end.X >= a.Width || !Contains({0, z.Y, z.Width, z.Height}, bounds) ||
+            a.Width != AlphaBuffer->Get_Buffer_Width()) return false;
+    }
 
     unsigned dashes = 0xffffu;
     if (pattern) {
@@ -1992,6 +1903,11 @@ bool Try_Queue_Masked_Line(Surface& dest, const Point2D& start, const Point2D& e
     BatchAppend append;
     const auto pendingBefore = batch.pending.size();
     try {
+        if (!masked && !minor && dashes == 0xffffu) {
+            Append_Solid(dest, {start.X, up ? end.Y : start.Y, dx + 1, dy + 1}, color);
+            append.committed = true;
+            return true;
+        }
         batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth, 0, 0, unsigned(minor), unsigned(divisor)});
         // One command per axis line. Split diagonals every two periods so
         // binning and local replay stay linear, without CPU pixel masks.
@@ -2006,7 +1922,7 @@ bool Try_Queue_Masked_Line(Surface& dest, const Point2D& start, const Point2D& e
             const int width = steep ? high - low + 1 : count;
             const int height = steep ? count : high - low + 1;
             const SpriteRasterCommand command{x, y, width, height, append.firstRow, dashes, flags,
-                numerator - low * divisor, color, SceneRasterMode::MaskedLine, 0};
+                numerator - low * divisor, color, masked ? SceneRasterMode::MaskedLine : SceneRasterMode::ParametricLine, 0};
             batch.pending.push_back({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
         }
         append.committed = true;
@@ -2015,6 +1931,18 @@ bool Try_Queue_Masked_Line(Surface& dest, const Point2D& start, const Point2D& e
         batch.pending.resize(pendingBefore);
         return false;
     }
+}
+
+bool Try_Queue_Line(Surface& dest, const Point2D& start, const Point2D& end, unsigned short color,
+    const bool* pattern, int phase, int direction)
+{
+    return Queue_Integer_Line(false, dest, start, end, color, false, pattern, phase, direction);
+}
+
+bool Try_Queue_Masked_Line(Surface& dest, const Point2D& start, const Point2D& end, unsigned short color,
+    bool drawOnZeroAlpha, const bool* pattern, int phase, int direction)
+{
+    return Queue_Integer_Line(true, dest, start, end, color, drawOnZeroAlpha, pattern, phase, direction);
 }
 
 bool Try_Queue_Ellipse(Surface& dest, const Point2D& center, int rx, int ry,

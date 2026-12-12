@@ -162,7 +162,8 @@ bool Compare_Frame(ID3D11Device& device, ID3D11DeviceContext& context, Surface& 
     for (const auto& draw : batch.pending) {
         const auto& cmd = draw.command;
         if (!Check(!cmd.depthWrite && !draw.depth && !draw.alpha &&
-            (cmd.mode == SceneRasterMode::Solid || (cmd.mode == SceneRasterMode::GlyphMask &&
+            (cmd.mode == SceneRasterMode::Solid || cmd.mode == SceneRasterMode::ParametricLine ||
+             (cmd.mode == SceneRasterMode::GlyphMask &&
              cmd.width <= 32 && cmd.height <= 32)), "invalid primitive bounds/depth")) return false;
     }
     {
@@ -500,6 +501,7 @@ bool Sweep(Surface& target, Surface& reference)
             if (!reference.Draw_Line(start, end, Ink) || !Read(reference, expected)) return false;
             batch.frameActive = true;
             if (!target.Draw_Line(start, end, Ink) || batch.pending.empty() || batch.pending.size() > 3 ||
+                batch.rows.size() != 1 || !batch.bytes.empty() ||
                 ((!dx || !dy) && (batch.pending.size() != 1 || !batch.bytes.empty())) ||
                 !Read(target, actual) || actual != expected || !batch.pending.empty()) {
                 std::fprintf(stderr, "replay mismatch at dx=%d dy=%d\n", dx, dy);
@@ -507,7 +509,7 @@ bool Sweep(Surface& target, Surface& reference)
             }
             const int phase = (dx + dy) & 15;
             const int next = reference.Draw_Dashed_Line(end, start, 0, pattern, phase);
-            if (target.Draw_Dashed_Line(end, start, 0, pattern, phase) != next ||
+            if (target.Draw_Dashed_Line(end, start, 0, pattern, phase) != next || !batch.bytes.empty() ||
                 !Read(reference, expected) || !Read(target, actual) || expected != actual) {
                 std::fprintf(stderr, "dash mask or phase mismatch at dx=%d dy=%d\n", dx, dy);
                 return false;

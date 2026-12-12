@@ -12,6 +12,7 @@
 #if defined(YR_X64_DX11)
 #include "rlerle.h"
 #include "display/dx11_sprite_raster.h"
+#include "display/gpu_path_trace.h"
 #include "game/gpu_sprite_batch.h"
 #include "game/gpu_shroud.h"
 #include <typeinfo>
@@ -262,6 +263,7 @@ static bool Configure_Sprite(YR::Display::SpriteDraw& draw, RLEBlitter const& bl
 				draw.paletteSize = format.Gpu_Palette_Size();
 			} else {
 				draw.paletteSize = 256;
+				draw.unlitBlend = YR::Display::Is_Blend(mode);
 			}
 		}
 		if constexpr (requires { format.Gpu_Mask(); }) draw.tint = format.Gpu_Mask();
@@ -279,6 +281,12 @@ static bool Configure_Sprite(YR::Display::SpriteDraw& draw, RLEBlitter const& bl
 		|| match.operator()<RLEBlitTransLucent25AlphaZRead>(SceneRasterMode::Blend25, false)
 		|| match.operator()<RLEBlitTransLucent75AlphaZReadWrite>(SceneRasterMode::Blend75, true)
 		|| match.operator()<RLEBlitTransLucent75AlphaZRead>(SceneRasterMode::Blend75, false)
+		// The 25/75 unlit write variants advance Z differently across transparent
+		// runs. Keep those on the original blitter until they have their own mode.
+		|| match.operator()<RLEBlitTransLucent25ZRead>(SceneRasterMode::Blend25, false)
+		|| match.operator()<RLEBlitTransLucent50ZRead>(SceneRasterMode::Blend50, false)
+		|| match.operator()<RLEBlitTransLucent75ZRead>(SceneRasterMode::Blend75, false)
+		|| match.operator()<RLEBlitTransLucent50ZReadWrite>(SceneRasterMode::Blend50, true)
 		|| match.operator()<RLEBlitTransLucent25AlphaZReadWarp>(SceneRasterMode::Warp25, false)
 		|| match.operator()<RLEBlitTransLucent50AlphaZReadWarp>(SceneRasterMode::Warp50, false)
 		|| match.operator()<RLEBlitTransLucent75AlphaZReadWarp>(SceneRasterMode::Warp75, false)
@@ -436,6 +444,8 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 		&& dest.Bytes_Per_Pixel() == sizeof(unsigned short) && YR::Display::Is_Sprite_Capture_Active(&dest);
 	YR::Display::SpriteDraw sprite{};
 	YR::Display::SpriteCaptureGuard capture(dest, canCapture && Configure_Sprite(sprite, blitter, alpha, tint));
+	if (!capture && YR::Display::Is_Sprite_Capture_Active(&dest))
+		YR::Display::Trace_Gpu_Path("rle_cpu", canCapture ? "format" : "surface", 1);
 	const Point2D origin = dcliprect.Top_Left() + drect.Top_Left();
 	Rect destAccess = sharedSurface ? dest.Get_Rect()
 		: Rect(origin.X, origin.Y, srect.Width, MIN(srect.Height, drect.Height));
@@ -574,7 +584,10 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 		}
 	}
 	YR::Display::SpriteAccessScope captureFallback(capture ? &dest : nullptr, destAccess);
-	if (capture) YR::Display::Shroud_Read(destAccess);
+	if (capture) {
+		YR::Display::Trace_Gpu_Path("rle_cpu", zshape && !gpuShapeFits ? "z_clip" : "queue", 1);
+		if (!sprite.unlitBlend) YR::Display::Shroud_Read(destAccess);
+	}
 #endif
 
 	for (int y = 0; y < height; y++) {

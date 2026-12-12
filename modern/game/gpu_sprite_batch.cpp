@@ -459,13 +459,14 @@ bool Can_Queue(const SpriteDraw& draw)
 {
     const bool shadow = draw.mode == SceneRasterMode::ShadowSprite;
     const bool warp = Is_Warp(draw.mode);
-    const bool unlitWarp = Is_Unlit_Warp(draw.mode);
+    if (draw.unlitBlend && !Is_Blend(draw.mode)) return false;
+    const bool unlit = Is_Unlit_Warp(draw.mode) || draw.unlitBlend;
     if (draw.mode == SceneRasterMode::IndexedSprite) {
         if (draw.indexStride < draw.width || draw.zShape || draw.depthWrite || draw.leadSkip) return false;
     } else if (!shadow && !warp && draw.mode != SceneRasterMode::LitSprite && !Is_Blend(draw.mode)) return false;
     if (!batch.capturing || draw.dest != batch.surface || !draw.destPixels ||
         !draw.alpha || !draw.depth ||
-        (!shadow && ((!draw.shadeTable && !unlitWarp) || !draw.palette || draw.paletteSize < 256)) ||
+        (!shadow && ((!draw.shadeTable && !unlit) || !draw.palette || draw.paletteSize < 256)) ||
         draw.width <= 0 || draw.height <= 0 || draw.x < 0 || draw.y < 0 || draw.leadSkip < 0 ||
         (draw.zShape && draw.width > draw.zStride) ||
         draw.width > draw.dest->Get_Width() - draw.x || draw.height > draw.dest->Get_Height() - draw.y ||
@@ -497,7 +498,7 @@ bool Can_Queue(const SpriteDraw& draw)
         return true;
     }
     // Warp checks alpha at opaque, depth-passing pixels during raster or replay.
-    if (!shadow && !warp) {
+    if (!shadow && !warp && !unlit) {
         for (int y = 0; y < draw.height; ++y) {
             auto* alpha = Alpha_Row(draw.alpha, draw.alphaStride, y);
             for (int x = 0; x < draw.width; ++x) {
@@ -706,7 +707,7 @@ unsigned short Resolve_Color(const SpriteRasterCommand& command, const std::vect
         };
         return static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(channel(16), channel(8), channel(0)));
     }
-    const unsigned shade = Is_Unlit_Warp(command.mode) ? 0 : tables[command.shadeOffset + alpha];
+    const unsigned shade = command.Unlit() ? 0 : tables[command.shadeOffset + alpha];
     const unsigned color = tables[command.paletteOffset + (shade | index)];
     const auto mode = Is_Warp(command.mode)
         ? static_cast<SceneRasterMode>(static_cast<unsigned>(SceneRasterMode::Blend25)
@@ -725,7 +726,7 @@ unsigned short Resolve_Color(const SpriteRasterCommand& command, const std::vect
 void Replay(const PendingDraw& pending)
 {
     const auto& command = pending.command;
-    if (pending.alpha && command.mode != SceneRasterMode::ShadowSprite && !Is_Unlit_Warp(command.mode)) {
+    if (pending.alpha && command.mode != SceneRasterMode::ShadowSprite && !command.Unlit()) {
         Shroud_Read(Bounds(command));
     }
     auto* copy = pending.copy;
@@ -757,7 +758,7 @@ void Replay(const PendingDraw& pending)
     }
     const auto* bytes = reinterpret_cast<const unsigned char*>(batch.bytes.data());
     const bool warp = Is_Warp(command.mode);
-    const bool readsAlpha = command.mode != SceneRasterMode::ShadowSprite && !Is_Unlit_Warp(command.mode);
+    const bool readsAlpha = command.mode != SceneRasterMode::ShadowSprite && !command.Unlit();
     VoxelPixels voxelPixels;
     const auto* voxel = Replay_Voxel(pending.voxel.get(), voxelPixels);
     for (int y = 0; y < command.height; ++y) {
@@ -1858,7 +1859,8 @@ bool Try_Queue_Sprite(const SpriteDraw& draw)
         unsigned shade = 0;
         unsigned palette = 0;
         if (draw.mode != SceneRasterMode::ShadowSprite) {
-            if (!Is_Unlit_Warp(draw.mode)) shade = Store_Table(draw.shadeTable, 256);
+            if (draw.unlitBlend) shade = SpriteRasterCommand::NoShade;
+            else if (!Is_Unlit_Warp(draw.mode)) shade = Store_Table(draw.shadeTable, 256);
             palette = Store_Table(draw.palette, draw.paletteSize);
         }
         const SpriteRasterCommand command{draw.x, draw.y, draw.width, draw.height, append.firstRow, shade, palette,

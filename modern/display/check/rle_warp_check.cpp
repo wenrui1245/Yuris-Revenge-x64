@@ -145,7 +145,7 @@ struct Fixture {
     }
 
     bool Draw(ID3D11Device& device, ID3D11DeviceContext& context, const RLEBlitter& blitter,
-        SceneRasterMode mode, Delivery delivery, bool capture, Frame& frame)
+        SceneRasterMode mode, Delivery delivery, bool capture, Frame& frame, bool writes = false)
     {
         const bool consecutive = delivery == Delivery::ConsecutiveWarp;
         if (!Reset(!consecutive)) return false;
@@ -157,7 +157,9 @@ struct Fixture {
         if ((!warpFirst && !Fill(neighbor, 0xffdf, capture))
             || !Draw_Warp(blitter, Screen, RightEdge, false)) return false;
         if (capture && !Require(!batch.pending.empty() && batch.pending.back().command.mode == mode
-                && batch.pending.back().command.depthWrite == 0, "RLE Warp did not queue in the expected mode")) return false;
+                && batch.pending.back().command.depthWrite == unsigned(writes)
+                && (!Is_Blend(mode) || batch.pending.back().command.Unlit()),
+                "RLE did not queue in the expected mode")) return false;
         if (delivery == Delivery::NeighborWrite) {
             const SpriteAccessScope access(target.get(), neighbor);
             if (capture && !Require(batch.pending.empty(), "neighbor write left its Warp pending")) return false;
@@ -189,7 +191,7 @@ struct Fixture {
             if (!Require(published.commands.size() == expected, "unexpected published Warp batch size")) return false;
             if (delivery != Delivery::PublishedReplay) return Readback(device, context, frame);
             // Access a sampled pixel outside the original draw rectangle.
-            const SpriteAccessScope access(visible.get(), Rect(0, 10, 2, 1));
+            const SpriteAccessScope access(visible.get(), Rect(Is_Warp(mode) ? 0 : RightEdge.X, 10, 2, 1));
             if (!Require(published.commands.empty(), "published neighbor access did not materialize Warp")) return false;
         }
 
@@ -197,7 +199,8 @@ struct Fixture {
         if (!pixels) return false;
         for (int y = 0; y < Height; ++y) {
             for (int x = 0; x < Width; ++x) {
-                const auto z = *reinterpret_cast<const unsigned short*>(depth.Get_Buffer_Offset({x, y}));
+                const auto z = capture && delivery == Delivery::PublishedReplay ? published.depth[y * Width + x]
+                    : *reinterpret_cast<const unsigned short*>(depth.Get_Buffer_Offset({x, y}));
                 frame[y * Width + x] = (static_cast<unsigned>(z) << 16) | pixels[y * Width + x];
             }
         }
@@ -234,16 +237,23 @@ int main(int argc, char** argv)
     RLEBlitTransLucent25ZReadWarp<unsigned short> unlit25(palette.data(), QuarterMask);
     RLEBlitTransLucent50ZReadWarp<unsigned short> unlit50(palette.data(), HalfMask);
     RLEBlitTransLucent75ZReadWarp<unsigned short> unlit75(palette.data(), QuarterMask);
-    struct Case { SceneRasterMode mode; const RLEBlitter* blitter; };
+    RLEBlitTransLucent25ZRead<unsigned short> blend25(palette.data(), QuarterMask);
+    RLEBlitTransLucent50ZRead<unsigned short> blend50(palette.data(), HalfMask);
+    RLEBlitTransLucent75ZRead<unsigned short> blend75(palette.data(), QuarterMask);
+    RLEBlitTransLucent50ZReadWrite<unsigned short> write50(palette.data(), HalfMask);
+    struct Case { SceneRasterMode mode; const RLEBlitter* blitter; bool write = false; };
     const Case cases[]{{SceneRasterMode::Warp25, &lit25}, {SceneRasterMode::Warp50, &lit50},
         {SceneRasterMode::Warp75, &lit75}, {SceneRasterMode::Warp25Unlit, &unlit25},
-        {SceneRasterMode::Warp50Unlit, &unlit50}, {SceneRasterMode::Warp75Unlit, &unlit75}};
+        {SceneRasterMode::Warp50Unlit, &unlit50}, {SceneRasterMode::Warp75Unlit, &unlit75},
+        {SceneRasterMode::Blend25, &blend25}, {SceneRasterMode::Blend50, &blend50},
+        {SceneRasterMode::Blend75, &blend75}, {SceneRasterMode::Blend50, &write50, true}};
     for (const auto& test : cases) {
         for (const auto delivery : {Delivery::Gpu, Delivery::PendingReplay, Delivery::PublishedReplay,
                  Delivery::NeighborWrite, Delivery::CroppedCopy, Delivery::WarpFirst, Delivery::ConsecutiveWarp}) {
+            if (Is_Blend(test.mode) && (delivery == Delivery::NeighborWrite || delivery == Delivery::CroppedCopy)) continue;
             Frame expected{}, actual{};
             if (!fixture.Draw(*device.Get(), *context.Get(), *test.blitter, test.mode, delivery, false, expected)
-                || !fixture.Draw(*device.Get(), *context.Get(), *test.blitter, test.mode, delivery, true, actual)
+                || !fixture.Draw(*device.Get(), *context.Get(), *test.blitter, test.mode, delivery, true, actual, test.write)
                 || !Compare(expected, actual)) {
                 std::fprintf(stderr, "Warp mode %u, delivery %d\n", static_cast<unsigned>(test.mode),
                     static_cast<int>(delivery));
@@ -267,7 +277,7 @@ int main(int argc, char** argv)
             }
         }
     }
-    std::printf("PASS: six production RLE Warp variants, native GPU, both replays, neighbor write and cropped copy (%s, debug %s).\n",
+    std::printf("PASS: six RLE Warp and four unlit blends, native GPU, both replays, neighbor write and cropped copy (%s, debug %s).\n",
         argv[1], debug ? "on" : "unavailable");
     return 0;
 }

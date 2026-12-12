@@ -75,6 +75,7 @@ constexpr bool Is_Terrain(SceneRasterMode mode)
 
 struct SpriteRasterCommand {
     static constexpr unsigned NoVoxel = 0xffffffffu;
+    static constexpr unsigned NoShade = 0xffffffffu; // Unlit RLE blend uses raw palette indices.
 
     int x;
     int y;
@@ -90,6 +91,8 @@ struct SpriteRasterCommand {
     unsigned voxelSlot = NoVoxel;
     unsigned voxelX = 0;
     unsigned voxelY = 0;
+
+    bool Unlit() const { return Is_Unlit_Warp(mode) || (Is_Blend(mode) && shadeOffset == NoShade); }
 };
 
 struct SpriteRasterRow {

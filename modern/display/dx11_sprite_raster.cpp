@@ -190,7 +190,7 @@ bool Composite(Command command, uint offset, uint index, int z, uint warpIndex) 
         color = ((packed & 65535u) >> 1) & command.tint;
     } else {
         uint tableIndex = index;
-        if (command.mode < Warp25UnlitMode) {
+        if (command.mode < Warp25UnlitMode && command.shadeOffset != 0xffffffffu) {
             uint alpha = SceneAlpha(offset);
             if (alpha >= 256u) return command.mode >= Warp25Mode;
             tableIndex |= tables[command.shadeOffset + alpha];
@@ -895,14 +895,13 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
         const bool isGlyph = command.mode == SceneRasterMode::GlyphMask;
         const bool isIndexed = command.mode == SceneRasterMode::IndexedSprite;
         const bool warp = Is_Warp(command.mode);
-        const bool unlitWarp = Is_Unlit_Warp(command.mode);
         if ((isSpotlight || isGlyph || isIndexed || warp) && command.depthWrite != 0) return false;
         if (isGlyph && command.tint > 0xffffu) return false;
         if (command.mode == SceneRasterMode::LitSprite || isIndexed || Is_Blend(command.mode)
             || Is_Terrain(command.mode) || warp || command.mode == SceneRasterMode::Voxel) {
             if (command.paletteOffset >= input.tables.size()
                 || input.tables.size() - command.paletteOffset < 256) return false;
-            if (!unlitWarp && ((!planes.color && input.alpha.empty())
+            if (!command.Unlit() && ((!planes.color && input.alpha.empty())
                 || command.shadeOffset >= input.tables.size()
                 || input.tables.size() - command.shadeOffset < 256)) return false;
         }

@@ -186,6 +186,7 @@ struct SpriteDraw {
     int zStepNumerator;
     int zWrapIncrement;
     bool depthWrite;
+    bool unlitBlend = false;
     int indexStride = 0; // Raw index rows use encoded as the first clipped source pixel.
     unsigned warpOffset = 0; // Actual first-row phase, including any top clipping.
 };

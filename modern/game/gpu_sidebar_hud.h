@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-#include "game/gpu_hud_shape.h"
+#include "game/gpu_panel.h"
 #include "game/gpu_radar.h"
 
 #include <array>
@@ -15,20 +15,53 @@
 
 namespace YR::Display {
 
+// The legacy Union includes a spare pixel on growing edges. HUD copies use
+// half-open extents, including the very last row/column of the surface.
+inline Rect Hud_Union(Rect a, Rect b)
+{
+    if (!a.Is_Valid()) return b;
+    if (!b.Is_Valid()) return a;
+    const int x = (std::min)(a.X, b.X), y = (std::min)(a.Y, b.Y);
+    return {x, y, (std::max)(a.X + a.Width, b.X + b.Width) - x,
+        (std::max)(a.Y + a.Height, b.Y + b.Height) - y};
+}
+
 // Source pixels and palette can be discarded or changed as soon as Draw_It returns.
 // Camera movement can keep this snapshot without copying its SHP data.
 struct SidebarHudShapes {
     Rect bounds{0, 0, 0, 0};
     bool hasButtons = false;
-    std::array<unsigned short, 256> palette{};
+    Rect meter{0, 0, 0, 0};
+    Rect buttons{0, 0, 0, 0};
+
+    bool Hits_Controls(const Rect& area) const
+    {
+        return (meter.Is_Valid() && meter.Is_Overlapping(area)) ||
+            (buttons.Is_Valid() && buttons.Is_Overlapping(area));
+    }
+    SidebarPanelScope::Part part = SidebarPanelScope::Count;
+    std::vector<unsigned> tables;
     std::vector<SpriteRasterCommand> commands;
     std::vector<SpriteRasterRow> rows;
     std::vector<unsigned> bytes;
+
+    // Copy only visible rows. Palette offsets are local until publication.
+    // Adjacent SHPs usually share a drawer, but the same drawer can change
+    // contents while a previous frame is still pending.
+    unsigned Palette(const unsigned short* colors)
+    {
+        if (!colors) return 0;
+        if (tables.empty()) tables.resize(256, 0);
+        if (tables.size() < 512 || !std::equal(colors, colors + 256, tables.end() - 256))
+            tables.insert(tables.end(), colors, colors + 256);
+        return static_cast<unsigned>(tables.size() - 256);
+    }
 
     bool Append(const HudShapeDraw& draw)
     {
         const auto firstRow = static_cast<unsigned>(rows.size());
         const auto firstWord = bytes.size();
+        const auto firstTable = tables.size();
         const auto store = [&](const unsigned char* data, unsigned size) {
             const auto offset = static_cast<unsigned>(bytes.size() * sizeof(unsigned));
             bytes.resize(bytes.size() + (size + 3) / 4);
@@ -37,16 +70,35 @@ struct SidebarHudShapes {
         };
         try {
             if (Append_Hud_Shape_Rows(draw, store, [&](auto row) { rows.push_back(row); })) {
-                commands.push_back(Hud_Shape_Command(draw, firstRow, 0, 0));
-                if (commands.size() == 1) std::copy_n(draw.palette, palette.size(), palette.begin());
-                bounds = bounds.Is_Valid() ? Union(bounds, draw.dest) : draw.dest;
+                commands.push_back(Hud_Shape_Command(draw, firstRow, 0, Palette(draw.palette)));
+                bounds = Hud_Union(bounds, draw.dest);
                 return true;
             }
         } catch (const std::bad_alloc&) {
         }
         rows.resize(firstRow);
         bytes.resize(firstWord);
+        tables.resize(firstTable);
         return false;
+    }
+
+    // A later opaque image can retire an entire earlier slot, including its
+    // text. SHP does not store an opacity bit. Check for transparent runs
+    // only when replacing a slot, stopping at the first uncertain row.
+    bool Covers(const Rect& old) const
+    {
+        const auto& c = commands.front();
+        if (c.x > old.X || c.y > old.Y || old.X + old.Width > c.x + c.width ||
+            old.Y + old.Height > c.y + c.height) return false;
+        if (c.mode == SceneRasterMode::HudImage) return !c.tint;
+        if (c.mode != SceneRasterMode::LitSprite && c.mode != SceneRasterMode::IndexedSprite) return false;
+        for (int y = old.Y - c.y; y < old.Y - c.y + old.Height; ++y) {
+            const auto& row = rows[c.firstRow + y];
+            const auto count = static_cast<unsigned>(row.leadSkip + old.X - c.x + old.Width);
+            if (row.rleSize < count || std::memchr(
+                    reinterpret_cast<const unsigned char*>(bytes.data()) + row.rleOffset, 0, count)) return false;
+        }
+        return true;
     }
 
     void Publish(const Point2D& shift, std::vector<SpriteRasterCommand>& outCommands,
@@ -56,12 +108,10 @@ struct SidebarHudShapes {
         const auto rowOffset = static_cast<unsigned>(outRows.size());
         const auto byteOffset = static_cast<unsigned>(outBytes.size() * sizeof(unsigned));
         const auto shade = static_cast<unsigned>(tables.size());
-        const auto colors = shade + static_cast<unsigned>(palette.size());
-        tables.resize(colors, 0);
-        tables.insert(tables.end(), palette.begin(), palette.end());
+        tables.insert(tables.end(), this->tables.begin(), this->tables.end());
         outBytes.insert(outBytes.end(), bytes.begin(), bytes.end());
         for (auto row : rows) {
-            row.rleOffset += byteOffset;
+            if (row.rleSize) row.rleOffset += byteOffset;
             outRows.push_back(row);
         }
         for (auto command : commands) {
@@ -69,9 +119,53 @@ struct SidebarHudShapes {
             command.y += shift.Y;
             command.firstRow += rowOffset;
             command.shadeOffset = shade;
-            command.paletteOffset = colors;
+            command.paletteOffset += shade;
             outCommands.push_back(command);
         }
+    }
+};
+
+// An update copies the small list of references only if the last successful
+// blit still owns it. Preserve insertion order even for overlapping skins.
+struct SidebarPanels {
+    static constexpr unsigned Limit = SidebarPanelScope::Count * 3;
+    std::vector<std::shared_ptr<SidebarHudShapes>> runs;
+    std::array<unsigned, SidebarPanelScope::Count> latest{}; // one-based
+    Rect bounds{0, 0, 0, 0};
+
+    // For a partial blit every run outside the copy must retain the same
+    // identity and order. Only inspect the list if a panel update detached it.
+    static bool Same_Outside(const SidebarPanels* a, const SidebarPanels* b, const Rect& area)
+    {
+        if (a == b) return true;
+        auto next = [&](const SidebarPanels* panels, unsigned& i) -> const SidebarHudShapes* {
+            while (panels && i < panels->runs.size()) {
+                const auto* run = panels->runs[i++].get();
+                if (run && Intersect(area, run->bounds) != run->bounds) return run;
+            }
+            return nullptr;
+        };
+        unsigned i = 0, j = 0;
+        for (;;) {
+            const auto* left = next(a, i);
+            if (left != next(b, j)) return false;
+            if (!left) return true;
+        }
+    }
+
+    void Compact()
+    {
+        latest.fill(0);
+        bounds = Rect(0, 0, 0, 0);
+        unsigned n = 0;
+        for (auto& run : runs) {
+            if (!run) continue;
+            bounds = Hud_Union(bounds, run->bounds);
+            latest[run->part] = n + 1;
+            if (&runs[n] != &run) runs[n] = std::move(run);
+            ++n;
+        }
+        runs.resize(n);
     }
 };
 
@@ -81,13 +175,18 @@ struct SidebarHudPass {
     Surface* target = nullptr;
     Rect bounds{0, 0, 0, 0};
     std::shared_ptr<SidebarHudShapes> shapes;
+    std::shared_ptr<SidebarPanels> panels;
     RadarMap radar;
     Rect map{0, 0, 0, 0};
     Rect view{0, 0, 0, 0};
     unsigned short ink = 0;
 
     Rect Radar_Bounds() const { return map.Is_Valid() ? map : view; }
-    void Update_Bounds() { bounds = shapes ? Union(shapes->bounds, Radar_Bounds()) : Radar_Bounds(); }
+    void Update_Bounds()
+    {
+        bounds = shapes ? Hud_Union(shapes->bounds, Radar_Bounds()) : Radar_Bounds();
+        if (panels) bounds = Hud_Union(bounds, panels->bounds);
+    }
 
     bool Append(const HudShapeDraw& draw)
     {
@@ -122,6 +221,10 @@ struct SidebarHudPass {
     void Publish(const Point2D& shift, std::vector<SpriteRasterCommand>& outCommands,
         std::vector<SpriteRasterRow>& outRows, std::vector<unsigned>& outBytes, std::vector<unsigned>& tables) const
     {
+        if (panels) {
+            for (const auto& run : panels->runs)
+                if (run) run->Publish(shift, outCommands, outRows, outBytes, tables);
+        }
         if (shapes) shapes->Publish(shift, outCommands, outRows, outBytes, tables);
         if (!view.Is_Valid()) return;
         // All solid edges share a single empty row, even after a nonempty tactical packet.

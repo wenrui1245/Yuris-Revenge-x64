@@ -84,8 +84,10 @@ bool Append_Hud_Shape_Rows(const HudShapeDraw& draw, StoreBytes storeBytes, Appe
     const auto* source = draw.pixels;
     for (int y = -draw.topSkip; y < draw.dest.Height; ++y) {
         if (draw.sourceStride) {
-            const auto width = static_cast<unsigned>(draw.dest.Width);
-            appendRow(SpriteRasterRow{storeBytes(source, width), width, SpriteRasterRow::FlatDepth, -1});
+            auto width = static_cast<unsigned>(draw.dest.Width);
+            if (draw.mode == SceneRasterMode::HudImage) width *= 2;
+            if (draw.mode == SceneRasterMode::GlyphMask) width = (width + draw.leadSkip + 7) / 8;
+            appendRow(SpriteRasterRow{storeBytes(source, width), width, SpriteRasterRow::FlatDepth, -1, draw.leadSkip});
             if (y + 1 < draw.dest.Height) source += draw.sourceStride;
             continue;
         }

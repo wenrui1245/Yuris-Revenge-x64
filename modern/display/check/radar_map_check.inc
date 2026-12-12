@@ -52,6 +52,16 @@ bool Check_Radar_Map(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Spr
     CompositeSurface = world.get();
     batch.frameActive = true;
 
+    // A disjoint retained panel must survive the radar's one-pixel
+    // update, camera move, terrain edit and eventual CPU replay.
+    if (sideX) {
+        auto icon = make(6, 3);
+        const Rect slot(7, 3, 6, 3);
+        SidebarPanelScope panel(SidebarPanelScope::Credits);
+        if (!icon || !icon->Fill(0x591f) || !expectedSide->Fill_Rect(bounds, slot, 0x591f) ||
+            !Try_Queue_Panel_Image(*sidebar, *icon, slot, false)) return false;
+    }
+
     const auto dot = [&](int x, int y, int type) {
         states[y * area.Width + x] = static_cast<unsigned short>(type);
         constexpr unsigned data[] = {RadarMap::Ground, RadarMap::Fog, RadarMap::Black,
@@ -88,7 +98,10 @@ bool Check_Radar_Map(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Spr
             if (!visible->Blit_From(screenWorld, *world, worldBounds, false, true)) return false;
             copy.Commit();
         }
-        if (sidebarCopy.pending || published.commands.empty() || published.commands.front().mode != SceneRasterMode::Radar)
+        const unsigned mapIndex = sideX ? 1u : 0u;
+        if (sidebarCopy.pending || published.commands.size() <= mapIndex ||
+            (sideX && published.commands.front().mode != SceneRasterMode::HudImage) ||
+            published.commands[mapIndex].mode != SceneRasterMode::Radar)
             return false;
         SpriteLockScope lock(visible.get(), sidebar.get());
         if (image->Get_Pixel({3, 4}) != 0xbad || sidebar->Get_Pixel(area.Top_Left()) != Sidebar ||

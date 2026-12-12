@@ -28,7 +28,7 @@
 #include "dialog.h"
 #include "draw.h"
 #if defined(YR_X64_DX11)
-#include "game/gpu_hud_shape.h"
+#include "game/gpu_panel.h"
 #endif
 #include "dsurface.h"
 #include "event.h"
@@ -919,8 +919,14 @@ void SidebarClass::Draw_It(bool complete)
 		if (IsForceCompleteRedraw) {
 			redrawn = true;
 
+#if defined(YR_X64_DX11)
+			YR::Display::SidebarPanelScope head(YR::Display::SidebarPanelScope::Head);
+#endif
 			Draw_Shape(*SidebarSurface, *SidebarDrawer, SidebarShape, 0, Point2D(0, SidebarRect.Y), window, SHAPE_WIN_REL);
 
+#if defined(YR_X64_DX11)
+			YR::Display::SidebarPanelScope body(YR::Display::SidebarPanelScope::Body);
+#endif
 			int y = DAT_00B0B4F8;
 			for (int i = 0; i < Max_Visible_Cameos(); i++) {
 				Draw_Shape(*SidebarSurface, *SidebarDrawer, SidebarMiddleShape, 0, Point2D(0, y), window, SHAPE_WIN_REL);
@@ -934,6 +940,7 @@ void SidebarClass::Draw_It(bool complete)
 #if defined(YR_X64_DX11)
 		Prepare_Sidebar_Command(Power, redrawn);
 		Prepare_Sidebar_Command(Repair, redrawn);
+		YR::Display::SidebarPanelScope tabs(YR::Display::SidebarPanelScope::Tabs);
 #else
 		Power.Draw_Me(redrawn);
 		Repair.Draw_Me(redrawn);
@@ -2147,6 +2154,9 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 			}
 
 			if (PlayerPtr == DAT_00AC1198) {
+#if defined(YR_X64_DX11)
+				YR::Display::SidebarPanelScope observer(YR::Display::SidebarPanelScope::Observer);
+#endif
 				int count = rows / 2;
 				for (row = 0; row < count; row++) {
 					int index = row + TopIndex;
@@ -2185,7 +2195,11 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 							if (auto picture = AresUI::Picture(file)) {
 								auto area = picture->Get_Rect();
 								if (area.Width <= 121 && area.Height <= 96) {
-									SidebarSurface->Blit_From(Rect(x + 0, y + 0, area.Width, area.Height), *picture, area, true, true);
+									const Rect dest(x, y, area.Width, area.Height);
+#if defined(YR_X64_DX11)
+									if (!YR::Display::Try_Queue_Panel_Image(*SidebarSurface, *picture, dest, true))
+#endif
+										SidebarSurface->Blit_From(dest, *picture, area, true, true);
 									logo = nullptr;
 								}
 							}
@@ -2227,7 +2241,11 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 							if (auto picture = AresUI::Picture(file)) {
 								auto area = picture->Get_Rect();
 								if (area.Width <= 51 && area.Height <= 26) {
-									SidebarSurface->Blit_From(Rect(x + 70, y + 70, area.Width, area.Height), *picture, area, true, true);
+									const Rect dest(x + 70, y + 70, area.Width, area.Height);
+#if defined(YR_X64_DX11)
+									if (!YR::Display::Try_Queue_Panel_Image(*SidebarSurface, *picture, dest, true))
+#endif
+										SidebarSurface->Blit_From(dest, *picture, area, true, true);
 									flag = nullptr;
 								}
 							}

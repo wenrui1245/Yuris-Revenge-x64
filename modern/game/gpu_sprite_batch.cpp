@@ -582,7 +582,8 @@ void Decode_Row(const SpriteRasterCommand& command, const SpriteRasterRow& row,
 
 bool Is_Color_Mask(SceneRasterMode mode)
 {
-    return mode == SceneRasterMode::Spotlight || mode == SceneRasterMode::GlyphMask || mode == SceneRasterMode::Solid;
+    return mode == SceneRasterMode::Spotlight || mode == SceneRasterMode::GlyphMask ||
+        mode == SceneRasterMode::Solid || mode == SceneRasterMode::HudImage;
 }
 
 bool Is_Integer_Primitive(SceneRasterMode mode)
@@ -596,7 +597,7 @@ unsigned Row_Index(const SpriteRasterCommand& command, unsigned y)
     return command.firstRow + (command.mode == SceneRasterMode::Solid ? 0 : y);
 }
 
-void Replay_Mask_Row(unsigned short* dest, unsigned char* bytes, const SpriteRasterRow& row,
+void Replay_Mask_Row(unsigned short* dest, const unsigned char* bytes, const SpriteRasterRow& row,
     const SpriteRasterCommand& command)
 {
     if (command.mode == SceneRasterMode::Solid) {
@@ -604,8 +605,17 @@ void Replay_Mask_Row(unsigned short* dest, unsigned char* bytes, const SpriteRas
         return;
     }
     auto* mask = bytes + row.rleOffset;
+    if (command.mode == SceneRasterMode::HudImage) {
+        if (!command.tint) std::memcpy(dest, mask, row.rleSize);
+        else for (int x = 0; x < command.width; ++x) {
+            const unsigned short color = mask[2*x] | (mask[2*x+1] << 8);
+            if (color) dest[x] = color;
+        }
+        return;
+    }
     if (command.mode == SceneRasterMode::Spotlight) {
-        Brighten_Color_565(mask, dest, command.width, command.width * sizeof(*dest), command.width, 1);
+        Brighten_Color_565(const_cast<unsigned char*>(mask), dest, command.width,
+            command.width * sizeof(*dest), command.width, 1);
         return;
     }
     for (int x = 0; x < command.width; ++x) {
@@ -909,19 +919,26 @@ bool Replay_Sidebar_Hud(const SidebarHudPass& pass, const Surface& surface, cons
     auto* pixels = static_cast<unsigned short*>(surface.Lock(screenBounds.Top_Left()));
     if (!pixels) return false;
     const auto pitch = surface.Stride() / sizeof(*pixels);
-    if (pass.shapes) {
-        const auto& shapes = *pass.shapes;
+    const auto replay = [&](const SidebarHudShapes& shapes) {
         const auto* bytes = reinterpret_cast<const unsigned char*>(shapes.bytes.data());
         for (const auto& command : shapes.commands) {
             const auto x = command.x - pass.bounds.X;
             const auto top = command.y - pass.bounds.Y;
             for (int y = 0; y < command.height; ++y) {
                 auto* dest = pixels + (top + y) * pitch + x;
-                Decode_Row(command, shapes.rows[command.firstRow + y], bytes, nullptr,
-                    [&](int column, unsigned index, int) { dest[column] = shapes.palette[index]; });
+                const auto& row = shapes.rows[Row_Index(command, y)];
+                if (Is_Color_Mask(command.mode)) {
+                    Replay_Mask_Row(dest, bytes, row, command);
+                    continue;
+                }
+                Decode_Row(command, row, bytes, nullptr, [&](int column, unsigned index, int) {
+                    dest[column] = Resolve_Color(command, shapes.tables, index, 0, dest[column]);
+                });
             }
         }
-    }
+    };
+    if (pass.panels) for (const auto& run : pass.panels->runs) if (run) replay(*run);
+    if (pass.shapes) replay(*pass.shapes);
     if (pass.map.Is_Valid()) {
         pass.radar.Replay(pixels + (pass.map.Y - pass.bounds.Y) * pitch + pass.map.X - pass.bounds.X,
             static_cast<int>(pitch));
@@ -952,6 +969,79 @@ void Materialize_Sidebar_Source()
 {
     if (sidebarPips && (!sidebarPips->bounds.Is_Valid() ||
         Replay_Sidebar_Hud(*sidebarPips, *sidebarPips->target, Point2D(0, 0)))) sidebarPips.reset();
+}
+
+// A map update or legacy write must not bake unrelated slots into the base.
+// Walk only retained panel runs, backwards to include earlier dependencies
+// of translucent art, then replay the selected runs in painter's order.
+void Resolve_Panels(Rect area)
+{
+    if (!sidebarPips || !sidebarPips->panels || !area.Is_Overlapping(sidebarPips->panels->bounds)) return;
+    auto& pass = *sidebarPips;
+    const auto n = pass.panels->runs.size();
+    std::array<bool, SidebarPanels::Limit> hit{};
+    bool any = false;
+    for (auto i = n; i-- > 0;) {
+        const auto& run = pass.panels->runs[i];
+        if (run && area.Is_Overlapping(run->bounds)) {
+            any = hit[i] = true;
+            area = Hud_Union(area, run->bounds);
+        }
+    }
+    if (!any) return;
+    try {
+        if (pass.panels.use_count() != 1) pass.panels = std::make_shared<SidebarPanels>(*pass.panels);
+    } catch (const std::bad_alloc&) {
+        Materialize_Sidebar_Source();
+        return;
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!hit[i]) continue;
+        auto& run = pass.panels->runs[i];
+        SidebarHudPass layer;
+        layer.shapes = run;
+        layer.bounds = run->bounds;
+        if (!Replay_Sidebar_Hud(layer, *pass.target, {0, 0})) break;
+        run.reset();
+    }
+    pass.panels->Compact();
+    if (pass.panels->runs.empty()) pass.panels.reset();
+    pass.Update_Bounds();
+}
+
+void Resolve_Sidebar_Area(const Rect& region)
+{
+    const bool shapes = sidebarPips->shapes && sidebarPips->shapes->Hits_Controls(region);
+    const auto radar = sidebarPips->Radar_Bounds();
+    const bool view = radar.Is_Valid() && region.Is_Overlapping(radar);
+    Resolve_Panels(region);
+    if (view && sidebarPips) Resolve_Panels(radar);
+    if (shapes && sidebarPips) {
+        const auto& controls = *sidebarPips->shapes;
+        if (controls.meter.Is_Valid()) Resolve_Panels(controls.meter);
+        if (sidebarPips && controls.buttons.Is_Valid()) Resolve_Panels(controls.buttons);
+    }
+    if (!sidebarPips) return;
+    auto& pass = *sidebarPips;
+    if (shapes || view) {
+        SidebarHudPass layer;
+        if (shapes) layer.shapes = pass.shapes;
+        if (view) {
+            layer.radar = pass.radar;
+            layer.map = pass.map;
+            layer.view = pass.view;
+            layer.ink = pass.ink;
+        }
+        layer.Update_Bounds();
+        if (!Replay_Sidebar_Hud(layer, *pass.target, {0, 0})) return;
+        if (shapes) pass.shapes.reset();
+        if (view) {
+            pass.radar = {};
+            pass.map = pass.view = Rect(0, 0, 0, 0);
+        }
+        pass.Update_Bounds();
+    }
+    if (!pass.bounds.Is_Valid()) sidebarPips.reset();
 }
 
 void Materialize_Sidebar_Copy()
@@ -996,6 +1086,9 @@ void Materialize_Published(const Surface* surface, const Coverage<Row>* region)
     if (auto* pixels = static_cast<unsigned short*>(surface->Lock())) {
         Replay_Published(pixels, surface->Stride() / 2, region ? "region" : "unbounded");
         surface->Unlock();
+        // Published commands include the HUD. Retire this placement once,
+        // or a subsequent lock would blend transparent overlays twice.
+        if (sidebarCopy.target == surface && !sidebarCopy.pending) sidebarCopy = {};
         published.commands.clear();
         published.voxels.clear();
         published.projections.clear();
@@ -1013,8 +1106,12 @@ void Materialize(const Surface* surface, const Coverage<Row>* region)
             if (surface == sidebarCopy.target && Hits_Hud(region, sidebarCopy.Bounds())) Materialize_Sidebar_Copy();
         }
     }
-    if (sidebarPips && surface == sidebarPips->target && Hits_Hud(region, sidebarPips->bounds))
-        Materialize_Sidebar_Source();
+    if (sidebarPips && surface == sidebarPips->target && Hits_Hud(region, sidebarPips->bounds)) {
+        if (region && sidebarPips->panels) {
+            const auto& r = region->bounds;
+            Resolve_Sidebar_Area({r.x, r.y, r.width, r.height});
+        } else Materialize_Sidebar_Source();
+    }
     std::size_t selected = 0;
     for (auto& pending : batch.pending) {
         const auto area = Coverage_On(pending, surface);
@@ -1250,7 +1347,11 @@ bool Shroud_Frame_Ready() noexcept
 void Begin_Sidebar_Pips(Surface& target)
 {
     if (!sidebarPips || sidebarPips->target != &target || !sidebarPips->shapes) return;
-    if (!sidebarPips->view.Is_Valid()) {
+    const auto& controls = *sidebarPips->shapes;
+    if (controls.meter.Is_Valid()) Resolve_Panels(controls.meter);
+    if (sidebarPips && controls.buttons.Is_Valid()) Resolve_Panels(controls.buttons);
+    if (!sidebarPips) return;
+    if (!sidebarPips->panels && !sidebarPips->Radar_Bounds().Is_Valid()) {
         Materialize_Sidebar_Source();
         return;
     }
@@ -1268,6 +1369,8 @@ bool Can_Queue_Sidebar(Surface& target)
     return batch.frameActive && Sprites_Enabled() && &target == SidebarSurface &&
         DepthBuffer && AlphaBuffer && !target.Is_Direct_Draw() && !target.Is_Locked();
 }
+
+#include "game/gpu_panel_draw.inl"
 
 void Begin_Sidebar_Commands(Surface& target)
 {
@@ -1292,6 +1395,8 @@ static bool Queue_Sidebar_Shape(Surface& target, const ConvertClass& convert, co
         return false;
     }
     if (button) sidebarPips->shapes->hasButtons = true;
+    auto& region = button ? sidebarPips->shapes->buttons : sidebarPips->shapes->meter;
+    region = Hud_Union(region, draw->dest);
     sidebarHudUsed = true;
     return true;
 }
@@ -1323,7 +1428,8 @@ bool Try_Queue_Radar_Map(Surface& target, const Surface& radar, const Rect& area
     const auto map = radarCapture.Snapshot();
     if (!map.Valid(area.Width, area.Height) || radar.Get_Width() != area.Width ||
         radar.Get_Height() != area.Height || (dirty.Is_Valid() && !dirty.Is_Overlapping(area))) return false;
-    if (sidebarPips && ((sidebarPips->shapes && sidebarPips->shapes->bounds.Is_Overlapping(frame)) ||
+    Resolve_Panels(frame);
+    if (sidebarPips && ((sidebarPips->shapes && sidebarPips->shapes->Hits_Controls(frame)) ||
         (sidebarPips->map.Is_Valid() && sidebarPips->map != area))) {
         Materialize_Sidebar_Source();
         if (sidebarPips) return false;
@@ -1332,7 +1438,10 @@ bool Try_Queue_Radar_Map(Surface& target, const Surface& radar, const Rect& area
     target.Draw_Rect(frame, color);
     auto& pass = sidebarPips.emplace();
     pass.target = &target;
-    if (previous) pass.shapes = std::move(previous->shapes);
+    if (previous) {
+        pass.shapes = std::move(previous->shapes);
+        pass.panels = std::move(previous->panels);
+    }
     pass.map = area;
     pass.radar = map;
     pass.view = view;
@@ -1350,13 +1459,14 @@ bool Try_Draw_Sidebar_Radar(Surface& target, const Surface& radar, const Rect& a
         radar.Get_Width() != area.Width || radar.Get_Height() != area.Height) return false;
     const Rect frame(area.X - 1, area.Y - 1, area.Width + 2, area.Height + 2);
     if (!Contains(target.Get_Rect(), frame)) return false;
+    Resolve_Panels(frame);
 
     // The base copy clips to the radar. Discard the old view only if the copy
     // erases it completely or the new outline repaints the same pixels.
     if (sidebarPips) {
         if (sidebarPips->target != &target) return false;
         const auto& old = sidebarPips->view;
-        if (sidebarPips->map.Is_Valid() || (sidebarPips->shapes && sidebarPips->shapes->bounds.Is_Overlapping(frame)) ||
+        if (sidebarPips->map.Is_Valid() || (sidebarPips->shapes && sidebarPips->shapes->Hits_Controls(frame)) ||
             (old.Is_Valid() && old != view && (!Contains(area, old) || !Contains(dirty, old)))) {
             Materialize_Sidebar_Source();
             if (sidebarPips) return false;
@@ -1372,10 +1482,13 @@ bool Try_Draw_Sidebar_Radar(Surface& target, const Surface& radar, const Rect& a
     target.Draw_Rect(frame, color);
     auto& pass = sidebarPips.emplace();
     pass.target = &target;
-    if (previous) pass.shapes = std::move(previous->shapes);
+    if (previous) {
+        pass.shapes = std::move(previous->shapes);
+        pass.panels = std::move(previous->panels);
+    }
     pass.view = view;
     pass.ink = color;
-    pass.bounds = pass.shapes ? Union(pass.shapes->bounds, view) : view;
+    pass.Update_Bounds();
     sidebarHudUsed = true;
     return true;
 }
@@ -1401,7 +1514,9 @@ static bool Covers_Sidebar_Update(const Rect& destRect, const Rect& sourceRect)
     }
     return prior && sidebarCopy.target == VisibleSurface && prior->target == sidebarPips->target &&
         sidebarCopy.shift == destRect.Top_Left() - sourceRect.Top_Left() &&
-        prior->shapes == sidebarPips->shapes && sidebarPips->view.Is_Valid() &&
+        prior->shapes == sidebarPips->shapes &&
+        (sidebarPips->view.Is_Valid() || sidebarPips->panels || prior->panels) &&
+        SidebarPanels::Same_Outside(prior->panels.get(), sidebarPips->panels.get(), sourceRect) &&
         ((prior->view == sidebarPips->view && prior->ink == sidebarPips->ink) ||
             (Contains(sourceRect, prior->view) && Contains(sourceRect, sidebarPips->view)));
 }
@@ -1989,10 +2104,18 @@ bool Try_Queue_Sprite(const SpriteDraw& draw)
     }
 }
 
-bool Can_Queue_Glyphs(const Surface* dest)
+static bool Can_Queue_Primitive(const Surface* dest)
 {
     return batch.frameActive && !batch.capturing && Sprites_Enabled() && dest && dest == CompositeSurface &&
         dest->Bytes_Per_Pixel() == 2 && dest->Can_Lock() && DepthBuffer && AlphaBuffer;
+}
+
+bool Can_Queue_Glyphs(const Surface* dest)
+{
+    if (dest && dest == SidebarSurface && SidebarPanelScope::current)
+        return batch.frameActive && !batch.capturing && Sprites_Enabled() && !dest->Is_Direct_Draw() &&
+            dest->Bytes_Per_Pixel() == 2 && dest->Can_Lock() && DepthBuffer && AlphaBuffer;
+    return Can_Queue_Primitive(dest);
 }
 
 static thread_local const Surface* primitiveTarget = nullptr;
@@ -2024,7 +2147,7 @@ static void Append_Solid(Surface& dest, const Rect& bounds, unsigned short color
 
 bool Try_Queue_Fill(Surface& dest, const Rect& bounds, unsigned short color)
 {
-    if (!Can_Queue_Glyphs(&dest) || bounds.X < 0 || bounds.Y < 0 || !bounds.Is_Valid() ||
+    if (!Can_Queue_Primitive(&dest) || bounds.X < 0 || bounds.Y < 0 || !bounds.Is_Valid() ||
         bounds.Width > dest.Get_Width() - bounds.X || bounds.Height > dest.Get_Height() - bounds.Y) return false;
     BatchAppend append;
     try {
@@ -2039,7 +2162,7 @@ bool Try_Queue_Fill(Surface& dest, const Rect& bounds, unsigned short color)
 static bool Queue_Integer_Line(bool masked, Surface& dest, const Point2D& start, const Point2D& end, unsigned short color,
     bool drawOnZeroAlpha, const bool* pattern, int phase, int direction)
 {
-    if (!Can_Queue_Glyphs(&dest) || start.X < 0 || start.X > end.X || end.X >= dest.Get_Width() ||
+    if (!Can_Queue_Primitive(&dest) || start.X < 0 || start.X > end.X || end.X >= dest.Get_Width() ||
         start.Y < 0 || end.Y < 0 || start.Y >= dest.Get_Height() || end.Y >= dest.Get_Height()) return false;
     const int dx = end.X - start.X;
     const int dy = std::abs(end.Y - start.Y);
@@ -2120,7 +2243,7 @@ bool Try_Queue_Masked_Line(Surface& dest, const Point2D& start, const Point2D& e
 bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& end, int clipY,
     int startDepth, int endDepth, bool writeDepth, SceneRasterMode mode, unsigned tint)
 {
-    if (!Is_Depth_Line(mode) || !Can_Queue_Glyphs(&dest) || start.X > end.X ||
+    if (!Is_Depth_Line(mode) || !Can_Queue_Primitive(&dest) || start.X > end.X ||
         DSurface::RedLeft != 3 || DSurface::RedRight != 11 || DSurface::GreenLeft != 2 ||
         DSurface::GreenRight != 5 || DSurface::BlueLeft != 3 || DSurface::BlueRight != 0) return false;
 
@@ -2177,7 +2300,7 @@ bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& en
 bool Try_Queue_Ellipse(Surface& dest, const Point2D& center, int rx, int ry,
     const Rect& clip, unsigned short color)
 {
-    if (!Can_Queue_Glyphs(&dest) || rx < 0 || ry < 0 || !Contains(dest.Get_Rect(), clip)) return false;
+    if (!Can_Queue_Primitive(&dest) || rx < 0 || ry < 0 || !Contains(dest.Get_Rect(), clip)) return false;
     if (rx > 32767 || ry > 32767 || 2LL * rx * ry * (std::max)(rx, ry) > INT_MAX) return false;
 
     BatchAppend append;
@@ -2239,6 +2362,9 @@ bool Try_Queue_Glyph(Surface& dest, int x, int y, int width, int height,
     const unsigned rowBytes = (lead + width + 7u) / 8u;
     const auto size = static_cast<std::size_t>(height - 1) * stride + rowBytes;
     if (size > UINT_MAX - 3u) return false;
+    if (&dest == SidebarSurface)
+        return Queue_Panel_Draw(dest, {{x, y, width, height}, mask + firstBit / 8, nullptr,
+            stride, 0, static_cast<int>(lead), SceneRasterMode::GlyphMask, color});
 
     BatchAppend append;
     try {

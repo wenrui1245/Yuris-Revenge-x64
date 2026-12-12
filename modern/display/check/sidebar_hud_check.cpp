@@ -220,6 +220,16 @@ bool Check_Publication(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
         return ok;
     };
 
+    {
+        SidebarPanelScope bar(SidebarPanelScope::CommandBar);
+        Draw_Shape(*world, ui, rle.Get(), 0, {-2, -2}, worldBounds);
+        if (batch.pending.size() != 1 || batch.pending.front().command.depthWrite ||
+            batch.pending.front().command.baseZ != -1) return false;
+        Flush_Sprite_Batch();
+        if (!world->Fill(World)) return false;
+        Flush_Sprite_Batch();
+        Clear_Batch();
+    }
     Begin_Sidebar_Pips(sidebar);
     const bool captured = Try_Queue_Sidebar_Pip(sidebar, ui, raw.Get(), 0, first, bounds) &&
         Try_Queue_Sidebar_Pip(sidebar, ui, rle.Get(), 0, second, bounds);
@@ -463,6 +473,95 @@ bool Check_Commands(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Spri
     return ok;
 }
 
+bool Check_Panels(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
+    PaletteClass& palette, const std::array<const ShapeSet*, 6>& art)
+{
+    constexpr unsigned w = 168, h = 512;
+    const Rect bounds(0, 0, w, h);
+    std::unique_ptr<DSurface> side(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> ref(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> image(DSurface::Create_Memory_Surface(19, 11));
+    if (!side || !visible || !ref || !image || !side->Fill(Sidebar) || !ref->Fill(Sidebar) ||
+        !image->Fill(0xf81f) || !image->Fill_Rect(image->Get_Rect(), {2, 1, 3, 7}, 0)) return false;
+    ZBuffer depth(bounds);
+    ABuffer alpha(bounds);
+    DepthBuffer = &depth;
+    AlphaBuffer = &alpha;
+    SidebarSurface = side.get();
+    VisibleSurface = visible.get();
+    batch.frameActive = true;
+    PaletteClass different(RGBClass(63, 208, 240));
+    ConvertClass ui(palette, palette, *side, 1, false), other(different, different, *side, 1, false);
+    Shape custom(true);
+    using Panel = SidebarPanelScope;
+    const auto paint = [&](Surface& target) {
+        const auto shape = [&](unsigned i, int x, int y) {
+            Draw_Shape(target, ui, art[i], 0, {x, y}, bounds, SHAPE_WIN_REL);
+        };
+        { Panel p(Panel::Credits); shape(0, 0, 0); }
+        { Panel p(Panel::Head); shape(1, 0, 16); }
+        { Panel p(Panel::Body); shape(2, 0, 242); shape(2, 0, 292); shape(3, 0, 342); }
+        { Panel p(Panel::Tabs); shape(4, 16, 198); }
+        Panel observer(Panel::Observer);
+        shape(5, 23, 372);
+        Draw_Shape(target, other, custom.Get(), 0, {38, 381}, bounds);
+        const Rect dest(39, 382, 19, 11);
+        if (&target == side.get()) {
+            if (!Try_Queue_Panel_Image(target, *image, dest, true)) return false;
+            const unsigned char glyph[] = {0x50, 0x20};
+            SpriteLockScope borrow(&target);
+            if (!target.Lock()) return false;
+            const bool queued = Try_Queue_Glyph(target, 41, 384, 3, 2, glyph, 1, 1, 0xffe0);
+            target.Unlock();
+            return queued;
+        }
+        return target.Blit_From(dest, *image, image->Get_Rect(), true, true) &&
+            target.Put_Pixel({41, 384}, 0xffe0) && target.Put_Pixel({43, 384}, 0xffe0) &&
+            target.Put_Pixel({42, 385}, 0xffe0);
+    };
+    std::vector<unsigned> base(w*h), expected(w*h), light(w*h, 80);
+    const auto submit = [&](std::size_t count) {
+        if (!Blit_Sidebar_Hud(*visible, bounds, *side, bounds) || !sidebarCopy.pending ||
+            !Read(*ref, expected)) return false;
+        std::vector<SpriteRasterCommand> commands;
+        std::vector<SpriteRasterRow> rows;
+        std::vector<unsigned> bytes, tables;
+        sidebarCopy.pass->Publish({0, 0}, commands, rows, bytes, tables);
+        SpriteLockScope suppress(visible.get());
+        if (!Read(*visible, base) || commands.size() != count) {
+            std::fprintf(stderr, "Expected %zu queued panel commands, got %zu.\n", count, commands.size());
+            return false;
+        }
+        return Compare(device, context, raster, {w, h, base, light, commands, rows, bytes, tables}, expected);
+    };
+    bool ok = paint(*ref) && paint(*side) && image->Fill(0) && submit(10);
+    if (ok) {
+        Panel p(Panel::Credits);
+        Draw_Shape(*side, ui, art[0], 0, {0, 0}, bounds);
+        const Rect top(0, 0, w, art[0]->Get_Height());
+        ok = Blit_Sidebar_Hud(*visible, top, *side, top) && sidebarCopy.pending &&
+            sidebarPips && sidebarPips->panels == sidebarCopy.pass->panels;
+        if (!ok) std::fprintf(stderr, "Partial credits refresh lost retained panels.\n");
+    }
+    if (ok) {
+        // The map touches only the head. Keep the body, tabs, observer and
+        // credits on the GPU. The previous visible snapshot remains immutable.
+        const Rect patch(5, 25, 138, 105);
+        ok = side->Fill_Rect(bounds, patch, World) && ref->Fill_Rect(bounds, patch, World) &&
+            sidebarPips && sidebarPips->panels != sidebarCopy.pass->panels && submit(9);
+    }
+    Hide_Sidebar_Hud();
+    ok = ok && Read(*side, base) && base == expected && Read(*visible, base) && base == expected;
+    batch.frameActive = false;
+    Forget_Sprite_Surface(visible.get());
+    VisibleSurface = SidebarSurface = nullptr;
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+    if (ok) std::printf("PASS panel art, tabs, observer palette, PCX color key, glyph, map patch and recovery.\n");
+    return ok;
+}
+
 bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
     Dx11SpriteRaster& raster, const std::string& dir)
 {
@@ -473,6 +572,9 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
     const auto key = ini.Get_PKey(true);
     MixFileClass md((dir + "/RA2MD.MIX").c_str(), &key), base((dir + "/RA2.MIX").c_str(), &key);
     MixFileClass sideMD("SIDEC01MD.MIX", &key), side("SIDEC01.MIX", &key);
+    MixFileClass localmd("LOCALMD.MIX", &key), local("LOCAL.MIX", &key);
+    MixFileClass conqmd("CONQMD.MIX", &key), conquer("CONQUER.MIX", &key);
+    MixFileClass genermd("GENERMD.MIX", &key), generic("GENERIC.MIX", &key);
     const auto load = [](const char* name) {
         CCFileClass file(name);
         std::vector<unsigned char> data;
@@ -492,6 +594,15 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
     const auto* a = reinterpret_cast<const ShapeSet*>(repair.data());
     const auto* b = reinterpret_cast<const ShapeSet*>(sell.data());
     if (!Check_Commands(device, context, raster, ui, a, b)) return false;
+    const std::array names{"CREDITS.SHP", "SIDE1.SHP", "SIDE2.SHP", "SIDE3.SHP", "TAB00.SHP", "OBSALLI.SHP"};
+    std::array<std::vector<unsigned char>, names.size()> art;
+    std::array<const ShapeSet*, names.size()> shapes;
+    for (unsigned i = 0; i < names.size(); ++i) {
+        art[i] = load(names[i]);
+        if (art[i].empty()) return false;
+        shapes[i] = reinterpret_cast<const ShapeSet*>(art[i].data());
+    }
+    if (!Check_Panels(device, context, raster, ui, shapes)) return false;
     std::printf("PASS original REPAIR.SHP (%dx%d, %d frames), SELL.SHP (%dx%d, %d frames), SIDEBAR.PAL.\n",
         a->Get_Width(), a->Get_Height(), a->Get_Count(), b->Get_Width(), b->Get_Height(), b->Get_Count());
     return true;

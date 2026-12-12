@@ -24,6 +24,9 @@
 #include "rules.h"
 #include "voc.h"
 #include "_convert.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_panel.h"
+#endif
 
 #include <cmath>
 
@@ -441,9 +444,15 @@ void TabClass::Draw_It(bool complete)
 	}
 drawn:
 	if (!Debug_Map) {
+#if defined(YR_X64_DX11)
+		YR::Display::SidebarPanelScope credit(YR::Display::SidebarPanelScope::Credits);
+#endif
 		Draw_Credits_Tab();
 		Credits.Graphic_Logic(true);
 		if (redraw) {
+#if defined(YR_X64_DX11)
+			YR::Display::SidebarPanelScope bar(YR::Display::SidebarPanelScope::CommandBar);
+#endif
 			Rect view = LogicalSurface->Get_Rect();
 			Point2D where(0, 0);
 			where.X = DAT_00B0FC58->X;

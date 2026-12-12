@@ -45,6 +45,7 @@ enum class SceneRasterMode : unsigned {
     MidpointEllipse = 0x301, // One clipped quadrant block. Relative center in baseZ/shadeOffset.
     ParametricLine = 0x300, // Ordinary XSurface lines share the integer slope and dash representation.
     MaskedLine = 21, // RGB565 line gated by zero/nonzero scene alpha, no Z test or write.
+    HudImage = 22, // Direct RGB565 rows. Tint 1 skips zero pixels (observer art).
     Wave = 0x400, // Ordered scene samples, read-only depth.
     Ripple = 0x401, // Mirrored ion-blast displacement mask.
     Radar = 0x403, // Retained terrain and visibility/house data, no scene depth access.

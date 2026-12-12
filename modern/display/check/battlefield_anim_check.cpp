@@ -131,6 +131,11 @@ bool Render_Queued(ID3D11Device& device, ID3D11DeviceContext& context, Surface& 
     return true;
 }
 
+struct ExpectedSprite {
+    unsigned depthWrite;
+    SceneRasterMode mode = SceneRasterMode::LitSprite;
+};
+
 struct Scene {
     Tactical tactical;
     std::unique_ptr<DSurface> target{DSurface::Create_Memory_Surface(Width, Height)};
@@ -162,7 +167,7 @@ struct Scene {
     }
 
     bool Draw(ID3D11Device& device, ID3D11DeviceContext& context, std::initializer_list<AnimClass*> order,
-        bool capture, std::initializer_list<unsigned> depthWrites, ScenePixels& frame)
+        bool capture, std::initializer_list<ExpectedSprite> expected, ScenePixels& frame, bool replay)
     {
         Clear_Batch();
         published.commands.clear();
@@ -183,21 +188,23 @@ struct Scene {
         // WARP is excluded by the game's device policy. Open only the frame gate in this fixture.
         batch.frameActive = capture;
         tactical.Draw_Objects(true);
-        if (batch.pending.size() != depthWrites.size()) {
-            std::fprintf(stderr, "expected %zu queued draws, got %zu\n", depthWrites.size(), batch.pending.size());
+        if (batch.pending.size() != expected.size()) {
+            std::fprintf(stderr, "expected %zu queued draws, got %zu\n", expected.size(), batch.pending.size());
             return false;
         }
-        auto write = depthWrites.begin();
+        auto next = expected.begin();
         for (const auto& pending : batch.pending) {
-            if (!Require(pending.dest == target.get() && pending.command.mode == SceneRasterMode::LitSprite
-                    && pending.command.depthWrite == *write++, "queued sprite mode or order differs")) return false;
+            if (!Require(pending.dest == target.get() && pending.command.mode == next->mode
+                    && pending.command.depthWrite == next->depthWrite, "queued sprite mode or order differs")) return false;
+            ++next;
         }
 
+        if (replay) Flush_Sprite_Batch();
         if (!batch.pending.empty()) {
             SpriteCopyScope copy(visible.get(), Bounds, target.get(), Bounds);
             if (!visible->Blit_From(Bounds, *target, Bounds)) return false;
             copy.Commit();
-            return Require(published.commands.size() == depthWrites.size(), "sprite commands lost on copy")
+            return Require(published.commands.size() == expected.size(), "sprite commands lost on copy")
                 && Render_Queued(device, context, *visible, frame);
         }
         const auto* pixels = static_cast<const unsigned short*>(target->Lock());
@@ -256,7 +263,6 @@ int main(int argc, char** argv)
     Animation second("SECOND", 2, -8, false);
     second.anim.PositionCoord = Coord(656, 640, 0);
     Animation blend("BLEND", 3, -4, false);
-    blend.type.Translucency = 50;
     Animation warp("WARP", 3, -12, false);
     warp.anim.PositionCoord = Coord(614, 666, 0);
     warp.anim.AnimFlags = ShapeFlags_Type(warp.anim.AnimFlags | SHAPE_PREDATOR);
@@ -272,21 +278,30 @@ int main(int argc, char** argv)
 
     ScenePixels empty{}, cpu{}, reversed{}, gpu{}, blended{}, fallback{};
     const auto draw = [&](std::initializer_list<AnimClass*> order, bool capture,
-                          std::initializer_list<unsigned> writes, ScenePixels& frame) {
-        return scene.Draw(*device.Get(), *context.Get(), order, capture, writes, frame);
+                          std::initializer_list<ExpectedSprite> expected, ScenePixels& frame, bool replay = false) {
+        return scene.Draw(*device.Get(), *context.Get(), order, capture, expected, frame, replay);
     };
     if (!draw({}, false, {}, empty)
         || !draw({&first.anim, &second.anim}, false, {}, cpu)
         || !draw({&second.anim, &first.anim}, false, {}, reversed)
         || !Require(cpu != empty && cpu != reversed, "opaque fixtures did not exercise color and order")
-        || !draw({&first.anim, &second.anim}, true, {true, false}, gpu) || !Compare(cpu, gpu)) return 1;
+        || !draw({&first.anim, &second.anim}, true, {{true}, {false}}, gpu) || !Compare(cpu, gpu)) return 1;
     std::printf("PASS: Tactical animations queued in order; %s matches CPU RGB565 and Z.\n", argv[1]);
 
-    if (!draw({&first.anim, &blend.anim, &second.anim}, false, {}, blended)
-        || !Require(blended != cpu, "translucent fixture did not affect output")
-        || !draw({&first.anim, &blend.anim, &second.anim}, true, {false}, gpu)
-        || !Compare(blended, gpu)) return 1;
-    std::puts("PASS: Overlapping translucent animation stays on CPU and preserves draw order.");
+    for (const auto [percent, mode] : {std::pair{25, SceneRasterMode::Blend25},
+            std::pair{50, SceneRasterMode::Blend50}, std::pair{75, SceneRasterMode::Blend75}}) {
+        blend.type.Translucency = percent;
+        for (bool writes : {false, true}) {
+            blend.anim.AnimFlags = ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_CENTER | (writes ? SHAPE_ZWRITE : 0));
+            const auto order = {&first.anim, &blend.anim, &second.anim};
+            const std::initializer_list<ExpectedSprite> expected{{true}, {writes, mode}, {false}};
+            if (!draw(order, false, {}, blended)
+                || !Require(blended != cpu, "translucent fixture did not affect output")
+                || !draw(order, true, expected, gpu) || !Compare(blended, gpu)
+                || !draw(order, true, expected, fallback, true) || !Compare(blended, fallback)) return 1;
+        }
+        std::printf("PASS: %d%% translucent animation preserves order, RGB565 and Z on GPU and replay.\n", percent);
+    }
 
     // The RLE warp rectangle ends at x=12, but samples the sprite starting at x=13.
     ScenePixels warpOnly{}, cpuWarp{};

@@ -50,6 +50,9 @@ static const uint SpotlightMode = 4u;
 static const uint VoxelMode = 5u;
 static const uint TerrainExtraMode = 6u;
 static const uint TerrainExtraDepthMode = 7u;
+static const uint Blend25Mode = 8u;
+static const uint Blend50Mode = 9u;
+static const uint Blend75Mode = 10u;
 
 struct Row {
     uint rleOffset;
@@ -103,7 +106,18 @@ bool Composite(Command command, uint offset, uint index, int z) {
         if (alpha >= 256u) return false;
         uint tableIndex = index | tables[command.shadeOffset + alpha];
         if (tableIndex >= tableCount - command.paletteOffset) return false;
-        color = tables[command.paletteOffset + tableIndex] | command.tint;
+        uint source = tables[command.paletteOffset + tableIndex];
+        if (command.mode >= Blend25Mode && command.mode <= Blend75Mode) {
+            // Match the RLE blitters' per-channel truncation before weighting.
+            uint shift = command.mode == Blend50Mode ? 1u : 2u;
+            uint src = (source >> shift) & command.tint;
+            uint dst = ((packed & 65535u) >> shift) & command.tint;
+            color = src + dst;
+            if (command.mode == Blend25Mode) color += 2u * src;
+            if (command.mode == Blend75Mode) color += 2u * dst;
+        } else {
+            color = source | command.tint;
+        }
     }
 
     uint nextDepth = command.depthWrite != 0u ? (uint(z) << 16) : (packed & 0xffff0000u);
@@ -237,6 +251,9 @@ static_assert(static_cast<unsigned>(SceneRasterMode::Spotlight) == 4);
 static_assert(static_cast<unsigned>(SceneRasterMode::Voxel) == 5);
 static_assert(static_cast<unsigned>(SceneRasterMode::TerrainExtra) == 6);
 static_assert(static_cast<unsigned>(SceneRasterMode::TerrainExtraDepth) == 7);
+static_assert(static_cast<unsigned>(SceneRasterMode::Blend25) == 8);
+static_assert(static_cast<unsigned>(SceneRasterMode::Blend50) == 9);
+static_assert(static_cast<unsigned>(SceneRasterMode::Blend75) == 10);
 static_assert(sizeof(SpriteRasterRow) == 28);
 static_assert(sizeof(BatchConstants) == 32);
 
@@ -418,11 +435,11 @@ bool IsValid(const SpriteRasterInput& input)
             || static_cast<unsigned>(command.height) > input.height - command.y
             || command.firstRow >= input.rows.size()
             || static_cast<unsigned>(command.height) > input.rows.size() - command.firstRow
-            || command.mode > SceneRasterMode::TerrainExtraDepth || command.depthWrite > 1) return false;
+            || command.mode > SceneRasterMode::Blend75 || command.depthWrite > 1) return false;
         if (Is_Terrain(command.mode) && ((command.depthWrite != 0) != Has_Terrain_Depth(command.mode))) return false;
         const bool isSpotlight = command.mode == SceneRasterMode::Spotlight;
         if (isSpotlight && command.depthWrite != 0) return false;
-        if ((command.mode == SceneRasterMode::LitSprite || Is_Terrain(command.mode)
+        if ((command.mode == SceneRasterMode::LitSprite || Is_Blend(command.mode) || Is_Terrain(command.mode)
             || command.mode == SceneRasterMode::Voxel) && (input.alpha.empty()
             || command.shadeOffset >= input.tables.size()
             || input.tables.size() - command.shadeOffset < 256

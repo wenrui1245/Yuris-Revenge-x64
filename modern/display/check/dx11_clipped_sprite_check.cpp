@@ -34,6 +34,7 @@ constexpr int ShadowZ = 11988;
 constexpr int Brightness = 2000;
 constexpr unsigned short Background = 0xffff;
 constexpr unsigned short ShadowMask = 0x7bef;
+constexpr unsigned short QuarterMask = 0x39e7;
 constexpr unsigned short Tint = 0x8000;
 
 struct DrawCase {
@@ -41,6 +42,7 @@ struct DrawCase {
     int leadSkip;
     bool wrap;
     bool writeDepth;
+    SceneRasterMode mode = SceneRasterMode::LitSprite;
 };
 
 bool Compare_Readback(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11ShaderResourceView& scene,
@@ -75,7 +77,7 @@ bool Compare_Readback(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11
     return matched;
 }
 
-bool Check_Clipped_Sprite(ID3D11Device& device, ID3D11DeviceContext& context, const DrawCase& test)
+bool Check_Clipped_Sprite(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, const DrawCase& test)
 {
     // Literals at x=0..1, 7..9, 13..18, 21..27 with transparent runs between them.
     alignas(unsigned short) std::array<unsigned char, 26> encoded{
@@ -111,7 +113,19 @@ bool Check_Clipped_Sprite(ID3D11Device& device, ID3D11DeviceContext& context, co
     RLEBlitTransDarkenZRead<unsigned short> shadow(ShadowMask);
     RLEBlitTransXlatAlphaZRead<unsigned short> read(palette.data(), 2);
     RLEBlitTransXlatAlphaZReadWrite<unsigned short> write(palette.data(), 2);
-    const RLEBlitter& body = test.writeDepth ? static_cast<const RLEBlitter&>(write) : read;
+    RLEBlitTransLucent25AlphaZRead<unsigned short> read25(palette.data(), 2, QuarterMask);
+    RLEBlitTransLucent25AlphaZReadWrite<unsigned short> write25(palette.data(), 2, QuarterMask);
+    RLEBlitTransLucent50AlphaZRead<unsigned short> read50(palette.data(), 2, ShadowMask);
+    RLEBlitTransLucent50AlphaZReadWrite<unsigned short> write50(palette.data(), 2, ShadowMask);
+    RLEBlitTransLucent75AlphaZRead<unsigned short> read75(palette.data(), 2, QuarterMask);
+    RLEBlitTransLucent75AlphaZReadWrite<unsigned short> write75(palette.data(), 2, QuarterMask);
+    const auto choose = [&](const RLEBlitter& reader, const RLEBlitter& writer) -> const RLEBlitter& {
+        return test.writeDepth ? writer : reader;
+    };
+    const RLEBlitter& body = test.mode == SceneRasterMode::Blend25 ? choose(read25, write25)
+        : test.mode == SceneRasterMode::Blend50 ? choose(read50, write50)
+        : test.mode == SceneRasterMode::Blend75 ? choose(read75, write75) : choose(read, write);
+    const unsigned mask = !Is_Blend(test.mode) ? Tint : test.mode == SceneRasterMode::Blend50 ? ShadowMask : QuarterMask;
 
     BSurface source(SpriteWidth, 1, 1, encoded.data());
     BSurface zShape(static_cast<int>(shape.size()), 1, 1, shape.data());
@@ -152,9 +166,8 @@ bool Check_Clipped_Sprite(ID3D11Device& device, ID3D11DeviceContext& context, co
     const std::array rows{SpriteRasterRow{0, EncodedSize, DepthOffset, 0, test.leadSkip}};
     const std::array commands{
         SpriteRasterCommand{ViewLeft, 0, width, 1, 0, 0, 0, ShadowZ, ShadowMask, SceneRasterMode::ShadowSprite, 0},
-        SpriteRasterCommand{ViewLeft, 0, width, 1, 0, 0, 256, BodyZ, Tint, SceneRasterMode::LitSprite, test.writeDepth ? 1u : 0u},
+        SpriteRasterCommand{ViewLeft, 0, width, 1, 0, 0, 256, BodyZ, mask, test.mode, test.writeDepth ? 1u : 0u},
     };
-    Dx11SpriteRaster raster;
     const SpriteRasterInput input{SurfaceWidth, 1, sceneColors, sceneAlpha, commands, rows, bytes, tables};
     auto* output = raster.Render(device, context, input);
     return output && Compare_Readback(device, context, *output, test, expected);
@@ -181,9 +194,16 @@ int main(int argc, char** argv)
         DrawCase{"clip inside a solid run", 8, false, false},
         DrawCase{"leading transparent remainder wraps A/Z rings", 4, true, true},
         DrawCase{"one visible pixel at the right end", 27, false, true},
+        DrawCase{"25% translucent, signed shape, Z read", 8, false, false, SceneRasterMode::Blend25},
+        DrawCase{"25% translucent, A/Z wrap, Z write", 4, true, true, SceneRasterMode::Blend25},
+        DrawCase{"50% translucent, A/Z wrap, Z read", 4, true, false, SceneRasterMode::Blend50},
+        DrawCase{"50% translucent, signed shape, Z write", 8, false, true, SceneRasterMode::Blend50},
+        DrawCase{"75% translucent, signed shape, Z read", 8, false, false, SceneRasterMode::Blend75},
+        DrawCase{"75% translucent, A/Z wrap, Z write", 4, true, true, SceneRasterMode::Blend75},
     };
+    Dx11SpriteRaster raster;
     for (const auto& test : tests) {
-        if (!Check_Clipped_Sprite(*device.Get(), *context.Get(), test)) {
+        if (!Check_Clipped_Sprite(*device.Get(), *context.Get(), raster, test)) {
             std::fprintf(stderr, "Clipped sprite comparison failed: %s\n", test.name);
             return 1;
         }

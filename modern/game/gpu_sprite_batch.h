@@ -8,6 +8,7 @@ using Rect = TRect<int>;
 namespace YR::Display {
 
 struct TerrainDiamond;
+enum class SceneRasterMode : unsigned;
 
 class SpriteFrameScope {
 public:
@@ -171,11 +172,10 @@ struct SpriteDraw {
     int alphaStride;
     int baseZ;
     const unsigned short* shadeTable;
-    unsigned short tint;
+    unsigned short tint; // Shadow and blend commands use the blitter's channel mask.
     const unsigned short* palette;
     int paletteSize;
-    bool darken;
-    unsigned short darkenMask;
+    SceneRasterMode mode{};
     int zFraction;
     int zStepDenominator;
     int zStepNumerator;

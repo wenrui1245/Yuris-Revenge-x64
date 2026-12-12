@@ -21,7 +21,15 @@ enum class SceneRasterMode : unsigned {
     Voxel = 5,
     TerrainExtra = 6,
     TerrainExtraDepth = 7,
+    Blend25 = 8,
+    Blend50 = 9,
+    Blend75 = 10,
 };
+
+constexpr bool Is_Blend(SceneRasterMode mode)
+{
+    return mode >= SceneRasterMode::Blend25 && mode <= SceneRasterMode::Blend75;
+}
 
 constexpr bool Is_Terrain_Extra(SceneRasterMode mode)
 {

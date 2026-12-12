@@ -1272,6 +1272,12 @@ class RLEBlitTransLucent50AlphaZRead : public RLEBlitter
 	public:
 		RLEBlitTransLucent50AlphaZRead(T const * translator, int intensity_levels, T mask) : TranslateTable(translator), Mask(mask), AlphaLightingRemap(NULL) {AlphaLightingRemap = AlphaLightingRemapInit.Init(intensity_levels);}
 		virtual ~RLEBlitTransLucent50AlphaZRead(void) override { AlphaLightingRemapInit.Deinit(AlphaLightingRemap); AlphaLightingRemap = NULL; }
+#if defined(YR_X64_DX11)
+		unsigned short const* Gpu_Alpha_Table(int level) const { return AlphaLightingRemap->Get_Table(level); }
+		T const* Gpu_Palette() const { return TranslateTable; }
+		int Gpu_Palette_Size() const { return 256 * AlphaLightingRemap->Count; }
+		T Gpu_Mask() const { return Mask; }
+#endif
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
@@ -1395,6 +1401,12 @@ class RLEBlitTransLucent50AlphaZReadWrite : public RLEBlitter
 	public:
 		RLEBlitTransLucent50AlphaZReadWrite(T const * translator, int intensity_levels, T mask) : TranslateTable(translator), Mask(mask), AlphaLightingRemap(NULL) {AlphaLightingRemap = AlphaLightingRemapInit.Init(intensity_levels);}
 		virtual ~RLEBlitTransLucent50AlphaZReadWrite(void) override { AlphaLightingRemapInit.Deinit(AlphaLightingRemap); AlphaLightingRemap = NULL; }
+#if defined(YR_X64_DX11)
+		unsigned short const* Gpu_Alpha_Table(int level) const { return AlphaLightingRemap->Get_Table(level); }
+		T const* Gpu_Palette() const { return TranslateTable; }
+		int Gpu_Palette_Size() const { return 256 * AlphaLightingRemap->Count; }
+		T Gpu_Mask() const { return Mask; }
+#endif
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
@@ -1701,6 +1713,12 @@ class RLEBlitTransLucent25AlphaZRead : public RLEBlitter
 	public:
 		RLEBlitTransLucent25AlphaZRead(T const * translator, int intensity_levels, T mask) : TranslateTable(translator), Mask(mask), AlphaLightingRemap(NULL) {AlphaLightingRemap = AlphaLightingRemapInit.Init(intensity_levels);}
 		virtual ~RLEBlitTransLucent25AlphaZRead(void) override { AlphaLightingRemapInit.Deinit(AlphaLightingRemap); AlphaLightingRemap = NULL; }
+#if defined(YR_X64_DX11)
+		unsigned short const* Gpu_Alpha_Table(int level) const { return AlphaLightingRemap->Get_Table(level); }
+		T const* Gpu_Palette() const { return TranslateTable; }
+		int Gpu_Palette_Size() const { return 256 * AlphaLightingRemap->Count; }
+		T Gpu_Mask() const { return Mask; }
+#endif
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
@@ -1825,6 +1843,12 @@ class RLEBlitTransLucent25AlphaZReadWrite : public RLEBlitter
 	public:
 		RLEBlitTransLucent25AlphaZReadWrite(T const * translator, int intensity_levels, T mask) : TranslateTable(translator), Mask(mask), AlphaLightingRemap(NULL) {AlphaLightingRemap = AlphaLightingRemapInit.Init(intensity_levels);}
 		virtual ~RLEBlitTransLucent25AlphaZReadWrite(void) override { AlphaLightingRemapInit.Deinit(AlphaLightingRemap); AlphaLightingRemap = NULL; }
+#if defined(YR_X64_DX11)
+		unsigned short const* Gpu_Alpha_Table(int level) const { return AlphaLightingRemap->Get_Table(level); }
+		T const* Gpu_Palette() const { return TranslateTable; }
+		int Gpu_Palette_Size() const { return 256 * AlphaLightingRemap->Count; }
+		T Gpu_Mask() const { return Mask; }
+#endif
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
@@ -2134,6 +2158,12 @@ class RLEBlitTransLucent75AlphaZRead : public RLEBlitter
 	public:
 		RLEBlitTransLucent75AlphaZRead(T const * translator, int intensity_levels, T mask) : TranslateTable(translator), Mask(mask), AlphaLightingRemap(NULL) {AlphaLightingRemap = AlphaLightingRemapInit.Init(intensity_levels);}
 		virtual ~RLEBlitTransLucent75AlphaZRead(void) override { AlphaLightingRemapInit.Deinit(AlphaLightingRemap); AlphaLightingRemap = NULL; }
+#if defined(YR_X64_DX11)
+		unsigned short const* Gpu_Alpha_Table(int level) const { return AlphaLightingRemap->Get_Table(level); }
+		T const* Gpu_Palette() const { return TranslateTable; }
+		int Gpu_Palette_Size() const { return 256 * AlphaLightingRemap->Count; }
+		T Gpu_Mask() const { return Mask; }
+#endif
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
@@ -2258,6 +2288,12 @@ class RLEBlitTransLucent75AlphaZReadWrite : public RLEBlitter
 	public:
 		RLEBlitTransLucent75AlphaZReadWrite(T const * translator, int intensity_levels, T mask) : TranslateTable(translator), Mask(mask), AlphaLightingRemap(NULL) {AlphaLightingRemap = AlphaLightingRemapInit.Init(intensity_levels);}
 		virtual ~RLEBlitTransLucent75AlphaZReadWrite(void) override { AlphaLightingRemapInit.Deinit(AlphaLightingRemap); AlphaLightingRemap = NULL; }
+#if defined(YR_X64_DX11)
+		unsigned short const* Gpu_Alpha_Table(int level) const { return AlphaLightingRemap->Get_Table(level); }
+		T const* Gpu_Palette() const { return TranslateTable; }
+		int Gpu_Palette_Size() const { return 256 * AlphaLightingRemap->Count; }
+		T Gpu_Mask() const { return Mask; }
+#endif
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{

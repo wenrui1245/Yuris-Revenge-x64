@@ -251,7 +251,7 @@ FILE* Trace()
         const DWORD length = GetEnvironmentVariableW(L"YR_X64_GPU_SPRITE_TRACE", path, 1024);
         FILE* file = nullptr;
         if (length && length < 1024 && _wfopen_s(&file, path, L"wt") == 0) {
-            std::fputs("mode,draws,pixels,cpu_us,lit,shadow,foreground,foreground_lit,spotlight,terrain,voxel\n", file);
+            std::fputs("mode,draws,pixels,cpu_us,lit,shadow,foreground,foreground_lit,spotlight,terrain,voxel,blend\n", file);
         }
         return std::unique_ptr<FILE, decltype(&std::fclose)>{file, &std::fclose};
     }();
@@ -305,15 +305,17 @@ void Advance_Row_Depth(const SpriteDraw& draw, int& baseZ, int& zFraction)
 
 bool Can_Queue(const SpriteDraw& draw)
 {
+    const bool shadow = draw.mode == SceneRasterMode::ShadowSprite;
+    if (!shadow && draw.mode != SceneRasterMode::LitSprite && !Is_Blend(draw.mode)) return false;
     if (!batch.capturing || draw.dest != batch.surface || !draw.destPixels ||
-        !draw.alpha || !draw.depth || (!draw.darken && (!draw.shadeTable || !draw.palette || draw.paletteSize < 256)) ||
+        !draw.alpha || !draw.depth || (!shadow && (!draw.shadeTable || !draw.palette || draw.paletteSize < 256)) ||
         draw.width <= 0 || draw.height <= 0 || draw.x < 0 || draw.y < 0 || draw.leadSkip < 0 ||
         (draw.zShape && draw.width > draw.zStride) ||
         draw.width > draw.dest->Get_Width() - draw.x || draw.height > draw.dest->Get_Height() - draw.y ||
         draw.pitch < 2 * draw.dest->Get_Width()) return false;
     if (draw.depthStride != DepthBuffer->Get_Buffer_Width() ||
         draw.alphaStride != AlphaBuffer->Get_Buffer_Width()) return false;
-    if (!draw.darken) {
+    if (!shadow) {
         for (int y = 0; y < draw.height; ++y) {
             auto* alpha = Alpha_Row(draw.alpha, draw.alphaStride, y);
             for (int x = 0; x < draw.width; ++x) {
@@ -416,7 +418,15 @@ unsigned short Resolve_Color(const SpriteRasterCommand& command, const std::vect
         return static_cast<unsigned short>((before >> 1) & command.tint);
     }
     const unsigned shade = tables[command.shadeOffset + alpha];
-    return static_cast<unsigned short>(tables[command.paletteOffset + (shade | index)] | command.tint);
+    const unsigned color = tables[command.paletteOffset + (shade | index)];
+    if (Is_Blend(command.mode)) {
+        const unsigned shift = command.mode == SceneRasterMode::Blend50 ? 1 : 2;
+        const unsigned src = (color >> shift) & command.tint;
+        const unsigned dst = (before >> shift) & command.tint;
+        return static_cast<unsigned short>(src + dst +
+            (command.mode == SceneRasterMode::Blend25 ? 2 * src : command.mode == SceneRasterMode::Blend75 ? 2 * dst : 0));
+    }
+    return static_cast<unsigned short>(color | command.tint);
 }
 
 void Replay(const PendingDraw& pending)
@@ -808,15 +818,17 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, long&
         QueryPerformanceCounter(&end);
         QueryPerformanceFrequency(&frequency);
         const double elapsed = 1000000.0 * (end.QuadPart - start.QuadPart) / frequency.QuadPart;
-        const auto lit = static_cast<std::size_t>(std::count_if(published.commands.begin(),
-            published.commands.end(), [](const auto& command) { return command.mode == SceneRasterMode::LitSprite; }));
-        const auto spotlight = static_cast<std::size_t>(std::count_if(published.commands.begin(),
-            published.commands.end(), [](const auto& command) { return command.mode == SceneRasterMode::Spotlight; }));
+        std::size_t lit = 0, spotlight = 0, blend = 0;
+        for (const auto& command : published.commands) {
+            lit += command.mode == SceneRasterMode::LitSprite;
+            spotlight += command.mode == SceneRasterMode::Spotlight;
+            blend += Is_Blend(command.mode);
+        }
         const char* mode = FAILED(result) ? "cpu" : changed ? "gpu" : "gpu_reuse";
-        std::fprintf(file, "%s,%zu,%zu,%.3f,%zu,%zu,%zu,%zu,%zu,%zu,%zu\n", mode, count, area, elapsed,
-            lit, count - lit - spotlight - published.terrain - published.voxels.size(),
+        std::fprintf(file, "%s,%zu,%zu,%.3f,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu\n", mode, count, area, elapsed,
+            lit, count - lit - spotlight - published.terrain - published.voxels.size() - blend,
             published.foreground, published.foregroundLit,
-            spotlight, published.terrain, published.voxels.size());
+            spotlight, published.terrain, published.voxels.size(), blend);
         std::fflush(file);
     }
     if (SUCCEEDED(result)) return true;
@@ -1022,13 +1034,12 @@ bool Try_Queue_Sprite(const SpriteDraw& draw)
         }
         unsigned shade = 0;
         unsigned palette = 0;
-        if (!draw.darken) {
+        if (draw.mode != SceneRasterMode::ShadowSprite) {
             shade = Store_Table(draw.shadeTable, 256);
             palette = Store_Table(draw.palette, draw.paletteSize);
         }
         const SpriteRasterCommand command{draw.x, draw.y, draw.width, draw.height, append.firstRow, shade, palette,
-            draw.baseZ, draw.darken ? draw.darkenMask : draw.tint,
-            draw.darken ? SceneRasterMode::ShadowSprite : SceneRasterMode::LitSprite, draw.depthWrite ? 1u : 0u};
+            draw.baseZ, draw.tint, draw.mode, draw.depthWrite ? 1u : 0u};
         batch.pending.push_back({command, draw.dest, draw.destPixels, draw.pitch,
             draw.depth, draw.depthStride, draw.alpha, draw.alphaStride});
         append.committed = true;
@@ -1079,7 +1090,7 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
 {
     const Rect atlas{0, 0, Dx11VoxelRaster::Width, Dx11VoxelRaster::Height};
     constexpr std::size_t maxRawBytesPerBatch = 32 * 1024 * 1024;
-    if (draw.zShape || draw.darken || draw.depthWrite || draw.leadSkip ||
+    if (draw.zShape || draw.mode != SceneRasterMode::LitSprite || draw.depthWrite || draw.leadSkip ||
         draw.width != sourceBounds.Width || draw.height != sourceBounds.Height ||
         !Contains(atlas, sourceBounds) || !Can_Queue(draw) || !Is_Valid_Voxel_Projection(projection)) return false;
 

@@ -121,7 +121,7 @@ struct NativeSceneChanges {
     // An empty rectangle means the plane is unchanged. Zero previousRevision
     // requests a full upload for a new revision.
     ScenePlaneDamage color;
-    ScenePlaneRect depth;
+    ScenePlaneDamage depth;
     ScenePlaneRect alpha;
 };
 

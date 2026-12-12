@@ -177,6 +177,14 @@ int CheckRender(Dx11SpriteRaster& raster, Device& owner, const Scene& scene,
     return CheckPixels(owner, *view, scene, stage);
 }
 
+bool CanClearRect(Device& owner)
+{
+    ComPtr<ID3D11DeviceContext1> extended;
+    D3D11_FEATURE_DATA_D3D11_OPTIONS options{};
+    return SUCCEEDED(owner.device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &options, sizeof(options)))
+        && options.ClearView && SUCCEEDED(owner.context.As(&extended));
+}
+
 int CheckColorClear(Device& owner)
 {
     Dx11SpriteRaster raster;
@@ -202,12 +210,8 @@ int CheckColorClear(Device& owner)
         std::fill_n(scene.color.data() + y * scene.stride + world.left, world.right - world.left, 0xf81f);
     }
     input.planes.changes = {5, 4, world};
-    ComPtr<ID3D11DeviceContext1> extended;
-    D3D11_FEATURE_DATA_D3D11_OPTIONS options{};
-    const bool canClearRect = SUCCEEDED(owner.device->CheckFeatureSupport(
-        D3D11_FEATURE_D3D11_OPTIONS, &options, sizeof(options))) && options.ClearView && SUCCEEDED(owner.context.As(&extended));
     if (CheckRender(raster, owner, scene, input,
-        canClearRect ? std::initializer_list<unsigned>{} : std::initializer_list<unsigned>{306},
+        CanClearRect(owner) ? std::initializer_list<unsigned>{} : std::initializer_list<unsigned>{306},
         "world-only fill preserves resident borders")) return 1;
     std::fill(scene.color.begin(), scene.color.end(), 0);
     input.planes.world = {0, 0, scene.width, scene.height};
@@ -394,6 +398,18 @@ int CheckPublication(Device& owner)
         return Fail("pan", "clear prefix missed the wrap");
     z.Set(z.Get_Buffer_Offset({scene.command.x, scene.command.y - 1}), 1, 99);
     if (check("wrapped Z occlusion", {2})) return 1;
+    *reinterpret_cast<unsigned short*>(z.Get_Buffer_Offset({0, 0})) = 18;
+    z.Set(z.Get_Buffer_Offset({w - 1, 0}), 1, 53);
+    if (check("distant Z updates with borrowed write", {2, 2})) return 1;
+    z.Set(z.Get_Buffer_Offset({w - 1, 0}), 1, 0xffff);
+    if (check("local Z clear with two surviving occluders",
+        CanClearRect(owner) ? std::initializer_list<unsigned>{} : std::initializer_list<unsigned>{2})) return 1;
+    z.Set(z.Get_Buffer_Offset({3, 0}), 3, 20);
+    if (check("Z island", {6})) return 1;
+    z.Set(z.Get_Buffer_Offset({3, 0}), 1, 0xffff);
+    if (check("skip first Z clear", {}, false)) return 1;
+    z.Set(z.Get_Buffer_Offset({5, 0}), 1, 0xffff);
+    if (check("preserve unchanged Z inside merged clears", {6})) return 1;
     z.Set(z.Get_Buffer_Offset({1, 0}), 1, 7);
     if (check("missed publication", {}, false)) return 1;
     z.Fill(0xffff);

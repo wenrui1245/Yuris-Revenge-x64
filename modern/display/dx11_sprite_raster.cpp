@@ -480,6 +480,50 @@ struct ScenePlane {
 #endif
     }
 
+    void RestoreDepth(ID3D11DeviceContext& context, ID3D11DeviceContext1* clearContext,
+        const NativeScenePlanes& planes, ScenePlaneDamage damage)
+    {
+        if (!damage.Area()) return;
+        constexpr float farZ[4]{65535.0f};
+        const UINT stride = width * sizeof(unsigned short);
+        if (target && planes.depthContent && !planes.depthContent->Area()) {
+            context.ClearRenderTargetView(target.Get(), farZ);
+            return;
+        }
+
+        const auto restore = [&](ScenePlaneRect box) {
+            if (target && clearContext && box.Area() < width * height) {
+                // A coalesced box may enclose an unchanged, nearer occluder.
+                // Only verify the proposed clear, stopping at the first survivor.
+                bool clear = true;
+                for (UINT y = box.top; clear && y < box.bottom; ++y) {
+                    const auto* row = planes.depth.data() + std::size_t(y) * width;
+                    clear = std::all_of(row + box.left, row + box.right, [](unsigned short z) {
+                        return z == 0xffffu;
+                    });
+                }
+                if (clear) {
+                    const D3D11_RECT rect{LONG(box.left), LONG(box.top), LONG(box.right), LONG(box.bottom)};
+                    clearContext->ClearView(target.Get(), farZ, &rect, 1);
+                    return;
+                }
+            }
+            Upload(context, planes.depth.data(), stride, box);
+        };
+        if (damage.patches && damage.patches->SubmitSparse(damage, restore)) return;
+        if (target && planes.depthContent) {
+            const auto content = *planes.depthContent;
+            // Clearing the entire texture requires restoring every surviving
+            // sample, including unchanged islands outside the dirty box.
+            if (content.Area() < damage.Area() && damage.Area() - content.Area() >= width * height / 2) {
+                context.ClearRenderTargetView(target.Get(), farZ);
+                Upload(context, planes.depth.data(), stride, content);
+                return;
+            }
+        }
+        restore(damage);
+    }
+
     void RestoreColor(ID3D11DeviceContext& context, ID3D11DeviceContext1* clearContext,
         const NativeScenePlanes& planes, ScenePlaneRect damage)
     {
@@ -1064,19 +1108,8 @@ struct Dx11SpriteRaster::State {
             })) {
             baseColor.RestoreColor(context, clearContext.Get(), planes, incremental ? ScenePlaneRect(color) : full);
         }
-        auto depth = incremental ? changes.depth : full;
-        if (baseDepth.target && planes.depthContent) {
-            const auto content = *planes.depthContent;
-            // A clear also removes old occluders. Restore every surviving sample,
-            // not just the damage, and keep small incremental edits on the old path.
-            const auto pixels = SceneArea(content);
-            if (pixels < SceneArea(depth) && (!pixels || SceneArea(depth) - pixels >= SceneArea(full) / 2)) {
-                constexpr float farZ[4]{65535.0f};
-                context.ClearRenderTargetView(baseDepth.target.Get(), farZ);
-                depth = content;
-            }
-        }
-        baseDepth.Upload(context, planes.depth.data(), stride, depth);
+        baseDepth.RestoreDepth(context, clearContext.Get(), planes,
+            incremental ? changes.depth : ScenePlaneDamage(full));
         if (!external) baseAlpha.Upload(context, planes.alpha.data(), stride, incremental ? changes.alpha : full);
         nativeSceneRevision = changes.revision;
         return true;

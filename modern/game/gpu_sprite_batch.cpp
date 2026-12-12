@@ -157,6 +157,7 @@ struct PublishedScene {
     bool uploaded = false;
     NativeSceneChanges changes{};
     ScenePlanePatches colorPatches;
+    ScenePlanePatches depthPatches;
     ScenePlaneRect depthContent{};
     PublishedShroud shroud;
     Rect mapped{0, 0, 0, 0};
@@ -229,7 +230,8 @@ void Extend_Damage(ScenePlaneRect& dirty, unsigned left, unsigned top, unsigned 
 // Equal rows need neither a write nor a transfer. Trim changed rows in cache lines.
 template<class Damage>
 void Replace_Span(unsigned short* dest, const unsigned short* src, unsigned count,
-    unsigned x, unsigned y, Damage& dirty, ScenePlanePatches* patches = nullptr)
+    unsigned x, unsigned y, Damage& dirty, ScenePlanePatches* patches = nullptr,
+    ScenePlaneRect* content = nullptr)
 {
     if (!count || !std::memcmp(dest, src, count * sizeof(*dest))) return;
     constexpr unsigned block = 64 / sizeof(*dest);
@@ -242,6 +244,7 @@ void Replace_Span(unsigned short* dest, const unsigned short* src, unsigned coun
         std::memcpy(dest + left, src + left, (end - left) * sizeof(*dest));
         if constexpr (std::is_same_v<Damage, ScenePlaneDamage>) {
             patches->Add(dirty, {x + left, y, x + end, y + 1});
+            if (content) content->Include({x + left, y, x + end, y + 1});
         } else {
             Extend_Damage(dirty, x + left, y, x + end, y + 1);
         }
@@ -968,18 +971,18 @@ void Materialize(const Surface* surface, const Rect* region)
 
 // A scanline fits within one revolution. The two rings can wrap at
 // different pixels, so copy each one as at most two contiguous spans.
-template<class Buffer>
+template<class Buffer, class Damage>
 void Copy_Plane_Row(unsigned short* out, const Buffer& ring, const unsigned short* row, unsigned width,
-    unsigned x, unsigned y, ScenePlaneRect& dirty)
+    unsigned x, unsigned y, Damage& dirty, ScenePlanePatches* patches = nullptr, ScenePlaneRect* content = nullptr)
 {
     const auto end = ring.Get_Buffer_End();
     const auto available = (end - reinterpret_cast<RasterBufferAddress>(row)) / sizeof(*row);
     const auto first = (std::min)(static_cast<std::size_t>(width), static_cast<std::size_t>(available));
-    Replace_Span(out, row, static_cast<unsigned>(first), x, y, dirty);
+    Replace_Span(out, row, static_cast<unsigned>(first), x, y, dirty, patches, content);
     if (first < width) {
         const auto* start = reinterpret_cast<const unsigned short*>(ring.Wrap_Overflow(end));
         Replace_Span(out + first, start, width - static_cast<unsigned>(first),
-            x + static_cast<unsigned>(first), y, dirty);
+            x + static_cast<unsigned>(first), y, dirty, patches, content);
     }
 }
 
@@ -1052,10 +1055,12 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         planes.Width, planes.Height);
     const bool mask = published.shroud.Capture(planes, mapped);
     auto& content = published.depthContent;
-    ScenePlaneRect depthDamage{};
     RasterBufferAddress mappedZ = 0;
-    if (!retained) changes = {};
-    if (!retained) published.colorPatches.SetSize(width, height);
+    if (!retained) {
+        changes = {};
+        published.colorPatches.SetSize(width, height);
+        published.depthPatches.SetSize(width, height);
+    }
     if (!trackedColor || !retained) changes.color = {0, 0, width, height};
     if (!retained || published.outsideMapping || !planes.Is_Valid() ||
         published.mapped.X != mapped.X || published.mapped.Y != mapped.Y ||
@@ -1081,7 +1086,8 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
                 const auto start = static_cast<std::size_t>(top + y) * width + left;
                 if (y >= clearRows || (y >= oldTop && y < oldBottom)) {
                     auto* depth = Depth_Row(reinterpret_cast<unsigned short*>(firstZ), zBounds.Width, y);
-                    Copy_Plane_Row(published.depth.data() + start, *DepthBuffer, depth, planes.Width, left, top + y, depthDamage);
+                    Copy_Plane_Row(published.depth.data() + start, *DepthBuffer, depth, planes.Width,
+                        left, top + y, changes.depth, &published.depthPatches, &content);
                 }
                 if (!mask) {
                     auto* alpha = Alpha_Row(reinterpret_cast<unsigned short*>(firstA), aBounds.Width, y);
@@ -1089,11 +1095,8 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
                 }
             }
             // Old occluders in the verified prefix are damage but no longer content.
-            Extend_Damage(changes.depth, depthDamage.left, depthDamage.top, depthDamage.right, depthDamage.bottom);
-            Extend_Damage(content, depthDamage.left, depthDamage.top, depthDamage.right, depthDamage.bottom);
             content.top = (std::max)(content.top, unsigned(top + clearRows));
             if (content.top >= content.bottom) content = {};
-            depthDamage = {};
         } else {
             std::fill(published.depth.begin(), published.depth.end(), 0xffffu);
             content = {};
@@ -1146,7 +1149,7 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
             if (!mappedZ) {
                 auto* depth = Depth_Row(pending.depth, pending.depthStride, y);
                 Copy_Plane_Row(published.depth.data() + start, *DepthBuffer, depth, command.width,
-                    command.x, command.y + y, depthDamage);
+                    command.x, command.y + y, changes.depth, &published.depthPatches, &content);
             }
             if (!mask) {
                 auto* alpha = Alpha_Row(pending.alpha, pending.alphaStride, y);
@@ -1155,8 +1158,6 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
             }
         }
     }
-    Extend_Damage(changes.depth, depthDamage.left, depthDamage.top, depthDamage.right, depthDamage.bottom);
-    Extend_Damage(content, depthDamage.left, depthDamage.top, depthDamage.right, depthDamage.bottom);
     published.hudStart = published.commands.size();
     if (sidebar) {
         sidebarCopy.pass->Publish(sidebarCopy.shift, published.commands, published.rows, published.bytes, published.tables);

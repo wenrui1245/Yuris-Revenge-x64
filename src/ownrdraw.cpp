@@ -3495,10 +3495,17 @@ void FUN_00607FD0(HWND dialog)
 	OwnerDraw::WinData *data = Find_Data(dialog);
 	if (data != NULL && data->HasFadeAnimation) {
 		HWND item = GetDlgItem(dialog, 0x71a);
+#if defined(YR_X64_DX11)
+		const bool hold = item && data->DialogID == IDD_MAIN_MENU && YR::Display::Menu_Movie_Ready(dialog);
+		if (hold) YR::Display::Hold_Menu_Movie_Frame(dialog, true);
+#endif
 		if (item != NULL) {
 			SendMessage(item, 0x4e2, 0, 0);
 		}
 		OwnerDraw::DrawCampaignMenuTransition(dialog, false);
+#if defined(YR_X64_DX11)
+		if (hold) YR::Display::Hold_Menu_Movie_Frame(dialog, false);
+#endif
 		data->HasFadeAnimation = 0;
 	}
 }
@@ -6545,7 +6552,7 @@ LRESULT CALLBACK OwnerDraw::DefaultHandler(HWND window, UINT message, WPARAM wpa
 
 	if (message == WM_NCDESTROY) {
 #if defined(YR_X64_DX11)
-		YR::Display::Remove_Game_Menu_Item(window);
+		YR::Display::Destroy_Game_Menu_Item(window);
 #endif
 		On_WM_NCDESTROY(window);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -10853,7 +10860,7 @@ static bool Try_Main_Menu_Backdrop(HWND window, const OwnerDraw::WinData &data, 
 {
 	using namespace YR::Display;
 	if (data.DialogID != IDD_MAIN_MENU || data.LayoutBand != 1 || data.HasTopPanelAnimation
-		|| data.HasButtonAnimation || data.HasMainScreenAnimation || !Game_Menu_Enabled()
+		|| data.HasButtonAnimation || data.HasMainScreenAnimation || !Menu_Backdrop_Available(window)
 		|| !GameInFocus || ScenarioActive || !VisibleSurface || !AlternateSurface || Session.FUN_0069BBE0()
 		|| !static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()
 		|| !FUN_0072E260() || window != WS_Top_Window() || !IsWindowVisible(window) || Is_Web_Browser_Visible()
@@ -10865,7 +10872,10 @@ static bool Try_Main_Menu_Backdrop(HWND window, const OwnerDraw::WinData &data, 
 	// Draw mode changes toggle the empty slot artwork independently of
 	// WM_WINDOWPOSCHANGED. Retain the bit only while this layer exists.
 	static bool emptyRows;
-	if (Menu_Backdrop_Ready(window) && emptyRows == (data.Unknown_0D4 != 0)) return true;
+	if (Menu_Backdrop_Ready(window) && emptyRows == (data.Unknown_0D4 != 0)) {
+		Request_Cursor_Present();
+		return true;
+	}
 	emptyRows = data.Unknown_0D4 != 0;
 	const bool compact = VideoModeWidth == 640;
 	const MenuBackdrop art{FUN_0072E280(), FUN_0072E2A0(), OwnerDraw::GetSmallButtonAnimConvert(),
@@ -12882,6 +12892,10 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 			if (auto *movie = dynamic_cast<BinkMovieHandle *>(data->StaticMovieHandle)) {
 				movie->Blit();
 			}
+#if defined(YR_X64_DX11)
+			const HWND menu = GetParent(window);
+			if (!YR::Display::Menu_Movie_Ready(menu)) YR::Display::Fail_Menu_Backdrop(menu);
+#endif
 #endif
 			ValidateRect(window, NULL);
 			break;

@@ -29,6 +29,7 @@ struct MenuMovie {
     HWND control = nullptr;
     Dx11MovieLayer layer;
     bool traced = false;
+    bool closing = false;
 };
 
 struct FullscreenMovie {
@@ -538,6 +539,12 @@ void Unregister_Movie(BinkInfo* movie) noexcept
         Request_Cursor_Present();
     }
     if (display.movie.owner != movie) return;
+    if (display.movie.closing && display.movie.dialog) {
+        // Stop audio and decoding at the original message. The uploaded
+        // planes are independent of Bink and outlive it during the slide.
+        display.movie.owner = nullptr;
+        return;
+    }
     const bool redraw = display.movie.dialog != nullptr;
     display.movie = {};
     if (redraw) Request_Cursor_Present();
@@ -583,7 +590,8 @@ bool Try_Upload_Menu_Movie(BinkInfo* movie, int x, int y)
         Request_Cursor_Present();
         return true;
     }
-    if (layer.dialog && display.menu.Has_Backdrop(layer.dialog)) Fail_Menu_Backdrop(layer.dialog);
+    Fail_Menu_Backdrop(layer.dialog);
+    if (dialog != layer.dialog) Fail_Menu_Backdrop(dialog);
     layer.dialog = nullptr;
     return false;
 }
@@ -638,8 +646,10 @@ bool Set_Menu_Decoration(HWND dialog, HWND control, RECT area, const std::uint8_
 {
     ID3D11Device* device;
     ID3D11DeviceContext* context;
-    return display.gpuMenu && display.presenter.Get_Device(device, context)
-        && display.menu.Set_Decoration(*context, dialog, control, area, indices, palette);
+    if (!display.gpuMenu || !display.presenter.Get_Device(device, context)
+        || !display.menu.Set_Decoration(*context, dialog, control, area, indices, palette)) return false;
+    Request_Cursor_Present();
+    return true;
 }
 
 bool Menu_Backdrop_Ready(HWND dialog) noexcept
@@ -647,9 +657,25 @@ bool Menu_Backdrop_Ready(HWND dialog) noexcept
     return display.menu.Has_Backdrop(dialog);
 }
 
+bool Menu_Backdrop_Available(HWND dialog) noexcept
+{
+    return display.gpuMenu && dialog && dialog != display.fallbackDialog;
+}
+
 bool Menu_Movie_Ready(HWND dialog) noexcept
 {
     return dialog && display.movie.dialog == dialog;
+}
+
+void Hold_Menu_Movie_Frame(HWND dialog, bool hold) noexcept
+{
+    auto& movie = display.movie;
+    if (!dialog || movie.dialog != dialog) return;
+    movie.closing = hold;
+    if (!hold && !movie.owner) {
+        movie = {};
+        Request_Cursor_Present();
+    }
 }
 
 void Fail_Menu_Backdrop(HWND dialog) noexcept
@@ -673,7 +699,6 @@ bool Set_Menu_Paint(HWND dialog, HWND window, const MenuPaint& paint, MenuPlane 
 
 void Remove_Game_Menu_Item(HWND window) noexcept
 {
-    if (window == display.fallbackDialog) display.fallbackDialog = nullptr;
     if (!display.gpuMenu) return;
     const bool panel = display.panels.Remove(window);
     const bool pause = display.pause.Remove(window);
@@ -682,6 +707,17 @@ void Remove_Game_Menu_Item(HWND window) noexcept
     if (window == display.restorePause) display.restorePause = nullptr;
     if (window == display.restoreModal) display.restoreModal = nullptr;
     if (display.menu.Remove(window) || panel || pause || popup) Request_Cursor_Present();
+}
+
+void Destroy_Game_Menu_Item(HWND window) noexcept
+{
+    // Removing a failed paint or hiding the dialog must not rearm a
+    // failing backdrop on the very next invalidation.
+    if (window == display.fallbackDialog) display.fallbackDialog = nullptr;
+    if (window == display.movie.dialog || window == display.movie.control) {
+        Hold_Menu_Movie_Frame(display.movie.dialog, false);
+    }
+    Remove_Game_Menu_Item(window);
 }
 
 PageCommands* Begin_Pause_Art(HWND window, const PauseRegion& region, bool popup)

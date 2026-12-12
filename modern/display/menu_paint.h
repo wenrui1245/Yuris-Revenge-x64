@@ -151,8 +151,11 @@ struct MenuCapture {
 inline constexpr unsigned MenuPaintDrawn = 1u << 12;
 inline constexpr unsigned MenuBackdropDrawn = 1u << 13;
 bool Menu_Backdrop_Ready(HWND dialog) noexcept;
+bool Menu_Backdrop_Available(HWND dialog) noexcept;
 bool Menu_Movie_Ready(HWND dialog) noexcept;
+void Hold_Menu_Movie_Frame(HWND dialog, bool hold) noexcept;
 void Fail_Menu_Backdrop(HWND dialog) noexcept;
+void Destroy_Game_Menu_Item(HWND window) noexcept;
 bool Set_Menu_Paint(HWND dialog, HWND window, const MenuPaint& paint, MenuPlane plane);
 
 } // namespace YR::Display

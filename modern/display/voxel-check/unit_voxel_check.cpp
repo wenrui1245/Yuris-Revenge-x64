@@ -446,6 +446,81 @@ bool Check_Full_Batch(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
         && Check_Submission(device, context, raster, blank, expected, draws + 1);
 }
 
+// Deliberately synthetic in-memory files exercise the actual VXL/HVA
+// loaders, transform sort, cache and scene queue at the engine's layer limit.
+bool Check_Layer_Limit(ID3D11Device& device, ID3D11DeviceContext& context,
+    Dx11SpriteRaster& raster, HouseClass& owner)
+{
+    constexpr unsigned count = VoxelExtraLayers::Max + 1;
+    struct Column {
+        int first, last;
+        unsigned char run[8];
+    };
+    struct ModelFile {
+        VoxelHeaderStruct header;
+        VoxelLayerHeaderStruct layers[count];
+        Column data[count];
+        VoxelLayerInfoStruct info[count];
+    };
+    struct MotionFile {
+        VoxelAnimFileHeaderStruct header;
+        char names[count][MAX_VOXEL_NAME_LENGTH];
+        float matrix[2][count][12];
+    };
+    auto model = std::make_unique<ModelFile>();
+    auto motion = std::make_unique<MotionFile>();
+    model->header = {VOXEL_ANIM_ID, 0, count, count, sizeof(model->data)};
+    motion->header = {"test", 2, count};
+    for (unsigned i = 0; i < count; ++i) {
+        model->layers[i].InfoIndex = i;
+        auto& info = model->info[i];
+        info.StartOffset = i * sizeof(Column);
+        info.EndOffset = info.StartOffset + 4;
+        info.DataOffset = info.StartOffset + 8;
+        info.XSize = info.YSize = info.ZSize = 1;
+        info.NormalType = 4;
+        info.Scale = 1;
+        info.MinBounds = Vector3(-0.5f, -0.5f, -0.5f);
+        info.MaxBounds = Vector3(0.5f, 0.5f, 0.5f);
+        info.Transform[0] = info.Transform[5] = info.Transform[10] = 1;
+        model->data[i] = {0, 4, {0, 1, static_cast<unsigned char>(32 + i), 0, 1}};
+        for (unsigned frame = 0; frame < 2; ++frame) {
+            auto& m = motion->matrix[frame][i];
+            m[0] = m[5] = m[10] = 1;
+            m[3] = float(int(i % 8) * 3 - 10);
+            m[7] = float(int(i / 8) * 3 - 10);
+            m[11] = float((i + frame) % 3) + (frame && i == count - 1 ? 9.0f : 0.0f);
+        }
+    }
+    RAMFileClass vxl(model.get(), sizeof(*model)), hva(motion.get(), sizeof(*motion));
+    UnitTypeClass type("DX11MAX");
+    type.Voxel.VoxLib = new VoxelLibrary(vxl);
+    type.Voxel.MotLib = new MotionLibrary(hva);
+    if (type.Voxel.VoxLib->Load_Failed() || type.Voxel.MotLib->Load_Failed()
+        || type.Voxel.VoxLib->Get_Layer_Count() != count || type.Voxel.MotLib->Get_Layer_Count() != count) return false;
+    type.NoShadow = true;
+    type.IsTurretEquipped = false;
+    Vehicle unit(type, owner);
+    const DirType north(DIR_N << 8);
+    unit.PrimaryFacing.Set(north);
+    UseVoxelCache = true;
+    auto frames = std::make_unique<std::array<Pixels, 3>>();
+    auto& [cold, hot, animated] = *frames;
+    const auto draw = [&](Pixels& target, CacheStart start) {
+        return Run_Pose(device, context, raster, unit, north, {43, 38}, Area,
+            target, false, nullptr, nullptr, Bands::Normal, start);
+    };
+    if (!draw(cold, CacheStart::Cold) || !draw(hot, CacheStart::Current) || hot != cold) return false;
+    unit.TotalFramesWalked = 1;
+    if (!draw(animated, CacheStart::Cold) || animated == cold) return false;
+    type.UseBuffer = true;
+    VoxelDrawSystem::Clear_Z_Buffer();
+    const bool buffered = draw(cold, CacheStart::Cold) && draw(hot, CacheStart::Current) && hot == cold;
+    VoxelDrawSystem::Clear_Z_Buffer();
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    return buffered;
+}
+
 struct AircraftProbe : AircraftClass {
     int Get_Z_Adjust() const override { return -50; } // No terrain tiles in the fixture.
 };
@@ -988,6 +1063,11 @@ int main(int argc, char** argv)
     std::printf("PASS %s: SCHP and SHAD three-layer VXL, direct, cold, warm, clipped animation and layer budget.\n", argv[1]);
     std::printf("PASS %s: MTNK key 0 hits and cached ground shadow match CPU RGB565/Z, with in-place reload and arena reuse.\n", argv[1]);
     std::printf("PASS %s: Rhino draw orders, clipping, ground shadow, keyed animation and both replay paths match CPU RGB565/Z.\n", argv[1]);
+    if (!Check_Layer_Limit(*device.Get(), *context.Get(), raster, owner)) {
+        std::fputs("Synthetic 64-layer VXL/HVA vehicle failed\n", stderr);
+        return 1;
+    }
+    std::puts("PASS synthetic 64-layer VXL/HVA vehicle, cold, hot, animated and UseBuffer.");
     if (!Check_World_Voxels(*device.Get(), *context.Get(), raster, owner)) return 1;
     std::printf("PASS %s: aircraft and building VXL, cold/direct/RLE, offscreen first pose, collision, fallback, clipping, tint and RGB565/Z.\n", argv[1]);
     return 0;

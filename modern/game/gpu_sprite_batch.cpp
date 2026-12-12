@@ -3360,7 +3360,6 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
         auto* source = draw.encoded;
         const bool sharedSource = available != 0;
         const auto* target = reinterpret_cast<const unsigned char*>(draw.destPixels);
-        std::size_t tokens = 0;
         unsigned depthOrigin = 0;
         bool ordered = false;
         int baseZ = draw.baseZ;
@@ -3408,8 +3407,6 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
                         ordered = true;
                     }
                 }
-                tokens += span;
-                if (ordered && tokens > SpriteRasterCommand::OrderedByteLimit) return false;
             }
             const auto encodedOffset = Store_Bytes(source + 2, span);
             const auto depthOffset = draw.zShape ? Store_Bytes(draw.zShape + row * draw.zStride, draw.width)

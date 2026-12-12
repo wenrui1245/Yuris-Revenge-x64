@@ -542,13 +542,13 @@ uint OrderedByte(Command cmd, uint origin, uint relative, uint saved) {
 }
 
 // A store can change the very next token, run length, or signed sample.
-// One bounded invocation follows the native row and pixel order, without
-// a readback, a full-scene snapshot, or a dispatch per pixel.
+// Split only at row boundaries. Retain the original origin, extent and
+// signed sample stride so later dispatches see all earlier UAV stores.
 [numthreads(1, 1, 1)]
 void OrderedRLE() {
     const Command cmd = commands[commandBegin];
     const uint origin = uint(cmd.y) * width + uint(cmd.x);
-    for (uint y = 0; y < uint(cmd.height); ++y) {
+    for (uint y = threadOrigin.x; y < threadOrigin.y; ++y) {
         Row data = rows[cmd.firstRow + y];
         const uint tokens = data.pixelCount - 0x80000000u;
         const uint depths = cmd.voxelY - 0x80000000u + y * (cmd.voxelX / 2u);
@@ -1105,7 +1105,12 @@ bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& b
     return true;
 }
 
-bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool& chrono, bool& orderedRle)
+struct OrderedBreak {
+    UINT command, row;
+};
+
+bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool& chrono, bool& orderedRle,
+    std::vector<OrderedBreak>& breaks)
 {
     if (!input.width || !input.height
         || input.width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION
@@ -1310,9 +1315,19 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
             if (row.rleOffset >= byteCount || !row.rleSize || row.rleSize > byteCount - row.rleOffset
                 || row.leadSkip < 0) return false;
             if (ordered) {
-                if (row.rleSize > remaining || (!warp && row.firstColumn)
+                if (row.rleSize > SpriteRasterCommand::OrderedByteLimit || (!warp && row.firstColumn)
                     || (command.voxelY && row.depthOffset == SpriteRasterRow::FlatDepth)
                     || (row.depthOffset != SpriteRasterRow::FlatDepth && row.baseZ != command.baseZ)) return false;
+                // Only overflowing commands need storage. Record cuts in this
+                // validation pass instead of scanning the row stream again.
+                if (row.rleSize > remaining) {
+                    try {
+                        breaks.push_back({UINT(&command - input.commands.data()), UINT(&row - commandRows.data())});
+                    } catch (const std::bad_alloc&) {
+                        return false;
+                    }
+                    remaining = SpriteRasterCommand::OrderedByteLimit;
+                }
                 remaining -= row.rleSize;
             }
             const bool rawEffect = !ordered && row.pixelCount && (command.mode == SceneRasterMode::ShadowSprite ||
@@ -1692,9 +1707,10 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
     bool hasAA = false;
     bool chrono = false;
     bool orderedRle = false;
+    std::vector<OrderedBreak> breaks;
     if (device.GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0
         || context.GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE
-        || !IsValid(input, warpPixels, hasAA, chrono, orderedRle)) return nullptr;
+        || !IsValid(input, warpPixels, hasAA, chrono, orderedRle, breaks)) return nullptr;
 
     ComPtr<ID3D11Device> contextDevice;
     context.GetDevice(contextDevice.GetAddressOf());
@@ -1798,6 +1814,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
         dispatch(0, count, full);
     } else {
         UINT first = 0;
+        auto cut = breaks.begin();
         for (const auto& pass : batch.passes) {
             const UINT i = pass.command;
             const auto& command = input.commands[i];
@@ -1823,9 +1840,14 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
             }
             if (command.Ordered_RLE()) {
                 constants.commandBegin = i;
-                context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
                 context.CSSetShader(batch.orderedRleShader.Get(), nullptr, 0);
-                context.Dispatch(1, 1, 1);
+                for (UINT y = 0; y < UINT(command.height);) {
+                    constants.threadOrigin[0] = y;
+                    y = cut != breaks.end() && cut->command == i ? (cut++)->row : UINT(command.height);
+                    constants.threadOrigin[1] = y;
+                    context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
+                    context.Dispatch(1, 1, 1);
+                }
                 context.CSSetShader(batch.shader.Get(), nullptr, 0);
                 first = i + 1;
                 continue;

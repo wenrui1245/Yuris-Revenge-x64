@@ -14,16 +14,14 @@ namespace {
 using namespace YR::Display;
 using Microsoft::WRL::ComPtr;
 
-constexpr int Width = 160, Height = 24;
+constexpr int Width = 160;
 constexpr int ShapeWidth = 20, ShapeHeight = 6;
 constexpr int IncomingDepth = 12000;
 constexpr unsigned short HalfMask = 0x7bef, QuarterMask = 0x39e7;
-const Rect Screen(0, 0, Width, Height);
 const Rect Shape(0, 0, ShapeWidth, ShapeHeight);
 const Rect TopLeftClip(118, 8, 42, 12);
 const Rect RightEdge(143, 7, ShapeWidth, ShapeHeight);
 const Rect LeftClipped(-2, -1, ShapeWidth, ShapeHeight);
-using RleFramePixels = std::array<unsigned, Width * Height>;
 
 enum class Delivery { Gpu, PendingReplay, PublishedReplay, NeighborWrite, CroppedCopy, ContainedCopy, WarpFirst, ConsecutiveWarp, OffsetClip };
 
@@ -33,8 +31,9 @@ bool Require(bool ok, const char* message)
     return ok;
 }
 
-bool Compare(const RleFramePixels& expected, const RleFramePixels& actual)
+bool Compare(std::span<const unsigned> expected, std::span<const unsigned> actual)
 {
+    if (expected.size() != actual.size()) return false;
     for (unsigned i = 0; i < expected.size(); ++i) {
         if (expected[i] == actual[i]) continue;
         std::fprintf(stderr, "(%u,%u) expected Z/RGB565 %08X, got %08X\n",
@@ -44,7 +43,10 @@ bool Compare(const RleFramePixels& expected, const RleFramePixels& actual)
     return true;
 }
 
+template<int Height = 24>
 struct Fixture {
+    using RleFramePixels = std::array<unsigned, Width * Height>;
+    inline static const Rect Screen{0, 0, Width, Height};
     std::unique_ptr<DSurface> target{DSurface::Create_Memory_Surface(Width, Height)};
     std::unique_ptr<DSurface> visible{DSurface::Create_Memory_Surface(Width, Height)};
     ZBuffer depth{Screen};
@@ -257,6 +259,72 @@ struct Fixture {
             }
             if (batch.pending.size() != 1 || !batch.pending.front().command.Ordered_RLE()) return false;
             if (!Publish_Shared(1) || !Check_Shared(device, context, expected)) return false;
+        }
+        return true;
+    }
+
+    bool Large_Ordered(ID3D11Device& device, ID3D11DeviceContext& context, bool self)
+    {
+        // 512 rows exactly fill one walk. Row 1024 reads colors written
+        // in the first dispatch as tokens, or in the second as signed Z.
+        constexpr int columns = 128, rows = 1025;
+        constexpr int end = (columns + 2) * (rows - 1);
+        static_assert(columns * 512 == SpriteRasterCommand::OrderedByteLimit && end % (2 * Width) == 0);
+        const Rect shape(0, 0, columns, rows);
+        const Rect dest(1, self ? end / (2 * Width) : 0, columns, rows);
+        std::vector<unsigned char> stream((columns + 2) * rows, 1);
+        for (int y = 0; y < rows; ++y) {
+            auto* line = stream.data() + (columns + 2) * y;
+            line[0] = columns + 2;
+            line[1] = 0;
+            if (y % 7 == 3) {
+                line[2] = 0;
+                line[3] = 2;
+            }
+        }
+        BSurface external(columns, rows, 1, stream.data());
+        std::array<unsigned short, 512> colors{};
+        colors.fill(0x2345);
+        colors[1] = colors[257] = 0x0202;
+        RLEBlitTransXlatAlphaZReadWrite<unsigned short> body(colors.data(), 2);
+        auto expected = std::make_unique<RleFramePixels>();
+        auto actual = std::make_unique<RleFramePixels>();
+        for (bool capture : {false, true}) {
+            if (!Reset(false, Height) || !depth.Fill(0xffff)) return false;
+            if (self) {
+                void* pixels = target->Lock();
+                if (!pixels) return false;
+                std::memcpy(pixels, stream.data(), stream.size());
+                target->Unlock();
+            }
+            batch.frameActive = capture;
+            const SpriteBatchScope scope(target.get());
+            Surface& from = self ? static_cast<Surface&>(*target) : external;
+            if (!RLE_Blit(*target, Screen, dest, from, shape, shape, body,
+                    IncomingDepth - depth.Get_Scroll_Delta(dest.Y), ZGRAD_GROUND, 1000, 0,
+                    self ? nullptr : target.get(), dest.Top_Left()) || target->Is_Locked()) return false;
+            if (!capture) {
+                if (!Read_CPU(*target, *expected)) return false;
+                continue;
+            }
+            if (!Require(batch.pending.size() == 1 && batch.pending.front().command.Ordered_RLE(),
+                    "large ordered RLE fell back") || !Publish_Shared(1)) return false;
+            auto& cmd = published.commands.front();
+            auto& row = published.rows[cmd.firstRow + rows - 1];
+            auto& alias = self ? row.pixelCount : cmd.voxelY;
+            const unsigned saved = alias;
+            alias = 0;
+            const auto last = (dest.Y + rows - 1) * Width + dest.X;
+            if (!Require(saved && Readback(device, context, *actual) && (*expected)[last] != (*actual)[last],
+                    "stale cross-dispatch byte went unnoticed")) return false;
+            alias = saved;
+            const auto size = published.rows.front().rleSize;
+            published.rows.front().rleSize = SpriteRasterCommand::OrderedByteLimit + 1;
+            if (!Require(!Readback(device, context, *actual), "oversized single RLE row accepted")) return false;
+            published.rows.front().rleSize = size;
+            if (!Readback(device, context, *actual) || !Compare(*expected, *actual)
+                || !Read_CPU(*visible, *actual, true) || !Compare(*expected, *actual)
+                || !Read_CPU(*target, *actual) || !Compare(*expected, *actual)) return false;
         }
         return true;
     }
@@ -590,7 +658,14 @@ int main(int argc, char** argv)
     if (result == DXGI_ERROR_SDK_COMPONENT_MISSING) result = create(0);
     if (FAILED(result) || device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) return software ? 1 : 77;
 
-    Fixture fixture;
+    {
+        Fixture<1441> large;
+        for (bool self : {false, true}) {
+            if (!Require(large.Large_Ordered(*device.Get(), *context.Get(), self),
+                    self ? "large shared stream failed" : "large shared depth failed")) return 1;
+        }
+    }
+    Fixture<> fixture;
     std::array<unsigned short, 512> palette;
     for (unsigned i = 0; i < 256; ++i) {
         palette[i] = i * 1979u;
@@ -633,7 +708,7 @@ int main(int argc, char** argv)
                  Delivery::ConsecutiveWarp, Delivery::OffsetClip}) {
             if (Is_Blend(test.mode) && (delivery == Delivery::NeighborWrite || delivery == Delivery::CroppedCopy ||
                 delivery == Delivery::ContainedCopy)) continue;
-            RleFramePixels expected{}, actual{};
+            Fixture<>::RleFramePixels expected{}, actual{};
             if (!fixture.Draw(*device.Get(), *context.Get(), *test.blitter, test.mode, delivery, false, expected)
                 || !fixture.Draw(*device.Get(), *context.Get(), *test.blitter, test.mode, delivery, true, actual, test.write)
                 || !Compare(expected, actual)) {
@@ -654,11 +729,11 @@ int main(int argc, char** argv)
     if (!Require(fixture.Mutable_Header(shadow), "mutable RLE header rollback failed")) return 1;
     if (!Require(fixture.Changed_Run(*device.Get(), *context.Get()), "mutable RLE run failed")) return 1;
     for (const RLEBlitter* test : std::array<const RLEBlitter*, 4>{&body, &shadow, &blend25, &write50}) {
-        Fixture pan;
+        Fixture<> pan;
         if (!Require(pan.Pan(*device.Get(), *context.Get(), *test), "signed RLE terrain pan failed")) return 1;
     }
     {
-        Fixture pan;
+        Fixture<> pan;
         if (!Require(pan.Pan(*device.Get(), *context.Get(), write50, true), "ordered RLE terrain pan failed")) return 1;
     }
 
@@ -678,7 +753,7 @@ int main(int argc, char** argv)
         }
     }
     std::printf("PASS: six RLE Warp and four unlit blends, native GPU, both replays, signed terrain pans, "
-        "shared top skip, ordered aliases, stale-input controls, mutable header rollback, bounds, "
+        "shared top skip, ordered aliases across dispatches, stale-input controls, mutable header rollback, bounds, "
         "lock failures and cropped phases (%s, debug %s).\n",
         argv[1], debug ? "on" : "unavailable");
     return 0;

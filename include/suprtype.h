@@ -50,6 +50,10 @@ class SuperWeaponTypeClass : public AbstractTypeClass
 		VoxType VoxImpatient;
 		VoxType VoxSuspend;
 		int RechargeTime;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int SpyPlaneCount;
+		int ActivationSound;
+#endif
 		SuperWeaponType Type;
 		ShapeSet const * CameoData;
 		ActionType Action;

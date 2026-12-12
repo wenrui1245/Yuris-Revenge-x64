@@ -214,7 +214,11 @@ void AirstrikeClass::FUN_0041D860(ObjectClass * target)
 	unknown_bool_3D = true;
 	PlanesReleased = 0;
 	int type = AirstrikeTeamType->HeapID;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int infantrytype = -1; // No passengers are requested.
+#else
 	int infantrytype = Rule->SovParaDropInf[0]->HeapID;
+#endif
 	int count;
 	if (Owner->Veterancy.Is_Elite()) {
 		count = EliteAirstrikeTeam;

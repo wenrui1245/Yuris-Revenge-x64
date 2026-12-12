@@ -92,6 +92,10 @@ SuperWeaponTypeClass::SuperWeaponTypeClass(char const * ininame) :
 	VoxImpatient(VOX_NONE),
 	VoxSuspend(VOX_NONE),
 	RechargeTime(4500),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	SpyPlaneCount(1),
+	ActivationSound(-2),
+#endif
 	Type(SUPER_NONE),
 	CameoData(NULL),
 	Action(ACTION_NONE),
@@ -201,6 +205,9 @@ void SuperWeaponTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(PreDependent);
 	crc(ShowTimer);
 	crc(RechargeTime);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(SpyPlaneCount);
+#endif
 	crc(Type);
 	crc(UseChargeDrain);
 	crc(IsManualControl);
@@ -228,6 +235,12 @@ bool SuperWeaponTypeClass::Read_INI(CCINIClass & ini)
 		ShowTimer = ini.Get_Bool(IniName, "ShowTimer", ShowTimer);
 
 		SpecialSound = ini.Get_VocType(IniName, "SpecialSound", (VocType)SpecialSound);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		SpyPlaneCount = ini.Get_Int(IniName, "SpyPlane.Count", SpyPlaneCount);
+		if (ini.Is_Present(IniName, "SW.ActivationSound")) {
+			ActivationSound = ini.Get_VocType(IniName, "SW.ActivationSound", VOC_NONE);
+		}
+#endif
 		StartSound = ini.Get_VocType(IniName, "StartSound", (VocType)StartSound);
 
 		Range = ini.Get_Float(IniName, "Range", Range);

@@ -124,6 +124,40 @@ void Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& drawer
     Draw_Shape(expected, drawer, (ShapeSet*)shape, 0, {0, 0}, clip, SHAPE_WIN_REL);
     std::printf("FSALG.SHP %dx%d, frame %dx%d\n", shape->Get_Width(), shape->Get_Height(),
         shape->GetFrameBounds(0).Width, shape->GetFrameBounds(0).Height);
+    // Retain score textures below the typewriter text, even at the last bit of the mask.
+    auto score = Load("ASCRAMD.SHP");
+    auto* animation = reinterpret_cast<SHPStruct*>(score.data());
+    const Rect animationBox(18, 281, 424, 220);
+    auto* anim = panels.Begin(dialog, reinterpret_cast<HWND>(4), PanelSlot::ScoreAnimation,
+        {18, 281, 442, 501}, nullptr);
+    Check(anim && Page_Shape(*anim, drawer, animation, {18, 281}, animationBox, 1)
+        && panels.Commit(device, gpu), "score animation");
+    Draw_Shape(expected, drawer, (ShapeSet*)animation, 1, {0, 0}, animationBox, SHAPE_WIN_REL);
+    std::printf("ASCRAMD.SHP frame %dx%d at %d,%d\n", animation->GetFrameBounds(1).Width,
+        animation->GetFrameBounds(1).Height, animation->GetFrameBounds(1).X, animation->GetFrameBounds(1).Y);
+    const HWND row = reinterpret_cast<HWND>(5), label = reinterpret_cast<HWND>(6);
+    auto* bar = panels.Begin(dialog, row, PanelSlot::ScoreBar, {32, 310, 51, 333}, nullptr);
+    map.Put_Pixel({2, 3}, 0xf81f);
+    Check(bar && Page_Bitmap(*bar, Rect(32, 310, 19, 23), map, 0xf81f) && panels.Commit(device, gpu), "score bar");
+    expected.Fill_Rect(Rect(32, 310, 19, 23), 0x2356);
+    expected.Put_Pixel({32, 310}, 0xdead);
+    DSurface under(800, 600, true);
+    under.Fill(0x3926);
+    Draw_Shape(under, drawer, (ShapeSet*)animation, 1, {0, 0}, animationBox, SHAPE_WIN_REL);
+    expected.Put_Pixel({34, 313}, under.Get_Pixel({34, 313}));
+    constexpr auto cell = Score_Text_Slot(0x108, 0x3ea);
+    static_assert(unsigned(cell) == 63 && Score_Text_Slot(0x108, 0x6ba) != cell);
+    auto* ink = panels.Begin(dialog, label, cell, {32, 310, 91, 335}, nullptr);
+    auto number = [](Surface& target) {
+        LTRBStruct box{32, 310, 90, 334};
+        OwnerDraw::DrawWideText(&target, L"12425", &box, BitFont::Instance, 0x8339ff, 16, 12, 0, 4, 1);
+    };
+    {
+        PageCapture capture(&under, ink);
+        number(under);
+    }
+    Check(ink && panels.Commit(device, gpu), "score typewriter");
+    number(expected);
     Dx11FrameRenderer frame;
     const std::vector<unsigned short> base(800 * 600, 0x3926);
     Check(SUCCEEDED(frame.Initialize(device)) && SUCCEEDED(frame.Upload(device, gpu, {base.data(), 800, 600, 1600})),
@@ -140,7 +174,8 @@ void Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& drawer
         && SUCCEEDED(device.CreateRenderTargetView(target.Get(), nullptr, view.GetAddressOf())), "target");
     Check(frame.Draw(gpu, *view.Get(), client.cx, client.cy)
         && !panels.Draw(gpu, preview, client, logical, cover)
-        && panels.Draw(gpu, dialog, client, logical, cover) == 3, "panel owner");
+        && panels.Draw(gpu, dialog, client, logical, cover) == (3ull | (1ull << unsigned(PanelSlot::ScoreAnimation))
+            | (1ull << unsigned(PanelSlot::ScoreBar)) | (1ull << unsigned(cell))), "panel owner");
     desc.BindFlags = 0;
     desc.Usage = D3D11_USAGE_STAGING;
     desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -168,7 +203,8 @@ void Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& drawer
     expected.Unlock();
     gpu.Unmap(staging.Get(), 0);
     Check(!panels.Remove_Preview(&expected) && panels.Remove_Preview(&map)
-        && panels.Remove(campaign) && !panels.Owner(), "preview teardown");
+        && panels.Remove(campaign) && panels.Remove(label) && panels.Remove(dialog) && !panels.Owner(), "preview teardown");
+    std::puts("PASS score animation, PCX key, typewriter and score cells");
     std::puts("PASS campaign, preview, panel scaling, dropdown and tooltip, removal");
 }
 

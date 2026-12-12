@@ -22,7 +22,7 @@ public:
         }
         selected = unsigned(slot);
         auto& item = items[selected];
-        visible &= ~(1u << selected);
+        visible &= ~(1ull << selected);
         item.control = control;
         item.rect = rect;
         item.source = source;
@@ -38,7 +38,7 @@ public:
         const auto& r = item.rect;
         if (!item.control || !item.image.Panel(device, context, {r.right - r.left, r.bottom - r.top},
                 commands, shared)) return false;
-        visible |= 1u << selected;
+        visible |= 1ull << selected;
         return true;
     }
 
@@ -53,11 +53,11 @@ public:
         }
         // Only visible handles can require a repaint on hide, move or
         // destruction. This avoids a second HWND map on the paint path.
-        for (unsigned bits = visible; bits; bits &= bits - 1) {
+        for (auto bits = visible; bits; bits &= bits - 1) {
             const unsigned slot = std::countr_zero(bits);
             if (items[slot].control == window) {
                 items[slot] = {};
-                visible &= ~(1u << slot);
+                visible &= ~(1ull << slot);
                 return true;
             }
         }
@@ -70,7 +70,7 @@ public:
         return source && item.source == source && Remove(item.control);
     }
 
-    unsigned Draw(ID3D11DeviceContext& context, HWND dialog, SIZE client, SIZE logical, const RECT (&cover)[2])
+    std::uint64_t Draw(ID3D11DeviceContext& context, HWND dialog, SIZE client, SIZE logical, const RECT (&cover)[2])
     {
         if (!visible || owner != dialog) return 0;
         const auto vp = WindowPresentation::Fit_Viewport(client, logical);
@@ -78,9 +78,9 @@ public:
         const SIZE extent{vp.right - vp.left, vp.bottom - vp.top};
         context.PSSetShader(shader.Get(), nullptr, 0);
         context.PSSetConstantBuffers(0, 1, geometry.GetAddressOf());
-        unsigned drawn = 0;
+        std::uint64_t drawn = 0;
         // One draw per visible image, restricted to its mapped screen area.
-        for (unsigned bits = visible; bits; bits &= bits - 1) {
+        for (auto bits = visible; bits; bits &= bits - 1) {
             const unsigned slot = std::countr_zero(bits);
             const auto& item = items[slot];
             const RECT r = item.rect;
@@ -95,7 +95,7 @@ public:
             auto* input = item.image.View();
             context.PSSetShaderResources(0, 1, &input);
             context.Draw(3, 0);
-            drawn |= 1u << slot;
+            drawn |= 1ull << slot;
         }
         ID3D11ShaderResourceView* empty{};
         context.PSSetShaderResources(0, 1, &empty);
@@ -142,7 +142,9 @@ private:
     }
 
     HWND owner{};
-    unsigned selected{}, visible{};
+    static_assert(unsigned(PanelSlot::Count) <= 64);
+    unsigned selected{};
+    std::uint64_t visible{};
     PageCommands commands;
     Dx11Page shared;
     std::array<Item, unsigned(PanelSlot::Count)> items{};

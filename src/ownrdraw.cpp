@@ -12544,15 +12544,25 @@ done:
 static bool Try_Draw_Menu_Decoration(HWND control, const SHPStruct &shape, ConvertClass &drawer,
 	int frame, Point2D origin, const Rect &controlBounds)
 {
-	if (YR::Display::Game_Menu_Enabled() && WS_Top_Window_ID() == 0x94) {
+	const int type = WS_Top_Window_ID();
+	if (YR::Display::Game_Menu_Enabled() && (type == 0x94 || Has_Main_Screen_Animation(type) || Has_Flag_D8(type))) {
 		using namespace YR::Display;
-		const int index = AresUI::CampaignIcon::Slot(GetDlgCtrlID(control));
-		const HWND owner = index >= 0 ? Menu_Paint_Dialog(control) : nullptr;
+		const int id = GetDlgCtrlID(control);
+		const HWND owner = Menu_Paint_Dialog(control);
 		if (!owner) return false;
-		const auto slot = PanelSlot(unsigned(PanelSlot::Campaign0) + index);
+		PanelSlot slot;
+		if (type == 0x94) {
+			const int index = AresUI::CampaignIcon::Slot(id);
+			if (index < 0) return false;
+			slot = PanelSlot(unsigned(PanelSlot::Campaign0) + index);
+		} else if (id == 0x72b && Has_Main_Screen_Animation(type)) {
+			slot = PanelSlot::ScoreAnimation;
+		} else if (id == 0x71c) {
+			slot = PanelSlot::ScoreDecoration;
+		} else return false;
 		const RECT bounds{controlBounds.X, controlBounds.Y, controlBounds.X + controlBounds.Width,
 			controlBounds.Y + controlBounds.Height};
-		// Custom campaign art can extend outside its control. Leave that case
+		// Custom art can extend outside its control. Leave that case
 		// to the original renderer so adjacent controls keep their paint order.
 		const auto source = shape.GetFrameBounds(frame);
 		if (origin.X + source.X < bounds.left || origin.Y + source.Y < bounds.top
@@ -12707,10 +12717,35 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 					color = OD_CONTROL_COLOR(LabelDisabled, DisabledTextColor);
 				}
 #if defined(YR_X64_DX11)
-				if (!Try_Menu_Paint(window, Menu_Paint_Dialog(window), AlternateSurface, [&](YR::Display::MenuPaint &) {
+				using namespace YR::Display;
+				const int type = WS_Top_Window_ID();
+				const auto slot = Has_Main_Screen_Animation(type) || Has_Flag_D8(type)
+					? Score_Text_Slot(type, GetDlgCtrlID(window)) : PanelSlot::Count;
+				auto drawText = [&] {
 					DrawWideText(AlternateSurface, data->text, (LTRBStruct *)&text_rect, data->Font, color,
 						draw_flags, data->StaticTextFlags, 0, data->StaticTextRevealCount, data->StaticColorAdjust);
-				}))
+				};
+				bool submitted = false;
+				if (slot != PanelSlot::Count) {
+					// The score panel draws text after bars. Record it only once,
+					// leaving the normal menu painter for non-score controls.
+					RECT area = text_rect;
+					++area.right;
+					++area.bottom; // BitFont uses inclusive bounds.
+					if (HWND owner = Menu_Paint_Dialog(window)) {
+						if (auto* score = Begin_Game_Panel(owner, window, slot, area)) {
+							PageCapture capture(AlternateSurface, score);
+							drawText();
+							if (!Show_Game_Panel()) Replay_Page(*AlternateSurface, *score);
+							submitted = true;
+						}
+					}
+					if (!submitted) Remove_Game_Menu_Item(window);
+				} else {
+					submitted = Try_Menu_Paint(window, Menu_Paint_Dialog(window), AlternateSurface,
+						[&](MenuPaint &) { drawText(); });
+				}
+				if (!submitted)
 #endif
 				DrawWideText(AlternateSurface, data->text, (LTRBStruct *)&text_rect, data->Font, color, draw_flags, data->StaticTextFlags, 0, data->StaticTextRevealCount, data->StaticColorAdjust);
 				if (data->StaticSoundIndex != -1) {
@@ -12759,6 +12794,25 @@ LRESULT CALLBACK OwnerDraw::StaticHandler(HWND window, UINT message, WPARAM wpar
 								rect.Y += (rect.Height - height) / 2;
 								rect.Height = height;
 							}
+#if defined(YR_X64_DX11)
+							using namespace YR::Display;
+							const int id = GetDlgCtrlID(window);
+							bool submitted = false;
+							if (WS_Top_Window_ID() == 0x108 && id >= 0x78f && id <= 0x798) {
+								// The two headers precede the eight player bars. Their
+								// transparent pixels expose the dimmed score background.
+								const int index = id == 0x78f ? 2 : id < 0x792 ? id - 0x790 : id - 0x78f;
+								const RECT area{rect.X, rect.Y, rect.X + width, rect.Y + height};
+								const auto slot = PanelSlot(unsigned(PanelSlot::ScoreBar) + index);
+								if (HWND owner = Menu_Paint_Dialog(window)) {
+									if (auto* list = Begin_Game_Panel(owner, window, slot, area))
+										submitted = Page_Bitmap(*list, Rect(rect.X, rect.Y, width, height), *image, 0xf81f)
+											&& Show_Game_Panel();
+								}
+								if (!submitted) Remove_Game_Menu_Item(window);
+							}
+							if (!submitted)
+#endif
 							SurfaceCache.DrawTrans(rect, *AlternateSurface, *image, DSurface::Build_Hicolor_Pixel(255, 0, 255));
 						}
 					} else if (shape || animated) {

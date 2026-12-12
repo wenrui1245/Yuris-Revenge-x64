@@ -157,7 +157,33 @@ struct PageCapture {
     }
 };
 
-enum class PanelSlot : unsigned { Preview, Campaign0, Campaign1, Campaign2, Campaign3, Count };
+enum class PanelSlot : unsigned {
+    Preview, Campaign0, Campaign1, Campaign2, Campaign3,
+    ScoreAnimation, ScoreDecoration, ScoreBar, ScoreText = ScoreBar + 10, Count = ScoreText + 47
+};
+
+// The multiplayer result has eight rows of five cells, five column
+// headings, a game number and an elapsed time. Dialogs are mutually exclusive.
+inline constexpr PanelSlot Score_Text_Slot(int dialog, int id)
+{
+    constexpr unsigned first = unsigned(PanelSlot::ScoreText);
+    if (dialog == 0x108 || dialog == 0xbc6) {
+        if (id >= 0x411 && id <= 0x420) return PanelSlot(first + id - 0x411);
+        if (id >= 0x6a3 && id <= 0x6ba) return PanelSlot(first + 16 + id - 0x6a3);
+        if (id >= 0x69d && id <= 0x6a0) return PanelSlot(first + 40 + id - 0x69d);
+        if (id == 0x78b) return PanelSlot(first + 44);
+        if (id == 0x6d2) return PanelSlot(first + 45);
+        if (id == 0x3ea) return PanelSlot(first + 46);
+    } else if (dialog == 0x103) {
+        if (id >= 0x6ef && id <= 0x6f6) return PanelSlot(first + id - 0x6ef);
+        if (id == 0x69f) return PanelSlot(first + 8);
+    } else if (dialog == 0xbc7) {
+        if (id >= 0x732 && id <= 0x740) return PanelSlot(first + id - 0x732);
+        if (id >= 0x781 && id <= 0x78a) return PanelSlot(first + 15 + id - 0x781);
+        if (id == 0x3ea) return PanelSlot(first + 25);
+    }
+    return PanelSlot::Count;
+}
 
 // Held for a synchronous paint only. Source identity is used to retire a
 // preview when a new selection replaces it before the next window paint.

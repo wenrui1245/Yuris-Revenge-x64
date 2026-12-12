@@ -59,7 +59,7 @@ struct GameDisplay {
     Dx11RadarMovie radar;
     Dx11Page page;
     Dx11PagePanels panels;
-    unsigned tracedPanels{};
+    std::uint64_t tracedPanels{};
     bool pageTraced = false;
     HWND window = nullptr;
     HRESULT lastFailure = S_OK;
@@ -187,11 +187,16 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                             movie.traced = true;
                         }
                         if (menu == game.panels.Owner()) {
-                            const unsigned drawn = game.panels.Draw(*renderContext, menu, client, logical, occlusion);
-                            if (drawn & ~game.tracedPanels) {
-                                Trace_Startup((drawn & ~game.tracedPanels & 1u) ? "DX11 map preview" : "DX11 campaign icon", S_OK);
-                                game.tracedPanels |= drawn;
-                            }
+                            const auto drawn = game.panels.Draw(*renderContext, menu, client, logical, occlusion);
+                            const auto first = drawn & ~game.tracedPanels;
+                            if (first & 1) Trace_Startup("DX11 map preview", S_OK);
+                            if (first & 30) Trace_Startup("DX11 campaign icon", S_OK);
+                            constexpr auto scoreArt = ((1ull << unsigned(PanelSlot::ScoreText)) - 1)
+                                & ~((1ull << unsigned(PanelSlot::ScoreAnimation)) - 1);
+                            if ((first & scoreArt) && !(game.tracedPanels & scoreArt)) Trace_Startup("DX11 score art", S_OK);
+                            if ((first >> unsigned(PanelSlot::ScoreText)) && !(game.tracedPanels >> unsigned(PanelSlot::ScoreText)))
+                                Trace_Startup("DX11 score text", S_OK);
+                            game.tracedPanels |= drawn;
                         }
                         if (menu == game.menu.Owner()) {
                             menuDrawn = game.menu.Draw(*renderContext, menu, client, logical, occlusion);

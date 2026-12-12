@@ -876,6 +876,63 @@ static std::int64_t Count_Deployment_Forms(HouseClass const & house, TechnoTypeC
 	return count;
 }
 
+DiffType HouseClass::AI_Difficulty() const
+{
+	// Campaign triggers use the scenario setting. In other modes Difficulty
+	// stores the handicap granted to the house, opposite to opponent strength.
+	if (Session.Type == GAME_NORMAL) return Scen->Difficulty;
+	switch (Difficulty) {
+		case DIFF_EASY: return DIFF_HARD;
+		case DIFF_NORMAL: return DIFF_NORMAL;
+		case DIFF_HARD: return DIFF_EASY;
+		default: return DIFF_COUNT;
+	}
+}
+
+static bool Bypass_Team_Limit(HouseClass const & house)
+{
+	const auto difficulty = static_cast<unsigned>(house.AI_Difficulty());
+	return difficulty < DIFF_COUNT && Rule->AllowBypassBuildLimit[difficulty] == 1 && !house.Is_Human_Player();
+}
+
+static std::int64_t Count_Infantry_Owned(HouseClass const & house, InfantryTypeClass const * type)
+{
+	const int id = type->Fetch_Heap_ID();
+	std::int64_t count = house.IQuantity.Peek(id);
+	if (type->IsVehicleThief) {
+		for (int i = 0; i < Units.Count(); ++i) {
+			const UnitClass * unit = Units[i];
+			if (unit->House == &house && unit->EnteredByInfType == id) ++count;
+		}
+	}
+	return count;
+}
+
+static std::int64_t Remaining_Mobile_Build_Slots(HouseClass const & house, TechnoTypeClass const * type)
+{
+	const std::int64_t limit = type->BuildLimit;
+	const int id = type->Fetch_Heap_ID();
+	if (limit == 0) return 0;
+	switch (type->Fetch_RTTI()) {
+		case RTTI_UNITTYPE:
+			return limit < 0 ? -limit - house.PUQuantity.Peek(id) : limit - Count_Deployment_Forms(house, type);
+		case RTTI_INFANTRYTYPE:
+			return limit < 0 ? -limit - house.PIQuantity.Peek(id)
+				: limit - Count_Infantry_Owned(house, static_cast<InfantryTypeClass const *>(type));
+		case RTTI_AIRCRAFTTYPE:
+			return limit < 0 ? -limit - house.PAQuantity.Peek(id) : limit - house.AQuantity.Peek(id);
+		default:
+			return 0;
+	}
+}
+
+static bool Can_Produce_Team_Member(HouseClass const & house, TechnoTypeClass const * type)
+{
+	// The count can change after a trigger wins, including through another team.
+	if (type->BuildLimit != INT_MAX && !Bypass_Team_Limit(house) && Remaining_Mobile_Build_Slots(house, type) <= 0) return false;
+	return house.Can_Build(type, false, false) > 0;
+}
+
 bool HouseClass::Has_Building_Prerequisite(int type) const
 {
 	if (type < 0 || type >= BuildingTypes.Count() || BuildingTypes[type] == NULL) return false;
@@ -1108,6 +1165,12 @@ classify:
 		break;
 
 		case RTTI_INFANTRYTYPE: {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (ttype->BuildLimit <= 0) {
+				return PIQuantity.Peek(type->Fetch_Heap_ID()) < -static_cast<std::int64_t>(ttype->BuildLimit);
+			}
+			const auto count = Count_Infantry_Owned(*this, static_cast<InfantryTypeClass const *>(ttype));
+#else
 			if (ttype->BuildLimit <= 0 && PIQuantity.Value(type->Fetch_Heap_ID()) >= abs(ttype->BuildLimit)) {
 				return(0);
 			}
@@ -1123,6 +1186,7 @@ classify:
 			if (ttype->BuildLimit <= 0) {
 				return(1);
 			}
+#endif
 			if (count < ttype->BuildLimit) {
 				return(1);
 			}
@@ -1161,10 +1225,15 @@ classify:
 		break;
 
 		case RTTI_AIRCRAFTTYPE: {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (ttype->BuildLimit <= 0) return Remaining_Mobile_Build_Slots(*this, ttype) > 0;
+			const int count = AQuantity.Peek(type->Fetch_Heap_ID());
+#else
 			int limit = ttype->BuildLimit;
 			if (ttype->BuildLimit <= 0 && PAQuantity.Value(type->Fetch_Heap_ID()) >= abs(limit)) return(0);
 			if (limit <= 0) return(1);
 			int count = AQuantity.Value(type->Fetch_Heap_ID());
+#endif
 			if (count < ttype->BuildLimit) {
 				return(1);
 			}
@@ -3609,7 +3678,11 @@ int HouseClass::AI_Unit(void)
 	int lastval = 0x7FFFFFFF;
 	UnitType bestlist[ARRAY_SIZE(counter)];
 	for (UnitType type = UnitType(0); type < UnitTypes.Count(); type++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (counter[type] > 0 && Can_Produce_Team_Member(*this, UnitTypes[type]) && UnitTypes[type]->Cost_Of(this) <= Available_Money()) {
+#else
 		if (counter[type] > 0 && Can_Build(UnitTypes[type], false, false) && UnitTypes[type]->Cost_Of(this) <= Available_Money()) {
+#endif
 			if (bestval == -1 || bestval < counter[type]) {
 				bestval = counter[type];
 				bestcount = 0;
@@ -3685,7 +3758,11 @@ int HouseClass::AI_Infantry(void)
 	int lastval = 0x7FFFFFFF;
 	InfantryType bestlist[ARRAY_SIZE(counter)];
 	for (InfantryType type = InfantryType(0); type < InfantryTypes.Count(); type++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (counter[type] > 0 && Can_Produce_Team_Member(*this, InfantryTypes[type]) && InfantryTypes[type]->Cost_Of(this) <= Available_Money()) {
+#else
 		if (counter[type] > 0 && Can_Build(InfantryTypes[type], false, false) && InfantryTypes[type]->Cost_Of(this) <= Available_Money()) {
+#endif
 			if (bestval == -1 || bestval < counter[type]) {
 				bestval = counter[type];
 				bestcount = 0;
@@ -3761,7 +3838,11 @@ int HouseClass::AI_Aircraft(void)
 	int lastval = 0x7FFFFFFF;
 	AircraftType bestlist[ARRAY_SIZE(counter)];
 	for (AircraftType type = AircraftType(0); type < AircraftTypes.Count(); type++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (counter[type] > 0 && Can_Produce_Team_Member(*this, AircraftTypes[type]) && AircraftTypes[type]->Cost_Of(this) <= Available_Money()) {
+#else
 		if (counter[type] > 0 && Can_Build(AircraftTypes[type], false, false) && AircraftTypes[type]->Cost_Of(this) <= Available_Money()) {
+#endif
 			if (bestval == -1 || bestval < counter[type]) {
 				bestval = counter[type];
 				bestcount = 0;
@@ -7045,6 +7126,43 @@ int HouseClass::Owned_Team_Count(TeamTypeClass const * teamtype) const
 // FUNCTION: GAMEMD 0x00509610
 bool HouseClass::Can_Create_Team(TeamTypeClass const * teamtype)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!teamtype || !teamtype->TaskForce) return false;
+	auto const & force = *teamtype->TaskForce;
+	if (force.ClassCount < 0 || force.ClassCount > MAX_TEAM_CLASSCOUNT) return false;
+	const bool bypass = Bypass_Team_Limit(*this);
+	unsigned handled = 0;
+	for (int i = 0; i < force.ClassCount; ++i) {
+		if (handled & (1u << i)) continue;
+		auto const * type = force.Members[i].Class;
+		std::int64_t needed = force.Members[i].Quantity;
+		if (!type || needed <= 0) return false;
+		const bool factory = type->Who_Can_Build_Me(true, true, false, this) != NULL;
+		if (factory && (bypass || type->BuildLimit == INT_MAX)) continue;
+		if (!factory && Session.Type != GAME_NORMAL) return false;
+
+		// A TaskForce may split one type over several of its six rows.
+		for (int j = i + 1; j < force.ClassCount; ++j) {
+			if (force.Members[j].Class != type) continue;
+			if (force.Members[j].Quantity <= 0) return false;
+			needed += force.Members[j].Quantity;
+			handled |= 1u << j;
+		}
+		if (factory) {
+			const auto slots = Remaining_Mobile_Build_Slots(*this, type);
+			if (slots >= needed) continue;
+			if (slots > 0) needed -= slots;
+		}
+		if (Session.Type != GAME_NORMAL || needed > Feet.Count()) return false;
+		// Campaigns can recruit existing members without producing new ones.
+		for (int j = Feet.Count() - 1; j >= 0 && needed > 0; --j) {
+			FootClass * foot = Feet[j];
+			if (foot->House == this && type == foot->Techno_Type_Class() && teamtype->Can_Recruit(foot, this)) --needed;
+		}
+		if (needed > 0) return false;
+	}
+	return true;
+#else
 	if (teamtype != NULL && teamtype->TaskForce != NULL) {
 		for (int i = 0; i < teamtype->TaskForce->ClassCount; i++) {
 			TechnoTypeClass const * ttype = teamtype->TaskForce->Members[i].Class;
@@ -7064,6 +7182,7 @@ bool HouseClass::Can_Create_Team(TeamTypeClass const * teamtype)
 		return(true);
 	}
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00509700
@@ -7763,21 +7882,17 @@ bool HouseClass::FUN_0050B370(TechnoTypeClass const * type)
 
 	switch (type->Fetch_RTTI()) {
 		case RTTI_UNITTYPE:
-			if (type->BuildLimit <= 0) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (static_cast<std::int64_t>(queued) + PUQuantity.Peek(type->Fetch_Heap_ID()) >= -static_cast<std::int64_t>(type->BuildLimit)) {
+		case RTTI_INFANTRYTYPE:
+			return queued >= Remaining_Mobile_Build_Slots(*this, type);
 #else
+			if (type->BuildLimit <= 0) {
 				if (queued + PUQuantity.Value(type->Fetch_Heap_ID()) >= abs(type->BuildLimit)) {
-#endif
 					return(true);
 				}
 			}
 			if (type->BuildLimit > 0) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (queued + Count_Deployment_Forms(*this, type) >= type->BuildLimit) {
-#else
 				if (queued + UQuantity.Value(type->Fetch_Heap_ID()) >= type->BuildLimit) {
-#endif
 					return(true);
 				}
 			}
@@ -7806,6 +7921,7 @@ bool HouseClass::FUN_0050B370(TechnoTypeClass const * type)
 			}
 			break;
 		}
+#endif
 
 		case RTTI_BUILDINGTYPE:
 			if (type->BuildLimit <= 0) {
@@ -7843,9 +7959,10 @@ bool HouseClass::FUN_0050B370(TechnoTypeClass const * type)
 					return(true);
 				}
 			}
-#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			return queued >= Remaining_Mobile_Build_Slots(*this, type);
+#else
 			else
-#endif
 			{
 				if (type->BuildLimit <= 0) {
 					if (queued + PAQuantity.Value(type->Fetch_Heap_ID()) >= abs(type->BuildLimit)) {
@@ -7859,6 +7976,7 @@ bool HouseClass::FUN_0050B370(TechnoTypeClass const * type)
 				}
 			}
 			break;
+#endif
 		}
 
 		default:

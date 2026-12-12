@@ -138,6 +138,10 @@ class RulesClass
 		UnitTypeClass const * LargeVisceroid;
 		UnitTypeClass const * SmallVisceroid;
 		int AttackingAircraftSightRange;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Uses the alignment gap in x64 layout 3. Indexed by AI difficulty, not handicap.
+		unsigned char AllowBypassBuildLimit[DIFF_COUNT];
+#endif
 		double TunnelSpeed;
 		double TiberiumHeal;
 		int SelfHealInfantryFrames;

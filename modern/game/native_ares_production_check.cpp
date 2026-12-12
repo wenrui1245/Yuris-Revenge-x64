@@ -15,6 +15,9 @@
 #include "_rules.h"
 #include "scenario.h"
 #include "session.h"
+#include "swizzle.h"
+#include "taskforc.h"
+#include "teamtype.h"
 #include "unittype.h"
 #include "unit.h"
 #include <cstdio>
@@ -257,6 +260,146 @@ void DeploymentLimits(HouseClass& owner, HouseTypeClass& country)
     }
 }
 
+void TeamLimits(RulesClass& rules, ScenarioClass& scenario, HouseTypeClass& country)
+{
+    Session.Type = GAME_SKIRMISH;
+    HouseClass ai(&country);
+    ai.IsHuman = false;
+    ai.Difficulty = DIFF_NORMAL;
+    UnitTypeClass tank("TEAMTANK");
+    BuildingTypeClass plant("TEAMPLANT"), deployed("TEAMDEPLOYED");
+    plant.ToBuild = RTTI_UNITTYPE;
+    plant.Ownable = tank.Ownable = 1;
+    BuildingClass factory(&plant, &ai);
+    factory.IsInLimbo = false;
+    ai.Buildings.Add(&factory);
+    TaskForceClass force("LIMITFORCE");
+    TeamTypeClass team("LIMITTEAM");
+    team.TaskForce = &force;
+    force.ClassCount = 1;
+    force.Members[0] = EnlistedMemberClass(2, &tank);
+    const auto allowed = [&] { return ai.Can_Create_Team(&team); };
+
+    Check(allowed(), "unlimited team production remains available");
+    tank.BuildLimit = 2;
+    Check(allowed(), "an exact team limit is usable");
+    ai.UQuantity.Increment(tank.HeapID);
+    Check(!allowed(), "team creation checks the full requested quantity");
+    ai.UQuantity.Clear();
+    tank.DeploysInto = &deployed;
+    ai.BQuantity.Increment(deployed.HeapID);
+    Check(!allowed(), "team availability counts deployed forms");
+    tank.BuildLimit = -2;
+    Check(allowed(), "lifetime team limit ignores the deployed form");
+    ai.PUQuantity.Increment(tank.HeapID);
+    Check(!allowed(), "lifetime production reduces remaining team slots");
+    tank.BuildLimit = INT_MIN;
+    Check(allowed(), "lifetime team limit handles INT_MIN");
+    tank.DeploysInto = nullptr;
+    tank.BuildLimit = 2;
+    force.ClassCount = 2;
+    force.Members[1] = EnlistedMemberClass(1, &tank);
+    Check(!allowed(), "duplicate rows share a single limit");
+    tank.BuildLimit = 3;
+    Check(allowed(), "duplicate rows at the exact limit fit");
+    force.Members[1] = EnlistedMemberClass(1, nullptr);
+    Check(!allowed(), "missing member references are rejected");
+    force.ClassCount = 1;
+    tank.BuildLimit = 0;
+    Check(!allowed(), "zero disables new production");
+    InfantryTypeClass infantry("TEAMINF");
+    infantry.Ownable = 1;
+    plant.ToBuild = RTTI_INFANTRYTYPE;
+    force.Members[0] = EnlistedMemberClass(1, &infantry);
+    infantry.BuildLimit = 1;
+    Check(allowed(), "infantry slots use a barracks");
+    ai.IQuantity.Increment(infantry.HeapID);
+    Check(!allowed(), "owned infantry occupy team slots");
+    infantry.BuildLimit = -1;
+    ai.PIQuantity.Increment(infantry.HeapID);
+    Check(!allowed(), "infantry lifetime production occupies team slots");
+    AircraftTypeClass aircraft("TEAMAIR");
+    aircraft.Ownable = 1;
+    plant.ToBuild = RTTI_AIRCRAFTTYPE;
+    force.Members[0] = EnlistedMemberClass(1, &aircraft);
+    aircraft.BuildLimit = 1;
+    Check(allowed(), "aircraft slots use an aircraft factory");
+    ai.AQuantity.Increment(aircraft.HeapID);
+    Check(!allowed(), "owned aircraft occupy team slots");
+    aircraft.BuildLimit = -1;
+    ai.PAQuantity.Increment(aircraft.HeapID);
+    Check(!allowed(), "aircraft lifetime production occupies team slots");
+    aircraft.BuildLimit = INT_MIN;
+    Check(allowed() && ai.Can_Build(&aircraft, true, false) == 1 && !ai.FUN_0050B370(&aircraft),
+        "aircraft team, factory and queue agree at the minimum signed limit");
+    plant.ToBuild = RTTI_UNITTYPE;
+    force.Members[0] = EnlistedMemberClass(2, &tank);
+
+    CCINIClass config;
+    config.Put_String("GlobalControls", "AllowBypassBuildLimit", "yes, no, 0");
+    rules.General(config);
+    ai.Difficulty = DIFF_HARD;
+    Check(ai.AI_Difficulty() == DIFF_EASY && allowed(), "easy opponent reads the first switch");
+    ai.IsHuman = true;
+    Check(!allowed(), "human houses cannot use the AI bypass");
+    ai.IsHuman = false;
+    factory.IsInLimbo = true;
+    Check(!allowed(), "bypass cannot supply a missing factory");
+    factory.IsInLimbo = false;
+    ai.Difficulty = DIFF_NORMAL;
+    Check(ai.AI_Difficulty() == DIFF_NORMAL && !allowed(), "normal opponent reads the second switch");
+    ai.Difficulty = DIFF_EASY;
+    Check(ai.AI_Difficulty() == DIFF_HARD && !allowed(), "hard opponent reads the third switch");
+    CCINIClass overlay;
+    overlay.Put_String("GlobalControls", "AllowBypassBuildLimit", "false,,TRUE");
+    rules.General(overlay);
+    Check(allowed(), "map-only override selects hard");
+    CCINIClass partial;
+    partial.Put_String("GlobalControls", "AllowBypassBuildLimit", "invalid,1");
+    rules.General(partial);
+    CCINIClass absent;
+    rules.General(absent);
+    Check(!rules.AllowBypassBuildLimit[0] && rules.AllowBypassBuildLimit[1] && rules.AllowBypassBuildLimit[2],
+        "missing and invalid slots retain prior settings without shifting indices");
+    IStream* stream = nullptr;
+    RulesClass restored;
+    const bool loaded = SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
+        SUCCEEDED(rules.Save(stream)) && SUCCEEDED(stream->Seek({}, STREAM_SEEK_SET, nullptr)) &&
+        SUCCEEDED(restored.Load(stream)) && SUCCEEDED(Swizzler.Reset());
+    Check(loaded && !restored.AllowBypassBuildLimit[0] && restored.AllowBypassBuildLimit[1] &&
+        restored.AllowBypassBuildLimit[2], "native rules round trip keeps AI controls");
+    if (stream) stream->Release();
+
+    Session.Type = GAME_NORMAL;
+    scenario.Difficulty = DIFF_HARD;
+    Check(ai.AI_Difficulty() == DIFF_HARD && allowed(), "campaign uses the selected scenario difficulty");
+    scenario.Difficulty = DIFF_EASY;
+    Check(!allowed(), "campaign ignores the skirmish handicap for AI switches");
+    auto* recruit = new (new unsigned char[sizeof(UnitClass)]{}) UnitClass(NoInitClass());
+    recruit->Class = &tank;
+    recruit->House = &ai;
+    recruit->CurrentMission = recruit->MissionQueue = MISSION_NONE;
+    recruit->Strength = 10;
+    recruit->IsActive = true;
+    recruit->IsTeamRecruitable = recruit->IsAutocreateRecruitable = true;
+    Feet.Add(recruit);
+    Check(!allowed(), "one recruit cannot satisfy two slots");
+    tank.BuildLimit = 2;
+    ai.UQuantity.Increment(tank.HeapID);
+    Check(allowed(), "one recruit plus one build slot can fill a campaign team");
+    recruit->IsInLimbo = true;
+    Check(!allowed(), "limbo members cannot cover the missing slot");
+    recruit->IsInLimbo = false;
+    factory.IsInLimbo = true;
+    Check(!allowed(), "no factory requires enough existing recruits");
+    force.Members[0].Quantity = 1;
+    Check(allowed(), "fully recruitable campaign team needs no factory");
+    Feet.Delete(recruit);
+    delete[] reinterpret_cast<unsigned char*>(recruit);
+    ai.Buildings.Delete(&factory);
+    scenario.Difficulty = DIFF_NORMAL;
+}
+
 void HijackerAudit(HouseClass& owner, HouseTypeClass& country)
 {
     InfantryOrder thief("LIMITTHIEF"); VehicleOrder stolenType("LIMITSTOLEN");
@@ -290,6 +433,7 @@ int main()
     ScenarioClass scenario;
     Scen = &scenario;
     HouseTypeClass country("LIMITCOUNTRY");
+    TeamLimits(rules, scenario, country);
     VehicleOrder vehicle("LIMITVEH"), ship("LIMITSHIP"), other("LIMITOTHER");
     InfantryOrder infantry("LIMITINF");
     AircraftOrder plane("LIMITPLANE"), padPlane("LIMITPAD"), otherPad("LIMITPAD2");

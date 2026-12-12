@@ -125,6 +125,9 @@ RulesClass::RulesClass(void) :
 	LargeVisceroid(NULL),
 	SmallVisceroid(NULL),
 	AttackingAircraftSightRange(5),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AllowBypassBuildLimit{},
+#endif
 	TunnelSpeed(1.0),
 	TiberiumHeal(1.0/60.0),
 	SelfHealInfantryFrames(1000),
@@ -885,6 +888,9 @@ RulesClass::~RulesClass(void)
 // FUNCTION: GAMEMD 0x006686C0
 void RulesClass::Initialize(CCINIClass & ini)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	memset(AllowBypassBuildLimit, 0, sizeof(AllowBypassBuildLimit));
+#endif
 	while (ColorSchemes.Count()) {
 		delete ColorSchemes[0];
 	}
@@ -1563,6 +1569,26 @@ bool RulesClass::Read_ColorAdd(CCINIClass const & ini)
 // FUNCTION: GAMEMD 0x0066D530
 bool RulesClass::General(CCINIClass const & ini)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	char controls[128];
+	if (ini.Get_String("GlobalControls", "AllowBypassBuildLimit", "", controls, sizeof(controls))) {
+		// Keep omitted or malformed slots unchanged, including empty middle slots.
+		const char * token = controls;
+		for (int i = 0; i < DIFF_COUNT; ++i) {
+			token += strspn(token, " \t");
+			const size_t len = strcspn(token, ", \t;");
+			const char * end = token + len;
+			end += strspn(end, " \t");
+			if (*end != ',' && *end != ';' && *end != '\0') break;
+			if ((len == 3 && !_strnicmp(token, "yes", 3)) || (len == 4 && !_strnicmp(token, "true", 4))
+				|| (len == 1 && *token == '1')) AllowBypassBuildLimit[i] = 1;
+			else if ((len == 2 && !_strnicmp(token, "no", 2)) || (len == 5 && !_strnicmp(token, "false", 5))
+				|| (len == 1 && *token == '0')) AllowBypassBuildLimit[i] = 0;
+			if (*end != ',') break;
+			token = end + 1;
+		}
+	}
+#endif
 	static char const * const GENERAL = "General";
 	if (ini.Is_Present(GENERAL)) {
 		DamageFireTypes = TGet_TypeList<AnimTypeClass>(ini, GENERAL, "DamageFireTypes", DamageFireTypes);

@@ -540,6 +540,9 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 
 		int Owned_Team_Count(TeamTypeClass const * teamtype) const;
 		bool Can_Create_Team(TeamTypeClass const * teamtype);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		DiffType AI_Difficulty() const;
+#endif
 
 		WaypointPathClass * Ensure_Path(PathType path);
 		void Place_Waypoint(Coord const & coord);

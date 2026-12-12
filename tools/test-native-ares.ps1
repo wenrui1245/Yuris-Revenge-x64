@@ -6,7 +6,7 @@ param(
     [ValidateSet('Debug', 'Release', 'RelWithDebInfo')]
     [string]$Configuration = 'RelWithDebInfo',
     [switch]$SkipBuild,
-    [ValidateSet('all', 'original', 'production', 'building')]
+    [ValidateSet('all', 'original', 'production', 'building', 'ai')]
     [string]$Suite = 'all'
 )
 $ErrorActionPreference = 'Stop'
@@ -36,7 +36,8 @@ $fixtures = switch ($Suite) {
     'original' { 'native_ares_check' }
     'production' { 'native_ares_production_check' }
     'building' { 'native_ares_building_check' }
-    default { 'native_ares_check'; 'native_ares_production_check'; 'native_ares_building_check' }
+    'ai' { 'ai_team_selection_check' }
+    default { 'native_ares_check'; 'native_ares_production_check'; 'native_ares_building_check'; 'ai_team_selection_check' }
 }
 foreach ($fixture in $fixtures) {
     $testSource = Join-Path $repoRoot "modern/game/$fixture.cpp"
@@ -62,6 +63,13 @@ foreach ($fixture in $fixtures) {
     [IO.File]::WriteAllLines($batchFile, [string[]]$batch, [Text.Encoding]::Default)
     & $env:ComSpec /d /c "`"$batchFile`""
     if ($LASTEXITCODE -ne 0) { throw "Native Ares fixture $fixture failed to compile/link." }
-    Invoke-X64RegressionFixture $testExe $dependencies.RuntimeDirectory
+    $result = Invoke-X64RegressionFixture $testExe $dependencies.RuntimeDirectory
+    $result
     if ($LASTEXITCODE -ne 0) { throw "Native Ares fixture $fixture failed ($LASTEXITCODE)." }
+    if ($fixture -eq 'ai_team_selection_check') {
+        $repeat = Invoke-X64RegressionFixture $testExe $dependencies.RuntimeDirectory
+        if ($LASTEXITCODE -ne 0 -or ($result -join "`n") -cne ($repeat -join "`n")) {
+            throw 'Two AI selection runs with the same seed must agree.'
+        }
+    }
 }

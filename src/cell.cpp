@@ -590,6 +590,9 @@ bool CellClass::Is_Clear_To_Build(SpeedType speed, BuildingTypeClass *what, Hous
 			owner = Houses[Owner];
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (what && what->IsGate && owner == who && OverlayTypes[Overlay]->IsWall) return true;
+#endif
 		if (Overlay == 2 || Overlay == 0) {
 			if (what != 0) {
 				if (what->ToOverlay != 0 && what->ToOverlay->HeapID == Overlay && OverlayData >= 0x10 || what == Rule->WallTower || what == Rule->GDIGateOne || what == Rule->GDIGateTwo) {

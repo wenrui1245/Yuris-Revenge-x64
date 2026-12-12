@@ -773,7 +773,11 @@ void FUN_005F96B0(char * name, TheaterType theater)
 		char second = name[1];
 		if (first >= 'A' && first <= 'Z') first += 32;
 		if (second >= 'A' && second <= 'Z') second += 32;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (first >= 'a' && first <= 'z') {
+#else
 		if (first == 'g' || first == 'n' || first == 'c' || first == 'y') {
+#endif
 			if (second == 'a' || second == 't') {
 				name[1] = Theaters[theater].Letter[0];
 			}

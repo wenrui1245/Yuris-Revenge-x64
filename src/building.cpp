@@ -1768,7 +1768,11 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 					owner = Houses[cellptr->Owner];
 				}
 				if (owner == House) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (cellptr->Overlay != OVERLAY_NONE && OverlayTypes[cellptr->Overlay]->IsWall) {
+#else
 					if (cellptr->Overlay == OVERLAY_BRICK_WALL || cellptr->Overlay == OVERLAY_SANDBAG_WALL || cellptr->Overlay == OVERLAY_NOD_WALL) {
+#endif
 						House->Sell_Wall(cellptr->CellID);
 					}
 				}

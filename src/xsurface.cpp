@@ -494,6 +494,8 @@ int XSurface::Get_Pixel(Point2D const & point) const
 bool XSurface::Put_Pixel(Point2D const & point, int color)
 {
 #if defined(YR_X64_DX11)
+	if (Can_Defer_Primitive(this, LockCount) &&
+		YR::Display::Try_Queue_Surface_Pixel(*this, point, static_cast<unsigned short>(color))) return true;
 	void * pointer = YR::Display::Lock_Sprite_Pixel(*this, point, YR::Display::PixelAccess::Write);
 #else
 	void * pointer = Lock(point);

@@ -2,8 +2,10 @@
 // Run with check_surface_write.ps1. Only this off-screen fixture reads back D3D11.
 #define INCLUDE_COM
 #include "always.h"
+#include "dialog.h"
 #include "geometry.h"
 #include "msanim.h"
+#include "scheme.h"
 #include "game/gpu_sprite_batch.cpp"
 
 namespace {
@@ -111,6 +113,121 @@ struct Measure {
     Measure() { surfaceWork = &work; }
     ~Measure() { surfaceWork = nullptr; }
 };
+
+// A foreground point in the next pan's uncovered strip survives retirement
+// of the foreground command list. The reverse pan replaces it with the tile.
+bool Point_Across_Pan()
+{
+    const Rect view(0, 0, 632, 568);
+    const Point2D point(22, 335);
+    DSurface tile(800, 600), target(800, 600);
+    ZBuffer depth(view);
+    ABuffer alpha(view);
+    TileSurface = &tile;
+    CompositeSurface = &target;
+    DepthBuffer = &depth;
+    AlphaBuffer = &alpha;
+    CHECK(tile.Fill(Base) && target.Fill(0));
+    batch.frameActive = true;
+    CHECK(Begin_Terrain_Frame(view, true) && depth.Fill(0xffff) && alpha.Fill(127));
+    const auto restore = [&] {
+        SpriteCopyScope copy(CompositeSurface, view, TileSurface, view);
+        CHECK(copy.Copy_Terrain_Base() || CompositeSurface->Blit_From(view, *TileSurface, view));
+        copy.Commit();
+        return true;
+    };
+    CHECK(restore() && batch.base.Tracks(&target));
+    {
+        SpriteLockScope pass(&target);
+        CHECK(target.Lock());
+    }
+    {
+        PrimitiveBatchScope foreground(&target);
+        CHECK(target.Put_Pixel(point, 0xe00f));
+    }
+    CHECK(target.Unlock()); // No read or publication may materialize a pending point before the pan.
+    const auto pan = [&](int dx) {
+        CHECK(!Begin_Terrain_Frame(view, false));
+        Set_Scene_Pan(dx, 0);
+        const Point2D shift(dx, 0);
+        const auto src = Intersect(view, view - shift);
+        CHECK(Pan_Terrain_Frame(src + shift, src));
+        depth.Pan(-dx, 0, 0xffff);
+        alpha.Pan(-dx, 0, 127);
+        auto* old = CompositeSurface;
+        CompositeSurface = static_cast<DSurface*>(TileSurface);
+        TileSurface = old;
+        return restore();
+    };
+    CHECK(pan(23) && CompositeSurface->Get_Pixel(point) == 0xe00f &&
+        CompositeSurface->Get_Pixel({45, 335}) == Base);
+    CHECK(pan(-23) && CompositeSurface->Get_Pixel(point) == Base);
+    Clear_Batch();
+    batch.frameActive = false;
+    TileSurface = CompositeSurface = nullptr;
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+    std::puts("Foreground (22,335) remains in the uncovered strip and is replaced on reverse pan");
+    return true;
+}
+
+bool Points(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    DSurface target(Width, Height), visible(Width, Height), reference(Width, Height);
+    CompositeSurface = &target;
+    VisibleSurface = &visible;
+    Clear_Batch();
+    batch.frameActive = false;
+    CHECK(target.Fill(Base) && reference.Fill(Base));
+    DSurface::RedRight = 11;
+    DSurface::GreenRight = 5;
+    DSurface::BlueRight = 0;
+    DSurface::RedLeft = DSurface::BlueLeft = 3;
+    DSurface::GreenLeft = 2;
+    PaletteClass palette(RGBClass(0, 0, 0));
+    HSVClass hue(75, 220, 255);
+    ColorScheme scheme("Surface", hue, palette, palette, 1, true);
+    const auto paint = [&](DSurface& dest) {
+        LogicalSurface = &dest;
+        // The two corners overwrite ends of previously submitted lines.
+        Draw_Box({3, 4, 27, 13}, BOXSTYLE_RAISED, true);
+        LogicalSurface = nullptr;
+        return dest.Put_Pixel({0, 0}, 0x12345) && dest.Put_Pixel_Clip({64, 38}, -1, Area) &&
+            !dest.Put_Pixel_Clip({1, 1}, 1, {2, 0, 3, 3}) && !dest.Put_Pixel({Width, 0}, 1);
+    };
+    Colors expected;
+    CHECK(paint(reference));
+    const auto* result = reference.Lock();
+    CHECK(result);
+    std::memcpy(expected.data(), result, sizeof(expected));
+    CHECK(reference.Unlock() && expected.front() == 0x2345 && expected.back() == 0xffff &&
+        expected[17 * Width + 3] != Base && expected[17 * Width + 3] == expected[4 * Width + 30]);
+    Measure m;
+    batch.frameActive = true;
+    {
+        SpriteLockScope pass(&target);
+        CHECK(target.Lock());
+    }
+    {
+        PrimitiveBatchScope primitives(&target);
+        CHECK(paint(target));
+    }
+    CHECK(target.Unlock() && !m.work.fill.calls && !m.work.lock.calls);
+    CHECK(batch.pending.size() == 9 && batch.rows.size() == 9 && batch.bytes.empty());
+    {
+        SpriteLockScope inspect(&target);
+        CHECK(target.Get_Pixel({3, 17}) == Base && target.Get_Pixel({0, 0}) == Base);
+    }
+    CHECK(Check_Frame(device, context, target, visible, expected, 9));
+    auto* raw = static_cast<unsigned short*>(target.Lock());
+    CHECK(raw && target.Put_Pixel({0, 0}, 42) && raw[0] == 42 && target.Unlock());
+    CHECK(target.Put_Pixel({0, 0}, 43) && raw[0] == 43 && batch.pending.empty());
+    raw[0] = 44;
+    CHECK(target.Get_Pixel({0, 0}) == 44);
+    batch.frameActive = false;
+    std::puts("Draw_Box and clipped points: 9 GPU solids, no CPU corner replay, held and escaped aliases immediate");
+    return true;
+}
 
 bool Copies(ID3D11Device& device, ID3D11DeviceContext& context)
 {
@@ -281,7 +398,8 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     CHECK(depth.Fill(Depth));
     DepthBuffer = &depth;
     AlphaBuffer = &alpha;
-    const bool ok = Copies(device, context) && Scaling(device, context) && Check_Phases(device, context);
+    const bool ok = Points(device, context) && Copies(device, context) &&
+        Scaling(device, context) && Check_Phases(device, context);
     batch.frameActive = false;
     Clear_Batch();
     VisibleSurface = CompositeSurface = nullptr;
@@ -295,13 +413,14 @@ int main(int argc, char** argv)
 {
     if (argc != 2 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
+    SetEnvironmentVariableA("YR_X64_GPU_TERRAIN", "1");
     const bool warp = !std::strcmp(argv[1], "warp");
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     if (FAILED(D3D11CreateDevice(nullptr, warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE,
         nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)) ||
         device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) return 1;
-    if (!Run(*device.Get(), *context.Get())) return 1;
+    if (!Point_Across_Pan() || !Run(*device.Get(), *context.Get())) return 1;
     std::printf("PASS %s: RGB565/Z 65x39, opaque/keyed snapshots, clipped self-copy, replay and escaped writes.\n", argv[1]);
     return 0;
 }

@@ -225,6 +225,7 @@ private:
 };
 
 bool Try_Queue_Fill(Surface& dest, const Rect& bounds, unsigned short color);
+bool Try_Queue_Surface_Pixel(Surface& dest, const Point2D& point, unsigned short color);
 bool Try_Queue_Surface_Copy(Surface& dest, const Rect& destClip, Rect target,
     const Surface& source, const Rect& sourceClip, Rect samples, bool transparent);
 // Clipped absolute bounds, with the original ratio and destination clipping phase.

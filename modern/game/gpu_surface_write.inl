@@ -10,6 +10,14 @@ static bool Can_Queue_Surface_Write(Surface& dest)
         typeid(dest) == typeid(DSurface) && !dest.Is_Direct_Draw();
 }
 
+bool Try_Queue_Surface_Pixel(Surface& dest, const Point2D& point, unsigned short color)
+{
+    // A point in the next pan's exposed strip survives on the retained
+    // backing surface even when the foreground command list is discarded.
+    if (&dest != CompositeSurface || batch.base.Tracks(&dest) || !Can_Queue_Surface_Write(dest)) return false;
+    return Queue_Fill(dest, {point.X, point.Y, 1, 1}, color, 0);
+}
+
 static bool Can_Snapshot_Surface(Surface& dest, const Surface& source)
 {
     // Pan swaps the tile and composite roles after copying their CPU bases.

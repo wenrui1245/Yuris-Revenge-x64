@@ -6351,6 +6351,13 @@ void BuildingClass::Factory_AI(void)
 			}
 		} else {
 			if (House->IsStarted && House->Available_Money() > 10) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				FactoryClass ** slot = nullptr;
+				if (!Rule->AllowParallelAIQueues && !House->Is_Human_Player()) {
+					slot = House->AI_Production_Slot(Class->ToBuild, Class->Naval);
+					if (slot && *slot) return;
+				}
+#endif
 				TechnoTypeClass const * techno = House->Suggest_New_Object(Class->ToBuild, false);
 				if (techno != NULL) {
 					if (techno->Fetch_RTTI() == RTTI_UNITTYPE) {
@@ -6367,6 +6374,9 @@ void BuildingClass::Factory_AI(void)
 							delete (FactoryClass *)Factory;
 							Factory = 0;
 						} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (slot) *slot = Factory;
+#endif
 							House->Production_Begun(Factory->Get_Object());
 							Factory->Start(false);
 						}

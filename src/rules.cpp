@@ -127,6 +127,7 @@ RulesClass::RulesClass(void) :
 	AttackingAircraftSightRange(5),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	AllowBypassBuildLimit{},
+	AllowParallelAIQueues(true),
 #endif
 	TunnelSpeed(1.0),
 	TiberiumHeal(1.0/60.0),
@@ -890,6 +891,7 @@ void RulesClass::Initialize(CCINIClass & ini)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	memset(AllowBypassBuildLimit, 0, sizeof(AllowBypassBuildLimit));
+	AllowParallelAIQueues = true;
 #endif
 	while (ColorSchemes.Count()) {
 		delete ColorSchemes[0];
@@ -1571,6 +1573,7 @@ bool RulesClass::General(CCINIClass const & ini)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	char controls[128];
+	AllowParallelAIQueues = ini.Get_Bool("GlobalControls", "AllowParallelAIQueues", AllowParallelAIQueues);
 	if (ini.Get_String("GlobalControls", "AllowBypassBuildLimit", "", controls, sizeof(controls))) {
 		// Keep omitted or malformed slots unchanged, including empty middle slots.
 		const char * token = controls;

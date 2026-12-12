@@ -321,6 +321,9 @@ HouseClass::HouseClass(HouseTypeClass const * type) :
 	Primary_Unused2(NULL),
 	Primary_Unused3(NULL),
 	Primary_ForDefenses(NULL),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AIProduction{},
+#endif
 	AircraftType_53D0(0),
 	InfantryType_53D1(0),
 	VehicleType_53D2(0),
@@ -874,6 +877,27 @@ static std::int64_t Count_Deployment_Forms(HouseClass const & house, TechnoTypeC
 	std::int64_t count = house.BQuantity.Peek(type->Fetch_Heap_ID());
 	if (type->UndeploysInto != NULL) count += house.UQuantity.Peek(type->UndeploysInto->Fetch_Heap_ID());
 	return count;
+}
+
+FactoryClass ** HouseClass::AI_Production_Slot(RTTIType type, bool naval)
+{
+	switch (type) {
+		case RTTI_BUILDINGTYPE: return &AIProduction[0];
+		case RTTI_INFANTRYTYPE: return &AIProduction[1];
+		case RTTI_AIRCRAFTTYPE: return &AIProduction[2];
+		case RTTI_UNITTYPE: return &AIProduction[naval ? 4 : 3];
+		default: return nullptr;
+	}
+}
+
+void HouseClass::Release_AI_Production(FactoryClass const * order)
+{
+	for (auto & active : AIProduction) {
+		if (active == order) {
+			active = nullptr;
+			return;
+		}
+	}
 }
 
 DiffType HouseClass::AI_Difficulty() const
@@ -2596,6 +2620,9 @@ void HouseClass::Detach(AbstractClass const * pointer, bool removed)
 		if (Paths[i] == pointer)
 			Paths[i] = 0;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (pointer->Fetch_RTTI() == RTTI_FACTORY) Release_AI_Production(static_cast<FactoryClass const *>(pointer));
+#endif
 	if (AircraftFactory == pointer)
 		AircraftFactory = 0;
 	if (InfantryFactory == pointer)
@@ -5180,6 +5207,9 @@ HRESULT STDMETHODCALLTYPE HouseClass::Load(IStream * stream)
 		Swizzle_Pointer(&Primary_Unused2);
 		Swizzle_Pointer(&Primary_Unused3);
 		Swizzle_Pointer(&Primary_ForDefenses);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		for (auto & order : AIProduction) Swizzle_Pointer(&order);
+#endif
 		Swizzle_Pointer(&ToCapture);
 
 		for (index = 0; index < PATH_COUNT; index++) {

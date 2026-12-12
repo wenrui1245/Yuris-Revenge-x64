@@ -260,6 +260,52 @@ void DeploymentLimits(HouseClass& owner, HouseTypeClass& country)
     }
 }
 
+void ParallelQueues(RulesClass& rules, HouseTypeClass& country)
+{
+    Session.Type = GAME_SKIRMISH;
+    HouseClass ai(&country), rival(&country);
+    ai.Credits = rival.Credits = 2000;
+    ai.IsStarted = rival.IsStarted = true;
+    VehicleOrder tank("AIQUEUE");
+    BuildingTypeClass plant("AIWAR");
+    plant.ToBuild = RTTI_UNITTYPE;
+    BuildingClass first(&plant, &ai), second(&plant, &ai), third(&plant, &rival);
+    const auto start = [&](BuildingClass& b) {
+        b.CurrentMission = MISSION_GUARD;
+        b.House->BuildUnit = tank.HeapID;
+        b.Factory_AI();
+        return b.Factory != nullptr;
+    };
+    const auto cancel = [](BuildingClass& b) {
+        if (b.Factory) {
+            b.Factory->Abandon();
+            delete b.Factory;
+            b.Factory = nullptr;
+        }
+    };
+    Check(rules.AllowParallelAIQueues && start(first) && start(second), "parallel AI queues default on");
+    cancel(first); cancel(second);
+    CCINIClass config;
+    config.Put_String("GlobalControls", "AllowParallelAIQueues", "no");
+    rules.General(config);
+    Check(!rules.AllowParallelAIQueues && start(first) && !start(second), "two AI factories cannot duplicate one order");
+    Check(start(third), "a rival can still produce");
+    Check(*ai.AI_Production_Slot(RTTI_UNITTYPE, false) == first.Factory &&
+        !*ai.AI_Production_Slot(RTTI_UNITTYPE, true) && !*ai.AI_Production_Slot(RTTI_INFANTRYTYPE, false) &&
+        !*ai.AI_Production_Slot(RTTI_AIRCRAFTTYPE, false) && !*ai.AI_Production_Slot(RTTI_BUILDINGTYPE, false),
+        "land, naval, infantry, aircraft and construction queues are independent");
+    cancel(first);
+    Check(start(second), "cancellation frees the next factory");
+    ai.Detach(second.Factory, true);
+    Check(!*ai.AI_Production_Slot(RTTI_UNITTYPE, false), "order invalidation releases the slot");
+    cancel(second); cancel(third);
+    tank.Naval = true;
+    Check(!start(first) && !*ai.AI_Production_Slot(RTTI_UNITTYPE, false), "mismatched factories cannot reserve a queue");
+    tank.Naval = false;
+    ai.IsHuman = true;
+    Check(start(first) && start(second), "AI queue setting leaves player orders alone");
+    cancel(first); cancel(second);
+}
 void TeamLimits(RulesClass& rules, ScenarioClass& scenario, HouseTypeClass& country)
 {
     Session.Type = GAME_SKIRMISH;
@@ -366,7 +412,7 @@ void TeamLimits(RulesClass& rules, ScenarioClass& scenario, HouseTypeClass& coun
     const bool loaded = SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
         SUCCEEDED(rules.Save(stream)) && SUCCEEDED(stream->Seek({}, STREAM_SEEK_SET, nullptr)) &&
         SUCCEEDED(restored.Load(stream)) && SUCCEEDED(Swizzler.Reset());
-    Check(loaded && !restored.AllowBypassBuildLimit[0] && restored.AllowBypassBuildLimit[1] &&
+    Check(loaded && !restored.AllowParallelAIQueues && !restored.AllowBypassBuildLimit[0] && restored.AllowBypassBuildLimit[1] &&
         restored.AllowBypassBuildLimit[2], "native rules round trip keeps AI controls");
     if (stream) stream->Release();
 
@@ -433,6 +479,7 @@ int main()
     ScenarioClass scenario;
     Scen = &scenario;
     HouseTypeClass country("LIMITCOUNTRY");
+    ParallelQueues(rules, country);
     TeamLimits(rules, scenario, country);
     VehicleOrder vehicle("LIMITVEH"), ship("LIMITSHIP"), other("LIMITOTHER");
     InfantryOrder infantry("LIMITINF");

@@ -279,6 +279,12 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		FactoryClass * Primary_Unused2;
 		FactoryClass * Primary_Unused3;
 		FactoryClass * Primary_ForDefenses;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A reservation belongs to the order, not the building used to exit it.
+		FactoryClass * AIProduction[5];
+		FactoryClass ** AI_Production_Slot(RTTIType type, bool naval);
+		void Release_AI_Production(FactoryClass const * order);
+#endif
 
 		unsigned char AircraftType_53D0;
 		unsigned char InfantryType_53D1;

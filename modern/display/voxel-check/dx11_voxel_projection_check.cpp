@@ -527,10 +527,42 @@ bool CheckLayeredPart(ID3D11Device& device, ID3D11DeviceContext& context)
     part.extra.count = 1;
     part.extra.data[0].columnData = UINT_MAX;
     if (Is_Valid_Voxel_Projection(input)) return false;
+    // Three full layer lists on a single vehicle still use one output slot.
+    // Alternate the last transform so dropping any tail breaks the comparison.
+    std::array<VoxelLayerTransform, VoxelExtraLayers::Max + 1> transforms;
+    transforms.fill(VoxelLayerTransform::From(part.layer));
+    transforms[VoxelExtraLayers::Max - 1].origin -= 0x100;
+    if (part.extra.Assign(transforms)
+        || !part.extra.Assign(std::span(transforms).first(VoxelExtraLayers::Max))) return false;
+    auto repeated = std::array{part, part, part};
+    input.parts = repeated;
+    part.extra = {};
+    if (!Is_Valid_Voxel_Projection(input, &layers) || layers != 192) return false;
+    expected.fill(0);
+    constexpr std::array<std::uint8_t, 4> tail{22, 0, 44, 44};
+    std::ranges::copy(tail, expected.begin() + 125 * Dx11VoxelRaster::Width + 129);
+    Replay_Voxel_Projection(input, replay);
+    view = raster.Project(device, context, {&input, 1});
+    if (replay != expected || !view || !Compare(device, context, *view, {&expected, 1})) return false;
+
+    // The second layer crosses the 24-bit last-writer limit. A high lane
+    // must beat all old orders at x=20 and also write x=21.
     Fixture large{255, 255, 255, false, false};
+    large.input.origin = FixedXY(20 << 8, 70 << 8);
+    large.input.stepX = large.input.stepY = large.input.stepZ = 0;
+    large.AddColumn(0, {0, 1, 17, 0, 1});
+    large.AddColumn(255 * 255 - 1, {0, 2, 33, 0, 44, 0, 2});
     part.layer = large.View();
+    part.extra.count = 1;
     part.extra.data[0] = VoxelLayerTransform::From(part.layer);
-    return Is_Valid_Voxel_Projection(part.layer) && !Is_Valid_Voxel_Projection(input);
+    part.extra.data[0].stepZ = 0x100;
+    input.parts = {&part, 1};
+    expected.fill(0);
+    expected[125 * Dx11VoxelRaster::Width + 129] = 33;
+    expected[125 * Dx11VoxelRaster::Width + 130] = 44;
+    Replay_Voxel_Projection(input, replay);
+    view = raster.Project(device, context, {&input, 1});
+    return replay == expected && view && Compare(device, context, *view, {&expected, 1});
 }
 
 bool CheckVehicleParts(ID3D11Device& device, ID3D11DeviceContext& context)

@@ -32,7 +32,7 @@ inline bool Begin_Voxel_Part(VoxelLibrary& voxel, const MotionLibrary& motion, i
 
     VoxelDrawSystem::Begin_Dx11_Projection();
     // Each uncached pose needs the HVA transform of every layer (at most
-    // three) to compute the shared center and depth order before projection.
+    // 64) to compute the shared center and depth order before projection.
     for (unsigned i = 0; i < layers; ++i) {
         if (static_cast<unsigned>(voxel.Get_Layer(i).InfoIndex) >= voxel.Get_Layer_Info_Count()) return false;
         VoxelDrawSystem::Prep_For_Object(&voxel, i, 0, VoxelCameraMatrix * (matrix * motion.Get_Layer_Matrix(i, frame)));
@@ -53,24 +53,30 @@ inline bool Prepare_Unit_Voxel_Part(const VoxelLibrary& model, VoxelProjectionIn
 
     // Match _Render's strict exchange order, including tied Z values,
     // without reordering the active draw or sorting the whole render array.
-    static_assert(VoxelExtraLayers::Max == 2);
-    std::array order{&VoxelRenderData[0], &VoxelRenderData[1], &VoxelRenderData[2]};
-    if (order[0]->VoxLib != &model || order[1]->VoxLib != &model) return false;
-    if (order[0]->MaxBounds.Z > order[1]->MaxBounds.Z) std::swap(order[0], order[1]);
-    if (count == 3) {
-        if (order[2]->VoxLib != &model) return false;
-        if (order[0]->MaxBounds.Z > order[2]->MaxBounds.Z) std::swap(order[0], order[2]);
-        if (order[1]->MaxBounds.Z > order[2]->MaxBounds.Z) std::swap(order[1], order[2]);
+    static_assert(VoxelExtraLayers::Max + 1 == std::size(VoxelRenderData));
+    std::array<VoxelRenderStruct*, std::size(VoxelRenderData)> order;
+    // Sorting on a cold pose only, bounded by 64 layers. A stable sort
+    // changes the tie order when an earlier exchange crosses equal Zs.
+    for (unsigned i = 0; i < count; ++i) {
+        if (VoxelRenderData[i].VoxLib != &model) return false;
+        order[i] = &VoxelRenderData[i];
+    }
+    for (unsigned i = 0; i + 1 < count; ++i) {
+        for (unsigned j = i + 1; j < count; ++j) {
+            if (order[i]->MaxBounds.Z > order[j]->MaxBounds.Z) std::swap(order[i], order[j]);
+        }
     }
     // Independent single-layer crops would round the transforms differently.
     Vector3 center = 0.5f * (MaxVoxelBounds + MinVoxelBounds);
     if (!order[0]->VoxLib->Prepare_Dx11_Projection(*order[0], center, layer)) return false;
+    std::array<VoxelLayerTransform, VoxelExtraLayers::Max> transforms;
     for (unsigned i = 1; i < count; ++i) {
         VoxelProjectionInput next{};
         if (!order[i]->VoxLib->Prepare_Dx11_Projection(*order[i], center, next)
             || !Is_Valid_Voxel_Projection(next)) return false;
-        extra.data[extra.count++] = VoxelLayerTransform::From(next);
+        transforms[i - 1] = VoxelLayerTransform::From(next);
     }
+    if (!extra.Assign(std::span(transforms).first(count - 1))) return false;
     const int width = static_cast<int>(MaxVoxelBounds.X - MinVoxelBounds.X) + 8;
     const int height = static_cast<int>(MaxVoxelBounds.Y - MinVoxelBounds.Y) + 8;
     region.Bounds = Rect(VOXEL_BITMAP_WIDTH / 2 - width / 2, VOXEL_BITMAP_HEIGHT / 2 - height / 2, width, height);

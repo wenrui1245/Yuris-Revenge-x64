@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -58,10 +59,41 @@ struct VoxelLayerTransform {
 };
 
 struct VoxelExtraLayers {
-    static constexpr unsigned Max = 2;
+    static constexpr unsigned Max = 63; // VoxelRenderData has 64 entries including the first.
     unsigned count{};
-    std::array<VoxelLayerTransform, Max> data{};
-    auto View() const { return std::span(data).first(count); }
+    std::array<VoxelLayerTransform, 2> data{};
+
+    // Common one-to-three layer parts stay inline. Larger poses allocate
+    // once at preparation and share immutable transforms with pending draws.
+    bool Assign(std::span<const VoxelLayerTransform> layers)
+    {
+        if (layers.size() > Max) return false;
+        if (layers.size() > data.size()) {
+            try {
+                auto blocks = std::make_shared_for_overwrite<VoxelLayerTransform[]>(layers.size());
+                std::copy(layers.begin(), layers.end(), blocks.get());
+                overflow = std::move(blocks);
+                allocated = static_cast<unsigned>(layers.size());
+            } catch (const std::bad_alloc&) {
+                return false;
+            }
+        } else {
+            std::copy(layers.begin(), layers.end(), data.begin());
+            overflow.reset();
+        }
+        count = static_cast<unsigned>(layers.size());
+        return true;
+    }
+
+    std::span<const VoxelLayerTransform> View() const
+    {
+        if (count <= data.size()) return std::span(data).first(count);
+        return overflow ? std::span(overflow.get(), allocated) : std::span<const VoxelLayerTransform>{};
+    }
+
+private:
+    std::shared_ptr<const VoxelLayerTransform[]> overflow;
+    unsigned allocated{};
 };
 
 struct VoxelProjectionPart {

@@ -61,6 +61,32 @@ inline bool Reserve_Pause_Radar(PauseRegion& region, const Rect& at, const SHPSt
     return true;
 }
 
+// A title can straddle CREDITS.SHP and TOP.SHP. Keep its background
+// and shadow in software. Only a raw, aligned frame can be sliced directly.
+inline int Pause_Top_Rows(const RECT& radar, const RECT& title, const Rect& at, const SHPStruct& image)
+{
+    if (IsRectEmpty(&radar) || IsRectEmpty(&title) || at.X != radar.left || at.Y < 0
+        || at.Y + at.Height != radar.top || at.Width != radar.right - radar.left
+        || image.Flags == -1 || !image.Get_Count() || image.HasCompression(0)
+        || image.Get_Width() != at.Width || image.Get_Height() != at.Height) return 0;
+    const auto frame = image.GetFrameBounds(0);
+    if (frame.X || frame.Y || frame.Width != at.Width || frame.Height != at.Height) return 0;
+    const int first = (std::max)(at.Y, int(title.bottom) + 8);
+    return (std::max)(0, int(radar.top) - first);
+}
+
+inline bool Record_Pause_Top(PageCommands& list, const PauseRegion& region,
+    ConvertClass& colors, const SHPStruct& image)
+{
+    const auto& r = region.radar;
+    const int width = r.right - r.left, rows = region.radarTopRows;
+    const auto* pixels = image.GetPixels(0);
+    if (!pixels || colors.Bytes_Per_Pixel() != 2 || rows <= 0 || rows > image.Get_Height()) return false;
+    colors.Set_Remap(nullptr);
+    return list.Shape(r.left, r.top - rows, width, rows, r.right, r.top,
+        pixels + (image.Get_Height() - rows) * width, false, colors.Get_Translate_Table());
+}
+
 inline bool Record_Pause_Radar(PageCommands& list, const PauseRegion& region, ConvertClass& colors,
     SHPStruct* image)
 {
@@ -90,6 +116,23 @@ inline void Pause_Patch(Surface& dest, ConvertClass& colors, SHPStruct* shape, P
     const Point2D at(origin.x - clip.left, origin.y - clip.top);
     OffsetRect(&clip, -target.x, -target.y);
     Draw_Shape(dest, colors, reinterpret_cast<const ShapeSet*>(shape), 0, at, Pause_Rect(clip), SHAPE_WIN_REL);
+}
+
+inline void Pause_Title_Base(Surface& dest, ConvertClass& colors, SHPStruct* image,
+    const Rect& at, int retainedRows)
+{
+    Pause_Patch(dest, colors, image, {at.X, at.Y}, {},
+        {at.X, at.Y, at.X + at.Width, at.Y + at.Height - retainedRows});
+}
+
+inline void Pause_Modal_Top(Surface& dest, ConvertClass& colors, SHPStruct* image,
+    const PauseRegion& region, RECT popup)
+{
+    const auto& r = region.radar;
+    const RECT top{r.left, r.top - region.radarTopRows, r.right, r.top};
+    RECT part{};
+    if (IntersectRect(&part, &top, &popup))
+        Pause_Patch(dest, colors, image, {r.left, r.top - image->Get_Height()}, {popup.left, popup.top}, part);
 }
 
 inline void Pause_Modal_Radar(Surface& dest, ConvertClass& colors, SHPStruct* image,

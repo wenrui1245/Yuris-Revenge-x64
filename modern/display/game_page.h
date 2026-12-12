@@ -230,6 +230,7 @@ struct PauseRegion {
     // A fixed pause radar can extend the panel to the right. Pixels above
     // and below this rectangle still belong to the software controls.
     RECT radar{};
+    int radarTopRows{}; // Bottom rows of TOP.SHP immediately above the radar.
 };
 void Pause_Shell_Backdrop() noexcept;
 PageCommands* Begin_Pause_Art(HWND window, const PauseRegion& region, bool popup);

@@ -839,6 +839,17 @@ int CheckFramePixels(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11De
     clear.fill(black);
     if (FAILED(renderer.Upload(device, context, next, dirty.Take())) ||
         CompareDraw(renderer, device, context, 3, 2, clear.data())) return Fail("Same-size replacement");
+    // An unchanged copy is relative to its own primary. It cannot certify
+    // that a different primary matches the retained texture.
+    source = PaddedRgb565Input;
+    const auto switchSource = [&](Rgb565FrameView frame, UINT wanted, const auto& reference) {
+        UINT pixels = UINT_MAX;
+        return renderer.Upload(device, context, frame, FrameDamage::Unchanged_Copy(), &pixels) == S_OK
+            && pixels == wanted && !CompareDraw(renderer, device, context, 3, 2, reference.data());
+    };
+    if (!switchSource(view, 6, expected) || !switchSource(view, 0, expected)
+        || !switchSource(next, 6, clear) || !switchSource(next, 0, clear))
+        return Fail("One upload per new primary despite repeated copy notifications");
     other = PaddedRgb565Input;
     dirty.Add({0, 0, 4, 2});
     if (FAILED(renderer.Upload(device, context, next, dirty.Take())) ||

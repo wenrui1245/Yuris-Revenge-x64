@@ -11,6 +11,8 @@ struct ID3D11ShaderResourceView;
 
 namespace YR::Display {
 
+struct VoxelProjectionPart;
+
 struct VoxelProjectionInput {
     std::span<const std::uint8_t> bytes;
     std::span<const std::uint8_t> normalShades;
@@ -20,6 +22,15 @@ struct VoxelProjectionInput {
     std::uint32_t xCount, yCount, zCount;
     std::int32_t startIndex, strideX, strideY;
     bool reverse, lighting;
+    // A vehicle uses one scene slot, with parts in painter's order.
+    std::span<const VoxelProjectionPart> parts{};
+    std::span<const std::uint8_t> indexTranslation{};
+};
+
+struct VoxelProjectionPart {
+    VoxelProjectionInput layer;
+    unsigned sourceX, sourceY, width, height;
+    unsigned destX, destY;
 };
 
 class Dx11VoxelRaster {
@@ -28,6 +39,7 @@ public:
     static constexpr unsigned Height = 256;
     static constexpr unsigned Pixels = Width * Height;
     static constexpr unsigned MaxLayers = 64;
+    static constexpr unsigned MaxParts = 3;
     static constexpr unsigned MaxResidentModels = 256;
     static constexpr unsigned MaxResidentModelBytes = 64 * 1024 * 1024;
 

@@ -32,30 +32,77 @@ namespace YR::Display {
 namespace {
 
 struct OwnedVoxelProjection {
-    explicit OwnedVoxelProjection(const VoxelProjectionInput& input, const Rect& source)
-        : storage(input.bytes.size() + (input.lighting ? input.normalShades.size() + input.palette.size() : 0)),
-          projection(input), x(static_cast<unsigned>(source.X)), y(static_cast<unsigned>(source.Y))
+    static std::size_t Raw_Bytes(const VoxelProjectionInput& input)
     {
-        auto bytes = std::span(storage);
-        auto after = std::ranges::copy(input.bytes, bytes.begin()).out;
-        projection.bytes = bytes.first(input.bytes.size());
-        projection.normalShades = {};
-        projection.palette = {};
-        if (input.lighting) {
-            after = std::ranges::copy(input.normalShades, after).out;
-            std::ranges::copy(input.palette, after);
-            projection.normalShades = bytes.subspan(input.bytes.size(), input.normalShades.size());
-            projection.palette = bytes.last(input.palette.size());
+        std::size_t size = input.bytes.size();
+        for (const auto& part : input.parts) size += part.layer.bytes.size();
+        return size;
+    }
+
+    explicit OwnedVoxelProjection(const VoxelProjectionInput& input, const Rect& source, std::size_t rawBytes)
+        : projection(input), x(static_cast<unsigned>(source.X)), y(static_cast<unsigned>(source.Y)),
+          rawSize(rawBytes), layerCount(input.parts.empty() ? 1 : static_cast<unsigned>(input.parts.size()))
+    {
+        auto size = rawBytes + input.indexTranslation.size();
+        const std::uint8_t* lastPalette = nullptr;
+        const auto countLighting = [&](const VoxelProjectionInput& layer) {
+            if (!layer.lighting) return;
+            size += layer.normalShades.size();
+            if (layer.palette.data() == lastPalette) return;
+            size += layer.palette.size();
+            lastPalette = layer.palette.data();
+        };
+        countLighting(input);
+        for (const auto& part : input.parts) countLighting(part.layer);
+        storage = std::make_unique_for_overwrite<std::uint8_t[]>(size);
+
+        auto* cursor = storage.get();
+        lastPalette = nullptr;
+        std::span<const std::uint8_t> ownedPalette;
+        const auto copy = [&](std::span<const std::uint8_t>& source) {
+            if (source.empty()) return;
+            std::memcpy(cursor, source.data(), source.size());
+            source = {cursor, source.size()};
+            cursor += source.size();
+        };
+        const auto bind = [&](VoxelProjectionInput& layer) {
+            copy(layer.bytes);
+            if (layer.lighting) {
+                copy(layer.normalShades);
+                if (layer.palette.data() != lastPalette) {
+                    lastPalette = layer.palette.data();
+                    copy(layer.palette);
+                    ownedPalette = layer.palette;
+                } else {
+                    layer.palette = ownedPalette;
+                }
+            } else {
+                layer.normalShades = {};
+                layer.palette = {};
+            }
+        };
+        if (input.parts.empty()) {
+            bind(projection);
+        } else {
+            copy(projection.indexTranslation);
+            for (unsigned i = 0; i < layerCount; ++i) {
+                parts[i] = input.parts[i];
+                bind(parts[i].layer);
+            }
+            projection.parts = {parts.data(), layerCount};
         }
     }
 
     OwnedVoxelProjection(const OwnedVoxelProjection&) = delete;
     OwnedVoxelProjection& operator=(const OwnedVoxelProjection&) = delete;
 
-    std::vector<std::uint8_t> storage;
+    std::unique_ptr<std::uint8_t[]> storage;
+    std::array<VoxelProjectionPart, Dx11VoxelRaster::MaxParts> parts;
     VoxelProjectionInput projection;
     unsigned x;
     unsigned y;
+    std::size_t rawSize;
+    unsigned layerCount;
 };
 
 struct PendingDraw {
@@ -1438,18 +1485,19 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
         !Contains(atlas, sourceBounds) || !Can_Queue(draw) || !Is_Valid_Voxel_Projection(projection)) return false;
 
     // Count only live pending draws so software materialization immediately frees capacity.
-    std::size_t rawBytes = projection.bytes.size();
-    unsigned slots = 1;
+    const auto newRawBytes = OwnedVoxelProjection::Raw_Bytes(projection);
+    std::size_t rawBytes = newRawBytes;
+    auto layers = projection.parts.empty() ? 1u : static_cast<unsigned>(projection.parts.size());
     for (const auto& pending : batch.pending) {
         if (!pending.voxel) continue;
-        rawBytes += pending.voxel->projection.bytes.size();
-        ++slots;
+        rawBytes += pending.voxel->rawSize;
+        layers += pending.voxel->layerCount;
     }
-    if (rawBytes > maxRawBytesPerBatch || slots > Dx11VoxelRaster::MaxLayers) return false;
+    if (rawBytes > maxRawBytesPerBatch || layers > Dx11VoxelRaster::MaxLayers) return false;
 
     BatchAppend append;
     try {
-        auto voxel = std::make_shared<const OwnedVoxelProjection>(projection, sourceBounds);
+        auto voxel = std::make_shared<const OwnedVoxelProjection>(projection, sourceBounds, newRawBytes);
         int baseZ = draw.baseZ;
         int zFraction = draw.zFraction;
         for (int y = 0; y < draw.height; ++y) {

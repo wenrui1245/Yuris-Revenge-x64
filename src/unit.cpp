@@ -89,6 +89,11 @@ namespace Unsorted { }
 #include "color.hh"
 #include "tube.hh"
 #include "lightstorm.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_sprite_batch.h"
+#include "game/unit_voxel_projection.h"
+#include "xsurface.h"
+#endif
 
 
 
@@ -2156,6 +2161,62 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	Rect rect = cliprect;
 	UnitCompositeDirtyRect = RECT_NONE;
 
+#if defined(YR_X64_DX11)
+	// Cache keys quantize the pose and can reuse a different matrix. Some ground
+	// shadows also inspect the CPU silhouette. Keep those draws on their original path.
+	const bool uncached = key == -1 || Class->DisableVoxelCache;
+	const bool canCapture = uncached && old_surface && old_surface == CompositeSurface
+		&& YR::Display::Is_Sprite_Capture_Active(old_surface)
+		&& !Class->UseBuffer && !VoxelDrawSystem::EnableZBuffer
+		&& !Class->TooBigToFitUnderBridge && !IsSinking && SinkingYOffset <= 0
+		&& !IsBeingWarpedOut() && !IsWarpingIn() && Visual_Character() == VISUAL_NORMAL
+		&& !(House->Is_Player_Control() && IsDisguised());
+
+	const bool plainShadow = Class->BalloonHover || Class->Speed == SPEED_TRACK || Class->Speed == SPEED_WHEEL;
+	const auto shadow_transform = [&](int& shadowKey) {
+		shadowKey = plainShadow ? shadowbits : (shadowbits << 5) | ((Locomotion->Shadow_Point().Y - 16) & 0x1f);
+		return Matrix3D(Locomotion->Shadow_Matrix(&shadowKey));
+	};
+	const auto ground_shadow_key = [&](int shadowKey, int height) {
+		if (!plainShadow) return shadowKey;
+		return height <= 0 ? shadowKey | static_cast<int>(0x80000000u) : -1;
+	};
+	bool canProject = false;
+	bool preparedShadow = false;
+	Matrix3D shadowMatrix;
+	int preparedShadowKey = -1;
+	if (canCapture) {
+		canProject = In_Air() || Cloak != UNCLOAKED || Class->NoShadow || !Locomotion->Is_To_Have_Shadow();
+		if (!canProject && !Class->DisableShadowCache) {
+			shadowMatrix = shadow_transform(preparedShadowKey);
+			preparedShadow = true;
+			// A cache hit consumes the existing RLE shadow without reading EightBitSurface.
+			canProject = Is_Cached(&drawclass->ShadowVoxelIndex, ground_shadow_key(preparedShadowKey, Get_Height_AGL()));
+		}
+	}
+
+	struct PartDraw {
+		const VoxelDataStruct* voxel;
+		int frame, key;
+		VoxelIndexClass* cache;
+		Rect clip;
+		Matrix3D matrix;
+		ShapeFlags_Type flags;
+	};
+	std::array<PartDraw, YR::Display::Dx11VoxelRaster::MaxParts> parts;
+	unsigned partCount = 0;
+	bool cachedMatrices = false;
+	const auto draw_part = [&](const VoxelDataStruct& voxel, int partFrame, int partKey, VoxelIndexClass* cache,
+		const Rect& partClip, const Point2D& point, const Matrix3D& matrix, int light, ShapeFlags_Type flags, int partTint) {
+		if (canProject) {
+			parts[partCount++] = {&voxel, partFrame, partKey, cache, partClip, matrix, flags};
+			return;
+		}
+		Draw_A_VXL(voxel, partFrame, partKey, cache, partClip, point, matrix, light, flags, partTint);
+	};
+#define Draw_A_VXL draw_part
+#endif
+
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (drawclass == Class && Class->NoSpawnAlt && SpawnManager && drawclass->SpawnAltVoxel.VoxLib &&
 		drawclass->SpawnAltVoxel.MotLib && SpawnManager->CountDockedSpawns() == 0) {
@@ -2203,6 +2264,9 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		Matrix3D turret_matrix;
 		Matrix3D barrel_matrix;
 		if (turret_cached && (!has_barrel || barrel_cached)) {
+#if defined(YR_X64_DX11)
+			cachedMatrices = true;
+#endif
 			turret_matrix = main_matrix;
 			barrel_matrix = main_matrix;
 		} else {
@@ -2257,6 +2321,9 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			}
 		}
 	}
+#if defined(YR_X64_DX11)
+#undef Draw_A_VXL
+#endif
 
 	rect = xcliprect;
 	if (SinkingYOffset > 0) {
@@ -2265,6 +2332,9 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		SinkingYOffset = TacticalMap->TacPixelY + xdrawpoint.Y + UnitCompositeDirtyRect.Y + UnitCompositeDirtyRect.Height - 128;
 	}
 
+#if defined(YR_X64_DX11)
+	const int partBrightness = brightness;
+#endif
 	brightness = Apparent_Brightness(brightness);
 	if (IsIronCurtained()) {
 		brightness = GetEffectTintIntensity(brightness);
@@ -2297,7 +2367,46 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		brightness /= 2;
 	}
 
+#if defined(YR_X64_DX11)
+	bool projected = false;
+	if (canProject) {
+		if (!cachedMatrices) {
+			YR::Display::UnitVoxelProjection projection;
+			const Point2D anchor = Point2D(Locomotion->Draw_Point()) + drawpoint;
+			bool ready = true;
+			for (const auto& part : std::span(parts).first(partCount)) {
+				if (!projection.Add(*part.voxel, part.frame, part.matrix, anchor, cliprect)) {
+					ready = false;
+					break;
+				}
+			}
+			const auto input = projection.View(static_cast<const unsigned char*>(EightBitDrawer->Get_Translate_Table()));
+			if (ready && input.parts.size() > 1 && projection.Bounds().Is_Valid()) {
+				const Rect dirty = projection.Bounds();
+				Rect source = dirty;
+				Rect dest(dirty.X + xdrawpoint.X - 128, dirty.Y + xdrawpoint.Y - 128, dirty.Width, dirty.Height);
+				if (XSurface::Clip_Software_Copy(dest, rect, old_surface->Get_Rect(), source, cliprect, cliprect)) {
+					if (Map[Center_Coord().As_Cell()].Is_Shrouded()) tint = 0;
+					auto* converter = ColorSchemes[House->Scheme]->Converter;
+					projected = Try_Queue_Voxel_Blit(*old_surface, rect, dest.Top_Left(), source + cliprect.Top_Left(),
+						input,
+						converter->Blitter_From_Flags(ShapeFlags_Type(SHAPE_ALPHA | SHAPE_ZGRAD)),
+						Get_Z_Adjust(), Get_Z_Gradient(), brightness, tint);
+					if (projected) UnitCompositeDirtyRect = dirty;
+				}
+			}
+		}
+		if (!projected) {
+			for (const auto& part : std::span(parts).first(partCount)) {
+				Draw_A_VXL(*part.voxel, part.frame, part.key, part.cache, part.clip, drawpoint, part.matrix,
+					partBrightness, part.flags, 0);
+			}
+		}
+	}
+	if (!projected) Unit_Blit_Voxel(old_surface, xdrawpoint, rect, brightness, tint);
+#else
 	Unit_Blit_Voxel(old_surface, xdrawpoint, rect, brightness, tint);
+#endif
 
 	Rect dirty = UnitCompositeDirtyRect;
 	Surface * composite = LogicalSurface;
@@ -2306,6 +2415,14 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 
 	if (!IsSinking) {
 		Point2D shadow_drawpoint = xdrawpoint;
+#if defined(YR_X64_DX11)
+		if (preparedShadow) {
+			key = preparedShadowKey;
+			main_matrix = shadowMatrix;
+		} else {
+			main_matrix = shadow_transform(key);
+		}
+#else
 		if (Class->BalloonHover) goto plain;
 		if (Class->Speed == SPEED_TRACK) goto plain;
 		if (Class->Speed == SPEED_WHEEL) {
@@ -2316,6 +2433,7 @@ plain:
 			key |= (Locomotion->Shadow_Point().Y - 16) & 0x1f;
 		}
 		main_matrix = Locomotion->Shadow_Matrix(&key);
+#endif
 
 		if (drawclass->IsHunterSeeker) {
 			Coord coord = PositionCoord;
@@ -2345,6 +2463,9 @@ plain:
 			shadow_surface = NULL;
 		} else {
 			shadow_surface = composite;
+#if defined(YR_X64_DX11)
+			key = ground_shadow_key(key, height);
+#else
 			if (Class->BalloonHover || Class->Speed == SPEED_TRACK || Class->Speed == SPEED_WHEEL) {
 				if (Get_Height_AGL() <= 0) {
 					key |= 0x80000000;
@@ -2352,6 +2473,7 @@ plain:
 					key = -1;
 				}
 			}
+#endif
 		}
 
 		if (Get_Height_AGL() > 0) {
@@ -2361,7 +2483,11 @@ plain:
 		}
 	}
 
+#if defined(YR_X64_DX11)
+	if (!projected) composite->Fill_Rect(dirty, 0);
+#else
 	composite->Fill_Rect(dirty, 0);
+#endif
 }
 
 #include "filesystem.h"

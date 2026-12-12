@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Run from an x64 MSVC developer shell with a Release x64 game build.
+param(
+    [Parameter(Mandatory)][string]$BuildDirectory,
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [Parameter(Mandatory)][string]$MixDirectory
+)
+
+$ErrorActionPreference = 'Stop'
+$build = (Resolve-Path -LiteralPath $BuildDirectory).Path
+$mix = (Resolve-Path -LiteralPath $MixDirectory).Path
+$repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
+$output = (New-Item -ItemType Directory -Force -Path $OutputDirectory).FullName
+$flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/DWIN32', '/D_WINDOWS',
+    '/DYR_MODERN_BUILD', '/DYR_X64_DX11', '/DNO_BLOWFISH_DLL', '/D_CRT_SECURE_NO_WARNINGS',
+    '/D_CRT_NONSTDC_NO_WARNINGS', '/Zc:strictStrings-', "/I$build/legacy-headers",
+    "/I$build/legacy-headers/vqalib", "/I$repo/src/resources", "/I$repo/modern")
+
+$sources = @("$PSScriptRoot/unit_voxel_check.cpp", "$repo/src/unit.cpp",
+    "$repo/modern/display/dx11_voxel_raster.cpp", "$repo/modern/display/dx11_sprite_raster.cpp")
+if ((Test-Path "$repo/modern/game/gpu_shroud.cpp") -and
+    !(Test-Path "$build/modern/game/yr_game_x64.dir/Release/gpu_shroud.obj")) {
+    $sources += @("$repo/modern/game/gpu_shroud.cpp", "$repo/modern/display/dx11_shroud_mask.cpp",
+        "$repo/modern/shroud_blit.cpp")
+}
+& cl.exe @flags /MP4 "/Fo$output/" @sources
+if ($LASTEXITCODE) { throw 'Vehicle fixture compilation failed.' }
+
+$recompiled = @('gpu_sprite_batch.obj', 'unit.obj', 'dx11_voxel_raster.obj', 'dx11_sprite_raster.obj')
+$objects = Get-ChildItem -LiteralPath "$build/modern/game/yr_game_x64.dir/Release" -Recurse -File -Filter '*.obj'
+$inputs = foreach ($object in $objects) {
+    if ($object.Name -notin $recompiled) { '"' + $object.FullName + '"' }
+}
+. (Join-Path $repo 'modern/game/x64_regression_dependencies.ps1')
+$dependencies = Get-X64RegressionDependencies $build
+$exe = Join-Path $output 'unit_voxel_check.exe'
+$response = Join-Path $output 'link.rsp'
+$arguments = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO', ('/OUT:"' + $exe + '"')) +
+    @($sources | ForEach-Object { '"' + (Join-Path $output ([IO.Path]::GetFileNameWithoutExtension($_) + '.obj')) + '"' }) +
+    $inputs + @('"' + "$build/Release/yr_modern_core.lib" + '"') + $dependencies.Libraries
+[IO.File]::WriteAllLines($response, $arguments, [Text.Encoding]::Unicode)
+& link.exe "@$response"
+if ($LASTEXITCODE) { throw 'Vehicle fixture link failed.' }
+foreach ($device in 'warp', 'hardware') {
+    Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory @($device, $mix)
+    if ($device -eq 'hardware' -and $LASTEXITCODE -eq 77) { continue }
+    if ($LASTEXITCODE) { throw "Vehicle fixture failed on $device (exit $LASTEXITCODE)." }
+}

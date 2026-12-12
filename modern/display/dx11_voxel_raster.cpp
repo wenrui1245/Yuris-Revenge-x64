@@ -48,6 +48,7 @@ cbuffer Projection : register(b0) {
     uint origin, stepX, stepY, stepZ;
     int startIndex, strideX, strideY;
     uint flags;
+    uint4 crop;
 };
 
 ByteAddressBuffer packed : register(t0);
@@ -104,11 +105,13 @@ void Project(uint3 dispatch : SV_DispatchThreadID) {
                 uint shade = min(Byte(lightingTables, Byte(packed, source + 1)), 31u);
                 color = Byte(lightingTables, 256u + shade * 256u + color);
             }
-            uint pixel = ((position >> 16) & 65280u) | ((position >> 8) & 255u);
+            uint2 xy = uint2((position >> 8) & 255u, position >> 24);
+            uint orderedColor = (order++ << 8) | color;
+            position += stepZ;
+            if ((flags & 4u) != 0 && any(xy - crop.xy >= crop.zw)) continue;
             // One packed atomic preserves the original last writer when columns
             // project over the same pixel. Zero is also a possible palette index.
-            InterlockedMax(projected[slot * 65536 + pixel], (order++ << 8) | color);
-            position += stepZ;
+            InterlockedMax(projected[slot * 65536 + xy.y * 256 + xy.x], orderedColor);
         }
         if (reverse && skip < zCount) position += SkipStep(skip);
         cursor = reverse ? cursor - runBytes : cursor + runBytes;
@@ -124,10 +127,59 @@ struct Constants {
     std::uint32_t origin, stepX, stepY, stepZ;
     std::int32_t startIndex, strideX, strideY;
     std::uint32_t flags;
+    std::uint32_t sourceX, sourceY, width, height;
 };
-static_assert(sizeof(Constants) == 64);
+static_assert(sizeof(Constants) == 80);
 
-bool IsValid(const VoxelProjectionInput& input)
+constexpr char composeShader[] = R"(
+struct Part {
+    uint4 crop;
+    uint4 dest;
+};
+cbuffer Composite : register(b0) {
+    Part parts[3];
+    uint4 bounds;
+    uint count, slot;
+    uint2 padding;
+    uint4 translation[16];
+};
+RWStructuredBuffer<uint> outputImage : register(u0);
+RWStructuredBuffer<uint> layers : register(u1);
+
+[numthreads(8, 8, 1)]
+void Compose(uint3 thread : SV_DispatchThreadID) {
+    if (any(thread.xy >= bounds.zw)) return;
+    uint2 pixel = bounds.xy + thread.xy;
+    uint latest = 0;
+    for (uint i = 0; i < count; ++i) {
+        Part part = parts[i];
+        uint2 local = pixel - part.dest.xy;
+        if (any(local >= part.crop.zw)) continue;
+        uint2 source = local + part.crop.xy;
+        uint at = i * 65536 + source.y * 256 + source.x;
+        uint index = layers[at] & 255u;
+        if (index) latest = index;
+        layers[at] = 0;
+    }
+    if (!latest) return;
+    uint word = translation[latest / 16][latest / 4 % 4];
+    outputImage[slot * 65536 + pixel.y * 256 + pixel.x] = (word >> ((latest % 4) * 8)) & 255u;
+}
+)";
+
+struct CompositeConstants {
+    struct Part {
+        unsigned sourceX, sourceY, width, height;
+        unsigned destX, destY, padding[2];
+    };
+    Part parts[Dx11VoxelRaster::MaxParts];
+    unsigned left, top, width, height;
+    unsigned count, slot, padding[2];
+    std::uint8_t translation[256];
+};
+static_assert(sizeof(CompositeConstants) == 384);
+
+bool IsValidLayer(const VoxelProjectionInput& input)
 {
     if (!input.xCount || input.xCount > 255 || !input.yCount || input.yCount > 255
         || !input.zCount || input.zCount > 255 || input.bytes.empty()
@@ -149,6 +201,22 @@ bool IsValid(const VoxelProjectionInput& input)
         && input.endTable <= input.bytes.size() && tableBytes <= input.bytes.size() - input.endTable;
 }
 
+bool IsValid(const VoxelProjectionInput& input)
+{
+    if (input.parts.empty()) return input.indexTranslation.empty() && IsValidLayer(input);
+    if (input.parts.size() > Dx11VoxelRaster::MaxParts || input.indexTranslation.size() != 256
+        || input.lighting || !input.bytes.empty() || !input.normalShades.empty() || !input.palette.empty()) return false;
+    const auto fits = [](unsigned x, unsigned y, unsigned width, unsigned height) {
+        return width && height && x < Dx11VoxelRaster::Width && y < Dx11VoxelRaster::Height
+            && width <= Dx11VoxelRaster::Width - x && height <= Dx11VoxelRaster::Height - y;
+    };
+    return std::ranges::all_of(input.parts, [&](const auto& part) {
+        return part.layer.parts.empty() && part.layer.indexTranslation.empty() && IsValidLayer(part.layer)
+            && fits(part.sourceX, part.sourceY, part.width, part.height)
+            && fits(part.destX, part.destY, part.width, part.height);
+    });
+}
+
 } // namespace
 
 
@@ -157,11 +225,10 @@ bool Is_Valid_Voxel_Projection(const VoxelProjectionInput& input)
     return IsValid(input);
 }
 
-void Replay_Voxel_Projection(const VoxelProjectionInput& input,
+static void Replay_Layer(const VoxelProjectionInput& input,
     std::span<std::uint8_t, Dx11VoxelRaster::Pixels> pixels)
 {
     std::ranges::fill(pixels, 0);
-    if (!IsValid(input)) return;
 
     const auto word = [&](unsigned offset) {
         // Column table offsets need not be four-byte aligned.
@@ -211,6 +278,32 @@ void Replay_Voxel_Projection(const VoxelProjectionInput& input,
     }
 }
 
+void Replay_Voxel_Projection(const VoxelProjectionInput& input,
+    std::span<std::uint8_t, Dx11VoxelRaster::Pixels> pixels)
+{
+    if (!IsValid(input)) {
+        std::ranges::fill(pixels, 0);
+        return;
+    }
+    if (input.parts.empty()) {
+        Replay_Layer(input, pixels);
+        return;
+    }
+
+    std::ranges::fill(pixels, 0);
+    std::array<std::uint8_t, Dx11VoxelRaster::Pixels> scratch;
+    for (const auto& part : input.parts) {
+        Replay_Layer(part.layer, scratch);
+        for (unsigned row = 0; row < part.height; ++row) {
+            const auto* source = scratch.data() + (part.sourceY + row) * Dx11VoxelRaster::Width + part.sourceX;
+            auto* dest = pixels.data() + (part.destY + row) * Dx11VoxelRaster::Width + part.destX;
+            for (unsigned x = 0; x < part.width; ++x) {
+                if (source[x]) dest[x] = input.indexTranslation[source[x]];
+            }
+        }
+    }
+}
+
 struct Dx11VoxelRaster::State {
     struct Model {
         ModelSample sample;
@@ -226,6 +319,9 @@ struct Dx11VoxelRaster::State {
     ComPtr<ID3D11ShaderResourceView> lightingView;
     ComPtr<ID3D11UnorderedAccessView> output;
     ComPtr<ID3D11ShaderResourceView> outputView;
+    ComPtr<ID3D11ComputeShader> composeKernel;
+    ComPtr<ID3D11Buffer> composeConstants;
+    ComPtr<ID3D11UnorderedAccessView> scratch;
     std::list<Model> models; // Most recently dispatched model first.
     std::array<std::uint8_t, lightingBytes> lightingData{};
     unsigned modelBytes = 0;
@@ -319,24 +415,25 @@ struct Dx11VoxelRaster::State {
     void UpdateLighting(ID3D11DeviceContext& context, const VoxelProjectionInput& input)
     {
         auto* palette = lightingData.data() + normalsSize;
-        if (lightingUploaded
-            && std::memcmp(lightingData.data(), input.normalShades.data(), normalsSize) == 0
-            && std::memcmp(palette, input.palette.data(), paletteSize) == 0) return;
-
-        std::memcpy(lightingData.data(), input.normalShades.data(), normalsSize);
-        std::memcpy(palette, input.palette.data(), paletteSize);
-        context.UpdateSubresource(lightingBuffer.Get(), 0, nullptr, lightingData.data(), 0, 0);
+        const bool normalsChanged = !lightingUploaded
+            || std::memcmp(lightingData.data(), input.normalShades.data(), normalsSize) != 0;
+        const bool paletteChanged = !lightingUploaded || std::memcmp(palette, input.palette.data(), paletteSize) != 0;
+        if (!normalsChanged && !paletteChanged) return;
+        if (normalsChanged) std::memcpy(lightingData.data(), input.normalShades.data(), normalsSize);
+        if (paletteChanged) std::memcpy(palette, input.palette.data(), paletteSize);
+        const D3D11_BOX changed{normalsChanged ? 0u : normalsSize, 0, 0, paletteChanged ? lightingBytes : normalsSize, 1, 1};
+        context.UpdateSubresource(lightingBuffer.Get(), 0, &changed, lightingData.data() + changed.left, 0, 0);
         lightingUploaded = true;
     }
 
-    bool MakeOutput(unsigned elements)
+    bool MakeProjectionBuffer(unsigned elements, ComPtr<ID3D11UnorderedAccessView>& target,
+        ComPtr<ID3D11ShaderResourceView>* targetView)
     {
-        if (elements <= outputCapacity) return true;
-
         D3D11_BUFFER_DESC desc{};
         desc.ByteWidth = elements * sizeof(unsigned);
         desc.Usage = D3D11_USAGE_DEFAULT;
-        desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+        desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+        if (targetView) desc.BindFlags |= D3D11_BIND_SHADER_RESOURCE;
         desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
         desc.StructureByteStride = sizeof(unsigned);
         ComPtr<ID3D11Buffer> buffer;
@@ -348,14 +445,118 @@ struct Dx11VoxelRaster::State {
         ComPtr<ID3D11UnorderedAccessView> uav;
         if (FAILED(device->CreateUnorderedAccessView(buffer.Get(), &uavDesc, uav.GetAddressOf()))) return false;
 
-        D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-        srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-        srvDesc.Buffer.NumElements = elements;
-        ComPtr<ID3D11ShaderResourceView> srv;
-        if (FAILED(device->CreateShaderResourceView(buffer.Get(), &srvDesc, srv.GetAddressOf()))) return false;
-        output = std::move(uav);
-        outputView = std::move(srv);
+        if (targetView) {
+            D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+            srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+            srvDesc.Buffer.NumElements = elements;
+            ComPtr<ID3D11ShaderResourceView> srv;
+            if (FAILED(device->CreateShaderResourceView(buffer.Get(), &srvDesc, srv.GetAddressOf()))) return false;
+            *targetView = std::move(srv);
+        }
+        target = std::move(uav);
+        return true;
+    }
+
+    bool MakeOutput(unsigned elements)
+    {
+        if (elements <= outputCapacity) return true;
+        if (!MakeProjectionBuffer(elements, output, &outputView)) return false;
         outputCapacity = elements;
+        return true;
+    }
+
+    bool MakeScratch()
+    {
+        if (scratch) return true;
+        ComPtr<ID3DBlob> bytecode;
+        ComPtr<ID3D11ComputeShader> kernel;
+        if (FAILED(D3DCompile(composeShader, sizeof(composeShader) - 1, "DX11 voxel composite", nullptr,
+                nullptr, "Compose", "cs_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, bytecode.GetAddressOf(), nullptr))
+            || FAILED(device->CreateComputeShader(bytecode->GetBufferPointer(), bytecode->GetBufferSize(),
+                nullptr, kernel.GetAddressOf()))) return false;
+
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth = sizeof(CompositeConstants);
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        ComPtr<ID3D11Buffer> params;
+        if (FAILED(device->CreateBuffer(&desc, nullptr, params.GetAddressOf()))
+            || !MakeProjectionBuffer(MaxParts * Pixels, scratch, nullptr)) return false;
+        composeKernel = std::move(kernel);
+        composeConstants = std::move(params);
+        return true;
+    }
+
+    bool ProjectLayer(ID3D11DeviceContext& context, const VoxelProjectionInput& input, unsigned slot,
+        const VoxelProjectionPart* part = nullptr)
+    {
+        auto* model = ModelView(input.bytes);
+        if (!model) return false;
+        if (input.lighting) UpdateLighting(context, input);
+        ID3D11ShaderResourceView* sources[] = {model, input.lighting ? lightingView.Get() : nullptr};
+        Constants params{input.xCount, input.yCount, input.zCount, static_cast<unsigned>(input.bytes.size()),
+            input.startTable, input.endTable, input.columnData, slot,
+            input.origin, input.stepX, input.stepY, input.stepZ,
+            input.startIndex, input.strideX, input.strideY,
+            static_cast<unsigned>(input.reverse) | (static_cast<unsigned>(input.lighting) << 1)};
+        if (part) {
+            params.flags |= 4u;
+            params.sourceX = part->sourceX;
+            params.sourceY = part->sourceY;
+            params.width = part->width;
+            params.height = part->height;
+        }
+        context.UpdateSubresource(constants.Get(), 0, nullptr, &params, 0, 0);
+        context.CSSetShaderResources(0, 2, sources);
+        context.Dispatch((input.xCount * input.yCount + 63u) / 64u, 1, 1);
+        ID3D11ShaderResourceView* noSources[2]{};
+        context.CSSetShaderResources(0, 2, noSources);
+        return true;
+    }
+
+    bool ProjectComposite(ID3D11DeviceContext& context, const VoxelProjectionInput& input, unsigned slot,
+        bool& scratchCleared)
+    {
+        if (!MakeScratch()) return false;
+        constexpr unsigned clear[4]{};
+        auto* scratchTarget = scratch.Get();
+        if (!scratchCleared) {
+            context.ClearUnorderedAccessViewUint(scratchTarget, clear);
+            scratchCleared = true;
+        }
+        context.CSSetUnorderedAccessViews(0, 1, &scratchTarget, nullptr);
+
+        CompositeConstants params{};
+        params.left = Width;
+        params.top = Height;
+        params.slot = slot;
+        unsigned right = 0;
+        unsigned bottom = 0;
+        for (const auto& part : input.parts) {
+            if (!ProjectLayer(context, part.layer, params.count, &part)) return false;
+            params.parts[params.count++] = {part.sourceX, part.sourceY, part.width, part.height, part.destX, part.destY};
+            params.left = (std::min)(params.left, part.destX);
+            params.top = (std::min)(params.top, part.destY);
+            right = (std::max)(right, part.destX + part.width);
+            bottom = (std::max)(bottom, part.destY + part.height);
+        }
+        params.width = right - params.left;
+        params.height = bottom - params.top;
+        std::memcpy(params.translation, input.indexTranslation.data(), sizeof(params.translation));
+
+        ID3D11UnorderedAccessView* targets[]{output.Get(), scratchTarget};
+        auto* composeParams = composeConstants.Get();
+        context.CSSetUnorderedAccessViews(0, 2, targets, nullptr);
+        context.CSSetShader(composeKernel.Get(), nullptr, 0);
+        context.UpdateSubresource(composeParams, 0, nullptr, &params, 0, 0);
+        context.CSSetConstantBuffers(0, 1, &composeParams);
+        context.Dispatch((params.width + 7) / 8, (params.height + 7) / 8, 1);
+        // Compose clears every projected pixel as it reads the scratch planes.
+        ID3D11UnorderedAccessView* noScratch{};
+        context.CSSetUnorderedAccessViews(1, 1, &noScratch, nullptr);
+        auto* layerParams = constants.Get();
+        context.CSSetConstantBuffers(0, 1, &layerParams);
+        context.CSSetShader(kernel.Get(), nullptr, 0);
         return true;
     }
 };
@@ -375,9 +576,15 @@ Dx11VoxelRaster::ResidencyStats Dx11VoxelRaster::Get_Residency_Stats() const
 ID3D11ShaderResourceView* Dx11VoxelRaster::Project(ID3D11Device& device,
     ID3D11DeviceContext& context, std::span<const VoxelProjectionInput> projections)
 {
+    unsigned layers = 0;
+    const auto valid = [&](const VoxelProjectionInput& input) {
+        if (!IsValid(input)) return false;
+        layers += input.parts.empty() ? 1u : static_cast<unsigned>(input.parts.size());
+        return layers <= MaxLayers;
+    };
     if (device.GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0
         || context.GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE || projections.empty()
-        || projections.size() > MaxLayers || !std::ranges::all_of(projections, IsValid)) return nullptr;
+        || projections.size() > MaxLayers || !std::ranges::all_of(projections, valid)) return nullptr;
 
     ComPtr<ID3D11Device> contextDevice;
     context.GetDevice(contextDevice.GetAddressOf());
@@ -400,21 +607,11 @@ ID3D11ShaderResourceView* Dx11VoxelRaster::Project(ID3D11Device& device,
     context.CSSetUnorderedAccessViews(0, 1, output, nullptr);
 
     unsigned slot = 0;
+    bool scratchCleared = false;
     for (const auto& input : projections) {
-        auto* model = state->ModelView(input.bytes);
-        if (!model) break;
-        if (input.lighting) state->UpdateLighting(context, input);
-        ID3D11ShaderResourceView* sources[] = {model, input.lighting ? state->lightingView.Get() : nullptr};
-        const Constants params{input.xCount, input.yCount, input.zCount, static_cast<unsigned>(input.bytes.size()),
-            input.startTable, input.endTable, input.columnData, slot,
-            input.origin, input.stepX, input.stepY, input.stepZ,
-            input.startIndex, input.strideX, input.strideY,
-            static_cast<unsigned>(input.reverse) | (static_cast<unsigned>(input.lighting) << 1)};
-        context.UpdateSubresource(state->constants.Get(), 0, nullptr, &params, 0, 0);
-        context.CSSetShaderResources(0, 2, sources);
-        context.Dispatch((input.xCount * input.yCount + 63u) / 64u, 1, 1);
-        ID3D11ShaderResourceView* noSources[2]{};
-        context.CSSetShaderResources(0, 2, noSources);
+        const bool projected = input.parts.empty()
+            ? state->ProjectLayer(context, input, slot) : state->ProjectComposite(context, input, slot, scratchCleared);
+        if (!projected) break;
         ++slot;
     }
     ID3D11UnorderedAccessView* noOutput = nullptr;

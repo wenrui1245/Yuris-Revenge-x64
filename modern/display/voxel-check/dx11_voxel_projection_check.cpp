@@ -430,6 +430,64 @@ bool CheckScene(ID3D11Device& device, ID3D11DeviceContext& context)
     return compare(voxelOnly, "VXL-only scene");
 }
 
+bool CheckVehicleParts(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    Fixture hull{1, 1, 6, false, false};
+    hull.input.origin = FixedXY(20 << 8, 70 << 8);
+    hull.input.stepZ = FixedXY(0x100, 0);
+    hull.AddColumn(0, {0, 6, 11, 0, 12, 0, 13, 0, 14, 0, 15, 0, 16, 0, 6});
+    Fixture turret{1, 1, 3, false, false};
+    turret.input.origin = FixedXY(18 << 8, 67 << 8);
+    turret.input.stepZ = FixedXY(0x100, 0);
+    turret.AddColumn(0, {0, 3, 21, 0, 0, 0, 22, 0, 3});
+    Fixture barrel{1, 1, 3, true, false};
+    barrel.input.origin = FixedXY(12 << 8, 66 << 8);
+    barrel.input.stepZ = FixedXY(0x100, 0);
+    barrel.AddColumn(0, {0, 3, 31, 0, 32, 0, 33, 0, 3});
+
+    std::array<std::uint8_t, 256> translation{};
+    for (unsigned i = 1; i < translation.size(); ++i) translation[i] = static_cast<std::uint8_t>(i + 80);
+    translation[21] = 0; // A nonzero texel mapped to zero still replaces the earlier part.
+    const YR::Display::VoxelProjectionPart hullPart{hull.View(), 20, 70, 6, 1, 129, 125};
+    const YR::Display::VoxelProjectionPart turretPart{turret.View(), 18, 67, 3, 1, 131, 125};
+    const YR::Display::VoxelProjectionPart barrelPart{barrel.View(), 13, 65, 2, 2, 133, 124};
+    const std::array rear{hullPart, barrelPart, turretPart};
+    const std::array front{hullPart, turretPart, barrelPart};
+    VoxelProjectionInput rearView{}, frontView{};
+    rearView.parts = rear;
+    rearView.indexTranslation = translation;
+    frontView.parts = front;
+    frontView.indexTranslation = translation;
+
+    Output rearExpected{}, frontExpected{};
+    constexpr auto start = 125 * Dx11VoxelRaster::Width + 129;
+    constexpr std::array<std::uint8_t, 6> rearRow{91, 92, 0, 94, 102, 111};
+    constexpr std::array<std::uint8_t, 6> frontRow{91, 92, 0, 94, 112, 111};
+    std::ranges::copy(rearRow, rearExpected.begin() + start);
+    std::ranges::copy(frontRow, frontExpected.begin() + start);
+    Output replay;
+    YR::Display::Replay_Voxel_Projection(rearView, replay);
+    if (rearExpected != replay) return false;
+    YR::Display::Replay_Voxel_Projection(frontView, replay);
+    if (frontExpected != replay) return false;
+
+    Dx11VoxelRaster raster;
+    const auto inputs = std::array{frontView, turret.View(), rearView, frontView};
+    const std::array expected{frontExpected, turret.Software(), rearExpected, frontExpected};
+    auto* texture = raster.Project(device, context, inputs);
+    if (!texture || !Compare(device, context, *texture, expected)) return false;
+    const std::array reversed{rearView, frontView};
+    const std::array reorderedExpected{rearExpected, frontExpected};
+    texture = raster.Project(device, context, reversed);
+    const auto alignedSize = [](const Fixture& part) { return (static_cast<unsigned>(part.data.size()) + 3u) & ~3u; };
+    const auto residentBytes = alignedSize(hull) + alignedSize(turret) + alignedSize(barrel);
+    std::array<VoxelProjectionInput, Dx11VoxelRaster::MaxLayers / front.size() + 1> overCapacity;
+    overCapacity.fill(frontView);
+    return texture && Compare(device, context, *texture, reorderedExpected)
+        && CheckResidencyStats(raster, 3, residentBytes, 3, residentBytes, "vehicle part reuse across groups and draws")
+        && !raster.Project(device, context, overCapacity);
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -451,9 +509,14 @@ int main(int argc, char** argv)
     if (!CheckModelCountLimit(*device.Get(), *context.Get())) return 1;
     if (!CheckModelByteLimit(*device.Get(), *context.Get())) return 1;
     if (!CheckScene(*device.Get(), *context.Get())) return 1;
+    if (!CheckVehicleParts(*device.Get(), *context.Get())) {
+        std::fputs("Vehicle part composition failed\n", stderr);
+        return 1;
+    }
     std::puts("LRU model replacement matched projected pixels at both the entry and byte limits");
     std::printf("%s VXL compute matched x64 production raster across 4 layers and atlas clearing\n",
         hardware ? "Hardware D3D11" : "WARP D3D11");
     std::puts("Mixed SHP and VXL composition and VXL-only composition matched expected color and depth");
+    std::puts("Vehicle part order, crop, index translation, residency and replay matched");
     return 0;
 }

@@ -43,6 +43,7 @@ enum class SceneRasterMode : unsigned {
     MidpointEllipse = 0x301, // One clipped quadrant block. Relative center in baseZ/shadeOffset.
     ParametricLine = 0x300, // Ordinary XSurface lines share the integer slope and dash representation.
     MaskedLine = 21, // RGB565 line gated by zero/nonzero scene alpha, no Z test or write.
+    Wave = 0x400, // Ordered scene samples, read-only depth.
 };
 
 constexpr bool Is_Blend(SceneRasterMode mode)

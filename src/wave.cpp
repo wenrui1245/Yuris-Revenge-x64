@@ -38,6 +38,9 @@
 #include "warhead.h"
 #include "weapon.h"
 #include "zbuffer.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_scene_effects.h"
+#endif
 
 // SYNTHETIC: GAMEMD 0x0075E740 SYMBOL
 // _$E2
@@ -571,6 +574,39 @@ void WaveClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 {
 	if (Scen->Special.IsFogOfWar && Map.Is_Fogged(StartCoord) && Map.Is_Fogged(EndCoord)) return;
 
+#if defined(YR_X64_DX11)
+	if (unsigned(Type) <= 3 && unsigned(Direction) < FACING_COUNT) {
+		const bool laser = Type == WAVE_LASER || Type == WAVE_BIG_LASER;
+		const bool magnetic = Type == 3;
+		static constexpr int stepX[] = {0, 1, 1, 1, 0, -1, -1, -1};
+		static constexpr int stepY[] = {-1, -1, 0, 1, 1, 1, 0, -1};
+		YR::Display::WaveParameters wave{point.X, point.Y, stepX[Direction], stepY[Direction],
+			{laser ? 64 : 0, 0, laser ? 96 : 0},
+			{magnetic ? 128 : 0, Type == WAVE_SONIC ? 256 : 0, magnetic ? 1024 : laser ? 0 : 256},
+			laser ? LaserEC : -1};
+		if (FiringWeapon && FiringWeapon->Effects.CustomWave()) {
+			const auto& fx = FiringWeapon->Effects;
+			const auto house = Source && Source->House ? Source->House->LaserColor : RGBClass();
+			const int owner[] = {house.Get_Red(), house.Get_Green(), house.Get_Blue()};
+			// Resolve the three independent channel coefficients once, before
+			// deferring. No queued command retains a house or weapon pointer.
+			for (int c = 0; c < 3; ++c) {
+				if (fx.HouseWave) wave.add[c] = owner[c];
+				else if (fx.HasWaveColor) wave.add[c] = fx.WaveColor[c];
+				if (fx.HasWaveIntensity) wave.scale[c] = fx.WaveIntensity[c];
+				else if (fx.HasWaveColor) wave.scale[c] = 0;
+			}
+		}
+		std::span<const short> phase;
+		if (!laser) {
+			phase = magnetic ? std::span<const short>(SineTable2) : std::span<const short>(SineTable);
+			if (unsigned(WaveEC) >= phase.size()) return;
+			phase = phase.subspan(WaveEC);
+		}
+		if (YR::Display::Try_Queue_Wave(*LogicalSurface, cliprect, TacticalRect, WaveShape,
+			WaveStartMiddle, Tactical::Z_Lepton_To_Pixel(StartCoord.Z), Type, wave, phase)) return;
+	}
+#endif
 	switch (Type) {
 		case WAVE_SONIC:
 			((WaveClass *)this)->Draw_Sonic(point, cliprect);

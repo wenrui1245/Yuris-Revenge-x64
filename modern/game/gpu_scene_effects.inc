@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Included inside YR::Display by gpu_sprite_batch.cpp.
+
+static bool Can_Queue_Effect(const Surface& dest)
+{
+    return batch.frameActive && Sprites_Enabled() && !batch.capturing && !batch.capturingTerrain &&
+        &dest == CompositeSurface && DepthBuffer && AlphaBuffer && dest.Bytes_Per_Pixel() == 2 &&
+        DSurface::RedLeft == 3 && DSurface::RedRight == 11 && DSurface::GreenLeft == 2 &&
+        DSurface::GreenRight == 5 && DSurface::BlueLeft == 3 && DSurface::BlueRight == 0;
+}
+
+bool Try_Queue_Wave(Surface& dest, const Rect& clip, const Rect& tactical,
+    const PolygonShapeStruct& shape, const Point2D& start, int z, unsigned kind,
+    WaveParameters params, std::span<const short> phase)
+{
+    if (!Can_Queue_Effect(dest) || !shape.Vertices || shape.Count < 3 || shape.Count > 6 ||
+        tactical.Y != DepthBuffer->Get_Bounds().Y) return false;
+    const bool laser = params.strength >= 0;
+    const int dx = params.originX - start.X;
+    const int dy = params.originY - start.Y + tactical.Y;
+    // One visit to the 4/6 existing vertices bounds both polygon edge chains.
+    // Scanline descriptors replace any per-pixel CPU work or per-wave heap
+    // allocation for up to 512 rows. A reversed chain has the same total rise.
+    int rise = 0, left = shape.Vertices[0].X, right = left;
+    int previous = shape.Vertices[shape.Count - 1].Y;
+    for (int i = 0; i < shape.Count; ++i) {
+        const auto& v = shape.Vertices[i];
+        left = (std::min)(left, v.X);
+        right = (std::max)(right, v.X);
+        rise += (std::max)(0, v.Y - previous);
+        previous = v.Y;
+    }
+    if (!rise) return true;
+    Point2D local[512];
+    std::unique_ptr<Point2D[]> large;
+    if (rise > 512) {
+        large.reset(new (std::nothrow) Point2D[rise]);
+        if (!large) return false;
+    }
+    PolygonRasterStruct spans;
+    spans.Points = large ? large.get() : local;
+    Rasterize_Polygon(shape, spans);
+    if (spans.Count <= 0) return true;
+
+    const int first = dy + spans.BaseY;
+    const int last = (std::min)(first + spans.Count - 1, clip.Y + clip.Height);
+    const int stride = DepthBuffer->Get_Buffer_Width();
+    const int width = (std::min)(dest.Get_Width(), stride);
+    const int bottom = (std::min)(dest.Get_Height(), tactical.Y + DepthBuffer->Get_Buffer_Height());
+    if (first >= bottom || last < tactical.Y || last < first) return true;
+    const int startRow = (std::max)(first, tactical.Y);
+    const auto firstZ = DepthBuffer->Get_Buffer_Offset({0, startRow - tactical.Y});
+    if (!firstZ) return false;
+    const bool wrapped = firstZ + sizeof(unsigned short) *
+        (dest.Get_Width() + stride * (last - startRow + 1)) >= DepthBuffer->Get_Buffer_End();
+    const int margin = wrapped ? 2 : laser ? 0 : 3;
+    const int endMargin = margin ? margin : 1;
+    left = (std::max)({left + dx, clip.X + margin, 0});
+    right = (std::min)({right + dx, clip.X + clip.Width - endMargin, width - 1});
+    const int top = (std::max)(startRow, clip.Y + margin);
+    const int end = (std::min)({last, clip.Y + clip.Height - endMargin, bottom - 1});
+    if (left > right || top > end) return true;
+
+    // Include all sampled neighbors in copy/materialization dependency checks.
+    const int reach = laser ? 0 : kind == 3 ? 2 : 3;
+    const int mx = params.dx * reach, my = params.dy * reach;
+    const bool spill = left + mx < 0 || right + mx >= width;
+    const int x = spill ? 0 : left + (std::min)(0, mx);
+    const int y = (std::max)(tactical.Y, top + (std::min)(0, my) - int(spill && mx < 0));
+    const int w = spill ? width : right + (std::max)(0, mx) + 1 - x;
+    const int h = (std::min)(bottom, end + (std::max)(0, my) + 1 + int(spill && mx > 0)) - y;
+    auto* depth = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset({x, y - tactical.Y}));
+    if (!depth || !dest.Can_Lock(x, y)) return false;
+    params.originX -= x;
+    params.originY -= y;
+    BatchAppend append;
+    try {
+        const unsigned offset = Store_Bytes(&params, sizeof(params));
+        if (!laser) {
+            const auto count = (std::min)(phase.size(), std::size_t(WaveRadii));
+            Store_Bytes(phase.data(), unsigned(sizeof(short) * count));
+            // Never read beyond the legacy sine table at the largest radii.
+            if (count < WaveRadii) batch.bytes.resize((offset + sizeof(params) + WaveRadii * 2 + 3) / 4);
+        }
+        const SpriteRasterCommand command{x, y, w, h, append.firstRow, offset, unsigned(spill),
+            static_cast<unsigned short>(DepthBuffer->Get_Scroll_Delta(z) - y - 2), kind, SceneRasterMode::Wave, 0};
+        batch.rows.resize(append.firstRow + h);
+        // Only the clipped scanlines carry spans. Padding is sample-only.
+        for (int row = top; row <= end; ++row) {
+            const auto& span = spans.Points[row - first];
+            const int a = (std::max)(left, span.X + dx);
+            const int b = (std::min)(right, span.Y + dx);
+            if (b < a) continue;
+            auto& data = batch.rows[append.firstRow + row - y];
+            data.firstColumn = a - x;
+            data.pixelCount = b - a + 1;
+        }
+        batch.pending.push_back({command, &dest, nullptr, 0, depth, stride, nullptr, 0});
+        append.committed = true;
+        return true;
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+}

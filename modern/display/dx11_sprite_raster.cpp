@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dx11_sprite_raster.h"
 #include "dx11_effect_line.h"
+#include "dx11_scene_effects.h"
+#include "dx11_scene_effect_shader.h"
 #include "../terrain/dx11_tile_shader.h"
 
 #include <string>
@@ -225,11 +227,19 @@ bool Composite(Command command, uint offset, uint index, int z, uint warpIndex) 
     return true;
 }
 
+static const uint WaveMode = 1024u;
+bool IsSceneEffect(uint mode) { return mode == WaveMode; }
+uint CaptureEffect(Command cmd, uint2 pos);
+
 [numthreads(8, 8, 1)]
 void CaptureWarp(uint3 thread : SV_DispatchThreadID) {
     const Command command = commands[commandBegin];
     const uint columns = uint(command.width);
     if (thread.x >= columns || thread.y >= uint(command.height)) return;
+    if (IsSceneEffect(command.mode)) {
+        warpSnapshot[thread.y * columns + thread.x] = CaptureEffect(command, thread.xy);
+        return;
+    }
     uint distance = rows[command.firstRow + thread.y].firstColumn;
     uint offset = (uint(command.y) + thread.y) * width + uint(command.x) + thread.x + distance;
     warpSnapshot[thread.y * columns + thread.x] = sceneForWarp[offset];
@@ -270,6 +280,11 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
         uint end = min(x + uint(command.width), lastX);
         if (row >= uint(command.height) || x >= lastX || end <= firstX) continue;
 
+        if (IsSceneEffect(command.mode)) {
+            for (uint col = max(firstX, x); col < end; ++col)
+                colorDepth[scanline + col] = warpSamples[row * uint(command.width) + col - x];
+            continue;
+        }
         const bool depthLine = command.mode == DepthGlowLineMode || command.mode == DepthShadedLineMode;
         if (command.mode == MaskedLineMode || command.mode == ParametricLineMode ||
             command.mode == MidpointEllipseMode || depthLine) {
@@ -409,6 +424,7 @@ struct BatchConstants {
 
 static_assert(sizeof(unsigned) == 4 && sizeof(int) == 4);
 static_assert(sizeof(SpriteRasterCommand) == 56);
+static_assert(static_cast<unsigned>(SceneRasterMode::Wave) == 1024);
 static_assert(static_cast<unsigned>(SceneRasterMode::LitSprite) == 0);
 static_assert(static_cast<unsigned>(SceneRasterMode::ShadowSprite) == 1);
 static_assert(static_cast<unsigned>(SceneRasterMode::Terrain) == 2);
@@ -811,7 +827,7 @@ bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& b
             passes->push_back({i, trailingCoverage, range});
             trailingCoverage = empty;
         }
-        if (Is_Warp(command.mode)) {
+        if (Is_Warp(command.mode) || Is_Scene_Effect(command.mode)) {
             passes->push_back({i, trailingCoverage});
             trailingCoverage = empty;
             continue;
@@ -862,8 +878,13 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
             || static_cast<unsigned>(command.x) >= input.width
             || static_cast<unsigned>(command.y) >= input.height
             || static_cast<unsigned>(command.width) > input.width - command.x
-            || static_cast<unsigned>(command.height) > input.height - command.y
-            || command.firstRow >= input.rows.size()
+            || static_cast<unsigned>(command.height) > input.height - command.y) return false;
+        if (Is_Scene_Effect(command.mode)) {
+            if (!Valid_Scene_Effect(input, command)) return false;
+            warpPixels = (std::max)(warpPixels, static_cast<unsigned>(command.width * command.height));
+            continue;
+        }
+        if (command.firstRow >= input.rows.size()
             || (command.mode != SceneRasterMode::Solid && !line && !ellipse && !depthLine &&
                 static_cast<unsigned>(command.height) > input.rows.size() - command.firstRow)
             || (!line && !ellipse && !depthLine && command.mode > SceneRasterMode::MaskedLine) || command.depthWrite > 1) return false;
@@ -971,6 +992,7 @@ bool CreateSpriteShader(ID3D11Device& device, const char* entry, ID3D11ComputeSh
     try {
         source = TerrainPixelHlsl;
         source += SpriteShader;
+        source += SceneEffectShader;
     } catch (const std::bad_alloc&) {
         return false;
     }

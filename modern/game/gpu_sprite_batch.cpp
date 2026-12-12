@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "game/gpu_sprite_batch.h"
+#include "game/gpu_scene_effects.h"
+#include "polygon.h"
 #include "game/gpu_shroud.h"
 
 #include "display/dx11_sprite_raster.h"
@@ -751,6 +753,18 @@ void Replay(const PendingDraw& pending)
         Shroud_Read(Bounds(command));
     }
     auto* copy = pending.copy;
+    if (Is_Scene_Effect(command.mode)) {
+        const SpriteLockScope suppress(pending.dest, copy);
+        auto* dest = static_cast<unsigned short*>(pending.dest->Lock({command.x, command.y}));
+        if (!dest) return;
+        auto* other = copy ? static_cast<unsigned short*>(copy->Lock({pending.copyX, pending.copyY})) : nullptr;
+        Replay_Scene_Effect(command, batch.rows, batch.bytes, dest, pending.dest->Stride() / 2,
+            [&](int x, int y) { return *Blit_Wrap_Z_Buffer(Depth_Row(pending.depth, pending.depthStride, y) + x); },
+            other, other ? copy->Stride() / 2 : 0);
+        if (other) copy->Unlock();
+        pending.dest->Unlock();
+        return;
+    }
     if (Is_Integer_Primitive(command.mode)) {
         Replay_Pending_Line(pending);
         return;
@@ -837,6 +851,11 @@ void Replay_Published(unsigned short* pixels, int pitch, const char* reason = "e
     published.shroud.Replay(published.alpha, published.width);
     auto* bytes = reinterpret_cast<unsigned char*>(published.bytes.data());
     for (const auto& command : published.commands) {
+        if (Is_Scene_Effect(command.mode)) {
+            Replay_Scene_Effect(command, published.rows, published.bytes, pixels + command.y * pitch + command.x,
+                pitch, [&](int x, int y) { return published.depth[(command.y + y) * published.width + command.x + x]; });
+            continue;
+        }
         if (Is_Depth_Line(command.mode)) {
             const auto offset = command.y * published.width + command.x;
             Replay_Depth_Line(command, published.rows[command.firstRow], pixels + command.y * pitch + command.x, pitch,
@@ -1172,6 +1191,8 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         }
         // Queued effect lines require a verified direct mapping for all accessed planes.
         if (Is_Depth_Line(command.mode)) continue;
+        // Scene effects read the mapped depth without owning or modifying alpha.
+        if (Is_Scene_Effect(command.mode)) continue;
         // Masked lines use the mapped scene alpha directly and never own a Z span.
         if (Is_Color_Mask(command.mode) || Is_Integer_Primitive(command.mode)) continue;
         const bool inside = Contains(mapped, Bounds(command));
@@ -2183,6 +2204,8 @@ bool Try_Queue_Glyph(Surface& dest, int x, int y, int width, int height,
     }
     return true;
 }
+
+#include "game/gpu_scene_effects.inc"
 
 bool Try_Queue_Spark(Surface& dest, int x, int y, int z, int red, int green, int blue)
 {

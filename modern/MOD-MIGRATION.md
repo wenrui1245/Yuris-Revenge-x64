@@ -39,6 +39,32 @@ AllowBypassBuildLimit=no,no,yes
 
 完整条目与人工复测建议见[模组逻辑修正核对表](ARES-MOD-FIXES.md)。
 
+## 按类型设置建造时间
+
+在单位或建筑节内填写。缺省值随当前规则或地图的全局设置变化。显式零值会保留，负值按未设置处理。
+
+| 标签 | 默认值及作用 |
+| --- | --- |
+| `BuildTime.Speed` | `[General] BuildSpeed`，生产每 1000 资金所需的分钟数。显式设置后围墙不再叠乘 `WallBuildSpeedCoefficient`。 |
+| `BuildTime.Cost` | 本类型 `Cost`，仅影响时间计算，实际购买与退款金额保持原规则。 |
+| `BuildTime.LowPowerPenalty` | `[General] LowPowerPenaltyModifier`，乘以缺电比例后从 1 扣除。 |
+| `BuildTime.MinLowPower` | `[General] MinLowPowerProductionSpeed`，缺电时的最低生产速率。 |
+| `BuildTime.MaxLowPower` | `[General] MaxLowPowerProductionSpeed`，缺电时的最高生产速率。 |
+| `BuildTime.MultipleFactory` | `[General] MultipleFactory`，每增加一家同类工厂乘一次，零表示不加速。船厂和战车工厂分别计算。 |
+
+例如价格 1500 的单位使用以下设置时，基础建造时间为 1 分钟，扣款仍按 1500 计算。最终耗时还受国家倍率、`BuildTimeMultiplier`、供电、工厂数量和原有生产阶段最小间隔影响。
+
+```ini
+[MYUNIT]
+Cost=1500
+BuildTime.Speed=1
+BuildTime.Cost=1000
+BuildTime.LowPowerPenalty=0.5
+BuildTime.MinLowPower=0.5
+BuildTime.MaxLowPower=0.9
+BuildTime.MultipleFactory=0.75
+```
+
 ## 存档
 
-本批修改涉及工厂关联、波、光照和侧边栏等持久化数据。x64 存档布局更新为 `0x6400000C`。请重新开局。游戏只加载格式和布局版本均与当前程序一致的存档，旧档不做转换。
+本批修改涉及按类型设置的建造时间等持久化数据。x64 存档布局更新为 `0x6400000D`。请重新开局。游戏只加载格式和布局版本均与当前程序一致的存档，旧档不做转换。

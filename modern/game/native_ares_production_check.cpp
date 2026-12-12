@@ -476,6 +476,55 @@ void HijackerAudit(HouseClass& owner, HouseTypeClass& country)
 }
 }
 
+static void BuildTiming(RulesClass &rules, HouseClass &owner)
+{
+    VehicleOrder type("BTTANK");
+    CCINIClass ini;
+    ini.Put_Int(type.Name(), "Cost", 1000);
+    rules.BuildSpeedBias = 1;
+    rules.MultipleFactory = 0.5f;
+    rules.LowPowerPenaltyModifier = 1;
+    rules.MinLowPowerProductionSpeed = 0.25f;
+    rules.MaxLowPowerProductionSpeed = 0.75f;
+    owner.Power = owner.Drain = 100;
+    owner.UnitFactories = 1;
+    owner.NumShipyards = 4;
+    Check(type.TechnoTypeClass::Read_INI(ini) && type.Time_To_Build() == TICKS_PER_MINUTE,
+        "unconfigured timing uses real cost and global build speed");
+    Product product(type, owner, RTTI_UNIT);
+    Check(product.Time_To_Build() == TICKS_PER_MINUTE, "shipyards never accelerate land units");
+    ini.Put_Int(type.Name(), "BuildTime.Cost", 500);
+    ini.Put_String(type.Name(), "BuildTime.Speed", "2.0");
+    ini.Put_String(type.Name(), "BuildTime.MultipleFactory", "0.75");
+    ini.Put_String(type.Name(), "BuildTime.LowPowerPenalty", "0.5");
+    ini.Put_String(type.Name(), "BuildTime.MinLowPower", "0.625");
+    ini.Put_String(type.Name(), "BuildTime.MaxLowPower", "0.875");
+    Check(type.TechnoTypeClass::Read_INI(ini) && type.Cost == 1000 && type.Time_To_Build() == TICKS_PER_MINUTE,
+        "per-type build speed and nominal cost do not change the purchase price");
+    owner.Power = 0;
+    Check(product.Time_To_Build() == int(TICKS_PER_MINUTE / 0.625), "low power uses local minimum speed");
+    owner.Power = 50;
+    Check(product.Time_To_Build() == int(TICKS_PER_MINUTE / 0.75), "local penalty scales missing power");
+    owner.Power = 99;
+    Check(product.Time_To_Build() == int(TICKS_PER_MINUTE / 0.875), "local maximum applies only below full power");
+    owner.Power = 100;
+    owner.UnitFactories = 3;
+    Check(product.Time_To_Build() == int(int(TICKS_PER_MINUTE * 0.75) * 0.75),
+        "multiple factories truncate once per extra factory");
+    CCINIClass layer;
+    layer.Put_Int(type.Name(), "BuildTime.Cost", 0);
+    Check(type.TechnoTypeClass::Read_INI(layer) && product.Time_To_Build() == 0 && type.BuildTime.Speed == 2,
+        "explicit zero and absent overrides survive a second rules layer");
+    BuildingTypeClass wall("BTWALL");
+    wall.IsWall = true;
+    wall.Cost = 1000;
+    rules.WallBuildSpeedCoefficient = 0.5f;
+    owner.BuildingFactories = 1;
+    Check(wall.Build_Time_For(owner) == TICKS_PER_MINUTE / 2, "walls inherit the global coefficient");
+    wall.BuildTime.Speed = 1;
+    Check(wall.Build_Time_For(owner) == TICKS_PER_MINUTE, "explicit wall speed is final");
+}
+
 static void PreviewChanges()
 {
     MapPreviewClass preview;
@@ -659,6 +708,7 @@ int main()
     CounterReads();
     PreviewChanges();
     SidebarChanges(owner, country);
+    BuildTiming(rules, owner);
     std::printf("production failures=%d\n", failures);
     return failures ? 1 : 0;
 }

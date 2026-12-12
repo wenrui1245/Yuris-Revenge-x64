@@ -2497,12 +2497,16 @@ int SidebarClass::StripClass::SelectClass::Action(
 									&& tech->Who_Can_Build_Me(
 										true, false, false,
 										PlayerPtr)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+									int time = tech->Build_Time_For(*PlayerPtr);
+#else
 									int time = tech->Time_To_Build();
 									if (tech->Fetch_RTTI() == RTTI_BUILDINGTYPE
 										&& ((BuildingTypeClass const *)tech)->IsWall) {
 										time = time
 											* Rule->WallBuildSpeedCoefficient;
 									}
+#endif
 									int least = ahead + 15;
 									if (time <= least) {
 										time = least;

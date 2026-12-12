@@ -856,6 +856,9 @@ TechnoClass::~TechnoClass(void)
 // FUNCTION: GAMEMD 0x006F47A0
 int TechnoClass::Time_To_Build(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Techno_Type_Class()->Build_Time_For(*House);
+#else
 	int val = Class_Of()->Time_To_Build();
 	val = val * House->FUN_0050C0A0(Techno_Type_Class());
 	val = val * Techno_Type_Class()->BuildTimeMultiplier;
@@ -892,6 +895,7 @@ int TechnoClass::Time_To_Build(void) const
 		return(val * Rule->WallBuildSpeedCoefficient);
 	}
 	return(val);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006F4960

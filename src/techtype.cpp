@@ -182,6 +182,9 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	NavalTargeting(0),
 	LandTargeting(0),
 	BuildTimeMultiplier(1.0f),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	BuildTime{-1, -1, -1, -1, -1, -1},
+#endif
 	MindControlRingOffset(140),
 	Cost(0),
 	Soylent(0),
@@ -508,10 +511,56 @@ int TechnoTypeClass::Get_Ownable(void) const
 	return(Ownable);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static int Production_Ticks(double value)
+{
+	if (!(value > 0)) return 0;
+	return value >= INT_MAX ? INT_MAX : static_cast<int>(value);
+}
+
+int TechnoTypeClass::Build_Time_For(HouseClass const &owner) const
+{
+	const auto &settings = BuildTime;
+	int ticks = Production_Ticks(Time_To_Build() * owner.FUN_0050C0A0(this));
+	ticks = Production_Ticks(ticks * BuildTimeMultiplier);
+	const double power = owner.Power_Fraction();
+	if (power < 1.0) {
+		const double penalty = settings.LowPowerPenalty >= 0 ? settings.LowPowerPenalty : Rule->LowPowerPenaltyModifier;
+		const double low = settings.MinLowPower >= 0 ? settings.MinLowPower : Rule->MinLowPowerProductionSpeed;
+		const double high = settings.MaxLowPower >= 0 ? settings.MaxLowPower : Rule->MaxLowPowerProductionSpeed;
+		double rate = 1.0 - (1.0 - power) * penalty;
+		if (rate < low) rate = low;
+		if (rate > high) rate = high;
+		ticks = Production_Ticks(ticks / (rate >= 0.01 ? rate : 0.01));
+	}
+
+	const double factor = settings.MultipleFactory >= 0 ? settings.MultipleFactory : Rule->MultipleFactory;
+	const auto kind = Fetch_RTTI();
+	if (factor > 0 && factor != 1 && ticks) {
+		// Ares truncates after each factory. A single power would round differently.
+		int count = owner.FUN_00500910(kind, kind == RTTI_UNITTYPE && Naval);
+		while (count > 1) {
+			const int next = Production_Ticks(ticks * factor);
+			if (next == ticks) break;
+			ticks = next;
+			--count;
+		}
+	}
+	if (kind == RTTI_BUILDINGTYPE && settings.Speed < 0 && static_cast<BuildingTypeClass const *>(this)->IsWall)
+		ticks = Production_Ticks(ticks * Rule->WallBuildSpeedCoefficient);
+	return ticks;
+}
+#endif
 // FUNCTION: GAMEMD 0x00711EE0
 int TechnoTypeClass::Time_To_Build(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int price = BuildTime.Cost >= 0 ? BuildTime.Cost : Cost;
+	const double speed = BuildTime.Speed >= 0 ? BuildTime.Speed : Rule->BuildSpeedBias;
+	return Production_Ticks(price * speed * (TICKS_PER_MINUTE / 1000.));
+#else
 	return(Cost * Rule->BuildSpeedBias * (TICKS_PER_MINUTE / 1000.));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00711F00
@@ -827,6 +876,14 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		LeadershipRating = ini.Get_Int(IniName, "LeadershipRating", LeadershipRating);
 		MindControlRingOffset = ini.Get_Int(IniName, "MindControlRingOffset", MindControlRingOffset);
 		BuildTimeMultiplier = ini.Get_Float(IniName, "BuildTimeMultiplier", BuildTimeMultiplier);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		BuildTime.Speed = ini.Get_Float(IniName, "BuildTime.Speed", BuildTime.Speed);
+		BuildTime.Cost = ini.Get_Int(IniName, "BuildTime.Cost", BuildTime.Cost);
+		BuildTime.LowPowerPenalty = ini.Get_Float(IniName, "BuildTime.LowPowerPenalty", BuildTime.LowPowerPenalty);
+		BuildTime.MinLowPower = ini.Get_Float(IniName, "BuildTime.MinLowPower", BuildTime.MinLowPower);
+		BuildTime.MaxLowPower = ini.Get_Float(IniName, "BuildTime.MaxLowPower", BuildTime.MaxLowPower);
+		BuildTime.MultipleFactory = ini.Get_Float(IniName, "BuildTime.MultipleFactory", BuildTime.MultipleFactory);
+#endif
 		RevealToAll = ini.Get_Bool(IniName, "RevealToAll", RevealToAll);
 		Drainable = ini.Get_Bool(IniName, "Drainable", Drainable);
 		OpenTopped = ini.Get_Bool(IniName, "OpenTopped", OpenTopped);
@@ -1382,6 +1439,14 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(MaxPassengers);
 	crc(SightRange);
 	crc(Cost);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(BuildTime.Speed);
+	crc(BuildTime.Cost);
+	crc(BuildTime.LowPowerPenalty);
+	crc(BuildTime.MinLowPower);
+	crc(BuildTime.MaxLowPower);
+	crc(BuildTime.MultipleFactory);
+#endif
 	crc(Soylent);
 	crc(Level);
 	crc(Prerequisite.Count());

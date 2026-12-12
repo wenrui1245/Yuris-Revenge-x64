@@ -212,6 +212,14 @@ class TechnoTypeClass : public ObjectTypeClass
 		int NavalTargeting;
 		int LandTargeting;
 		float BuildTimeMultiplier;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Negative values inherit the current global or the real type cost.
+		struct ProductionTiming {
+			double Speed, LowPowerPenalty, MinLowPower, MaxLowPower, MultipleFactory;
+			int Cost;
+		} BuildTime;
+		int Build_Time_For(HouseClass const &owner) const;
+#endif
 		int MindControlRingOffset;
 
 		int Cost;

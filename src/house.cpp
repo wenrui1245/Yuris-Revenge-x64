@@ -2156,7 +2156,12 @@ ProdFailType HouseClass::Begin_Production(RTTIType type, int id, bool naval, boo
 			fptr->Start(onhold);
 
 			if (!wassuspended && Session.Type != GAME_NORMAL && IsHuman) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const int duration = fptr->Object->Time_To_Build();
+				int steps = duration > 0 ? ((int)(Session.DesiredFrameRate * Session.MaxAhead / 60) * 54) / duration : 53;
+#else
 				int steps = ((int)(Session.DesiredFrameRate * Session.MaxAhead / 60) * 54) / fptr->Object->Techno_Type_Class()->Time_To_Build();
+#endif
 				if (steps >= 53) {
 					steps = 53;
 				}

@@ -4,6 +4,7 @@
 #include "ccfile.h"
 #include "draw.h"
 #include "game/menu_shapes.h"
+#include "game/menu_transition.h"
 #include "game/menu_blit.h"
 #include "game/gpu_page_art.h"
 #include "display/dx11_page_panels.h"
@@ -26,7 +27,8 @@ extern SHPStruct *DAT_00B0FAF8, *DAT_00B0FA74, *DAT_00B0FA38, *DAT_00B0FAE8, *DA
 extern SHPStruct *DAT_00B0FB50, *DAT_00B0FA04;
 extern SHPStruct *DAT_00B0FB34, *DAT_00B0F9DC, *DAT_00B0FB00, *DAT_00B0FB30;
 void __fastcall FUN_0072E920(Surface*, const Rect*);
-extern Rect* DAT_00B0FC14;
+extern Rect *DAT_00B0FC14, *DAT_00B0FC18;
+extern SHPStruct* DAT_00B0FAC0;
 void __fastcall FUN_0072D300(int);
 void FUN_0072D350();
 ConvertClass* FUN_0072D450();
@@ -86,6 +88,190 @@ struct TrackColors : DSurface {
         OwnerDraw::Initialize();
     }
 };
+
+void TestMenuTransitions(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRenderer& frame,
+    SIZE size, HWND dialog, HWND control)
+{
+    Dx11MenuLayer layer;
+    const auto item = reinterpret_cast<HWND>(702);
+    const int count = DAT_00B0FA20;
+    Check(count >= 4 && count <= MenuTransition::MaxRows, "transition row count");
+    const Rect row = *DAT_00B0FC10, main = *DAT_00B0FC1C;
+    const Rect window(0, 0, size.cx, size.cy);
+    auto* shell = FUN_0072E280();
+    auto* button = OwnerDraw::GetSmallButtonAnimConvert();
+    auto* campaign = FUN_0072D450();
+    std::unique_ptr<DSurface> expected(DSurface::Create_Memory_Surface(size.cx, size.cy));
+    std::unique_ptr<DSurface> alternate(DSurface::Create_Memory_Surface(size.cx, size.cy));
+    std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(size.cx, size.cy));
+    Check(expected && alternate && visible, "transition surfaces");
+    const auto upload = [&] {
+        const auto* pixels = visible->Lock();
+        Check(pixels && SUCCEEDED(frame.Upload(device, context, {pixels, unsigned(size.cx), unsigned(size.cy),
+            unsigned(visible->Stride())})) && visible->Unlock(), "transition base");
+    };
+    const RECT caption{row.X - 8, row.Y + 7, row.X + 18, row.Y + 17};
+    MenuPaint label;
+    label.Fill(caption, 0xABCD);
+    const RECT clear[2]{};
+    const RECT popup[2]{{row.X, row.Y + 1, row.X + 41, row.Y + 22}, {7, 8, 59, 47}};
+    unsigned original = 0, handoff = 0, shown = 0, peak = 0;
+    for (bool reverse : {false, true}) {
+        // Title only, co-op with an overlapping exit, shifted last row
+        // without exit, campaign, plain settings and an exit-only rail.
+        for (int mode = 0; mode < 6; ++mode) {
+            const bool rail = mode == 1 || mode == 2 || mode == 5;
+            const bool title = mode < 3, screen = mode == 3, exitButton = mode == 1 || mode == 5 || screen;
+            const int active = mode == 0 ? 1 : mode >= 4 ? 0 : 3;
+            const int exitY = DAT_00B0FC28->Y - row.Height;
+            const Rect strip = title ? Rect(DAT_00B0FC18->X, DAT_00B0FC18->Y, DAT_00B0FC18->Width,
+                row.Y + row.Height * count) : Rect(row.X, row.Y, row.Width, row.Height * count);
+            const MenuTransition::Layout layout{
+                {OwnerDraw::SmallButtonAnimShape, button}, {DAT_00B0F9DC, shell},
+                {DAT_00B0FAF8, shell}, {DAT_00B0FAC0, shell}, {DAT_00B0FB00, campaign}, {DAT_00B0FB34, campaign},
+                row, *DAT_00B0FC14, *DAT_00B0FC20, *DAT_00B0FC18, main, exitY, size.cx >= 800 ? 80 : 0,
+                rail, title, screen};
+            int order[MenuTransition::MaxRows + 3]{};
+            for (int i = 0; i < count; ++i) order[i] = i + 1;
+            const int last = exitButton ? count : active;
+            const int first = !reverse ? 0 : active ? 2 : exitButton ? count + 1 : 0;
+            const int end = !reverse && last ? last + 5 : count + 9;
+            order[count + 1] = !reverse && last ? last - 1 : count + 3;
+            MenuTransition slide;
+            slide.Build(layout, strip, count, active, exitButton, reverse, order, end);
+            Check(!slide.paint.failed, "build indexed transition");
+            peak = (std::max)(peak, unsigned(slide.paint.bytes.size()));
+            Check(visible->Fill(BaseColor) && alternate->Fill(0x5761) && expected->Fill(0x5761),
+                "different outgoing and incoming dialogs");
+            const auto copy = [&] {
+                return Copy_Menu_Frame(*visible, *alternate, true, strip, strip,
+                    screen ? &main : nullptr, screen ? &main : nullptr).edges != UINT64_MAX;
+            };
+            const auto reference = [&](int step) {
+                const auto draw = [&](SHPStruct* image, ConvertClass* colors, int index, Point2D at) {
+                    Draw_Shape(*expected, *colors, reinterpret_cast<const ShapeSet*>(image), index, at, window, SHAPE_WIN_REL);
+                    ++original;
+                };
+                if (rail && !reverse && step >= 6) draw(DAT_00B0F9DC, shell, 6, DAT_00B0FC14->Top_Left());
+                if (title) {
+                    const int phase = step - order[count + 1];
+                    if (phase < 0 || phase >= 6) {
+                        draw(DAT_00B0FAF8, shell, phase < 0 ? !reverse : reverse, DAT_00B0FC18->Top_Left());
+                    } else {
+                        draw(DAT_00B0FAF8, shell, 1, DAT_00B0FC20->Top_Left());
+                        draw(DAT_00B0FAC0, shell, reverse ? 5 - phase : phase, DAT_00B0FC18->Top_Left());
+                    }
+                }
+                if (rail && (step < 6 || reverse)) {
+                    draw(DAT_00B0F9DC, shell, step >= 6 ? 0 : reverse ? 6 - step : step + 1, DAT_00B0FC14->Top_Left());
+                }
+                for (int i = 0; i < count; ++i) {
+                    const bool quit = exitButton && i == count - 1;
+                    const bool empty = i >= active && !quit;
+                    const int phase = step - i - 1;
+                    const int start = empty ? 0 : 1;
+                    const int index = phase < 0 ? (reverse ? 10 : start) : phase >= 6 ? (reverse ? start : 10)
+                        : (empty ? (reverse ? 16 : 11) : (reverse ? 10 : 5)) + phase * (reverse ? -1 : 1);
+                    draw(OwnerDraw::SmallButtonAnimShape, button, index,
+                        {row.X, quit ? exitY : row.Y + (i + int(rail)) * row.Height});
+                }
+                if (screen) {
+                    auto at = main.Top_Left();
+                    if (size.cx >= 800 && (step < 6 || reverse)) at.X += 80;
+                    draw(step >= 6 && !reverse ? DAT_00B0FB34 : DAT_00B0FB00, campaign,
+                        step >= 6 ? 0 : reverse ? 5 - step : step, at);
+                }
+            };
+            Check(layer.Set_Paint(context, dialog, control, label), "crossing caption before transition");
+            const auto submit = [&](const MenuPaint& list) {
+                return layer.Set_Paint(context, dialog, item, list, MenuPlane::Transition);
+            };
+            if (screen) {
+                auto missing = layout;
+                missing.screen.shape = nullptr;
+                MenuTransition bad;
+                bad.Build(missing, strip, count, active, exitButton, reverse, order, end);
+                Check(bad.paint.failed && !submit(bad.Step(first, true)) && layer.Has_Items(),
+                    "missing transition retains existing controls");
+                int attempted = 0;
+                const int next = slide.Play(first, end, submit, [] { return true; }, [&](int) {
+                    if (++attempted == 2) layer = {};
+                });
+                Check(next == first + 2 && !layer.Has_Items() && !submit(slide.Step(next, false)),
+                    "lost slide stops before the next presentation");
+                Check(layer.Set_Paint(context, dialog, control, label), "restore caption after loss");
+                Check(slide.Play(first, end, submit, [] { return false; }, [](int) {
+                    Check(false, "present without seed");
+                }) == first && layer.Remove(item), "failed seed does not advance playback");
+                MenuPaint invalid;
+                invalid.transitionCount = unsigned(slide.paint.quads.size()) + 1;
+                Check(submit(slide.Step(first, true)) && !submit(invalid) && layer.Remove(item),
+                    "reject out-of-range prefix");
+            }
+            int step = 0, uploads = 0;
+            const auto next = slide.Play(first, end, [&](const MenuPaint& list) {
+                if (!list.bytes.empty()) ++uploads;
+                return submit(list);
+            }, [&] {
+                if (!copy()) return false;
+                upload();
+                return true;
+            }, [&](int current) {
+                while (step <= current) reference(step++);
+                Check(!layer.Has_Backdrop(dialog), "strip is not a full backdrop");
+                const auto* ref = static_cast<const std::uint16_t*>(expected->Lock());
+                const auto* seed = static_cast<const std::uint16_t*>(visible->Lock());
+                const int pitch = expected->Stride() / 2, pitchBase = visible->Stride() / 2;
+                const auto& cover = current % 3 == 1 ? popup : clear;
+                const bool stripOnly = reverse && mode == 4;
+                MenuStripOnly scope(stripOnly ? dialog : nullptr);
+                ComparePixels(device, context, frame, layer, size, current % 2 ? SIZE{971, 683} : size,
+                    dialog, cover, MenuPaintDrawn, [&](POINT p) -> std::uint16_t {
+                        if (Contains(cover[0], p) || Contains(cover[1], p)) return seed[p.y * pitchBase + p.x];
+                        if (!stripOnly && Contains(caption, p)) return 0xABCD;
+                        if (Contains(Menu_Rect(strip), p) || (screen && Contains(Menu_Rect(main), p)))
+                            return ref[p.y * pitch + p.x];
+                        return BaseColor;
+                    }, MenuPlane::Tooltip);
+                expected->Unlock();
+                visible->Unlock();
+                ++shown;
+            });
+            Check(next == end && step == end && uploads == 1, "one upload for the complete slide");
+            Check(layer.Remove(item) && layer.Has_Items() && !submit(slide.Step(first, false)), "retire slide only");
+            Check(!MenuStripOnly::current, "restore settings visibility");
+            if (mode == 4 && reverse) {
+                ComparePixels(device, context, frame, layer, size, size, dialog, clear, MenuPaintDrawn,
+                    [&](POINT p) -> std::uint16_t {
+                        if (Contains(caption, p)) return 0xABCD;
+                        return Contains(Menu_Rect(strip), p) ? 0x5761 : BaseColor;
+                    });
+            }
+            handoff += slide.Finish(*alternate);
+            Check(copy(), "transition handoff");
+            const auto* ref = static_cast<const std::uint16_t*>(expected->Lock());
+            const auto* alt = static_cast<const std::uint16_t*>(alternate->Lock());
+            const auto* result = static_cast<const std::uint16_t*>(visible->Lock());
+            for (int y = 0; y < size.cy; ++y) {
+                const auto* line = ref + y * expected->Stride() / 2;
+                Check(!std::memcmp(line, alt + y * alternate->Stride() / 2, 2 * size.cx), "whole alternate handoff");
+                for (int x = 0; x < size.cx; ++x) {
+                    const bool copied = Contains(Menu_Rect(strip), {x,y}) || (screen && Contains(Menu_Rect(main), {x,y}));
+                    Check(result[y * visible->Stride() / 2 + x] == (copied ? line[x] : BaseColor), "visible handoff");
+                }
+            }
+            expected->Unlock();
+            alternate->Unlock();
+            visible->Unlock();
+            Check(layer.Remove(control) && !layer.Has_Items(), "release transition caption");
+        }
+    }
+    Check(handoff < original, "fewer software shape draws");
+    Check(visible->Fill(BaseColor), "restore base");
+    upload();
+    std::printf("PASS independent slides %ldx%ld, %u frames, Draw_Shape %u -> %u, peak indexed bytes %u\n",
+        size.cx, size.cy, shown, original, handoff, peak);
+}
 
 void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRenderer& frame,
     HWND settings, HWND volume, const std::string& dir)
@@ -650,6 +836,7 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
         Check(layer.Remove(settings) && !layer.Has_Backdrop(settings), "release campaign backdrop");
         std::printf("PASS campaign backdrop, moving and final animation frames and removal at %ld x %ld\n",
             size.cx, size.cy);
+        TestMenuTransitions(device, context, frame, size, settings, volume);
         FUN_0072D350();
         std::printf("PASS co-op campaign backdrop and rails at %ld x %ld\n", size.cx, size.cy);
         // The software animation fallback copies only a strip and an optional

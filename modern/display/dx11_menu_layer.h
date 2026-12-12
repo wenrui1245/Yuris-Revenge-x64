@@ -27,7 +27,9 @@ public:
     unsigned Draw_Backdrop(ID3D11DeviceContext& context, HWND dialog, SIZE client, SIZE logical,
         const RECT (&occlusion)[2]) const
     {
-        if (!Has_Backdrop(dialog)) return 0;
+        // A transient strip sits above the shell and below movies, panels
+        // and controls. It must never suppress the dialog's normal blits.
+        if (owner != dialog || (!paint.Has_Backdrop() && !paint.Has_Transition())) return 0;
         const RECT viewport = WindowPresentation::Fit_Viewport(client, logical);
         if (IsRectEmpty(&viewport)) return 0;
         return paint.Draw(context, logical, viewport, occlusion, true);
@@ -38,7 +40,7 @@ public:
     {
         if (!dialog || !window || list.failed || (plane == MenuPlane::Backdrop && dialog != window)) return false;
         if (dialog == owner) return paint.Set(context, window, list, plane);
-        if (list.quads.empty()) return true;
+        if (list.quads.empty()) return plane != MenuPlane::Transition;
         // Commit an owner change only after its first upload succeeds.
         // The old owner can remain visible if setup of a modal dialog fails.
         if (!paint.Replace(context, window, list, plane)) return false;
@@ -204,7 +206,7 @@ public:
     unsigned Draw(ID3D11DeviceContext& context, HWND dialog, SIZE client, SIZE logical,
         const RECT (&occlusion)[2]) const
     {
-        if (!Has_Items() || owner != dialog) return 0;
+        if (!Has_Items() || owner != dialog || (paint.Has_Transition() && MenuStripOnly::current == dialog)) return 0;
         const RECT viewport = WindowPresentation::Fit_Viewport(client, logical);
         if (IsRectEmpty(&viewport)) return 0;
         if (!visible) return paint.Draw(context, logical, viewport, occlusion);

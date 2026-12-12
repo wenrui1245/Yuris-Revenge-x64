@@ -8,7 +8,16 @@
 
 namespace YR::Display {
 
-enum class MenuPlane : unsigned { Control, Drop, Tooltip, Backdrop };
+enum class MenuPlane : unsigned { Control, Drop, Tooltip, Backdrop, Transition };
+
+// Settings controls are already uploaded when the right strip opens, but
+// must stay hidden until the parent copies the rest of the page.
+struct MenuStripOnly {
+    static inline thread_local HWND current{};
+    HWND previous = current;
+    explicit MenuStripOnly(HWND dialog) { current = dialog; }
+    ~MenuStripOnly() { current = previous; }
+};
 
 // One ordered list per WM_PAINT. Rectangles are half-open in logical pixels.
 // Keep FNT rows packed, including any padding. No font or surface pointers
@@ -26,6 +35,9 @@ struct MenuPaint {
     bool failed = false;
     RECT dim{};
     int alpha = -1;
+    // Submit the complete slide once. Subsequent steps carry only the
+    // length of the ordered prefix, including any hidden lead-in frames.
+    unsigned transitionCount{};
 
     void Reset() noexcept
     {
@@ -34,6 +46,7 @@ struct MenuPaint {
         failed = false;
         dim = {};
         alpha = -1;
+        transitionCount = 0;
     }
 
     void Fill(RECT rect, unsigned color)

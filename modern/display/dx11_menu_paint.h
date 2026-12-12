@@ -15,7 +15,7 @@ class Dx11MenuPaint {
     struct Batch {
         Ptr<ID3D11Buffer> data;
         Ptr<ID3D11ShaderResourceView> view;
-        unsigned capacity{}, count{};
+        unsigned capacity{}, count{}, uploaded{};
         Batch *prev{}, *next{};
         MenuPlane plane{};
     };
@@ -29,7 +29,7 @@ class Dx11MenuPaint {
     static_assert(sizeof(Geometry) == 64);
 
     std::unordered_map<HWND, Batch> batches;
-    Chain controls[4]{};
+    Chain controls[5]{};
     Ptr<ID3D11VertexShader> vertex;
     Ptr<ID3D11PixelShader> pixel;
     Ptr<ID3D11Buffer> geometry;
@@ -72,6 +72,7 @@ public:
 
     bool Empty() const noexcept { return batches.empty(); }
     bool Has_Backdrop() const noexcept { return controls[3].head != nullptr; }
+    bool Has_Transition() const noexcept { return controls[4].head != nullptr; }
     bool Replace(ID3D11DeviceContext& context, HWND window, const MenuPaint& paint, MenuPlane plane)
     {
         // A dialog change keeps the same device. Share its compiled shaders
@@ -87,7 +88,7 @@ public:
     void Clear() noexcept
     {
         batches.clear();
-        controls[0] = controls[1] = controls[2] = controls[3] = {};
+        controls[0] = controls[1] = controls[2] = controls[3] = controls[4] = {};
     }
 
     bool Remove(HWND window) noexcept
@@ -101,9 +102,23 @@ public:
 
     bool Set(ID3D11DeviceContext& context, HWND window, const MenuPaint& paint, MenuPlane plane)
     {
-        if (!window || paint.failed || unsigned(plane) > 3 || paint.alpha < -1 || paint.alpha > 255
+        if (!window || paint.failed || unsigned(plane) > unsigned(MenuPlane::Transition)
+            || paint.alpha < -1 || paint.alpha > 255
             || paint.quads.size() > MenuPaint::MaxQuads
             || paint.bytes.size() > MenuPaint::MaxBytes) return false;
+        if (plane == MenuPlane::Transition) {
+            if (!paint.transitionCount) return false;
+            if (paint.quads.empty()) {
+                // Loss of the batch (including device recreation) must
+                // trigger software recovery, never a successful empty draw.
+                auto it = batches.find(window);
+                if (it == batches.end() || it->second.plane != plane
+                    || paint.transitionCount > it->second.uploaded) return false;
+                it->second.count = paint.transitionCount;
+                return true;
+            }
+            if (paint.transitionCount > paint.quads.size()) return false;
+        }
         if (paint.quads.empty()) {
             Remove(window);
             return true;
@@ -144,7 +159,8 @@ public:
         else Unlink(it->second);
         auto& batch = it->second;
         if (&upload == &fresh) batch = std::move(fresh);
-        batch.count = UINT(paint.quads.size());
+        batch.uploaded = UINT(paint.quads.size());
+        batch.count = plane == MenuPlane::Transition ? paint.transitionCount : batch.uploaded;
         batch.plane = plane;
         auto& chain = controls[unsigned(plane)];
         batch.prev = chain.tail;
@@ -158,7 +174,8 @@ public:
     unsigned Draw(ID3D11DeviceContext& context, SIZE logical, RECT viewport, const RECT (&cover)[2],
         bool backdrop = false) const
     {
-        if (backdrop ? !Has_Backdrop() : (!controls[0].head && !controls[1].head && !controls[2].head)) return 0;
+        if (backdrop ? (!Has_Backdrop() && !Has_Transition())
+            : (!controls[0].head && !controls[1].head && !controls[2].head)) return 0;
         Ptr<ID3D11VertexShader> restore;
         context.VSGetShader(restore.GetAddressOf(), nullptr, nullptr);
         context.VSSetShader(vertex.Get(), nullptr, 0);
@@ -180,8 +197,10 @@ public:
                 context.DrawInstanced(6, b->count, 0, 0);
             }
         };
-        if (backdrop) draw(3);
-        else {
+        if (backdrop) {
+            draw(3);
+            draw(4);
+        } else {
             draw(0);
             draw(1);
             draw(2);
@@ -193,7 +212,7 @@ public:
         context.VSSetConstantBuffers(0, 1, &noBuffer);
         context.PSSetConstantBuffers(0, 1, &noBuffer);
         context.VSSetShader(restore.Get(), nullptr, 0);
-        return backdrop ? MenuBackdropDrawn : MenuPaintDrawn;
+        return backdrop && Has_Backdrop() ? MenuBackdropDrawn : MenuPaintDrawn;
     }
 
 private:

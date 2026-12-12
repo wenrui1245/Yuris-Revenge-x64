@@ -20,6 +20,7 @@
 #include "shapeset.h"
 #if defined(YR_X64_DX11)
 #include "game/menu_shapes.h"
+#include "game/menu_transition.h"
 #include "game/menu_blit.h"
 #endif
 
@@ -3194,6 +3195,17 @@ extern Rect *DAT_00B0FC28;
 extern int DAT_007F5BE4;
 #if defined(YR_X64_DX11)
 bool __fastcall Is_Web_Browser_Visible(void);
+static bool Is_Pause_Slider_Dialog(int id);
+
+static bool Opening_Settings_Strip(HWND dialog, int id)
+{
+	if ((id == IDD_OPT_MAIN || id == IDD_SOUND_OPTIONS_DIALOG_LITE || Is_Pause_Slider_Dialog(id))
+		&& !IsWindowEnabled(dialog)) {
+		const auto *data = Find_Data(dialog);
+		return data && data->animState == 2 && !data->HasFadeAnimation;
+	}
+	return false;
+}
 #endif
 // A piece's slide phase at a step: -1 before it starts, -2 once its six frames are done.
 static inline int Slide_Phase(int delta)
@@ -3323,6 +3335,58 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 		&& static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()
 		&& WS_Top_Window() == dialog && IsWindowVisible(dialog) && !Is_Web_Browser_Visible();
 	int replayUntil = -1;
+	if (record && record->DialogID != IDD_MAIN_MENU && record->LayoutBand == 1
+		&& YR::Display::Game_Menu_Enabled() && GameInFocus && !ScenarioActive && !Session.FUN_0069BBE0()
+		&& VisibleSurface && static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()
+		&& VisibleSurface->Get_Rect() == window && AlternateSurface->Bytes_Per_Pixel() == 2
+		&& ODRComponentMask == 0xf800 && ODGComponentMask == 0x07e0 && ODBComponentMask == 0x001f
+		&& !YR::Display::Menu_Backdrop_Ready(dialog) && WS_Top_Window() == dialog
+		&& IsWindowVisible(dialog) && !Is_Web_Browser_Visible()) {
+		// Independent pages start with their own freshly painted AlternateSurface.
+		// The previous dialog remains visible outside the two animation rectangles.
+		const int begin = reverse ? first_visible_step : 0;
+		const int end = !reverse && last_visible_step >= 0 ? last_visible_step + 1 : steps;
+		const bool stripOnly = Opening_Settings_Strip(dialog, WS_Top_Window_ID());
+		YR::Display::MenuTransition transition;
+		const YR::Display::MenuTransition::Layout layout{
+			{OwnerDraw::SmallButtonAnimShape, button_convert}, {DAT_00B0F9DC, drawer},
+			{DAT_00B0FAF8, drawer}, {DAT_00B0FAC0, drawer},
+			{DAT_00B0FB00, main_screen_convert}, {DAT_00B0FB34, main_screen_convert},
+			button_row, button_panel, top_background, top_panel, main_screen,
+			any ? DAT_00B0FC28->Y - button_row.Height : 0, VideoModeWidth >= DAT_007F5BE4 ? 0x50 : 0,
+			animate_buttons, animate_top_panel, animate_main_screen};
+		const auto copy = [&] {
+			return YR::Display::Copy_Menu_Frame(*VisibleSurface, *AlternateSurface, true,
+				to, from, animate_main_screen ? &main_destination : nullptr, animate_main_screen ? &main_source : nullptr);
+		};
+		int next = begin;
+		try {
+			transition.Build(layout, from, count, buttons, any, reverse, order, end);
+			next = transition.Play(begin, end,
+				[&](const YR::Display::MenuPaint &list) {
+					return YR::Display::Set_Menu_Paint(dialog, slideItem, list, YR::Display::MenuPlane::Transition);
+				},
+				[&] { return copy().edges != YR::Display::FrameDamage::Full().edges; },
+				[&](int) {
+					{
+						YR::Display::MenuStripOnly scope(stripOnly ? dialog : nullptr);
+						static_cast<DSurface *>(VisibleSurface)->Present_Window_Frame();
+					}
+					Audio_Update();
+					Sleep(30);
+				});
+		} catch (const std::bad_alloc &) {
+		}
+		YR::Display::Remove_Game_Menu_Item(slideItem);
+		if (next == end && begin < end) {
+			transition.Finish(*AlternateSurface);
+			copy();
+			steps = 0;
+		} else {
+			// Rebuild transparent history without presenting completed steps.
+			replayUntil = next;
+		}
+	}
 	if (gpuSlide && !YR::Display::Menu_Backdrop_Ready(dialog)) {
 		// Previously presented pixels can belong to the outgoing menu. Only
 		// the original strip under the moving rows is needed for index zero.
@@ -5950,11 +6014,7 @@ HWND YR::Display::Active_Game_Menu(RECT (&occlusion)[2]) noexcept
 	// The first child paints precede the opening slide. Only the right
 	// panel is presented until DefaultHandler copies the settings page.
 	// During the closing slide the settings background is already visible.
-	if ((id == IDD_OPT_MAIN || id == IDD_SOUND_OPTIONS_DIALOG_LITE || Is_Pause_Slider_Dialog(id))
-		&& !IsWindowEnabled(dialog)) {
-		const auto *data = Find_Data(dialog);
-		if (data && data->animState == 2 && !data->HasFadeAnimation) return nullptr;
-	}
+	if (Opening_Settings_Strip(dialog, id) && MenuStripOnly::current != dialog) return nullptr;
 	if (OwnerDraw::ComboDropActiveDropHwnd) {
 		Get_Display_Rect(OwnerDraw::ComboDropActiveDropHwnd, &occlusion[0]);
 		const auto *drop = Find_Data(OwnerDraw::ComboDropActiveDropHwnd);
@@ -10895,7 +10955,7 @@ static bool Try_Menu_Backdrop(HWND window, const OwnerDraw::WinData &data, const
 		|| !static_cast<DSurface *>(VisibleSurface)->Uses_Window_Presentation()
 		|| !FUN_0072E260() || window != WS_Top_Window() || !IsWindowVisible(window) || Is_Web_Browser_Visible()
 		|| area.X || area.Y || area.Width != VideoModeWidth || area.Height != VideoModeHeight) return false;
-	// The first paint supplies the base for the software opening slide.
+	// The first paint supplies the base for the opening slide.
 	// Wait for its final invalidation and relinquish the layer before closing.
 	if (result && ((data.HasOpenAnimation && data.animState < 2)
 		|| data.HasFadeAnimation || !IsWindowEnabled(window))) return false;

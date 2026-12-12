@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // check_surface_write.ps1 -Fixture menu_scene_check. No game or visible window.
 #define INCLUDE_COM
+#include "../game_display.cpp"
+#include "../dx11_frame_renderer.h"
 #include "always.h"
 #include "geometry.h"
 #include "globals.h"
@@ -150,6 +152,78 @@ bool Check_Pause(ID3D11Device& device, ID3D11DeviceContext& context)
     return true;
 }
 
+bool Check_Pause_Refresh(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    DSurface menu(Width, Height);
+    AlternateSurface = &menu;
+    Pixels expected;
+    CHECK(menu.Fill(0xf800) && Publish_World(device, context, expected));
+    CHECK(!pixelBorrows.Exposed(VisibleSurface));
+    Dx11FrameRenderer renderer;
+    CHECK(SUCCEEDED(renderer.Initialize(device)));
+    ComPtr<ID3D11Texture2D> output, staging;
+    ComPtr<ID3D11RenderTargetView> view;
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = Width;
+    desc.Height = Height;
+    desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    CHECK(SUCCEEDED(device.CreateTexture2D(&desc, nullptr, &output)));
+    CHECK(SUCCEEDED(device.CreateRenderTargetView(output.Get(), nullptr, &view)));
+    desc.BindFlags = 0;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    CHECK(SUCCEEDED(device.CreateTexture2D(&desc, nullptr, &staging)));
+    auto& visible = *static_cast<DSurface*>(VisibleSurface);
+    const auto redraw = [&](const Rect& rect, FrameDamage pending, unsigned pixels) {
+        Copy_Menu_Frame(visible, menu, false, rect, rect);
+        const auto damage = baseDirty.Take();
+        const SpriteLockScope inspect(&visible);
+        const auto* raw = visible.Lock();
+        CHECK(raw && !std::memcmp(raw, expected.data(), sizeof(expected)));
+        unsigned uploaded{};
+        const Rect unchanged(0, 0, 0, 0);
+        CHECK(renderer.Upload(device, context, {raw, Width, Height, std::size_t(visible.Stride())},
+            damage, &uploaded) == S_OK && visible.Unlock_Region(&unchanged));
+        CHECK(uploaded == pixels && damage.edges == pending.edges && damage.second == pending.second);
+        CHECK(renderer.Draw(context, *view.Get(), Width, Height));
+        context.CopyResource(staging.Get(), output.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        CHECK(SUCCEEDED(context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+        bool matches = true;
+        for (int y = 0; y < Height; ++y) {
+            const auto* row = reinterpret_cast<const unsigned*>(
+                static_cast<const unsigned char*>(mapped.pData) + y * mapped.RowPitch);
+            for (int x = 0; x < Width; ++x)
+                matches &= row[x] == (expected[y * Width + x] == 0xf800 ? 0xffff0000u : 0xff00ff00u);
+        }
+        context.Unmap(staging.Get(), 0);
+        return matches;
+    };
+    expected.fill(0xf800);
+    baseDirty.Take();
+    CHECK(redraw(Area, FrameDamage::Full(), Width * Height));
+    CHECK(redraw(Area, FrameDamage::Unchanged_Copy(), 0));
+    CHECK(redraw({-1, -2, Width + 3, Height + 4}, FrameDamage::Unchanged_Copy(), 0));
+    CHECK(menu.Put_Pixel({Width - 1, Height - 1}, 0x07e0));
+    expected.back() = 0x07e0;
+    CHECK(redraw(Area, FrameDamage::Region({Width - 1, Height - 1, Width, Height}), 1));
+    // Prior damage must survive an unchanged re-paint.
+    Request_Game_Present({3, 4, 9, 6});
+    CHECK(redraw(Area, FrameDamage::Region({3, 4, 9, 6}), 12));
+    CHECK(menu.Lock() && redraw(Area, FrameDamage::Full(), Width * Height) && menu.Unlock());
+    // Both CPU buffers can agree after an unannounced write, while the GPU
+    // still contains the old pixel. An escaped primary needs the full upload.
+    auto* alias = static_cast<unsigned short*>(visible.Lock());
+    CHECK(alias && visible.Unlock());
+    baseDirty.Take();
+    alias[0] = expected.front() = 0x07e0;
+    CHECK(menu.Put_Pixel({0, 0}, 0x07e0) && redraw(Area, FrameDamage::Full(), Width * Height));
+    AlternateSurface = nullptr;
+    return true;
+}
+
 bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
 {
     DSurface world(Width, Height), visible(Width, Height);
@@ -162,7 +236,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     VisibleSurface = &visible;
     visible.Set_As_Window_Surface();
     Options.IsSidebarOnRight = true;
-    const bool ok = Check_Exit(device, context) && Check_Pause(device, context);
+    const bool ok = Check_Pause_Refresh(device, context) && Check_Exit(device, context) && Check_Pause(device, context);
     Clear_Batch();
     VisibleSurface = CompositeSurface = nullptr;
     DepthBuffer = nullptr;

@@ -24,6 +24,7 @@
 #include "xsurface.h"
 #include "bsurface.h"
 #include "dsurface.h"
+#include "game/menu_blit.h"
 #include "game/gpu_effect_line.h"
 #include "game/gpu_gradient_line.h"
 #include "_surface.h"
@@ -3536,9 +3537,9 @@ bool Lock_Menu_Frame_Surface(const Surface& surface)
     return surface.Lock() != nullptr;
 }
 
-bool Try_Replace_Menu_Backdrop(Surface& target, const Surface& source, const Rect& area)
+bool Try_Replace_Menu_Backdrop(Surface& target, const Surface& source, const Rect& area, FrameDamage* pauseDamage)
 {
-    if (batch.frameActive || published.surface != &target || &target != VisibleSurface ||
+    if (batch.frameActive || (!pauseDamage && published.surface != &target) || &target != VisibleSurface ||
         (&source != HiddenSurface && &source != AlternateSurface) || &target == &source ||
         !Requires_Access(&target) || !Requires_Access(&source) ||
         typeid(target) != typeid(DSurface) || typeid(source) != typeid(DSurface) ||
@@ -3556,8 +3557,18 @@ bool Try_Replace_Menu_Backdrop(Surface& target, const Surface& source, const Rec
     // The primary and menu page are independent packed RGB565 allocations.
     // A reader must see either the intact scene or the complete new page.
     const SpritePresentScope guard(&target);
-    if (!guard || published.surface != &target || published.commands.empty() ||
-        target.Is_Locked() || source.Is_Locked() || !target.Can_Lock() || !source.Can_Lock()) return false;
+    if (!guard || target.Is_Locked() || source.Is_Locked() || !target.Can_Lock() || !source.Can_Lock()) return false;
+    if (pauseDamage && !published.surface && !sidebarCopy.target && &source == AlternateSurface &&
+        !pixelBorrows.Exposed(&target)) {
+        // After the first pause page replaces the battlefield, repeated
+        // owner draws can compare the actual primary during the required
+        // copy. An escaped pointer could make both CPU pages agree while
+        // the GPU still holds an old value. Keep the full blit in that case.
+        *pauseDamage = Copy_Menu_Base(static_cast<DSurface&>(target), source, screen, screen);
+        Request_Menu_Present(*pauseDamage);
+        return true;
+    }
+    if (published.surface != &target || published.commands.empty()) return false;
     Resolve_Unbounded_Access(&source);
     const SpriteLockScope suppress(&target, &source);
     const auto* in = source.Lock();

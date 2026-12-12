@@ -85,7 +85,8 @@ inline FrameDamage Copy_Menu_Base(DSurface& target, const Surface& source, Rect 
 }
 
 bool Lock_Menu_Frame_Surface(const Surface& surface);
-bool Try_Replace_Menu_Backdrop(Surface& target, const Surface& source, const Rect& area);
+bool Try_Replace_Menu_Backdrop(Surface& target, const Surface& source, const Rect& area,
+    FrameDamage* pauseDamage = nullptr);
 
 // Only these one or two opaque copies write the visible surface between the
 // outer locks. Nested Bit_Blit unlocks cannot report their individual damage.
@@ -96,8 +97,10 @@ inline FrameDamage Copy_Menu_Frame(Surface& target, const Surface& source, bool 
     // The pause dialog publishes its entire alternate page on the first
     // paint. Only that opaque replacement can skip reading the old scene.
     // Partial controls and two-piece animations still need the other pixels.
-    if (!frontEnd && !panelTo && !panelFrom && to == from &&
-        Try_Replace_Menu_Backdrop(target, source, to)) return FrameDamage::Full();
+    if (!frontEnd && !panelTo && !panelFrom && to == from) {
+        auto damage = FrameDamage::Full();
+        if (Try_Replace_Menu_Backdrop(target, source, to, &damage)) return damage;
+    }
     auto* visible = frontEnd ? dynamic_cast<DSurface*>(&target) : nullptr;
     const bool bounded = visible && &target != &source && !target.Is_Locked()
         && !target.Is_Direct_Draw() && !source.Is_Direct_Draw()

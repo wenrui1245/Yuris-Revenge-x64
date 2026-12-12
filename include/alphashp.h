@@ -44,6 +44,9 @@ class AlphaShapeClass : public AbstractClass
 		SHPStruct const * ImageData;
 
 		bool IsToDelete;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int LightFrame = -1;
+#endif
 
 	private:
 

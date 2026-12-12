@@ -93,6 +93,8 @@ int CheckWaveGame(Device& owner)
             }
             if (published.commands.size() != 1 || published.commands.front().mode != SceneRasterMode::Wave ||
                 published.depth != base.depth) return Fail("wave game", "lost command or Z");
+            if (!published.alpha.empty() || published.shroud.Source())
+                return Fail("wave game", "neutral alpha unexpectedly materialized");
             auto input = base.Native({});
             input.commands = published.commands;
             input.rows = published.rows;
@@ -101,10 +103,10 @@ int CheckWaveGame(Device& owner)
             input.planes.depth = published.depth;
             input.planes.alpha = published.alpha;
             const auto bytes = base.PlaneBytes();
-            if (CheckRender(raster, owner, reference, input, {bytes, bytes, bytes}, "WaveClass vs CPU")) return 1;
+            if (CheckRender(raster, owner, reference, input, {bytes, bytes}, "WaveClass vs CPU")) return 1;
             auto replay = base.color;
-            Replay_Published(replay.data(), int(base.stride));
-            if (replay != reference.color) return Fail("wave game", "copy/replay differs");
+            if (!Replay_Published(replay.data(), int(base.stride)) || replay != reference.color)
+                return Fail("wave game", "copy/replay differs");
         }
     }
     return 0;

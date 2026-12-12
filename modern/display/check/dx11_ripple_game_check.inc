@@ -87,6 +87,8 @@ int CheckRippleGame(Device& owner)
             }
             if (published.commands.size() != 2 || published.depth != base.depth)
                 return Fail("ion blast", "missing ordered command or depth");
+            if (!published.alpha.empty() || published.shroud.Source())
+                return Fail("ion blast", "neutral alpha unexpectedly materialized");
             auto input = base.Native({});
             input.commands = published.commands;
             input.rows = published.rows;
@@ -95,10 +97,10 @@ int CheckRippleGame(Device& owner)
             input.planes.depth = published.depth;
             input.planes.alpha = published.alpha;
             const auto bytes = base.PlaneBytes();
-            if (CheckRender(raster, owner, reference, input, {bytes, bytes, bytes}, "ion blast vs CPU")) return 1;
+            if (CheckRender(raster, owner, reference, input, {bytes, bytes}, "ion blast vs CPU")) return 1;
             auto replay = base.color;
-            Replay_Published(replay.data(), int(base.stride));
-            if (replay != reference.color) return Fail("ion blast", "replay after clipping");
+            if (!Replay_Published(replay.data(), int(base.stride)) || replay != reference.color)
+                return Fail("ion blast", "replay after clipping");
         }
     }
     return 0;

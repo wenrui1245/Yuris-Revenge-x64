@@ -1,6 +1,6 @@
 # Ares 3.0p1 原生集成计划
 
-分支 `feature/native-ares` 从 `modern/x64` 分出。目标是让 `gamemd_x64.exe` 默认提供 Ares 3.0p1 的游戏内行为，原有 Ares 模组可继续使用其 INI 标签、地图触发和素材。各项标签沿用 Ares 的默认值和触发条件。引擎直接调用自己的对象、任务、渲染和存档接口。
+原生 Ares 集成已并入 `modern/x64`，后续直接在该主分支更新。目标是让 `gamemd_x64.exe` 默认提供 Ares 3.0p1 的游戏内行为，原有 Ares 模组可继续使用其 INI 标签、地图触发和素材。各项标签沿用 Ares 的默认值和触发条件。引擎直接调用自己的对象、任务、渲染和存档接口。
 
 ## 参考资料与判定优先级
 
@@ -174,6 +174,7 @@ v145 x64 `RelWithDebInfo` 构建、35 项 CTest、三组共 299 项原生断言�
 
 - 已接入 [初始载员](game/payload_check.inc)、[弹药与机场装填](game/ammo_check.inc)、[矿石接触与治疗](game/ore_check.inc) 和 [击毁奖励](game/bounty_check.inc)。配置、默认值和生命周期成本见 [MOD 迁移指南](MOD-MIGRATION.md)。
 - 对照本地 3.0p1 的 `new/initialpayload`、`reload`、`noammoweapon`、`aircraftreload`、`weapons/ammo`、`tiberium/damage`、`tiberium/heal` 和 `bounty`。生产套件另含地图与侧栏提示框边界检查。
+- 合入主线后，v145 x64 构建、37 项 CTest 和四组原生 Ares 回归均通过，生产套件含 303 项检查。高 DPI 窗口尺寸、侧栏悬停提示及 ESC 菜单按钮仍待实机确认。
 - 实机需验证初始乘员放出后再次入场、建筑驻军、开放式载具、机场多机错峰装填、变异与合并、死亡残矿和奖励浮字。仍待移植的 3.3 项包括护甲与伤害修正、EMP、单位转换、劫持、寄生、隐形和其他武器效果。
 
 ### 4. 连续验收

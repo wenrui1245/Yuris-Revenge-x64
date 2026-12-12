@@ -19,8 +19,11 @@ void ODInitMasks();
 int ODColorToHiColor(COLORREF color);
 void __fastcall ODFillRectTrans(Rect*, Surface*, unsigned short, int);
 void __fastcall ODDrawBevelDarken(const Rect&, Surface&, int, int);
+void ODDrawEdgeGlows(Surface&, const Rect&, BOOL, int, int, int, int, int);
+void ODDrawArrowBitmap(Surface*, const Rect&, BOOL, BOOL, bool);
 namespace OwnerDraw {
 extern int DefaultBorderColor;
+extern int ScrollButtonBevelAlpha;
 int __fastcall PrintTextFixedLength(unsigned, BitFont*, const Rect&, const wchar_t*, int, int, int, Surface*, int);
 extern int BevelLightColor, BevelShadowColor, PrimaryTextColor, DisabledTextColor, DisabledOverlayAlpha;
 void DrawBeveledBorder(Surface&, const Rect&, int, int);
@@ -89,7 +92,7 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
     center->Unlock();
     left->Unlock();
 
-    constexpr SIZE logical{320, 64};
+    constexpr SIZE logical{320, 96};
     constexpr RECT clear[2]{};
     constexpr int x = 21, y = 15;
     constexpr unsigned mask = MenuTrackDrawn | (1u << unsigned(MenuItem::Music));
@@ -284,9 +287,61 @@ void TestOriginalTracks(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
             }
         }, selection != 0);
     }
+    for (auto* name : {"sbgript.pcx", "sbgripm.pcx", "sbgripb.pcx", "gsbgript.pcx", "gsbgripm.pcx",
+             "gsbgripb.pcx", "dnarrowp.pcx", "uparrowp.pcx", "dnarrowr.pcx", "uparrowr.pcx",
+             "gdnarrowp.pcx", "guparrowp.pcx", "gdnarrowr.pcx", "guparrowr.pcx"}) image(name);
+    std::unique_ptr<DSurface> panel(DSurface::Create_Memory_Surface(187, 94));
+    Check(panel && panel->Fill(0x8764), "scroll parent");
+    for (bool dark : {false, true}) for (bool pressed : {false, true}) {
+        comparePaint([&] {
+            const int top = pressed ? 22 : 41;
+            const int bottom = top + 19;
+            if (MenuCapture::current) {
+                Menu_Scroll(paint, {38, 4, 56, 92}, panel.get(), {11, 3}, nullptr, 71,
+                    top, bottom, dark, pressed, !pressed);
+                return;
+            }
+            Rect area(38, 4, 18, 88);
+            Check(reference->Blit_From(area, *panel, Rect(11, 3, 18, 88)), "scroll background");
+            OwnerDraw::DrawBeveledBorder(*reference, area, 2, -1);
+            auto* mid = SurfaceCache.GetSurface(dark ? "gsbgripm.pcx" : "sbgripm.pcx");
+            auto* a = SurfaceCache.GetSurface(dark ? "gsbgript.pcx" : "sbgript.pcx");
+            auto* b = SurfaceCache.GetSurface(dark ? "gsbgripb.pcx" : "sbgripb.pcx");
+            SurfaceCache.Draw(Rect(38, 4 + top, mid->Get_Width(), 19), *reference, *mid);
+            Rect source(0, 0, mid->Get_Height(), mid->Get_Width());
+            reference->Blit_From(Rect(38, 4 + top, 18, a->Get_Height()), *a, source);
+            reference->Blit_From(Rect(38, 4 + bottom - b->Get_Height(), 18, a->Get_Height()), *b, source);
+            for (bool up : {false, true}) {
+                Rect button(38, up ? 4 : 70, 18, 22);
+                const bool down = up ? pressed : !pressed;
+                reference->Blit_From(button, *panel, Rect(11, button.Y - 1, 18, 22));
+                ODFillRectTrans(&button, reference.get(), 0xffff, 71);
+                ODDrawEdgeGlows(*reference, button, !down, 2, 127, 127, 127, 127);
+                ODDrawArrowBitmap(reference.get(), button, up, down, dark);
+            }
+        }, dark);
+        comparePaint([&] {
+            Rect area(8, 5, 154, 24);
+            if (MenuCapture::current) {
+                Menu_Image(paint, Menu_Rect(area), panel.get(), false, {154, 24}, {0, 0}, 65);
+                paint.quads.back().mode = 7;
+                paint.quads.back().key = dark ? 3 : 2;
+                Menu_Bevel(paint, {6, 3, 164, 31});
+                Menu_Arrow(paint, {143, 6}, pressed, pressed, dark, dark ? 65 : -1);
+            } else {
+                reference->Blit_From(area, *panel, Rect(0, 0, 154, 24));
+                ODFillRectTrans(&area, reference.get(), 0, 65);
+                ODFillRectTrans(&area, reference.get(), 0, 65);
+                OwnerDraw::DrawBeveledBorder(*reference, area, 2, -1);
+                ODDrawArrowBitmap(reference.get(), Rect(143, 6, 154, 24), pressed, pressed, dark);
+                if (dark) ODFillRectTrans(&area, reference.get(), 0, 65);
+            }
+        }, pressed);
+    }
+    std::puts("PASS scroll grip, end caps, arrows and combo dimming");
     const HWND drop = reinterpret_cast<HWND>(79);
     paint.Reset();
-    paint.Fill({0, 0, 320, 64}, 0x48f7);
+    paint.Fill({0, 0, logical.cx, logical.cy}, 0x48f7);
     Check(layer.Set_Paint(context, settings, drop, paint, MenuPlane::Drop), "dropdown upload");
     ComparePixels(device, context, frame, layer, logical, {523, 147}, settings, covered, MenuPaintDrawn,
         [](POINT) { return 0x48f7; }, MenuPlane::Drop);

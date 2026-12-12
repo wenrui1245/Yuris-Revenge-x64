@@ -43,6 +43,56 @@ inline void Menu_Bevel(MenuPaint& paint, RECT outer, unsigned gapLeft = 0, unsig
         ODColorToHiColor(middle), gapLeft, gapRight);
 }
 
+inline void Menu_Arrow(MenuPaint& paint, POINT origin, bool up, bool pressed, bool dark, int alpha = -1)
+{
+    const char* name = up ? (pressed ? "guparrowp.pcx" : "guparrowr.pcx")
+                          : (pressed ? "gdnarrowp.pcx" : "gdnarrowr.pcx");
+    if (auto* arrow = SurfaceCache.GetSurface(name + !dark)) {
+        Menu_Image(paint, {origin.x, origin.y, origin.x + arrow->Get_Width(), origin.y + arrow->Get_Height()},
+            arrow, false, {}, {}, alpha);
+    }
+}
+
+inline void Menu_Scroll(MenuPaint& paint, RECT rect, Surface* parent, POINT start, Surface* cache,
+    int alpha, int top, int bottom, bool dark, bool up, bool down)
+{
+    const LONG width = rect.right - rect.left, height = rect.bottom - rect.top;
+    auto* middle = SurfaceCache.GetSurface(dark ? "gsbgripm.pcx" : "sbgripm.pcx");
+    auto* first = SurfaceCache.GetSurface(dark ? "gsbgript.pcx" : "sbgript.pcx");
+    auto* last = SurfaceCache.GetSurface(dark ? "gsbgripb.pcx" : "sbgripb.pcx");
+    if (!middle || !first || !last || height < 44 || width <= 0 || bottom <= top) {
+        paint.failed = true;
+        return;
+    }
+    Menu_Image(paint, rect, parent, false, {width, height}, start);
+    Menu_Bevel(paint, {rect.left - 2, rect.top - 2, rect.right + 2, rect.bottom + 2});
+    Menu_Image(paint, {rect.left, rect.top + top, rect.left + middle->Get_Width(),
+        rect.top + bottom}, middle, true);
+    auto cap = [&](Surface* image, LONG y) {
+        Menu_Image(paint, {rect.left, y, rect.right, y + first->Get_Height()}, image);
+        if (paint.failed) return;
+        // ScrollBarHandler transposes the middle PCX dimensions for BOTH
+        // source rectangles. Clip against actual cap pixels after scaling.
+        auto& quad = paint.quads.back();
+        quad.mode = 5;
+        quad.first = unsigned(middle->Get_Height()) | (unsigned(middle->Get_Width()) << 16);
+    };
+    cap(first, rect.top + top);
+    cap(last, rect.top + bottom - last->Get_Height());
+    auto button = [&](LONG y, bool upward, bool pressed) {
+        const POINT from = cache ? POINT{0, y} : POINT{start.x, start.y + y};
+        Menu_Image(paint, {rect.left, rect.top + y, rect.right, rect.top + y + 22},
+            cache ? cache : parent, false, {width, 22}, from, cache ? -1 : alpha, 0xffff);
+        if (paint.failed) return;
+        auto& quad = paint.quads.back();
+        quad.mode = 6;
+        quad.key = OwnerDraw::ScrollButtonBevelAlpha | (pressed ? 256u : 0u);
+        Menu_Arrow(paint, {rect.left, rect.top + y}, upward, pressed, dark);
+    };
+    button(0, true, up);
+    button(height - 22, false, down);
+}
+
 inline void Menu_Tooltip(MenuPaint& paint, const Rect& bounds, unsigned color, const wchar_t* text, Surface* surface)
 {
     if (bounds.Width < 8 || bounds.Height < 4) {

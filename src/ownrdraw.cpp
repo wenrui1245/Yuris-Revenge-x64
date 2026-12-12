@@ -8477,6 +8477,28 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 			src_rect.Y += display_rect.top - parent_rect.top;
 		}
 
+#if defined(YR_X64_DX11)
+		auto drawCombo = [&](YR::Display::MenuPaint *paint) {
+		const LONG style = GetWindowLong(window, GWL_STYLE);
+		if (paint) {
+			if (height < rect.Height || width < 20) { paint->failed = true; return; }
+			RECT area = YR::Display::Menu_Rect(rect);
+			YR::Display::Menu_Image(*paint, area,
+				data->cachedSurface ? data->cachedSurface : parent_data ? parent_data->cachedSurface : nullptr,
+				false, {rect.Width, rect.Height}, data->cachedSurface ? POINT{} : POINT{src_rect.X, src_rect.Y},
+				data->alpha);
+			if (paint->failed) return;
+			// Cached backgrounds have already been dimmed once. The second
+			// and disabled passes each round to RGB565 before the next one.
+			auto &quad = paint->quads.back();
+			quad.mode = 7;
+			quad.key = (data->cachedSurface ? 1u : 2u) + ((style & WS_DISABLED) != 0);
+			InflateRect(&area, 2, 2);
+			YR::Display::Menu_Bevel(*paint, area);
+			YR::Display::Menu_Arrow(*paint, {display_rect.right - 19, rect.Y + 1}, dropped, dropped,
+				data->disabled == 1, (style & WS_DISABLED) ? data->alpha : -1);
+		} else {
+#endif
 		if (data->cachedSurface == NULL) {
 			Surface *surface = new BSurface(width, height, 2);
 			data->cachedSurface = surface;
@@ -8516,9 +8538,6 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 		}
 		OwnerDraw::DrawBeveledBorder(*AlternateSurface, rect, 2, color);
 
-		Rect text_area = rect;
-		text_area.Width = rect.Width - 20;
-
 		Rect arrow_rect = rect;
 		arrow_rect.X = display_rect.right - 19;
 		arrow_rect.Y += 1;
@@ -8528,6 +8547,11 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 			ODFillRectTrans(&rect, AlternateSurface, 0, data->alpha);
 		}
 
+#if defined(YR_X64_DX11)
+		}
+#endif
+		Rect text_area = rect;
+		text_area.Width = rect.Width - 20;
 		if ((style & 3) == 3) {
 			int sel = CallWindowProc(proc, window, CB_GETCURSEL, 0, 0);
 			HWND owner = window;
@@ -8560,6 +8584,10 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 				Rect fill = text_area;
 				FUN_0072A9E0(&fill, 2);
 				text_color = data->ComboBox.itemColors[sel];
+#if defined(YR_X64_DX11)
+				if (paint) paint->Fill(YR::Display::Menu_Rect(fill), ODColorToHiColor(text_color));
+				else
+#endif
 				AlternateSurface->Fill_Rect(fill, ODColorToHiColor(text_color));
 			}
 
@@ -8575,11 +8603,19 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 			RECT text_rect = display_rect;
 			text_rect.left += 2;
 			OwnerDraw::DrawWideText(AlternateSurface, _buffer, (LTRBStruct *)&text_rect, font, text_color, 4, 0xc, 0, 0, 0);
+#if defined(YR_X64_DX11)
+			result = 0;
+		}
+		};
+		if (!Try_Menu_Paint(window, Menu_Paint_Dialog(window), AlternateSurface,
+			[&](YR::Display::MenuPaint &paint) { drawCombo(&paint); })) drawCombo(nullptr);
+#else
 			ValidateRect(window, NULL);
 			result = 0;
 			pass_on = false;
 			break;
 		}
+#endif
 
 		ValidateRect(window, NULL);
 		pass_on = false;
@@ -8717,6 +8753,9 @@ LRESULT CALLBACK OwnerDraw::ScrollBarHandler(HWND window, UINT message, WPARAM w
 
 		case WM_PAINT: {
 			if (data->skipDraw) {
+#if defined(YR_X64_DX11)
+				YR::Display::Remove_Game_Menu_Item(window);
+#endif
 				ValidateRect(window, NULL);
 				break;
 			}
@@ -8749,6 +8788,17 @@ LRESULT CALLBACK OwnerDraw::ScrollBarHandler(HWND window, UINT message, WPARAM w
 				}
 			}
 
+#if defined(YR_X64_DX11)
+			const bool popup = data->ownerWindow && data->ownerWindow == ComboDropActiveDropHwnd;
+			if (Try_Menu_Paint(window, Menu_Paint_Dialog(window), AlternateSurface, [&](YR::Display::MenuPaint &paint) {
+				YR::Display::Menu_Scroll(paint, YR::Display::Menu_Rect(full_rect),
+					parent_data ? parent_data->cachedSurface : nullptr, {source_rect.X, source_rect.Y},
+					data->cachedSurface, data->alpha, grip_top, grip_bottom, data->disabled, up_pressed, down_pressed);
+			}, popup ? YR::Display::MenuPlane::Drop : YR::Display::MenuPlane::Control)) {
+				ValidateRect(window, NULL);
+				break;
+			}
+#endif
 			if (data->cachedSurface == NULL) {
 				Surface * background = new BSurface(client_rect.right, client_rect.bottom, 2);
 				data->cachedSurface = background;

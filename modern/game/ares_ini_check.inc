@@ -2,6 +2,7 @@
 // Copyright 2026 Yuri's Revenge x64 contributors
 
 #include "xstraw.h"
+#include <string>
 
 static void IniCompositionCheck()
 {

@@ -2509,6 +2509,10 @@ void Tactical::Draw_Render_Hooks(ObjectClass * object, Rect const & cliprect)
 	Point2D pixel;
 	if (TacticalMap->Coord_To_Pixel(object->Center_Coord(), pixel)) {
 		object->Draw_Pre_Render(pixel, cliprect);
+#if defined(YR_X64_DX11)
+		// Keep this first marker pass before the building's own Render call.
+		YR::Display::SpriteBatchScope markers(LogicalSurface);
+#endif
 		object->Draw_Post_Render(pixel, cliprect);
 	}
 }
@@ -2618,6 +2622,10 @@ void Tactical::Draw_Objects(bool forced)
 		}
 	}
 
+#if defined(YR_X64_DX11)
+	// Foreground markers follow all world layers, in the original object order.
+	YR::Display::SpriteBatchScope markers(LogicalSurface);
+#endif
 	for (int layer2 = LAYER_FIRST; layer2 < LAYER_COUNT; layer2++) {
 		int count = DisplayClass::Layer[layer2].Count();
 		for (int index2 = 0; index2 < count; index2++) {

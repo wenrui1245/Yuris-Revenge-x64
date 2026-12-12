@@ -29,6 +29,8 @@ struct MenuMovie {
 
 struct FullscreenMovie {
     BinkInfo* owner = nullptr;
+    BinkHandle* player = nullptr;
+    MovieCaption caption;
     Dx11MovieLayer layer;
     POINT position{};
     SIZE backdrop{};
@@ -42,6 +44,7 @@ struct FullscreenMovie {
         restore = restore || active;
         active = false;
         layer = {};
+        caption = {};
         backdrop = {};
     }
 };
@@ -116,7 +119,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
             // Before borrowing the base, re-submit the paused decoder image.
             // If the new device rejects the planes the player writes this
             // same frame to VisibleSurface. Never present just its backdrop.
-            if (!Repaint_Fullscreen_Frame(screen.owner, screen.position.x, screen.position.y)) {
+            if (!Repaint_Fullscreen_Frame(screen.owner, screen.player, screen.position.x, screen.position.y)) {
                 Request_Cursor_Present();
                 return S_FALSE;
             }
@@ -251,12 +254,18 @@ void Register_Menu_Movie(BinkInfo* movie) noexcept
     display.movie.owner = movie;
 }
 
-void Register_Fullscreen_Movie(BinkInfo* movie) noexcept
+void Register_Fullscreen_Movie(BinkInfo* movie, BinkHandle* player) noexcept
 {
     if (!display.window) return;
     display.fullscreen = {};
     display.fullscreen.owner = movie;
+    display.fullscreen.player = player;
     display.fullscreen.enabled = Gpu_Movie_Enabled();
+}
+
+bool Fullscreen_Frame_Active(BinkInfo* movie) noexcept
+{
+    return display.fullscreen.active && display.fullscreen.owner == movie;
 }
 
 void Discard_Fullscreen_Frame(BinkInfo* movie) noexcept
@@ -265,6 +274,8 @@ void Discard_Fullscreen_Frame(BinkInfo* movie) noexcept
     if (screen.owner != movie || (!screen.active && !screen.restore)) return;
     screen.active = false;
     screen.restore = false;
+    screen.caption = {};
+    screen.layer.Clear_Caption();
     screen.backdrop = {};
     Request_Cursor_Present();
 }
@@ -289,7 +300,8 @@ bool Try_Upload_Fullscreen_Movie(BinkInfo* movie, int x, int y)
     ID3D11Device* device;
     ID3D11DeviceContext* context;
     if (!LegacyBink::Frame_Planes(movie, frame) || !display.presenter.Get_Device(device, context)
-        || !screen.layer.Upload(*device, *context, frame, {x, y})) {
+        || !screen.layer.Upload(*device, *context, frame, {x, y})
+        || (screen.player && !Update_Bink_Caption(screen.caption, screen.layer, *device, *context, *screen.player))) {
         // Never leave the previous GPU frame on top of a software fallback.
         if (!screen.restore) Discard_Fullscreen_Frame(movie);
         return false;

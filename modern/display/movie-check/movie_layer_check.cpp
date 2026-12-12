@@ -145,6 +145,27 @@ void Run(ID3D11Device& device, ID3D11DeviceContext& context)
         auto movie = source.Prepare(session, 1, false);
         Check(layer.Upload(device, context, movie, {0, 0}), "first frame");
         Compare(device, context, base, layer, source.rgb, Logical, {0, 0}, Clear);
+        // Partial, pitched glyph upload. The first two columns fall outside
+        // the movie. A zero pixel must expose the exact dithered frame.
+        constexpr RECT cue{-2, 33, 3, 35};
+        constexpr SIZE canvas{640, 255};
+        unsigned short ink[2][7]{{1, 2, 0, 0xffe0, 0, 1, 1}, {3, 4, 0x001f, 0, 0xf800, 1, 1}};
+        auto* row = reinterpret_cast<unsigned short*>(source.rgb->data[0] + 33 * source.rgb->linesize[0]);
+        auto* next = reinterpret_cast<unsigned short*>(source.rgb->data[0] + 34 * source.rgb->linesize[0]);
+        const auto a = row[1], b = next[0], c = next[2];
+        Check(!layer.Set_Caption(device, context, cue, canvas, ink, 8), "reject short cue row");
+        for (unsigned short color : {0xffe0, 0x07e0}) {
+            row[1] = ink[0][3] = color;
+            next[0] = ink[1][2];
+            next[2] = ink[1][4];
+            Check(layer.Set_Caption(device, context, cue, canvas, ink, sizeof ink[0]), "replace cue");
+            Compare(device, context, base, layer, source.rgb, {1365, 769}, {0, 0}, Cover);
+        }
+        layer.Clear_Caption();
+        row[1] = a;
+        next[0] = b;
+        next[2] = c;
+        Compare(device, context, base, layer, source.rgb, Logical, {0, 0}, Clear);
         // A repeated serial relocates the existing frame, even after the decoder reuses its memory.
         std::memset(source.yuv->data[0], 0, Height * movie.pitch[0]);
         Check(layer.Upload(device, context, movie, {-37, -19}), "same serial");

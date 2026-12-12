@@ -96,6 +96,14 @@ void Compare(BinkHandle& player, SIZE client, unsigned short backdrop, bool soft
             unsigned expected = point.inside ? backdrop : 0;
             if (point.inside && sx >= 0 && sy >= 0 && sx < player.Bink->Width && sy < player.Bink->Height) {
                 expected = reinterpret_cast<const unsigned short*>(rgb + sy * pitch)[sx];
+                if (const auto* subs = player.Subtitles; subs && subs->SubSurface && !subs->Callback) {
+                    const auto& area = subs->CaptionRect;
+                    const int u = sx - (player.DestRect.Width - subs->SubSurface->Get_Width()) / 2;
+                    const int v = sy - (player.DestRect.Height - subs->SubSurface->Get_Height());
+                    if (u >= area.X && u < area.X + area.Width && v >= area.Y && v < area.Y + area.Height) {
+                        if (const auto ink = subs->SubSurface->Get_Pixel({u, v})) expected = ink;
+                    }
+                }
             }
             if (row[x] != Bgra(expected)) {
                 std::fprintf(stderr, "%ldx%ld at (%ld,%ld) got %08X expected %08X\n",
@@ -281,9 +289,61 @@ void Check_Radar()
     SidebarSurface = nullptr;
 }
 
+void Check_Captions(Dx11Driver driver)
+{
+    auto hidden = std::unique_ptr<DSurface>(DSurface::Create_Memory_Surface(Logical.cx, Logical.cy));
+    Check(hidden && hidden->Fill(0x1234) && VisibleSurface->Fill(Base), "caption backdrop");
+    HiddenSurface = hidden.get();
+    BinkHandle player("A01_F00E.BIK");
+    Check(player.Bink && player.Subtitles && !player.Subtitles->mSubTitles, "caption player");
+    player.DrawSurface = HiddenSurface;
+    auto& subs = *player.Subtitles;
+    subs.mSubTitles = new DynamicVectorClass<SubTitle*>;
+    subs.SubSurface = DSurface::Create_Memory_Surface(22, 18);
+    Check(subs.SubSurface && subs.SubSurface->Fill(0), "cue canvas");
+    // The production cue clock runs during playback. Supply the rasterized
+    // glyphs directly to avoid requiring a desktop font or a language pack.
+    SubTitle first, second;
+    first.Set_Display_Duration(100000);
+    second.Set_Display_Duration(100001);
+    subs.mActiveSubTitle = &first;
+    subs.CaptionRect = Rect(4, 3, 11, 7);
+    Check(subs.SubSurface->Fill_Rect(subs.CaptionRect, Caption)
+        && subs.SubSurface->Fill_Rect(Rect(6, 4, 4, 3), 0), "transparent caption");
+    playing = &player;
+    seen = false;
+    Check(SetTimer(MainWindow, 1, 20, Inspect) != 0, "caption timer");
+    player.FUN_00432C70();
+    KillTimer(MainWindow, 1);
+    playing = nullptr;
+    Check(seen && !display.fullscreen.owner && hidden->Get_Pixel({432, 600}) == 0x1234,
+        "blocking caption playback leaves hidden surface alone");
+    Register_Fullscreen_Movie(player.Bink, &player);
+    for (const unsigned frame : {1u, unsigned(player.Bink->Frames)}) {
+        player.FUN_00432BD0(frame);
+        player.Pause(false);
+        Check(LegacyBink::BinkDoFrame(player.Bink) && player.Bink->LastFrameNum == frame, "decode endpoint");
+        player.Pause(true);
+        player.Redraw();
+        Compare(player, Logical, 0x634d);
+    }
+    subs.mActiveSubTitle = &second;
+    Check(subs.SubSurface->Fill_Rect(subs.CaptionRect, 0xf800), "next cue same bounds");
+    player.Redraw();
+    Compare(player, {1147, 803}, 0x634d);
+    display.fullscreen.Release_Device();
+    Check(SUCCEEDED(display.presenter.Initialize(MainWindow, driver)), "recreate subtitle device");
+    Compare(player, Logical, 0x634d);
+    Check(!subs.Process(100000) && subs.Process(100001), "expiration tick");
+    player.Redraw();
+    Compare(player, Logical, 0x634d);
+    player.Close();
+    HiddenSurface = nullptr;
+}
+
 void Check_Fallback(bool captions, bool hidden = false)
 {
-    SetEnvironmentVariableW(L"YR_X64_GPU_MOVIE", captions ? L"1" : L"0");
+    SetEnvironmentVariableW(L"YR_X64_GPU_MOVIE", L"0");
     Check(VisibleSurface->Fill(Base), "clear for fallback");
     auto offscreen = std::unique_ptr<DSurface>(hidden ? DSurface::Create_Memory_Surface(Logical.cx, Logical.cy) : nullptr);
     BinkHandle player("A01_F00E.BIK");
@@ -344,9 +404,11 @@ int main(int argc, char** argv)
     Check_Recovery(driver);
     Check_Menu_Ownership();
     Check_Radar();
+    Check_Captions(driver);
     Check_Fallback(false);
     Check_Fallback(true);
     Check_Fallback(true, true);
+    SetEnvironmentVariableW(L"YR_X64_GPU_MOVIE", L"1");
     if (argc == 4) {
         MixFileClass language(argv[3], &key);
         if (MixFileClass::Offset("EA_WWLOGO.BIK")) Run("EA_WWLOGO.BIK");

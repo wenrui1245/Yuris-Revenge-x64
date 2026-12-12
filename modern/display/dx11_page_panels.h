@@ -64,6 +64,13 @@ public:
         return false;
     }
 
+    bool Has_Preview(HWND dialog, HWND control, const void* source) const noexcept
+    {
+        const auto& item = items[unsigned(PanelSlot::Preview)];
+        return source && dialog == owner && (visible & (1ull << unsigned(PanelSlot::Preview)))
+            && item.control == control && item.source == source;
+    }
+
     bool Remove_Preview(const void* source)
     {
         auto& item = items[unsigned(PanelSlot::Preview)];

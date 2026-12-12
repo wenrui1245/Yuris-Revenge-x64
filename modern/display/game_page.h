@@ -189,6 +189,7 @@ inline constexpr PanelSlot Score_Text_Slot(int dialog, int id)
 // preview when a new selection replaces it before the next window paint.
 PageCommands* Begin_Game_Panel(HWND dialog, HWND control, PanelSlot slot, RECT area, const void* source = nullptr);
 bool Show_Game_Panel();
+bool Has_Parent_Preview(HWND dialog, HWND control, const void* source) noexcept;
 void Remove_Game_Preview(const void* source) noexcept;
 
 enum class PageType { Loading };

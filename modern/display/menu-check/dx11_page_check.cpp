@@ -206,6 +206,28 @@ void Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, ConvertClass& drawer
         && panels.Remove(campaign) && panels.Remove(label) && panels.Remove(dialog) && !panels.Owner(), "preview teardown");
     std::puts("PASS score animation, PCX key, typewriter and score cells");
     std::puts("PASS campaign, preview, panel scaling, dropdown and tooltip, removal");
+
+    const auto selectMap = reinterpret_cast<HWND>(107), skirmish = reinterpret_cast<HWND>(258);
+    const auto frame1128 = reinterpret_cast<HWND>(1128);
+    auto paint = [&](HWND parent, const void* source) {
+        auto* commands = panels.Begin(parent, frame1128, PanelSlot::Preview, {0, 0, 16, 16}, source);
+        Check(commands && !panels.Has_Preview(parent, frame1128, source), "pending preview");
+        commands->Box(0, 0, 16, 16, 0x1234);
+        Check(panels.Commit(device, gpu), "submit preview");
+    };
+    paint(skirmish, &map);
+    Check(panels.Has_Preview(skirmish, frame1128, &map) && !panels.Has_Preview(selectMap, frame1128, &map)
+        && !panels.Has_Preview(skirmish, campaign, &map) && !panels.Has_Preview(skirmish, frame1128, nullptr)
+        && !panels.Has_Preview(skirmish, frame1128, &expected), "258 parent, then transparent child");
+    Check(panels.Remove(frame1128) && !panels.Has_Preview(skirmish, frame1128, &map), "skip, hide or move");
+    paint(selectMap, &map);
+    paint(selectMap, &expected);
+    Check(!panels.Remove_Preview(&map) && panels.Has_Preview(selectMap, frame1128, &expected)
+        && panels.Remove_Preview(&expected) && !panels.Owner(), "107 child repaint and selection replacement");
+    paint(skirmish, &map);
+    panels = {};
+    Check(!panels.Has_Preview(skirmish, frame1128, &map), "device replacement");
+    std::puts("PASS 258/1128 parent preview, 107/1128 child preview and invalidation");
 }
 
 void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir)

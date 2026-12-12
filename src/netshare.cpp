@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_X64_DX11)
+#include "display/game_page.h"
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/dialog_data.h"
 #endif
@@ -1833,6 +1836,15 @@ static inline void Save_Scenario_Name(void)
 // The transparent frame can repaint after its parent, including on tooltip restore.
 bool Paint_Scenario_Preview_Control(HWND control)
 {
+#if defined(YR_X64_DX11)
+	// 258 paints in Skirmish_Mode_Dialog. Its transparent 1128 must validate
+	// that paint without entering the empty static-text cleanup. A skipped,
+	// moved or hidden child has already lost its panel in StaticHandler.
+	if (WS_Top_Window_ID() == 258 && GetDlgCtrlID(control) == IDC_PREVIEW_FRAME) {
+		const HWND parent = GetParent(control);
+		return parent == WS_Top_Window() && YR::Display::Has_Parent_Preview(parent, control, MultiplayerMapPreview);
+	}
+#endif
 	if (!DAT_00AC0D40 || GetParent(control) != DAT_00AC0D40 || !MultiplayerMapPreview) return false;
 	MultiplayerMapPreview->Blit_Preview(DAT_00AC0D40);
 	return true;

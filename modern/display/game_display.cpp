@@ -559,6 +559,11 @@ bool Show_Game_Panel()
     return true;
 }
 
+bool Has_Parent_Preview(HWND dialog, HWND control, const void* source) noexcept
+{
+    return display.panels.Has_Preview(dialog, control, source);
+}
+
 void Remove_Game_Preview(const void* source) noexcept
 {
     if (display.panels.Remove_Preview(source)) Request_Cursor_Present();

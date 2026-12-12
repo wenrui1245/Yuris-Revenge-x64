@@ -8,6 +8,7 @@
 #include "foot.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ore.h"
+#include "game/animation_tick.h"
 #include "game/ares_operator.h"
 #include "game/ares_hijack.h"
 #include "tag.h"
@@ -2673,7 +2674,11 @@ void FootClass::AI(void)
 			}
 #endif
 			if ((Locomotion->Is_Moving_Now() && !IsWarpingIn()) || (TarCom != NULL && Techno_Type_Class()->HoverAttack && unit != NULL && !unit->FUN_00746D80())) {
-				if (Frame % Techno_Type_Class()->WalkRate == 0 && !IsBeingWarpedOut() && !IsWarpingIn() && !IsAttackedByLocomotor) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                if (YR::Game::Walk_Frame_Due(Frame, Techno_Type_Class()->WalkRate) && !IsBeingWarpedOut() && !IsWarpingIn() && !IsAttackedByLocomotor) {
+#else
+                if (Frame % Techno_Type_Class()->WalkRate == 0 && !IsBeingWarpedOut() && !IsWarpingIn() && !IsAttackedByLocomotor) {
+#endif
 					TotalFramesWalked++;
 					goto walked;
 				}

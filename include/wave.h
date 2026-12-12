@@ -13,9 +13,13 @@
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 class WeaponTypeClass;
+namespace YR::Tests { struct WaveBounds; }
 #endif
 class WaveClass : public ObjectClass
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        friend struct YR::Tests::WaveBounds;
+#endif
 		typedef ObjectClass BASECLASS;
 
 	public:

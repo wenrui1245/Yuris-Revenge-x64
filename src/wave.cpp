@@ -596,9 +596,18 @@ void WaveClass::Draw_Sonic(Point2D const & point, Rect const & cliprect)
 	if (surfptr != NULL) {
 
 		int top = cliprect.Y + 3;
-		int bottom = cliprect.Y + cliprect.Height - 3;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        // Width/Height are counts and the drawing loops include their last coordinate.
+        int bottom = cliprect.Y + cliprect.Height - 1 - 3;
+#else
+        int bottom = cliprect.Y + cliprect.Height - 3;
+#endif
 		int left = cliprect.X + 3;
-		int right = cliprect.X + cliprect.Width - 3;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        int right = cliprect.X + cliprect.Width - 1 - 3;
+#else
+        int right = cliprect.X + cliprect.Width - 3;
+#endif
 
 		int xoff = point.X - WaveStartMiddle.X;
 		int yoff = point.Y - WaveStartMiddle.Y;
@@ -667,10 +676,22 @@ void WaveClass::Draw_Sonic(Point2D const & point, Rect const & cliprect)
 
 					index = 0;
 					for (y = starty; y <= endy; zval--, y++, index++) {
-						if (y >= cliprect.Y + 2 && y <= cliprect.Y + cliprect.Height - 2) {
+						#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                        if (y >= top && y <= bottom) {
+#else
+                        if (y >= cliprect.Y + 2 && y <= cliprect.Y + cliprect.Height - 2) {
+#endif
 							points = &DrawData.Points[index];
-							xstop = MIN(xoff + points->Y, cliprect.X + cliprect.Width - 2);
-							xleft = MAX(points->X + xoff, cliprect.X + 2);
+							#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                            xstop = MIN(xoff + points->Y, right);
+#else
+                            xstop = MIN(xoff + points->Y, cliprect.X + cliprect.Width - 2);
+#endif
+							#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                            xleft = MAX(points->X + xoff, left);
+#else
+                            xleft = MAX(points->X + xoff, cliprect.X + 2);
+#endif
 
 							dest = surfptr + xleft + y * (LogicalSurface->Stride() >> 1);
 							depth_position.X = xleft;
@@ -732,10 +753,22 @@ void WaveClass::Draw_Sonic(Point2D const & point, Rect const & cliprect)
 					zval = base_z - (unsigned short)zpix - 2;
 					index = rows;
 					for (y = endy; y >= starty; zval++, y--, index--) {
-						if (y >= cliprect.Y + 2 && y <= cliprect.Y + cliprect.Height - 2) {
+						#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                        if (y >= top && y <= bottom) {
+#else
+                        if (y >= cliprect.Y + 2 && y <= cliprect.Y + cliprect.Height - 2) {
+#endif
 							points = &DrawData.Points[index];
-							xstop = MIN(points->Y + xoff, cliprect.X + cliprect.Width - 2);
-							xleft = MAX(xoff + points->X, cliprect.X + 2);
+							#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                            xstop = MIN(points->Y + xoff, right);
+#else
+                            xstop = MIN(points->Y + xoff, cliprect.X + cliprect.Width - 2);
+#endif
+							#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                            xleft = MAX(xoff + points->X, left);
+#else
+                            xleft = MAX(xoff + points->X, cliprect.X + 2);
+#endif
 
 							dest = surfptr + xstop + y * (LogicalSurface->Stride() >> 1);
 							depth_position.X = xstop;
@@ -1269,9 +1302,17 @@ void WaveClass::Draw_NonMagnetic(Coord const & source_coord, Coord const & targe
 	EndCoord = end_coord;
 
 	WaveShape.Count = 6;
-	WaveShape.Vertices = &ActiveWave.StartMiddle;
+    WaveShape.Vertices = &ActiveWave.StartMiddle;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    // Later ticks can move the endpoints onto the same horizontal position.
+    // Keep the backing vertices valid, but do not divide by a zero planar length.
+    if (distance2d == 0) {
+        WaveShape.Count = 0;
+        return;
+    }
+#endif
 
-	// Calculate wave points
+    // Calculate wave points
 	TacticalMap->Coord_To_Pixel(start_coord, WaveStartMiddle);
 	TacticalMap->Coord_To_Pixel(end_coord, WaveEndMiddle);
 

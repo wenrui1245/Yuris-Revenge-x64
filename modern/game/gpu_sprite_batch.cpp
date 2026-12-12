@@ -239,10 +239,13 @@ void Outside_View(const Rect& area, const Rect& view, Visit visit)
     if (right < area.X + area.Width) visit(Rect(right, cut.Y, area.X + area.Width - right, cut.Height));
 }
 
+#include "game/gpu_terrain_color.inc"
+
 // The last successful tactical copy established identical CPU pixels. Keep
 // only subsequent CPU damage to either surface. Deferred draws do not change
 // either base until Replay. Unknown borrows abandon the equality guarantee.
 struct TerrainBase {
+    DeferredTerrainColor deferred;
     const Surface* tile{};
     const Surface* composite{};
     ScenePlaneDamage damage;
@@ -350,7 +353,10 @@ struct TerrainBase {
     // when the command stream has reached its retention limit.
     void Begin(const Surface* source, const Surface* dest, const Rect& area, bool streamExpired)
     {
-        if (tile != source || composite != dest || copiedView != area) probed = 0;
+        if (tile != source || composite != dest || copiedView != area) {
+            deferred.Restore();
+            probed = 0;
+        }
         restore = {0, 0, 0, 0};
         tile = source;
         composite = dest;
@@ -359,6 +365,7 @@ struct TerrainBase {
         redrawing = false;
         if (!tile) return;
         if (tile->Is_Locked() || composite->Is_Locked()) {
+            deferred.Restore();
             tile = nullptr;
             return;
         }
@@ -400,12 +407,15 @@ struct CommandBar {
 
 struct PublishedScene {
     std::shared_ptr<FrozenScene> chrono;
-    Surface* surface = nullptr;
+    // Destruction can time out waiting for the mouse mutex. Revoke this
+    // identity even then, without touching the protected commands or pixels.
+    std::atomic<Surface*> surface{};
     unsigned width = 0;
     unsigned height = 0;
     bool uploaded = false;
     NativeSceneChanges changes{};
     ScenePlaneRect visibleDamage{};
+    ColorWindow window;
     TerrainStreamPrefix prefix{};
     ScenePlanePatches colorPatches;
     ScenePlanePatches depthPatches;
@@ -430,6 +440,21 @@ struct PublishedScene {
     std::vector<unsigned short> fallback;
     std::vector<std::shared_ptr<const OwnedVoxelProjection>> voxels;
     std::vector<VoxelProjectionInput> projections;
+
+    void Restore_Color()
+    {
+        if (!window.active) return;
+        const auto* live = surface.load(std::memory_order_relaxed);
+        if (!live || live != VisibleSurface) {
+            window.active = false;
+            return;
+        }
+        const SpriteLockScope suppress(live);
+        if (auto* pixels = static_cast<unsigned short*>(live->Lock())) {
+            window.Restore({pixels, live->Stride() / 2});
+            live->Unlock();
+        }
+    }
 
     // Only a read of the old picture or loss of its GPU output needs the
     // saved commands in the ordinary stream. Keep the separate HUD last.
@@ -691,6 +716,10 @@ void Damage_Terrain_Base(const Surface* surface, const Rect& rect)
     if (!base.Tracks(surface)) return;
     const auto area = Intersect(rect, base.copiedView);
     if (area.Is_Valid()) {
+        if (base.deferred) {
+            if (surface == base.tile && !base.deferred.copied) base.deferred.Edit(area);
+            else base.deferred.Restore(); // Independent foreground edit or software replay.
+        }
         if (surface == base.tile && base.probed) base.content.Include(Color_Box(area));
         base.patches.Add(base.damage, {unsigned(area.X), unsigned(area.Y),
             unsigned(area.X + area.Width), unsigned(area.Y + area.Height)});
@@ -701,6 +730,7 @@ void Clear_Batch(bool keepCleanBase = false)
 {
     batch.visible.source = nullptr;
     auto& base = batch.base;
+    base.deferred.Restore();
     if (!keepCleanBase || base.damage.right || base.restore.Is_Valid() || base.redrawing) {
         base.tile = nullptr;
         base.expired = false;
@@ -1253,6 +1283,9 @@ static void Replay_Cropped_RLE(const SpriteRasterCommand& cmd, unsigned short* p
 
 void Replay(const PendingDraw& pending)
 {
+    // A warp can sample from the next scanline beyond its write bounds.
+    if (batch.base.deferred && Is_Warp(pending.command.mode) && batch.base.Tracks(pending.dest))
+        batch.base.deferred.Restore();
     Damage_Terrain_Base(pending.dest, Bounds(pending.command));
     if (pending.copy) Damage_Terrain_Base(pending.copy, Bounds_On(pending, pending.copy));
     const auto& command = pending.command;
@@ -1419,6 +1452,7 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
     } catch (const std::bad_alloc&) {
         return false;
     }
+    published.window.Restore({pixels, pitch});
     Trace_Gpu_Path("replay_published", reason, published.commands.size(), 0, 0, access);
     published.shroud.Replay(published.alpha, published.width);
     auto* bytes = reinterpret_cast<unsigned char*>(published.bytes.data());
@@ -1542,6 +1576,7 @@ bool Replay_Sidebar_Hud(const SidebarHudPass& pass, const Surface& surface, cons
 void Trim_Published_Hud()
 {
     if (published.hudStart < published.commands.size()) {
+        if (!published.hudStart) published.Restore_Color();
         published.commands.resize(published.hudStart);
         published.uploaded = false;
     }
@@ -1679,6 +1714,7 @@ template<class Row>
 void Materialize_Published(const Surface* surface, const Coverage<Row>* region, const char* caller)
 {
     if (surface != published.surface || published.commands.empty()) return;
+    if (published.window.active && Hits_Hud(region, published.window.world)) published.Restore_Color();
     // A separate present can consume GPU damage before the next tactical
     // copy. Keep visible CPU edits under the same mouse mutex as replay.
     if (!region) published.visibleDamage = {0, 0, published.width, published.height};
@@ -1749,9 +1785,16 @@ void Materialize_Published(const Surface* surface, const Coverage<Row>* region, 
 }
 
 template<class Row>
-void Materialize(const Surface* surface, const Coverage<Row>* region, const char* caller)
+void Materialize(const Surface* surface, const Coverage<Row>* region, const char* caller, bool transfer = false)
 {
     if (!surface || !Scene_Enabled()) return;
+    auto& base = batch.base;
+    if (!transfer && base.deferred && base.Tracks(surface) && Hits_Hud(region, base.copiedView)) {
+        if (region) {
+            const auto& r = region->bounds;
+            base.deferred.Inspect(surface == base.tile, Intersect(base.copiedView, {r.x, r.y, r.width, r.height}));
+        } else base.deferred.Restore();
+    }
     if (surface == VisibleSurface) {
         const SpritePresentScope guard(surface);
         if (guard) {
@@ -1913,6 +1956,8 @@ void Publish_Depth(PublishedScene& scene, RasterBufferAddress first, const Rect&
 void Publish(Surface* dest, const Rect& destRect, const Surface* source, const Rect& sourceRect, bool trackedColor,
     PublishedScene& published)
 {
+    // The chrono cut snapshots the actual composite under a scoped lock.
+    if (source == dest && batch.base.Tracks(source)) batch.base.deferred.Restore();
     const bool retained = published.surface == dest && !published.commands.empty() &&
         published.width == static_cast<unsigned>(dest->Get_Width()) &&
         published.height == static_cast<unsigned>(dest->Get_Height());
@@ -1931,11 +1976,14 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         !sidebarCopy.Bounds().Is_Overlapping(destRect);
     if (!sidebar && !published.bar && std::none_of(batch.pending.begin(), batch.pending.end(), [&](const auto& pending) {
             return Contains(sourceRect, Bounds_On(pending, source));
-        })) return;
+        })) {
+        published.Restore_Color();
+        return;
+    }
 
     const auto width = static_cast<unsigned>(dest->Get_Width());
     const auto height = static_cast<unsigned>(dest->Get_Height());
-    published.surface = dest;
+    published.surface.store(dest, std::memory_order_relaxed);
     published.width = width;
     published.height = height;
     published.uploaded = false;
@@ -2438,6 +2486,11 @@ SpriteAccessScope::SpriteAccessScope(Surface* dest, const Rect& destRect,
         dest == copyScope->dest && source == copyScope->source) {
         // Prep_For_Blit supplies the actual clipped restore, including a
         // full fallback. A clean retained background never takes this path.
+        // Only a real blit reaches this fallback, including abandoned
+        // deferred transfers. Both operands must have linear storage.
+        if (batch.base.deferred && (batch.base.Tracks(dest) || batch.base.Tracks(source)))
+            batch.base.deferred.Restore();
+        if (dest == VisibleSurface || source == VisibleSurface) published.Restore_Color();
         batch.visible.Damage(dest, destRect);
         return;
     }
@@ -2634,7 +2687,8 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
             Materialize(dest, nullptr, "SpriteCopyScope.partial_world");
         }
     } else {
-        Materialize(dest, &destRect, "SpriteCopyScope.destination");
+        const auto area = Rect_Coverage(destRect);
+        Materialize(dest, &area, "SpriteCopyScope.destination", tracksCopies);
     }
     if (!tracksCopies) {
         Materialize(source, &sourceRect, "SpriteCopyScope.source");
@@ -2684,7 +2738,10 @@ bool Begin_Terrain_Frame(const Rect& view, bool full)
     if (!batch.frameActive) return full;
     // A skipped visible copy leaves a pending translation, unlike a missed
     // GPU submit. Do not apply that mapping to another pair of surfaces.
-    if (batch.visible.pan.X || batch.visible.pan.Y) batch.visible.source = nullptr;
+    if (batch.visible.pan.X || batch.visible.pan.Y) {
+        batch.base.deferred.Restore();
+        batch.visible.source = nullptr;
+    }
     auto& saved = batch.terrain;
     if (full || !saved.Matches(TileSurface, CompositeSurface, view)) {
         // Discard the entire draw stream. Only the exact, undamaged pair
@@ -2714,6 +2771,7 @@ bool Begin_Terrain_Frame(const Rect& view, bool full)
 
 void Invalidate_Terrain_Frame() noexcept
 {
+    batch.base.deferred.Restore();
     batch.visible.source = nullptr;
     // Full redraw clears Z and alpha after Begin_Terrain_Frame. Neither
     // clear writes RGB565. Outside that pass invalidate both as before.
@@ -2734,6 +2792,47 @@ bool SpriteCopyScope::Can_Reuse_Background(const Surface& dest, const Rect& area
     // Only an unbounded Lock can leave a writable alias after Unlock.
     // Reuse its existing verification path, never scan an unexposed pair.
     return !base.Borrowed() || base.Matches_Pixels(area, area.Top_Left());
+}
+
+// This is an exact retained pair. No borrowed address may observe either
+// deferred surface or the old primary while the replacement is being built.
+static bool Defer_Color_Pan(const Rect& dst, Point2D shift, ColorRows dest)
+{
+    auto& base = batch.base;
+    const auto& visible = batch.visible;
+    const auto& view = base.copiedView;
+    const auto offset = published.worldCopy.Top_Left() - visible.area.Top_Left();
+    const auto mapped = view + offset;
+    if (visible.source != base.tile || visible.moved != dst ||
+        published.surface != VisibleSurface || !VisibleSurface || published.commands.empty() ||
+        VisibleSurface->Is_Locked() || pixelBorrows.Exposed(VisibleSurface) ||
+        published.prefix.id != batch.terrain.id || published.mapped != mapped ||
+        !Contains(visible.area, view) || offset.X < 0 || offset.Y < 0 ||
+        dst != Intersect(view, view + shift) || std::abs(shift.X) > ColorWindow::Margin ||
+        std::abs(shift.Y) > ColorWindow::Margin || dst.Size() <= view.Size() / 2) return false;
+
+    auto& window = published.window;
+    auto& pending = base.deferred;
+    if (pending) {
+        if (pending.delta.X || pending.delta.Y || mapped != window.world) return false;
+        std::swap(pending.tile, pending.composite);
+    } else {
+        // Never replace a still-published snapshot until its linear view
+        // has been restored. No allocation on subsequent pans of this pair.
+        if (window.active) return false;
+        auto* other = static_cast<unsigned short*>(base.tile->Lock());
+        if (!other) return false;
+        base.tile->Unlock();
+        if (!window.Seed(published.width, published.height, mapped, dest, view.Top_Left())) return false;
+        const auto rows = window.Rows();
+        pending.prior = {rows.At(offset), rows.pitch};
+        pending.tile = dest;
+        pending.composite = {other, base.tile->Stride() / 2};
+        pending.view = view;
+    }
+    pending.delta = shift;
+    pending.copied = false;
+    return true;
 }
 
 bool Pan_Terrain_Frame(const Rect& destRect, const Rect& sourceRect)
@@ -2762,6 +2861,7 @@ bool Pan_Terrain_Frame(const Rect& destRect, const Rect& sourceRect)
         typeid(*dest) == typeid(DSurface);
     // A borrowed pointer can write between pan and background restore.
     // Verify just this translated copy now, and the later copy at its use.
+    if (!tracked) base.deferred.Restore();
     const bool same = exposed && !base.damage.right && base.Matches_Pixels(sourceRect, destRect.Top_Left());
     if (tracked) base.Pan(batch.terrain, pixels, pitch / 2, destRect, sourceRect, shift);
     dest->Unlock();
@@ -2775,8 +2875,10 @@ bool Pan_Terrain_Frame(const Rect& destRect, const Rect& sourceRect)
     } else {
         visible.source = nullptr;
     }
+    const bool defer = tracked && Defer_Color_Pan(destRect, shift, {pixels, pitch / 2});
+    if (!defer) base.deferred.Restore();
     const auto target = tracked ? base.restore : destRect;
-    if (!same && target.Is_Valid() && !dest->Blit_From(target, *TileSurface, target - shift)) {
+    if (!defer && !same && target.Is_Valid() && !dest->Blit_From(target, *TileSurface, target - shift)) {
         Flush_Sprite_Batch();
         return false;
     }
@@ -2844,8 +2946,10 @@ static bool Pan_Visible_Base(Surface* dest, const Rect& target, unsigned short* 
     // unsubmitted color change may feed that translation.
     const bool translate = retained ? moved == dst && !Color_Rect(changes.color).Is_Overlapping(src) :
         !batch.terrain.id && !changes.color.right;
-    if (translate)
-        shift(color, pitch, target.Top_Left(), ScenePlaneScroll::Color);
+    if (translate) {
+        if (batch.base.deferred) move.planes |= ScenePlaneScroll::Color;
+        else shift(color, pitch, target.Top_Left(), ScenePlaneScroll::Color);
+    }
     // Sparse Z compares old and new bands in place. Moving the entire
     // snapshot would both lose the old band mapping and copy untouched rows.
     if (!changes.depth.right && published.depthContent.right && !published.depthBands) {
@@ -2904,6 +3008,15 @@ static bool Copy_Visible_Rows(Surface* dest, const Rect& destRect, const Surface
         !published.commands.empty() && published.prefix.id == batch.terrain.id;
     const auto moved = retained && pan && !published.visibleDamage.right && base.moved.Is_Valid() ?
         base.moved + (destRect.Top_Left() - sourceRect.Top_Left()) : Rect(0, 0, 0, 0);
+    auto& pending = batch.base.deferred;
+    auto& window = published.window;
+    const bool rolling = world && pending && pending.copied && retained && pending.delta == batch.pan &&
+        (!base.damage.right || Color_Rect(base.damage) == pending.edit) &&
+        !published.visibleDamage.right && (!pan || moved.Is_Valid());
+    if (world && !rolling) {
+        pending.Restore();
+        published.Restore_Color();
+    }
     if (world) {
         const auto& edit = published.visibleDamage;
         if (retained && edit.right) {
@@ -2920,6 +3033,26 @@ static bool Copy_Visible_Rows(Surface* dest, const Rect& destRect, const Surface
     if (in) {
         const int fromPitch = source->Stride() / 2, toPitch = dest->Stride() / 2;
         const bool shifted = pan && Pan_Visible_Base(dest, destRect, out, toPitch, retained, moved);
+        if (rolling && pan) {
+            const auto offset = destRect.Top_Left() - sourceRect.Top_Left();
+            window.Pan(pending.delta);
+            // A missed submit can leave an earlier move pending. Cover
+            // the new destination directly without re-comparing the world.
+            if (!shifted) published.colorPatches.Add(published.changes.color, Color_Box(moved));
+            // Publish each occupied cell once. Distant edits never
+            // initialize, mirror or upload the space between them.
+            for (auto bits = pending.occupied; bits; bits &= bits - 1) {
+                const auto& r = pending.edits[std::countr_zero(bits)];
+                window.Store(r + offset, pending.tile, r.Top_Left());
+                published.colorPatches.Add(published.changes.color, Color_Box(r + offset));
+            }
+            pending.occupied = 0;
+            const auto rows = window.Rows();
+            pending.prior = {rows.At(offset), rows.pitch};
+            pending.delta = {0, 0};
+            pending.edit = {0, 0, 0, 0};
+            window.active = true;
+        }
         if (!retained) {
             Compare_Visible_Rows(out, toPitch, in, fromPitch, destRect, world);
         } else {
@@ -2935,10 +3068,10 @@ static bool Copy_Visible_Rows(Surface* dest, const Rect& destRect, const Surface
                 // Skipped submissions, clipped mappings or a different
                 // revision can prevent the GPU scroll. Compare the actual
                 // overlap in that case and retain accumulated upload damage.
-                if (!shifted && base.moved.Is_Overlapping(sourceRect))
+                if (!rolling && !shifted && base.moved.Is_Overlapping(sourceRect))
                     compare(Color_Box(Intersect(base.moved, sourceRect)));
             }
-            if (base.damage.right && !base.patches.SubmitSparse(base.damage, compare)) compare(base.damage);
+            if (!rolling && base.damage.right && !base.patches.SubmitSparse(base.damage, compare)) compare(base.damage);
         }
         if (track) {
             base.source = source;
@@ -2956,11 +3089,18 @@ static bool Copy_Visible_Rows(Surface* dest, const Rect& destRect, const Surface
 
 bool SpriteCopyScope::Copy_Terrain_Base()
 {
-    const auto& base = batch.base;
+    auto& base = batch.base;
     if (!tracksCopies || !batch.reusingTerrain || source != base.tile || dest != base.composite ||
         source != TileSurface || dest != CompositeSurface ||
         sourceRect != destRect || sourceRect != batch.terrain.view ||
         source->Is_Locked() || dest->Is_Locked()) return false;
+    if (base.deferred) {
+        // Keep edits visible to a late fallback, even if a read detaches
+        // the rolling window between background copy and publication.
+        if (base.deferred.edit.Is_Valid()) batch.visible.Damage(dest, base.deferred.edit);
+        base.deferred.copied = true;
+        return true;
+    }
     if (base.Borrowed()) return !base.restore.Is_Valid() && !base.damage.right &&
         base.Matches_Pixels(sourceRect, destRect.Top_Left());
     if (base.restore.Is_Valid()) {
@@ -3022,6 +3162,7 @@ void SpriteCopyScope::Commit()
             Publish(dest, destRect, source, sourceRect, trackedColor, published);
             return;
         } catch (const std::bad_alloc&) {
+            published.Restore_Color();
             published.chrono.reset();
             published.commands.clear();
             published.voxels.clear();
@@ -3090,6 +3231,7 @@ SpritePresentScope::~SpritePresentScope()
 
 void Release_Sprite_Device() noexcept
 {
+    batch.base.deferred.Restore();
     batch.visible.source = nullptr;
     batch.base.tile = nullptr;
     batch.checkedDevice.Reset();
@@ -3113,7 +3255,7 @@ void Release_Sprite_Device() noexcept
 
 bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool baseChanged, long& result)
 {
-    if (published.commands.empty() || published.surface != VisibleSurface ||
+    if (!VisibleSurface || published.commands.empty() || published.surface != VisibleSurface ||
         frame.width != published.width || frame.height != published.height) {
         published.uploaded = false;
         return false;
@@ -3135,11 +3277,12 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
             changes.color = {0, 0, published.width, published.height};
         }
         auto* mask = published.shroud.Source();
+        const auto color = published.window.Input(frame, changes.color);
         const auto submit = [&]() {
             const SpriteRasterInput input{published.width, published.height, {}, {},
                 published.commands, published.rows, published.bytes, published.tables,
                 published.projections,
-                {frame.pixels, frame.pitch, published.depth,
+                {color.pixels, color.pitch, published.depth,
                     mask ? std::span<const unsigned short>{} : std::span<const unsigned short>(published.alpha), changes, mask,
                     published.depthContent, published.World_Rect(), published.prefix, published.Kept_Color()},
                 published.commands.size() > published.hudStart ? sidebarCopy.Radar() : nullptr,
@@ -3203,7 +3346,8 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
 
     // Read_Window_Frame normally borrows these same pixels under an outer
     // lock. Only a detached paint view needs an independent recovery buffer.
-    auto* surface = published.surface;
+    auto* surface = published.surface.load(std::memory_order_relaxed);
+    if (!surface) return true;
     const SpriteLockScope suppress(surface);
     const bool borrowed = surface->Is_Locked();
     if (auto* pixels = static_cast<unsigned short*>(surface->Lock())) {
@@ -3256,14 +3400,22 @@ void Forget_Sprite_Surface(const Surface* surface)
     pixelBorrows.Forget(surface);
     if (!Scene_Enabled()) return;
     if (surface == batch.visible.source || surface == VisibleSurface) batch.visible.source = nullptr;
-    if (batch.base.Tracks(surface)) batch.base.tile = nullptr;
+    if (batch.base.Tracks(surface)) {
+        batch.base.deferred.Restore();
+        batch.base.tile = nullptr;
+    }
     if (surface == batch.terrain.tile || surface == batch.terrain.composite) batch.terrain = {};
     const SpritePresentScope guard(surface);
     if (radarSource.surface == surface) radarSource = {};
     if (sidebarPips && sidebarPips->target == surface) sidebarPips.reset();
     if (guard && sidebarCopy.target == surface) sidebarCopy = {};
     if (guard && sidebarCopy.pass && sidebarCopy.pass->target == surface) Materialize_Sidebar_Copy();
-    if (guard && published.surface == surface) {
+    if (!guard) {
+        auto* expected = const_cast<Surface*>(surface);
+        if (published.surface.load(std::memory_order_relaxed) == expected)
+            published.surface.compare_exchange_strong(expected, nullptr, std::memory_order_relaxed);
+    } else if (published.surface == surface) {
+        published.window.active = false;
         published.surface = nullptr;
         published.bar.reset();
         published.chrono.reset();
@@ -3334,7 +3486,10 @@ static bool Requires_Access(const Surface* surface)
 
 static void Resolve_Unbounded_Access(const Surface* surface)
 {
-    if (batch.base.Tracks(surface)) batch.base.tile = nullptr;
+    if (batch.base.Tracks(surface)) {
+        batch.base.deferred.Restore();
+        batch.base.tile = nullptr;
+    }
     if (surfaceWork) ++surfaceWork->lock.calls;
     Materialize(surface, nullptr, "DSurface.Lock");
 }
@@ -4174,6 +4329,7 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
 
 void Flush_Sprite_Batch()
 {
+    batch.base.deferred.Restore();
     batch.visible.source = nullptr;
     batch.base.tile = nullptr;
     batch.terrain = {};

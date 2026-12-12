@@ -126,17 +126,21 @@ bool Read_Composite(Pixels& frame)
     return true;
 }
 
-bool Compare_GPU(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& context, const Pixels& cpu,
-    bool revisions = false)
+bool Compare_GPU(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& context,
+    std::span<const unsigned> cpu, bool revisions = false)
 {
+    const auto w = unsigned(VisibleSurface->Get_Width()), h = unsigned(VisibleSurface->Get_Height());
+    CHECK(cpu.size() == std::size_t(w) * h);
     SpriteLockScope lock(VisibleSurface);
     const auto* pixels = VisibleSurface->Lock();
     CHECK(pixels);
     auto* mask = published.shroud.Source();
     static std::uint64_t revision;
     if (revisions) published.changes.revision = ++revision;
-    const SpriteRasterInput input{Width, Height, {}, {}, published.commands, published.rows,
-        published.bytes, published.tables, {}, {pixels, static_cast<std::size_t>(VisibleSurface->Stride()),
+    const auto color = published.window.Input({pixels, w, h, std::size_t(VisibleSurface->Stride())},
+        published.changes.color);
+    const SpriteRasterInput input{w, h, {}, {}, published.commands, published.rows,
+        published.bytes, published.tables, {}, {color.pixels, color.pitch,
         published.depth, mask ? std::span<const unsigned short>{} : published.alpha,
         revisions ? published.changes : NativeSceneChanges{}, mask, published.depthContent, published.World_Rect(),
         published.prefix, published.Kept_Color()}};
@@ -151,7 +155,7 @@ bool Compare_GPU(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceCon
         CHECK(!raster.Render(device, context, stale));
         stale = input;
         const auto y = unsigned(published.commands.front().y);
-        stale.planes.keepColor = {0, y, Width, y + 1};
+        stale.planes.keepColor = {0, y, w, y + 1};
         CHECK(!raster.Render(device, context, stale));
     }
     auto* scene = raster.Render(device, context, input);
@@ -181,7 +185,7 @@ bool Compare_GPU(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceCon
     const auto diff = std::mismatch(cpu.begin(), cpu.end(), actual);
     if (diff.first != cpu.end()) {
         const int i = static_cast<int>(diff.first - cpu.begin());
-        std::fprintf(stderr, "Pixel (%d,%d) CPU=%08x GPU=%08x\n", i % Width, i / Width, cpu[i], actual[i]);
+        std::fprintf(stderr, "Pixel (%d,%d) CPU=%08x GPU=%08x\n", i % int(w), i / int(w), cpu[i], actual[i]);
     }
     context.Unmap(staging.Get(), 0);
     return diff.first == cpu.end();
@@ -327,6 +331,141 @@ bool Check_Background_Blit(int width, const Rect& area)
     Clear_Batch();
     Shroud_Reset(alpha, false);
     TileSurface = CompositeSurface = nullptr;
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+    return true;
+}
+
+// A left-hand sidebar displaces the complete 632x568 view by 168 pixels.
+// Include the cost of producing every non-world pixel for a full DX11 retry.
+bool Check_Dense_Window(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    constexpr int width = 800, height = 600, left = 168;
+    constexpr unsigned area = 632 * 568, border = width * height - area;
+    const Rect view(0, 16, width - left, 568), screen = view + Point2D(left, 0);
+    DSurface a(view.Width, height), b(view.Width, height);
+    std::optional<DSurface> visible(std::in_place, width, height);
+    ZBuffer z(view);
+    ABuffer alpha(view);
+    Dx11SpriteRaster raster;
+    TileSurface = &a;
+    CompositeSurface = &b;
+    VisibleSurface = &*visible;
+    DepthBuffer = &z;
+    AlphaBuffer = &alpha;
+    CHECK(z.Fill(0xffff) && alpha.Fill(127) && visible->Fill(0x5021));
+    std::vector<unsigned> expected(width * height, 0xffff5021u);
+    {
+        SpriteLockScope initialize(&a);
+        auto* data = static_cast<unsigned short*>(a.Lock(view.Top_Left()));
+        CHECK(data);
+        for (int y = 0; y < view.Height; ++y) {
+            for (int x = 0; x < view.Width; ++x) {
+                const auto ink = static_cast<unsigned short>(x * 727 + y * 31);
+                data[y * view.Width + x] = ink;
+                expected[(screen.Y + y) * width + left + x] = 0xffff0000u | ink;
+            }
+        }
+        CHECK(a.Unlock());
+    }
+    batch.frameActive = true;
+    const auto frame = [&](int dx, bool restart = false, bool corners = false) {
+        CHECK(Begin_Terrain_Frame(view, false) == restart);
+        Set_Scene_Pan(dx, 0);
+        if (dx) {
+            const Point2D move(dx, 0);
+            const auto src = Intersect(view, view - move);
+            CHECK(Pan_Terrain_Frame(src + move, src));
+            z.Pan(-dx, 0, 0xffff);
+            alpha.Pan(-dx, 0, 127);
+            auto* old = CompositeSurface;
+            CompositeSurface = static_cast<DSurface*>(TileSurface);
+            TileSurface = old;
+            const auto prior = expected;
+            for (int y = 0; y < src.Height; ++y) {
+                const int i = (src.Y + y) * width + left + src.X;
+                std::copy_n(prior.data() + i, src.Width, expected.data() + i + dx);
+            }
+        }
+        if (corners) {
+            CHECK(TileSurface->Put_Pixel(view.Top_Left(), 0x5678));
+            CHECK(TileSurface->Put_Pixel({view.Width - 1, view.Y + view.Height - 1}, 0x4321));
+            expected[view.Y * width + left] = 0xffff5678u;
+            expected[(view.Y + view.Height) * width - 1] = 0xffff4321u;
+        }
+        {
+            SpriteCopyScope copy(CompositeSurface, view, TileSurface, view);
+            CHECK(copy.Copy_Terrain_Base() || CompositeSurface->Blit_From(view, *TileSurface, view));
+            copy.Commit();
+        }
+        CHECK(Try_Queue_Fill(*CompositeSurface, {4, view.Y, 1, 1}, 0xf800));
+        {
+            SpriteCopyScope copy(&*visible, screen, CompositeSurface, view);
+            CHECK(copy.Copy_Visible_Base());
+            copy.Commit();
+        }
+        if (corners) {
+            const auto& color = published.changes.color;
+            unsigned pixels = 0;
+            CHECK(color.patches && color.patches->SubmitSparse(color, [&](ScenePlaneRect r) { pixels += r.Area(); }));
+            CHECK(pixels == 2 && (published.changes.scroll.planes & ScenePlaneScroll::Color));
+        }
+        auto painted = expected;
+        painted[view.Y * width + left + 4] = 0xfffff800u;
+        return Compare_GPU(raster, device, context, painted, true);
+    };
+    CHECK(frame(0, true) && frame(4));
+    const auto period = published.window.period;
+    CHECK(period && visible->Put_Pixel({0, 0}, 0x1234));
+    expected.front() = 0xffff1234u;
+    SurfaceWork work;
+    surfaceWork = &work;
+    const bool ok = frame(-4);
+    surfaceWork = nullptr;
+    CHECK(ok && !work.visibleCopy.pixels && work.blit.pixels == border + 2 * 4 * view.Height);
+    CHECK(frame(0));
+    std::printf("PASS 800x600 offset: %zu copies including %u border, %zu compared, %zu ring bytes.\n",
+        work.blit.pixels, border, work.visibleCopy.pixels, 4 * period);
+
+    SurfaceWork corners;
+    surfaceWork = &corners;
+    const bool separate = frame(4, false, true);
+    surfaceWork = nullptr;
+    CHECK(separate && corners.blit.pixels == work.blit.pixels + 6 && !corners.visibleCopy.pixels);
+
+    // A nonsignaled handle forces the exact 100 ms timeout in destruction.
+    // Reuse the object's address. Neither its old commands nor its ring may
+    // write into this replacement, even if its pixels have the same address.
+    const auto previous = DAT_00B78168;
+    const auto blocked = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    CHECK(blocked && published.window.active);
+    DAT_00B78168 = blocked;
+    visible.reset();
+    DAT_00B78168 = previous;
+    CloseHandle(blocked);
+    CHECK(!published.surface.load() && !published.commands.empty());
+    VisibleSurface = &visible.emplace(width, height);
+    CHECK(visible->Fill(0x5021));
+    published.Restore_Color();
+    CHECK(!published.window.active && visible->Get_Pixel(screen.Top_Left()) == 0x5021);
+    expected.front() = 0xffff5021u;
+    CHECK(frame(0) && frame(-4));
+    std::printf("PASS opposite corners: %zu copies, 2 upload pixels, timed-out window replacement.\n",
+        corners.blit.pixels);
+
+    // A genuine pointer taken after several pans must expose the shifted
+    // terrain immediately. It may write again after another copy and Unlock.
+    auto* escaped = static_cast<unsigned short*>(TileSurface->Lock({7, 24}));
+    const int at = 24 * width + left + 7;
+    CHECK(escaped && *escaped == (expected[at] & 0xffffu) && TileSurface->Unlock());
+    CHECK(frame(0) && frame(0));
+    *escaped = 0x1abc;
+    expected[at] = 0xffff1abcu;
+    CHECK(frame(0) && CompositeSurface->Get_Pixel({7, 24}) == 0x1abc);
+    Clear_Batch();
+    batch.frameActive = false;
+    Shroud_Reset(alpha, false);
+    TileSurface = VisibleSurface = CompositeSurface = nullptr;
     DepthBuffer = nullptr;
     AlphaBuffer = nullptr;
     return true;
@@ -717,7 +856,7 @@ struct Fixture {
             std::copy(tile.begin() + border, tile.end(), composite.begin() + border);
             return true;
         };
-        const auto publish = [&](unsigned compared, unsigned moved, bool submit = true) {
+        const auto publish = [&](unsigned compared, unsigned copied, bool submit = true, unsigned moved = 0) {
             CHECK(Try_Queue_Fill(*CompositeSurface, {10, Top, 1, 1}, red));
             SurfaceWork work;
             surfaceWork = &work;
@@ -728,12 +867,30 @@ struct Fixture {
                 CHECK(ok);
                 copy.Commit();
             }
-            if (work.visibleCopy.pixels != compared || work.blit.pixels != moved)
-                std::fprintf(stderr, "Color pan compared %zu/%u, moved %zu/%u\n",
-                    work.visibleCopy.pixels, compared, work.blit.pixels, moved);
-            CHECK(work.visibleCopy.pixels == compared && work.blit.pixels == moved);
+            if (work.visibleCopy.pixels != compared || work.blit.pixels != copied)
+                std::fprintf(stderr, "Color pan compared %zu/%u, copied %zu/%u\n",
+                    work.visibleCopy.pixels, compared, work.blit.pixels, copied);
+            CHECK(work.visibleCopy.pixels == compared && work.blit.pixels == copied);
             if (moved) CHECK((published.changes.scroll.planes & ScenePlaneScroll::Color) &&
                 published.changes.scroll.source.Area() == moved);
+            if (published.window.active) {
+                // The GPU may skip the overlap entirely. Also compare the
+                // complete contiguous fallback, including under the command.
+                SurfaceWork borderWork;
+                surfaceWork = &borderWork;
+                SpriteLockScope inspect(VisibleSurface);
+                const auto* pixels = VisibleSurface->Lock();
+                CHECK(pixels);
+                const auto input = published.window.Input({pixels, Width, Height, std::size_t(VisibleSurface->Stride())},
+                    published.changes.color);
+                CHECK(VisibleSurface->Unlock());
+                surfaceWork = nullptr;
+                CHECK(input.pixels && borderWork.blit.pixels <= border);
+                for (int y = 0; y < Height; ++y) {
+                    const auto* row = static_cast<const unsigned short*>(input.pixels) + y * (input.pitch / 2);
+                    for (int x = 0; x < Width; ++x) CHECK(row[x] == (composite[y * Width + x] & 0xffffu));
+                }
+            }
             auto expected = composite;
             expected[border + 10] = 0xffff0000u | red;
             CHECK(!submit || Compare_GPU(raster, device, context, expected, true));
@@ -761,7 +918,7 @@ struct Fixture {
             CHECK(Begin_Terrain_Frame(View, false) && copy() && publish(Width * Height, 0));
             return true;
         };
-        const auto pan = [&](int sign, unsigned probe, unsigned copied, bool edit = false) {
+        const auto pan = [&](int sign, unsigned probe, unsigned copied, bool edit = false, int step = 0) {
             const Point2D delta(sign * 3, sign * 2);
             const auto src = Intersect(View, View - delta);
             const auto dst = src + delta;
@@ -781,8 +938,10 @@ struct Fixture {
             surfaceWork = &work;
             tactical.Render(CompositeSurface, false, DRAW_PASS_PAN);
             if (edit) {
-                CHECK(TileSurface->Put_Pixel({47, 40}, blue));
-                tile[40 * Width + 47] = 0xffff0000u | blue;
+                const auto ink = static_cast<unsigned short>(blue + 97 * step);
+                const Point2D p = step ? Point2D(step % Width, sign > 0 ? Top : Height - 1) : Point2D(47, 40);
+                CHECK(TileSurface->Put_Pixel(p, ink) && TileSurface->Get_Pixel(p) == ink);
+                tile[p.Y * Width + p.X] = 0xffff0000u | ink;
             }
             const bool ok = copy();
             surfaceWork = nullptr;
@@ -804,12 +963,27 @@ struct Fixture {
         composite[border] = 0xffff0000u | blue;
         CHECK(pan(1, 0, 1) && publish(border + 1, 0));
         CHECK(pan(-1, 0, 2) && pan(1, 0, 0) && publish(Width * Height, 0));
-        CHECK(start(true) && pan(1, Width, 2 * overlap, true) && publish(border + 1, overlap));
-        CHECK(pan(-1, 0, 2 * overlap) && publish(border, overlap, false));
-        // The previous scroll is still pending. Preserve its order and
-        // replace only the next overlap plus the border before submitting.
-        CHECK(pan(1, 0, 2 * overlap) && publish(border + overlap, 0));
-        CHECK(pan(-1, 0, 2 * overlap) && publish(border, overlap));
+        constexpr unsigned edges = 2 * (view - overlap);
+        CHECK(start(true) && pan(1, Width, 2 * view + 1, true) && publish(border, edges + 2, true, overlap));
+        CHECK(pan(-1, 0, 0) && publish(border, edges, false, overlap));
+        // A missed submit keeps the first GPU move. Replace the second
+        // destination from the new ring window, without scanning the overlap.
+        CHECK(pan(1, 0, 0) && publish(border, edges));
+        CHECK(pan(-1, 0, 0) && publish(border, edges, true, overlap));
+        const auto* storage = published.window.storage.get();
+        const auto origin = published.window.origin;
+        CHECK(storage && !Begin_Terrain_Frame(View, false) && copy() && publish(0, 0));
+        // More than one complete revolution in each direction. Keep
+        // injecting unique edge colors as the original pattern leaves.
+        for (int i = 1; i <= 148; ++i) {
+            const int direction = i <= 74 ? 1 : -1;
+            CHECK(pan(direction, 0, 1, true, i));
+            const Point2D p(i % Width, direction > 0 ? Top : Height - 1);
+            CHECK(CompositeSurface->Get_Pixel(p) == (tile[p.Y * Width + p.X] & 0xffffu));
+            CHECK(publish(border, edges + 2, true, overlap) && published.window.storage.get() == storage);
+        }
+        CHECK(origin == published.window.origin);
+        CHECK(pan(1, 0, 0) && publish(border, edges, true, overlap));
         Release_Sprite_Device();
         auto expected = composite;
         expected[border + 10] = 0xffff0000u | red;
@@ -817,10 +991,44 @@ struct Fixture {
         CHECK(Compare_GPU(fresh, device, context, expected, true));
         CHECK(VisibleSurface->Get_Pixel({10, Top}) == red && published.commands.empty());
         CHECK(VisibleSurface->Get_Pixel({47, 40}) == (expected[40 * Width + 47] & 0xffffu));
+        const auto exact = [&](const Surface& surface, const Pixels& frame) {
+            SpriteLockScope inspect(&surface);
+            const auto* p = static_cast<const unsigned short*>(surface.Lock());
+            CHECK(p);
+            const auto mismatch = std::mismatch(frame.begin(), frame.end(), p,
+                [](unsigned a, unsigned short b) { return (a & 0xffffu) == b; });
+            CHECK(surface.Unlock() && mismatch.first == frame.end());
+            return true;
+        };
+        CHECK(exact(*VisibleSurface, expected) && exact(*TileSurface, tile) && exact(*CompositeSurface, composite));
+
+        // In-place replay after a failed present must start from the same
+        // rolling base, and use the existing lock without a detached copy.
+        CHECK(start(true) && pan(-1, Width, 2 * view) && publish(border, edges, true, overlap));
+        expected = composite;
+        expected[border + 10] = 0xffff0000u | red;
+        {
+            SpriteLockScope inspect(VisibleSurface);
+            const auto* pixels = VisibleSurface->Lock();
+            CHECK(pixels);
+            Dx11Presenter unavailable;
+            Rgb565FrameView frame{pixels, Width, Height, std::size_t(VisibleSurface->Stride())};
+            long error = S_OK;
+            CHECK(!Try_Present_Sprites(unavailable, frame, true, error) && FAILED(error));
+            CHECK(frame.pixels == pixels && published.commands.empty() && !published.window.active);
+            CHECK(VisibleSurface->Unlock() && exact(*VisibleSurface, expected));
+        }
+
+        // A skipped visible transfer must resolve the pending pan before
+        // the next swap. Only the one edited pixel is already materialized.
+        CHECK(start(true) && pan(1, Width, 2 * view + 1, true));
+        CHECK(pan(-1, 0, 2 * view - 1 + 2 * overlap) && publish(Width * Height, 0));
+        CHECK(exact(*TileSurface, tile) && exact(*CompositeSurface, composite));
         Clear_Batch();
         batch.frameActive = false;
         std::printf("PASS RGB565 pan: first probe %u, solid border %u, sparse copies 24 + compare 12, "
-            "dense overlap %u, missed submit and recovery.\n", view, border, overlap);
+            "dense overlap %u, mirrored edges %u, 148 wrap/reverse frames, missed submit, rebuild and in-place replay.\n",
+            view, border, overlap, edges);
         return true;
     }
 
@@ -1278,7 +1486,8 @@ int main(int argc, char** argv)
     RulesClass rules;
     Rule = &rules;
     Tactical tactical;
-    if (!Check_Background_Blit(800, {0, 16, 632, 568}) ||
+    if (!Check_Dense_Window(*device.Get(), *context.Get()) ||
+        !Check_Background_Blit(800, {0, 16, 632, 568}) ||
         !Check_Background_Blit(641, {3, 16, 632, 568})) return 1;
     std::puts("PASS 632x568 pan: one probe, solid 0/0, odd stride sparse 1/6 visible pixels, redraw and escaped pointers.");
     TacticalRect = TacticalDimensions = View;

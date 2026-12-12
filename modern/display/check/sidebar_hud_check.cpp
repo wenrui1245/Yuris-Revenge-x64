@@ -963,6 +963,115 @@ bool Check_Overlay_Text(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
     return ok;
 }
 
+bool Check_Range_Rays(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster)
+{
+    constexpr int w = 192, h = 108, top = 8;
+    const Rect bounds(0, 0, w, h), clip(0, top, w, h - top);
+    std::unique_ptr<DSurface> side(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> ref(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(w, h));
+    if (!side || !ref || !visible) return false;
+    ZBuffer depth(clip);
+    ABuffer alpha(clip);
+    DepthBuffer = &depth;
+    AlphaBuffer = &alpha;
+    CompositeSurface = side.get();
+    VisibleSurface = visible.get();
+    depth.Pan(13, -27, 0xffff);
+    alpha.Pan(-7, 14, 127);
+    depth.Set_Scroll(2400);
+    std::vector<unsigned> base(w*h), expected(w*h), replay(w*h);
+    const unsigned short coverage[]{0, 1, 127, 255, 83, 178};
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            if (y >= top) {
+                const Point2D p(x, y - top);
+                *reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset(p)) = coverage[(x + 3*y) % 6];
+                *reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset(p)) =
+                    static_cast<unsigned short>(1900 - y + ((x + y) % 5) - 1);
+            }
+            side->Put_Pixel({x, y}, (x * 1751 + y * 601) & 65535);
+        }
+    }
+    const Point2D ends[]{{178, 48}, {109, 7}, {135, 88}, {176, 67}, {176, 28}, {46, 92},
+        {95, 5}, {95, 92}, {-11, 10}, {211, 89}, {140, 3}, {94, 48}};
+    const auto paint = [&](Surface& target, bool mixed) {
+        RGBClass ink(249, 54, 131);
+        if (mixed) {
+            target.Draw_Ellipse({95, 56}, 88, 44, clip, 0x7e00);
+            target.Draw_Ellipse({95, 56}, 87, 43, clip, 0x7e00);
+        }
+        for (auto end : ends) {
+            for (float gain : {.05f, .2f, .4f, 1.f})
+                if (!target.Draw_Depth_Antialiased_Line(clip, {95, 48}, end, ink, -500, -500,
+                    false, true, true, true, gain)) return false;
+        }
+        return !mixed || target.Fill_Rect({91, 52, 10, 4}, 0x1111);
+    };
+    bool ok = true;
+    for (bool mixed : {false, true}) {
+        ok = ref->Blit_From(bounds, *side, bounds) && Read(*side, base) && paint(*ref, mixed) && Read(*ref, expected);
+        batch.frameActive = true;
+        {
+            SpriteLockScope borrow(side.get());
+            if (!side->Lock()) return false;
+            PrimitiveBatchScope foreground(side.get());
+            ok = ok && paint(*side, mixed);
+            side->Unlock();
+        }
+        unsigned rays = 0;
+        // Constant-depth rays use the same two-sample rasterizer as other AA lines.
+        for (const auto& op : batch.pending) {
+            const auto& c = op.command;
+            if (c.mode == SceneRasterMode::DepthAntialiasLine && !c.depthWrite &&
+                (c.paletteOffset >> 1) == 7 && batch.rows[c.firstRow].baseZ == 0) ++rays;
+        }
+        if (!ok || rays != 4*std::size(ends)) {
+            std::fprintf(stderr, "Queued %u range rays, mixed=%d.\n", rays, mixed);
+            return false;
+        }
+        {
+            SpriteCopyScope copy(visible.get(), bounds, side.get(), bounds);
+            if (!visible->Blit_From(bounds, *side, bounds, false, true)) return false;
+            copy.Commit();
+        }
+        {
+            SpriteLockScope borrow(visible.get());
+            if (!Read(*visible, replay) || base != replay) return false;
+            const auto* data = visible->Lock();
+            if (!data) return false;
+            SpriteRasterInput input{w, h, {}, {}, published.commands, published.rows, published.bytes,
+                published.tables, {}, {data, static_cast<std::size_t>(visible->Stride()), published.depth, published.alpha}};
+            for (unsigned i = 0; i < expected.size(); ++i)
+                expected[i] = (expected[i] & 65535u) | (unsigned(published.depth[i]) << 16);
+            ok = Compare(device, context, raster, input, expected);
+            if (!mixed) {
+                auto invalid = published.commands.front();
+                ++invalid.width;
+                input.commands = {&invalid, 1};
+                ok = ok && !raster.Render(device, context, input);
+            }
+            visible->Unlock();
+        }
+        Flush_Sprite_Batch();
+        for (DSurface* surface : {side.get(), visible.get()}) {
+            ok = ok && Read(*surface, replay);
+            for (unsigned i = 0; ok && i < replay.size(); ++i)
+                ok = (replay[i] & 65535u) == (expected[i] & 65535u);
+        }
+        batch.frameActive = false;
+        Clear_Batch();
+        Forget_Sprite_Surface(visible.get());
+        if (!ok) break;
+    }
+    VisibleSurface = CompositeSurface = nullptr;
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+    if (ok) std::printf("PASS paired range rings, 96 rays, panned depth/alpha, overlap, clipping and replay.\n");
+    else std::fprintf(stderr, "Range ray comparison failed.\n");
+    return ok;
+}
+
 bool Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix)
 {
     ColorSetup::Set_RGB565();
@@ -1021,7 +1130,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix)
     }
     ButtonShape buttons;
     const auto* art = reinterpret_cast<const ShapeSet*>(&buttons.header);
-    return Check_Overlay_Text(device, context, raster) &&
+    return Check_Range_Rays(device, context, raster) && Check_Overlay_Text(device, context, raster) &&
         Check_Commands(device, context, raster, uiPalette, art, art) &&
         (!mix || Check_Mix_Commands(device, context, raster, mix));
 }

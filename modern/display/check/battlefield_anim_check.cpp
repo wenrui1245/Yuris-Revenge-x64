@@ -153,6 +153,8 @@ struct Scene {
     std::unique_ptr<DSurface> visible{DSurface::Create_Memory_Surface(Width, Height)};
     ZBuffer depth{Bounds};
     ABuffer alpha{Bounds};
+    int uniformAlpha = -1;
+    int nearerZ = 32;
 
     Scene()
     {
@@ -190,9 +192,10 @@ struct Scene {
         target->Fill_Rect(Bounds, Background);
         for (int y = 0; y < Height; ++y) {
             for (int x = 0; x < Width; ++x) {
-                const auto z = x % 4 == 0 ? depth.Get_Scroll_Delta(y) - 32 : 0xffff;
+                const auto z = x % 4 == 0 ? depth.Get_Scroll_Delta(y) - nearerZ : 0xffff;
                 depth.Set(depth.Get_Buffer_Offset({x, y}), 1, static_cast<unsigned short>(z));
-                alpha.Set(alpha.Get_Buffer_Offset({x, y}), 1, static_cast<unsigned short>(x % 2 ? 127 : 255));
+                const int light = uniformAlpha >= 0 ? uniformAlpha : (x % 2 ? 127 : 255);
+                alpha.Set(alpha.Get_Buffer_Offset({x, y}), 1, static_cast<unsigned short>(light));
             }
         }
 
@@ -399,6 +402,66 @@ int main(int argc, char** argv)
     air.Clear();
     smokeType.ImageData = nullptr;
     std::puts("PASS: Airborne smoke preserves layer order, blending, replay, detail and visibility gates.");
+
+    // This point lies on a solid pixel of the first SHP. ColorAccum interpolates to (200,184,116).
+    ParticleTypeClass sparkType("SPARK");
+    sparkType.BehavesLike = BEHAVIOR_SPARK;
+    if (!sparkType.ColorList.Add(RGBClass(0, 0, 0)) ||
+        !sparkType.ColorList.Add(RGBClass(56, 148, 224))) return 1;
+    ParticleClass spark;
+    spark.Class = &sparkType;
+    spark.Color = RGBClass(248, 196, 80);
+    spark.ColorAccum = 0.25;
+    spark.PositionCoord = Coord(648, 632, 0);
+    spark.IsInLimbo = false;
+    Point2D point;
+    if (!scene.tactical.Coord_To_Pixel(spark.PositionCoord, point) || point.X != 17 || point.Y != 10 ||
+        !air.Submit(&spark, false)) return 1;
+    constexpr int spot = 10 * Width + 17;
+    const std::initializer_list<ExpectedSprite> single{{false, SceneRasterMode::Spark}};
+    scene.uniformAlpha = 0;
+    if (!draw({}, false, {}, cpu) || !Compare(empty, cpu) || !draw({}, true, {}, gpu) || !Compare(empty, gpu)) return 1;
+    for (const auto [light, rgb] : {std::pair{1, 0x0000u}, std::pair{126, 0xc5aeu},
+            std::pair{127, 0xcdceu}, std::pair{255, 0xcdceu}}) {
+        scene.uniformAlpha = light;
+        auto expected = empty;
+        expected[spot] = (expected[spot] & 0xffff0000u) | rgb;
+        if (!draw({}, false, {}, cpu) || !Compare(expected, cpu)
+            || !draw({}, true, single, gpu) || !Compare(cpu, gpu)
+            || !draw({}, true, single, fallback, true) || !Compare(cpu, fallback)) return 1;
+    }
+
+    // At x=16 the initial Z plane already equals the point's depth. It must still be submitted.
+    scene.nearerZ = 50;
+    spark.PositionCoord = Coord(640, 640, 0);
+    if (!draw({}, false, {}, cpu) || !Require((cpu[spot - 1] & 0xffffu) == Background, "equal Z was not rejected")
+        || !draw({}, true, single, gpu) || !Compare(cpu, gpu)
+        || !draw({}, true, single, fallback, true) || !Compare(cpu, fallback)) return 1;
+    scene.nearerZ = 32;
+    spark.PositionCoord = Coord(648, 632, 0);
+
+    // Hardware must use depth written by the earlier command, even when that command hides the point.
+    const std::initializer_list<ExpectedSprite> overlap{{true}, {false, SceneRasterMode::Spark}};
+    for (int adjustment : {0, -100}) {
+        air.Clear();
+        first.anim.ZAdjust = adjustment;
+        if (!draw({&first.anim}, false, {}, cpu)
+            || !Require((cpu[spot] >> 16) != (empty[spot] >> 16), "ground SHP did not write depth at spark")) return 1;
+        if (!air.Submit(&spark, false)) return 1;
+        auto expected = cpu;
+        if (adjustment == 0) expected[spot] = (expected[spot] & 0xffff0000u) | 0xcdceu;
+        if (!draw({&first.anim}, false, {}, blended) || !Compare(expected, blended)
+            || !draw({&first.anim}, true, overlap, gpu) || !Compare(blended, gpu)
+            || !draw({&first.anim}, true, overlap, fallback, true) || !Compare(blended, fallback)) return 1;
+    }
+    first.anim.ZAdjust = 0;
+    Options.DetailLevel = 0;
+    if (!draw({}, true, {}, gpu) || !Compare(empty, gpu)) return 1;
+    Options.DetailLevel = 2;
+    spark.PositionCoord = Coord(30000, 30000, 0);
+    if (!draw({}, true, {}, gpu) || !Compare(empty, gpu)) return 1;
+    air.Clear();
+    std::puts("PASS: Spark lighting, visibility and ordered read-only depth agree on GPU and replay.");
     AnimDrawer = nullptr;
     return 0;
 }

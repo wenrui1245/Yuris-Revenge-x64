@@ -10,6 +10,7 @@
 #include "blitblit.h"
 #include "surface.h"
 #include "xsurface.h"
+#include "dsurface.h"
 #include "_surface.h"
 
 #include <d3d11.h>
@@ -342,6 +343,10 @@ template<class DrawPixel>
 void Decode_Row(const SpriteRasterCommand& command, const SpriteRasterRow& row,
     const unsigned char* bytes, const std::uint8_t* voxelRow, DrawPixel drawPixel)
 {
+    if (command.mode == SceneRasterMode::Spark) {
+        drawPixel(0, 0, command.baseZ);
+        return;
+    }
     if (Is_Terrain(command.mode)) {
         if (!row.pixelCount) return;
         const auto* depth = Has_Terrain_Depth(command.mode) ? bytes + row.depthOffset : nullptr;
@@ -420,6 +425,14 @@ unsigned short Resolve_Color(const SpriteRasterCommand& command, const std::vect
     if (command.mode == SceneRasterMode::ShadowSprite) {
         return static_cast<unsigned short>((before >> 1) & command.tint);
     }
+    if (command.mode == SceneRasterMode::Spark) {
+        if (!alpha) return before;
+        const auto channel = [&](unsigned shift) {
+            const unsigned value = (command.tint >> shift) & 255u;
+            return alpha < 127 ? (value * alpha) >> 7 : value;
+        };
+        return static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(channel(16), channel(8), channel(0)));
+    }
     const unsigned shade = tables[command.shadeOffset + alpha];
     const unsigned color = tables[command.paletteOffset + (shade | index)];
     if (Is_Blend(command.mode)) {
@@ -436,6 +449,15 @@ void Replay(const PendingDraw& pending)
 {
     const auto& command = pending.command;
     auto* copy = pending.copy;
+    if (command.mode == SceneRasterMode::Spark) {
+        if (command.baseZ < *pending.depth && *pending.alpha) {
+            const SpriteLockScope suppress(pending.dest, copy);
+            const auto color = Resolve_Color(command, batch.tables, 0, *pending.alpha, 0);
+            pending.dest->Put_Pixel({command.x, command.y}, color);
+            if (copy) copy->Put_Pixel({pending.copyX, pending.copyY}, color);
+        }
+        return;
+    }
     if (command.mode == SceneRasterMode::Spotlight) {
         Replay_Spotlight(*pending.dest, Bounds(command), command.firstRow);
         if (copy) Replay_Spotlight(*copy, Bounds_On(pending, copy), command.firstRow);
@@ -1053,6 +1075,32 @@ bool Try_Queue_Sprite(const SpriteDraw& draw)
     } catch (const std::bad_alloc&) {
         return false;
     }
+}
+
+bool Try_Queue_Spark(Surface& dest, int x, int y, int z, int red, int green, int blue)
+{
+    if (!batch.frameActive || !Sprites_Enabled() || batch.capturing || !DepthBuffer || !AlphaBuffer ||
+        dest.Bytes_Per_Pixel() != 2 || !dest.Can_Lock(x, y) ||
+        DSurface::RedLeft != 3 || DSurface::RedRight != 11 || DSurface::GreenLeft != 2 ||
+        DSurface::GreenRight != 5 || DSurface::BlueLeft != 3 || DSurface::BlueRight != 0 ||
+        static_cast<unsigned>(red | green | blue) > 255u) return false;
+    const auto& zb = DepthBuffer->Get_Bounds();
+    const auto& ab = AlphaBuffer->Get_Bounds();
+    auto* depth = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset({x, y - zb.Y}));
+    auto* alpha = reinterpret_cast<unsigned short*>(AlphaBuffer->Get_Buffer_Offset({x, y - ab.Y}));
+    if (!depth || !alpha) return false;
+
+    BatchAppend append;
+    try {
+        const unsigned rgb = (red << 16) | (green << 8) | blue;
+        const SpriteRasterCommand command{x, y, 1, 1, append.firstRow, 0, 0, z, rgb, SceneRasterMode::Spark, 0};
+        batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth});
+        batch.pending.push_back({command, &dest, nullptr, 0, depth, zb.Width, alpha, ab.Width});
+        append.committed = true;
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+    return true;
 }
 
 bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,

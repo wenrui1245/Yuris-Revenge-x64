@@ -488,16 +488,22 @@ void ParticleClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 						Point2D depth_point = pixel - Point2D(0, DepthBuffer->Get_Bounds().Y);
 						int zdepth = (unsigned short)(DepthBuffer->Get_Bounds().Y + DepthBuffer->Get_Scroll_Delta(pixel.Y)) - TacticalMap->Z_Lepton_To_Pixel(PositionCoord.Z) - 50;
 #if defined(YR_X64_DX11)
-						// Spark particles test scene depth before touching the color surface.
-						const YR::Display::SpriteAccessScope scenePixel(LogicalSurface, Rect(pixel.X, pixel.Y, 1, 1));
-#endif
+						// Depth is resolved in command order, after preceding sprites.
+						if (ColorIndex >= 0 && ColorIndex < Class->ColorList.Count() - 1) {
+#else
 						int depth = *(unsigned short*)DepthBuffer->Get_Buffer_Offset(depth_point);
 						if (zdepth < depth) {
+#endif
 							RGBClass color1 = ColorIndex == 0 ? Color : Class->ColorList[ColorIndex];
 							RGBClass color2 = Class->ColorList[ColorIndex + 1];
 							int red = color1.Get_Red() * (1.0 - ColorAccum) + color2.Get_Red() * ColorAccum;
 							int green = color1.Get_Green() * (1.0 - ColorAccum) + color2.Get_Green() * ColorAccum;
 							int blue = color1.Get_Blue() * (1.0 - ColorAccum) + color2.Get_Blue() * ColorAccum;
+#if defined(YR_X64_DX11)
+							if (YR::Display::Try_Queue_Spark(*LogicalSurface, pixel.X, pixel.Y, zdepth, red, green, blue)) return;
+							const YR::Display::SpriteAccessScope scenePixel(LogicalSurface, Rect(pixel.X, pixel.Y, 1, 1));
+							if (zdepth >= *(unsigned short*)DepthBuffer->Get_Buffer_Offset(depth_point)) return;
+#endif
 							if (alpha < 127) {
 								red = (int)(red * alpha) >> 7;
 								green = (int)(green * alpha) >> 7;

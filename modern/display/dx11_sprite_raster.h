@@ -25,6 +25,7 @@ enum class SceneRasterMode : unsigned {
     Blend25 = 8,
     Blend50 = 9,
     Blend75 = 10,
+    Spark = 11, // One RGB888 point in tint, read-only scene depth.
 };
 
 constexpr bool Is_Blend(SceneRasterMode mode)

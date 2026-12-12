@@ -53,6 +53,7 @@ static const uint TerrainExtraDepthMode = 7u;
 static const uint Blend25Mode = 8u;
 static const uint Blend50Mode = 9u;
 static const uint Blend75Mode = 10u;
+static const uint SparkMode = 11u;
 
 struct Row {
     uint rleOffset;
@@ -160,17 +161,28 @@ void Rasterize(uint3 thread : SV_DispatchThreadID) {
         const Row data = rows[command.firstRow + row];
         if (data.rleOffset > byteCount || data.rleSize > byteCount - data.rleOffset) return;
 
-        if (command.mode == SpotlightMode) {
+        // Direct RGB565 effects share a read-only depth pass. A point owns
+        // exactly one column, while the light supplies a mask per column.
+        if (command.mode == SpotlightMode || command.mode == SparkMode) {
             for (uint column = max(x, firstX); column < end; ++column) {
-                uint mask = ReadByte(data.rleOffset + (column - x));
-                if (mask == 0u) continue;
                 uint offset = scanline + column;
                 uint packed = colorDepth[offset];
-                colorDepth[offset] = (packed & 0xffff0000u) | Brighten565(packed, mask);
+                uint color;
+                if (command.mode == SparkMode) {
+                    uint alpha = SceneAlpha(offset);
+                    if (alpha == 0u || command.baseZ >= int(packed >> 16)) continue;
+                    uint3 rgb = (command.tint >> uint3(16, 8, 0)) & 255u;
+                    if (alpha < 127u) rgb = (rgb * alpha) >> 7u;
+                    color = ((rgb.x >> 3u) << 11u) | ((rgb.y >> 2u) << 5u) | (rgb.z >> 3u);
+                } else {
+                    uint mask = ReadByte(data.rleOffset + (column - x));
+                    if (mask == 0u) continue;
+                    color = Brighten565(packed, mask);
+                }
+                colorDepth[offset] = (packed & 0xffff0000u) | color;
             }
             continue;
         }
-
         const bool isTerrainExtra = command.mode == TerrainExtraMode || command.mode == TerrainExtraDepthMode;
         const bool writesTerrainZ = command.mode == TerrainDepthMode || command.mode == TerrainExtraDepthMode;
         if (command.mode == TerrainMode || writesTerrainZ || isTerrainExtra) {
@@ -272,6 +284,7 @@ static_assert(static_cast<unsigned>(SceneRasterMode::TerrainExtraDepth) == 7);
 static_assert(static_cast<unsigned>(SceneRasterMode::Blend25) == 8);
 static_assert(static_cast<unsigned>(SceneRasterMode::Blend50) == 9);
 static_assert(static_cast<unsigned>(SceneRasterMode::Blend75) == 10);
+static_assert(static_cast<unsigned>(SceneRasterMode::Spark) == 11);
 static_assert(sizeof(SpriteRasterRow) == 28);
 static_assert(sizeof(BatchConstants) == 32);
 
@@ -485,7 +498,7 @@ bool IsValid(const SpriteRasterInput& input)
             || static_cast<unsigned>(command.height) > input.height - command.y
             || command.firstRow >= input.rows.size()
             || static_cast<unsigned>(command.height) > input.rows.size() - command.firstRow
-            || command.mode > SceneRasterMode::Blend75 || command.depthWrite > 1) return false;
+            || command.mode > SceneRasterMode::Spark || command.depthWrite > 1) return false;
         if (Is_Terrain(command.mode) && ((command.depthWrite != 0) != Has_Terrain_Depth(command.mode))) return false;
         const bool isSpotlight = command.mode == SceneRasterMode::Spotlight;
         if (isSpotlight && command.depthWrite != 0) return false;
@@ -503,6 +516,11 @@ bool IsValid(const SpriteRasterInput& input)
             continue;
         }
         if (command.voxelSlot != SpriteRasterCommand::NoVoxel) return false;
+        if (command.mode == SceneRasterMode::Spark) {
+            if (command.width != 1 || command.height != 1 || command.depthWrite ||
+                (!planes.color && input.alpha.empty()) || input.rows[command.firstRow].rleSize) return false;
+            continue;
+        }
         const auto commandRows = input.rows.subspan(command.firstRow, command.height);
         for (const auto& row : commandRows) {
             if (Is_Terrain(command.mode)) {

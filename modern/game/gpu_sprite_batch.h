@@ -185,6 +185,7 @@ struct SpriteDraw {
 
 bool Is_Sprite_Capture_Active(const Surface* surface);
 bool Try_Queue_Sprite(const SpriteDraw& draw);
+bool Try_Queue_Spark(Surface& dest, int x, int y, int z, int red, int green, int blue);
 bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,
     const Surface& mask, const Rect& maskClip, Rect maskRect);
 bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& projection,

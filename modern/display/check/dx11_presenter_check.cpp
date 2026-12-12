@@ -201,6 +201,7 @@ int Check_Spotlight(ID3D11Device& device, ID3D11DeviceContext& context)
         SpriteRasterRow{firstMask + maskPitch, visibleWidth, SpriteRasterRow::FlatDepth},
         SpriteRasterRow{unitByte, 1, SpriteRasterRow::FlatDepth, nearDepth},
         SpriteRasterRow{unitByte, 1, SpriteRasterRow::FlatDepth, farDepth},
+        SpriteRasterRow{0, 0, SpriteRasterRow::FlatDepth},
     };
 
     auto* clippedMask = mask.data() + firstMask;
@@ -243,6 +244,24 @@ int Check_Spotlight(ID3D11Device& device, ID3D11DeviceContext& context)
     const SpriteRasterInput mixed{width, height, pixels, alpha, commands, rows, bytes, tables};
     if (Compare_Spotlight_Scene(device, context, raster.Render(device, context, mixed),
             mixed, expected)) return 1;
+
+    // A spark needs neither a mask nor a palette. On either side of the
+    // thread boundary it must retain the original Z and respect draw order.
+    constexpr std::array points{
+        SpriteRasterCommand{15, 1, 1, 1, 4, 0, 0, 20, 0xc8b874, SceneRasterMode::Spark, 0},
+        spotlight,
+        SpriteRasterCommand{16, 1, 1, 1, 4, 0, 0, 20, 0xc8b874, SceneRasterMode::Spark, 0},
+    };
+    alpha[pixel(15, 1)] = 127;
+    alpha[pixel(16, 1)] = 126;
+    for (int i = 0; i < width * height; ++i) expected[i] = (farDepth << 16) | colors[i];
+    unsigned short beforeLight = 0xcdce;
+    Brighten_Color_565(clippedMask + 15 - left, &beforeLight, maskPitch, sizeof(beforeLight), 1, 1);
+    expected[pixel(15, 1)] = (farDepth << 16) | beforeLight;
+    expected[pixel(16, 1)] = (farDepth << 16) | 0xc5ae;
+    const SpriteRasterInput litPoints{width, height, pixels, alpha, points, rows, bytes, {}};
+    if (Compare_Spotlight_Scene(device, context, raster.Render(device, context, litPoints),
+            litPoints, expected)) return 1;
 
     std::puts("Spotlight RGB565, clipped mask rows, depth and ordered units passed.");
     return 0;

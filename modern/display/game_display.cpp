@@ -6,7 +6,10 @@
 #include "game/gpu_sprite_batch.h"
 
 #include <atomic>
-#include <dxgi.h>
+#include <cstdio>
+#include <cstring>
+#include <d3d11.h>
+#include <wrl/client.h>
 
 void Trace_Startup(const char* stage, HRESULT result);
 
@@ -23,6 +26,31 @@ struct GameDisplay {
 constexpr UINT_PTR presentTimer = 0xD311;
 GameDisplay display;
 std::atomic<bool> framePending = false;
+
+HRESULT Initialize_Presenter(Dx11Presenter& presenter, HWND window)
+{
+    char preference[32]{};
+    const DWORD length = GetEnvironmentVariableA("YR_X64_GPU_PREFERENCE", preference, sizeof preference);
+    const bool lowPower = length && length < sizeof preference && std::strcmp(preference, "power-saving") == 0;
+    const HRESULT result = presenter.Initialize(window, Dx11Driver::HardwareThenWarp,
+        lowPower ? GpuPreference::MinimumPower : GpuPreference::HighPerformance);
+    if (FAILED(result) || !GetEnvironmentVariableW(L"YR_X64_STARTUP_TRACE", nullptr, 0)) return result;
+
+    ID3D11Device* device = nullptr;
+    ID3D11DeviceContext* context = nullptr;
+    Microsoft::WRL::ComPtr<IDXGIDevice> dxgi;
+    Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+    DXGI_ADAPTER_DESC desc{};
+    if (presenter.Get_Device(device, context) && SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dxgi)))
+        && SUCCEEDED(dxgi->GetAdapter(&adapter)) && SUCCEEDED(adapter->GetDesc(&desc))) {
+        char name[512]{}, line[640]{};
+        WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, name, sizeof name, nullptr, nullptr);
+        std::snprintf(line, sizeof line, "DX11 adapter %s [%04X:%04X] feature level 0x%04X", name,
+            desc.VendorId, desc.DeviceId, static_cast<unsigned>(device->GetFeatureLevel()));
+        Trace_Startup(line, S_OK);
+    }
+    return result;
+}
 
 SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPresentation::FrameSource& source)
 {
@@ -49,7 +77,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
     if (game.window != window) return {};
     if (result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET) {
         Trace_Startup("DX11 device reset requested", result);
-        result = game.presenter.Initialize(window);
+        result = Initialize_Presenter(game.presenter, window);
         if (result == S_OK) result = game.presenter.Draw_Then_Present(draw);
         if (game.window != window) return {};
     }
@@ -72,7 +100,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
 HRESULT Start_Game_Display(HWND window, int width, int height)
 {
     if (display.window || width <= 0 || height <= 0) return E_INVALIDARG;
-    const HRESULT result = display.presenter.Initialize(window);
+    const HRESULT result = Initialize_Presenter(display.presenter, window);
     if (FAILED(result)) return result;
     if (!WindowPresentation::GameWindow.Attach(window, {width, height}, Present_Game_Frame, &display)) {
         display.presenter.Reset();

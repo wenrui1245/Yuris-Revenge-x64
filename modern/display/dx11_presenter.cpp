@@ -4,7 +4,7 @@
 #include "dx11_frame_renderer.h"
 #include "dx11_sprite_raster.h"
 
-#include <dxgi1_4.h>
+#include <dxgi1_6.h>
 
 #include <algorithm>
 #include <new>
@@ -15,22 +15,17 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-HRESULT CreateDevice(Dx11Driver preference, ID3D11Device** device, ID3D11DeviceContext** context)
+HRESULT CreateDevice(IDXGIAdapter* adapter, bool warp, ID3D11Device** device, ID3D11DeviceContext** context)
 {
     constexpr D3D_FEATURE_LEVEL levels[] = {
         D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0,
     };
-    const auto create = [&](D3D_DRIVER_TYPE kind) {
-        return D3D11CreateDevice(nullptr, kind, nullptr, D3D11_CREATE_DEVICE_SINGLETHREADED | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            levels, static_cast<UINT>(sizeof(levels) / sizeof(*levels)), D3D11_SDK_VERSION,
-            device, nullptr, context);
-    };
-    if (preference == Dx11Driver::WarpOnly) return create(D3D_DRIVER_TYPE_WARP);
-    const HRESULT result = create(D3D_DRIVER_TYPE_HARDWARE);
-    if (FAILED(result) && preference == Dx11Driver::HardwareThenWarp) {
-        return create(D3D_DRIVER_TYPE_WARP);
-    }
-    return result;
+    const auto kind = adapter ? D3D_DRIVER_TYPE_UNKNOWN
+        : (warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE);
+    return D3D11CreateDevice(adapter, kind, nullptr,
+        D3D11_CREATE_DEVICE_SINGLETHREADED | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        levels, static_cast<UINT>(sizeof(levels) / sizeof(*levels)), D3D11_SDK_VERSION,
+        device, nullptr, context);
 }
 
 } // namespace
@@ -64,7 +59,7 @@ Dx11Presenter::~Dx11Presenter()
     Reset();
 }
 
-HRESULT Dx11Presenter::Initialize(HWND window, Dx11Driver driver)
+HRESULT Dx11Presenter::Initialize(HWND window, Dx11Driver driver, GpuPreference preference)
 {
     if (!window || !IsWindow(window)) return E_INVALIDARG;
     RECT client{};
@@ -75,9 +70,33 @@ HRESULT Dx11Presenter::Initialize(HWND window, Dx11Driver driver)
 
     // DXGI permits only one flip-model swap chain per HWND.
     Reset();
+    if (driver == Dx11Driver::WarpOnly) return InitializeAdapter(window, client, nullptr, true);
+
+    // Rank once at startup or device recovery. A hybrid laptop can drive
+    // the monitor from the iGPU while rendering on a different adapter.
+    ComPtr<IDXGIFactory6> factory;
+    if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+        const auto order = preference == GpuPreference::MinimumPower
+            ? DXGI_GPU_PREFERENCE_MINIMUM_POWER : DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE;
+        for (UINT i = 0; ; ++i) {
+            ComPtr<IDXGIAdapter1> adapter;
+            if (FAILED(factory->EnumAdapterByGpuPreference(i, order, IID_PPV_ARGS(&adapter)))) break;
+            DXGI_ADAPTER_DESC1 desc{};
+            if (FAILED(adapter->GetDesc1(&desc)) || (desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE | DXGI_ADAPTER_FLAG_REMOTE))) continue;
+            if (SUCCEEDED(InitializeAdapter(window, client, adapter.Get(), false))) return S_OK;
+        }
+    }
+    // Older systems may not expose IDXGIFactory6.
+    const HRESULT hardware = InitializeAdapter(window, client, nullptr, false);
+    if (SUCCEEDED(hardware) || driver == Dx11Driver::HardwareOnly) return hardware;
+    return InitializeAdapter(window, client, nullptr, true);
+}
+
+HRESULT Dx11Presenter::InitializeAdapter(HWND window, RECT client, IDXGIAdapter* selected, bool warp)
+{
     std::unique_ptr<State> next(new (std::nothrow) State);
     if (!next) return E_OUTOFMEMORY;
-    HRESULT result = CreateDevice(driver, next->device.GetAddressOf(), next->context.GetAddressOf());
+    HRESULT result = CreateDevice(selected, warp, next->device.GetAddressOf(), next->context.GetAddressOf());
     if (FAILED(result)) return result;
     result = next->renderer.Initialize(*next->device.Get());
     if (FAILED(result)) return result;

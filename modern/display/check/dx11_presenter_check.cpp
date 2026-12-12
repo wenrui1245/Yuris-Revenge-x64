@@ -2,6 +2,7 @@
 #include "../dx11_frame_renderer.h"
 #include "../dx11_sprite_raster.h"
 #include "../../spotlight_brighten.h"
+#include <dxgi1_6.h>
 
 #include <array>
 #include <cstdio>
@@ -452,7 +453,34 @@ int CheckSpritePresentation(Dx11Presenter& presenter, Rgb565FrameView input)
     return 0;
 }
 
-int CheckWindowPresenter(Dx11Driver driver, Rgb565FrameView input, bool supportsSprites)
+int CheckAdapter(ID3D11Device& device, Dx11Driver driver, GpuPreference preference)
+{
+    ComPtr<IDXGIDevice> dxgi;
+    ComPtr<IDXGIAdapter> adapter;
+    ComPtr<IDXGIAdapter1> actual;
+    DXGI_ADAPTER_DESC1 desc{};
+    if (FAILED(device.QueryInterface(IID_PPV_ARGS(&dxgi))) || FAILED(dxgi->GetAdapter(&adapter))
+        || FAILED(adapter.As(&actual)) || FAILED(actual->GetDesc1(&desc))) return Fail("Query presentation adapter");
+    const bool warp = driver == Dx11Driver::WarpOnly;
+    const bool lowPower = preference == GpuPreference::MinimumPower;
+    std::printf("DX11 %s: %ls [%04X:%04X]\n", warp ? "warp" : lowPower ? "power-saving" : "high-performance",
+        desc.Description, desc.VendorId, desc.DeviceId);
+    if (warp != bool(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) return Fail("Wrong driver type");
+    ComPtr<IDXGIFactory6> factory;
+    if (!warp && SUCCEEDED(actual->GetParent(IID_PPV_ARGS(&factory)))) {
+        ComPtr<IDXGIAdapter1> preferred;
+        const auto order = lowPower ? DXGI_GPU_PREFERENCE_MINIMUM_POWER : DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE;
+        DXGI_ADAPTER_DESC1 expected{};
+        if (SUCCEEDED(factory->EnumAdapterByGpuPreference(0, order, IID_PPV_ARGS(&preferred)))
+            && SUCCEEDED(preferred->GetDesc1(&expected))
+            && !(expected.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE | DXGI_ADAPTER_FLAG_REMOTE))
+            && (desc.AdapterLuid.HighPart != expected.AdapterLuid.HighPart
+                || desc.AdapterLuid.LowPart != expected.AdapterLuid.LowPart)) return Fail("Unexpected DXGI adapter LUID");
+    }
+    return 0;
+}
+
+int CheckWindowPresenter(Dx11Driver driver, Rgb565FrameView input)
 {
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSW info{};
@@ -471,7 +499,10 @@ int CheckWindowPresenter(Dx11Driver driver, Rgb565FrameView input, bool supports
         if (FAILED(result)) return Fail("Create flip-model swap chain", result);
         if (presenter.Redraw() != S_FALSE) return Fail("Redraw without a frame");
 
-        if (supportsSprites && CheckSpritePresentation(presenter, input)) return 1;
+        ID3D11Device* device = nullptr;
+        ID3D11DeviceContext* context = nullptr;
+        if (!presenter.Get_Device(device, context) || CheckAdapter(*device, driver, GpuPreference::HighPerformance)) return 1;
+        if (device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0 && CheckSpritePresentation(presenter, input)) return 1;
 
         result = presenter.Submit(input);
         if (FAILED(result)) return Fail("Submit to HWND", result);
@@ -489,8 +520,9 @@ int CheckWindowPresenter(Dx11Driver driver, Rgb565FrameView input, bool supports
 
         presenter.Reset();
         if (presenter.Submit(input) != E_UNEXPECTED) return Fail("Reject submit after reset");
-        result = presenter.Initialize(window, driver);
+        result = presenter.Initialize(window, driver, GpuPreference::MinimumPower);
         if (FAILED(result)) return Fail("Reinitialize on the same HWND", result);
+        if (!presenter.Get_Device(device, context) || CheckAdapter(*device, driver, GpuPreference::MinimumPower)) return 1;
         result = presenter.Submit(input);
         if (FAILED(result)) return Fail("Present after reinitializing", result);
         return 0;
@@ -648,6 +680,5 @@ int main(int argc, char** argv)
         || (device->GetFeatureLevel() > D3D_FEATURE_LEVEL_10_0 && CheckMinimumFeatureLevel(driver))) return 1;
 
     const Rgb565FrameView windowInput{PaddedRgb565Input.data() + 1, 3, 2, 9};
-    return CheckWindowPresenter(warp ? Dx11Driver::WarpOnly : Dx11Driver::HardwareOnly,
-        windowInput, device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0);
+    return CheckWindowPresenter(warp ? Dx11Driver::WarpOnly : Dx11Driver::HardwareOnly, windowInput);
 }

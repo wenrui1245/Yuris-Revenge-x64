@@ -10,6 +10,7 @@
 
 struct ID3D11Device;
 struct ID3D11DeviceContext;
+struct IDXGIAdapter;
 
 namespace YR::Display {
 
@@ -28,6 +29,8 @@ enum class Dx11Driver {
     WarpOnly,
 };
 
+enum class GpuPreference { HighPerformance, MinimumPower };
+
 // All operations belong to the HWND's window thread. The caller owns the HWND
 // and must release the presenter before destroying it.
 class Dx11Presenter {
@@ -38,7 +41,8 @@ public:
     Dx11Presenter(const Dx11Presenter&) = delete;
     Dx11Presenter& operator=(const Dx11Presenter&) = delete;
 
-    HRESULT Initialize(HWND window, Dx11Driver driver = Dx11Driver::HardwareThenWarp);
+    HRESULT Initialize(HWND window, Dx11Driver driver = Dx11Driver::HardwareThenWarp,
+        GpuPreference preference = GpuPreference::HighPerformance);
     // Zero client size suspends presentation and preserves the last frame.
     HRESULT Resize(std::uint32_t clientWidth, std::uint32_t clientHeight);
 
@@ -55,6 +59,7 @@ public:
     void Reset() noexcept;
 
 private:
+    HRESULT InitializeAdapter(HWND window, RECT client, IDXGIAdapter* adapter, bool warp);
     struct State;
     std::unique_ptr<State> state;
     bool* deferredPresent = nullptr;

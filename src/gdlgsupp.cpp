@@ -135,6 +135,13 @@ void __fastcall Set_Player_Ping(HWND dialog, int side, int flag)
 // FUNCTION: GAMEMD 0x004E3560
 Surface * __fastcall FUN_004E3560(int index)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (index >= 0 && index < HouseTypes.Count() && HouseTypes[index]->FlagFile[0]) {
+		auto *name = HouseTypes[index]->FlagFile;
+		if (auto *flag = SurfaceCache.GetSurface(name)) return flag;
+		if (SurfaceCache.CachePCX(name)) return SurfaceCache.GetSurface(name);
+	}
+#endif
 	Surface * result = NULL;
 	if (index == -2) {
 		result = SurfaceCache.GetSurface(DAT_00844AE8, NULL);
@@ -171,7 +178,11 @@ void __fastcall FUN_004E3690(HWND dialog, int side)
 	int combo = FUN_004E37D0(side);
 	int selection = SendDlgItemMessage(dialog, combo, CB_GETCURSEL, 0, 0);
 	selection = SendDlgItemMessage(dialog, combo, CB_GETITEMDATA, selection, 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (selection < -3 || selection == -1 || selection >= 16 || selection >= HouseTypes.Count()) {
+#else
 	if (selection < -3 || selection > 9) {
+#endif
 		if (Session.MPGameMode) {
 			selection = Session.MPGameMode->vt_entry_28();
 		} else {
@@ -212,6 +223,10 @@ int __fastcall FUN_004E3830(int id)
 // FUNCTION: GAMEMD 0x004E38A0
 wchar_t const * __fastcall Side_Name(int side)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (side >= 0 && side < HouseTypes.Count() && HouseTypes[side]->MenuStatus[0])
+		return StringTable::LoadString(HouseTypes[side]->MenuStatus, nullptr, __FILE__, __LINE__);
+#endif
 	if (side == -2) return StringTable::LoadString("STT:PlayerSideRandom", NULL, "D:\\ra2mdpost\\GDlgSupp.cpp", 0xed);
 	if (side == -3) return StringTable::LoadString("STT:PlayerSideObserver", NULL, "D:\\ra2mdpost\\GDlgSupp.cpp", 0xef);
 	if (side == 0) return StringTable::LoadString("STT:PlayerSideAmerica", NULL, "D:\\ra2mdpost\\GDlgSupp.cpp", 0xf1);
@@ -236,6 +251,15 @@ void __fastcall FUN_004E3A00(HWND dialog, int id)
 	SendMessage(item, 0x4de, 0, 7);
 	int index = SendMessage(item, 0x4c2, 0, (LPARAM)StringTable::LoadString("GUI:RandomEx", NULL, "D:\\ra2mdpost\\GDlgSupp.cpp", 0x114));
 	SendMessage(item, CB_SETITEMDATA, index, -2);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	HouseTypeClass *items[16];
+	const int count = HouseTypeClass::Menu_Countries(items);
+	for (int i = 0; i < count; ++i) {
+		auto *type = items[i];
+		index = SendMessage(item, 0x4c2, 0, (LPARAM)type->UIName);
+		SendMessage(item, CB_SETITEMDATA, index, type->House);
+	}
+#else
 	int count = HouseTypes.Count();
 	for (int i = 0; i < count; i++) {
 		HouseTypeClass *type = HouseTypes[i];
@@ -244,6 +268,7 @@ void __fastcall FUN_004E3A00(HWND dialog, int id)
 			SendMessage(item, CB_SETITEMDATA, index, type->House);
 		}
 	}
+#endif
 	SendMessage(item, 0x4f1, 0, 0);
 	SendMessage(item, CB_SETCURSEL, 0, 0);
 	if (!was_hidden) {
@@ -326,7 +351,11 @@ int __fastcall FUN_004E4170(HWND dialog, int combo, int selection)
 		selection = SendDlgItemMessage(dialog, combo, CB_GETCURSEL, 0, 0);
 	}
 	selection = SendDlgItemMessage(dialog, combo, CB_GETITEMDATA, selection, 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (selection < -3 || selection == -1 || selection >= 16 || selection >= HouseTypes.Count()) {
+#else
 	if (selection < -3 || selection > 9) {
+#endif
 		if (Session.MPGameMode) {
 			selection = Session.MPGameMode->vt_entry_28();
 		} else {

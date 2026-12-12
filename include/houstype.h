@@ -74,6 +74,10 @@ class HouseTypeClass : public AbstractTypeClass
 		AresDrop::Defaults Drop;
 		AresDrop::Units StartingUnits;
 		bool HasStartingUnits, StartWithConstructionYard;
+		int ListIndex, RandomWeight, AIRandomWeight;
+		char MenuStatus[64], FlagFile[128];
+		static int Pick_Country(bool ai);
+		static int Menu_Countries(HouseTypeClass *(&items)[16]);
 		// One bit per building type, indexed by the same registry IDs as house quantities.
 		TypeList<unsigned int> VeteranBuildingBits;
 		bool Starts_Veteran(int id) const;

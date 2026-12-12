@@ -21,6 +21,8 @@
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "builtype.h"
+#include "scenario.h"
+#include <algorithm>
 #endif
 #include "airctype.h"
 #include "infatype.h"
@@ -99,6 +101,10 @@ HouseTypeClass::HouseTypeClass(char const * ininame) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	HasPowerPlants = false;
 	HasStartingUnits = StartWithConstructionYard = false;
+	ListIndex = 100;
+	RandomWeight = 1;
+	AIRandomWeight = -1;
+	MenuStatus[0] = FlagFile[0] = 0;
 	Drop.Aircraft = nullptr;
 	Drop.Animation = nullptr;
 #endif
@@ -206,6 +212,13 @@ bool HouseTypeClass::Read_INI(CCINIClass & ini)
 		VeteranAircraft = TGet_TypeList<AircraftTypeClass>(ini, Name(), "VeteranAircraft", VeteranAircraft);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Drop.Read(ini, Name());
+		ListIndex = ini.Get_Int(Name(), "ListIndex", ListIndex);
+		RandomWeight = ini.Get_Int(Name(), "RandomSelectionWeight", RandomWeight);
+		AIRandomWeight = ini.Get_Int(Name(), "AIRandomSelectionWeight", AIRandomWeight);
+		if (ini.Is_Present(Name(), "MenuText.Status"))
+			ini.Get_String(Name(), "MenuText.Status", "", MenuStatus, sizeof(MenuStatus));
+		if (ini.Is_Present(Name(), "File.Flag"))
+			ini.Get_String(Name(), "File.Flag", "", FlagFile, sizeof(FlagFile));
 		StartWithConstructionYard = ini.Get_Bool(Name(), "StartInMultiplayer.WithConst", StartWithConstructionYard);
 		if (ini.Is_Present(Name(), "StartInMultiplayer.Types")) {
 			AresDrop::ReadUnits(ini, Name(), "StartInMultiplayer.Types", StartingUnits);
@@ -276,6 +289,8 @@ void HouseTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsMultiplay);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Drop.CRC(crc);
+	crc(RandomWeight);
+	crc(AIRandomWeight);
 	crc(HasStartingUnits);
 	crc(StartWithConstructionYard);
 	for (int i = 0; i < StartingUnits.Count(); ++i) {
@@ -602,5 +617,56 @@ void HouseTypeClass::Detach(AbstractClass const *target, bool all)
 		if (PowerPlants[i] == target) PowerPlants.Delete_Index(i);
 	const int id = static_cast<BuildingTypeClass const *>(target)->HeapID;
 	if (Starts_Veteran(id)) VeteranBuildingBits[id / 32] &= ~(1u << (id & 31));
+}
+#endif
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+int HouseTypeClass::Menu_Countries(HouseTypeClass *(&items)[16])
+{
+	int count = 0;
+	for (int i = 0; i < HouseTypes.Count() && i < 16; ++i) {
+		auto *type = HouseTypes[i];
+		if (type && type->IsMultiplay && type->ListIndex >= 0 && type->UIName && *type->UIName) items[count++] = type;
+	}
+	std::sort(items, items + count, [](auto *a, auto *b) {
+		return a->ListIndex == b->ListIndex ? a->House < b->House : a->ListIndex < b->ListIndex;
+	});
+	return count;
+}
+
+int HouseTypeClass::Pick_Country(bool ai)
+{
+	struct Entry { int ID; unsigned long long End; } pool[16];
+	unsigned long long total = 0;
+	int count = 0, fallback = -1;
+	for (int i = 0; i < HouseTypes.Count() && i < 16; ++i) {
+		auto *type = HouseTypes[i];
+		if (!type || !type->IsMultiplay) continue;
+		if (fallback < 0) fallback = i;
+		const int weight = ai && type->AIRandomWeight >= 0 ? type->AIRandomWeight : type->RandomWeight;
+		if (weight <= 0) continue;
+		total += weight;
+		pool[count++] = {i, total};
+	}
+	if (!count) return fallback < 0 ? 0 : fallback;
+	unsigned long long pick;
+	if (total <= INT_MAX) {
+		pick = Scen->RandomNumber(0, static_cast<int>(total) - 1);
+	} else {
+		// Avoid overflowing the signed 32-bit ranged generator on large combined weights.
+		const auto limit = ~0ull - (~0ull % total);
+		do {
+			pick = (static_cast<unsigned long long>(static_cast<unsigned>(Scen->RandomNumber())) << 32);
+			pick |= static_cast<unsigned>(Scen->RandomNumber());
+		} while (pick >= limit);
+		pick %= total;
+	}
+	int lo = 0, hi = count - 1;
+	while (lo < hi) {
+		const int mid = (lo + hi) / 2;
+		if (pick < pool[mid].End) hi = mid;
+		else lo = mid + 1;
+	}
+	return pool[lo].ID;
 }
 #endif

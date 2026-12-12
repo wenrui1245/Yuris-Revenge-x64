@@ -313,7 +313,11 @@ int MultiplayerGameMode::RandomHumanCountryIndex(void)
 // FUNCTION: GAMEMD 0x005D6440
 int MultiplayerGameMode::RandomAICountryIndex(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return HouseTypeClass::Pick_Country(true);
+#else
 	return(RandomHumanCountryIndex());
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005D6450

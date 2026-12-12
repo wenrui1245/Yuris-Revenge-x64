@@ -780,6 +780,41 @@ static void SidebarChanges(HouseClass &owner, HouseTypeClass &country)
     PlayerPtr = saved;
 }
 
+static void CountriesChecks()
+{
+    HouseTypeClass a("SEL_A"), b("SEL_B"), c("SEL_C");
+    CCINIClass config;
+    config.Put_String(a.Name(), "Multiplay", "yes");
+    config.Put_String(b.Name(), "Multiplay", "yes");
+    config.Put_String(c.Name(), "Multiplay", "yes");
+    config.Put_Int(a.Name(), "ListIndex", 10);
+    config.Put_Int(b.Name(), "ListIndex", -1);
+    config.Put_Int(c.Name(), "ListIndex", 5);
+    config.Put_Int(a.Name(), "RandomSelectionWeight", 0);
+    config.Put_Int(b.Name(), "RandomSelectionWeight", 1);
+    config.Put_Int(c.Name(), "RandomSelectionWeight", 0);
+    config.Put_Int(b.Name(), "AIRandomSelectionWeight", 0);
+    config.Put_Int(c.Name(), "AIRandomSelectionWeight", 1);
+    config.Put_String(c.Name(), "MenuText.Status", "STT:MyCountry");
+    config.Put_String(c.Name(), "File.Flag", "testflag.pcx");
+    a.Read_INI(config);
+    b.Read_INI(config);
+    c.Read_INI(config);
+    a.UIName = b.UIName = c.UIName = L"Selection";
+    HouseTypeClass *pool[16];
+    Check(HouseTypeClass::Menu_Countries(pool) == 2 && pool[0] == &c && pool[1] == &a &&
+        !strcmp(c.MenuStatus, "STT:MyCountry") && !strcmp(c.FlagFile, "testflag.pcx"),
+        "country order, status label and flag respect the menu configuration");
+    Check(HouseTypeClass::Pick_Country(false) == b.House && HouseTypeClass::Pick_Country(true) == c.House,
+        "hidden countries can participate in human and AI draws independently");
+    c.ListIndex = a.ListIndex;
+    Check(HouseTypeClass::Menu_Countries(pool) == 2 && pool[0] == &a && pool[1] == &c,
+        "country list breaks ties in registration order");
+    c.RandomWeight = a.RandomWeight = INT_MAX;
+    const auto pick = HouseTypeClass::Pick_Country(false);
+    Check(pick == a.House || pick == b.House || pick == c.House, "large combined country weights stay in range");
+}
+
 int main()
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -901,6 +936,7 @@ int main()
     SidebarChanges(owner, country);
     BuildTiming(rules, owner);
     FactionDefaults(rules);
+    CountriesChecks();
     std::printf("production failures=%d\n", failures);
     return failures ? 1 : 0;
 }

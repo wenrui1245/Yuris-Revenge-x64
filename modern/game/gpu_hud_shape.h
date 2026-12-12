@@ -139,7 +139,10 @@ void Draw_Sidebar_Pips(const ShapeSet* shape, Point2D point, int step, const Rec
     std::span<const SidebarPipRun> runs);
 void Begin_Sidebar_Pips(Surface& target);
 bool Can_Queue_Sidebar(Surface& target);
-void Begin_Sidebar_Commands(Surface& target);
+// True leaves the current pair intact for per-button validation after peer notifications.
+bool Begin_Sidebar_Commands(Surface& target, bool retainPair = false);
+bool Try_Retain_Sidebar_Button(Surface& target, const ConvertClass& convert, const ShapeSet* shape,
+    int frame, Point2D point, const Rect& window, unsigned slot);
 void Draw_Sidebar_Commands(ShapeButtonClass& repair, ShapeButtonClass& sell);
 bool Try_Queue_Sidebar_Pip(Surface& target, const ConvertClass& convert, const ShapeSet* shape,
     int frame, Point2D point, const Rect& window);

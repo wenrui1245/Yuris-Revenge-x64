@@ -878,28 +878,40 @@ static void Prepare_Sidebar_Command(ShapeButtonClass& button, bool forced)
 
 void YR::Display::Draw_Sidebar_Commands(ShapeButtonClass& repair, ShapeButtonClass& sell)
 {
-	if (SidebarSurface) Begin_Sidebar_Commands(*SidebarSurface);
-	const auto paint = [](ShapeButtonClass& button) {
+	bool retained = SidebarSurface && Begin_Sidebar_Commands(*SidebarSurface, true);
+	const auto replace = [&] {
+		if (retained && SidebarSurface) Begin_Sidebar_Commands(*SidebarSurface);
+		retained = false;
+	};
+	const auto paint = [&](ShapeButtonClass& button, unsigned slot) {
 		if (!Is_Sidebar_Command(button)) {
+			replace();
 			button.Draw_Me(true);
 			return;
 		}
 		if (!button.ControlClass::Draw_Me(true)) return;
+		if (!SidebarSurface || !button.ShapeDrawer) return;
 		// Same state selection as ShapeButtonClass::Draw_Me, including flash frames 3/4.
 		const int frame = !button.Is_Enabled() ? ShapeButtonClass::DISABLED_SHAPE :
 			button.ReflectButtonState ? (button.IsToFlash ? 3 : 0) + int(button.IsOn) : int(button.IsPressed);
 		const Point2D at(button.X + button.DrawOffset.X, button.Y + button.DrawOffset.Y);
 		const Rect bounds = SidebarSurface->Get_Rect();
 		const auto* shape = button.Get_Shape_Data();
-		if (Try_Queue_Sidebar_Button(*SidebarSurface, *button.ShapeDrawer, shape, frame, at, bounds)) {
-			button.ShapeDrawer->Set_Remap(NULL);
-		} else {
-			Draw_Shape(*SidebarSurface, *button.ShapeDrawer, shape, frame, at, bounds);
+		if (!retained || !Try_Retain_Sidebar_Button(*SidebarSurface, *button.ShapeDrawer, shape, frame, at, bounds, slot)) {
+			// A matching first draw is already present in the old pair if
+			// the second button requires the ordinary ordered replay.
+			replace();
+			if (!Try_Queue_Sidebar_Button(*SidebarSurface, *button.ShapeDrawer, shape, frame, at, bounds)) {
+				Draw_Shape(*SidebarSurface, *button.ShapeDrawer, shape, frame, at, bounds);
+				button.IsDrawn = true;
+				return;
+			}
 		}
+		button.ShapeDrawer->Set_Remap(NULL);
 		button.IsDrawn = true;
 	};
-	paint(repair);
-	paint(sell);
+	paint(repair, 0);
+	paint(sell, 1);
 }
 #endif
 

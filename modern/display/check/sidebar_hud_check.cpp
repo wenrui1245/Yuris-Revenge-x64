@@ -922,6 +922,158 @@ bool Check_Tactical_Art(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
     return ok;
 }
 
+bool Check_Retained_Commands(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
+    PaletteClass& palette, const ShapeSet* power, const ShapeSet* repairArt, std::vector<unsigned char> sellFile)
+{
+    constexpr int w = 168, h = 224;
+    const Rect bounds(0, 0, w, h);
+    const Point2D left(20, 166), pip(5, 208);
+    if (sellFile.size() < sizeof(SHPFile)) return false;
+    const auto* sellArt = reinterpret_cast<const ShapeSet*>(sellFile.data());
+    const auto& sellFrame = reinterpret_cast<const SHPFile*>(sellArt)->Frames[0];
+    if (sellFrame.Width != 64 || sellFrame.Height != 31 || sellFrame.Offset < 0 ||
+        std::size_t(sellFrame.Offset) + 64 * 31 > sellFile.size() ||
+        reinterpret_cast<const SHPStruct*>(sellArt)->HasCompression(0)) return false;
+    auto& first = sellFile[sellFrame.Offset];
+    const auto original = first;
+    enum Change { Same, Hole, Press, Move, NewHole, Palette, Cancel, Access, Reenter, Overlap, Borrow };
+    struct Peer : ShapeButtonClass {
+        ShapeButtonClass *a, *b;
+        Change change;
+        int calls = 0;
+        unsigned observed = 0;
+        int Draw_Me(int) override
+        {
+            if (++calls != 1) return true;
+            if (change == Cancel) b->Set_Shape(nullptr);
+            if (change == Access) {
+                observed = SidebarSurface->Get_Pixel({20, 166});
+                SidebarSurface->Put_Pixel({20, 166}, 0x1234);
+            }
+            if (change == Reenter) {
+                a->IsOn = b->IsOn = true;
+                Draw_Sidebar_Commands(*a, *b);
+                a->IsOn = b->IsOn = false;
+            }
+            return true;
+        }
+    };
+    DSurface side(w, h), visible(w, h), ref(w, h);
+    ZBuffer depth(bounds);
+    ABuffer alpha(bounds);
+    PaletteClass tinted(RGBClass(128, 16, 248));
+    ConvertClass ui(palette, palette, side, 1, false), other(tinted, tinted, side, 1, false);
+    std::vector<unsigned> base(w*h), expected(w*h);
+    SidebarSurface = &side;
+    VisibleSurface = &visible;
+    DepthBuffer = &depth;
+    AlphaBuffer = &alpha;
+    batch.frameActive = true;
+    const auto check = [&](Change change) {
+        first = change == Hole ? 0 : original;
+        if (!ref.Fill(Sidebar) || !side.Fill(Sidebar) || !visible.Fill(World)) return false;
+        Point2D right(change == Overlap ? 60 : 84, 166);
+        ShapeButtonClass repair, sell;
+        SidebarDrawer = &ui;
+        const auto setup = [&](ShapeButtonClass& button, const ShapeSet* art, Point2D at) {
+            button.Set_Shape(art);
+            button.Set_Position(at.X, at.Y);
+            button.DrawOnSidebar = button.ReflectButtonState = true;
+            button.IsOn = false;
+            button.ShapeDrawer = &ui;
+        };
+        setup(repair, repairArt, left);
+        setup(sell, sellArt, right);
+        const SidebarPipRun run[] = {{0, 1}};
+        Draw_Sidebar_Pips(power, pip, 3, bounds, run);
+        Draw_Sidebar_Commands(repair, sell);
+        Draw_Shape(ref, ui, power, 0, pip, bounds, SHAPE_WIN_REL);
+        Draw_Shape(ref, ui, repairArt, 0, left, bounds);
+        Draw_Shape(ref, ui, sellArt, 0, right, bounds);
+        if (!Blit_Sidebar_Hud(visible, bounds, side, bounds) || !sidebarCopy.pass || !sidebarCopy.pass->shapes)
+            return false;
+        const auto prior = sidebarCopy.pass->shapes->buttonArt;
+        Draw_Sidebar_Pips(power, pip, 3, bounds, run);
+        if (!prior || !sidebarPips || !sidebarPips->shapes || sidebarPips->shapes->buttonArt != prior) return false;
+        if (change == Borrow) {
+            auto* escaped = static_cast<unsigned short*>(side.Lock());
+            if (!escaped || !side.Unlock()) return false;
+            Draw_Sidebar_Pips(power, pip, 3, bounds, run);
+            Draw_Sidebar_Commands(repair, sell);
+            auto& pixel = escaped[left.Y * (side.Stride()/2) + left.X];
+            pixel = ref.Get_Pixel(left) ^ 0xffff;
+            Draw_Sidebar_Commands(repair, sell);
+            return pixel == ref.Get_Pixel(left);
+        }
+        Peer peer;
+        peer.change = change;
+        peer.a = &repair;
+        peer.b = &sell;
+        sell.Make_Peer(peer);
+        if (change == Move) {
+            right.X = 111;
+            sell.Set_Position(right.X, right.Y);
+        }
+        if (change == NewHole) first = 0;
+        if (change == Press) sell.IsOn = true;
+        if (change == Palette) SidebarDrawer = repair.ShapeDrawer = sell.ShapeDrawer = &other;
+        repair.Flag_To_Redraw();
+        sell.Flag_To_Redraw();
+        repair.IsDrawn = sell.IsDrawn = false;
+        Draw_Sidebar_Commands(repair, sell);
+        if (peer.calls != (change == Reenter ? 2 : 1) || !repair.IsDrawn || !sell.IsDrawn ||
+            repair.Is_To_Redraw() || sell.Is_To_Redraw() || !sidebarCopy.pass ||
+            sidebarCopy.pass->shapes->buttonArt != prior) return false;
+        Draw_Shape(ref, *SidebarDrawer, repairArt, 0, left, bounds);
+        if (change == Access && (peer.observed != ref.Get_Pixel(left) || !ref.Put_Pixel(left, 0x1234))) return false;
+        if (change == Reenter) {
+            Draw_Shape(ref, ui, repairArt, 1, left, bounds);
+            Draw_Shape(ref, ui, sellArt, 1, right, bounds);
+        }
+        if (change != Cancel) Draw_Shape(ref, *SidebarDrawer, sellArt, change == Press, right, bounds);
+        SurfaceWork work;
+        surfaceWork = &work;
+        const bool copied = Blit_Sidebar_Hud(visible, bounds, side, bounds);
+        surfaceWork = nullptr;
+        if (!copied || !sidebarCopy.pending || !sidebarCopy.pass || !Read(ref, expected)) return false;
+        if (change == Same || change == Hole) {
+            if (work.visibleCopy.pixels || !sidebarCopy.pass->shapes || sidebarCopy.pass->shapes->buttonArt != prior) {
+                std::fprintf(stderr, "Unchanged command pair compared %zu pixels.\n", work.visibleCopy.pixels);
+                return false;
+            }
+        } else if (!work.visibleCopy.pixels) return false;
+        std::vector<SpriteRasterCommand> commands;
+        std::vector<SpriteRasterRow> rows;
+        std::vector<unsigned> bytes, tables;
+        sidebarCopy.pass->Publish({0, 0}, commands, rows, bytes, tables);
+        {
+            SpriteLockScope guard(&visible);
+            if (!Read(visible, base) ||
+                !Compare(device, context, raster, {w, h, base, {}, commands, rows, bytes, tables}, expected)) return false;
+        }
+        Hide_Sidebar_Hud();
+        return Read(side, base) && base == expected && Read(visible, base) && base == expected;
+    };
+    bool ok = true;
+    for (Change change : {Same, Hole, Press, Move, NewHole, Palette, Cancel, Access, Reenter, Overlap, Borrow}) {
+        ok = check(change);
+        Hide_Sidebar_Hud();
+        Forget_Sprite_Surface(&visible);
+        Forget_Sprite_Surface(&side);
+        if (!ok) {
+            std::fprintf(stderr, "Command pair case %d failed.\n", int(change));
+            break;
+        }
+    }
+    batch.frameActive = false;
+    SidebarDrawer = nullptr;
+    VisibleSurface = SidebarSurface = nullptr;
+    DepthBuffer = nullptr;
+    AlphaBuffer = nullptr;
+    if (ok) std::puts("PASS retained repair/sell: zero comparisons, edits, press, holes, palette, peer, overlap, borrow.");
+    return ok;
+}
+
 bool Check_Power_Meter(ID3D11Device& device, ID3D11DeviceContext& context,
     Dx11SpriteRaster& raster, PaletteClass& palette, const ShapeSet* power, const ShapeSet* button)
 {
@@ -1082,7 +1234,8 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
         ui[i] = RGBClass(pal[3*i] << 2, pal[3*i+1] << 2, pal[3*i+2] << 2);
     const auto* a = reinterpret_cast<const ShapeSet*>(repair.data());
     const auto* b = reinterpret_cast<const ShapeSet*>(sell.data());
-    if (!Check_Power_Meter(device, context, raster, ui, reinterpret_cast<const ShapeSet*>(power.data()), a) ||
+    if (!Check_Retained_Commands(device, context, raster, ui, reinterpret_cast<const ShapeSet*>(power.data()), a, sell) ||
+        !Check_Power_Meter(device, context, raster, ui, reinterpret_cast<const ShapeSet*>(power.data()), a) ||
         !Check_Commands(device, context, raster, ui, a, b)) return false;
     const std::array names{"CREDITS.SHP", "SIDE1.SHP", "SIDE2.SHP", "SIDE3.SHP", "TAB00.SHP", "OBSALLI.SHP"};
     std::array<std::vector<unsigned char>, names.size()> art;

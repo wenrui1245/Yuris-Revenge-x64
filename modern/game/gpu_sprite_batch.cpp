@@ -2249,15 +2249,48 @@ bool Can_Queue_Sidebar(Surface& target)
 
 #include "game/gpu_panel_draw.inl"
 
-void Begin_Sidebar_Commands(Surface& target)
+static bool Can_Retain_Sidebar_Buttons(Surface& target)
 {
-    if (drawingRadarHeader) return;
+    if (drawingRadarHeader || !sidebarPips || sidebarPips->target != &target ||
+        sidebarPips->shapes.use_count() != 1 || !sidebarPips->shapes->Separate_Buttons() ||
+        !Can_Queue_Sidebar(target) || typeid(target) != typeid(DSurface) ||
+        pixelBorrows.Exposed(&target) || !target.Can_Lock()) return false;
+    const auto& pair = sidebarPips->shapes->buttonArt->commands;
+    // Repainting either button must be idempotent even if the other draw is cancelled.
+    return pair.size() == 2 && !Bounds(pair[0]).Is_Overlapping(Bounds(pair[1]));
+}
+
+bool Try_Retain_Sidebar_Button(Surface& target, const ConvertClass& convert, const ShapeSet* shape,
+    int frame, Point2D point, const Rect& window, unsigned slot)
+{
+    // A peer may have read, written or replaced the source. Inspect only the
+    // snapshot that remains after its callback, never an earlier pointer.
+    if (slot >= 2 || !Can_Retain_Sidebar_Buttons(target)) return false;
+    const auto draw = Describe_Hud_Shape(target, convert, shape, frame, point, window, SHAPE_NORMAL);
+    if (!draw || draw->mode != SceneRasterMode::IndexedSprite || draw->sourceStride != draw->dest.Width ||
+        (draw->dest.Width & 3)) return false;
+    const auto& art = *sidebarPips->shapes->buttonArt;
+    const auto& old = art.commands[slot];
+    if (old.mode != draw->mode || Bounds(old) != draw->dest) return false;
+    // Raw, word-aligned rows have no packet padding. Compare one bounded
+    // span (stock art is 64 x 31), including transparent holes, and the
+    // actual palette. Neither a shape address nor a frame number proves identity.
+    const auto size = std::size_t(old.width) * old.height;
+    const auto* prior = reinterpret_cast<const unsigned char*>(art.bytes.data()) + art.rows[old.firstRow].rleOffset;
+    return size <= 2048 && !std::memcmp(prior, draw->pixels, size) &&
+        std::equal(draw->palette, draw->palette + 256, art.tables.data() + old.paletteOffset);
+}
+
+bool Begin_Sidebar_Commands(Surface& target, bool retainPair)
+{
+    if (drawingRadarHeader) return false;
+    if (retainPair && Can_Retain_Sidebar_Buttons(target)) return true;
     // A meter replacement can still own the prior buttons. Only detach
     // their suffix from the new source, never from a shared visible copy.
     if (sidebarPips && sidebarPips->target == &target && sidebarPips->shapes.use_count() == 1 &&
         sidebarPips->shapes->Separate_Buttons() && !pixelBorrows.Exposed(&target)) {
         Resolve_Panels(sidebarPips->shapes->buttons);
-        if (!sidebarPips) return;
+        if (!sidebarPips) return false;
         auto& controls = *sidebarPips->shapes;
         SidebarHudPass prior;
         prior.shapes = controls.buttonArt;
@@ -2268,7 +2301,7 @@ void Begin_Sidebar_Commands(Surface& target)
             controls.hasButtons = false;
             controls.bounds = controls.meter;
             sidebarPips->Update_Bounds();
-            return;
+            return false;
         }
     }
     // A fresh forced pair can share the current meter. Finish any previous
@@ -2276,6 +2309,7 @@ void Begin_Sidebar_Commands(Surface& target)
     if (sidebarPips && sidebarPips->target == &target && sidebarPips->shapes &&
         (sidebarPips->shapes->hasButtons || sidebarPips->shapes.use_count() != 1))
         Begin_Sidebar_Pips(target);
+    return false;
 }
 
 // These HUD entry points run before Draw_Shape, which would normally

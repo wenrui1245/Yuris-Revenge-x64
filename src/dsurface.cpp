@@ -18,6 +18,7 @@
 #include <math.h>
 #if defined(YR_X64_DX11)
 #include "display/game_display.h"
+#include "game/gpu_shroud.h"
 #include "game/gpu_sprite_batch.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1243,6 +1244,38 @@ int DSurface::Get_Primary_Color_Mode(void)
 	return(PrimaryColorMode);
 }
 
+#if defined(YR_X64_DX11)
+// Depth can drive the step, so either endpoint may be sampled. The antialias
+// pass also blends the next column or the next row in the direction of travel.
+static Rect Effect_Line_Bounds(Point2D const & start, Point2D const & end, bool antialias = false)
+{
+	Rect area(start.X, (std::min)(start.Y, end.Y), end.X - start.X + 1, abs(end.Y - start.Y) + 1);
+	if (antialias) {
+		if (area.Width > area.Height) {
+			if (start.Y > end.Y) --area.Y;
+			++area.Height;
+		} else {
+			++area.Width;
+		}
+	}
+	return area;
+}
+
+static unsigned short * Effect_Line_Alpha(Point2D const & point, Rect const & area, unsigned pitch)
+{
+	// An unrestricted ABuffer pointer flushes the entire deferred shroud.
+	// These readers traverse a bounded part of the ring, including upward lines.
+	if (YR::Display::Shroud_Deferred()) {
+		const Rect & bounds = AlphaBuffer->Get_Bounds();
+		if (pitch == AlphaBuffer->Get_Buffer_Width() && Intersect(area, bounds) == area) {
+			YR::Display::Shroud_Read(area);
+			return reinterpret_cast<unsigned short *>(YR::Display::Shroud_Offset(*AlphaBuffer, point, 1, 1, true));
+		}
+	}
+	return reinterpret_cast<unsigned short *>(AlphaBuffer->Get_Buffer_Offset(point));
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004BBCA0
 bool DSurface::Draw_Depth_Glow_Line(Rect const & cliprect, Point2D const & startpoint, Point2D const & endpoint, int glow_strength, int start_depth, int end_depth, bool write_depth)
 {
@@ -1294,6 +1327,9 @@ bool DSurface::Draw_Depth_Glow_Line(Rect const & cliprect, Point2D const & start
 	}
 
 	Bytes_Per_Pixel();
+#if defined(YR_X64_DX11)
+	YR::Display::SpriteAccessScope access(this, Effect_Line_Bounds(start, end));
+#endif
 	void * buffer = Lock(start);
 
 	if (DepthBuffer != NULL) {
@@ -1561,6 +1597,10 @@ bool DSurface::Draw_Depth_Antialiased_Line(Rect const & cliprect, Point2D const 
 			}
 		}
 
+#if defined(YR_X64_DX11)
+		const Rect affected = Effect_Line_Bounds(start, end, true);
+		YR::Display::SpriteAccessScope access(this, affected);
+#endif
 		void * buffer = Lock(start);
 
 		if (DepthBuffer == NULL
@@ -1575,7 +1615,12 @@ bool DSurface::Draw_Depth_Antialiased_Line(Rect const & cliprect, Point2D const 
 		Point2D point = start;
 		point.Y -= DepthBuffer->Get_Bounds().Y;
 		unsigned short * zbuffer = (unsigned short *)DepthBuffer->Get_Buffer_Offset(point);
+#if defined(YR_X64_DX11)
+		auto * abuffer = Effect_Line_Alpha(start - AlphaBuffer->Get_Bounds().Top_Left(),
+			Effect_Line_Bounds(start, end), DepthBuffer->Get_Buffer_Width());
+#else
 		unsigned short * abuffer = (unsigned short *)AlphaBuffer->Get_Buffer_Offset(start - Point2D(AlphaBuffer->Get_Bounds().X, AlphaBuffer->Get_Bounds().Y));
+#endif
 
 		unsigned short z = (unsigned short)(alpha_start + (short)(DepthBuffer->Get_Bounds().Y + DepthBuffer->Get_Scroll()) - clip.Y - start.Y);
 		int zwidth = DepthBuffer->Get_Buffer_Width();
@@ -2041,6 +2086,10 @@ bool DSurface::DrawRGBMultiplyingLine(Rect const & cliprect, Point2D const & sta
 	}
 
 	Bytes_Per_Pixel();
+#if defined(YR_X64_DX11)
+	const Rect affected = Effect_Line_Bounds(start, end);
+	YR::Display::SpriteAccessScope access(this, affected);
+#endif
 	void * buffer = Lock(start);
 
 	if (DepthBuffer != NULL) {
@@ -2050,7 +2099,12 @@ bool DSurface::DrawRGBMultiplyingLine(Rect const & cliprect, Point2D const & sta
 	unsigned short * zbuffer = (unsigned short *)DepthBuffer->Get_Buffer_Offset(point);
 	point = start;
 	point.Y -= AlphaBuffer->Get_Bounds().Y;
+#if defined(YR_X64_DX11)
+	// This effect advances alpha only by whole scanlines.
+	auto * abuffer = Effect_Line_Alpha(point, Rect(start.X, affected.Y, 1, affected.Height), DepthBuffer->Get_Buffer_Width());
+#else
 	unsigned short * abuffer = (unsigned short *)AlphaBuffer->Get_Buffer_Offset(point);
+#endif
 
 	int start_y = start.Y;
 	int zwrap = -1;
@@ -2320,6 +2374,10 @@ bool DSurface::Draw_Trail_Line(Rect const & cliprect, Point2D & startpoint, Poin
 	}
 
 	Bytes_Per_Pixel();
+#if defined(YR_X64_DX11)
+	const Rect affected = Effect_Line_Bounds(start, end);
+	YR::Display::SpriteAccessScope access(this, affected);
+#endif
 	void * buffer = Lock(start);
 
 	if (DepthBuffer != NULL) {
@@ -2329,7 +2387,11 @@ bool DSurface::Draw_Trail_Line(Rect const & cliprect, Point2D & startpoint, Poin
 	unsigned short * zbuffer = (unsigned short *)DepthBuffer->Get_Buffer_Offset(point);
 	point = start;
 	point.Y -= AlphaBuffer->Get_Bounds().Y;
+#if defined(YR_X64_DX11)
+	auto * abuffer = Effect_Line_Alpha(point, affected, DepthBuffer->Get_Buffer_Width());
+#else
 	unsigned short * abuffer = (unsigned short *)AlphaBuffer->Get_Buffer_Offset(point);
+#endif
 
 	int start_y = start.Y;
 	int zwrap = -1;
@@ -2555,6 +2617,10 @@ bool DSurface::Draw_Ping_Pong_Gradient_Line(Rect const & cliprect, Point2D const
 
 	if (Bytes_Per_Pixel() == 2) {
 
+#if defined(YR_X64_DX11)
+		const Rect affected = Effect_Line_Bounds(start, end);
+		YR::Display::SpriteAccessScope access(nullptr, affected, this, &affected);
+#endif
 		void * buffer = Lock(start);
 		if (buffer != NULL) {
 
@@ -2738,6 +2804,10 @@ bool DSurface::Draw_Depth_Shaded_Line(Rect const & cliprect, Point2D const & sta
 	}
 
 	Bytes_Per_Pixel();
+#if defined(YR_X64_DX11)
+	const Rect affected = Effect_Line_Bounds(start, end);
+	YR::Display::SpriteAccessScope access(this, affected);
+#endif
 	void * buffer = Lock(start);
 
 	if (DepthBuffer == NULL) {
@@ -2749,7 +2819,11 @@ bool DSurface::Draw_Depth_Shaded_Line(Rect const & cliprect, Point2D const & sta
 	unsigned short * zbuffer = (unsigned short *)DepthBuffer->Get_Buffer_Offset(point);
 	point = start;
 	point.Y -= AlphaBuffer->Get_Bounds().Y;
+#if defined(YR_X64_DX11)
+	auto * abuffer = Effect_Line_Alpha(point, affected, DepthBuffer->Get_Buffer_Width());
+#else
 	unsigned short * abuffer = (unsigned short *)AlphaBuffer->Get_Buffer_Offset(point);
+#endif
 
 	int start_y = start.Y;
 	int zwrap = -1;
@@ -2983,7 +3057,13 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 
 	Point2D point = start;
 	point.Y -= AlphaBuffer->Get_Bounds().Y;
+#if defined(YR_X64_DX11)
+	const Rect affected = Effect_Line_Bounds(start, end);
+	YR::Display::SpriteAccessScope access(this, affected);
+	auto * abuffer = Effect_Line_Alpha(point, affected, AlphaBuffer->Get_Buffer_Width());
+#else
 	unsigned short * abuffer = (unsigned short *)AlphaBuffer->Get_Buffer_Offset(point);
+#endif
 	int astride = AlphaBuffer->Get_Buffer_Width();
 	if (start.Y > end.Y) astride = -astride;
 
@@ -3082,6 +3162,10 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 						} else {
 							abuffer++;
 							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
+#if defined(YR_X64_DX11)
+							// A rightward step can cross the ring end even on an ascending line.
+							abuffer = Blit_Wrap_A_Buffer(abuffer);
+#endif
 						}
 					}
 				} else {
@@ -3213,6 +3297,10 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 						} else {
 							abuffer++;
 							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
+#if defined(YR_X64_DX11)
+							// A rightward step can cross the ring end even on an ascending line.
+							abuffer = Blit_Wrap_A_Buffer(abuffer);
+#endif
 						}
 					}
 				} else {
@@ -3277,7 +3365,13 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 
 		Point2D point = start;
 		point.Y -= AlphaBuffer->Get_Bounds().Y;
+#if defined(YR_X64_DX11)
+		const Rect affected = Effect_Line_Bounds(start, end);
+		YR::Display::SpriteAccessScope access(this, affected);
+		auto * abuffer = Effect_Line_Alpha(point, affected, AlphaBuffer->Get_Buffer_Width());
+#else
 		unsigned short * abuffer = (unsigned short *)AlphaBuffer->Get_Buffer_Offset(point);
+#endif
 		int astride = AlphaBuffer->Get_Buffer_Width();
 		if (start.Y > end.Y) astride = -astride;
 
@@ -3353,6 +3447,10 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 							} else {
 								abuffer++;
 								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
+#if defined(YR_X64_DX11)
+								// A rightward step can cross the ring end even on an ascending line.
+								abuffer = Blit_Wrap_A_Buffer(abuffer);
+#endif
 							}
 
 							delta += dy2;
@@ -3456,6 +3554,10 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 							} else {
 								abuffer++;
 								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow(reinterpret_cast<RasterBufferAddress>(abuffer));
+#if defined(YR_X64_DX11)
+								// A rightward step can cross the ring end even on an ascending line.
+								abuffer = Blit_Wrap_A_Buffer(abuffer);
+#endif
 							}
 
 							delta += dy2;

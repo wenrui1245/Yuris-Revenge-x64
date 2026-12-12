@@ -3,6 +3,7 @@
 #define INCLUDE_COM
 #include "always.h"
 #include "geometry.h"
+#include "msanim.h"
 #include "game/gpu_sprite_batch.cpp"
 
 namespace {
@@ -184,6 +185,69 @@ bool Check_Access(Surface& target)
     return Check(immediate && !PrimitiveBatchScope::Covers(&target), "ordinary lock deferred a line");
 }
 
+bool Check_Effects(DSurface& target)
+{
+    DSurface::RedRight = 11;
+    DSurface::RedLeft = DSurface::BlueLeft = 3;
+    DSurface::GreenRight = 5;
+    DSurface::GreenLeft = 2;
+    DSurface::BlueRight = 0;
+    struct {
+        SHPFile shape{};
+        unsigned char pixels[8]{};
+    } mask;
+    mask.shape.Count = 1;
+    auto& frame = mask.shape.Frames[0];
+    frame.Width = mask.shape.Width = 8;
+    frame.Height = mask.shape.Height = 1;
+    frame.Offset = static_cast<int>(reinterpret_cast<char*>(mask.pixels) - reinterpret_cast<char*>(&mask));
+    const auto draw = [&]() {
+        bool dash[16] = {true, true, false, true};
+        RGBClass red(240, 32, 48), green(8, 240, 0);
+        Point2D a(16, 44), b(36, 33);
+        float step = 0.125f, position = 0.0f;
+        return target.Draw_Line({256, 110}, {285, 110}, 0xffe0)
+            && target.Draw_Line({4, 8}, {32, 8}, 0)
+            && target.Draw_Masked_Line({5, 8}, {30, 8}, Ink, false)
+            && target.Draw_Masked_Dashed_Line({12, 8}, {19, 8}, 0xf800, dash, 0, true) == 8
+            && target.Draw_Depth_Glow_Line(Area, {3, 28}, {36, 22}, 48, 0, 2, true)
+            && target.Draw_Depth_Shaded_Line(Area, {6, 8}, {28, 8}, Ink, 3, 54, true)
+            && target.DrawRGBMultiplyingLine(Area, {10, 11}, {14, 36}, green, 0.8f, 0, 1)
+            && target.Draw_Trail_Line(Area, a, b, red, 90, 12, 6)
+            && target.Draw_Ping_Pong_Gradient_Line(Area, {2, 6}, {33, 5}, red, green, step, position)
+            // The AA clip origin is (1,1). Both neighboring pixels must be replayed first.
+            && target.Draw_Line({41, 12}, {58, 12}, 0)
+            && target.Draw_Depth_Antialiased_Line(Area, {40, 10}, {57, 10}, red, 0, 1, false, true, true, true, 0.5f)
+            && target.Draw_Line({62, 8}, {62, 28}, Ink)
+            && target.Draw_Depth_Antialiased_Line(Area, {60, 26}, {60, 7}, green, 0, 1, false, true, true, true, 0.5f);
+    };
+    Pixels expected, actual;
+    for (bool defer : {false, true}) {
+        Clear_Batch();
+        batch.frameActive = false;
+        if (!target.Fill_Rect(Area, Background) || !DepthBuffer->Fill(0xffff) || !AlphaBuffer->Fill(127)) return false;
+        batch.frameActive = defer;
+        {
+            auto capture = Capture_Shroud(AlphaBuffer, Area, defer);
+            if (bool(capture) != defer) return false;
+            Raster::DrawShroudFrame(*AlphaBuffer, mask.shape, 0, {12, 8}, Area, 0);
+            Raster::DrawShroudFrame(*AlphaBuffer, mask.shape, 0, {256, 110}, Area, 0);
+        }
+        if (!Check(draw(), "line effect failed")) return false;
+        if (defer) {
+            const auto* farAlpha = reinterpret_cast<const unsigned short*>(
+                Shroud_Offset(*AlphaBuffer, {256, 110}, 1, 1, true));
+            if (!Check(batch.pending.size() == 1 && batch.pending[0].command.x == 256 &&
+                Shroud_Deferred() && farAlpha && *farAlpha == 127,
+                "effect replayed distant commands or shroud tiles")) return false;
+        }
+        if (!Read(target, defer ? actual : expected)) return false;
+        Shroud_Flush(*AlphaBuffer);
+    }
+    return Check(expected == actual && actual[8 * Width + 12] == 0xf800 && actual[8 * Width + 14] == 0,
+        "masked or depth effect differs from immediate rendering");
+}
+
 bool Check_Ellipses(Surface& target, Surface& reference)
 {
     Pixels expected, actual;
@@ -201,6 +265,33 @@ bool Check_Ellipses(Surface& target, Surface& reference)
                 batch.pending.size() > 24 || !Read(target, actual) || actual != expected) {
                 std::fprintf(stderr, "ellipse mismatch at rx=%d ry=%d\n", rx, ry);
                 return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool Check_Panned_Alpha(Surface& target)
+{
+    // The first row of the line crosses the physical end five columns in.
+    // Its step to the preceding row then crosses the start of the ring.
+    AlphaBuffer->Pan(-5, -1, 127);
+    bool pattern[16];
+    std::fill_n(pattern, 16, true);
+    for (bool zero : {false, true}) {
+        if (!AlphaBuffer->Fill(zero ? 0 : 127)) return false;
+        for (bool dashed : {false, true}) {
+            Clear_Batch();
+            batch.frameActive = false;
+            target.Fill_Rect(Area, Background);
+            batch.frameActive = true;
+            if (dashed) {
+                if (target.Draw_Masked_Dashed_Line({0, 1}, {12, 0}, Ink, pattern, 0, zero) != 12) return false;
+            } else if (!target.Draw_Masked_Line({0, 1}, {12, 0}, Ink, zero)) return false;
+            Pixels pixels;
+            if (!Read(target, pixels)) return false;
+            for (int x = 0; x < 12; ++x) {
+                if (!Check(pixels[(x < 7 ? Width : 0) + x] == Ink, "panned alpha wrap lost a pixel")) return false;
             }
         }
     }
@@ -257,6 +348,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     LogicalSurface = CompositeSurface = target.get();
     VisibleSurface = visible.get();
     const bool ok = Compare_Frame(device, context, *target, *visible) && Check_Access(*target) &&
+        Check_Effects(*target) && Check_Panned_Alpha(*target) &&
         Sweep(*target, *reference) && Check_Ellipses(*target, *reference);
     batch.frameActive = false;
     Clear_Batch();
@@ -283,6 +375,6 @@ int main(int argc, char** argv)
         nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf()))
         || device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) return warp ? 1 : 77;
     if (!Run(*device.Get(), *context.Get())) return 1;
-    std::printf("PASS %s: lines, rectangles, RGB565/Z, replay, locks, 8911 solid/dashed slopes and 4761 ellipses.\n", argv[1]);
+    std::printf("PASS %s: lines, rectangles, RGB565/Z, replay, locks, effects, 8911 solid/dashed slopes and 4761 ellipses.\n", argv[1]);
     return 0;
 }

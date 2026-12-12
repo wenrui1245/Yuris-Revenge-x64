@@ -47,6 +47,7 @@
 
 #if defined(YR_X64_DX11)
 #include "game/gpu_sprite_batch.h"
+#include "game/gpu_shroud.h"
 #endif
 
 namespace Unsorted { }
@@ -482,7 +483,12 @@ void ParticleClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 				pixel.Y += TacticalRect.Y;
 				if (cliprect.Is_Point_Within(pixel)) {
 					Point2D alpha_point = pixel - Point2D(0, AlphaBuffer->Get_Bounds().Y);
+#if defined(YR_X64_DX11)
+					auto* aptr = reinterpret_cast<unsigned short*>(YR::Display::Shroud_Offset(
+						*AlphaBuffer, alpha_point, 1, 1, false));
+#else
 					unsigned short * aptr = (unsigned short*)AlphaBuffer->Get_Buffer_Offset(alpha_point);
+#endif
 					int alpha = *aptr;
 					if (alpha != 0) {
 						Point2D depth_point = pixel - Point2D(0, DepthBuffer->Get_Bounds().Y);

@@ -50,6 +50,7 @@
 #include "overtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "persiststream.h"
+#include "shroud_blit.h"
 #endif
 #include "pixelfx.h"
 #include "rules.h"
@@ -1401,6 +1402,12 @@ bool CellClass::Draw_Placement_Cursor(Point2D const & xpoint, Rect const & clipr
 // FUNCTION: GAMEMD 0x0047F250
 void CellClass::Draw_Fog_Shape(Point2D const & drawpoint, Rect const & cliprect, int shapenum)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	static const auto* shape = static_cast<const SHPStruct*>(FileSystem::LoadFile("FOG.SHP", false));
+	if (AlphaBuffer && shape) {
+		Raster::DrawFogFrame(*AlphaBuffer, *shape, shapenum, drawpoint, cliprect, TacticalRect.Y);
+	}
+#else
 	static bool shapes_loaded = false;
 	static SHPStruct const * shapes = NULL;
 
@@ -1466,6 +1473,7 @@ void CellClass::Draw_Fog_Shape(Point2D const & drawpoint, Rect const & cliprect,
 			alphaptr += alpha_skip;
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0047F510

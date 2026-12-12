@@ -9,6 +9,7 @@
 #include "bsurface.h"
 #if defined(YR_X64_DX11)
 #include "game/gpu_sprite_batch.h"
+#include "game/gpu_shroud.h"
 #endif
 #ifdef YR_MODERN_BUILD
 #include "raster_rows.h"
@@ -43,6 +44,9 @@ ABuffer::ABuffer(Rect rect) :
 // FUNCTION: GAMEMD 0x00410DC0
 void ABuffer::Copy_To(Surface *surface, Rect rect)
 {
+#if defined(YR_X64_DX11)
+	if (this == AlphaBuffer) YR::Display::Shroud_Flush(*this);
+#endif
 	unsigned short *surfbuffptr = (unsigned short *)(surface->Lock(Point2D(rect.X, rect.Y)));
 
 	unsigned short *pixptr = (unsigned short *)(BufferStart + SurfaceOffset);
@@ -67,7 +71,10 @@ void ABuffer::Copy_To(Surface *surface, Rect rect)
 void ABuffer::Release_Surface(void)
 {
 #if defined(YR_X64_DX11)
-	if (this == AlphaBuffer) YR::Display::Flush_Sprite_Batch();
+	if (this == AlphaBuffer) {
+		YR::Display::Flush_Sprite_Batch();
+		YR::Display::Shroud_Reset(*this, false);
+	}
 #endif
 	delete SurfacePtr;
 	SurfacePtr = NULL;
@@ -76,6 +83,9 @@ void ABuffer::Release_Surface(void)
 // FUNCTION: GAMEMD 0x00410E70
 void ABuffer::Set(RasterBufferAddress dst, int size, unsigned short value)
 {
+#if defined(YR_X64_DX11)
+	if (this == AlphaBuffer) YR::Display::Shroud_Flush(*this);
+#endif
 #ifdef YR_MODERN_BUILD
 	Raster::FillHicolorRows(reinterpret_cast<void*>(dst), 0, size, 1, value);
 #else
@@ -111,6 +121,9 @@ void ABuffer::Set(RasterBufferAddress dst, int size, unsigned short value)
 // FUNCTION: GAMEMD 0x00410ED0
 void ABuffer::Pan(int x, int y, unsigned short value)
 {
+#if defined(YR_X64_DX11)
+	if (this == AlphaBuffer) YR::Display::Shroud_Flush(*this);
+#endif
 	int target_col;
 	int target_row;
 	int x_delta = x;
@@ -193,12 +206,21 @@ void ABuffer::Pan(int x, int y, unsigned short value)
 // FUNCTION: GAMEMD 0x004112D0
 bool ABuffer::Fill(unsigned short value)
 {
+#if defined(YR_X64_DX11)
+	const bool filled = SurfacePtr->Fill_Rect(Rect(0, 0, BufferWidth, BufferHeight), value);
+	if (filled && this == AlphaBuffer) YR::Display::Shroud_Reset(*this, value == ABUFFER_COLOR);
+	return filled;
+#else
 	return(SurfacePtr->Fill_Rect(Rect(0, 0, BufferWidth, BufferHeight), value));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00411310
 bool ABuffer::Fill(unsigned short value, Rect rect)
 {
+#if defined(YR_X64_DX11)
+	if (this == AlphaBuffer) YR::Display::Shroud_Flush(*this);
+#endif
 	return(SurfacePtr->Fill_Rect(rect, value));
 }
 
@@ -226,6 +248,10 @@ void ABuffer::Update(Rect rect)
 // FUNCTION: GAMEMD 0x004114B0
 RasterBufferAddress ABuffer::Get_Buffer_Offset(Point2D pos)
 {
+#if defined(YR_X64_DX11)
+	// A raw pointer has no extent and can be used for writes. Finish before exposing it.
+	if (this == AlphaBuffer) YR::Display::Shroud_Flush(*this);
+#endif
 	RasterBufferAddress buffptr = reinterpret_cast<RasterBufferAddress>(SurfacePtr->Lock(pos));
 
 	SurfacePtr->Unlock();

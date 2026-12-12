@@ -74,8 +74,12 @@
 #include "fastmath.h"
 #include "goptions.h"
 #include "suprtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "shroud_blit.h"
+#endif
 #if defined(YR_X64_DX11)
 #include "game/gpu_sprite_batch.h"
+#include "game/gpu_shroud.h"
 #endif
 #include <wchar.h>
 
@@ -700,7 +704,7 @@ void Tactical::Render_Shroud(Rect const & xpanrect, Rect const & ypanrect, Rect 
 				continue;
 			}
 			// The alpha ring starts at the tactical top, while shroud uses surface coordinates.
-			AlphaBuffer->Update(inter - Point2D(0, TacticalRect.Y));
+			Raster::ClearShroudRect(*AlphaBuffer, inter - Point2D(0, TacticalRect.Y));
 #else
 			AlphaBuffer->Update(inter);
 #endif
@@ -956,7 +960,15 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 				}
 
 				Wipe_Depth(fullredraw, xoffset, yoffset, bounds);
+#if defined(YR_X64_DX11)
+				{
+					const auto mask = YR::Display::Capture_Shroud(AlphaBuffer, TacticalRect,
+						fullredraw && AlphaShapes.Count() == 0);
+					Render_Shroud(xpanrect, ypanrect, bounds, fullredraw);
+				}
+#else
 				Render_Shroud(xpanrect, ypanrect, bounds, fullredraw);
+#endif
 				Render_Tiles(xpanrect, ypanrect, fullredraw);
 				Render_Fogged_Objects(xpanrect, ypanrect, fullredraw);
 				Render_Overlays(xpanrect, ypanrect, fullredraw);

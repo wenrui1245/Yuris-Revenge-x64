@@ -45,6 +45,7 @@
 
 #if defined(YR_X64_DX11)
 #include "game/gpu_sprite_batch.h"
+#include "game/gpu_shroud.h"
 #include "terrain/dx11_tile.h"
 #endif
 
@@ -1635,7 +1636,8 @@ void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, 
 						&surface, IsoDrawData.DestPtr, surface.Stride(), indices, z_shape,
 						z_shape ? reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset(origin)) : nullptr,
 						z_shape ? static_cast<int>(DepthBuffer->Get_Buffer_Width()) : 0,
-						reinterpret_cast<unsigned short*>(AlphaBuffer->Get_Buffer_Offset(origin)),
+						reinterpret_cast<unsigned short*>(YR::Display::Shroud_Offset(
+							*AlphaBuffer, origin, 1, 1, true)),
 						static_cast<int>(AlphaBuffer->Get_Buffer_Width()),
 						z_shape ? static_cast<unsigned short>(IsoDrawData.BaseDepth) : 0,
 						IsoDrawData.LightRemap, IsoDrawData.PixelTranslate, drawer->IntensityLevels * 256};
@@ -1684,7 +1686,12 @@ void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, 
 							IsoDrawData.DepthPtr = (unsigned short *)DepthBuffer->Get_Buffer_Offset(Point2D(lock_x, lock_y - TacticalRect.Y));
 							IsoDrawData.DepthWidth = DepthBuffer->BufferWidth;
 						}
+#if defined(YR_X64_DX11)
+						IsoDrawData.AlphaPtr = reinterpret_cast<unsigned short*>(YR::Display::Shroud_Offset(
+							*AlphaBuffer, {lock_x, lock_y - TacticalRect.Y}, IsoDrawData.SpanWidth, IsoDrawData.SpanHeight, false));
+#else
 						IsoDrawData.AlphaPtr = (unsigned short *)AlphaBuffer->Get_Buffer_Offset(Point2D(lock_x, lock_y - TacticalRect.Y));
+#endif
 
 						IsoDrawData.AlphaWidth = AlphaBuffer->Get_Buffer_Width();
 						IsoDrawData.SrcPixel = (unsigned char const *)(record + 1);
@@ -2115,7 +2122,9 @@ void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, 
 								IsoDrawData.DepthPtr = (unsigned short *)DepthBuffer->Get_Buffer_Offset(Point2D(lock_x, lock_y - TacticalRect.Y));
 								IsoDrawData.DepthWidth = DepthBuffer->BufferWidth - IsoDrawData.SpanWidth;
 							}
+#if !defined(YR_X64_DX11)
 							IsoDrawData.AlphaPtr = (unsigned short *)AlphaBuffer->Get_Buffer_Offset(Point2D(lock_x, lock_y - TacticalRect.Y));
+#endif
 							IsoDrawData.AlphaWidth = AlphaBuffer->Get_Buffer_Width() - IsoDrawData.SpanWidth;
 
 #if defined(YR_X64_DX11)
@@ -2142,6 +2151,8 @@ void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, 
 									return;
 								}
 								const YR::Display::SpriteAccessScope cpuAccess(&surface, extraRect);
+								IsoDrawData.AlphaPtr = reinterpret_cast<unsigned short*>(YR::Display::Shroud_Offset(
+									*AlphaBuffer, {lock_x, lock_y - TacticalRect.Y}, extraRect.Width, extraRect.Height, false));
 #endif
 								if (use_z) {
 									IsoDrawData.SrcDepth = (unsigned char const *)record + record->ExtraZOffset + IsoDrawData.ClipLeft;

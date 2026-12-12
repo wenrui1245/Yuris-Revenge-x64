@@ -13,6 +13,7 @@
 #include "rlerle.h"
 #include "display/dx11_sprite_raster.h"
 #include "game/gpu_sprite_batch.h"
+#include "game/gpu_shroud.h"
 #include <typeinfo>
 
 static bool Queue_Lit_Blit(Surface& dest, const Rect& clip, const Point2D& point, const Rect& source,
@@ -96,7 +97,22 @@ bool Bit_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 	if (AlphaBuffer != NULL) {
 		Point2D pt = dcliprect.Top_Left() + drect.Top_Left();
 		pt.Y -= AlphaBuffer->Bounds.Y;
+#if defined(YR_X64_DX11)
+		// Surface copies do not sample the mask. In particular the tactical base copy
+		// covers the whole viewport and must not materialize the pending GPU plane.
+		const auto& format = typeid(blitter);
+		if (!overlapped && format == typeid(BlitTransXlatAlphaZRead<unsigned short>)) {
+			abuffer_offset = YR::Display::Shroud_Offset(*AlphaBuffer, pt, srect.Width, srect.Height, false);
+		} else if (format != typeid(BlitPlain<unsigned short>) && format != typeid(BlitTrans<unsigned short>) &&
+			format != typeid(BlitPlain<unsigned char>) && format != typeid(BlitTrans<unsigned char>) &&
+			format != typeid(BlitPlainXlat<unsigned short>) && format != typeid(BlitTransXlat<unsigned short>) &&
+			format != typeid(BlitTransDarken<unsigned short>) && format != typeid(BlitTransLucent50<unsigned short>)) {
+			// Other formats include alpha writers. Resolve before giving them a writable pointer.
+			abuffer_offset = AlphaBuffer->Get_Buffer_Offset(pt);
+		}
+#else
 		abuffer_offset = AlphaBuffer->Get_Buffer_Offset(pt);
+#endif
 		warp_offset = ((pt.Y ^ pt.X) & 1) | ((pt.Y & 1) << 1);
 	}
 
@@ -323,7 +339,8 @@ static bool Queue_Lit_Blit(Surface& dest, const Rect& clip, const Point2D& point
 	draw.height = source.Height;
 	draw.depth = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset(zPoint));
 	draw.depthStride = DepthBuffer->Get_Buffer_Width();
-	draw.alpha = reinterpret_cast<unsigned short*>(AlphaBuffer->Get_Buffer_Offset(aPoint));
+	draw.alpha = reinterpret_cast<unsigned short*>(YR::Display::Shroud_Offset(
+		*AlphaBuffer, aPoint, draw.width, draw.height, true));
 	draw.alphaStride = AlphaBuffer->Get_Buffer_Width();
 	draw.shadeTable = lit->Gpu_Alpha_Table(alpha);
 	draw.palette = lit->Gpu_Palette();
@@ -490,7 +507,20 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 	if (AlphaBuffer != NULL) {
 		Point2D pt = dcliprect.Top_Left() + drect.Top_Left();
 		pt.Y -= AlphaBuffer->Bounds.Y;
+#if defined(YR_X64_DX11)
+		const auto& format = typeid(blitter);
+		// Unlit sidebar shapes use their own surface coordinates, which can be
+		// outside the tactical plane. No alpha pointer is needed in these modes.
+		if (capture || (format != typeid(RLEBlitTransXlat<unsigned short>) &&
+			format != typeid(RLEBlitTransZRemapXlat<unsigned short>) && format != typeid(RLEBlitTransDarken<unsigned short>) &&
+			format != typeid(RLEBlitTransLucent50<unsigned short>) && format != typeid(RLEBlitTransLucent25<unsigned short>) &&
+			format != typeid(RLEBlitTransLucent75<unsigned short>))) {
+			abuffer_offset = YR::Display::Shroud_Offset(*AlphaBuffer, pt, srect.Width,
+				MIN(srect.Height, drect.Height), bool(capture));
+		}
+#else
 		abuffer_offset = AlphaBuffer->Get_Buffer_Offset(pt);
+#endif
 		abuffer_pitch = AlphaBuffer->Get_Buffer_Width();
 		warp_offset = ((pt.Y ^ pt.X) & 1) | ((pt.Y & 1) << 1);
 	}
@@ -544,6 +574,7 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 		}
 	}
 	YR::Display::SpriteAccessScope captureFallback(capture ? &dest : nullptr, destAccess);
+	if (capture) YR::Display::Shroud_Read(destAccess);
 #endif
 
 	for (int y = 0; y < height; y++) {

@@ -21,8 +21,10 @@ void CellClass::Draw_Shroud_Or_Fog_Shape(const Point2D& point, const Rect& clip,
         static_cast<const SHPStruct*>(FileSystem::LoadFile("SHROUD.SHP", false)),
         static_cast<const SHPStruct*>(FileSystem::LoadFile("FOG.SHP", false)),
     };
-    const auto* shape = shapes[Scen->Special.IsFogOfWar];
+    const bool fog = Scen->Special.IsFogOfWar;
+    const auto* shape = shapes[fog];
     if (shape) {
-        Raster::DrawShroudFrame(*AlphaBuffer, *shape, frameIndex, point, clip, TacticalRect.Y);
+        Raster::DrawShroudFrame(*AlphaBuffer, *shape, frameIndex, point, clip, TacticalRect.Y,
+            fog ? Raster::ShroudAsset::Fog : Raster::ShroudAsset::Shroud);
     }
 }

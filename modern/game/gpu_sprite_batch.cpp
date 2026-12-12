@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "game/gpu_sprite_batch.h"
+#include "game/gpu_shroud.h"
 
 #include "display/dx11_sprite_raster.h"
 #include "game/gpu_sprite_coverage.h"
@@ -151,6 +152,7 @@ struct PublishedScene {
     unsigned height = 0;
     bool uploaded = false;
     NativeSceneChanges changes{};
+    PublishedShroud shroud;
     Rect mapped{0, 0, 0, 0};
     bool outsideMapping = false;
     std::size_t foreground = 0;
@@ -369,7 +371,7 @@ FILE* Trace()
         const DWORD length = GetEnvironmentVariableW(L"YR_X64_GPU_SPRITE_TRACE", path, 1024);
         FILE* file = nullptr;
         if (length && length < 1024 && _wfopen_s(&file, path, L"wt") == 0) {
-            std::fputs("mode,draws,pixels,cpu_us,lit,shadow,foreground,foreground_lit,spotlight,terrain,voxel,blend,spark,glyph,indexed,solid\n", file);
+            std::fputs("mode,draws,pixels,cpu_us,lit,shadow,foreground,foreground_lit,spotlight,terrain,voxel,blend,spark,glyph,indexed,solid,shroud\n", file);
         }
         return std::unique_ptr<FILE, decltype(&std::fclose)>{file, &std::fclose};
     }();
@@ -452,6 +454,15 @@ bool Can_Queue(const SpriteDraw& draw)
             if (last + lastPhase > limit
                 || (draw.height > 1 && last - width + (lastPhase ^ 3u) > limit)) return false;
         }
+    }
+    // The mask is produced from byte sources and saturated subtraction. No CPU
+    // pixel scan is necessary, but its logical origin must match the command.
+    if (Shroud_Deferred()) {
+        const auto& bounds = AlphaBuffer->Get_Bounds();
+        if (!Contains(bounds, {draw.x, draw.y, draw.width, draw.height}) ||
+            reinterpret_cast<RasterBufferAddress>(draw.alpha) != Shroud_Offset(*AlphaBuffer,
+                {draw.x, draw.y - bounds.Y}, draw.width, draw.height, true)) return false;
+        return true;
     }
     // Warp checks alpha at opaque, depth-passing pixels during raster or replay.
     if (!shadow && !warp) {
@@ -611,6 +622,9 @@ unsigned short Resolve_Color(const SpriteRasterCommand& command, const std::vect
 void Replay(const PendingDraw& pending)
 {
     const auto& command = pending.command;
+    if (pending.alpha && command.mode != SceneRasterMode::ShadowSprite && !Is_Unlit_Warp(command.mode)) {
+        Shroud_Read(Bounds(command));
+    }
     auto* copy = pending.copy;
     if (command.mode == SceneRasterMode::Spark) {
         if (command.baseZ < *pending.depth && *pending.alpha) {
@@ -686,6 +700,7 @@ void Replay_Selected()
 
 void Replay_Published(unsigned short* pixels, int pitch)
 {
+    published.shroud.Replay(published.alpha, published.width);
     auto* bytes = reinterpret_cast<unsigned char*>(published.bytes.data());
     for (const auto& command : published.commands) {
         const bool warp = Is_Warp(command.mode);
@@ -828,6 +843,7 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
     auto& changes = published.changes;
     const Rect mapped(planes.X + destRect.X - sourceRect.X, planes.Y + destRect.Y - sourceRect.Y,
         planes.Width, planes.Height);
+    const bool mask = published.shroud.Capture(planes, mapped);
     if (!retained) changes = {};
     if (!trackedColor || !retained) changes.color = {0, 0, width, height};
     if (!retained || published.outsideMapping || !planes.Is_Valid() ||
@@ -843,14 +859,16 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         const int left = planes.X + destRect.X - sourceRect.X;
         const int top = planes.Y + destRect.Y - sourceRect.Y;
         const auto firstZ = DepthBuffer->Get_Buffer_Offset({planes.X, planes.Y - zBounds.Y});
-        const auto firstA = AlphaBuffer->Get_Buffer_Offset({planes.X, planes.Y - aBounds.Y});
-        if (firstZ && firstA) {
+        const auto firstA = mask ? 0 : AlphaBuffer->Get_Buffer_Offset({planes.X, planes.Y - aBounds.Y});
+        if (firstZ && (mask || firstA)) {
             for (int y = 0; y < planes.Height; ++y) {
                 auto* depth = Depth_Row(reinterpret_cast<unsigned short*>(firstZ), zBounds.Width, y);
-                auto* alpha = Alpha_Row(reinterpret_cast<unsigned short*>(firstA), aBounds.Width, y);
                 const auto start = static_cast<std::size_t>(top + y) * width + left;
                 Copy_Plane_Row(published.depth.data() + start, *DepthBuffer, depth, planes.Width, left, top + y, changes.depth);
-                Copy_Plane_Row(published.alpha.data() + start, *AlphaBuffer, alpha, planes.Width, left, top + y, changes.alpha);
+                if (!mask) {
+                    auto* alpha = Alpha_Row(reinterpret_cast<unsigned short*>(firstA), aBounds.Width, y);
+                    Copy_Plane_Row(published.alpha.data() + start, *AlphaBuffer, alpha, planes.Width, left, top + y, changes.alpha);
+                }
             }
         } else {
             std::fill(published.depth.begin(), published.depth.end(), 0xffffu);
@@ -888,17 +906,25 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         if (!Contains(mapped, Bounds(command))) published.outsideMapping = true;
         for (int y = 0; y < command.height; ++y) {
             auto* depth = Depth_Row(pending.depth, pending.depthStride, y);
-            auto* alpha = Alpha_Row(pending.alpha, pending.alphaStride, y);
             const auto start = static_cast<std::size_t>(command.y + y) * width + command.x;
             Copy_Plane_Row(published.depth.data() + start, *DepthBuffer, depth, command.width,
                 command.x, command.y + y, changes.depth);
-            Copy_Plane_Row(published.alpha.data() + start, *AlphaBuffer, alpha, command.width,
-                command.x, command.y + y, changes.alpha);
+            if (!mask) {
+                auto* alpha = Alpha_Row(pending.alpha, pending.alphaStride, y);
+                Copy_Plane_Row(published.alpha.data() + start, *AlphaBuffer, alpha, command.width,
+                    command.x, command.y + y, changes.alpha);
+            }
         }
     }
 }
 
 } // namespace
+
+bool Shroud_Frame_Ready() noexcept
+{
+    static const bool enabled = Enabled("YR_X64_GPU_SHROUD");
+    return enabled && batch.frameActive && Sprites_Enabled() && Terrain_Enabled();
+}
 
 SpriteFrameScope::SpriteFrameScope(bool eligible)
 {
@@ -1056,6 +1082,9 @@ void SpriteCopyScope::Commit()
         dest->Blit_From(destRect, *source, sourceRect);
         return;
     }
+    if (Shroud_Deferred() && (destRect.X != sourceRect.X || destRect.Y != sourceRect.Y)) {
+        Shroud_Flush(*AlphaBuffer);
+    }
     for (auto& pending : batch.pending) {
         if (pending.dest != source || !Contains(sourceRect, Bounds(pending.command))) continue;
         pending.copy = dest;
@@ -1101,10 +1130,12 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
         std::array<VoxelProjectionInput, Dx11VoxelRaster::MaxLayers> projections;
         std::ranges::transform(published.voxels, projections.begin(),
             [](const auto& voxel) { return voxel->projection; });
+        auto* mask = published.shroud.Source();
         const SpriteRasterInput input{published.width, published.height, {}, {},
             published.commands, published.rows, published.bytes, published.tables,
             {projections.data(), published.voxels.size()},
-            {frame.pixels, frame.pitch, published.depth, published.alpha, changes}};
+            {frame.pixels, frame.pitch, published.depth,
+                mask ? std::span<const unsigned short>{} : std::span<const unsigned short>(published.alpha), changes, mask}};
         result = presenter.Submit_Sprite_Scene(input);
         if (result == S_OK) changes = {0, revision};
     } else {
@@ -1127,9 +1158,10 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
             solid += command.mode == SceneRasterMode::Solid;
         }
         const char* mode = FAILED(result) ? "cpu" : changed ? "gpu" : "gpu_reuse";
-        std::fprintf(file, "%s,%zu,%zu,%.3f,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu\n", mode, count, area, elapsed,
+        const unsigned shroud = changed && result == S_OK && published.shroud.Source() != nullptr;
+        std::fprintf(file, "%s,%zu,%zu,%.3f,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%u\n", mode, count, area, elapsed,
             lit, shadow, published.foreground, published.foregroundLit,
-            spotlight, published.terrain, published.voxels.size(), blend, spark, glyph, indexed, solid);
+            spotlight, published.terrain, published.voxels.size(), blend, spark, glyph, indexed, solid, shroud);
         std::fflush(file);
     }
     if (SUCCEEDED(result)) return true;
@@ -1160,6 +1192,7 @@ void Forget_Sprite_Surface(const Surface* surface)
     const SpritePresentScope guard(surface);
     if (guard && published.surface == surface) {
         published.surface = nullptr;
+        published.shroud.Reset();
         published.commands.clear();
         published.voxels.clear();
     }
@@ -1243,7 +1276,7 @@ static bool Queue_Terrain(const TerrainDraw& draw, const Rect& area, const Terra
         !Contains({0, zBounds.Y, zBounds.Width, zBounds.Height}, area) ||
         draw.alphaStride != aBounds.Width ||
         reinterpret_cast<RasterBufferAddress>(draw.alpha) !=
-            AlphaBuffer->Get_Buffer_Offset({area.X, area.Y - aBounds.Y})) return false;
+            Shroud_Offset(*AlphaBuffer, {area.X, area.Y - aBounds.Y}, area.Width, area.Height, true)) return false;
     if (draw.zShape && (!draw.depth || draw.depthStride != zBounds.Width ||
         reinterpret_cast<RasterBufferAddress>(draw.depth) !=
             DepthBuffer->Get_Buffer_Offset({area.X, area.Y - zBounds.Y}))) return false;
@@ -1252,6 +1285,10 @@ static bool Queue_Terrain(const TerrainDraw& draw, const Rect& area, const Terra
         return diamond ? diamond->rows[y] : TerrainDiamondRow{0, static_cast<unsigned>(area.Width), 0};
     };
 
+    const bool deferred = Shroud_Deferred();
+    // Validate the possible shade range, independent of the as-yet unrendered alpha pixels.
+    if (deferred && std::any_of(draw.shadeTable, draw.shadeTable + 256,
+        [&](auto shade) { return (shade | 255) >= draw.paletteSize; })) return false;
     bool hasPixels = false;
     for (int y = 0; y < area.Height; ++y) {
         const auto row = rowAt(y);
@@ -1261,11 +1298,16 @@ static bool Queue_Terrain(const TerrainDraw& draw, const Rect& area, const Terra
             row.sourceOffset >= TerrainDiamondBytes || row.pixelCount > TerrainDiamondBytes - row.sourceOffset)) {
             return false;
         }
+        if (deferred && diamond) {
+            hasPixels = true;
+            continue;
+        }
         auto* alpha = Alpha_Row(draw.alpha, draw.alphaStride, y);
         const auto* pixels = draw.indices + static_cast<std::size_t>(y) * imageStride;
         for (unsigned x = row.firstColumn; x < row.firstColumn + row.pixelCount; ++x) {
             if (!diamond && !pixels[x]) continue;
             hasPixels = true;
+            if (deferred) break;
             const unsigned a = *Blit_Wrap_A_Buffer(alpha + x);
             if (a >= 256 || (draw.shadeTable[a] | 255) >= draw.paletteSize) return false;
         }
@@ -1423,7 +1465,7 @@ bool Try_Queue_Spark(Surface& dest, int x, int y, int z, int red, int green, int
     const auto& zb = DepthBuffer->Get_Bounds();
     const auto& ab = AlphaBuffer->Get_Bounds();
     auto* depth = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset({x, y - zb.Y}));
-    auto* alpha = reinterpret_cast<unsigned short*>(AlphaBuffer->Get_Buffer_Offset({x, y - ab.Y}));
+    auto* alpha = reinterpret_cast<unsigned short*>(Shroud_Offset(*AlphaBuffer, {x, y - ab.Y}, 1, 1, true));
     if (!depth || !alpha) return false;
 
     BatchAppend append;

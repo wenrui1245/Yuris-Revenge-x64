@@ -611,14 +611,15 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels)
     const auto& planes = input.planes;
     if (planes.color) {
         if (!input.pixels.empty() || !input.alpha.empty() || planes.depth.size() != count
-            || planes.alpha.size() != count || planes.pitch < input.width * sizeof(unsigned short)
+            || (planes.alphaSource ? !planes.alpha.empty() : planes.alpha.size() != count)
+            || planes.pitch < input.width * sizeof(unsigned short)
             || planes.pitch > (std::numeric_limits<UINT>::max)()) return false;
         const auto& changes = planes.changes;
         if (changes.revision && changes.previousRevision
             && (!IsValidSceneRect(changes.color, input.width, input.height)
                 || !IsValidSceneRect(changes.depth, input.width, input.height)
                 || !IsValidSceneRect(changes.alpha, input.width, input.height))) return false;
-    } else if (planes.pitch || !planes.depth.empty() || !planes.alpha.empty()
+    } else if (planes.pitch || !planes.depth.empty() || !planes.alpha.empty() || planes.alphaSource
         || input.pixels.size() != count || (!input.alpha.empty() && input.alpha.size() != count)) return false;
     if (!FitsBuffer(input.commands) || !FitsBuffer(input.rows)
         || !FitsBuffer(input.bytes) || !FitsBuffer(input.tables)
@@ -746,6 +747,7 @@ struct Dx11SpriteRaster::State {
     ComPtr<ID3D11Buffer> constants;
     InputBuffer alpha;
     ScenePlane baseColor, baseDepth, baseAlpha;
+    bool externalAlpha = false;
     std::uint64_t nativeSceneRevision = 0;
     InputBuffer commands;
     InputBuffer rows;
@@ -876,14 +878,20 @@ struct Dx11SpriteRaster::State {
 
     bool RestoreNativeScene(ID3D11DeviceContext& context, const SpriteRasterInput& input)
     {
+        const bool external = input.planes.alphaSource != nullptr;
+        if (external != externalAlpha) {
+            // A dirty rectangle relative to a GPU-generated plane cannot update the old CPU texture.
+            nativeSceneRevision = 0;
+            externalAlpha = external;
+        }
         if (!baseColor.Matches(input.width, input.height) || !baseDepth.Matches(input.width, input.height)
-            || !baseAlpha.Matches(input.width, input.height)) {
+            || (!external && !baseAlpha.Matches(input.width, input.height))) {
             // Invalidate before replacing any member. A failed resize can leave
             // a mix of texture sizes, and the retry may reuse successful allocations.
             nativeSceneRevision = 0;
             if (!baseColor.Ensure(*device.Get(), input.width, input.height)
                 || !baseDepth.Ensure(*device.Get(), input.width, input.height)
-                || !baseAlpha.Ensure(*device.Get(), input.width, input.height)) return false;
+                || (!external && !baseAlpha.Ensure(*device.Get(), input.width, input.height))) return false;
         }
         const auto& planes = input.planes;
         const auto& changes = planes.changes;
@@ -895,7 +903,7 @@ struct Dx11SpriteRaster::State {
         const UINT stride = input.width * sizeof(unsigned short);
         baseColor.Upload(context, planes.color, static_cast<UINT>(planes.pitch), incremental ? changes.color : full);
         baseDepth.Upload(context, planes.depth.data(), stride, incremental ? changes.depth : full);
-        baseAlpha.Upload(context, planes.alpha.data(), stride, incremental ? changes.alpha : full);
+        if (!external) baseAlpha.Upload(context, planes.alpha.data(), stride, incremental ? changes.alpha : full);
         nativeSceneRevision = changes.revision;
         return true;
     }
@@ -969,6 +977,11 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
         if (!projected) return nullptr;
     }
 
+    ID3D11ShaderResourceView* externalAlpha = nullptr;
+    if (input.planes.alphaSource) {
+        externalAlpha = input.planes.alphaSource->Resolve(device, context, input.width, input.height);
+        if (!externalAlpha) return nullptr;
+    }
     if (!batch.RestoreScene(context, input)) return nullptr;
     UploadBuffer(context, *batch.commands.buffer.Get(), 0, input.commands.data(), static_cast<UINT>(input.commands.size_bytes()));
     UploadBuffer(context, *batch.rows.buffer.Get(), 0, input.rows.data(), static_cast<UINT>(input.rows.size_bytes()));
@@ -996,7 +1009,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
         batch.bins.srv.Get(), batch.binIndices.srv.Get(), projected,
         input.planes.color ? batch.baseColor.view.Get() : nullptr,
         input.planes.color ? batch.baseDepth.view.Get() : nullptr,
-        input.planes.color ? batch.baseAlpha.view.Get() : nullptr,
+        externalAlpha ? externalAlpha : (input.planes.color ? batch.baseAlpha.view.Get() : nullptr),
         nullptr, nullptr,
     };
     context.CSSetShader(batch.shader.Get(), nullptr, 0);

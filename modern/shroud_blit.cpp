@@ -12,19 +12,47 @@
 
 namespace {
 
+thread_local const Raster::ShroudMaskScope* activeMask = nullptr;
+
+template<Raster::ShroudOp op>
 void WriteAlphaSpan(unsigned short* dest, const unsigned char* source, std::size_t count)
 {
     for (std::size_t i = 0; i < count; ++i) {
-        if (source[i] != 0xFE) {
-            dest[i] = source[i];
+        if constexpr (op == Raster::ShroudOp::Replace) {
+            if (source[i] != 0xFE) {
+                dest[i] = source[i];
+            }
+        } else if (source[i] <= 127) {
+            dest[i] = static_cast<unsigned short>((std::max)(dest[i] + source[i] - 127, 0));
         }
     }
 }
 
 }
 
-void Raster::DrawShroudFrame(ABuffer& alpha, const SHPStruct& shape, int frameIndex,
-    const Point2D& origin, const Rect& clip, int tacticalTop)
+namespace Raster {
+
+ShroudMaskScope::ShroudMaskScope(ABuffer& alpha, ShroudMaskTarget& target) noexcept
+    : alpha(alpha), target(target), previous(activeMask)
+{
+    activeMask = this;
+}
+
+ShroudMaskScope::~ShroudMaskScope()
+{
+    activeMask = previous;
+}
+
+ShroudMaskTarget* Active_Shroud_Mask(const ABuffer& alpha) noexcept
+{
+    return activeMask && &activeMask->alpha == &alpha ? &activeMask->target : nullptr;
+}
+
+namespace {
+
+template<ShroudOp op>
+void DrawFrame(ABuffer& alpha, const SHPStruct& shape, int frameIndex,
+    const Point2D& origin, const Rect& clip, int tacticalTop, ShroudAsset asset)
 {
     const auto& bounds = alpha.Get_Bounds();
     const Rect alphaClip = Intersect(clip, Rect(0, tacticalTop, bounds.Width, bounds.Height));
@@ -48,19 +76,51 @@ void Raster::DrawShroudFrame(ABuffer& alpha, const SHPStruct& shape, int frameIn
     const auto sourceX = visible.X - frame.X;
     const auto sourceY = visible.Y - frame.Y;
     const auto sourceStride = static_cast<std::size_t>(frame.Width);
+    const Rect area = visible - Point2D(0, tacticalTop);
+    if (auto* target = Active_Shroud_Mask(alpha)) {
+        target->Stamp({area, {sourceX, sourceY}, frame.Width,
+            {pixels, sourceStride * frame.Height}, asset, frameIndex, op});
+        return;
+    }
+
     const auto width = static_cast<std::size_t>(visible.Width);
     const auto alphaStride = static_cast<RasterBufferAddress>(alpha.Get_Buffer_Width()) * sizeof(unsigned short);
     const auto alphaEnd = alpha.Get_Buffer_End();
-    auto alphaRow = alpha.Get_Buffer_Offset(Point2D(visible.X, visible.Y - tacticalTop));
+    auto alphaRow = alpha.Get_Buffer_Offset(area.Top_Left());
     for (int y = 0; y < visible.Height; ++y) {
         const auto* source = pixels + (sourceY + y) * sourceStride + sourceX;
         const auto contiguous = std::min(width, (alphaEnd - alphaRow) / sizeof(unsigned short));
-        WriteAlphaSpan(reinterpret_cast<unsigned short*>(alphaRow), source, contiguous);
+        WriteAlphaSpan<op>(reinterpret_cast<unsigned short*>(alphaRow), source, contiguous);
         if (contiguous < width) {
             // The remainder of this scanline starts at the beginning of the ring.
-            WriteAlphaSpan(reinterpret_cast<unsigned short*>(alpha.Wrap_Overflow(alphaEnd)),
+            WriteAlphaSpan<op>(reinterpret_cast<unsigned short*>(alpha.Wrap_Overflow(alphaEnd)),
                 source + contiguous, width - contiguous);
         }
         alphaRow = alpha.Wrap_Overflow(alphaRow + alphaStride);
     }
 }
+
+}
+
+void DrawShroudFrame(ABuffer& alpha, const SHPStruct& shape, int frameIndex,
+    const Point2D& origin, const Rect& clip, int tacticalTop, ShroudAsset asset)
+{
+    DrawFrame<ShroudOp::Replace>(alpha, shape, frameIndex, origin, clip, tacticalTop, asset);
+}
+
+void DrawFogFrame(ABuffer& alpha, const SHPStruct& shape, int frameIndex,
+    const Point2D& origin, const Rect& clip, int tacticalTop)
+{
+    DrawFrame<ShroudOp::Darken>(alpha, shape, frameIndex, origin, clip, tacticalTop, ShroudAsset::Fog);
+}
+
+void ClearShroudRect(ABuffer& alpha, const Rect& area)
+{
+    if (auto* target = Active_Shroud_Mask(alpha)) {
+        target->Clear_Rect(area);
+    } else {
+        alpha.Update(area);
+    }
+}
+
+} // namespace Raster

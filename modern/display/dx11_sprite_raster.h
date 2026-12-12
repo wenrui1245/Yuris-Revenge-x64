@@ -119,6 +119,16 @@ struct NativeSceneChanges {
     ScenePlaneRect alpha;
 };
 
+// A deferred alpha plane can rebuild its view on the actual rendering device.
+// The view must cover the entire scene, in logical pixel order (no ring offset).
+struct NativeAlphaSource {
+    virtual ID3D11ShaderResourceView* Resolve(ID3D11Device& device, ID3D11DeviceContext& context,
+        unsigned width, unsigned height) noexcept = 0;
+
+protected:
+    ~NativeAlphaSource() = default;
+};
+
 // Complete snapshots borrowed through Render, also needed on a cache miss.
 // Color uses byte pitch. Depth and alpha are contiguous 16-bit planes.
 struct NativeScenePlanes {
@@ -127,6 +137,7 @@ struct NativeScenePlanes {
     std::span<const unsigned short> depth;
     std::span<const unsigned short> alpha;
     NativeSceneChanges changes{};
+    NativeAlphaSource* alphaSource{}; // Mutually exclusive with the CPU alpha span.
 };
 
 struct SpriteRasterInput {

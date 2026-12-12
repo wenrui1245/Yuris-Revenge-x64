@@ -20,6 +20,21 @@ inline bool Confirmation_Dialog(int id)
         || id == 252 || id == 269 || id == 288 || id == 289 || id == 294;
 }
 
+// These IDs are meaningful only on the matching in-game dialog.
+inline PanelSlot Pause_Label_Slot(int type, int id)
+{
+    if (Confirmation_Dialog(type)) return id == IDC_MSGBOX_TEXT ? PanelSlot::PauseCaption : PanelSlot::Count;
+    if (!Pause_Dialog(type)) return PanelSlot::Count;
+    if (id == 1685) return PanelSlot::PauseHelp;
+    if (type == IDD_MISSION_ABORT) return id == -1 ? PanelSlot::PauseCaption : PanelSlot::Count;
+    if (id == 1684) return PanelSlot::PauseTitle;
+    if (id == 1036 && (type == IDD_MISSION_LOAD || type == IDD_MISSION_SAVE || type == IDD_MISSION_DELETE))
+        return PanelSlot::PauseCaption;
+    return PanelSlot::Count;
+}
+
+void Bind_Pause_Labels(HWND dialog, int type);
+
 inline void Add_Pause_Control(PauseControls& bounds, int id, RECT rect)
 {
     InflateRect(&rect, 8, 8); // border, focus and text shadow

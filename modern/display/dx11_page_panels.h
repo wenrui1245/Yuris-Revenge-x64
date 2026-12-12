@@ -7,7 +7,7 @@
 
 namespace YR::Display {
 
-template<size_t Capacity>
+template<size_t Capacity, bool Retained = (Capacity == 1)>
 class PagePanelSet {
 public:
     HWND Owner() const { return visible ? owner : nullptr; }
@@ -18,6 +18,7 @@ public:
             || rect.right - rect.left > 2048 || rect.bottom - rect.top > 2048) return nullptr;
         if (owner != dialog) {
             items = {};
+            if constexpr (Retained) lists = {};
             visible = 0;
             owner = dialog;
         }
@@ -27,6 +28,7 @@ public:
         item.control = control;
         item.rect = rect;
         item.source = source;
+        auto& commands = lists[Retained ? selected : 0];
         commands.Clear();
         commands.origin = {rect.left, rect.top};
         return &commands;
@@ -38,28 +40,50 @@ public:
         auto& item = items[selected];
         const auto& r = item.rect;
         if (!item.control || !item.image.Panel(device, context, {r.right - r.left, r.bottom - r.top},
-                commands, shared)) return false;
+                lists[Retained ? selected : 0], shared)) return false;
         visible |= 1ull << selected;
         return true;
     }
 
-    // The single-image pause layers each retain their complete source
-    // commands. Recreate them without re-entering dialog paint or depending
-    // on the MIX files still being open during a save/load operation.
-    void Release_Device() noexcept requires (Capacity == 1)
+    // The pause panel and each of its independently repainted children own
+    // their commands. A child may paint before its dialog becomes the top HWND.
+    PageCommands* Begin_Control(HWND dialog, HWND control, PanelSlot slot, RECT rect) requires Retained
+    {
+        if (owner != dialog || !(visible & 1) || !unsigned(slot) || control == dialog) return nullptr;
+        return Begin(dialog, control, slot, rect, nullptr);
+    }
+
+    void Replay_Controls(void* pixels, unsigned pitch, RECT area) const requires Retained
+    {
+        // Only a modal capture needs CPU pixels. Skip the art (bit zero)
+        // and replay only occupied children intersecting its local surface.
+        for (auto bits = visible & ~1ull; bits; bits &= bits - 1) {
+            const unsigned i = std::countr_zero(bits);
+            RECT part{};
+            if (IntersectRect(&part, &items[i].rect, &area))
+                lists[i].Replay(pixels, pitch, area.right - area.left, area.bottom - area.top, {area.left, area.top});
+        }
+    }
+
+    void Release_Device() noexcept requires Retained
     {
         shared = {};
         shader.Reset();
         geometry.Reset();
-        items[0].image = {};
+        // Release even an incomplete upload on device loss.
+        for (auto& item : items) item.image = {};
     }
 
-    bool Recreate(ID3D11Device& device, ID3D11DeviceContext& context) requires (Capacity == 1)
+    bool Recreate(ID3D11Device& device, ID3D11DeviceContext& context) requires Retained
     {
         Release_Device();
-        if (!visible) return true;
-        visible = 0;
-        return Commit(device, context);
+        // Rebuild just the visible images, without re-entering owner draw
+        // or depending on the font or MIX resources still being loaded.
+        for (auto bits = visible; bits; bits &= bits - 1) {
+            selected = std::countr_zero(bits);
+            if (!Commit(device, context)) return false;
+        }
+        return true;
     }
 
     bool Remove(HWND window)
@@ -68,7 +92,7 @@ public:
         if (window == owner) {
             owner = nullptr;
             items = {};
-            commands = {};
+            lists = {};
             return std::exchange(visible, 0) != 0;
         }
         // Only visible handles can require a repaint on hide, move or
@@ -77,6 +101,7 @@ public:
             const unsigned slot = std::countr_zero(bits);
             if (items[slot].control == window) {
                 items[slot] = {};
+                if constexpr (Retained) lists[slot] = {};
                 visible &= ~(1ull << slot);
                 return true;
             }
@@ -178,7 +203,7 @@ private:
     static_assert(Capacity > 0 && Capacity <= 64);
     unsigned selected{};
     std::uint64_t visible{};
-    PageCommands commands;
+    std::array<PageCommands, Retained ? Capacity : 1> lists;
     Dx11Page shared;
     std::array<Item, Capacity> items{};
     Microsoft::WRL::ComPtr<ID3D11Buffer> geometry;
@@ -207,5 +232,6 @@ float4 PS(float4 position : SV_POSITION) : SV_TARGET {
 };
 
 using Dx11PagePanels = PagePanelSet<unsigned(PanelSlot::Count)>;
+using Dx11PausePanels = PagePanelSet<unsigned(PanelSlot::PauseCount), true>;
 
 } // namespace YR::Display

@@ -179,7 +179,15 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, SHPStruct* bg,
         && !Pause_Dialog(IDD_MAIN_MENU) && Confirmation_Dialog(288) && Confirmation_Dialog(289)
         && Confirmation_Dialog(IDD_MSGBOX_1) && Confirmation_Dialog(252) && Confirmation_Dialog(269)
         && Confirmation_Dialog(294) && !Confirmation_Dialog(IDD_OPT_CTRL_SP), "pause dialog selection");
-    PagePanelSet<1> pause, modal;
+    Check(Pause_Label_Slot(IDD_OPT_CTRL_SP, 1684) == PanelSlot::PauseTitle
+        && Pause_Label_Slot(IDD_OPT_CTRL_MP, 1685) == PanelSlot::PauseHelp
+        && Pause_Label_Slot(IDD_MISSION_ABORT, -1) == PanelSlot::PauseCaption
+        && Pause_Label_Slot(IDD_MISSION_LOAD, 1036) == PanelSlot::PauseCaption
+        && Pause_Label_Slot(IDD_MISSION_DELETE, 1036) == PanelSlot::PauseCaption
+        && Pause_Label_Slot(289, IDC_MSGBOX_TEXT) == PanelSlot::PauseCaption
+        && Pause_Label_Slot(IDD_MAIN_MENU, 1684) == PanelSlot::Count
+        && Pause_Label_Slot(IDD_MISSION_SAVE, IDC_MISSION_SAVE_LIST) == PanelSlot::Count, "pause label routing");
+    Dx11PausePanels pause, modal;
     const HWND parent = reinterpret_cast<HWND>(11), popup = reinterpret_cast<HWND>(12);
     Check_Pause_Bands();
     PauseRegion region{{0, 0, 632, 568}};
@@ -204,12 +212,28 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, SHPStruct* bg,
     ConvertClass drawer(bgPal, bgPal, cache), dialog(msgPal, msgPal, cache);
     cache.Fill(0);
     expected.Fill(0);
-    auto record = [&](PagePanelSet<1>& panel, HWND owner, const PauseRegion& mask, SHPStruct* image) {
+    auto record = [&](Dx11PausePanels& panel, HWND owner, const PauseRegion& mask, SHPStruct* image) {
         auto* list = panel.Begin(owner, owner, PanelSlot::Preview, mask.bounds, nullptr);
         Check(list && Record_Pause_Art(*list, mask, owner == parent ? drawer : dialog, image, owner != parent)
             && panel.Commit(device, gpu), "pause panel");
     };
+    const auto caption = reinterpret_cast<HWND>(101), help = reinterpret_cast<HWND>(102);
+    auto label = [&](Dx11PausePanels& layer, HWND dlg, HWND item, PanelSlot slot, RECT rect, auto draw) {
+        ++rect.right;
+        ++rect.bottom;
+        auto* output = layer.Begin_Control(dlg, item, slot, rect);
+        Check(output != nullptr, "begin pause glyphs");
+        {
+            PageCapture capture(&cache, output);
+            draw(cache);
+        }
+        Check(!output->ops.empty() && output->ops.front().kind == PageCommands::Glyph
+            && layer.Commit(device, gpu), "independent FNT control");
+    };
+    Check(!pause.Begin_Control(parent, help, PanelSlot::PauseHelp, {2, 576, 480, 598}), "no orphan control");
     record(pause, parent, region, bg);
+    Check(!pause.Begin_Control(popup, help, PanelSlot::PauseHelp, {2, 576, 480, 598})
+        && !pause.Begin_Control(parent, help, PanelSlot::PauseArt, region.bounds), "protect pause art and owner");
     Draw_Shape(expected, drawer, reinterpret_cast<ShapeSet*>(bg), 0, {0, 0}, expected.Get_Rect(), SHAPE_WIN_REL);
     const Point2D gap(347, 380);
     const int sentinel = expected.Get_Pixel(gap) ^ 0xffff;
@@ -254,9 +278,12 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, SHPStruct* bg,
         LTRBStruct caption{233, 201, 558, 286};
         OwnerDraw::DrawWideText(&dest, L"Overwrite this save?", &caption, BitFont::Instance, 0xe6c558, 17, 12, 0, 9, 1);
     };
-    printPrompt(composed);
     printPrompt(reference);
-    record(modal, popup, confirmation, msg);
+    auto showPrompt = [&] {
+        record(modal, popup, confirmation, msg);
+        label(modal, popup, caption, PanelSlot::PauseCaption, {233, 201, 558, 286}, printPrompt);
+    };
+    showPrompt();
     compare(reference, composed, true);
     pause.Release_Device();
     modal.Release_Device();
@@ -297,12 +324,12 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, SHPStruct* bg,
         });
     shellFrame.Unlock();
     Check(modal.Remove(wait) && !modal.Owner(), "close wait");
-    record(modal, popup, confirmation, msg);
+    showPrompt();
     compare(reference, composed, true);
     Check(modal.Remove(popup) && modal.Recreate(device, gpu) && !modal.Owner()
         && !pause.Remove(popup) && pause.Owner() == parent, "close confirmation");
     compare(expected, cache, false);
-    record(modal, popup, confirmation, msg);
+    showPrompt();
     compare(reference, composed, true);
     Check(modal.Remove(popup) && pause.Remove(parent) && !pause.Owner(), "close reopened prompt and pause");
     std::puts("PASS save, selection, caret, split prompt and button masks, wait, cancel, reopen and close");
@@ -429,8 +456,6 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, SHPStruct* bg,
     const Rect topLabel(635, 1, 152, 19), sideButton(656, 207, 118, 24);
     auto strips = [&](Surface& dest) {
         dest.Fill_Rect(topLabel, 0x2749);
-        LTRBStruct caption{637, 2, 798, 22};
-        OwnerDraw::DrawWideText(&dest, L"Save Game", &caption, BitFont::Instance, 0xe6c558, 17, 12, 0, 9, 1);
         dest.Fill_Rect(sideButton, 0x6141);
         dest.Fill_Rect(Pause_Rect(back), 0x7125);
     };
@@ -438,7 +463,24 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, SHPStruct* bg,
     strips(expected);
     Draw_Shape(expected, side, reinterpret_cast<ShapeSet*>(radar), 0, at.Top_Left(), expected.Get_Rect(), SHAPE_WIN_REL);
     showRadar(expanded);
-    compare(expected, cache, false);
+    auto titleText = [](Surface& dest) {
+        LTRBStruct rect{637, 2, 798, 22};
+        OwnerDraw::DrawWideText(&dest, L"Save Game", &rect, BitFont::Instance, 0xe6c558, 17, 12, 0, 9, 1);
+    };
+    titleText(expected);
+    label(pause, parent, caption, PanelSlot::PauseTitle, {637, 2, 798, 22}, titleText);
+    auto updateHelp = [&](const wchar_t* message, unsigned ink) {
+        auto draw = [&](Surface& dest) {
+            LTRBStruct rect{3, 577, 481, 597};
+            OwnerDraw::DrawWideText(&dest, message, &rect, BitFont::Instance, ink, 16, 12, 0, 0, 0);
+        };
+        expected.Fill_Rect({3, 577, 479, 21}, 0);
+        draw(expected);
+        label(pause, parent, help, PanelSlot::PauseHelp, {3, 577, 481, 597}, draw);
+        compare(expected, cache, false);
+    };
+    updateHelp(L"Save the mission under a different name", 0xe6c558);
+    updateHelp(L"Back", 0x827347);
     pause.Release_Device();
     Check(pause.Recreate(device, gpu), "recover pause radar");
     compare(expected, cache, false);
@@ -449,6 +491,8 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, SHPStruct* bg,
         local.Blit_From(local.Get_Rect(), cache, crossing, false, true);
         Pause_Modal_Base(local, drawer, bg, layout, popupArea);
         art.Restore(local, layout, popupArea);
+        pause.Replay_Controls(local.Lock(), local.Stride(), popupArea);
+        local.Unlock();
         composed.Blit_From(composed.Get_Rect(), cache, cache.Get_Rect(), false, true);
         composed.Blit_From(crossing, local, local.Get_Rect(), false, true);
         const RECT popupCover[2]{popupArea, {}};
@@ -458,6 +502,11 @@ void Pause_Panels(ID3D11Device& device, ID3D11DeviceContext& gpu, SHPStruct* bg,
     };
     crossRadar(expanded, {487, 7, 713, 509});
     crossRadar(expanded, {664, 348, 761, 464});
+    crossRadar(expanded, {11, 514, 708, 589});
+    Check(pause.Remove(help) && !pause.Remove(help), "retire only the moved help control");
+    expected.Fill_Rect({3, 577, 479, 21}, 0);
+    compare(expected, cache, false);
+    std::puts("PASS retained GAME.FNT pause title, shorter help, modal text, partial replay, device restore and hide");
     expanded.controls = {};
     showRadar(expanded);
     // The retained panel fills transparent background pixels with black.

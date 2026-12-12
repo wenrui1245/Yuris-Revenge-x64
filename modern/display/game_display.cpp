@@ -63,7 +63,7 @@ struct GameDisplay {
     Dx11RadarMovie radar;
     Dx11Page page;
     Dx11PagePanels panels;
-    PagePanelSet<1> pause, confirmation;
+    Dx11PausePanels pause, confirmation;
     PauseRegion pauseRegion;
     RECT modalBounds{};
     HWND modal{};
@@ -749,7 +749,19 @@ PageCommands* Begin_Pause_Art(HWND window, const PauseRegion& region, bool popup
         display.pauseRegion = region;
     }
     auto& image = popup ? display.confirmation : display.pause;
-    return image.Begin(window, window, PanelSlot::Preview, region.bounds, nullptr);
+    return image.Begin(window, window, PanelSlot::PauseArt, region.bounds, nullptr);
+}
+
+PageCommands* Begin_Pause_Control(HWND dialog, HWND control, PanelSlot slot, RECT rect, bool popup)
+{
+    if (!display.gpuMenu) return nullptr;
+    auto& panel = popup ? display.confirmation : display.pause;
+    return panel.Begin_Control(dialog, control, slot, rect);
+}
+
+void Restore_Pause_Controls(void* pixels, unsigned pitch, RECT area)
+{
+    display.pause.Replay_Controls(pixels, pitch, area);
 }
 
 bool Show_Pause_Art(bool popup)

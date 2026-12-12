@@ -10889,6 +10889,94 @@ extern SHPStruct * DAT_00B0FC8C;
 #if defined(YR_X64_DX11)
 void __fastcall FUN_0072F540(Surface * surface, Rect const * rect, bool flag, HWND dialog, int type);
 
+// Only registered for the known pause children below. Keep DefaultHandler's
+// focus, tooltip and input processing, including text changes on mouse move.
+static LRESULT CALLBACK Pause_Label_Handler(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	using namespace YR::Display;
+	if (message == WM_USER + 178 || message == WM_USER + 180) {
+		// StaticHandler normally restores its private bitmap and invalidates.
+		// A retained label has no bitmap and simply replaces its old glyphs.
+		InvalidateRect(window, nullptr, FALSE);
+	}
+	if (message == WM_PAINT) {
+		auto* data = Find_Data(window);
+		const HWND dialog = GetParent(window);
+		auto* parent = Find_Data(dialog);
+		RECT rect{};
+		if (data && parent && !data->skipDraw && !data->cachedSurface && !data->StaticMovieHandle
+			&& !data->StaticFillBackground && (data->StaticDrawMode == 0 || data->StaticDrawMode == 1)
+			&& AlternateSurface && data->Font && Get_Display_Rect(window, &rect)) {
+			const auto slot = Pause_Label_Slot(parent->DialogID, GetDlgCtrlID(window));
+			const bool popup = Confirmation_Dialog(parent->DialogID);
+			const bool reveal = data->StaticDrawMode == 1;
+			if (!data->text || (reveal && !data->StaticAnimationRunning)) {
+				Remove_Game_Menu_Item(window);
+				ValidateRect(window, nullptr);
+				return 0;
+			}
+			RECT area = rect;
+			++area.right;
+			++area.bottom; // BitFont bounds are inclusive.
+			if (auto* list = Begin_Pause_Control(dialog, window, slot, area, popup)) {
+				const LONG style = GetWindowLong(window, GWL_STYLE);
+				const int flags = (style & SS_CENTER) ? 17 : (style & SS_RIGHT) ? 18 : 16;
+				const auto color = style & WS_DISABLED ? OD_CONTROL_COLOR(LabelDisabled, OwnerDraw::DisabledTextColor)
+					: data->Static.textColor;
+				{
+					PageCapture capture(AlternateSurface, list);
+					OwnerDraw::DrawWideText(AlternateSurface, data->text, reinterpret_cast<LTRBStruct*>(&rect),
+						data->Font, color, flags, data->StaticTextFlags, 0, data->StaticTextRevealCount, data->StaticColorAdjust);
+				}
+				// A failed upload has not touched the backing surface. Let
+				// StaticHandler paint and advance the reveal exactly once.
+				if (Show_Pause_Art(popup)) {
+					if (data->StaticSoundIndex != -1) VocClass::PlayGlobal(data->StaticSoundIndex, 1.0f, 0x2000, nullptr);
+					if (reveal) {
+						const int end = int(wcslen(data->text)) + data->StaticColorAdjust + 1;
+						if (data->StaticTextRevealCount < end
+							&& (data->StaticTextRevealCount += data->StaticTextRevealStep) >= end) KillTimer(window, 0);
+					}
+					ValidateRect(window, nullptr);
+					return 0;
+				}
+			}
+		}
+		Remove_Game_Menu_Item(window);
+	}
+	return OwnerDraw::StaticHandler(window, message, wparam, lparam);
+}
+
+void YR::Display::Bind_Pause_Labels(HWND dialog, int type)
+{
+	// Use the existing control table, which is retired by ODRemoveFromDict.
+	// Do not subclass unrelated controls or enumerate the dialog's children.
+	auto bind = [&](int id) {
+		HWND child = GetDlgItem(dialog, id);
+		WNDPROC* handler = nullptr;
+		if (child && OwnerDraw::SubclassProcs.getPointer(child, &handler)
+			&& (*handler == OwnerDraw::StaticHandler || *handler == Pause_Label_Handler)) {
+			// Parent paint replaces every old pixel before the children repaint.
+			// Drop a pre-activation or fallback bitmap only at this safe point.
+			auto* data = Find_Data(child);
+			if (data && !data->StaticMovieHandle && data->StaticDrawMode <= 1 && !data->StaticFillBackground) {
+				if (data->cachedSurface) On_WM_NCDESTROY(child);
+				*handler = Pause_Label_Handler;
+			}
+		}
+	};
+	if (Confirmation_Dialog(type)) {
+		bind(IDC_MSGBOX_TEXT);
+	} else if (Pause_Dialog(type)) {
+		bind(1685);
+		if (type == IDD_MISSION_ABORT) bind(-1);
+		else {
+			bind(1684);
+			if (Pause_Label_Slot(type, 1036) == PanelSlot::PauseCaption) bind(1036);
+		}
+	}
+}
+
 static bool Paint_Pause_Confirmation(HWND dialog, int type, Surface& surface, const Rect& area,
 	ConvertClass* palette, const void* image)
 {
@@ -10917,6 +11005,7 @@ static bool Paint_Pause_Confirmation(HWND dialog, int type, Surface& surface, co
 	IntersectRect(&region.controls, &region.controls, &region.bounds);
 	auto* shape = static_cast<SHPStruct*>(const_cast<void*>(image));
 	if (!Record_Pause_Art(*list, region, *palette, shape, true) || !Show_Pause_Art(true)) return false;
+	Bind_Pause_Labels(dialog, type);
 	const POINT origin{area.X, area.Y};
 	Pause_Patch(surface, *palette, shape, origin, origin, region.controls);
 	return true;

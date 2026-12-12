@@ -3235,6 +3235,13 @@ void YR::Display::Restore_Pause_Modal_Base(Surface& surface, RECT area)
 	if (Pause_Underlay(region) && DAT_00B0FC0C && Pause_Image() && FUN_0072F530()) {
 		Pause_Modal_Base(surface, *FUN_0072F530(), Pause_Image(), region, area);
 		Pause_Radar_Art().Restore(surface, region, area);
+		if (surface.Bytes_Per_Pixel() == 2 && area.right - area.left <= surface.Get_Width()
+			&& area.bottom - area.top <= surface.Get_Height()) {
+			if (auto* pixels = surface.Lock()) {
+				Restore_Pause_Controls(pixels, surface.Stride(), area);
+				surface.Unlock();
+			}
+		}
 	}
 }
 
@@ -3305,6 +3312,7 @@ static bool Pause_Background(HWND dialog, int type, Surface& surface, const Rect
 		|| (radar && !strips.Record(*list, region))
 		|| !Show_Pause_Art(false)) return false;
 	retained = region;
+	Bind_Pause_Labels(dialog, type);
 	Pause_Patch(surface, colors, art, {}, {}, region.controls);
 	Pause_Patch(surface, colors, art, {}, {}, {background.right, 0, area.Width, background.bottom});
 	Pause_Patch(surface, colors, art, {}, {}, {0, region.bounds.bottom, area.Width, area.Height});

@@ -67,12 +67,13 @@ struct PageCommands {
 
     // Emergency materialization only. Replays the same ordered commands
     // after a resource failure, never reading GPU memory or old MIX data.
-    void Replay(void* pixels, unsigned pitch, int width, int height) const
+    void Replay(void* pixels, unsigned pitch, int width, int height, POINT target = {}) const
     {
         const auto* base = reinterpret_cast<const unsigned char*>(storage.data());
         for (auto op : ops) {
-            op.x += origin.x;
-            op.y += origin.y;
+            op.x += origin.x - target.x;
+            op.y += origin.y - target.y;
+            if (op.y >= height || op.y + op.h <= 0 || op.x >= width || op.x + op.w <= 0) continue;
             const int right = (std::min)(op.w, width - op.x);
             const int bottom = (std::min)(op.h, height - op.y);
             for (int y = (std::max)(0, -op.y); y < bottom; ++y) {
@@ -162,7 +163,9 @@ struct PageCapture {
 enum class PanelSlot : unsigned {
     Preview, Campaign0, Campaign1, Campaign2, Campaign3,
     ScoreAnimation, ScoreDecoration, ScoreBar, ScoreText = ScoreBar + 10, Count = ScoreText + 47,
-    MapProgress = Campaign3 // Map generation and campaign selection have different owners.
+    MapProgress = Campaign3, // Map generation and campaign selection have different owners.
+    // Separate pause and confirmation sets. Slot zero is always the original art.
+    PauseArt = 0, PauseCaption, PauseTitle, PauseHelp, PauseCount
 };
 
 // The co-op dialog uses host, ready and two flags in place of result bars.
@@ -245,6 +248,8 @@ struct PauseRegion {
 void Pause_Shell_Backdrop() noexcept;
 PageCommands* Begin_Pause_Art(HWND window, const PauseRegion& region, bool popup);
 bool Show_Pause_Art(bool popup);
+PageCommands* Begin_Pause_Control(HWND dialog, HWND control, PanelSlot slot, RECT rect, bool popup);
+void Restore_Pause_Controls(void* pixels, unsigned pitch, RECT area);
 bool Pause_Underlay(PauseRegion& region);
 void Clear_Pause_Art(HWND window, bool popup);
 

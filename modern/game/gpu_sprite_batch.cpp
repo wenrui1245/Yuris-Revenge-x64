@@ -12,6 +12,7 @@
 #include "simd/damage.h"
 #include "simd/raster.h"
 #include <bit>
+#include <cmath>
 
 #if defined(YR_DX11_REPLAY_CHECK)
 extern bool failReplayAllocation;
@@ -5164,11 +5165,87 @@ bool Try_Queue_Masked_Line(Surface& dest, const Point2D& start, const Point2D& e
     return Queue_Integer_Line(true, dest, start, end, color, drawOnZeroAlpha, pattern, phase, direction);
 }
 
+void Draw_Laser(Surface& dest, const Rect& clip, Point2D start, Point2D end, int startZ, int endZ,
+    int thickness, unsigned inner, unsigned outer, float intensity)
+{
+    if (!DepthBuffer || !AlphaBuffer || dest.Bytes_Per_Pixel() != 2 || !(intensity > 0) ||
+        std::abs(1LL*endZ - startZ) > 65535) return;
+    const auto& zb = DepthBuffer->Get_Bounds();
+    const auto& ab = AlphaBuffer->Get_Bounds();
+    const Rect view = Intersect(Intersect(dest.Get_Rect(), clip), Intersect(
+        Rect(0, zb.Y, zb.Width, zb.Height), Rect(0, ab.Y, ab.Width, ab.Height)));
+    if (!view.Is_Valid() || zb.Width != DepthBuffer->Get_Buffer_Width() ||
+        ab.Width != AlphaBuffer->Get_Buffer_Width()) return;
+    const double dx = double(end.X) - start.X, dy = double(end.Y) - start.Y;
+    const double length = std::hypot(dx, dy);
+    if (!length || std::abs(dx) > 65535 || std::abs(dy) > 65535 ||
+        std::abs(1LL*start.X) > 65535 || std::abs(1LL*start.Y) > 65535) return;
+    start += clip.Top_Left();
+    end += clip.Top_Left();
+    const int ux = int(std::lround(dx*8192/length)), uy = int(std::lround(dy*8192/length));
+    const unsigned len = unsigned(std::lround((dx*ux + dy*uy)/512));
+    const int radius = std::clamp(thickness, 1, MaxLaserRadius);
+    const unsigned opacity = unsigned(std::lround((std::min)(intensity, 1.f)*256));
+    if (!opacity) return;
+
+    // Clip before subdividing. Disjoint major-axis strips keep long diagonals
+    // out of unrelated bins without drawing one parallel line per width step.
+    const bool steep = std::abs(dy) > std::abs(dx);
+    const int a = steep ? start.Y : start.X, b = steep ? end.Y : end.X;
+    const int minor = steep ? start.X : start.Y;
+    const double slope = steep ? dx/dy : dy/dx;
+    const int pad = radius + (outer ? 2 + (std::min)(7, radius/3) : 0) + 1;
+    const int reach = int(std::ceil(pad*length/std::abs(b-a))) + 1;
+    const int origin = steep ? view.Y : view.X;
+    const int first = (std::max)(origin, (std::min)(a,b)-pad);
+    const int past = (std::min)(origin + (steep ? view.Height : view.Width), (std::max)(a,b)+pad+1);
+    const int step = (std::max)(32, radius*2);
+    for (int i = first; i < past; i += step) {
+        const int j = (std::min)(i + step, past);
+        const int m = minor + int(std::lround((i-a)*slope));
+        const int n = minor + int(std::lround((j-1-a)*slope));
+        const int low = (std::min)(m,n)-reach, span = std::abs(m-n)+2*reach+1;
+        const Rect box = Intersect(view, steep ? Rect(low,i,span,j-i) : Rect(i,low,j-i,span));
+        if (!box.Is_Valid()) continue;
+        const int z = (unsigned(startZ) + DepthBuffer->Get_Scroll() + zb.Y - box.Y - clip.Y) & 65535u;
+        const SpriteRasterRow row{unsigned(start.X-box.X), unsigned(start.Y-box.Y), outer,
+            ux, uy, len, unsigned(endZ-startZ)};
+        SpriteRasterCommand c{box.X, box.Y, box.Width, box.Height, 0, unsigned(radius), opacity,
+            z, inner, SceneRasterMode::Laser, 0};
+        if (!Valid_Depth_Line(c, row)) continue;
+        auto* depth = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset({box.X,box.Y-zb.Y}));
+        auto* alpha = reinterpret_cast<unsigned short*>(Shroud_Offset(*AlphaBuffer,
+            {box.X,box.Y-ab.Y}, box.Width, box.Height, true));
+        if (!depth || !alpha) continue;
+        if (Can_Queue_Primitive(&dest) && ab.Width == zb.Width && DSurface::RedRight == 11 &&
+            DSurface::GreenRight == 5 && DSurface::BlueRight == 0) {
+            BatchAppend append;
+            try {
+                c.firstRow = append.firstRow;
+                batch.rows.push_back(row);
+                batch.Queue({c, &dest, nullptr, 0, depth, zb.Width, alpha, ab.Width});
+                append.committed = true;
+                continue;
+            } catch (const std::bad_alloc&) {
+                // Fall through for this strip only. Earlier strips never overlap.
+            }
+        }
+        SpriteAccessScope access(&dest, box);
+        Shroud_Read(box);
+        auto* pixels = static_cast<unsigned short*>(dest.Lock(box.Top_Left()));
+        if (!pixels) continue;
+        Replay_Depth_Line(c, row, pixels, dest.Stride()/2,
+            [&](int x, int y) -> unsigned short& { return *Blit_Wrap_Z_Buffer(Depth_Row(depth, zb.Width, y)+x); },
+            [&](int x, int y) { return *Blit_Wrap_A_Buffer(Alpha_Row(alpha, ab.Width, y)+x); });
+        dest.Unlock();
+    }
+}
+
 bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& end, int clipY,
     int startDepth, int endDepth, bool writeDepth, SceneRasterMode mode, unsigned tint,
     unsigned parameter, float intensity)
 {
-    if (!Is_Depth_Line(mode) || !Can_Queue_Primitive(&dest) || start.X > end.X ||
+    if (mode == SceneRasterMode::Laser || !Is_Depth_Line(mode) || !Can_Queue_Primitive(&dest) || start.X > end.X ||
         DSurface::RedLeft != 3 || DSurface::RedRight != 11 || DSurface::GreenLeft != 2 ||
         DSurface::GreenRight != 5 || DSurface::BlueLeft != 3 || DSurface::BlueRight != 0) return false;
 

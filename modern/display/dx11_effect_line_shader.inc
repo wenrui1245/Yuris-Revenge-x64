@@ -3,6 +3,7 @@ R"(
 static const uint DepthGlowLineMode = 0x302u;
 static const uint DepthShadedLineMode = 0x303u;
 static const uint TrailLineMode = 0x305u;
+static const uint LaserMode = 0x308u;
 static const uint RgbMultiplyingLineMode = 0x306u;
 
 int3 ExpandLine565(uint pixel) {
@@ -11,6 +12,44 @@ int3 ExpandLine565(uint pixel) {
 
 uint PackLine565(int3 rgb) {
     return uint(((rgb.r >> 3) << 11) | ((rgb.g >> 2) << 5) | (rgb.b >> 3)) & 65535u;
+}
+
+// Match Replay_Depth_Line. Measure perpendicular distance in sixteenths of
+// a pixel, so turning the weapon does not change its apparent thickness.
+void DrawLaser(Command c, uint row, uint firstX, uint end, uint scanline) {
+    const Row s = rows[c.firstRow];
+    const int radius = int(c.shadeOffset)*16, rim = 2 + min(7, int(c.shadeOffset)/3);
+    const int3 inner = int3(c.tint >> 16, (c.tint >> 8) & 255u, c.tint & 255u);
+    const int3 outer = int3(s.depthOffset >> 16, (s.depthOffset >> 8) & 255u, s.depthOffset & 255u);
+    const int py = int(row) - asint(s.rleSize);
+    for (uint col = max(firstX, uint(c.x)); col < end; ++col) {
+        const int px = int(col) - c.x - asint(s.rleOffset);
+        const int along = (px*s.baseZ + py*s.leadSkip + 256) >> 9;
+        const int cap = clamp((16 + min(along, int(s.firstColumn) - along))*16, 0, 256);
+        if (!cap) continue;
+        const int d = (abs(px*s.leadSkip - py*s.baseZ) + 256) >> 9;
+        const int core = clamp((radius - d)*16, 0, 256);
+        const int coverage = s.depthOffset ? clamp(256 + (radius - 16 - d)*16/rim, 0, 256) : core;
+        if (!coverage) continue;
+        const uint offset = scanline + col;
+        const uint packed = colorDepth[offset];
+        const int len = int(s.firstColumn);
+        const int t = (clamp(along, 0, len)*1024 + len/2)/len;
+        const uint z = uint(c.baseZ - int(row) + asint(s.pixelCount)*t/1024) & 65535u;
+        if (z >= (packed >> 16)) continue;
+        const int opacity = (int(c.paletteOffset)*min(127, int(SceneAlpha(offset)))*cap + 16256)/32512;
+        const int weight = (coverage*opacity + 128) >> 8;
+        if (!weight) continue;
+        const int k = (core*opacity + 128) >> 8;
+        const int3 ink = inner*k + outer*(weight-k);
+        const int3 rgb = (ExpandLine565(packed)*(256-weight) + ink + 128) >> 8;
+        colorDepth[offset] = (packed & 0xffff0000u) | PackLine565(rgb);
+        if (nativePlanes & 16u) waterPlane[offset] = 0;
+        if (nativePlanes & 8u) {
+            const float alpha = float(weight)/256.0;
+            Emission(offset, PackLine565(ink/weight), c.emission*alpha, 1.0-alpha);
+        }
+    }
 }
 
 // First strict Bresenham step at this coordinate. Delta zero spans every step.

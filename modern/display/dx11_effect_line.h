@@ -10,7 +10,7 @@ constexpr bool Is_Depth_Line(SceneRasterMode mode)
 {
     return mode == SceneRasterMode::DepthGlowLine || mode == SceneRasterMode::DepthShadedLine ||
         mode == SceneRasterMode::DepthAntialiasLine || mode == SceneRasterMode::TrailLine ||
-        mode == SceneRasterMode::RgbMultiplyingLine;
+        mode == SceneRasterMode::RgbMultiplyingLine || mode == SceneRasterMode::Laser;
 }
 
 // One row per line stores (dx, |dy|, dz, steps) in firstColumn, pixelCount,
@@ -31,8 +31,22 @@ inline unsigned Line_Alpha_Back(const SpriteRasterCommand& c, const SpriteRaster
         ? Line_Level(c.shadeOffset & 65535u, row.firstColumn, row.leadSkip) : 0;
 }
 
+inline constexpr int MaxLaserRadius = 4096;
+
 inline bool Valid_Depth_Line(const SpriteRasterCommand& c, const SpriteRasterRow& row)
 {
+    if (c.mode == SceneRasterMode::Laser) {
+        // One descriptor per disjoint strip. Relative origin, rim RGB, Q13 tangent,
+        // Q4 length and signed depth delta. Keep both dot products in int32.
+        return c.voxelSlot == SpriteRasterCommand::NoVoxel && !c.depthWrite &&
+            c.shadeOffset >= 1 && c.shadeOffset <= MaxLaserRadius && c.paletteOffset <= 256 &&
+            unsigned(c.baseZ) <= 65535 && c.tint <= 0xffffff && row.depthOffset <= 0xffffff &&
+            int(row.rleOffset) >= -65535 && int(row.rleOffset) <= 65535 &&
+            int(row.rleSize) >= -65535 && int(row.rleSize) <= 65535 &&
+            row.baseZ >= -8192 && row.baseZ <= 8192 && row.leadSkip >= -8192 && row.leadSkip <= 8192 &&
+            row.firstColumn && row.firstColumn <= 1500000 &&
+            int(row.pixelCount) >= -65535 && int(row.pixelCount) <= 65535;
+    }
     if (c.mode == SceneRasterMode::DepthAntialiasLine) {
         // AA owns both samples. shadeOffset contains the IEEE intensity,
         // paletteOffset holds direction and the three enabled channels.

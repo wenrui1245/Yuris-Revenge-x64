@@ -582,6 +582,32 @@ bool Compare_Depth_Lines(ID3D11Device& device, ID3D11DeviceContext& context,
     return Check(actual == depth, "pending line Z mismatch");
 }
 
+bool Check_Laser(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& target, Surface& visible)
+{
+    Clear_Batch();
+    batch.frameActive = false;
+    if (!target.Fill_Rect(Area, Background) || !DepthBuffer->Fill(0xffff) || !AlphaBuffer->Fill(127)) return false;
+    Draw_Laser(target, Area, {8,36}, {230,36}, 0, 0, 15, 0, 0x9020ff, 1.f);
+    Draw_Laser(target, Area, {270,130}, {270,4}, 0, 0, 6, 0x400008, 0, 1.f);
+    Draw_Laser(target, Area, {8,95}, {230,95}, 0, 0, 1, 0, 0, .5f);
+    Draw_Laser(target, {6,112,72,10}, {-10,5}, {180,5}, 0, 0, INT_MAX, 0x00ff00, 0, 1.f);
+    Pixels p;
+    if (!Read(target,p)) return false;
+    const auto at = [&](int x, int y) { return p[y*Width+x]; };
+    for (int y = 22; y <= 50; ++y) if (!Check(at(112,y) == 0, "black laser core")) return false;
+    if (!Check(at(112,21) && at(112,21) != Background && at(112,12) == Background &&
+        at(265,80) == 0x4001 && at(275,80) == 0x4001 && at(264,80) == Background &&
+        at(32,95) == 0x18e3 && at(32,96) == Background && at(6,112) == 0x07e0 &&
+        at(77,121) == 0x07e0 && at(78,121) == Background, "laser width, fade, rim or clip")) return false;
+    return Compare_Depth_Lines(device, context, target, visible, SceneRasterMode::Laser, [&] {
+        Draw_Laser(target, Area, {-150,1}, {370,130}, -45, 82, 6, 0, 0x7720ff, .88f);
+        Draw_Laser(target, Area, {260,27}, {5,114}, 22, -17, 1, 0xff0000, 0, 1.f);
+        Draw_Laser(target, {5,3,240,128}, {127,160}, {95,-21}, 11, -29, 32, 0x280010, 0x509933, .63f);
+        Draw_Laser(target, Area, {31,5}, {31,140}, 0, 0, 0, 0, 0, 1.f);
+        return true;
+    });
+}
+
 bool Check_Glow(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& target, Surface& visible)
 {
     return Compare_Depth_Lines(device, context, target, visible, SceneRasterMode::DepthGlowLine, [&] {
@@ -965,7 +991,8 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     const bool ok = Compare_Frame(device, context, *target, *visible) && Check_Access(*target) &&
         Check_Local_Blit(*target) && Check_Replay_Selection(*target, *visible) &&
         Compare_Masked(device, context, *target, *visible) &&
-        Check_Effects(*target) && Check_Glow(device, context, *target, *visible) &&
+        Check_Effects(*target) && Check_Laser(device, context, *target, *visible) &&
+        Check_Glow(device, context, *target, *visible) &&
         Check_Shaded(device, context, *target, *visible) && Check_Antialias(device, context, *target, *visible) &&
         Check_Left_Antialias(device, context, *target, *visible) &&
         Check_Trail(device, context, *target, *visible) && Check_Multiply(device, context, *target, *visible) &&

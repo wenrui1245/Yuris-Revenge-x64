@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>激光调校台 · YR x64</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1016;--surface:#121a23;--border:#2a3644;--muted:#9cacbd;--mint:#65e4c1;--mono:Consolas,monospace}
+*{box-sizing:border-box}body{background:var(--bg);color:#ecf2f8;margin:0;font:14px/1.5 "Segoe UI","Microsoft YaHei",sans-serif}
+main,header{width:min(1320px,95%);margin:auto}header,.row,.bar,.controls,.color,.presets{display:flex;align-items:center;gap:10px}
+header{padding:22px 0;gap:14px}header svg{width:43px;height:43px}h1,h2,p{margin:0}h1{font-size:21px;letter-spacing:1.5px}h2{font-size:15px;letter-spacing:.5px}
+small,.hint,.tag{color:var(--muted);font-size:12px}.tag{font:12px var(--mono);letter-spacing:1.7px;color:var(--mint)}
+.push{margin-left:auto}main{display:grid;grid-template-columns:minmax(0,1fr) 362px;gap:18px;align-items:start;padding-bottom:26px}
+section,dialog{border:1px solid var(--border);border-radius:14px;background:var(--surface);overflow:hidden}section+section{margin-top:16px}
+button,select,input,textarea{font:inherit;background:#0c131b;border:1px solid #334153;color:inherit;border-radius:7px;min-width:0}
+button,select{cursor:pointer;padding:7px 13px;font-size:13px}button:hover,select:hover{border-color:var(--mint)}button:active{transform:translateY(1px)}
+button:disabled{opacity:.45;cursor:default}.active,.primary{background:var(--mint);color:#091812;font-weight:650;border-color:var(--mint)}
+.bar{padding:14px 18px;flex-wrap:wrap}.bar .hint{margin-left:auto}#scene{position:relative;background:#0a0f13}
+canvas{display:block;width:100%;touch-action:none;cursor:crosshair;image-rendering:pixelated}
+#scene span{position:absolute;pointer-events:none;padding:4px 9px;background:#0a101ad9;border:1px solid #ffffff26;border-radius:6px;font:12px var(--mono)}
+#metric{top:12px;left:12px}#dragHint{bottom:12px;right:12px;font:12px 'Microsoft YaHei',sans-serif!important}
+.controls{padding:14px 18px}.controls input{flex:1}input{padding:5px 8px;font-family:var(--mono)}
+input[type=range]{padding:0;width:100%;accent-color:var(--mint);cursor:pointer;height:16px;margin:0}input[type=checkbox]{accent-color:var(--mint);width:16px;height:16px;cursor:pointer}
+input[type=number]{width:74px;text-align:right}output{color:var(--mint);font:13px var(--mono);text-align:center}
+#counter{min-width:68px}#play{min-width:78px}.group{padding:17px 19px;border-top:1px solid var(--border)}.group>div+div{margin-top:12px}
+.group p+.row{margin-top:16px}#custom>div+div{margin-top:9px}.group .row{justify-content:space-between}.group .hint{margin-top:9px}.color>label{min-width:64px}
+input[type=color]{width:44px;height:33px;padding:2px;cursor:pointer}input::-webkit-color-swatch{border:0;border-radius:4px}input::-webkit-color-swatch-wrapper{padding:1px}
+.rgb{flex:1;width:100px}.chip{font:12px var(--mono);color:var(--muted);width:57px;text-align:right}
+.key{font:12px var(--mono);color:var(--muted)}label.row{cursor:pointer;justify-content:start!important}.muted{opacity:.5}
+.presets{display:grid;grid-template-columns:repeat(5,1fr);gap:7px;padding:0 18px 16px}.presets button{display:grid;gap:6px;padding:7px 3px;background:#0b121b}
+.presets i{height:18px;background:linear-gradient(transparent 0%,var(--o) 34%,var(--i) 42% 58%,var(--o) 66%,transparent 100%);margin:0 7px;mask-image:linear-gradient(90deg,transparent,#000 20% 80%,transparent)}
+.presets button[aria-pressed=true]{color:var(--mint);border-color:var(--mint)}#ini{width:100%;height:185px;display:block;border:0;border-radius:0;border-top:1px solid var(--border);resize:none;color:#ade3d8;background:#0c131b;padding:12px 18px;font:14px/1.55 var(--mono)}
+#name{flex:1;max-width:210px}#status{color:var(--mint);font-size:12px}.hint{line-height:1.75}dialog{color:inherit;width:min(530px,95%);padding:20px}dialog::backdrop{background:#020609c9}#paste{padding:12px;width:100%;resize:vertical;margin:14px 0;font:14px/1.5 var(--mono)}
+#err{color:#ffb28e;margin-bottom:10px}.inline{display:flex;gap:6px;align-items:center}#notice{color:#ffd188}.foot{padding:12px 18px}
+@media(max-width:940px){main{grid-template-columns:1fr}.bar,.controls{padding:12px}.presets{padding:0 12px 12px}.bar .hint{display:none}header{flex-wrap:wrap}header svg{width:32px}h1{font-size:18px}.tag{font-size:10px}button,select{padding:6px 8px}.controls{flex-wrap:wrap}}
+@media(max-width:510px){#scene #dragHint{display:none}header{gap:7px}.controls input[type=range]{order:5;flex-basis:100%}.presets{gap:4px}.presets button{font-size:12px}header svg{display:none}.group{padding:16px}#name{max-width:125px}}
+</style>
+<header>
+<svg viewBox="0 0 44 44" fill="none" stroke="#65e4c1" stroke-width="2.5"><path d="M6 16V6h10m12 0h10v10M6 28v10h10m12 0h10V28M10 31l24-18" /><path stroke-width="1.3" d="m8 27 24-18M12 35l24-18"/><circle cx="22" cy="22" r="3" fill="#65e4c1"/></svg>
+<div><div class="tag">YR x64 / ISLASER</div><h1>激光调校台</h1></div>
+<button class="push" id="reset">重置</button><button id="load">导入 INI</button>
+</header>
+<main>
+<div>
+<section>
+<div class="bar"><h2>光束预览</h2><select class="push" id="bg" aria-label="预览背景"><option>草地</option><option>雪地</option><option>沙地</option><option>暗色网格</option></select>
+<button id="image">载入截图</button><input type="file" id="file" accept="image/png,image/jpeg,image/webp" hidden>
+<select id="zoom" aria-label="预览比例"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select></div>
+<div id="scene"><canvas width="800" height="400" id="screen" aria-label="拖动任一端点调整预览方向"></canvas><span id="metric"></span><span id="dragHint">拖动端点调方向 · 可拖入截图</span></div>
+<div class="controls"><button id="play" class="primary">▶ 播放</button><button id="first" title="回到首帧">⏮</button><input type="range" id="time" min="0" value="0" aria-label="当前帧"><output id="counter"></output>
+<label class="inline"><input type="checkbox" id="loop" checked>循环</label>
+<select id="speed" aria-label="预览速度"><option value="10">10 帧/秒</option><option value="30">30 帧/秒</option><option value="60">60 帧/秒</option></select></div>
+<div class="bar"><h2>配色预设</h2><span class="hint">只改光束参数，保留背景与武器名</span></div>
+<div class="presets" id="presets"></div>
+</section>
+<section>
+<div class="bar"><h2>武器 INI</h2><input id="name" aria-label="武器名" maxlength="100" value="TestLaser" placeholder="武器名（可留空）"><span id="status" role="status"></span><button class="push primary" id="copy">复制配置</button></div>
+<textarea readonly id="ini" rows="7" spellcheck="false" aria-label="输出 INI"></textarea>
+<p class="hint foot">仅输出激光相关键。粘回原武器段时请替换对应键，避免重复定义。武器名留空可省略段名。</p>
+</section>
+</div>
+<section id="panel">
+<div class="bar"><h2>激光参数</h2><span class="hint">实时更新</span></div>
+<div class="group">
+<div class="row"><label class="inline"><input type="checkbox" id="house">使用所属色</label><span class="key">IsHouseColor</span></div>
+<div id="ownerRow" hidden></div>
+<div id="custom"></div>
+<p class="hint" id="colorTip"></p>
+</div>
+<div class="group">
+<div class="row"><label for="width">光束粗细 <span class="key">LaserThickness</span></label><input id="width" type="number" min="0" max="4096" value="6"></div>
+<div><input type="range" id="wide" min="0" max="64" aria-label="调节粗细"></div>
+<p class="hint" id="sizeTip"></p>
+<div class="row"><label for="duration">持续帧数 <span class="key">LaserDuration</span></label><input id="duration" type="number" min="0" max="2147483647" value="18"></div>
+<div><input type="range" id="life" min="0" max="120" aria-label="调节持续帧数"></div>
+<p class="hint" id="durationTip"></p>
+</div>
+<div class="group"><div class="row"><h2>预览辅助</h2><span class="key">不写入 INI</span></div>
+<div class="row"><label class="inline"><input type="checkbox" id="grid">显示网格</label><label class="inline"><input type="checkbox" id="handles" checked>显示端点</label></div>
+<div class="row"><button id="horizontal">水平对照</button><button id="diagonal">斜向对照</button><button id="random">重采外沿</button></div>
+<p class="hint" id="notice" role="status"></p>
+</div>
+<div class="group"><h2>预览范围</h2><p class="hint">按新版 x64 直线激光的像素覆盖、RGB565 和逐帧淡出计算。外沿色差在每帧按 RGB 各自随机浮动。画面按画布比例缩放。</p>
+<p class="hint">地图遮挡、黑幕、动态补光、Bloom 和光棱支援加成需要进游戏确认。旧版 Ares 的粗细表现不同。截图只在本机读取。</p></div>
+</section>
+</main>
+<dialog id="dialog"><h2>导入武器参数</h2><p class="hint">粘贴单个武器段或几行参数。重复键取最后一项。默认按普通单位补足缺失参数，建筑和光棱塔请明确填写粗细。</p>
+<textarea id="paste" rows="10" spellcheck="false" placeholder="[MyLaser]&#10;IsLaser=yes&#10;LaserInnerColor=0,0,0&#10;LaserOuterColor=128,60,255&#10;LaserThickness=6"></textarea>
+<label class="inline"><input type="checkbox" id="merge">只覆盖填入的参数，保留其他预览值</label><div id="err" role="alert"></div><div class="row"><button class="push" id="cancel">取消</button><button id="apply" class="primary">应用到预览</button></div></dialog>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), canvas=$('screen'), ctx=canvas.getContext('2d',{willReadFrequently:true});
+const clamp=(v,lo,hi)=>Math.min(hi,Math.max(lo,v)), rgb=h=>h.slice(1).match(/../g).map(v=>parseInt(v,16));
+const hex=c=>'#'+c.map(v=>v.toString(16).padStart(2,'0')).join('');
+const presets=[
+ ['暗物质','#000000','#a45bff','#180d20',6,18],['光棱','#fff3e4','#ff3038','#003020',3,12],
+ ['寒霜','#ceffff','#008cff','#003311',5,22],['翡翠','#afff86','#009741','#002208',4,16],
+ ['纯黑','#000000','#000000','#000000',9,20]
+];
+let seed=7, frame=0, playing=false, token=0, customImage=null, bgPixels, endpoints, grabbed=-1;
+const colors={inner:['束心','LaserInnerColor'],outer:['外沿','LaserOuterColor'],spread:['色差','LaserOuterSpread'],owner:['所属色','预览用']};
+for(const [id,[label,key]] of Object.entries(colors)){
+ const box=document.createElement('div');
+ box.innerHTML='<div class="key">'+key+'</div><div class="color"><label for="'+id+'">'+label+'</label><input type="color" id="'+id+'"><input class="rgb" id="'+id+'RGB" aria-label="'+label+' RGB" spellcheck="false"><span class="chip" id="'+id+'Hex"></span></div>';
+ $(id==='owner'?'ownerRow':'custom').append(box);
+ $(id).oninput=()=>{syncColor(id,$(id).value);changed()};
+ const field=$(id+'RGB');
+ field.oninput=()=>{const value=parseColor(field.value); if(value){$(id).value=value;$(id+'Hex').textContent=value.toUpperCase();changed()}};
+ field.onchange=()=>{const value=parseColor(field.value);syncColor(id,value||$(id).value);changed();if(!value)$('notice').textContent='颜色需填写 0–255 的三个数或 #RRGGBB，已恢复有效值。'};
+}
+function parseColor(s){
+ s=s.trim();if(/^#[0-9a-f]{6}$/i.test(s))return s.toLowerCase();
+ const parts=s.split(/\s*[,，]\s*/);
+ return parts.length===3&&parts.every(x=>/^\d{1,3}$/.test(x)&&+x<=255)?hex(parts.map(Number)):null;
+}
+function syncColor(id,h){$(id).value=h;$(id+'RGB').value=rgb(h).join(',');$(id+'Hex').textContent=h.toUpperCase()}
+function rng(n){return ()=>{n=(Math.imul(1664525,n)+1013904223)>>>0;return n/4294967296}}
+function background(){
+ const w=canvas.width=800/+$('zoom').value,h=canvas.height=w/2, index=$('bg').selectedIndex;
+ const rnd=rng(1987),base=[[107,120,67],[195,208,220],[192,147,92],[23,34,46]][index];
+ ctx.fillStyle='#10161e';ctx.fillRect(0,0,w,h);
+ if(index===4&&customImage){
+  const scale=Math.max(w/customImage.width,h/customImage.height);
+  ctx.drawImage(customImage,(w-customImage.width*scale)/2,(h-customImage.height*scale)/2,customImage.width*scale,customImage.height*scale);
+ }else{
+  const pic=ctx.createImageData(w,h),p=pic.data;
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+   const i=(y*w+x)*4, tx=x/w,ty=y/h;
+   const waves=Math.sin(x*.026+Math.cos(y*.05))*7+Math.sin(x*.065+y*.093)*4+Math.sin(y*.4+x*.14)*2;
+   const edge=1-.75*((tx-.5)**2+(ty-.5)**2);
+   const delta=index===3?0:waves+(rnd()+rnd()-1)*(index?28:54);
+   for(let c=0;c<3;c++)p[i+c]=(base[c]+delta)*edge;
+   p[i+3]=255;
+  }
+  ctx.putImageData(pic,0,0);
+  if(index<3)for(let i=0;i<w*h/65;i++){
+   const x=rnd()*w,y=rnd()*h;
+   ctx.fillStyle=rnd()<.5?'#20120832':'#fff1c52a';ctx.fillRect(x,y,1+rnd()*2,index===0?3:1);
+  }
+ }
+ if(index===3||$('grid').checked){
+  ctx.beginPath();
+  for(let x=-2*h;x<w+2*h;x+=60)for(let d of [-1,1]){
+   ctx.moveTo(x,0);ctx.lineTo(x+d*2*h,h);
+  }
+  ctx.strokeStyle=index===3?'#66849b44':'#090e1844';ctx.lineWidth=1;ctx.stroke();
+ }
+ bgPixels=ctx.getImageData(0,0,w,h);
+}
+function dim(){return Math.max(1,Math.min(4096,Math.trunc(+$('width').value)))}
+function duration(){return clamp(Math.trunc(+$('duration').value),0,2147483647)}
+function inks(){
+ const house=$('house').checked, core=rgb($(house?'owner':'inner').value), rim=rgb($('outer').value);
+ const spread=rgb($('spread').value),rnd=rng(seed+Math.imul(frame,1221));
+ if(house)return [core,core.map(v=>v>>1)];
+ if(rim.some(Boolean))for(let i=0;i<3;i++)rim[i]=clamp(rim[i]+Math.floor(rnd()*(2*spread[i]+1))-spread[i],0,255);
+ return [core,rim];
+}
+// Same Q13 tangent, Q4 distance, coverage and RGB565 quantization as DrawLaser.
+function beam(image,a,b,inner,outer,N,opacity){
+ const {width:w,height:h,data:p}=image,dx=b[0]-a[0],dy=b[1]-a[1],len=Math.hypot(dx,dy);
+ if(!len||!opacity)return;
+ const round=v=>Math.sign(v)*Math.round(Math.abs(v)),ux=round(dx*8192/len),uy=round(dy*8192/len);
+ const length=round((dx*ux+dy*uy)/512),radius=N*16,rim=2+Math.min(7,Math.floor(N/3)),hasRim=outer.some(Boolean);
+ const pad=N+rim+2,x0=Math.max(0,Math.min(a[0],b[0])-pad),x1=Math.min(w,Math.max(a[0],b[0])+pad+1);
+ const y0=Math.max(0,Math.min(a[1],b[1])-pad),y1=Math.min(h,Math.max(a[1],b[1])+pad+1);
+ for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){
+  const px=x-a[0],py=y-a[1],along=(px*ux+py*uy+256)>>9;
+  const cap=clamp((16+Math.min(along,length-along))*16,0,256);
+  if(!cap)continue;
+  const d=(Math.abs(px*uy-py*ux)+256)>>9;
+  const core=clamp((radius-d)*16,0,256);
+  const coverage=hasRim?clamp(256+Math.trunc((radius-16-d)*16/rim),0,256):core;
+  if(!coverage)continue;
+  const alpha=(opacity*cap+128)>>8,weight=(coverage*alpha+128)>>8,k=(core*alpha+128)>>8;
+  for(let c=0;c<3;c++){
+   const i=4*(y*w+x)+c,mask=c===1?252:248;
+   p[i]=(((p[i]&mask)*(256-weight)+inner[c]*k+outer[c]*(weight-k)+128)>>8)&mask;
+  }
+ }
+}
+function points(){return endpoints.map(pt=>pt.map((v,i)=>Math.round(v*([canvas.width,canvas.height][i]-1))))}
+function draw(){
+ const pts=points(),N=dim(),life=duration(),[inner,outer]=inks();
+ const opacity=life?Math.round(256*(1-frame/life)):0;
+ const image=new ImageData(new Uint8ClampedArray(bgPixels.data),canvas.width,canvas.height);
+ beam(image,...pts,inner,outer,N,opacity);
+ ctx.putImageData(image,0,0);
+ if($('handles').checked){
+  ctx.save();ctx.scale(1/+$('zoom').value,1/+$('zoom').value);
+  pts.forEach(([x,y],i)=>{
+   ctx.save();ctx.translate(x*+$('zoom').value,y*+$('zoom').value);
+   ctx.shadowColor='#000';ctx.shadowBlur=3;
+   ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.beginPath();ctx.arc(0,0,13,0,7);
+   for(let j=0;j<4;j++){ctx.moveTo(10,0);ctx.lineTo(18,0);ctx.rotate(Math.PI/2)}ctx.stroke();
+   ctx.shadowBlur=0;ctx.fillStyle='#0b1423de';ctx.fillRect(-22,-46,44,21);
+   ctx.font='12px Microsoft YaHei';ctx.fillStyle='white';ctx.textAlign='center';ctx.fillText(i?'目标':'发射',0,-31);ctx.restore()
+  });
+  ctx.restore();
+ }
+ $('counter').textContent=life?(frame+1)+' / '+life:'0 / 0';$('time').value=frame;
+ $('metric').textContent=(2*N-1)+' px  ·  '+Math.round(opacity*100/256)+'%  ·  '+hex(inner).toUpperCase();
+}
+function layout(horizontal=false){
+ endpoints=horizontal?[[.12,.5],[.88,.5]]:[[.14,.73],[.86,.27]];
+ draw();
+}
+function pointer(e){
+ const rect=canvas.getBoundingClientRect();
+ return [clamp((e.clientX-rect.left)/rect.width,0,1),clamp((e.clientY-rect.top)/rect.height,0,1)];
+}
+canvas.onpointerdown=e=>{
+ const [x,y]=pointer(e),dist=p=>Math.hypot((p[0]-x)*2,p[1]-y);
+ grabbed=dist(endpoints[0])<dist(endpoints[1])?0:1;
+ canvas.setPointerCapture(e.pointerId);canvas.onpointermove(e);
+};
+canvas.onpointermove=e=>{if(grabbed>=0){endpoints[grabbed]=pointer(e);draw()}};
+canvas.onlostpointercapture=canvas.onpointercancel=canvas.onpointerup=()=>{grabbed=-1};
+$('horizontal').onclick=()=>layout(true);$('diagonal').onclick=()=>layout();
+for(const id of ['bg','zoom','grid'])$(id).onchange=()=>{background();draw()};
+$('handles').onchange=draw;
+$('random').onclick=()=>{seed++;draw()};
+$('image').onclick=()=>$('file').click();
+function openImage(file){
+ if(!file)return;
+ if(!['image/png','image/jpeg','image/webp'].includes(file.type)){$('notice').textContent='请选择 PNG、JPEG 或 WebP 截图。';return}
+ const img=new Image(),url=URL.createObjectURL(file);
+ img.onload=()=>{
+  URL.revokeObjectURL(url);customImage=img;
+  if($('bg').length===4)$('bg').add(new Option('我的截图'));
+  $('bg').selectedIndex=4;$('bg').onchange();$('notice').textContent='截图居中裁剪，端点可拖到要对照的位置。';
+ };
+ img.onerror=()=>{URL.revokeObjectURL(url);$('notice').textContent='截图读取失败。'};
+ img.src=url;
+}
+$('file').onchange=e=>{openImage(e.target.files[0]);e.target.value=''};
+window.ondragover=e=>e.preventDefault();
+window.ondrop=e=>{e.preventDefault();openImage(e.dataTransfer.files[0])};
+function stop(){cancelAnimationFrame(token);playing=false;$('play').textContent='▶ 播放'}
+function rewind(){stop();frame=0;draw()}
+$('first').onclick=rewind;
+$('time').oninput=()=>{stop();frame=+$('time').value;draw()};
+$('play').onclick=()=>{
+ if(playing){stop();return}
+ if(!duration())return;
+ if(frame>=duration()-1)frame=0;
+ playing=true;$('play').textContent='Ⅱ 暂停';
+ let last=performance.now(),carry=0;draw();
+ function tick(now){
+  carry+=(now-last)*+$('speed').value/1000;last=now;
+  const steps=Math.floor(carry);carry-=steps;
+  if(steps){
+   frame+=steps;
+   if(frame>=duration()){
+    if(!$('loop').checked){frame=duration()-1;stop();draw();return}
+    frame%=duration();seed++;
+   }
+   draw();
+  }
+  token=requestAnimationFrame(tick);
+ }
+ token=requestAnimationFrame(tick);
+};
+function ini(){
+ const lines=[],name=$('name').value.trim();
+ if(name)lines.push('['+name+']');
+ lines.push('IsLaser=yes','IsHouseColor='+($('house').checked?'yes':'no'));
+ if(!$('house').checked)for(const id of ['inner','outer','spread'])lines.push(colors[id][1]+'='+rgb($(id).value).join(','));
+ lines.push('LaserThickness='+clamp(Math.trunc(+$('width').value),0,4096),'LaserDuration='+duration());
+ $('ini').value=lines.join('\n');$('status').textContent='';
+}
+function changed(){
+ const h=$('house').checked,w=dim(),life=duration();
+ $('custom').hidden=h;$('ownerRow').hidden=!h;
+ $('colorTip').textContent=h?'预览用所属色可自行选择，实际颜色取自游戏中的所属方。外沿取其一半，配置中省略自定义色。':'点击色块选色，也可以填 RGB 或 #RRGGBB。外沿填 0,0,0 可关闭光晕。';
+ $('wide').value=$('width').value;$('life').value=life;
+ $('sizeTip').textContent='束心约 '+(w*2-1)+' 像素，数值框支持 0–4096。';
+ $('durationTip').textContent=life?'按预览速度约 '+(life/+$('speed').value).toFixed(2)+' 秒，强度逐帧衰减。':'持续帧数为 0，游戏不绘制光束。';
+ $('time').max=Math.max(0,life-1);frame=Math.min(frame,+$('time').max);
+ $('play').disabled=$('time').disabled=!life;if(!life)stop();
+ $('random').disabled=h||$('outer').value==='#000000'||$('spread').value==='#000000';
+ $('notice').textContent='';
+ [...$('presets').children].forEach((b,i)=>b.setAttribute('aria-pressed',!h&&presets[i].slice(1).every((v,k)=>$(['inner','outer','spread','width','duration'][k]).value===String(v))));
+ ini();draw();
+}
+function preset(i){
+ const [,inner,outer,spread,width,life]=presets[i];
+ stop();frame=0;$('house').checked=false;
+ syncColor('inner',inner);syncColor('outer',outer);syncColor('spread',spread);
+ $('width').value=width;$('duration').value=life;changed();
+}
+presets.forEach(([title,inner,outer],i)=>{
+ const b=document.createElement('button');b.innerHTML='<i style="--i:'+inner+';--o:'+outer+'"></i>'+title;
+ b.onclick=()=>preset(i);$('presets').append(b);
+});
+for(const [range,field] of [['wide','width'],['life','duration']]){
+ const slider=$(range),number=$(field);
+ slider.oninput=()=>{number.value=slider.value;changed()};
+ number.oninput=()=>{if(number.value!=='')changed()};
+ number.onchange=()=>{number.value=clamp(Math.trunc(+number.value),0,+number.max);changed()};
+}
+$('house').onchange=$('speed').onchange=changed;
+$('name').oninput=()=>{$('name').value=$('name').value.replace(/[\[\];=]/g,'');ini()};
+$('copy').onclick=async()=>{
+ try{await navigator.clipboard.writeText($('ini').value);$('status').textContent='已复制'}
+ catch{$('ini').select();$('status').textContent=document.execCommand('copy')?'已复制':'请按 Ctrl+C'}
+};
+$('load').onclick=()=>{$('err').textContent='';$('dialog').showModal();$('paste').focus();$('paste').select()};
+$('cancel').onclick=()=>$('dialog').close();
+function parseINI(text){
+ const values=new Map(),out={};
+ for(let line of text.split(/\r?\n/)){
+  line=line.split(';')[0].trim();if(!line)continue;
+  if(line.startsWith('[')){
+   if(out.name!==undefined)throw Error('请一次只粘贴一个武器段。');
+   if(!/^\[[^\[\]=;]+\]$/.test(line))throw Error('武器段名格式有误。');
+   out.name=line.slice(1,-1).trim();continue;
+  }
+  const at=line.indexOf('=');if(at>0)values.set(line.slice(0,at).trim().toLowerCase(),line.slice(at+1).trim());
+ }
+ for(const id of ['inner','outer','spread']){
+  const key=colors[id][1],s=values.get(key.toLowerCase());
+  if(s===undefined)continue;
+  out[id]=parseColor(s);if(!out[id])throw Error(key+' 需填三个 0–255 的数值。');
+ }
+ for(const [id,key] of [['width','LaserThickness'],['duration','LaserDuration']]){
+  const s=values.get(key.toLowerCase());if(s===undefined)continue;
+  if(!/^\d+$/.test(s)||Number(s)>+$(id).max)throw Error(key+' 需为 0 到 '+$(id).max+' 的整数。');
+  out[id]=Number(s);
+ }
+ function bool(k){const s=values.get(k);if(s===undefined)return;
+  if(/^(yes|true|1|on)$/i.test(s))return true;if(/^(no|false|0|off)$/i.test(s))return false;
+  throw Error(k+' 需填 yes 或 no。')}
+ out.house=bool('ishousecolor');
+ if(bool('islaser')===false)throw Error('此段为 IsLaser=no，请改成 yes 后再预览。');
+ if(!values.has('islaser')&&!['inner','outer','spread','width','duration','house'].some(k=>out[k]!==undefined))throw Error('没有识别到激光配色、粗细或持续帧数。');
+ if(!$('merge').checked){
+  out.house??=false;out.width??=out.house?2:1;out.duration??=10;out.name??='';
+  for(const id of ['inner','outer','spread'])out[id]??='#000000';
+ }
+ return out;
+}
+$('apply').onclick=()=>{
+ try{
+  const v=parseINI($('paste').value);
+  for(const id of ['inner','outer','spread'])if(v[id])syncColor(id,v[id]);
+  for(const id of ['width','duration','name'])if(v[id]!==undefined)$(id).value=v[id];
+  if(v.house!==undefined)$('house').checked=v.house;
+  stop();frame=0;changed();$('dialog').close();$('status').textContent='已导入';
+ }catch(e){$('err').textContent=e.message}
+};
+function reset(){
+ seed=7;$('merge').checked=false;$('bg').selectedIndex=0;$('zoom').value=1;$('loop').checked=$('handles').checked=true;
+ $('grid').checked=false;$('speed').value=10;$('name').value='TestLaser';
+ syncColor('owner','#3796ff');background();endpoints=[[.14,.73],[.86,.27]];preset(0);
+}
+$('reset').onclick=reset;reset();
+</script>
+</html>

@@ -1090,7 +1090,7 @@ void RasterSpan(uint3 thread, uint spanWidth, bool mixed = false) {
         // Every drawing branch reaches the same command-loop edge so all
         // UAV stores remain live when the next draw advances.
         const bool depthLine = command.mode == DepthGlowLineMode || command.mode == DepthShadedLineMode ||
-            command.mode == TrailLineMode || command.mode == RgbMultiplyingLineMode;
+            command.mode == TrailLineMode || command.mode == RgbMultiplyingLineMode || command.mode == LaserMode;
         const bool constantRect = command.mode == SolidMode || command.mode == HudShadeMode || command.mode == WhiteBlendMode;
         const bool direct = command.mode == SpotlightMode || command.mode == SparkMode || command.mode == GlyphMode ||
             command.mode == GlyphAlphaMode || constantRect || command.mode == HudImageMode;
@@ -1131,7 +1131,8 @@ void RasterSpan(uint3 thread, uint spanWidth, bool mixed = false) {
                 const Row directRow = rows[command.firstRow + (constantRect ? 0u : row)];
                 if (directRow.rleOffset > byteCount || directRow.rleSize > byteCount - directRow.rleOffset) return;
                 DrawDirect(command, directRow, row, firstX, end, scanline);
-            } else if (depthLine) DrawDepthLine(command, row, firstX, end, scanline);
+            } else if (command.mode == LaserMode) DrawLaser(command, row, firstX, end, scanline);
+            else if (depthLine) DrawDepthLine(command, row, firstX, end, scanline);
             else if (command.mode == MidpointEllipseMode) DrawEllipse(command, row, max(x, firstX), end, scanline);
             else DrawIntegerLine(command, row, firstX, end, scanline);
         } else {
@@ -1437,6 +1438,7 @@ static_assert(static_cast<unsigned>(SceneRasterMode::MidpointEllipse) == 0x301);
 static_assert(static_cast<unsigned>(SceneRasterMode::DepthGlowLine) == 0x302);
 static_assert(static_cast<unsigned>(SceneRasterMode::DepthShadedLine) == 0x303);
 static_assert(static_cast<unsigned>(SceneRasterMode::TrailLine) == 0x305);
+static_assert(static_cast<unsigned>(SceneRasterMode::Laser) == 0x308);
 static_assert(static_cast<unsigned>(SceneRasterMode::RgbMultiplyingLine) == 0x306);
 static_assert(static_cast<unsigned>(SceneRasterMode::PingPongGradient) == 0x307);
 static_assert(static_cast<unsigned>(SceneRasterMode::Radar) == 0x403);

@@ -2,6 +2,29 @@
 
 这里只列出与 Ares 3.0p1 有差异的 INI 标签。移植进度见 [Ares 原生集成计划](ARES-INTEGRATION.md)。
 
+## 直线激光的颜色和粗细
+
+新版 x64 的 `IsLaser=yes` 可以同时使用自定义颜色和 `LaserThickness`。原先为了加粗而设置 `IsHouseColor=yes` 的武器，改成 `no` 后即可指定束心、外沿和色差。例如黑色束心配紫色外沿可写成
+
+```ini
+[MyLaser]
+IsLaser=yes
+IsHouseColor=no
+LaserInnerColor=0,0,0
+LaserOuterColor=164,91,255
+LaserOuterSpread=24,13,32
+LaserThickness=6
+LaserDuration=18
+```
+
+- `LaserInnerColor` 的三个通道都参与混合，包括零值。纯黑可以覆盖亮地面，淡出时逐渐露出底色。最终颜色仍受 RGB565 精度限制。
+- `LaserOuterColor=0,0,0` 关闭彩色外沿。`LaserOuterSpread` 控制外沿 RGB 三个通道的随机偏移幅度，固定配色请填 `0,0,0`。
+- `IsHouseColor=yes` 继续使用所属方激光色，普通武器的外沿取该颜色的一半。该开关独立于粗细。
+- `LaserThickness=N` 从中心向两侧扩展，束心约为 `2N-1` 个场景像素，外沿另算。0 和 1 都画一像素。绘制时最多按 4096 处理。旧配置中过大的数值现在会明显变粗，建议先用 2–6 预览。未填写时保留发射方的默认值，光棱支援仍会增加粗细。
+- `LaserDuration` 按逻辑帧指定寿命。建筑副武器使用自身的激光参数。扩展电弧、波动武器另有绘制规则。
+
+用浏览器打开 [激光调校台](../tools/laser-preview.html)，可粘贴一个武器段、拖入截图、调整方向、逐帧预览并复制配置。默认按普通单位补齐缺省值。工具不修改游戏文件。
+
 ## 任务包的原版行为开关
 
 Ares 3.0p1 始终启用下列两项修复，没有对应开关。x64 默认保持 Ares 行为。需要原版行为时，在任务地图的 `[General]` 中将对应项设为 `no`。也可以在 `rulesmd.ini` 中设置整个任务包的默认值，地图只需填写有差异的项。

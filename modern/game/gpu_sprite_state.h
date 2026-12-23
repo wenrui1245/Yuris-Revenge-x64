@@ -557,7 +557,8 @@ struct Batch {
             draw.command.Set_Wake(unsigned(waterWake));
         if (mode == SceneRasterMode::LitSprite || mode == SceneRasterMode::IndexedSprite || Is_Blend(mode) ||
             mode == SceneRasterMode::Spark || mode == SceneRasterMode::DepthShadedLine ||
-            mode == SceneRasterMode::DepthAntialiasLine || mode == SceneRasterMode::RgbMultiplyingLine)
+            mode == SceneRasterMode::DepthAntialiasLine || mode == SceneRasterMode::RgbMultiplyingLine ||
+            mode == SceneRasterMode::Laser)
             draw.command.emission = bloomEmission;
         pending.push_back(std::move(draw));
         FrameCost::Add(FrameCost::QueuedCommands);

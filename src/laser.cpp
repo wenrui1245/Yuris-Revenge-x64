@@ -27,6 +27,8 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "display/bloom_settings.h"
 #include "display/local_lights.h"
+#include "game/gpu_sprite_batch.h"
+#include <algorithm>
 #include "cell.h"
 #include "game/extensions/weapon_visual.h"
 #include "game/extensions/weapon_policy.h"
@@ -44,6 +46,34 @@ void LightBeam(const LaserDrawClass& beam, Point2D a, Point2D b, float strength)
 	lights.Add({a.X + TacticalRect.X, a.Y + TacticalRect.Y, TacticalMap->Z_Lepton_To_Pixel(beam.Start.Z),
 		b.X + TacticalRect.X, b.Y + TacticalRect.Y, TacticalMap->Z_Lepton_To_Pixel(beam.End.Z),
 		beam.IsSupported ? 48 : 32, tint, strength * (beam.IsSupported ? 1.4f : 0.95f)});
+}
+
+void DrawStraight(const LaserDrawClass& beam)
+{
+	if (!LogicalSurface || !TacticalMap || beam.Duration <= 0 || beam.BlinkState) return;
+	Point2D a,b;
+	TacticalMap->Coord_To_Pixel(beam.Start,a);
+	TacticalMap->Coord_To_Pixel(beam.End,b);
+	const int za = beam.ZAdjust - TacticalMap->Z_Lepton_To_Pixel(beam.Start.Z) - 2;
+	const int zb = -TacticalMap->Z_Lepton_To_Pixel(beam.End.Z) - 2;
+	const float intensity = beam.Fades ? beam.EndIntensity + (beam.StartIntensity - beam.EndIntensity) *
+		(beam.Duration - beam.Fetch_Stage()) / beam.Duration : 1.f;
+	const auto& rgb = beam.InnerColor;
+	const auto channel = [&](int value) { return unsigned(beam.IsSupported ? (std::min)(255, 2*value) : value); };
+	const unsigned inner = (channel(rgb.Get_Red()) << 16) | (channel(rgb.Get_Green()) << 8) | channel(rgb.Get_Blue());
+	const auto& rim = beam.OuterColor;
+	unsigned outer = 0;
+	if (rim.Get_Red() || rim.Get_Green() || rim.Get_Blue()) {
+		const auto vary = [&](int value, int spread) {
+			return unsigned(std::clamp(value + (beam.IsHouseColor ? 0 : Sim_Random_Pick(-spread,spread)), 0, 255));
+		};
+		const unsigned red = vary(rim.Get_Red(), beam.OuterSpread.Get_Red());
+		const unsigned green = vary(rim.Get_Green(), beam.OuterSpread.Get_Green());
+		const unsigned blue = vary(rim.Get_Blue(), beam.OuterSpread.Get_Blue());
+		outer = (red << 16) | (green << 8) | blue;
+	}
+	if (inner) LightBeam(beam, a, b, intensity);
+	YR::Display::Draw_Laser(*LogicalSurface, TacticalRect, a, b, za, zb, beam.Thickness, inner, outer, intensity);
 }
 #endif
 // One native lifetime per arc. Only active arcs draw their requested
@@ -235,6 +265,9 @@ void LaserDrawClass::Draw_It(void)
 	YR::Display::BloomEmissionScope emission(YR::Display::bloomSettings.laser);
 	if (const auto* arc=GameExtensions::Beams::Arc(this)) return DrawArc(*this,*arc);
 #endif
+#if defined(YR_X64_DX11)
+	DrawStraight(*this);
+#else
 	if (Duration > 0) {
 		if (IsHouseColor) {
 			FUN_005509F0();
@@ -309,9 +342,6 @@ void LaserDrawClass::Draw_It(void)
 			if (Fades) {
 				current_intensity = (StartIntensity - EndIntensity) * (Duration - Fetch_Stage()) / Duration + EndIntensity;
 			}
-#if defined(YR_X64_DX11)
-			LightBeam(*this, start_pixel, end_pixel, current_intensity);
-#endif
 
 			if (Options.DetailLevel != 0) {
 				if (Blinks) {
@@ -339,6 +369,7 @@ void LaserDrawClass::Draw_It(void)
 			}
 		}
 	}
+#endif
 }
 
 // SYNTHETIC: GAMEMD 0x005509E0 SYMBOL

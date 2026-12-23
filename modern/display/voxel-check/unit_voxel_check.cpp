@@ -11,6 +11,7 @@
 #include "bsurface.h"
 #include "building.h"
 #include "blight.h"
+#include "laser.h"
 #include "ovrlight.h"
 #include "fog.h"
 #include "swizzle.h"
@@ -1842,6 +1843,38 @@ bool Check_Beam(ID3D11Device& device, ID3D11DeviceContext& context,
     const auto draw = [&] { lamp.Draw_It({0,0},TacticalRect); };
     clear();
     if (!Read(*LogicalSurface,blank)) return false;
+    // Reuse the two mapped cells for a vertical weapon beam. Exercise the
+    // real Draw_It entry point as well as the standalone line primitive.
+    {
+        const RGBClass black(0,0,0);
+        LaserDrawClass laser(b.PositionCoord,lamp.PositionCoord,0,true,black,black,black,10,false,true,1.f,0.f);
+        laser.Thickness = 6;
+        laser.Draw_It();
+        if (!Read(*LogicalSurface,expected)) return false;
+        int count = 0;
+        for (int x = 0; x < Width; ++x) count += (expected[55*Width+x] & 65535u) == 0;
+        if (count != 11) {
+            std::fprintf(stderr,"Expected 11 black laser pixels, got %d\n",count);
+            return false;
+        }
+        clear();
+        batch.frameActive = true;
+        {
+            PrimitiveBatchScope prim(LogicalSurface);
+            SpriteBatchScope sprites(LogicalSurface);
+            laser.Draw_It();
+        }
+        if (!Check_Submission(device,context,raster,blank,expected,0)) return false;
+        clear();
+        laser.IsHouseColor = true;
+        laser.Draw_It();
+        if (!Read(*LogicalSurface,actual) || actual != expected) return false;
+        clear();
+        laser.BlinkState = true;
+        laser.Draw_It();
+        if (!Read(*LogicalSurface,actual) || actual != blank) return false;
+        std::puts("PASS IsLaser black core, custom and house width, blink and GPU replay.");
+    }
     const auto height = type.Defence.StartHeight;
     type.Defence.StartHeight = 0;
     draw();

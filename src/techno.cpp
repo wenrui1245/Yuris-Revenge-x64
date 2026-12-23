@@ -5650,9 +5650,9 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 					if (Fetch_RTTI() == RTTI_BUILDING) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						auto &tower = *static_cast<BuildingClass *>(this);
-						WeaponTypeClass * turret_weapon = tower.Prism.Root ? weapon : GetTurretWeapon()->Weapon;
-						LaserDrawClass * laser = CreateLaser(target, which, turret_weapon, COORD_NONE);
-						if (laser && tower.Prism.Root) AresPrism::StyleLaser(*laser, tower, turret_weapon);
+						// A secondary laser owns its colors, lifetime and thickness too.
+						LaserDrawClass * laser = CreateLaser(target, which, weapon, COORD_NONE);
+						if (laser && tower.Prism.Root) AresPrism::StyleLaser(*laser, tower, weapon);
 #else
 						WeaponTypeClass * turret_weapon = GetTurretWeapon()->Weapon;
 						LaserDrawClass * laser = CreateLaser(target, which, turret_weapon, COORD_NONE);

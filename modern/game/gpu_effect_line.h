@@ -69,6 +69,41 @@ void Replay_Depth_Line(const SpriteRasterCommand& c, const SpriteRasterRow& slop
     unsigned short* pixels, int pitch, DepthAt depthAt, AlphaAt alphaAt,
     unsigned short* copy = nullptr, int copyPitch = 0)
 {
+    if (c.mode == SceneRasterMode::Laser) {
+        // Same fixed-point coverage, depth and source-over as DrawLaser.
+        const int radius = int(c.shadeOffset)*16, rim = 2 + (std::min)(7, int(c.shadeOffset)/3);
+        const int len = int(slope.firstColumn);
+        for (int y = 0; y < c.height; ++y) {
+            const int py = y - int(slope.rleSize);
+            for (int x = 0; x < c.width; ++x) {
+                const int px = x - int(slope.rleOffset);
+                const int along = (px*slope.baseZ + py*slope.leadSkip + 256) >> 9;
+                const int cap = std::clamp((16 + (std::min)(along, len - along))*16, 0, 256);
+                if (!cap) continue;
+                const int d = (std::abs(px*slope.leadSkip - py*slope.baseZ) + 256) >> 9;
+                const int core = std::clamp((radius - d)*16, 0, 256);
+                const int coverage = slope.depthOffset ? std::clamp(256 + (radius - 16 - d)*16/rim, 0, 256) : core;
+                if (!coverage) continue;
+                const int t = (std::clamp(along, 0, len)*1024 + len/2)/len;
+                const auto z = static_cast<unsigned short>(c.baseZ - y + int(slope.pixelCount)*t/1024);
+                if (z >= depthAt(x,y)) continue;
+                const int opacity = (int(c.paletteOffset)*(std::min)(127, int(alphaAt(x,y)))*cap + 16256)/32512;
+                const int weight = (coverage*opacity + 128) >> 8;
+                if (!weight) continue;
+                const int k = (core*opacity + 128) >> 8;
+                auto& pixel = pixels[y*pitch+x];
+                const auto back = DSurface::Deconstruct_Hicolor_Pixel(pixel);
+                const auto blend = [&](int old, int shift) {
+                    const int ink = int((c.tint >> shift) & 255)*k + int((slope.depthOffset >> shift) & 255)*(weight-k);
+                    return (old*(256-weight) + ink + 128) >> 8;
+                };
+                pixel = static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(
+                    blend(back.Get_Red(),16), blend(back.Get_Green(),8), blend(back.Get_Blue(),0)));
+                if (copy) copy[y*copyPitch+x] = pixel;
+            }
+        }
+        return;
+    }
     if (c.mode == SceneRasterMode::DepthAntialiasLine) {
         Replay_Antialias_Line(c, slope, pixels, pitch, depthAt, alphaAt, copy, copyPitch);
         return;

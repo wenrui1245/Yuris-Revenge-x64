@@ -190,16 +190,25 @@ void BuildingLightClass::Draw_It(Point2D const & point, Rect const & cliprect) c
 	TacticalMap->Coord_To_Pixel(there + Coord(0, 0, 430), caster_px);
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Multiplying a dark RGB565 channel by a small gain can round straight
+	// back to the original value, especially on large foundations. Add light
+	// through the existing depth-tested line path without writing scene Z.
+	const int strength = 48 - 2 * stage;
+	const RGBClass beam(strength, strength, strength);
+	const int zstart = -Tactical::Z_Lepton_To_Pixel(there.Z + MAX(0, settings.StartHeight - 30));
+	const int zend = -Tactical::Z_Lepton_To_Pixel(here.Z + 250);
+	// Coord_To_Pixel returns tactical-local coordinates. Let the line
+	// primitive apply the viewport origin and interpolate Z when clipping.
+	LogicalSurface->DrawRGBMultiplyingLine(TacticalRect, caster_px, arc1_px, beam, 1.0f, zstart, zend);
+	LogicalSurface->DrawRGBMultiplyingLine(TacticalRect, caster_px, arc2_px, beam, 1.0f, zstart, zend);
+#else
 	arc1_px += TacticalRect.Top_Left();
 	arc2_px += TacticalRect.Top_Left();
 	caster_px += TacticalRect.Top_Left();
 	Point2D caster_px2 = caster_px;
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	int zstart = -Tactical::Z_Lepton_To_Pixel(there.Z + MAX(0, settings.StartHeight - 30));
-#else
 	int zstart = -Tactical::Z_Lepton_To_Pixel(there.Z + 400);
-#endif
 	int zend = -Tactical::Z_Lepton_To_Pixel((Get_Coord() + Coord(0, 0, 250)).Z);
 
 	if (Clip_Line_To_Rect(caster_px, arc1_px, TacticalRect)) {
@@ -210,6 +219,7 @@ void BuildingLightClass::Draw_It(Point2D const & point, Rect const & cliprect) c
 		LogicalSurface->Draw_Depth_Glow_Line(LogicalSurface->Get_Rect(), caster_px2, arc2_px, 75 - 6 * stage,
 											 zstart, zend);
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004361D0

@@ -10,6 +10,11 @@
 #include "airctype.h"
 #include "bsurface.h"
 #include "building.h"
+#include "blight.h"
+#include "ovrlight.h"
+#include "fog.h"
+#include "swizzle.h"
+#include "game/frozen_turret.h"
 #include "builtype.h"
 #include "ccfile.h"
 #include "cd.h"
@@ -61,6 +66,8 @@
 extern const char Keys[];
 extern "C" unsigned char VoxelPaletteTranslateTable[MAX_PALETTE_LOOKUP_ENTRIES][VOXEL_PALETTE_SIZE];
 extern void Init_Voxel_Matrices();
+
+namespace FPSCounter { extern unsigned CurrentFrameRate; }
 
 namespace YR::Display {
 struct UnitVoxelPoseCacheCheck {
@@ -1782,6 +1789,232 @@ bool Check_World_Model(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
     return fallback;
 }
 
+// Compare the final visible VXL pass with the frozen building alone. No
+// body SHP masks a missing barrel, an invalid Z offset or a stale pose.
+// Use the real building light, mask and depth buffer. Compare to the disk
+// alone so the test cannot pass just because the ground spot is visible.
+bool Check_Beam(ID3D11Device& device, ID3D11DeviceContext& context,
+    Dx11SpriteRaster& raster, HouseClass& owner)
+{
+    BuildingTypeClass type("LIGHT");
+    type.Size = BSIZE_44;
+    BuildingClass b;
+    b.Class = &type;
+    b.House = &owner;
+    b.IsOn = b.IsActive = true;
+    b.IsInLimbo = b.IsFogged = b.Deactivated = false;
+    b.Strength = 100;
+    b.Cloak = UNCLOAKED;
+    b.PositionCoord = Coord(1664,1664,0);
+    BuildingLightClass lamp;
+    lamp.Owner = &b;
+    lamp.Behavior = LIGHT_BEHAVIOR_SWEEP;
+    lamp.PositionCoord = Coord(940,940,0);
+    CellClass nearCell, farCell;
+    const auto play = Map.PlayRect;
+    Map.PlayRect = Rect(0,0,4,10);
+    const auto setup = [](CellClass& cell, int i) {
+        cell.Set_CellID(Cell(i,i));
+        cell.IsMapped = true;
+        auto& slot = Map.Array[i+i*MAP_CELL_H];
+        auto* old = slot;
+        slot = &cell;
+        return old;
+    };
+    auto* p1 = setup(nearCell,6);
+    auto* p2 = setup(farCell,3);
+    const int oldX = TacticalMap->TacPixelX, oldY = TacticalMap->TacPixelY;
+    const auto scroll = DepthBuffer->Get_Scroll();
+    const auto fps = FPSCounter::CurrentFrameRate;
+    FPSCounter::CurrentFrameRate = 60;
+    SpotLightClass::One_Time();
+    TacticalMap->TacPixelX = -48;
+    TacticalMap->TacPixelY = 94;
+    DepthBuffer->Set_Scroll(ZBUFFER_MAX);
+    TacticalRect = Rect(3,2,90,76);
+    auto buffers = std::make_unique<std::array<Pixels,4>>();
+    auto& [blank,disk,expected,actual] = *buffers;
+    const auto clear = [] {
+        LogicalSurface->Fill_Rect(Area,0x1082);
+        DepthBuffer->Fill(ZBUFFER_MAX-40);
+        AlphaBuffer->Fill(127);
+    };
+    const auto draw = [&] { lamp.Draw_It({0,0},TacticalRect); };
+    clear();
+    if (!Read(*LogicalSurface,blank)) return false;
+    const auto height = type.Defence.StartHeight;
+    type.Defence.StartHeight = 0;
+    draw();
+    if (!Read(*LogicalSurface,disk) || disk == blank) return false;
+    type.Defence.StartHeight = height;
+    clear();
+    draw();
+    if (!Read(*LogicalSurface,expected)) return false;
+    int left = 0, right = 0;
+    for (int i = 0; i < Width*Height; ++i) {
+        if (expected[i] == disk[i]) continue;
+        if ((expected[i] >> 16) != (disk[i] >> 16) || i/Width >= 78) return false;
+        if (i/Width >= 36 && i/Width < 70) {
+            if (i%Width < 51) ++left;
+            if (i%Width > 51) ++right;
+        }
+    }
+    if (left < 30 || right < 30) {
+        std::fprintf(stderr,"Missing spotlight edges, left %d right %d\n",left,right);
+        return false;
+    }
+    clear();
+    DepthBuffer->Fill(0);
+    draw();
+    if (!Read(*LogicalSurface,actual)) return false;
+    for (int i = 0; i < Width*Height; ++i) if (actual[i] != (disk[i]&65535)) return false;
+    clear();
+    batch.frameActive = true;
+    {
+        PrimitiveBatchScope prim(LogicalSurface);
+        SpriteBatchScope sprites(LogicalSurface);
+        draw();
+    }
+    if (!Check_Submission(device,context,raster,blank,expected,0)) return false;
+    SpotLightClass::Clear_All();
+    FPSCounter::CurrentFrameRate = fps;
+    DepthBuffer->Set_Scroll(scroll);
+    TacticalRect = Area;
+    TacticalMap->TacPixelX = oldX;
+    TacticalMap->TacPixelY = oldY;
+    Map.Array[6+6*MAP_CELL_H] = p1;
+    Map.Array[3+3*MAP_CELL_H] = p2;
+    Map.PlayRect = play;
+    std::puts("PASS spotlight disk, two beam edges, dark ground, clipping, foreground Z and GPU replay.");
+    return true;
+}
+
+bool Check_Fogged_Turret(ID3D11Device& device, ID3D11DeviceContext& context,
+    Dx11SpriteRaster& raster, HouseClass& owner)
+{
+    BuildingTypeClass type("FOGTURRET");
+    if (!Load_Part(type.AuxVoxel, "HTNKTUR.VXL", "HTNKTUR.HVA") ||
+        !Load_Part(type.AuxVoxel2, "HTNKBARL.VXL", "HTNKBARL.HVA")) return false;
+    type.IsTurretAnimAVoxel = true;
+    type.AnimData[BANIM_TURRET].Location = {3,-5};
+    type.AnimData[BANIM_TURRET].ZAdjust = -48;
+    BuildingClass building;
+    building.Class = &type;
+    building.House = &owner;
+    building.Cloak = UNCLOAKED;
+    building.PositionCoord = Coord(128,128,0);
+    CellClass cell;
+    auto* previous = Map.Array[0];
+    Map.Array[0] = &cell;
+    cell.Set_CellID(Cell(0,0));
+    cell.IsMapped = cell.IsFogged = true;
+    cell.Brightness = 1000;
+    const auto oldWindow = MainWindow;
+    const bool oldFog = Scen->Special.IsFogOfWar, oldCache = UseVoxelCache;
+    const int oldX = TacticalMap->TacPixelX, oldY = TacticalMap->TacPixelY;
+    MainWindow = HWND_MESSAGE;
+    Scen->Special.IsFogOfWar = true;
+    UseVoxelCache = false;
+    auto buffers = std::make_unique<std::array<Pixels,3>>();
+    auto& [blank,expected,actual] = *buffers;
+    const auto clear = [&]() {
+        LogicalSurface->Fill_Rect(Area,Background);
+        DepthBuffer->Fill(0xffff);
+        AlphaBuffer->Fill(255);
+    };
+    const auto compare = [&](const Rect& clip, unsigned draws) {
+        clear();
+        Draw_Fogged_Objects(clip);
+        if (!Read(*LogicalSurface,actual) || actual != expected) {
+            std::fprintf(stderr,"Fogged turret CPU mismatch, blank=%d\n",actual==blank);
+            return false;
+        }
+        clear();
+        batch.frameActive = true;
+        {
+            SpriteBatchScope capture(LogicalSurface);
+            Draw_Fogged_Objects(clip);
+        }
+        if (batch.pending.size() != draws) {
+            std::fprintf(stderr,"Fogged turret expected %u draws, got %zu\n",draws,batch.pending.size());
+            return false;
+        }
+        return Check_Submission(device,context,raster,blank,expected,0);
+    };
+    for (int i = 0; i < 3; ++i) {
+        const bool barrelOnly = i == 2;
+        type.IsTurretAnimAVoxel = !barrelOnly;
+        type.IsBarrelAnimAVoxel = barrelOnly;
+        type.VoxelBarrelScale = 1;
+        type.VoxelBarrelOffsetToBuildingPivotPoint = Point3D(0,0,0);
+        type.VoxelBarrelOffsetToRotatePivotPoint = Point3D(0,0,0);
+        type.VoxelBarrelOffsetToPitchPivotPoint = Point3D(0,0,0);
+        type.UseBuffer = i == 1;
+        const unsigned draws = barrelOnly ? 1 : 2;
+        const Rect clip = i ? Rect(35,8,42,31) : Area;
+        const Point2D anchor(43,38);
+        building.IsFogged = false;
+        building.PrimaryFacing.Set(DirType((i ? DIR_E : DIR_W) << 8));
+        building.BarrelPitch.Set(DirType(i * 2048));
+        building.TurretRecoil.State = building.BarrelRecoil.State = i == 1;
+        building.TurretRecoil.TravelSoFar = 2;
+        building.BarrelRecoil.TravelSoFar = 3;
+        clear();
+        if (!Read(*LogicalSurface,blank)) return false;
+        FrozenTurret probe;
+        building.Draw_Voxel_Turret({0,0},RECT_NONE,0,&probe);
+        ComPtr<IStream> truncated;
+        STATSTG stat{};
+        if (probe.parts.size() != draws || FAILED(CreateStreamOnHGlobal(nullptr,TRUE,truncated.GetAddressOf()))
+            || FAILED(probe.Save(truncated.Get())) || FAILED(truncated->Stat(&stat,STATFLAG_NONAME))
+            || !stat.cbSize.QuadPart) return false;
+        --stat.cbSize.QuadPart;
+        if (FAILED(truncated->SetSize(stat.cbSize)) || FAILED(truncated->Seek({},STREAM_SEEK_SET,nullptr))
+            || SUCCEEDED(probe.Load(truncated.Get())) || !probe.parts.empty()) return false;
+        {
+            FoggedObjectClass hidden(&building,false);
+            Draw_Fogged_Objects(clip);
+            if (!Read(*LogicalSurface,actual) || actual != blank) return false;
+        }
+        building.IsFogged = false;
+        building.Draw_Voxel_Turret(anchor - clip.Top_Left(),clip,0,nullptr);
+        if (!Read(*LogicalSurface,expected) || blank == expected) return false;
+        ComPtr<IStream> stream;
+        {
+            TacticalMap->TacPixelX = 700;
+            TacticalMap->TacPixelY = 500;
+            clear();
+            FoggedObjectClass frozen(&building,true);
+            if (!Read(*LogicalSurface,actual) || actual != blank) return false;
+            TacticalMap->TacPixelX = -anchor.X;
+            TacticalMap->TacPixelY = -anchor.Y;
+            building.PrimaryFacing.Set(DirType(DIR_S << 8));
+            building.BarrelPitch.Set(DirType(0));
+            VoxelDrawSystem::Clear_Buffer();
+            ObjectTypeClass::Clear_Voxel_Indexes();
+            if (!compare(clip,draws) || FAILED(CreateStreamOnHGlobal(nullptr,TRUE,stream.GetAddressOf()))
+                || FAILED(frozen.Save(stream.Get(),FALSE))) return false;
+        }
+        clear();
+        Draw_Fogged_Objects(Area);
+        if (!Read(*LogicalSurface,actual) || actual != blank) return false;
+        FoggedObjectClass restored;
+        if (FAILED(stream->Seek({},STREAM_SEEK_SET,nullptr)) || FAILED(restored.Load(stream.Get()))
+            || FAILED(Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(&owner),&owner))
+            || FAILED(Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(&type),&type))
+            || FAILED(Swizzler.Reset()) || !compare(clip,draws)) return false;
+    }
+    MainWindow = oldWindow;
+    UseVoxelCache = oldCache;
+    Scen->Special.IsFogOfWar = oldFog;
+    TacticalMap->TacPixelX = oldX;
+    TacticalMap->TacPixelY = oldY;
+    Map.Array[0] = previous;
+    Tactical::DirtyAreas.Clear();
+    std::puts("PASS frozen building VXL turret, barrel order, pitch, recoil, off-camera capture, clips, save/load and GPU replay.");
+    return true;
+}
+
 bool Check_World_Voxels(ID3D11Device& device, ID3D11DeviceContext& context,
     Dx11SpriteRaster& raster, HouseClass& owner)
 {
@@ -2384,6 +2617,14 @@ int main(int argc, char** argv)
         return 1;
     }
     std::puts("PASS synthetic 64-layer VXL/HVA vehicle, mixed normal types, cold, hot, animated and UseBuffer.");
+    if (!Check_Beam(*device.Get(), *context.Get(), raster, owner)) {
+        std::fputs("Building spotlight mismatch\n", stderr);
+        return 1;
+    }
+    if (!Check_Fogged_Turret(*device.Get(), *context.Get(), raster, owner)) {
+        std::fputs("Fogged building turret failed\n", stderr);
+        return 1;
+    }
     if (!Check_World_Voxels(*device.Get(), *context.Get(), raster, owner)) return 1;
     std::printf("PASS %s: aircraft and building VXL, cold/direct/RLE, offscreen first pose, secondary hit, RLE exhaustion, clipping, tint and RGB565/Z.\n", argv[1]);
     return 0;

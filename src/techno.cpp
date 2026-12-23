@@ -8698,15 +8698,12 @@ void TechnoClass::Techno_Draw_Voxel_Shadow(VoxelDataStruct const & voxeldata, in
 }
 
 
-// FUNCTION: GAMEMD 0x00706ED0
-SurfaceRegion TechnoClass::Techno_Render_Voxel_Object(VoxelDataStruct const & voxeldata, Matrix3D const & matrix, Point2D const & point, Rect const & xcliprect, int frame, ShapeFlags_Type flags, int brightness, unsigned short tint) const
+// Shared by the live CPU path and off-camera fog captures. The returned
+// rectangle refers to the scratch surface until the next projection.
+SurfaceRegion VoxelDrawSystem::Project_Object(const VoxelDataStruct& voxeldata, const Matrix3D& matrix, int frame)
 {
 	Matrix3D mtx = matrix;
 	Matrix3D mtx2 = matrix;
-
-	if (Techno_Type_Class()->UseBuffer) {
-		VoxelDrawSystem::EnableZBuffer = 1;
-	}
 
 	VoxelLibrary * voxlib = voxeldata.VoxLib;
 	MotionLibrary * motlib = voxeldata.MotLib;
@@ -8722,7 +8719,17 @@ SurfaceRegion TechnoClass::Techno_Render_Voxel_Object(VoxelDataStruct const & vo
 		VoxelDrawSystem::Prep_For_Object(voxlib, layer, 0, VoxelCameraMatrix * mtx);
 	}
 
-	SurfaceRegion region = VoxelDrawSystem::Render();
+	return VoxelDrawSystem::Render();
+}
+
+// FUNCTION: GAMEMD 0x00706ED0
+SurfaceRegion TechnoClass::Techno_Render_Voxel_Object(VoxelDataStruct const & voxeldata, Matrix3D const & matrix, Point2D const & point, Rect const & xcliprect, int frame, ShapeFlags_Type flags, int brightness, unsigned short tint) const
+{
+	if (Techno_Type_Class()->UseBuffer) {
+		VoxelDrawSystem::EnableZBuffer = 1;
+	}
+
+	SurfaceRegion region = VoxelDrawSystem::Project_Object(voxeldata, matrix, frame);
 
 	if (IsBeingWarpedOut() || IsWarpingIn()
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

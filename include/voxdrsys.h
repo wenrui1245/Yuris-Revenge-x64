@@ -17,6 +17,7 @@ class Surface;
 class BSurface;
 class FileClass;
 class VoxelLibrary;
+struct VoxelDataStruct;
 #if defined(YR_X64_DX11)
 namespace YR::Display { struct VoxelProjectionInput; }
 #endif
@@ -57,6 +58,7 @@ namespace VoxelDrawSystem
 
 	void Render(Rect & rect, int & x, int & y);
 	SurfaceRegion Render(void);
+	SurfaceRegion Project_Object(const VoxelDataStruct& data, const Matrix3D& matrix, int frame);
 #if defined(YR_X64_DX11)
 	void Begin_Dx11_Projection();
 	bool Prepare_Dx11_Projection(YR::Display::VoxelProjectionInput& projection, SurfaceRegion& region);

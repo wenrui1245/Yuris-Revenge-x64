@@ -48,6 +48,9 @@
 #include "terrain.h"
 #if defined(YR_X64_DX11)
 #include "game/terrain_art.h"
+#include "game/frozen_turret.h"
+#include "bsurface.h"
+#include "voxdrsys.h"
 #endif
 #include "vector.h"
 #include <math.h>
@@ -124,7 +127,11 @@ namespace {
 // Key by the immutable projected anchor, independent of the current camera.
 // A narrow viewport must not visit every fogged mine, tree and foundation.
 using CasterKey = std::pair<int, std::uintptr_t>;
-std::map<CasterKey, FoggedObjectClass*> frozenCasters;
+struct FrozenBuilding {
+	FoggedObjectClass* snapshot;
+	YR::Display::FrozenTurret turret;
+};
+std::map<CasterKey, FrozenBuilding> frozenCasters;
 
 Coord Frozen_Anchor(const FoggedObjectClass& data)
 {
@@ -137,6 +144,92 @@ CasterKey Frozen_Key(const FoggedObjectClass& data)
 	const int y = Tactical::Rectangular_To_Isometric(Point2D(p.X,p.Y)).Y / CELL_LEPTON;
 	return {y - Tactical::Z_Lepton_To_Pixel(p.Z), reinterpret_cast<std::uintptr_t>(&data)};
 }
+
+bool Valid_Part(const Rect& r, int z, int brightness)
+{
+	return r.Width > 0 && r.Width <= VOXEL_BITMAP_WIDTH && r.Height > 0 && r.Height <= VOXEL_BITMAP_HEIGHT &&
+		r.X >= -32768 && r.X <= 32767 && r.Y >= -32768 && r.Y <= 32767 &&
+		z >= -32768 && z <= 32767 && brightness >= 0 && brightness <= 65535;
+}
+}
+
+void YR::Display::FrozenTurret::Capture(const BuildingClass& building, const VoxelDataStruct& data,
+	int frame, Point2D offset, const Matrix3D& matrix, int brightness, unsigned short tint)
+{
+	if (parts.size() >= 2 || !data.VoxLib || !data.MotLib || !data.MotLib->Get_Frame_Count() ||
+		!data.VoxLib->Get_Layer_Count() || data.VoxLib->Get_Layer_Count() > 64 ||
+		data.MotLib->Get_Layer_Count() < int(data.VoxLib->Get_Layer_Count())) return;
+	const auto oldZ = VoxelDrawSystem::EnableZBuffer;
+	VoxelDrawSystem::EnableZBuffer = building.Class->UseBuffer;
+	const auto region = VoxelDrawSystem::Project_Object(data, matrix, frame);
+	VoxelDrawSystem::EnableZBuffer = oldZ;
+	const auto& src = region.Bounds;
+	Rect bounds(offset + region.Point, src.Width, src.Height);
+	const int z = building.Get_Z_Adjust();
+	brightness = building.Apparent_Brightness(brightness);
+	if (!Valid_Part(bounds, z, brightness) || src.X < 0 || src.Y < 0 ||
+		src.X > VOXEL_BITMAP_WIDTH - src.Width || src.Y > VOXEL_BITMAP_HEIGHT - src.Height) return;
+	Part part{bounds, z, brightness, tint, {}};
+	part.pixels.resize(src.Width * src.Height);
+	auto* pixels = VoxelDrawSystem::Get_Surface_Buffer() + src.Y * VOXEL_BITMAP_WIDTH + src.X;
+	for (int row = 0; row < src.Height; ++row)
+		memcpy(part.pixels.data() + row * src.Width, pixels + row * VOXEL_BITMAP_WIDTH, src.Width);
+	parts.push_back(std::move(part));
+}
+
+void YR::Display::FrozenTurret::Paint(ConvertClass& converter, Point2D anchor, const Rect& clip) const
+{
+	const auto flags = ShapeFlags_Type(SHAPE_ALPHA | SHAPE_ZGRAD);
+	for (const auto& part : parts) {
+		const auto& r = part.bounds;
+		const auto at = anchor + r.Top_Left();
+		if (!Rect(at, r.Width, r.Height).Is_Overlapping(clip)) continue;
+		BSurface source(r.Width, r.Height, 1, const_cast<unsigned char*>(part.pixels.data()));
+		Blit_Block(*LogicalSurface, converter, source, source.Get_Rect(), at - clip.Top_Left(), clip,
+			nullptr, converter.Blitter_From_Flags(flags), part.z, ZGRAD_90DEG, part.brightness, part.tint, 0);
+	}
+}
+
+// Save only owned bytes. No raw SHP header, renderer handles or live-building
+// references enter the stream. A building emits at most a turret and a barrel.
+HRESULT YR::Display::FrozenTurret::Save(IStream* stream) const
+{
+	const unsigned char count = static_cast<unsigned char>(parts.size());
+	if (parts.size() > 2) return STG_E_INVALIDHEADER;
+	HRESULT hr = Write_Exact(stream, &count, sizeof count);
+	if (FAILED(hr)) return hr;
+	for (const auto& part : parts) {
+		const auto& r = part.bounds;
+		if (!Valid_Part(r, part.z, part.brightness) || part.pixels.size() != size_t(r.Width * r.Height))
+			return STG_E_INVALIDHEADER;
+		const int fields[] = {r.X, r.Y, r.Width, r.Height, part.z, part.brightness, part.tint};
+		if (FAILED(hr = Write_Exact(stream, fields, sizeof fields)) ||
+			FAILED(hr = Write_Exact(stream, part.pixels.data(), ULONG(part.pixels.size())))) return hr;
+	}
+	return S_OK;
+}
+
+HRESULT YR::Display::FrozenTurret::Load(IStream* stream)
+{
+	parts.clear();
+	unsigned char count;
+	HRESULT hr = Read_Exact(stream, &count, sizeof count);
+	if (FAILED(hr)) return hr;
+	if (count > 2) return STG_E_INVALIDHEADER;
+	std::vector<Part> restored;
+	restored.reserve(count);
+	for (int i = 0; i < count; ++i) {
+		int fields[7];
+		if (FAILED(hr = Read_Exact(stream, fields, sizeof fields))) return hr;
+		Rect r(fields[0], fields[1], fields[2], fields[3]);
+		if (!Valid_Part(r, fields[4], fields[5]) || unsigned(fields[6]) > 65535) return STG_E_INVALIDHEADER;
+		Part part{r, fields[4], fields[5], static_cast<unsigned short>(fields[6]), {}};
+		part.pixels.resize(r.Width * r.Height);
+		if (FAILED(hr = Read_Exact(stream, part.pixels.data(), ULONG(part.pixels.size())))) return hr;
+		restored.push_back(std::move(part));
+	}
+	parts.swap(restored);
+	return S_OK;
 }
 
 void YR::Display::Draw_Fogged_Shadows(Surface& surface)
@@ -146,7 +239,7 @@ void YR::Display::Draw_Fogged_Shadows(Surface& surface)
 	const int top = TacticalMap->TacPixelY;
 	for (auto it = frozenCasters.lower_bound({top - 400, 0}); it != frozenCasters.end() &&
 		it->first.first <= top + TacticalRect.Height + 400; ++it) {
-		const auto& data = *it->second;
+		const auto& data = *it->second.snapshot;
 		if (!data.CanDraw || !Map.Is_Valid(data.Position.As_Cell())) continue;
 		const auto& tile = Map[data.Position.As_Cell()];
 		if (!tile.IsFogged || tile.Is_Shrouded()) continue;
@@ -264,6 +357,20 @@ FoggedObjectClass::FoggedObjectClass(BuildingClass * object, bool fade) :
 	int id = Fog_Sort_Key(cell, RTTI);
 	FoggedObjectIndex.Add_Index(id, this);
 
+#if defined(YR_X64_DX11)
+	if (CanDraw) {
+		auto& frozen = frozenCasters.emplace(Frozen_Key(*this), FrozenBuilding{this, {}}).first->second;
+		const auto& type = *object->Class;
+		if ((type.IsTurretAnimAVoxel || type.IsBarrelAnimAVoxel) && !type.IsInvisibleInGame &&
+			object->House && object->Visual_Character() != VISUAL_HIDDEN) {
+			object->Draw_Voxel_Turret(Point2D(0, 0), RECT_NONE, object->Extras_Tint(), &frozen.turret);
+			Point2D origin;
+			TacticalMap->Coord_To_Pixel(Frozen_Anchor(*this), origin);
+			for (const auto& part : frozen.turret.parts)
+				BoundingRect = Union(BoundingRect, part.bounds + origin);
+		}
+	}
+#endif
 	object->IsFogged = true;
 	int shapenum = object->Shape_Number();
 
@@ -291,9 +398,6 @@ FoggedObjectClass::FoggedObjectClass(BuildingClass * object, bool fade) :
 		}
 	}
 
-#if defined(YR_X64_DX11)
-	if (CanDraw) frozenCasters.emplace(Frozen_Key(*this), this);
-#endif
 	TacticalMap->Register_Dirty_Area(BoundingRect);
 	BoundingRect.X += TacticalMap->TacPixelX;
 	BoundingRect.Y += TacticalMap->TacPixelY;
@@ -618,6 +722,16 @@ static void Paint_Fogged_Snapshot(FoggedObjectClass* data, const Rect& rect)
 					}
 				}
 			}
+#if defined(YR_X64_DX11)
+			if (!building->IsInvisibleInGame && (building->IsTurretAnimAVoxel || building->IsBarrelAnimAVoxel)) {
+				const auto it = frozenCasters.find(Frozen_Key(*data));
+				if (it != frozenCasters.end() && !it->second.turret.parts.empty()) {
+					Point2D origin;
+					TacticalMap->Coord_To_Pixel(Frozen_Anchor(*data), origin);
+					it->second.turret.Paint(*converter, origin + TacticalRect.Top_Left(), rect);
+				}
+			}
+#endif
 			break;
 		}
 
@@ -760,6 +874,13 @@ HRESULT STDMETHODCALLTYPE FoggedObjectClass::Save(IStream * stream, BOOL cleardi
 		result = Write_Exact(stream, &Records[i], sizeof(Records[i]));
 		if (FAILED(result)) return result;
 	}
+#if defined(YR_X64_DX11)
+	if (RTTI == RTTI_BUILDING && CanDraw) {
+		const auto it = frozenCasters.find(Frozen_Key(*this));
+		result = it == frozenCasters.end() ? YR::Display::FrozenTurret{}.Save(stream) : it->second.turret.Save(stream);
+		if (FAILED(result)) return result;
+	}
+#endif
 	if (cleardirty) Dirty = false;
 	return S_OK;
 #else
@@ -814,6 +935,13 @@ HRESULT STDMETHODCALLTYPE FoggedObjectClass::Load(IStream * stream)
 			}
 		}
 		Records.Set_Active(count);
+#if defined(YR_X64_DX11)
+		YR::Display::FrozenTurret turret;
+		if (RTTI == RTTI_BUILDING && CanDraw && FAILED(result = turret.Load(stream))) {
+			Records.Clear();
+			return result;
+		}
+#endif
 
 		// The swizzler retains slot addresses until the whole scenario is loaded.
 		result = Swizzler.Swizzle(static_cast<void **>(static_cast<void *>(&House)));
@@ -829,7 +957,8 @@ HRESULT STDMETHODCALLTYPE FoggedObjectClass::Load(IStream * stream)
 		// Wait until the object type pointers have been swizzled.
 		restoreFogCoverage = true;
 #if defined(YR_X64_DX11)
-		if (RTTI == RTTI_BUILDING && CanDraw) frozenCasters.emplace(Frozen_Key(*this), this);
+		if (RTTI == RTTI_BUILDING && CanDraw)
+			frozenCasters.emplace(Frozen_Key(*this), FrozenBuilding{this, std::move(turret)});
 #endif
 		return S_OK;
 	} catch (const std::bad_alloc &) {

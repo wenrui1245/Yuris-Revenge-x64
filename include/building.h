@@ -28,6 +28,9 @@ class ConvertClass;
 template<class T>
 class DynamicVectorClass;
 class FoggedObjectClass;
+#if defined(YR_X64_DX11)
+namespace YR::Display { struct FrozenTurret; }
+#endif
 
 class BuildingClass : public TechnoClass
 {
@@ -294,6 +297,10 @@ class BuildingClass : public TechnoClass
 		void Begin_Mode(BStateType bstate);
 		virtual void Update_Buildables(void);
 		virtual void Draw_Extras(Point2D &point, Rect &rect);
+#if defined(YR_X64_DX11)
+		void Draw_Voxel_Turret(Point2D xy, const Rect& rect, unsigned short tint, YR::Display::FrozenTurret* capture);
+#endif
+		unsigned short Extras_Tint() const;
 		virtual DirType Aim_Direction(AbstractClass * target) const;
 		void AfterDestruction(void);
 		void Make_Fogged(DynamicVectorClass<FoggedObjectClass *> * fogged_objects = NULL, CellClass * cellptr = NULL, bool fade = false);

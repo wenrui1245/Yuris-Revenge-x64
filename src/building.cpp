@@ -90,6 +90,9 @@
 #include "fastmath.h"
 #include "factory.h"
 #include "fog.h"
+#if defined(YR_X64_DX11)
+#include "game/frozen_turret.h"
+#endif
 #include "globals.h"
 #include "goptions.h"
 #include "house.h"
@@ -1867,34 +1870,8 @@ void BuildingClass::Draw_It(Point2D const &drawpoint, Rect const &cliprect) cons
 
 #include "voxfacing.h"
 
-// FUNCTION: GAMEMD 0x0043DA80
-void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
+unsigned short BuildingClass::Extras_Tint() const
 {
-	Cell cell = PositionCell;
-
-	// Draw a vehicle exiting through the factory door opening.
-	if (Mission == MISSION_UNLOAD
-		&& (Door.Is_Door_Opening() || Door.Is_Door_Open()
-			|| Door.Is_Door_Closed() || Door.Is_Door_Closing())
-		&& IsTethered) {
-
-		for (int index = 0; index < RadioLinkCount(); index++) {
-			TechnoClass * techno = FUN_0065AD40(index);
-			if (techno != NULL && !techno->IsInLimbo
-				&& techno->RTTI != RTTI_BUILDING) {
-				Coord coord = techno->Destination_Coord();
-				coord.Z = techno->PositionCoord.Z;
-				if (!MainWindow || Debug_Map || !Scen->Special.IsFogOfWar
-					|| (!Map.Is_Fogged(techno->PositionCoord)
-						&& !Map.Is_Fogged(coord))) {
-					Point2D point;
-					TacticalMap->Coord_To_Pixel(techno->Render_Coord(), point);
-					techno->Draw_It(point, rect);
-				}
-			}
-		}
-	}
-
 	WORD tint = 0;
 	if (Airstrike != NULL) {
 		BYTE red = Rule->ColorAdd[Rule->LaserTargetColor].Get_Red();
@@ -1923,6 +1900,38 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 		}
 	}
 	if (Map[Center_Coord().As_Cell()].Is_Shrouded()) tint = 0;
+	return tint;
+}
+
+// FUNCTION: GAMEMD 0x0043DA80
+void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
+{
+	Cell cell = PositionCell;
+
+	// Draw a vehicle exiting through the factory door opening.
+	if (Mission == MISSION_UNLOAD
+		&& (Door.Is_Door_Opening() || Door.Is_Door_Open()
+			|| Door.Is_Door_Closed() || Door.Is_Door_Closing())
+		&& IsTethered) {
+
+		for (int index = 0; index < RadioLinkCount(); index++) {
+			TechnoClass * techno = FUN_0065AD40(index);
+			if (techno != NULL && !techno->IsInLimbo
+				&& techno->RTTI != RTTI_BUILDING) {
+				Coord coord = techno->Destination_Coord();
+				coord.Z = techno->PositionCoord.Z;
+				if (!MainWindow || Debug_Map || !Scen->Special.IsFogOfWar
+					|| (!Map.Is_Fogged(techno->PositionCoord)
+						&& !Map.Is_Fogged(coord))) {
+					Point2D point;
+					TacticalMap->Coord_To_Pixel(techno->Render_Coord(), point);
+					techno->Draw_It(point, rect);
+				}
+			}
+		}
+	}
+
+	const WORD tint = Extras_Tint();
 
 	// Draw the factory door animation.
 	if (Mission == MISSION_UNLOAD && Class->DoorAnim != NULL) {
@@ -1961,6 +1970,22 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 		}
 	}
 
+#if defined(YR_X64_DX11)
+	Draw_Voxel_Turret(xy, rect, tint, nullptr);
+}
+
+// Freeze only the turret pass. Drawing all extras here would run factory,
+// door and animation side effects and would miss off-camera buildings.
+void BuildingClass::Draw_Voxel_Turret(Point2D xy, const Rect& rect, unsigned short tint, YR::Display::FrozenTurret* capture)
+{
+	if (!Class->IsTurretAnimAVoxel && !Class->IsBarrelAnimAVoxel) return;
+	const Cell cell = PositionCell;
+	const auto Draw_Voxel = [&](const VoxelDataStruct& data, int frame, int key, VoxelIndexClass* index,
+		const Rect& clip, Point2D point, const Matrix3D& matrix, int light, unsigned short color, ShapeFlags_Type flags) {
+		if (capture) capture->Capture(*this, data, frame, point, matrix, light, color);
+		else this->Draw_Voxel(data, frame, key, index, clip, point, matrix, light, color, flags);
+	};
+#endif
 	if (Class->IsTurretAnimAVoxel) {
 		bool construction = false;
 		if ((CurrentMission == MISSION_CONSTRUCTION
@@ -1986,11 +2011,11 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 			}
 			int turret_frame = 0;
 			int barrel_frame = 0;
-			if (Class->AuxVoxel.MotLib != NULL) {
+			if (Class->AuxVoxel.MotLib != NULL && Class->AuxVoxel.MotLib->Get_Frame_Count()) {
 				turret_frame =
 					TurretAnimFrame % Class->AuxVoxel.MotLib->Get_Frame_Count();
 			}
-			if (Class->AuxVoxel2.MotLib != NULL) {
+			if (Class->AuxVoxel2.MotLib != NULL && Class->AuxVoxel2.MotLib->Get_Frame_Count()) {
 				barrel_frame =
 					TurretAnimFrame % Class->AuxVoxel2.MotLib->Get_Frame_Count();
 			}
@@ -2088,6 +2113,9 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 				% (FACING_COUNT * 4);
 			bool in_front = (dir <= 16);
 			AnimClass * anim = Anims[BANIM_TURRET];
+#if defined(YR_X64_DX11)
+			if (capture) anim = nullptr; // The SHP turret is already in Records.
+#endif
 
 			if (in_front) {
 				if (anim != NULL) {

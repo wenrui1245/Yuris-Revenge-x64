@@ -12,7 +12,8 @@ namespace SaveFormat {
 // Respawn bars retain their original per-slot duration through a save.
 // Hidden deliveries retain their per-group order across saves.
 // AI placement-first orders retain their unbilled search start or accepted target.
-inline constexpr int Version = 55;
+// Visible fogged buildings carry frozen indexed turret and barrel images.
+inline constexpr int Version = 56;
 // Deconstruction phases 3 and 4 carry a settled invoice through a save.
 // Signed map variables, including the campaign restart checkpoint.
 // Scripted packing phases and timed team orders require the new map service set.

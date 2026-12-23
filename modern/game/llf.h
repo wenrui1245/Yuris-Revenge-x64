@@ -67,10 +67,10 @@ int Read(AresCSF::Table& table, std::string_view input, int number, Report repor
                 continue;
             }
             auto label = line.substr(0, split);
-            if (label.empty() || label.size() > 31 || label.find_first_not_of(" \t") == View::npos ||
+            if (label.empty() || label.size() > AresCSF::MaxLabelBytes || label.find_first_not_of(" \t") == View::npos ||
                 label.find('\0') != View::npos ||
                 !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, label.data(), int(label.size()), nullptr, 0)) {
-                report(row, {}, "invalid label (expected 1-31 UTF-8 bytes)");
+                report(row, {}, "invalid label (expected 1-255 UTF-8 bytes)");
                 continue;
             }
             key = label;

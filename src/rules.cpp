@@ -8,6 +8,7 @@
 #include "rules.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ore.h"
+#include "game/debug_log.h"
 #include "game/common_config.h"
 #include "game/common_rule_config.h"
 #include "game/extensions/loose_asset_index.h"
@@ -3817,6 +3818,7 @@ bool RulesClass::Objects(CCINIClass & ini)
 			extern void __cdecl Fatal(char const *, ...);
 			char message[256];
 			snprintf(message, sizeof(message), "Invalid rubble chain, foundation or occupancy for [%s]", BuildingTypes[bindex]->Name());
+			YR::DebugLog::Write("rules: %s",message);
 			Fatal(message);
 		}
 #endif

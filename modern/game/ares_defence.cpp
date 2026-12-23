@@ -238,6 +238,17 @@ bool HitOccupant(BulletClass &bullet, BuildingClass &target, int damage, TechnoC
     return true;
 }
 
+// A captured tech structure can reset to a damaged neutral copy of
+// itself. The replacement has positive health and a new lifetime, so
+// this is a terminal edge for validation, not an immediate second death.
+static bool NeutralReset(const BuildingTypeClass &type)
+{
+    const auto &rule = type.Fort.Destroyed;
+    return !rule.Remove && rule.Type == type.HeapID && (rule.Owner == 1 || rule.Owner == 3) &&
+        rule.Strength != 0 && type.MaxStrength > 0 && rule.Health(type.MaxStrength) < type.MaxStrength &&
+        type.IsCaptureable && !type.CanBeOccupied && type.MaxPassengers <= 0 && !type.Fort.Intact.Enabled();
+}
+
 // Called after all type sections and art foundations have been read.
 // Walk only configured destruction links. A longer chain must be cyclic.
 bool ValidRubble(BuildingTypeClass const &type)
@@ -251,8 +262,9 @@ bool ValidRubble(BuildingTypeClass const &type)
         if (rule.Remove || rule.Type < 0) return true;
         if (!left || rule.Type >= BuildingTypes.Count()) return false;
         current = BuildingTypes[rule.Type];
-        if (!type.Same_Foundation(*current) || current->CanBeOccupied ||
-            current->MaxPassengers > 0 || current->IsCaptureable) return false;
+        if (!type.Same_Foundation(*current) || current->CanBeOccupied || current->MaxPassengers > 0) return false;
+        if (current->IsCaptureable)
+            return (rule.Owner == 1 || rule.Owner == 3) && NeutralReset(*current);
     }
 }
 
@@ -278,7 +290,7 @@ bool Replace(BuildingClass &b, bool repair)
     if (!rule.Remove) {
         if (rule.Type >= BuildingTypes.Count()) return false;
         auto type = BuildingTypes[rule.Type];
-        if (!type->Same_Foundation(*b.Class) || type == b.Class) return false;
+        if (!type->Same_Foundation(*b.Class) || (type == b.Class && (repair || !NeutralReset(*type)))) return false;
         next = new BuildingClass(type, RubbleOwner(b.House, rule.Owner));
         if (!next) return false;
         next->Strength = next->EstimatedHealth = rule.Health(type->MaxStrength);

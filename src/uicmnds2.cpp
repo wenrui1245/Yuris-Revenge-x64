@@ -134,7 +134,7 @@ void Load_LLF_Tables(AresCSF::Table &table)
 		int warnings = 0;
 		auto report = [&](int line, std::string_view label, const char *reason) {
 			if (++warnings > 100) return;
-			char message[256];
+			char message[AresCSF::MaxLabelBytes + 256];
 			sprintf_s(message, "%s(%d) [%.*s] %s\n", name, line, int(label.size()),
 				label.empty() ? "" : label.data(), reason);
 			if (log) fputs(message, log.get());

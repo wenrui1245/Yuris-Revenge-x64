@@ -237,4 +237,38 @@ static void InterfaceChecks()
     Check(corrupt && DeleteFileA(filename) && rejected,
         "invalid scanline run rejected after theater reset");
     AresUI::ResetAssets();
+
+    // Three planes, each padded to 62 bytes. The first run crosses from R
+    // into G, while the final run must stop exactly at the scanline boundary.
+    std::snprintf(unit.pcx, sizeof unit.pcx, "yr-rgb-%lu.PCX", GetCurrentProcessId());
+    unit.veteran[0] = 0;
+    auto writeRGB = [&](unsigned char blueRun) {
+        unsigned char data[128 + 48 * 6]{};
+        data[0] = 10; data[1] = 5; data[2] = 1; data[3] = 8;
+        data[8] = 59; data[10] = 47; data[65] = 3; data[66] = 62;
+        for (int y = 0; y < 48; ++y) {
+            auto row = data + 128 + 6 * y;
+            row[0] = 0xff; row[1] = 240;
+            row[2] = 0xfd; row[3] = 48;
+            row[4] = blueRun; row[5] = static_cast<unsigned char>(16 + y);
+        }
+        HANDLE file = CreateFileA(unit.pcx, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return false;
+        DWORD written = 0;
+        bool ok = WriteFile(file, data, sizeof data, &written, nullptr) && written == sizeof data;
+        CloseHandle(file);
+        return ok;
+    };
+    const bool rgbCreated = writeRGB(0xfe);
+    auto rgb = rgbCreated ? unit.Image(false) : nullptr;
+    Check(rgb && rgb == unit.Image(true) &&
+        rgb->Get_Pixel(Point2D(0, 0)) == DSurface::Build_Hicolor_Pixel(240, 240, 16) &&
+        rgb->Get_Pixel(Point2D(59, 47)) == DSurface::Build_Hicolor_Pixel(240, 48, 63),
+        "24-bit PCX cameo decodes padded RGB planes and supports veteran fallback");
+    Check(rgbCreated && DeleteFileA(unit.pcx), "release RGB cameo source");
+    AresUI::ResetAssets();
+    const bool rgbCorrupt = writeRGB(0xff);
+    const bool rgbRejected = rgbCorrupt && !unit.Image(false);
+    Check(rgbCorrupt && DeleteFileA(unit.pcx) && rgbRejected, "reject RGB PCX run across rows");
+    AresUI::ResetAssets();
 }

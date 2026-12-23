@@ -62,6 +62,25 @@ static void DefenceChecks(RulesClass &rules)
     Check(ValidRubble(pad) && ruin.Fort.Intact.Health(120) == 90, "explicit removal breaks chain and percent health scales");
     ruin.IsCaptureable = true;
     Check(!ValidRubble(pad), "capturable rubble rejected");
+    {
+        const auto previous = pad.Fort.Destroyed;
+        auto settings = ruin.Fort;
+        ruin.MaxStrength = 1000;
+        ruin.Fort.Intact.Type = -1;
+        ruin.Fort.Destroyed = {ruin.HeapID,-1,3,-20,false};
+        pad.Fort.Destroyed.Owner = 3;
+        Check(ValidRubble(ruin) && ValidRubble(pad) && ruin.Fort.Destroyed.Health(1000)==200,
+            "neutral tech building resets and oil derrick variant are terminal replacements");
+        ruin.Fort.Destroyed.Owner = 1;
+        Check(ValidRubble(ruin), "civilian tech building reset");
+        ruin.MaxPassengers = 1;
+        Check(!ValidRubble(ruin), "occupied tech building reset rejected");
+        ruin.MaxPassengers = 0;
+        ruin.Fort.Destroyed.Owner = 0;
+        Check(!ValidRubble(ruin), "ordinary self cycle remains invalid");
+        ruin.Fort = settings;
+        pad.Fort.Destroyed = previous;
+    }
     ini.Put_String(round.Name(), "SubjectToBuildings", "yes");
     ini.Put_String(round.Name(), "SubjectToTrenches", "no");
     ini.Put_Int(round.Name(), "SolidLevel", 2);

@@ -28,7 +28,10 @@ static void CheckLLF(const std::vector<unsigned char>& base, const std::vector<u
         "dUP: last\n"
         "Dup: corrupt\n"
         "  \xc0\x80\n"
-        "12345678901234567890123456789012: no\n"
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx: no\n"
         "Nul: left\0right\n"
         "Next: good";
     const int applied = YR::LLF::Read(strings, {input, sizeof(input)-1}, 0, report);

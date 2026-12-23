@@ -171,7 +171,7 @@ Tip:Example: First line
 - The engine loads all CSFs first, then `stringtable00.llf` through `stringtable99.llf` in ascending order. Gaps are allowed. Loose files take precedence over MIX entries of the same filename. Later tables override earlier labels, so even LLF 00 overrides CSF 99.
 - Two leading spaces start a new line in the current value. Additional indentation is preserved. `>-` is optional and clears the value if used alone without continuations. Empty lines are ignored. Use a line containing two spaces to insert a blank line.
 - A `#` at the start of a line or after a space begins a comment. Write `\#` there for a literal hash. `[color=#FFAA00]` needs no escaping.
-- CSF limits apply to keys (31 bytes, ASCII case-insensitive) and the combined table (20,000 values). UTF-8 values need suitable font coverage. Keep format placeholders such as `%s` and `%d` intact.
+- CSF limits apply to keys (255 bytes, ASCII case-insensitive) and the combined table (20,000 values). UTF-8 values need suitable font coverage. Keep format placeholders such as `%s` and `%d` intact.
 - Duplicate labels in one file generate warnings. The last valid value wins. Invalid UTF-8 in a value or continuation discards that record and preserves any earlier value. When LLF files are present, `YR-LLF.log` in the game directory lists record counts and the first 100 warnings per file with line numbers.
 
 ## Smooth text on x64
@@ -253,7 +253,7 @@ Info:Power: [pcx=power.pcx,16] Power [gradient=#8EEDFF,#3080FF]+200[/gradient]
 Info:Rank: [shp=rank.shp,1,cameo.pal,18] [b]Promoted[/b]
 ```
 
-Use filenames from the game directory or a loaded MIX. Both 8-bit indexed PCX and TS/RA2 SHP use palette index 0 for transparency. SHP arguments are filename, zero-based frame, palette and height. The defaults are frame 0 and `cameo.pal`. Use `unit~~~.pal` for the current theater.
+Use filenames from the game directory or a loaded MIX. Rich text icons use palette index 0 for transparency in 8-bit indexed PCX and TS/RA2 SHP. For 24-bit RGB PCX icons, black is transparent after conversion to game color depth. SHP arguments are filename, zero-based frame, palette and height. The defaults are frame 0 and `cameo.pal`. Use `unit~~~.pal` for the current theater.
 
 Source canvases can be up to 512×512. Display height defaults to 16 pixels and accepts 4 to 64. Width scales proportionally up to 128 pixels. Icons wrap, clip and reveal as a single character. Missing resources and unavailable frames take no space. Gradients advance per non-space letter and retain their positions across line breaks and partial reveals. Icons keep their own colors.
 

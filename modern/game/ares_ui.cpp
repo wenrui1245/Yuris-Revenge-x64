@@ -286,7 +286,7 @@ ConvertClass* Palette(const char* name, ConvertClass* fallback)
 	return it->second.drawer ? it->second.drawer.get() : fallback;
 }
 
-// These little indexed UI images can be shared by multiple menus. Own their
+// These UI images can be shared by multiple menus. Own their
 // pixels independently of the menu cache, which deletes entries on replacement.
 // Decode once, stopping at scanline boundaries including odd-width PCX padding.
 static std::unique_ptr<Surface> ReadPicture(const char* name, bool icon = false, bool page = false)
@@ -298,49 +298,60 @@ static std::unique_ptr<Surface> ReadPicture(const char* name, bool icon = false,
 	if (!file.Is_Available() || !file.Open(FileClass::READ)) return {};
 	const int size = file.Size();
 	PCX_HEADER hdr{};
-	constexpr int trailer = 1 + 256 * 3;
-	if (size <= int(sizeof hdr) + trailer || size > (page ? 129 : 1) * 1024 * 1024 ||
+	if (size <= int(sizeof hdr) || size > (page ? 129 : 2) * 1024 * 1024 ||
 		file.Read(&hdr, sizeof hdr) != sizeof hdr || hdr.id != 10 || hdr.version != 5 ||
-		hdr.encoding != 1 || hdr.pixelsize != 8 || hdr.color_planes != 1) return {};
+		hdr.encoding != 1 || hdr.pixelsize != 8 || (hdr.color_planes != 1 && hdr.color_planes != 3)) return {};
+	const bool planar = hdr.color_planes == 3;
+	const int trailer = planar ? 0 : 1 + 256 * 3;
 	const int width = hdr.width - hdr.x + 1, height = hdr.height - hdr.y + 1;
 	// Bound transient pages separately from the theater cache. Individual
 	// HUD consumers check their own artwork dimensions before drawing.
 	const int edge = page ? 8192 : 512;
 	if (width < 1 || width > edge || height < 1 || height > edge ||
 		hdr.byte_per_line < width || hdr.byte_per_line > (page ? 8192 : 1024)) return {};
-	// A run cannot cover more than 63 indexed pixels or straddle two rows.
-	const auto payload = size - int(sizeof hdr) - trailer;
-	if (payload < height * ((hdr.byte_per_line + 62) / 63) ||
-		payload > height * int(hdr.byte_per_line) * 2) return {};
+	// RLE runs can cross the padded R/G/B plane boundaries within a row.
+	const int stride = hdr.byte_per_line;
+	const int lineBytes = stride * hdr.color_planes;
+	const int payload = size - int(sizeof hdr) - trailer;
+	if (payload < height * ((lineBytes + 62) / 63) || payload > height * lineBytes * 2) return {};
 	std::vector<unsigned char> bytes(size - sizeof hdr);
 	if (file.Read(bytes.data(), int(bytes.size())) != int(bytes.size())) return {};
 	const auto end = bytes.size() - trailer;
-	if (bytes[end] != 12) return {};
 	unsigned short colors[256];
-	for (int i = 0; i < 256; ++i) {
-		const auto rgb = bytes.data() + end + 1 + 3*i;
-		colors[i] = static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(rgb[0], rgb[1], rgb[2]));
-		if (icon) colors[i] = i ? (colors[i] ? colors[i] : 1) : 0;
+	if (!planar) {
+		if (bytes[end] != 12) return {};
+		for (int i = 0; i < 256; ++i) {
+			const auto rgb = bytes.data() + end + 1 + 3*i;
+			colors[i] = static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(rgb[0], rgb[1], rgb[2]));
+			if (icon) colors[i] = i ? (colors[i] ? colors[i] : 1) : 0;
+		}
 	}
 	auto image = std::make_unique<BSurface>(width, height, 2);
+	std::vector<unsigned char> line(planar ? lineBytes : 0);
 	size_t pos = 0;
 	for (int y = 0; y < height; ++y) {
 		auto row = static_cast<unsigned short*>(image->Lock(Point2D(0, y)));
 		if (!row) return {};
 		int x = 0;
-		while (x < hdr.byte_per_line && pos < end) {
+		while (x < lineBytes && pos < end) {
 			unsigned char pixel = bytes[pos++];
 			int count = 1;
 			if ((pixel & 0xc0) == 0xc0) {
 				count = pixel & 63;
-				if (!count || count > hdr.byte_per_line - x || pos == end) break;
+				if (!count || count > lineBytes - x || pos == end) break;
 				pixel = bytes[pos++];
 			}
-			if (x < width) std::fill_n(row + x, (std::min)(count, width - x), colors[pixel]);
+			if (planar) std::fill_n(line.data() + x, count, pixel);
+			else if (x < width) std::fill_n(row + x, (std::min)(count, width - x), colors[pixel]);
 			x += count;
 		}
+		if (planar && x == lineBytes) {
+			for (int i = 0; i < width; ++i)
+				row[i] = static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(
+					line[i], line[stride + i], line[2 * stride + i]));
+		}
 		image->Unlock();
-		if (x != hdr.byte_per_line) return {};
+		if (x != lineBytes) return {};
 	}
 	return image;
 }

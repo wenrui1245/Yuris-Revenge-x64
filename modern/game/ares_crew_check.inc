@@ -33,6 +33,23 @@ static void CrewStrings()
     auto base = make(CSF_US, "Name:Base", L"  Old    value  ", "voice");
     auto replacement = make(CSF_US, "NAME:BASE", L"New");
     CheckLLF(base, replacement);
+    {
+        AresCSF::Table extended;
+        const std::string prefix(31, 'x');
+        const std::string first = prefix+"First", second = prefix+"Second";
+        const std::string longest(AresCSF::MaxLabelBytes, 'Z'), oversized = longest+"x";
+        Check(extended.Merge(make(CSF_US, first.c_str(), L"1"), true) &&
+            extended.Merge(make(CSF_US, second.c_str(), L"2"), false) &&
+            extended.Merge(make(CSF_US, longest.c_str(), L"3"), false) &&
+            !extended.Merge(make(CSF_US, oversized.c_str(), L"4"), false) &&
+            extended.Count()==3 && extended.Longest==AresCSF::MaxLabelBytes &&
+            !extended.Find(prefix) && !extended.Find(oversized) &&
+            extended.Find(longest) && extended.Find(longest)->Text==L"3" &&
+            YR::LLF::Read(extended, prefix+"FIRST: changed", 1, [](int,std::string_view,const char*){})==1 &&
+            extended.Find(first) && extended.Find(first)->Text==L"changed" &&
+            extended.Find(second) && extended.Find(second)->Text==L"2" && extended.Count()==3,
+            "Long CSF keys retain distinct suffixes and accept case-insensitive LLF overrides");
+    }
     auto neutral = make(-1, "Name:Second", L"\u4e2d\u6587");
     auto foreign = make(CSF_GERMAN, "Name:Base", L"Falsch");
     auto broken = replacement;

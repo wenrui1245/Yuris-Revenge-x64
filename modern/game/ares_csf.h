@@ -26,24 +26,26 @@ struct Entry {
     std::shared_ptr<const std::wstring> styled;
 };
 
+// The legacy CSFLabel buffer is not part of the x64 table. Keep full
+// labels on insertion and use a folded view for allocation-free lookups.
+inline constexpr int MaxLabelBytes = 255;
 struct Key {
-    char Data[32]{};
-    explicit Key(std::string_view label) {
-        for (size_t i = 0; i < label.size() && i < 31; ++i) {
+    char data[MaxLabelBytes];
+    std::string_view Fold(std::string_view label) noexcept {
+        if (label.size() > sizeof(data)) return {};
+        for (size_t i = 0; i < label.size(); ++i) {
             const char c = label[i];
-            Data[i] = c >= 'A' && c <= 'Z' ? char(c + ('a' - 'A')) : c;
+            data[i] = c >= 'A' && c <= 'Z' ? char(c + ('a' - 'A')) : c;
         }
+        return {data, label.size()};
     }
-    bool operator==(const Key &other) const { return !std::memcmp(Data, other.Data, sizeof(Data)); }
 };
-struct Hash {
-    size_t operator()(const Key &key) const noexcept {
-        return std::hash<std::string_view>{}({key.Data, sizeof(key.Data)});
-    }
+struct Hash : std::hash<std::string_view> {
+    using is_transparent = void;
 };
 
 class Table {
-    using Index = std::unordered_map<Key, Entry, Hash>;
+    using Index = std::unordered_map<std::string, Entry, Hash, std::equal_to<>>;
     Index Entries;
 
     static void Decode(std::wstring &text) {
@@ -71,8 +73,8 @@ public:
 
     int Count() const { return int(Entries.size()); }
     Entry *Find(std::string_view label) {
-        if (label.size() > 31) return nullptr;
-        auto found = Entries.find(Key(label));
+        Key scratch;
+        auto found = Entries.find(scratch.Fold(label));
         return found == Entries.end() ? nullptr : &found->second;
     }
 
@@ -81,11 +83,13 @@ public:
     // Called only after the complete UTF-8 record (including continuations)
     // has been validated. Discard stale STRW data and any compiled font runs.
     OverlayResult Overlay(std::string_view label, std::wstring text, int number) {
-        const Key key(label);
+        Key scratch;
+        const auto key = scratch.Fold(label);
+        if (key.empty()) return OverlayResult::Full;
         auto existing = Entries.find(key);
         if (existing == Entries.end()) {
             if (Values >= Limit) return OverlayResult::Full;
-            existing = Entries.try_emplace(key).first;
+            existing = Entries.try_emplace(std::string(key)).first;
         }
         auto& item = existing->second;
         const bool duplicate = item.llfSource == number + 1;
@@ -93,7 +97,7 @@ public:
         if (int(label.size()) > Longest) Longest = int(label.size());
         item = Entry{std::move(text), {}, 1};
         item.llfSource = static_cast<unsigned char>(number + 1);
-        if (key == Key("TXT_RELEASE_NOTE")) HasReleaseNote = !item.Text.empty();
+        if (key == std::string_view("txt_release_note")) HasReleaseNote = !item.Text.empty();
         return duplicate ? OverlayResult::Duplicate : OverlayResult::Applied;
     }
 
@@ -120,10 +124,13 @@ public:
         int seen = 0, longest = base ? 0 : Longest, values = base ? 0 : Values;
         for (int i = 0; i < header.NumLabels; ++i) {
             int id, count, length;
-            char name[32]{};
+            Key scratch;
             if (!read(&id, 4) || id != CSF_LABEL_SIGNATURE || !read(&count, 4) ||
                 count < 0 || count > header.NumValues - seen || !read(&length, 4) ||
-                length < 1 || length > 31 || !read(name, length) || std::memchr(name, 0, length)) return false;
+                length < 1 || length > MaxLabelBytes || size_t(length) > bytes.size() ||
+                std::memchr(bytes.data(), 0, length)) return false;
+            const auto key = scratch.Fold({reinterpret_cast<const char*>(bytes.data()), size_t(length)});
+            bytes = bytes.subspan(length);
             if (!count) continue;
             if (length > longest) longest = length;
             Entry item;
@@ -141,11 +148,10 @@ public:
                     if (!read(j ? nullptr : item.Extra.data(), length)) return false;
                 }
             }
-            const Key key(name);
             // A localized loose patch may cover only a few labels of the
             // client archive. Never replace even an intentionally empty label.
             if (missingOnly && Entries.contains(key)) continue;
-            auto [slot, fresh] = pending.try_emplace(key);
+            auto [slot, fresh] = pending.try_emplace(std::string(key));
             if (!fresh) values -= slot->second.Count;
             else if (!base) {
                 auto old = Entries.find(key);
@@ -160,7 +166,7 @@ public:
             HasReleaseNote = false;
             Language = language;
         } else {
-            if (auto note = pending.find(Key("TXT_RELEASE_NOTE")); note != pending.end())
+            if (auto note = pending.find(std::string_view("txt_release_note")); note != pending.end())
                 HasReleaseNote = !note->second.Text.empty();
             for (auto &pair : pending) Entries.insert_or_assign(pair.first, std::move(pair.second));
         }

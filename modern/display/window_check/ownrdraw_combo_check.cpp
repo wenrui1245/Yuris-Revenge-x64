@@ -123,11 +123,11 @@ void Closed(HWND combo, HWND drop, HWND scrollbar)
     Require(SendMessage(combo, CB_GETDROPPEDSTATE, 0, 0) == FALSE, "report custom closed state");
 }
 
-void Check_Combo(HWND parent, int id, int width, int y, int count)
+HWND Make_Combo(HWND parent, int id, int width, int y, int height, DWORD extraStyle)
 {
     HWND combo = CreateWindowExA(0, "COMBOBOX", "", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST
-        | CBS_HASSTRINGS | CBS_OWNERDRAWFIXED | WS_VSCROLL,
-        100, y, width, 240, parent, reinterpret_cast<HMENU>(INT_PTR(id)), ProgramInstance, nullptr);
+        | CBS_HASSTRINGS | CBS_OWNERDRAWFIXED | extraStyle,
+        100, y, width, height, parent, reinterpret_cast<HMENU>(INT_PTR(id)), ProgramInstance, nullptr);
     Require(combo != nullptr, "create combo");
     OwnerDraw::SetUserData2(combo, 0);
     auto native = reinterpret_cast<WNDPROC>(SetWindowLongPtr(combo, GWLP_WNDPROC,
@@ -136,6 +136,55 @@ void Check_Combo(HWND parent, int id, int width, int y, int count)
     WNDPROC handler = OwnerDraw::ComboBoxHandler;
     OwnerDraw::SubclassProcs.add(combo, handler);
     SendMessage(combo, OD_SUBCLASSED, 0, 0);
+    return combo;
+}
+
+void Check_AI_Slots(HWND parent)
+{
+    // Desktop coordinates can exceed the entire logical 800x600 lobby.
+    // A dropdown anchored at y=80 used to get just 30 pixels at this offset.
+    const int levels[] = {-1, 2, 1, 0};
+    const wchar_t* labels[] = {L"None", L"Easy", L"Medium", L"Hard"};
+    for (int offset : {490, 760, -160}) {
+        Require(SetWindowPos(parent, nullptr, 137, offset, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE),
+            "move hidden skirmish window");
+        int y = 80;
+        for (int id : {1291, 1294, 1302, 1306, 1307, 1308, 1309}) {
+            const bool nearBottom = offset == 760 && id == 1309;
+            HWND combo = Make_Combo(parent, id, 154, nearBottom ? 550 : y, 120, 0);
+            for (int i = 0; i < 4; ++i) {
+                Require(SendMessage(combo, 0x4c2, 0, reinterpret_cast<LPARAM>(labels[i])) == i, "add AI option");
+                SendMessage(combo, CB_SETITEMDATA, i, levels[i]);
+            }
+            SendMessage(combo, CB_SETCURSEL, 0, 0);
+            const int row = int(SendMessage(combo, CB_GETITEMHEIGHT, 0, 0));
+            for (int i : {1, 2, 3, 0}) {
+                HWND drop = Open_Drop(combo);
+                RECT popup{};
+                GetClientRect(drop, &popup);
+                Require(row > 0 && popup.bottom == 4 * row, "all four AI choices must be visible");
+                RECT field{};
+                GetWindowRect(combo, &field);
+                GetWindowRect(drop, &popup);
+                Require(popup.left == field.left && (nearBottom ? popup.bottom == field.top - 1 :
+                    popup.top == field.bottom + 1), "anchor popup to the side with room");
+                const auto point = MAKELPARAM(1, i * row + row / 2);
+                SendMessage(drop, WM_MOUSEMOVE, 0, point);
+                SendMessage(drop, WM_LBUTTONDOWN, MK_LBUTTON, point);
+                Commands(parent);
+                Require(SendMessage(combo, CB_GETCURSEL, 0, 0) == i &&
+                    SendMessage(combo, CB_GETITEMDATA, i, 0) == levels[i], "select the requested AI level");
+            }
+            DestroyWindow(combo);
+            y += 26;
+        }
+    }
+    SetWindowPos(parent, nullptr, 137, 91, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void Check_Combo(HWND parent, int id, int width, int y, int count)
+{
+    HWND combo = Make_Combo(parent, id, width, y, 240, WS_VSCROLL);
     for (int i = 0; i < count; ++i) {
         Require(SendMessage(combo, 0x4c2, 0, reinterpret_cast<LPARAM>(L"Choice")) == i, "populate combo");
         SendMessage(combo, CB_SETITEMDATA, i, (1ll << 40) + i);
@@ -388,6 +437,7 @@ void Check()
             Check_Combo(parent, id, width, y, 16);
         }
     }
+    Check_AI_Slots(parent);
     Check_Reading_Controls(parent);
     const int previous = FUN_0060D320(parent);
     FUN_0060D2C0(parent, IDD_OPT_CTRL_MP);
@@ -415,8 +465,8 @@ int main()
         std::fprintf(stderr, "FAIL %s\n", error.what());
         return 1;
     }
-    std::puts("PASS co-op briefing scroll and DX11 bounds, multiplayer save button drawing and help, briefing and hotkey scrolling, five skirmish columns, text/arrow toggles, open state, selection, scrolling, outside clicks, "
+    std::puts("PASS co-op briefing scroll and DX11 bounds, multiplayer save button drawing and help, briefing and hotkey scrolling, seven AI slots at three desktop offsets, five skirmish columns, text/arrow toggles, open state, selection, scrolling, outside clicks, "
         "disabled controls, screen-switch capture loss, replacement capture, scrollbar handoff, cancellation, "
-        "creation failure/retry and popup/owner destruction through the real modal dispatcher (20 hidden Win32 controls), "
+        "creation failure/retry and popup/owner destruction through the real modal dispatcher (hidden Win32 controls), "
         "and first-frame publication before the nested map-selection wait");
 }

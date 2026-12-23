@@ -8397,6 +8397,37 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 			break;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// CB_GETDROPPEDCONTROLRECT is in desktop coordinates. Only its
+		// height is meaningful here. Position and clip the child popup
+		// entirely in the parent client area, even on a second monitor.
+		const HWND parent = GetParent(window);
+		RECT area{}, native{};
+		const int itemHeight = int(SendMessage(window, CB_GETITEMHEIGHT, 0, 0));
+		const int count = int(SendMessage(window, CB_GETCOUNT, 0, 0));
+		if (itemHeight <= 0 || count <= 0 || !GetClientRect(parent, &area) ||
+			!SendMessage(window, CB_GETDROPPEDCONTROLRECT, 0, (LPARAM)&native)) {
+			result = FALSE;
+			break;
+		}
+		POINT anchor{};
+		MapWindowPoints(window, parent, &anchor, 1);
+		const int below = anchor.y + client_rect.bottom + 1;
+		const int downRows = (area.bottom - below) / itemHeight;
+		const int upRows = (anchor.y - 1) / itemHeight;
+		const int limit = data->ComboBoxMaxVisibleDropItems > 0 ? data->ComboBoxMaxVisibleDropItems :
+			(std::max)(1, int(native.bottom - native.top) / itemHeight);
+		const int requested = (std::min)(count, limit);
+		const bool above = downRows < requested && upRows > downRows;
+		const int rows = (std::min)(requested, above ? upRows : downRows);
+		if (rows <= 0) {
+			result = FALSE;
+			break;
+		}
+		const int height = rows * itemHeight;
+		const int x = anchor.x;
+		const int top = above ? anchor.y - 1 - height : below;
+#else
 		RECT parent_rect;
 		Get_Display_Rect(GetParent(window), &parent_rect);
 
@@ -8437,15 +8468,18 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 
 		int x = combo_display.left - parent_display.left;
 		int y = combo_display.top - parent_display.top;
+		const int top = client_rect.bottom + y + 1;
+		height -= height % item_height;
+#endif
 		HWND dropdown_window = CreateWindowEx(
 			0,
 			"ComboDropWin",
 			NULL,
 			WS_CHILD,
 			x,
-			client_rect.bottom + y + 1,
+			top,
 			client_rect.right,
-			height - height % item_height,
+			height,
 			GetParent(window),
 			NULL,
 			ProgramInstance,

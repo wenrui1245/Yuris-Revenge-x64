@@ -651,9 +651,16 @@ bool Check_Ramp_Shadow(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
         std::array<unsigned, 5> header{1, 1, 60, 30, 20};
         IsoTileRecord record{};
         std::array<unsigned char, TerrainDiamondBytes> indices{}, z{};
+        std::array<unsigned char, 60*30> extra{}, extraZ{};
     } tile;
     tile.record.IsHasZData = true;
     tile.record.ZDataOffset = sizeof(tile.record) + TerrainDiamondBytes;
+    tile.record.ExtraOffset = tile.record.ZDataOffset + TerrainDiamondBytes;
+    tile.record.ExtraZOffset = tile.record.ExtraOffset + int(tile.extra.size());
+    tile.record.ExtraWidth = 60;
+    tile.record.ExtraHeight = 30;
+    tile.record.ExtraY = -8;
+    tile.record.IsHasExtraData = true;
     tile.indices.fill(1);
     IsometricTileTypeClass ground(ISOTILE_CLEAR, 0, 0, "RAMP");
     ground.ImageData = IsoTileSet::From_File_Data(&tile, sizeof(tile));
@@ -672,27 +679,47 @@ bool Check_Ramp_Shadow(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
     cell.ITType = static_cast<IsometricTileType>(IsometricTileTypes.ID(&ground));
     cell.SubTile = 0;
     cell.Height = 0;
-    Map.PlayRect = Rect(0, 0, 1, 10);
+    const Cell adjacent(id.X-1,id.Y);
+    auto& other = Map.Array[adjacent.X + adjacent.Y * MAP_CELL_H];
+    auto* savedOther = other;
+    CellClass flat;
+    flat.Set_CellID(adjacent);
+    flat.IsMapped = true;
+    flat.Height = flat.Ramp = 0;
+    other = &flat;
+    Map.PlayRect = Rect(0, 0, 2, 10);
     sunLight.shadows = true;
-    const auto check = [&](int ramp, int hour, int cx, bool useDepth = true) {
+    const auto check = [&](int ramp, int hour, int cx, bool useDepth = true, bool crossing = false) {
         // Without the TMP bytes the legacy ground test must reject the
         // exact same uphill samples. Keep the receiver Z buffer unchanged.
         tile.record.IsHasZData = useDepth;
         cell.Ramp = ramp;
         unit.Locomotion->Force_New_Slope(ramp);
-        unit.PositionCoord = Coord(position.X, position.Y, Map.Get_Height_GL(position));
+        unit.PositionCoord = crossing ? Coord(position.X-256,position.Y,0)
+            : Coord(position.X, position.Y, Map.Get_Height_GL(position));
         const int groundZ = Tactical::Z_Lepton_To_Pixel(unit.Get_Height());
         TacticalMap->TacPixelX = 30 * (id.X - id.Y) - cx;
         TacticalMap->TacPixelY = 15 * (id.X + id.Y) - 26;
         const auto diamond = Prepare_Terrain_Diamond(cx - 30, 26, {0, 0, Width, Height});
+        tile.record.IsHasExtraData = crossing;
         std::array<int, Width * Height> rise{};
         for (int y = 0; y < diamond.bounds.height; ++y) {
             const auto& row = diamond.rows[y];
             for (unsigned i = 0; i < row.pixelCount; ++i) {
                 const int x = diamond.bounds.x + row.firstColumn + i;
-                const unsigned z = (x + y) % 5;
+                const unsigned z = crossing ? 30 : (x + y) % 5;
                 tile.z[row.sourceOffset + i] = static_cast<unsigned char>(z);
                 rise[(26 + y)*Width + x] = 30 - y - int(z) - groundZ;
+            }
+        }
+        if (crossing) {
+            // The hull still has the previous ramp pose while its center is
+            // on flat ground. Only the extra plane protrudes above ground.
+            tile.extra.fill(1);
+            tile.extraZ.fill(8);
+            for (int y=18;y<48;++y) for (int x=cx-30;x<cx+30;++x) {
+                if (x==cx-10) tile.extra[(y-18)*60+x-cx+30]=0;
+                if (x>=0 && x<Width) rise[y*Width+x]=48-y;
             }
         }
         sunLight.SetTime(hour*60);
@@ -710,7 +737,7 @@ bool Check_Ramp_Shadow(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
             if (!Read(*LogicalSurface, blank)) return false;
             batch.frameActive = true;
             SpriteBatchScope sprites(LogicalSurface);
-            unit.Unit_Draw_Voxel({cx,40}, Area, 1200, 0, unit.Class);
+            unit.Unit_Draw_Voxel(crossing ? Point2D(cx-30,25) : Point2D(cx,40), Area, 1200, 0, unit.Class);
             return batch.pending.size() == (opacity ? 2u : 1u);
         };
         for (auto* pixels : {&bare, &expected}) {
@@ -723,17 +750,20 @@ bool Check_Ramp_Shadow(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
         unsigned exposed = 0;
         for (int i=0; i<Width*Height; ++i) {
             if (bare[i] == expected[i]) continue;
-            if (i%Width == cx+15 || (bare[i]>>16) != (expected[i]>>16) ||
+            if (i%Width == cx+15 || (crossing && i%Width==cx-10 && rise[i]>=4) || (bare[i]>>16) != (expected[i]>>16) ||
                 (bare[i]&65535) != Background) return false;
             if (rise[i] >= 4) ++exposed;
         }
-        std::printf("VXL ramp %d, %02d:00, TMP depth %d: %u exposed uphill pixels\n", ramp, hour, int(useDepth), exposed);
+        std::printf("VXL ramp %d, %02d:00, TMP depth %d, crossing %d: %u exposed uphill pixels\n",
+            ramp, hour, int(useDepth), int(crossing), exposed);
         if ((exposed != 0) != useDepth || !draw(0.45f)) return false;
         // A later query must not overwrite the pending draw's depth bytes.
         Ramp_Receiver(Area, 0);
         return Check_Submission(device,context,raster,blank,expected,2);
     };
-    const bool ok = check(1,6,48,false) && check(1,6,48) && check(3,18,48) && check(1,6,10);
+    const bool ok = check(1,6,48,false) && check(1,6,48) && check(3,18,48) && check(1,6,10)
+        && check(1,6,48,false,true) && check(1,6,48,true,true);
+    other = savedOther;
     unit.Locomotion->Force_New_Slope(0);
     unit.PositionCoord = position;
     entry = previous;

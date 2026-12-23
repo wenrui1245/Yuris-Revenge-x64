@@ -2905,6 +2905,9 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 
 #if defined(YR_X64_DX11)
 	const int poseKey=key;
+	// The drive locomotor blends its previous and current slope across
+	// cell boundaries. Inspect the hull before turret/barrel transforms.
+	const bool tiltedHull=main_matrix[2].X!=0 || main_matrix[2].Y!=0;
 #endif
 	if (key != -1) {
 		key = (key << 5) | (frame & 0x1f);
@@ -3182,7 +3185,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			int adjust=-4-TacticalMap->Z_Lepton_To_Pixel(Get_Height());
 			const int altitude=jumpjet ? Jumpjet_Shadow_Point(*this,cast,adjust) : 0;
 			if (ready) sunDrawn=Queue_Sun_Shadow(shade,*old_surface,xcliprect,cast,adjust,altitude,
-				!jumpjet && !IsOnBridge && Map[Get_Coord()].Ramp);
+				!jumpjet && !IsOnBridge && (tiltedHull || Map[Get_Coord()].Ramp));
 		}
 	}
 	// A clipped body has no scene command. Keep its input alive through the

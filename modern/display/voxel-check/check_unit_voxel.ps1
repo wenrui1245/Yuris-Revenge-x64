@@ -45,7 +45,9 @@ $inputs = foreach ($object in $objects) {
 $dependencies = Get-X64RegressionDependencies $build
 $exe = Join-Path $output 'unit_voxel_check.exe'
 $response = Join-Path $output 'link.rsp'
-$arguments = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO', ('/OUT:"' + $exe + '"')) +
+# The nested vehicle and replay fixtures exceed the default 1 MiB stack.
+# Reserve space in this diagnostic executable only.
+$arguments = @('/NOLOGO', '/MACHINE:X64', '/STACK:8388608', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO', ('/OUT:"' + $exe + '"')) +
     @($sources | ForEach-Object { '"' + (Join-Path $output ([IO.Path]::GetFileNameWithoutExtension($_) + '.obj')) + '"' }) +
     $inputs + @('"' + "$build/Release/yr_modern_core.lib" + '"') + $dependencies.Libraries
 [IO.File]::WriteAllLines($response, $arguments, [Text.Encoding]::Unicode)

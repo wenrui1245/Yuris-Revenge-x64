@@ -1282,6 +1282,33 @@ static void Receive_On_Prop(const TerrainClass& prop,const TerrainRect& area,int
 	}
 }
 
+// The uphill portion can sit outside the 60x30 diamond (e.g. SLOPE03).
+// Match Draw_Tile's extra-plane coverage, but never lift transparent holes.
+// From_File_Data checked both plane lengths. Clip file offsets in wide math.
+static void Receive_On_Ramp_Extra(const IsoTileRecord& rec,const TerrainRect& area,
+	int x,int y,int base,std::vector<unsigned char>& lift,bool& active)
+{
+	const auto left=int64_t(x)+rec.ExtraX-rec.X-area.x;
+	const auto top=int64_t(y)+rec.ExtraY-rec.Y-area.y;
+	if (left>=area.width || top>=area.height || left+rec.ExtraWidth<=0 || top+rec.ExtraHeight<=0) return;
+	const int first=int((std::max)(int64_t(0),left));
+	const int last=int((std::min)(int64_t(area.width),left+rec.ExtraWidth));
+	const int end=int((std::min)(int64_t(area.height),top+rec.ExtraHeight));
+	const auto* pixels=reinterpret_cast<const unsigned char*>(&rec)+rec.ExtraOffset;
+	const auto* depth=reinterpret_cast<const unsigned char*>(&rec)+rec.ExtraZOffset;
+	for (int row=int((std::max)(int64_t(0),top));row<end;++row) {
+		auto src=size_t((row-top)*rec.ExtraWidth+first-left);
+		for (int col=first;col<last;++col,++src) {
+			if (!pixels[src]) continue;
+			const int delta=base-area.y-row-depth[src];
+			if (delta<=0 || delta>32) continue;
+			if (!active) { lift.assign(area.width*area.height,0); active=true; }
+			auto& out=lift[row*area.width+col];
+			if (delta>out) out=static_cast<unsigned char>(delta);
+		}
+	}
+}
+
 static const unsigned char* Receiver_Lift(int width,int height,int left,int top,int ground,
 	bool props,const TerrainClass* caster)
 {
@@ -1291,7 +1318,7 @@ static const unsigned char* Receiver_Lift(int width,int height,int left,int top,
 	// Inverse isometric grid, 30 px per difference and 15 per sum. Probe
 	// just the overlapping diamonds up to two levels uphill. No map scan,
 	// terrain readback or per-instance invalidation cache. Flat tiles need
-	// no depth plane. A ramp contributes at most its 900 clipped TMP bytes.
+	// no depth plane. Read only the clipped diamond and uphill extension.
 	const int first=(left-30)/30, last=(left+width+30)/30;
 	const int end=(top+height+ground+60)/15;
 	for (int sum=(top+ground-29)/15;sum<=end;++sum) {
@@ -1305,13 +1332,16 @@ static const unsigned char* Receiver_Lift(int width,int height,int left,int top,
 			}
 			if (!tile.Ramp || unsigned(tile.ITType)>=unsigned(IsometricTileTypes.Count())) continue;
 			const int x=30*diff-30, y=15*(sum-tile.Height);
-			if (y>=top+height || y+29<=top || tile.Height*15>ground+30) continue;
+			if (y>=top+height+30 || y+29<=top || tile.Height*15>ground+30) continue;
 			const auto* type=IsometricTileTypes[tile.ITType];
 			// Only already rendered tiles can occlude the caster. Never load TMPs here.
 			const auto* set=type ? static_cast<const IsoTileSet*>(type->ImageData) : nullptr;
 			if (!set || set->Pixel_Width()!=60 || set->Pixel_Height()!=30) continue;
 			const auto* rec=set->Fetch_Record_Pointer_Unsafe(tile.SubTile);
 			if (!rec || !rec->IsHasZData) continue;
+			if (rec->IsHasExtraData)
+				Receive_On_Ramp_Extra(*rec,area,x,y,15*sum+30-ground,lift,active);
+			if (y>=top+height) continue;
 			const auto* depth=reinterpret_cast<const unsigned char*>(rec)+rec->ZDataOffset;
 			const auto diamond=Prepare_Terrain_Diamond(x,y,area);
 			for (int row=0;row<diamond.bounds.height;++row) {

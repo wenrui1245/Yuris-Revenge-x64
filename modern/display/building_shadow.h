@@ -383,6 +383,7 @@ struct BuildingProjection {
         if (left < -range || right>range) return false;
         // Sample the roof line while computing the footprint. Coverage alone
         // does not imply usable depth: a broad roof may decode as floor.
+        const int foundation=depth.FoundationOffset();
         int tall=0, flat=0;
         for (int u=left; u<right; ++u) {
             const int g=std::clamp(u,1-2*body.half,2*body.half-1);
@@ -395,7 +396,7 @@ struct BuildingProjection {
                 const int z=depth.Height(u,body.tops[c]);
                 if (z>=0) {
                     ++tall;
-                    if (z<3) ++flat;
+                    if (z<foundation+3) ++flat;
                 }
             }
         }
@@ -429,6 +430,7 @@ struct BuildingProjection {
                         add(depth.Height(u,row+1));
                         if (count) z=(sum+count/2)/count;
                     }
+                    if (z>=0) z=(std::max)(0,z-foundation);
                     if (z<0 || weakRoof || depthWeight<256) {
                         // Reserve a third of apparent height for ground depth.
                         // Apply the same lower bound across an unreliable roof

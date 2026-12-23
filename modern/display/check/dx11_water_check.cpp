@@ -101,6 +101,31 @@ int main(int argc, char** argv)
     CHECK(mask.x==intact.x && mask.y==intact.y && mask.width==intact.width && mask.mask==intact.mask);
     heights[1]=1; // A measured ground sample stays on the ground.
     CHECK(mask.Project(raw,480,{},roof) && mask.mask!=intact.mask);
+    // A raised datum must not turn a broad concrete apron into a caster.
+    // Include missing samples and test the same art throughout construction.
+    {
+        std::array<unsigned char,64*64> base{}, raised{};
+        for (int row=0;row<64;++row) for (int col=0;col<64;++col) {
+            const int at=row*64+col;
+            if ((row<36 && (col<14 || col>50)) || at%47==0) continue;
+            base[at]=static_cast<unsigned char>(1+(row<36 ? 36-row : col%2));
+            raised[at]=base[at]+86;
+        }
+        BuildingSilhouette yard;
+        CHECK(yard.Read(64,64,-32,-32,2,2,base,false));
+        const BuildingDepth normal{-32,-32,64,64,base.data()}, high{-32,-32,64,64,raised.data()};
+        CHECK(normal.FoundationOffset()==0 && high.FoundationOffset()==86);
+        BuildingProjection a,b;
+        for (int time:{360,720,960,1080}) for (int frame:{1,4}) {
+            CHECK(a.ProjectBuildup(yard,time,normal,frame,5) && b.ProjectBuildup(yard,time,high,frame,5));
+            CHECK(a.x==b.x && a.y==b.y && a.width==b.width && a.height==b.height && a.mask==b.mask);
+        }
+        raised.fill(87);
+        CHECK(high.FoundationOffset()==0); // A level roof has no evidence of a raised base.
+        raised[32*64+32]=130;
+        raised[48*64+16]=1;
+        CHECK(high.FoundationOffset()==0); // A genuine ground sample vetoes the correction.
+    }
     // Two identical walls at different heights. The far penumbra
     // reaches three pixels past the edge, but the core stays opaque.
     mask.width=40;

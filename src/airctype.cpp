@@ -75,7 +75,7 @@ AircraftTypeClass::AircraftTypeClass(char const * ininame) :
 	IsAirportBound(false),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ReloadRate(-1.0),
-	CarryallSizeLimit(-1), CrashSpin(true), SmokeChanceRed(10), SmokeChanceDead(80), SmokeAnim(nullptr),
+	CarryallSizeLimit(-1), CarryallAllowed(-1), CrashSpin(true), SmokeChanceRed(10), SmokeChanceDead(80), SmokeAnim(nullptr),
 	CustomMissile(false), AircraftAnimsRead(false), Missile{},
 	MissileWarhead(nullptr), MissileEliteWarhead(nullptr), MissileWeapon(nullptr), MissileEliteWeapon(nullptr),
 	MissileTakeOffAnim(nullptr), MissileTrailerAnim(nullptr), MissileTrailerSeparation(3),
@@ -190,6 +190,10 @@ bool AircraftTypeClass::Read_INI(CCINIClass & ini)
 #endif
 		IsFighter = ini.Get_Bool(Name(), "Fighter", IsFighter);
 		IsCarryall = ini.Get_Bool(Name(), "Carryall", IsCarryall);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (ini.Is_Present(Name(), "Carryall.Allowed"))
+			CarryallAllowed = ini.Get_Bool(Name(), "Carryall.Allowed", true) != 0;
+#endif
 		IsRotorEquipped = ArtINI.Get_Bool(Graphic_Name(), "Rotors", IsRotorEquipped);
 		IsRotorCustom = ArtINI.Get_Bool(Graphic_Name(), "CustomRotor", IsRotorCustom);
 		Trailer = TGet_Class(ArtINI, Graphic_Name(), "Trailer", Trailer);
@@ -294,7 +298,7 @@ void AircraftTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsAirportBound);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(ReloadRate);
-	crc(CarryallSizeLimit); crc(Crashable); crc(CrashSpin);
+	crc(CarryallSizeLimit); crc(CarryallAllowed); crc(Crashable); crc(CrashSpin);
 	crc(SmokeChanceRed); crc(SmokeChanceDead);
 	if (SmokeAnim) crc(SmokeAnim->Name());
 	crc(CustomMissile); crc(MissileTrailerSeparation);

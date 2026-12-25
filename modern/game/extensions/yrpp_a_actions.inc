@@ -250,10 +250,13 @@ int32_t __cdecl Transport(uint64_t token,const YR_TransportRequestV1* req) {
         unit->BoardingRider=req->member.id;
         return 1;
     case YR_CARGO_LIFT:
-        if (req->member.kind!=YR_TECHNO_UNIT || !unit->Locomotion || unit->BoardingRider>=0 ||
-            unit->LiftRequest>=0 || !static_cast<UnitClass*>(r)->Locomotion ||
-            !unit->Can_Lift_Unit(*static_cast<UnitClass*>(r)) || !N::Orders::CanOrder(*unit) ||
-            !N::Orders::Accepts(*unit,MISSION_MOVE)) return YR_SIM_REJECTED;
+        if ((req->member.kind!=YR_TECHNO_UNIT && req->member.kind!=YR_TECHNO_AIRCRAFT) || !unit ||
+            !unit->Locomotion || unit->BoardingRider>=0 || unit->LiftRequest>=0 ||
+            !static_cast<FootClass*>(r)->Locomotion ||
+            (req->member.kind==YR_TECHNO_UNIT ?
+                !unit->Can_Lift_Unit(*static_cast<UnitClass*>(r)) :
+                !unit->Can_Lift_Unit(*static_cast<AircraftClass*>(r))) ||
+            !N::Orders::CanOrder(*unit) || !N::Orders::Accepts(*unit,MISSION_MOVE)) return YR_SIM_REJECTED;
         unit->QueueMission(MISSION_MOVE,false);
         if (Actor(&req->carrier)!=h || Actor(&req->member)!=r) return YR_SIM_EXPIRED;
         if (unit->MissionQueue!=MISSION_MOVE && unit->CurrentMission!=MISSION_MOVE) return YR_SIM_REJECTED;

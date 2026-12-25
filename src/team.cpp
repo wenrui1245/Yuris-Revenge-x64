@@ -645,12 +645,15 @@ void TeamClass::AI(void)
 					if (carrier->LiftedUnit>=0) return Result::Done;
 					if (carrier->LiftRequest>=0 || carrier->BoardingRider>=0) return Result::Pending;
 					if (carrier->IsDeactivated()) return Result::Done;
-					auto* rider=static_cast<UnitClass*>(First<ObjectClass>(GameExtensions::Hull::At(at,false,true),
+					auto* rider=static_cast<FootClass*>(First<ObjectClass>(GameExtensions::Hull::At(at,false,true),
 						Map[at].Cell_Occupier(false),[&](ObjectClass* object) {
-							if (object==carrier || object->Fetch_RTTI()!=RTTI_UNIT) return false;
-							auto* candidate=static_cast<UnitClass*>(object);
-							return candidate->Locomotion && candidate->House && candidate->Class &&
-								!candidate->DestructionSettled && carrier->Can_Lift_Unit(*candidate);
+							if (object==carrier || (object->Fetch_RTTI()!=RTTI_UNIT && object->Fetch_RTTI()!=RTTI_AIRCRAFT)) return false;
+							auto* candidate=static_cast<FootClass*>(object);
+							if (!candidate->Locomotion || !candidate->House || !candidate->Techno_Type_Class() ||
+								candidate->DestructionSettled) return false;
+							if (candidate->Fetch_RTTI()==RTTI_UNIT)
+								return carrier->Can_Lift_Unit(*static_cast<UnitClass*>(candidate));
+							return carrier->Can_Lift_Unit(*static_cast<AircraftClass*>(candidate));
 						}));
 					if (!rider) return Result::Done;
 					const Identity owner(carrier),target(rider);

@@ -32,6 +32,9 @@ class AircraftTypeClass : public TechnoTypeClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		double ReloadRate;
 		int CarryallSizeLimit;
+		// Carryall.Allowed: -1 absent (Kaleidoscope sling default allows),
+		// 0 denied, 1 allowed. Native carryall keeps UnitTypeClass rules.
+		signed char CarryallAllowed;
 		bool CrashSpin;
 		int SmokeChanceRed, SmokeChanceDead;
 		AnimTypeClass *SmokeAnim;

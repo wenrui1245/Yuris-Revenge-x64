@@ -8,6 +8,7 @@
 
 class EBolt;
 class Surface;
+class AircraftClass;
 
 class UnitClass : public FootClass
 {
@@ -37,6 +38,7 @@ class UnitClass : public FootClass
 		void Update_Lift();
 		bool Drop_Lift();
 		bool Can_Lift_Unit(const UnitClass&) const;
+		bool Can_Lift_Unit(const AircraftClass&) const;
 		void Update_Dive();
 		void Plan_Deploy(Cell destination, unsigned duration, bool siteOnly=false);
 		void Check_Planned_Deploy();

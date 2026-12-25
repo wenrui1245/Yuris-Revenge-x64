@@ -1310,6 +1310,9 @@ ResultType AircraftClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 	switch (res) {
 		case RESULT_DESTROYED:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// A suspended aircraft payload detaches from its carrier before
+			// the crash path runs, like the vehicle payload does.
+			GameExtensions::Units::DetachDeadPayload(*this);
 			Spawn_Survivors(source, forced, no_crew ||
 			(GameExtensions::Modules::LossFor(Class,warhead).flags & YR_LOSS_NO_CREW), select);
 			if (!warhead || !warhead->SuppressUnitLost) Death_Announcement(NULL);

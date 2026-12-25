@@ -650,12 +650,13 @@ GameExtensions::Units::LiftState GameExtensions::Units::LiftRules(const UnitClas
 {
 	if (carrier.LiftedUnit<0 || !LiftRulesActive()) return {};
 	auto* obj=TargetTracker[carrier.LiftedUnit];
-	if (!obj || obj->Fetch_ID()!=carrier.LiftedUnit || obj->Fetch_RTTI()!=RTTI_UNIT) return {};
-	const auto* cargo=static_cast<const UnitClass*>(obj);
-	if (cargo->Transporter!=&carrier || !cargo->Class) return {};
+	if (!obj || obj->Fetch_ID()!=carrier.LiftedUnit ||
+		(obj->Fetch_RTTI()!=RTTI_UNIT && obj->Fetch_RTTI()!=RTTI_AIRCRAFT)) return {};
+	auto* cargo=static_cast<FootClass*>(obj);
+	if (cargo->Transporter!=&carrier || !cargo->Techno_Type_Class()) return {};
 	const auto* base=LiftTraits(carrier.Class->Name());
 	if (!base || !(base->flags&YR_LIFT_ENABLE)) return {};
-	const auto* own=LiftTraits(cargo->Class->Name());
+	const auto* own=LiftTraits(cargo->Techno_Type_Class()->Name());
 	const auto rate=own && own->lift_speed>=0. ? own->lift_speed : base->lift_speed;
 	const auto fire=own && own->lift_fire>=0 ? own->lift_fire : base->lift_fire;
 	return {fire!=0,rate>=0. && rate<=DBL_MAX ? rate : 1.};
@@ -665,18 +666,53 @@ static bool Can_Tote(UnitClass const& carrier, UnitClass const& unit)
 	if (&carrier==&unit || !carrier.House || !unit.House || !carrier.Class || !unit.Class ||
 		!carrier.Class->BalloonHover || !IsEqualCLSID(carrier.Class->Locomotor,CLSID_JumpjetLocomotion) ||
 		!carrier.IsActive || carrier.IsInLimbo || carrier.IsDeactivated() || carrier.LiftedUnit>=0) return false;
+	// Old Kaleidoscope CanLift: allowed unless Carryall.Allowed=no, one-way
+	// (carrier-side) ally, bridge-deck targets liftable, and rejects iron
+	// curtain, immobilized and locomotor-attacked targets. The native carryall
+	// (aircraft.cpp) keeps UnitTypeClass::Can_Be_Lifted's organic rules.
 	const auto* p=GameExtensions::Units::LiftTraits(carrier.Class->IniName);
 	if (!p || !(p->flags&YR_LIFT_ENABLE)) return false;
 	const auto* api=GameExtensions::Units::Policy();
-	return api && api->lift && api->lift(p,unit.Class->Size,unit.Class->Can_Be_Lifted(-1,unit.ParasiteEatingMe!=nullptr),
-		carrier.House->Is_Ally(&unit) && unit.House->Is_Ally(&carrier),carrier.LiftedUnit>=0,
+	return api && api->lift && api->lift(p,unit.Class->Size,
+		unit.Class->CarryallAllowed!=0 && !unit.ParasiteEatingMe,
+		carrier.House->Is_Ally(&unit),carrier.LiftedUnit>=0,
 		!unit.IsActive || unit.IsInLimbo || unit.Strength<=0 || unit.IsInTransport || unit.IsTethered ||
 		unit.IsSinking || unit.IsBeingWarpedOut() || unit.IsWarpingIn() || unit.HasAnyLink() ||
-		unit.Deploying || unit.Deployed || unit.Undeploying || unit.LiftedUnit>=0,
-		unit.In_Air() || unit.IsOnBridge);
+		unit.Deploying || unit.Deployed || unit.Undeploying || unit.LiftedUnit>=0 ||
+		unit.IsIronCurtained() || unit.IsImmobilized || unit.IsAttackedByLocomotor,
+		unit.In_Air() && !unit.IsOnBridge);
+}
+static bool Can_Tote(UnitClass const& carrier, AircraftClass const& unit)
+{
+	if (!carrier.House || !unit.House || !carrier.Class || !unit.Class ||
+		!carrier.Class->BalloonHover || !IsEqualCLSID(carrier.Class->Locomotor,CLSID_JumpjetLocomotion) ||
+		!carrier.IsActive || carrier.IsInLimbo || carrier.IsDeactivated() || carrier.LiftedUnit>=0) return false;
+	const auto* p=GameExtensions::Units::LiftTraits(carrier.Class->IniName);
+	if (!p || !(p->flags&YR_LIFT_ENABLE)) return false;
+	const auto* api=GameExtensions::Units::Policy();
+	// Landed aircraft sling as external payload (old Carryall.cpp accepted
+	// them alongside vehicles); flying aircraft stay ineligible. Dock links
+	// release with the limbo, so they do not block the grab.
+	return api && api->lift && api->lift(p,unit.Class->Size,
+		unit.Class->CarryallAllowed!=0 && !unit.ParasiteEatingMe,
+		carrier.House->Is_Ally(&unit),carrier.LiftedUnit>=0,
+		!unit.IsActive || unit.IsInLimbo || unit.Strength<=0 || unit.IsInTransport || unit.IsTethered ||
+		unit.IsSinking || unit.IsBeingWarpedOut() || unit.IsWarpingIn() ||
+		unit.IsIronCurtained() || unit.IsImmobilized || unit.IsAttackedByLocomotor,
+		unit.In_Air());
+}
+static bool Can_Tote(UnitClass const& carrier, FootClass const& unit)
+{
+	if (unit.Fetch_RTTI()==RTTI_UNIT) return Can_Tote(carrier,static_cast<UnitClass const&>(unit));
+	if (unit.Fetch_RTTI()==RTTI_AIRCRAFT) return Can_Tote(carrier,static_cast<AircraftClass const&>(unit));
+	return false;
 }
 
 bool UnitClass::Can_Lift_Unit(const UnitClass& unit) const
+{
+	return Can_Tote(*this,unit);
+}
+bool UnitClass::Can_Lift_Unit(const AircraftClass& unit) const
 {
 	return Can_Tote(*this,unit);
 }
@@ -693,8 +729,9 @@ bool UnitClass::LowerForCargo() const
 	if (LiftRequest>=0) {
 		auto* entry=TargetTracker.Find_Index(LiftRequest);
 		auto* target=entry ? entry->Data : nullptr;
-		if (!target || target->Fetch_RTTI()!=RTTI_UNIT || target->Fetch_ID()!=LiftRequest) return false;
-		const auto& unit=*static_cast<UnitClass*>(target);
+		if (!target || (target->Fetch_RTTI()!=RTTI_UNIT && target->Fetch_RTTI()!=RTTI_AIRCRAFT) ||
+			target->Fetch_ID()!=LiftRequest) return false;
+		auto& unit=*static_cast<FootClass*>(target);
 		const auto* goal=unit.Get_Cell_Ptr();
 		return goal && goal==Get_Cell_Ptr() && unit.Locomotion &&
 			!unit.Locomotion->Is_Moving() && Can_Tote(*this,unit);
@@ -716,15 +753,16 @@ void UnitClass::Update_Lift()
 	// target or either locomotor can disappear while approaching the cell.
 	auto* entry=LiftRequest>=0 ? TargetTracker.Find_Index(LiftRequest) : nullptr;
 	auto* obj=entry ? entry->Data : nullptr;
-	if (!obj || obj->Fetch_ID()!=LiftRequest || obj->Fetch_RTTI()!=RTTI_UNIT ||
-		!Locomotion || !static_cast<UnitClass*>(obj)->Locomotion ||
-		!Can_Tote(*this,*static_cast<UnitClass*>(obj)) ||
+	if (!obj || obj->Fetch_ID()!=LiftRequest ||
+		(obj->Fetch_RTTI()!=RTTI_UNIT && obj->Fetch_RTTI()!=RTTI_AIRCRAFT) ||
+		!Locomotion || !static_cast<FootClass*>(obj)->Locomotion ||
+		!Can_Tote(*this,*static_cast<FootClass*>(obj)) ||
 		(MissionQueue!=MISSION_NONE ? MissionQueue!=MISSION_MOVE :
 			CurrentMission!=MISSION_MOVE && CurrentMission!=MISSION_GUARD)) {
 		LiftRequest=-1;
 		return;
 	}
-	auto& unit=*static_cast<UnitClass*>(obj);
+	auto& unit=*static_cast<FootClass*>(obj);
 	auto* goal=unit.Get_Cell_Ptr();
 	if (!goal) { LiftRequest=-1; return; }
 	if (Get_Cell_Ptr()!=goal) {
@@ -734,7 +772,10 @@ void UnitClass::Update_Lift()
 		}
 		return;
 	}
-	if (unit.Locomotion->Is_Moving() || Locomotion->Is_Moving_Now() || HeightAGL>16) return;
+	if (unit.Locomotion->Is_Moving() || Locomotion->Is_Moving_Now()) return;
+	// Bridge-deck targets are grabbed at deck height; the jumpjet flight
+	// level stays above the 16-lepton ground window there.
+	if (HeightAGL>16 && !unit.IsOnBridge) return;
 	LiftRequest=-1;
 	if (!YR::Game::PassengerLimbo::Enter(unit)) return;
 	unit.IsInTransport=true;
@@ -749,16 +790,18 @@ void UnitClass::Update_Lift()
 bool UnitClass::Drop_Lift()
 {
 	auto* entry=LiftedUnit>=0 ? TargetTracker.Find_Index(LiftedUnit) : nullptr;
-	auto* unit=entry && entry->Data && entry->Data->Fetch_RTTI()==RTTI_UNIT ?
-		static_cast<UnitClass*>(entry->Data) : nullptr;
+	auto* unit=entry && entry->Data && (entry->Data->Fetch_RTTI()==RTTI_UNIT || entry->Data->Fetch_RTTI()==RTTI_AIRCRAFT) ?
+		static_cast<FootClass*>(entry->Data) : nullptr;
 	if (!unit || unit->Fetch_ID()!=LiftedUnit || unit->Transporter!=this) {
 		LiftedUnit=-1;
 		GameExtensions::Units::ForgetPayloadIndex(Fetch_ID());
 		return false;
 	}
 	auto* tile=Get_Cell_Ptr();
-	// Use the same transactional splice for sling and seat unloading.
-	return tile && Cargo.TryUnload(*this,*unit,*tile,false);
+	// Use the same transactional splice for sling and seat unloading. A cell
+	// spanned by a bridge drops the payload onto the deck (old
+	// GetCoordsWithBridge landing), anything else onto the ground.
+	return tile && Cargo.TryUnload(*this,*unit,*tile,tile->IsUnderBridge);
 }
 
 void UnitClass::Update_Dive()
@@ -4253,20 +4296,29 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 
 		if (LiftedUnit>=0 && !disguise && CurrentTube==TUBE_NONE) {
 			auto* record=TargetTracker.Find_Index(LiftedUnit);
-			auto* cargo=record && record->Data && record->Data->Fetch_RTTI()==RTTI_UNIT ?
-				static_cast<UnitClass*>(record->Data) : nullptr;
-			if (cargo && cargo->Transporter==this && cargo->Fetch_ID()==LiftedUnit && cargo->Class &&
+			auto* cargo=record && record->Data &&
+				(record->Data->Fetch_RTTI()==RTTI_UNIT || record->Data->Fetch_RTTI()==RTTI_AIRCRAFT) ?
+				static_cast<FootClass*>(record->Data) : nullptr;
+			if (cargo && cargo->Transporter==this && cargo->Fetch_ID()==LiftedUnit && cargo->Techno_Type_Class() &&
 				cargo->Locomotion && GameExtensions::LiftRulesActive()) {
 				const auto pos=GameExtensions::Units::SlingPosition(*this);
 				Point2D a,b;
 				TacticalMap->Coord_To_Pixel(PositionCoord,a);
 				TacticalMap->Coord_To_Pixel(pos,b);
 				const auto hook=adjusted_point+(b-a);
+				if (cargo->Fetch_RTTI()==RTTI_AIRCRAFT) {
+					// A suspended aircraft draws itself at the hook, like the
+					// native carryall draws its cargo.
+					static_cast<AircraftClass*>(cargo)->Draw_It(hook, cliprect);
+				}
 				// Render only the payload art. Draw_It would also register a
 				// second selectable object and issue independent HUD updates.
-				if (cargo->Class->IsVoxel) {
-					if (cargo->Class->Voxel.VoxLib) cargo->Unit_Draw_Voxel(hook,cliprect,brightness,0,cargo->Class);
-				} else cargo->Unit_Draw_Shape(hook,cliprect,brightness,0,cargo->Class);
+				else {
+					auto* ucargo=static_cast<UnitClass*>(cargo);
+					if (ucargo->Class->IsVoxel) {
+						if (ucargo->Class->Voxel.VoxLib) ucargo->Unit_Draw_Voxel(hook,cliprect,brightness,0,ucargo->Class);
+					} else ucargo->Unit_Draw_Shape(hook,cliprect,brightness,0,ucargo->Class);
+				}
 			}
 		}
 		if (CurrentTube == TUBE_NONE) {
@@ -5573,8 +5625,9 @@ ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_forc
 #endif
 	ActionType action = BASECLASS::What_Action(object, disallow_force);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if ((action==ACTION_SELECT || action==ACTION_NONE) && object && object->Fetch_RTTI()==RTTI_UNIT &&
-		Can_Tote(*this,*static_cast<UnitClass const*>(object))) return ACTION_TOTE;
+	if ((action==ACTION_SELECT || action==ACTION_NONE) && object &&
+		(object->Fetch_RTTI()==RTTI_UNIT || object->Fetch_RTTI()==RTTI_AIRCRAFT) &&
+		Can_Tote(*this,*static_cast<FootClass const*>(object))) return ACTION_TOTE;
 #endif
 	if (action == ACTION_TOGGLE_SELECT) {
 		return(ACTION_TOGGLE_SELECT);
@@ -6463,10 +6516,11 @@ void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 	}
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (target && target->Fetch_RTTI()==RTTI_UNIT && (CurrentMission==MISSION_MOVE || MissionQueue==MISSION_MOVE) &&
-		Can_Tote(*this,*static_cast<UnitClass*>(target))) {
+	if (target && (target->Fetch_RTTI()==RTTI_UNIT || target->Fetch_RTTI()==RTTI_AIRCRAFT) &&
+		(CurrentMission==MISSION_MOVE || MissionQueue==MISSION_MOVE) &&
+		Can_Tote(*this,*static_cast<FootClass*>(target))) {
 		LiftRequest=target->Fetch_ID();
-		target=static_cast<UnitClass*>(target)->Get_Cell_Ptr();
+		target=static_cast<FootClass*>(target)->Get_Cell_Ptr();
 	}
 	if (AutoDeployCell && !DeploySiteOnly && target && (!Is_Target_Cell(target) ||
 		As_Cell(target)->CellID.Y*MAP_CELL_W+As_Cell(target)->CellID.X+1 != AutoDeployCell)) AutoDeployCell=0;

@@ -175,7 +175,11 @@ bool CargoClass::TryUnload(FootClass& host,FootClass& rider,CellClass& cell,bool
     const bool lifted=sling && sling->LiftedUnit==rider.Fetch_ID();
     Coord pos=cell.Center_Coord();
     if (lifted) {
-        if (deck || cell.IsUnderBridge || cell.Cell_Building() || cell.Cell_Unit(false) ||
+        // A lifted payload lands on the deck when the cell spans a bridge
+        // (old Carryall.cpp GetCoordsWithBridge landing), otherwise on the
+        // ground. Dropping under a deck stays rejected.
+        if ((deck && !cell.IsUnderBridge) || (!deck && cell.IsUnderBridge) ||
+            cell.Cell_Building() || cell.Cell_Unit(deck) ||
             rider.Can_Enter_Cell(&cell,FACING_NONE,-1,nullptr,true)!=MOVE_OK) return false;
         pos=Coord(cell.CellID);
         pos.Z=Map.Get_Height_GL(pos);

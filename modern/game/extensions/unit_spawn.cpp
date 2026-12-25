@@ -1144,7 +1144,7 @@ SlingOptions Sling(const UnitClass& carrier)
 }
 static const SlingOptions* Suspended(const TechnoClass& unit)
 {
-	if (unit.Fetch_RTTI()!=RTTI_UNIT || !unit.Transporter ||
+	if ((unit.Fetch_RTTI()!=RTTI_UNIT && unit.Fetch_RTTI()!=RTTI_AIRCRAFT) || !unit.Transporter ||
 		unit.Transporter->Fetch_RTTI()!=RTTI_UNIT || !LiftRulesActive()) return nullptr;
 	const auto* host=static_cast<const UnitClass*>(static_cast<const TechnoClass*>(unit.Transporter));
 	if (!Transport::ExternalPayload(unit.Fetch_ID(),host->LiftedUnit,true,true,true)) return nullptr;
@@ -1192,7 +1192,7 @@ bool PayloadDamageImmune(const TechnoClass& unit,int damage)
 	const auto& host=*static_cast<const UnitClass*>(static_cast<const TechnoClass*>(unit.Transporter));
 	return Transport::PayloadDamageBlocked(damage,rule->shield,Sling(host).shield);
 }
-void DetachDeadPayload(UnitClass& unit)
+void DetachDeadPayload(FootClass& unit)
 {
 	if (!unit.Transporter || unit.Transporter->Fetch_RTTI()!=RTTI_UNIT) return;
 	auto& host=*static_cast<UnitClass*>(static_cast<TechnoClass*>(unit.Transporter));
@@ -1234,7 +1234,7 @@ const WeaponDataStruct* PayloadWeapon(const TechnoClass& unit)
 	const auto slot=slingWeapons.find(unit.TClass);
 	return slot==slingWeapons.end() ? nullptr : &slot->second;
 }
-void ArmPayload(UnitClass& carrier,UnitClass& payload)
+void ArmPayload(UnitClass& carrier,FootClass& payload)
 {
 	payload.Set_Coord(carrier.PositionCoord);
 	carrier.EnteredOpenTopped(&payload);
@@ -1245,8 +1245,9 @@ void UpdatePayload(UnitClass& carrier)
 	RefreshPayloadIndex(carrier);
 	auto* node=TargetTracker.Find_Index(carrier.LiftedUnit);
 	auto* obj=node ? node->Data : nullptr;
-	if (!obj || obj->Fetch_ID()!=carrier.LiftedUnit || obj->Fetch_RTTI()!=RTTI_UNIT) return;
-	auto& cargo=*static_cast<UnitClass*>(obj);
+	if (!obj || obj->Fetch_ID()!=carrier.LiftedUnit ||
+		(obj->Fetch_RTTI()!=RTTI_UNIT && obj->Fetch_RTTI()!=RTTI_AIRCRAFT)) return;
+	auto& cargo=*static_cast<FootClass*>(obj);
 	const auto* rule=Suspended(cargo);
 	if (!rule || cargo.Transporter!=&carrier) return;
 	// Restore only this payload after reference fixup; native logic owns firing and ROF.

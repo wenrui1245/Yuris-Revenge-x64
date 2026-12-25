@@ -8,6 +8,7 @@
 #include <vector>
 class Coord;
 class Cell;
+class FootClass;
 class TechnoClass;
 class UnitClass;
 struct WeaponDataStruct;
@@ -65,14 +66,14 @@ bool HasIndexedPayloads();
 void ForgetPayloadIndex(int carrier);
 void RebuildPayloadIndex();
 const std::vector<int>& PayloadBin(int bin);
-void ArmPayload(UnitClass& carrier,UnitClass& payload);
+void ArmPayload(UnitClass& carrier,FootClass& payload);
 void UpdatePayload(UnitClass& carrier);
 bool IsPayload(const TechnoClass&);
 bool UsesCabinRules(const TechnoClass&);
 bool PayloadFireAllowed(const TechnoClass&);
 bool PayloadSyncTarget(const TechnoClass&);
 bool PayloadDamageImmune(const TechnoClass&,int damage);
-void DetachDeadPayload(UnitClass&);
+void DetachDeadPayload(FootClass&);
 int PayloadSlot(const TechnoClass&);
 const WeaponDataStruct* PayloadWeapon(const TechnoClass&);
 LiftState LiftRules(const UnitClass& carrier);

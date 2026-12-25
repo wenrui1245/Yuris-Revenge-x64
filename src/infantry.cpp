@@ -1091,7 +1091,17 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 					return;
 				}
 				if (building->Tag) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					const YR::Common::Combat::Engine::Identity entrant(this),site(building);
+#endif
 					building->Tag->Spring(TEVENT_PLAYER_ENTERED, this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					// A map action can remove, transfer or fill the site.
+					if (!entrant.Matches(this) || !site.Matches(building) ||
+						!IsActive || IsInLimbo || Strength<=0 || !building->IsActive ||
+						building->IsInLimbo || building->Strength<=0 || NavCom!=building ||
+						!building->CanBeOccupiedBy(this)) return;
+#endif
 				}
 				FUN_00522910(building);
 				return;
@@ -3171,8 +3181,27 @@ not_engineer_building:
 	if (object->Fetch_RTTI() == RTTI_BUILDING && House->Is_Player_Control() && !object->IsBeingWarpedOut() && ((BuildingClass const *)object)->CanBeOccupiedBy((InfantryClass *)this) && !control) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (Class->Occupier && action==ACTION_ATTACK && !House->Is_Ally(object)) {
+			// PreferEnter changes hostile contests only. An empty civilian
+			// structure or one containing our own infantry still means enter.
+			const auto& site=*static_cast<const BuildingClass*>(object);
 			const auto* cfg=GameExtensions::Units::Roster();
-			if (cfg && cfg->admit(static_cast<const BuildingClass*>(object)->Class->Name(),0,1)) return action;
+			const auto* name=site.Class->Name();
+			if (cfg && !site.Class->Fort.Raidable && cfg->admit(name,0,1) && cfg->admit(name,0,0)) {
+				if (!site.Occupants.Count()) {
+					if (site.House && !site.House->Class->IsMultiplayPassive) return action;
+				} else {
+					// The attack-first exception depends on presence of our
+					// own and hostile members, not the building owner's flag.
+					bool hostile=false;
+					for (int i=0;i<site.Occupants.Count();++i) {
+						const auto* p=site.Occupants[i];
+						if (!p || !p->IsActive || p->Strength<=0 || !p->House) continue;
+						if (p->House==House) return ACTION_CAPTURE;
+						if (!p->House->Is_Ally(House) || !House->Is_Ally(p->House)) hostile=true;
+					}
+					if (hostile) return action;
+				}
+			}
 		}
 #endif
 		return(ACTION_CAPTURE);
@@ -5074,9 +5103,14 @@ void InfantryClass::FUN_00522910(BuildingClass * building)
 	if (Class->Occupier) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (SquadHead>=0 && !GameExtensions::Units::SquadFits(*this,*building,true)) return;
-		if (SquadHead>=0 && building->Occupants.Length()<building->Class->MaxNumberOccupants) {
+		// Allocate before Limbo even for a single infantryman. Growth
+		// failure after detach would leave him outside both the map and roster.
+		const int used=building->Occupants.Count(), limit=building->Class->MaxNumberOccupants;
+		if (used>=limit) return;
+		const int need=SquadHead>=0 ? limit : used+1;
+		if (building->Occupants.Length()<need) {
 			try {
-				if (!building->Occupants.Resize(building->Class->MaxNumberOccupants)) return;
+				if (!building->Occupants.Resize(need)) return;
 			} catch (const std::bad_alloc&) { return; }
 		}
 		if (!YR::Game::PassengerLimbo::Enter(*this)) return;

@@ -6,6 +6,35 @@
 #include "index.h"
 #include <set>
 namespace GameExtensions::Garrison {
+// Match GarrisonModel::RosterRelationship. The building owner suffices
+// for an empty site. A mixed roster has no single representative owner.
+// Only configured occupied sites need the seat check during hover/arrival.
+// There is no per-site alliance index and alliances can change in place.
+static bool AllowsOccupier(const BuildingClass& site,HouseClass* house)
+{
+    if (!site.House || !house || !site.House->Class) return false;
+    const bool campaign=Session.Type==GAME_NORMAL && house->Is_Player_Control() &&
+        site.House->Is_Player_Control();
+    const bool native=site.House==house || site.House->Class->IsMultiplayPassive || campaign;
+    if (native && !site.Occupants.Count()) return true;
+    const auto* rules=Units::Roster();
+    if (!rules) return native;
+    const auto allied=[&](HouseClass* other) { return other->Is_Ally(house) && house->Is_Ally(other); };
+    const auto* name=site.Class->Name();
+    const int count=site.Occupants.Count();
+    if (!count) return native || rules->admit(name,allied(site.House),0);
+    const bool allies=rules->admit(name,1,0)!=0;
+    const bool contest=rules->admit(name,0,0)!=0;
+    if (!allies && !contest) return native;
+    if (allies && contest) return true;
+    for (int i=0;i<count;++i) {
+        const auto* member=site.Occupants[i];
+        if (!member || !member->IsActive || member->Strength<=0 || !member->House ||
+            member->House==house || (campaign && member->House->Is_Player_Control())) continue;
+        if (!(allied(member->House) ? allies : contest)) return false;
+    }
+    return true;
+}
 bool Independent(const BuildingClass& site)
 {
     if (firing==&site) return true;

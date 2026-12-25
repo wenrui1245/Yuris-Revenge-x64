@@ -1585,6 +1585,28 @@ void Draw_Frozen_Shadow(const FoggedObjectClass& saved, Surface& surface, Point2
 		body,key,parts.data(),count);
 }
 
+// Reuse the decoded body only, never the projected shadow, bib or animation.
+// The opaque runs are sorted by scanline and then by increasing exclusive end.
+bool Hits_Garrison_Art(const BuildingClass& b, const Point2D& point)
+{
+	if (b.IsFogged || !b.IsDown || Uses_Buildup(b) || b.Class->IsVoxel ||
+		b.Class->IsInvisibleInGame || !b.Class->ImageData) return false;
+	Point2D origin;
+	TacticalMap->Coord_To_Pixel(b.Render_Coord(),origin);
+	const int x=point.X-origin.X, y=point.Y-origin.Y;
+	const auto* art=static_cast<const SHPStruct*>(static_cast<const void*>(b.Class->ImageData));
+	if (unsigned(x+art->Get_Width()/2)>=unsigned(art->Get_Width()) ||
+		unsigned(y+art->Get_Height()/2)>=unsigned(art->Get_Height())) return false;
+	const auto body=Shape_For(art,b.Shape_Number(),b.Class->Width(),b.Class->Height(false));
+	if (!body || unsigned(x-body->left)>=unsigned(body->width) ||
+		y<body->tops[x-body->left] || y>body->bottoms[x-body->left]) return false;
+	const auto& runs=body->runs;
+	const auto hit=std::lower_bound(runs.begin(),runs.end(),x+1,[y](const auto& run,int end) {
+		return run.y<y || (run.y==y && run.end<end);
+	});
+	return hit!=runs.end() && hit->y==y && hit->x<=x;
+}
+
 void Draw_Building_Shadow(const BuildingClass& b, Surface& surface)
 {
 	if (!NormalDrawer || b.IsFogged || b.IsInLimbo ||
@@ -13202,17 +13224,12 @@ bool BuildingClass::CanBeOccupiedBy(InfantryClass * infantry) const
 			const auto* first = YR::Common::Relations::Occupant(*this, 0);
 			if (!first || infantry->House != first->House) return false;
 		}
-		if (!Class->Fort.Raidable && House != infantry->House && !House->Class->IsMultiplayPassive &&
-			!(Session.Type == GAME_NORMAL && House->Is_Player_Control() && infantry->House->Is_Player_Control())) {
-			const auto* rules = GameExtensions::Units::Roster();
-			const bool allied = House->Is_Ally(infantry->House) && infantry->House->Is_Ally(House);
-			if (!rules || !rules->admit(Class->Name(),allied,0)) return false;
-		}
+		if (GetOccupantCount() >= Class->MaxNumberOccupants) return false;
+		if (!Class->Fort.Raidable && !GameExtensions::Garrison::AllowsOccupier(*this,infantry->House)) return false;
 #else
 		if (House != infantry->House && !House->Class->IsMultiplayPassive) return(false);
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (GetOccupantCount() >= Class->MaxNumberOccupants) return false;
 		if (Is_Red_HP() && Class->Level == -1) return(false);
 #else
 		if (GetOccupantCount() == Class->MaxNumberOccupants) return(false);

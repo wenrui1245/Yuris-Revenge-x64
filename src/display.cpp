@@ -166,6 +166,15 @@ void Select_Mobile_Type(ObjectClass* object, int range)
 	if (!Modern_Is_Unit_Object(object) || !TacticalMap) return;
 	const auto* type = object->Techno_Type_Class();
 	const Cell center = object->Center_Coord().As_Cell();
+	// Coord_To_Pixel tolerates a 360 x 180 margin for rendering. Multi-click
+	// without a cell range is confined to the visible tactical crop.
+	Rect visible(0,0,TacticalRect.Width,TacticalRect.Height);
+#if defined(YR_X64_DX11)
+	if (range<0) {
+		const auto crop=YR::Display::Battlefield_Visible_View();
+		visible=Rect(crop.x,crop.y,crop.width,crop.height);
+	}
+#endif
 	// Only on a multi-click. Visible selection groups are not an exact type
 	// match and would exclude off-screen units inside the configured bounds.
 	for (int i = 0; i < Technos.Count(); ++i) {
@@ -177,7 +186,7 @@ void Select_Mobile_Type(ObjectClass* object, int range)
 			if (std::abs(int(cell.X) - center.X) > range || std::abs(int(cell.Y) - center.Y) > range) continue;
 		} else {
 			Point2D pixel;
-			if (!TacticalMap->Coord_To_Pixel(t->Center_Coord(), pixel)) continue;
+			if (!TacticalMap->Coord_To_Pixel(t->Center_Coord(), pixel) || !visible.Is_Point_Within(pixel)) continue;
 		}
 		t->Select();
 	}

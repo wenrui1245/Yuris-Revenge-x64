@@ -91,6 +91,8 @@ namespace FPSCounter { extern unsigned CurrentFrameRate; }
 #include <unordered_map>
 #include "game/extensions/slot_runtime.h"
 #include "infantry.h"
+#include "infatype.h"
+#include "_keyboar.h"
 #include "unit.h"
 #include "unittype.h"
 #endif
@@ -490,8 +492,8 @@ static void Draw_Deploy_Cursor(Tactical& view,const ShapeSet* tiles)
 	else
 #endif
 	{
+		// Keep the same absolute render coordinates used by Resolve_Point.
 		if (!TacticalRect.Is_Point_Within(pixel)) return;
-		pixel=pixel-TacticalRect.TopLeft;
 	}
 	if (GameExtensions::Units::planningHub) {
 #if defined(YR_X64_DX11)
@@ -4114,6 +4116,18 @@ ObjectClass * Tactical::Get_Selectable_Object(Point2D const & point)
 	int pixelx = point.X + TacPixelX;
 	int pixely = point.Y + TacPixelY;
 
+#if defined(YR_X64_DX11) && defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A wall or roof can project over empty ground. Reuse this pointer pass,
+	// never scan Buildings or the selection a second time. Native hits win.
+	BuildingClass* facade=nullptr;
+	auto* lead=CurrentObject.Count() ? CurrentObject[0] : nullptr;
+	auto* occupier=lead && lead->RTTI==RTTI_INFANTRY ? static_cast<InfantryClass*>(lead) : nullptr;
+	if (occupier && (!Keyboard || !occupier->Class || !occupier->Class->Occupier || Map.PendingObject || Map.IsTargettingMode!=SUPER_NONE ||
+		Map.IsRepairMode || Map.IsSellMode || Map.IsPowerMode || Map.IsWaypointMode || Map.PlaceBeaconMode ||
+		Keyboard->Down(Options.KeyForceAttack1) || Keyboard->Down(Options.KeyForceAttack2) ||
+		Keyboard->Down(Options.KeyForceMove1) || Keyboard->Down(Options.KeyForceMove2))) occupier=nullptr;
+	int front=0;
+#endif
 	for (int index = 0; index < SelectableCount; index++) {
 		Selectable & sel = Selectable_At(index);
 		ObjectClass * obj = sel.Object;
@@ -4154,6 +4168,17 @@ ObjectClass * Tactical::Get_Selectable_Object(Point2D const & point)
 					bestdist = dist;
 					best = obj;
 				}
+#if defined(YR_X64_DX11) && defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!best && occupier && obj->RTTI==RTTI_BUILDING && (!facade || sel.Position.Y>front)) {
+					auto* site=static_cast<BuildingClass*>(obj);
+					if (site->Class && site->Class->CanBeOccupied && YR::Display::Hits_Garrison_Art(*site,point) &&
+						(filter ? allowed(site) : YR::View::VisibleToPointer(*site)) &&
+						!Map[site->Center_Coord().As_Cell()].Is_Shrouded() && site->CanBeOccupiedBy(occupier)) {
+						facade=site;
+						front=sel.Position.Y;
+					}
+				}
+#endif
 			}
 		}
 	}
@@ -4166,6 +4191,9 @@ ObjectClass * Tactical::Get_Selectable_Object(Point2D const & point)
 	// Only when a candidate was rejected, continue on the same cell's chain.
 	// No extra radius scan or rebuilding of the selectable index.
 	while (obj && filter && !allowed(obj)) obj=obj->Next;
+#if defined(YR_X64_DX11)
+	if (!obj && facade) return facade;
+#endif
 	return obj;
 #else
 	return(Map[Cell(Pixel_To_Cell(TacticalRect.Top_Left() + point))].Cell_Occupier());

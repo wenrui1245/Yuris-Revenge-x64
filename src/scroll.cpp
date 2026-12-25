@@ -560,6 +560,16 @@ bool ScrollClass::Is_Scrolling(void) const
 	return(false);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+bool BeyondCoastThreshold(Point2D const& press,Point2D const& point)
+{
+	return abs(point.X-press.X)>GetSystemMetrics(SM_CXDRAG)*2 ||
+		abs(point.Y-press.Y)>GetSystemMetrics(SM_CYDRAG)*2;
+}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006930A0
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 void ScrollClass::Message_Handler(HWND hwnd, UINT & message, WPARAM & wParam, LPARAM & lParam)
@@ -590,6 +600,7 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 #if defined(YR_X64_DX11)
 	if (WindowPresentation::Cancels_Game_Pointer(message, wParam)) {
 		Inertia = 0;
+		if (GameExtensions::Heading::Forming()) GameExtensions::Heading::Cancel();
 		if (IsDragOperation) Set_Default_Mouse(MOUSE_NORMAL, false);
 		IsCoastScrollAllowed = IsDragOperation = false;
 		if (IsMouseDown) Abort_Drag_Select();
@@ -616,6 +627,11 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 		return;
 	}
 	if (GameExtensions::Heading::Forming()) {
+		if (message==WM_MOUSEMOVE) {
+			const auto p=MAKEPOINTS(lParam);
+			GameExtensions::Heading::MoveFormationPointer(p.x,p.y);
+			return;
+		}
 		if (message==WM_CAPTURECHANGED && reinterpret_cast<HWND>(lParam)==MainWindow) return;
 		if (message==WM_CAPTURECHANGED || message==WM_LBUTTONUP || message==WM_RBUTTONUP) {
 			const auto p=MAKEPOINTS(lParam);
@@ -633,6 +649,8 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 		const auto p=MAKEPOINTS(lParam);
 		const Point2D pos(p.x-TacticalRect.X,p.y-TacticalRect.Y);
 		if (Resolve_Point(pos,cell,coord,object,fog,shadow) && GameExtensions::Heading::BeginFormation(cell,p.x,p.y)) {
+			if (IsDragOperation) Set_Default_Mouse(MOUSE_NORMAL,false);
+			IsDragOperation=IsCoastScrollAllowed=false;
 			BASECLASS::Abort_Drag_Select();
 			IsMouseDown=true;
 			// The first button normally owns capture. Reacquiring it can
@@ -643,7 +661,20 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 	}
 #endif
 	switch (message) {
-
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		case WM_MOUSEMOVE:
+			// A complete right drag can arrive between two simulation ticks.
+			// Latch it here, including a return to the anchor before release.
+			// Scroll_AI remains the only place that moves the camera.
+			if (IsMouseDown && IsCoastScrollAllowed && !IsDragOperation && !IsRubberBand &&
+				(wParam&(MK_LBUTTON|MK_RBUTTON))==MK_RBUTTON) {
+				const auto p=MAKEPOINTS(lParam);
+				if (BeyondCoastThreshold(RightPressPoint,{p.x-TacticalRect.X,p.y-TacticalRect.Y})) {
+					IsDragOperation=true;
+				}
+			}
+			break;
+#endif
 		case WM_LBUTTONDOWN: {
 			POINTS pts = MAKEPOINTS(lParam);
 			point.X = pts.x - TacticalRect.X;
@@ -770,11 +801,11 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 			FUN_0063AB00(pos);
 			if (IsMouseDown) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (Options.RightClickCommand || GameExtensions::MouseMode() == YR_MOUSE_RIGHT) {
-					Map.Mouse_Right_Release(pos);
-				} else {
-					Map.Mouse_Right_Release(point);
-				}
+				// Windows may coalesce the last motion into the release.
+				if (IsCoastScrollAllowed && !IsDragOperation && BeyondCoastThreshold(RightPressPoint,pos))
+					IsDragOperation=true;
+				Map.Mouse_Right_Release(pos);
+				IsCoastScrollAllowed=false;
 #else
 				Map.Mouse_Right_Release(point);
 #endif
@@ -1065,6 +1096,9 @@ void ScrollClass::Mouse_Right_Press(Point2D const & point)
 	if (!UserInputLocked) {
 		BASECLASS::Mouse_Right_Press(point);
 		RightPressPoint = point;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		IsCoastScrollAllowed=!IsRubberBand;
+#endif
 		IsDragOperation = false;
 		Show_Mouse();
 	}

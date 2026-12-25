@@ -310,7 +310,7 @@ struct LineOrder {
     int ids[256]{};
     Cell start{0,0},end{0,0};
     bool drawing{},enabled{},dirty{},custom{},layoutReady{};
-    int startX{},startY{},pixels{};
+    int startX{},startY{},cursorX{},cursorY{},pixels{};
     unsigned long long registrations[256]{};
     YR_FormationSlotV1 slots[256]{};
     Cell Position(int lane) const {
@@ -365,6 +365,12 @@ void SnapshotFormation() {
     if (line.count<2) line.count=0;
     else ghosts.resize(line.count);
 }
+// Formation.cpp measures the dead zone in physical client pixels, before
+// zoom. Crossing a cell edge by one pixel must not order a whole selection.
+constexpr bool FormationDrag(int dx,int dy) {
+    return dx<=-6 || dx>=6 || dy<=-6 || dy>=6;
+}
+static_assert(!FormationDrag(5,-5) && FormationDrag(-6,0) && FormationDrag(0,6));
 void LayoutFormation(const Cell& end,int x,int y) {
     if (line.dirty) SnapshotFormation();
     const int pixels=int(std::hypot(double(x)-line.startX,double(y)-line.startY));
@@ -404,17 +410,24 @@ bool BeginFormation(const Cell& start,int x,int y)
     line.count=line.issued=0;
     line.owner=PlayerPtr->HeapID;
     line.start=line.end=start;
-    line.startX=x;line.startY=y;
+    line.startX=line.cursorX=x;line.startY=line.cursorY=y;
     SnapshotFormation();
     line.drawing=line.count>1;
     return line.drawing;
 }
 bool Forming() { return line.drawing; }
+void MoveFormationPointer(int x,int y)
+{
+    // Use the same mapped window messages as BeginFormation / EndFormation.
+    // A sampled hardware cursor can be a frame behind or in a different space.
+    line.cursorX=x;
+    line.cursorY=y;
+}
 bool EndFormation(const Cell& end,int x,int y)
 {
     if (!line.drawing) return false;
     if (!PlayerPtr || line.owner!=int(PlayerPtr->HeapID) || !RulesActive() ||
-        end==line.start || !Map.In_Radar(end)) line.count=0;
+        !FormationDrag(x-line.startX,y-line.startY) || end==line.start || !Map.In_Radar(end)) line.count=0;
     else LayoutFormation(end,x,y);
     line.drawing=false;
     ghosts.clear();
@@ -477,13 +490,17 @@ double GuideScale(const char* text)
 void Guide(int x,int y)
 {
     if (line.drawing && TacticalMap && CompositeSurface && RulesActive()) {
+        x=line.cursorX;
+        y=line.cursorY;
+        if (!FormationDrag(x-line.startX,y-line.startY)) return;
         const int screenX=x,screenY=y;
 #if defined(YR_X64_DX11)
         if (!YR::Display::Battlefield_Contains(x,y)) return;
         YR::Display::Battlefield_To_Render(x,y);
 #endif
-        const auto dest=TacticalMap->Pixel_To_Cell(Point2D(x,y)-TacticalRect.TopLeft);
-        if (!Map.In_Radar(dest)) return;
+        // Pixel_To_Cell subtracts the tactical origin, just as on release.
+        const auto dest=TacticalMap->Pixel_To_Cell(Point2D(x,y));
+        if (dest==line.start || !Map.In_Radar(dest)) return;
         LayoutFormation(dest,screenX,screenY);
         const int face=dest==line.start ? 0 : (DirType().Direction(line.start.As_Coord(),dest.As_Coord()).As_Int()+1024)&0xf800;
         const int vx=dest.X-line.start.X,vy=dest.Y-line.start.Y;
@@ -525,7 +542,7 @@ void Guide(int x,int y)
 #endif
     const auto cursor=Point2D(x,y);
     if (!TacticalRect.Is_Point_Within(cursor)) return;
-    const auto dest=TacticalMap->Pixel_To_Cell(cursor-TacticalRect.TopLeft);
+    const auto dest=TacticalMap->Pixel_To_Cell(cursor);
     if (!Map.In_Radar(dest) || dest==draft.first) return;
     auto project=[](Cell at) {
         Coord pos=at.As_Coord();

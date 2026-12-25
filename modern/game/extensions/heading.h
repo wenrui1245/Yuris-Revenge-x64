@@ -17,6 +17,7 @@ bool BeginFormation(const Cell&,int x,int y);
 bool EndFormation(const Cell&,int x,int y);
 void FormationSelectionChanged();
 bool Forming();
+void MoveFormationPointer(int x,int y);
 void IssueFormation();
 void SupersedeFormation();
 void Cancel();

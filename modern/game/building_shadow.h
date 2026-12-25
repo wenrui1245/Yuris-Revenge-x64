@@ -63,6 +63,7 @@ struct BuildingSilhouette;
 bool Read_Building_Silhouette(BuildingSilhouette&, SHPStruct*, int frame, int width, int height);
 bool Replaces_Building_Shadow(const BuildingClass&, const void* image, int frame);
 const ShapeSet* Building_Depth_Shape(const BuildingTypeClass&, Point2D& origin, bool shifted);
+bool Hits_Garrison_Art(const BuildingClass&, const Point2D&);
 void Draw_Building_Shadow(const BuildingClass&, Surface&);
 bool Replaces_Frozen_Shadow(const BuildingTypeClass&, const void* image, int frame);
 void Draw_Frozen_Shadow(const FoggedObjectClass&, Surface&, Point2D point);

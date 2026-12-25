@@ -7,6 +7,7 @@ class ShipLocomotionClass;
 
 namespace GameExtensions::Sea {
 bool Diver(const UnitClass& boat);
+bool ShipControlsDepth(const UnitClass& boat);
 int MotionHeight(const FootClass& boat);
 bool Reserved(const UnitClass& boat,const CellClass& tile);
 bool LowerBlocked(const UnitClass& boat,const CellClass& tile);

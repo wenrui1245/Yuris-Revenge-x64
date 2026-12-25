@@ -86,7 +86,8 @@ void Release(const UnitClass& boat,Route& r) {
 }
 bool Diver(const UnitClass& boat) {
     return boat.Class && boat.Class->Underwater && boat.Class->SeaDepth>0 && !boat.IsOnBridge &&
-        !boat.IsInLimbo && !boat.IsSinking && RulesActive();
+        !boat.IsInLimbo && !boat.IsSinking && !boat.IsFalling && !boat.Transporter &&
+        boat.Locomotion && (boat.DiveDepth>0 || boat.Class->Locomotor==CLSID_ShipLocomotion) && RulesActive();
 }
 int MotionHeight(const FootClass& boat) {
     if (boat.Fetch_RTTI()!=RTTI_UNIT) return 0;
@@ -157,13 +158,19 @@ void ChangeLayer(UnitClass& boat,CellClass& tile,bool diving) {
     if (it->second.head>=0) mark(Map[Tile(it->second.head)]);
     if (it->second.bend>=0) mark(Map[Tile(it->second.bend)]);
 }
-void RestoreRoute(UnitClass& boat) {
-    if (!Diver(boat) || !boat.Locomotion) return;
+// Match SubmarineDepthDecision::HostControlsDepth. The active locomotor
+// can be temporarily replaced. Query it on a depth update, never per path cell.
+bool ShipControlsDepth(const UnitClass& boat) {
+    if (!boat.Locomotion || boat.IsFalling || boat.Transporter) return false;
     ILocomotion* motion=boat.Locomotion;
     IPersistPtr persist(motion);
-    CLSID id;
-    if (persist && SUCCEEDED(persist->GetClassID(&id)) && id==CLSID_ShipLocomotion)
-        static_cast<ShipLocomotionClass*>(motion)->Restore_Dive_Route();
+    CLSID id{};
+    return persist && SUCCEEDED(persist->GetClassID(&id)) && id==CLSID_ShipLocomotion;
+}
+void RestoreRoute(UnitClass& boat) {
+    if (!Diver(boat) || !ShipControlsDepth(boat)) return;
+    ILocomotion* motion=boat.Locomotion;
+    static_cast<ShipLocomotionClass*>(motion)->Restore_Dive_Route();
 }
 }
 

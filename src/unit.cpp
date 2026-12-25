@@ -766,6 +766,19 @@ void UnitClass::Update_Dive()
 	if (IsSinking || IsInLimbo || Strength<=0 || IsOnBridge || IsBeingWarpedOut() || IsWarpingIn()) return;
 	const auto* p=GameExtensions::Units::Traits(Class->IniName);
 	if (!p || !(p->flags&YR_DIVE_ENABLE) || !p->dive_depth) return;
+	if (!GameExtensions::Sea::ShipControlsDepth(*this)) {
+		// The carrier, falling logic or replacement locomotor owns Z. Never
+		// snap it to sea level or leave underwater route reservations behind.
+		if (DiveDepth) {
+			GameExtensions::Sea::ForgetRoute(*this);
+			if (!IsFalling && !Transporter && IsDown && HeightAGL<=0) {
+				if (auto* tile=Get_Cell_Ptr()) GameExtensions::Sea::ChangeLayer(*this,*tile,false);
+			}
+			DiveDepth=0;
+		}
+		DiveDirection=0;
+		return;
+	}
 	const auto* api=GameExtensions::Units::Policy();
 	if (!api || !api->depth) return;
 	const bool deploy=(p->flags&YR_DIVE_DEPLOY) && (CurrentMission==MISSION_UNLOAD || MissionQueue==MISSION_UNLOAD);

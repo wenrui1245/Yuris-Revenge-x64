@@ -362,8 +362,9 @@ void SnapshotFormation() {
         if (!line.Member(slot)) --line.count;
     }
     ghosts.clear();
-    if (line.count<2) line.count=0;
-    else ghosts.resize(line.count);
+    // K4.3: a single movable unit may still aim its facing with the gesture.
+    if (line.count) ghosts.resize(line.count);
+    else line.count=0;
 }
 // Formation.cpp measures the dead zone in physical client pixels, before
 // zoom. Crossing a cell edge by one pixel must not order a whole selection.
@@ -406,13 +407,13 @@ void FormationSelectionChanged()
 bool BeginFormation(const Cell& start,int x,int y)
 {
     if (!line.enabled || !RulesActive() || !PlayerPtr || Map.IsTargettingMode!=SUPER_NONE ||
-        Map.PendingObject || !Map.In_Radar(start) || CurrentObject.Count()<2) return false;
+        Map.PendingObject || !Map.In_Radar(start) || !CurrentObject.Count()) return false;
     line.count=line.issued=0;
     line.owner=PlayerPtr->HeapID;
     line.start=line.end=start;
     line.startX=line.cursorX=x;line.startY=line.cursorY=y;
     SnapshotFormation();
-    line.drawing=line.count>1;
+    line.drawing=line.count>0;
     return line.drawing;
 }
 bool Forming() { return line.drawing; }

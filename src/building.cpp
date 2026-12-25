@@ -13264,7 +13264,11 @@ void BuildingClass::Evacuate_Garrison(HouseClass * issuer)
 	const int width = Class->Width(), height = Class->Height(false);
 	for (int i = count - 1; i >= 0; --i) {
 		auto * passenger = Occupants[i];
-		if (issuer && passenger->House != issuer) continue;
+		// Campaign play can put several houses under the local player's
+		// control, and the old withdrawal scope covered every one of them.
+		if (issuer && passenger->House != issuer &&
+			!(Session.Type == GAME_NORMAL && issuer->Is_Player_Control() &&
+				passenger->House->Is_Player_Control())) continue;
 		// Each passenger can have a different movement zone, and an earlier
 		// success can fill the last infantry spot in the chosen cell.
 		int x = 0, y = 0;

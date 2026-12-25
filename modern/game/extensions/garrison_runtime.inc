@@ -53,16 +53,24 @@ bool Independent(const BuildingClass& site)
     }
     return false;
 }
+// Garrison::CanCommand was membership-only: an issuer with its own occupant
+// could command regardless of the site owner, and independent fire was a
+// separate firing mode rather than a command gate. Campaign play can hand the
+// local player several houses at once, and the old withdrawal scope covered
+// every house under current-player control.
 bool Controls(const BuildingClass& site,const HouseClass* issuer)
 {
     if (!issuer || !site.House || !site.Occupants.Count() || !RulesActive()) return false;
     const bool allied=site.House==issuer || site.House->Is_Ally(issuer);
     const auto* policy=Units::Roster();
     if (!policy) return false;
+    const bool campaign=Session.Type==GAME_NORMAL && issuer->Is_Player_Control();
     for (int i=0;i<site.Occupants.Count();++i) {
         const auto* member=site.Occupants[i];
-        if (member && member->House && policy->command(site.House->HeapID,issuer->HeapID,
-                allied,member->House->HeapID)) return Independent(site);
+        if (!member || !member->House) continue;
+        if (policy->command(site.House->HeapID,issuer->HeapID,
+                allied,member->House->HeapID)) return true;
+        if (campaign && member->House->Is_Player_Control()) return true;
     }
     return false;
 }
@@ -85,6 +93,19 @@ bool Order(BuildingClass& site,HouseClass* issuer,int mission,AbstractClass* tar
             if (!Map.In_Radar(c)) return true;
             key=Transport::CellTarget(c.X,c.Y,MAP_CELL_W);
         } else key=target->Fetch_ID();
+    }
+    if (!Independent(site)) {
+        // Independent fire off implies a single-owner roster, and the old code
+        // issued one building-level order when the issuer had own members.
+        // Returning false lets the event continue into the native dispatch,
+        // which replays identically on every client; per-member marks would
+        // never be consumed because Fire() only runs under Independent.
+        // Without own members the old command gate swallowed the order.
+        for (int i=0;i<site.Occupants.Count();++i) {
+            auto* member=site.Occupants[i];
+            if (member && member->House==issuer) return false;
+        }
+        return true;
     }
     for (int i=0;i<site.Occupants.Count();++i) {
         auto* member=site.Occupants[i];

@@ -4120,9 +4120,18 @@ ObjectClass * Tactical::Get_Selectable_Object(Point2D const & point)
 	// A wall or roof can project over empty ground. Reuse this pointer pass,
 	// never scan Buildings or the selection a second time. Native hits win.
 	BuildingClass* facade=nullptr;
-	auto* lead=CurrentObject.Count() ? CurrentObject[0] : nullptr;
-	auto* occupier=lead && lead->RTTI==RTTI_INFANTRY ? static_cast<InfantryClass*>(lead) : nullptr;
-	if (occupier && (!Keyboard || !occupier->Class || !occupier->Class->Occupier || Map.PendingObject || Map.IsTargettingMode!=SUPER_NONE ||
+	// Mixed selections must garrison through this wall-fallback regardless of
+	// selection order: any selected occupier infantry qualifies, not just the
+	// first selected object. The per-object click dispatch decides admission.
+	InfantryClass* occupier=nullptr;
+	for (int lead_index=0;lead_index<CurrentObject.Count();++lead_index) {
+		auto* lead=CurrentObject[lead_index];
+		if (lead && lead->RTTI==RTTI_INFANTRY && static_cast<InfantryClass*>(lead)->Class &&
+			static_cast<InfantryClass*>(lead)->Class->Occupier) {
+			occupier=static_cast<InfantryClass*>(lead); break;
+		}
+	}
+	if (occupier && (!Keyboard || Map.PendingObject || Map.IsTargettingMode!=SUPER_NONE ||
 		Map.IsRepairMode || Map.IsSellMode || Map.IsPowerMode || Map.IsWaypointMode || Map.PlaceBeaconMode ||
 		Keyboard->Down(Options.KeyForceAttack1) || Keyboard->Down(Options.KeyForceAttack2) ||
 		Keyboard->Down(Options.KeyForceMove1) || Keyboard->Down(Options.KeyForceMove2))) occupier=nullptr;

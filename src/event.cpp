@@ -692,7 +692,14 @@ void EventClass::Execute(void)
 			techno = OrderActor(Data.MegaMission.Whom);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (!techno || BlockLiftOrder(techno)) break;
-			if (!shared && Session.Type!=GAME_NORMAL && techno->House!=house) break;
+			// A garrison site the issuer has own troops in accepts a
+			// building-level attack/guard order even without independent fire;
+			// the predicate reads synced state, so every client relaxes alike.
+			if (!shared && Session.Type!=GAME_NORMAL && techno->House!=house &&
+				!(techno->Fetch_RTTI()==RTTI_BUILDING &&
+					GameExtensions::Garrison::Controls(*static_cast<BuildingClass*>(techno),house) &&
+					(Data.MegaMission.Mission==MISSION_ATTACK ||
+					 Data.MegaMission.Mission==MISSION_GUARD))) break;
 			if (Type==MEGAMISSION && (Data.MegaMission.IsPlanningEvent==GameExtensions::AdvancedDrive::Forward ||
 				Data.MegaMission.IsPlanningEvent==GameExtensions::AdvancedDrive::Reverse)) {
 				if (GameExtensions::AdvancedDrive::Format(Data.MegaMission,MISSION_MOVE))

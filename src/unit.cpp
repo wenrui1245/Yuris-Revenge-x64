@@ -145,6 +145,9 @@ namespace ZepBenchmark { void RecordShot(HouseClass const* house); }
 #include "tube.h"
 #include "stbuffer.h"
 #include "unittype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "display/unit_projection.h"
+#endif
 #if defined(YR_X64_DX11)
 #include "game/extensions/visible_art.h"
 #endif
@@ -3230,7 +3233,12 @@ void UnitClass::Unit_Blit_Voxel(Surface * surface, Point2D drawpoint, Rect clipr
 		source_rect.Height = 16;
 		Bit_Blit(*surface, cliprect, rect, *LogicalSurface, LogicalSurface->Get_Rect(), source_rect, *blitter, Get_Z_Adjust(), ZGRAD_90DEG, brightness, tint, predoffset);
 	} else {
-		Bit_Blit(*surface, cliprect, rect, *LogicalSurface, LogicalSurface->Get_Rect(), UnitCompositeDirtyRect, *blitter, Get_Z_Adjust(), Get_Z_Gradient(), brightness, tint, predoffset);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto gradient = YR::Display::HullGradient(*this);
+#else
+		const auto gradient = Get_Z_Gradient();
+#endif
+		Bit_Blit(*surface, cliprect, rect, *LogicalSurface, LogicalSurface->Get_Rect(), UnitCompositeDirtyRect, *blitter, Get_Z_Adjust(), gradient, brightness, tint, predoffset);
 	}
 }
 
@@ -3726,7 +3734,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 					const auto area = dest + rect.Top_Left();
 					projected = YR::Display::Queue_Voxel_Area(*old_surface, area, area.Y + area.Height,
 						source + cliprect.Top_Left(), input, converter->RLEBlitter_From_Flags(flags),
-						z, split ? ZGRAD_90DEG : Get_Z_Gradient(), brightness, tint);
+						z, split ? ZGRAD_90DEG : YR::Display::HullGradient(*this), brightness, tint);
 					if (projected) UnitCompositeDirtyRect = dirty;
 				} else if (YR::Display::Is_Valid_Voxel_Projection(input)) {
 					// Keep reserved keys and the unclipped sinking anchor. The body

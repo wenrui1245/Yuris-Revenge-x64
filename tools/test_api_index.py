@@ -143,11 +143,12 @@ class RepositoryTest(unittest.TestCase):
     def test_observation_lookup_borrows_only_the_shared_prefix(self):
         catalog = self.services["yr.ae.observation ABI 1"]
         self.assertEqual(catalog["role"], "宿主查询")
-        self.assertEqual(catalog["tables"], ["YR_ObservationLayersV1"])
+        self.assertEqual(set(catalog["tables"]), {"YR_ObservationLayersV1", "YR_ObservationLayerSyncV1"})
         self.assertEqual({s.split("#")[0].rsplit("/", 1)[-1] for s in catalog["sites"]},
                          {"attach_runtime.inc", "rules_session.cpp"})
         primary = self.services["phobos.attach_effect ABI 1"]["tables"]
         self.assertIn("YR_AttachPlansV1", primary)
+        self.assertIn("YR_AttachSyncV1", primary)
         self.assertNotIn("YR_ObservationLayersV1", primary)
 
     def test_host_services_and_named_callback_types(self):

@@ -189,6 +189,9 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #include "tracker.h"
 #include "unit.h"
 #include "unittype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "display/unit_projection.h"
+#endif
 #include "vanim.h"
 #include "vein.h"
 #include "voc.h"
@@ -8936,19 +8939,14 @@ int TechnoClass::Get_Z_Adjust(void) const
 	static int _techno_zadj_ramp1 = -1;
 	static int _techno_zadj_ramp2 = -1;
 	static int _techno_zadj_rock = 3;
-	int visualHeight = Get_Height();
+	const int visualHeight = Get_Height();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (RTTI == RTTI_UNIT) {
-		const auto & unit = static_cast<const UnitClass &>(*this);
-		// The map writes water depth at the surface. Keep the projected
-		// screen position underwater, but depth-test the translucent hull
-		// against the surface, without changing the depth buffer itself.
-		// Combine leptons before rounding (the tactical projection has a
-		// discontinuity at 728). Sinking retains its own waterline clip.
-		if (unit.DiveDepth > 0 && unit.Class && unit.Class->Underwater &&
-				!IsSinking && !IsOnBridge && !IsInTransport && !IsFalling && !IsCrashing) {
-			visualHeight += unit.DiveDepth;
-		}
+		// Add before projection (the conversion has a break at 728).
+		// The last visible water row can already own the -1 plane.
+		// Use the same -2 bias as flat foreground art in CellClass.
+		if (const int depth = YR::Display::HullOffset(static_cast<const UnitClass &>(*this)))
+			return -TacticalMap->Z_Lepton_To_Pixel(visualHeight + depth) - 2;
 	}
 #endif
 	int z = -TacticalMap->Z_Lepton_To_Pixel(visualHeight);

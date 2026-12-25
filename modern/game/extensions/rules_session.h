@@ -18,6 +18,11 @@ int32_t __cdecl ConfigEntryExists(void*,uint32_t,const char*,const char*);
 bool OfflineSession() noexcept;
 bool RulesActive() noexcept;
 bool SyncedRulesActive() noexcept;
+// Only a synchronized AETypes provider, or the existing offline session.
+bool ObservationRulesActive() noexcept;
+bool AttachRulesActive() noexcept;
+bool PendingSharedEffects() noexcept;
+void StartSharedEffects(bool restored=false) noexcept;
 bool LiftRulesActive() noexcept;
 bool CounterReplayActive() noexcept;
 bool QueueBuildings() noexcept;

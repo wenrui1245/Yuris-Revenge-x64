@@ -43,6 +43,7 @@ extern "C" __declspec(dllexport) const YR_ServiceHooksV1* __cdecl YR_Extension_S
 #include "game/extensions/rules_session.h"
 #include "game/extensions/ordered_layers.h"
 #include "game/engine_scenario.h"
+#include "game/yrpp_module_protocol.h"
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -51,6 +52,7 @@ int CommandDetachFrom(TechnoClass&,bool,const char* const*,uint32_t,const YR_BLa
 int ReadBattleLayer(const TechnoClass&,int,YR_BLayerV1*) noexcept;
 }
 namespace G=GameExtensions;
+namespace Protocol=GameExtensions::ModuleProtocol;
 namespace N=YR::Common;
 #define CHECK(x) do { if (!(x)) {std::printf("FAIL %d %s\n",__LINE__,#x);std::_Exit(1);} } while(0)
 struct Actor final: UnitClass {
@@ -82,7 +84,9 @@ int wmain(int argc,wchar_t** argv) {
     }
     CHECK(bool(module.FindService(YR_OBSERVATION_LAYERS_SERVICE,1,sizeof(YR_ObservationLayersV1)))==k);
     CHECK(bool(module.FindService(YR_ATTACH_EFFECT_SERVICE,1,sizeof(YR_AttachEffectV1)))==p);
-    CHECK(!module.FindService(YR_OBSERVATION_LAYERS_SERVICE,1,sizeof(YR_ObservationLayersV1)+1));
+    CHECK(bool(module.FindService(YR_OBSERVATION_LAYERS_SERVICE,1,sizeof(YR_ObservationLayerSyncV1)))==k);
+    CHECK(bool(module.FindService(YR_ATTACH_EFFECT_SERVICE,1,sizeof(YR_AttachSyncV1)))==p);
+    CHECK(!module.FindService(YR_OBSERVATION_LAYERS_SERVICE,1,sizeof(YR_ObservationLayerSyncV1)+1));
     CHECK(!module.FindService(YR_OBSERVATION_LAYERS_SERVICE,2,1));
     N::Engine::Transition start(N::Phase::Initializing);
     CHECK(start.Begin(GAME_NORMAL)); start.Commit();
@@ -160,6 +164,29 @@ int wmain(int argc,wchar_t** argv) {
         CHECK(!G::ActivePhobosTypes(seeded) && !G::ObservationFrozen(seeded));
     }
     std::puts("mixed list, override precedence, independent expiry OK");
+    {
+        Actor plane(type,player);
+        CHECK(G::ApplyPhobosEffect(plane,"Mixed"));
+        plane.IsInLimbo=true;
+        plane.IsInTransport=true;
+        CHECK(!G::PauseForObservation(plane) && G::ActivePhobosTypes(plane)==1);
+        plane.IsInLimbo=false;
+        plane.IsInTransport=false;
+        YR_BLayerInfoV1 ended{};
+        ended.base.struct_size=sizeof(ended);
+        plane.IsActive=false;
+        CHECK(G::ReadBattleLayer(plane,0,&ended.base) && ended.state==YR_B_ENDED_LAYER);
+        plane.IsActive=true;
+        plane.Strength=0;
+        plane.DestructionSettled=true;
+        plane.IsCrashing=true;
+        CHECK(G::ReadBattleLayer(plane,0,&ended.base) && ended.state==YR_B_ENDED_LAYER);
+        CHECK(!G::HasPhobosEffect(plane,"Mixed") && G::ActivePhobosTypes(plane)==0);
+        CHECK(!G::ObservationFrozen(plane) && G::PhobosSpeed(plane)==1.);
+        CHECK(!G::PauseForObservation(plane) && !plane.Observations);
+        CHECK(!G::ReadBattleLayer(plane,0,&ended.base));
+    }
+    std::puts("live cargo and settled crash retirement OK");
     {
         Actor a(type,player),b(type,player),c(type,player);
         CHECK(G::ApplyObservation(a,"Legacy")==k);
@@ -268,6 +295,32 @@ int wmain(int argc,wchar_t** argv) {
         std::puts("stacks, distinct count, per-source, group and tier removal OK");
     }
     G::EndRules();
+    Session.Type=GAME_IPX;
+    const auto bind=[&]() {
+        Protocol::bound=Protocol::Declared();
+        CHECK(G::BeginRules(config));
+        G::ConfigureRuleType(config,seed);
+        G::FinalizeRules(config);
+        CHECK(!G::RulesActive() && !G::UnifiedEffect("Mixed"));
+        return Protocol::Loaded();
+    };
+    const auto agreed=bind();
+    CHECK(agreed && agreed!=Protocol::Declared());
+    Protocol::network=Protocol::playback=agreed;
+    CHECK(Protocol::Network() && Protocol::Playback());
+    CHECK(G::ObservationRulesActive()==k && G::AttachRulesActive()==p);
+    CHECK(G::UnifiedEffect("Mixed") && !G::UnifiedEffect("Legacy"));
+    Protocol::network=Protocol::playback=0;
+    G::EndRules();
+    put("Mixed","Duration","11");
+    const auto changed=bind();
+    CHECK(changed!=agreed);
+    Protocol::network=Protocol::playback=agreed;
+    CHECK(!Protocol::Network() && !Protocol::Playback() && !G::UnifiedEffect("Mixed"));
+    Protocol::network=Protocol::playback=0;
+    G::EndRules();
+    std::printf("shared AE %llu, altered duration rejected by both gates\n",
+        static_cast<unsigned long long>(agreed));
     Session.Type=GAME_INTERNET;
     G::BeginRules(config);
     CHECK(!G::RulesActive() && !G::UnifiedEffect("Mixed"));

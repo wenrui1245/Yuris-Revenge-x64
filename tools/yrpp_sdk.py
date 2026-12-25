@@ -217,6 +217,7 @@ KIT_HISTORY = {
     "yrpp_a_api.h": ["4bbbfd473cbbba2aa3b45b2355233c7248d41cd44c015f328c67d83304dab234"],
     "counter_slots.h": ["d9e94c7f9fb661b51b3c4f491056ae2a5f8fc34f9b8a6da11d9346539e281440"],
     "attach_effect.h": [
+        "f4fef540ef61d73e3db7ba9e7d83389a5ebdad5de105ffab991d786054b52080",
         "004a0416b010699919eeec0333de29a366d054db9aca433622eb8dd298a0000d",
         "157e2cd157af5babde7c9afca637fe000cb60ed1085e77cdb175ab7e4f95dace"
     ],
@@ -302,6 +303,7 @@ KIT_HISTORY = {
         "ed2b35972b9b4a589faaa413c0921d242352953e766d91cf2df4806b39a27bc6"
     ],
     "yrpp_contracts.inc": [
+        "e2c314d6612a6e30d2ec27d54ec04eb7d3159007a57273c48d7dcac0e47f0a0c",
         "9895758560f42b62a560d7be4846a53543a24b33768d4a934acebcd0cf44b429",
         "2ce9ab3c4de4ddf5a400717dd5a330ca80650800e336bcc9ad599e2f1d322110",
         "a6823715d6328fa78cb12e94d5c656b2aee52b1944251d6d1020e829fd639aa4",

@@ -288,7 +288,7 @@ static const YR_WeaponBehaviorV1* Behavior(const WeaponTypeClass* weapon)
 }
 static const Api* Policy(bool extra=false) noexcept
 {
-    if (!RulesActive() && !(extra && SyncedRulesActive())) return nullptr;
+    if (!ObservationRulesActive() && !(extra && SyncedRulesActive())) return nullptr;
     // The optional firing filter follows the original service prefix.
     // Query the announced byte size before reading even a provider's
     // struct_size, including truncated registration tables.
@@ -305,7 +305,7 @@ static const Api* Policy(bool extra=false) noexcept
     return api && api->index && api->rule && api->source && api->advance ? api : nullptr;
 }
 static const YR_ObservationPlansV1* Decisions() noexcept {
-    return RulesActive() ? Policies::Tail<YR_ObservationPlansV1>(YR_OBSERVATION_POLICY_SERVICE) : nullptr;
+    return ObservationRulesActive() ? Policies::Tail<YR_ObservationPlansV1>(YR_OBSERVATION_POLICY_SERVICE) : nullptr;
 }
 static const Def* RuleAt(const Api& api,uint32_t id)
 {
@@ -843,7 +843,7 @@ static void Seed(TechnoClass& unit) noexcept
 static bool Frozen(const TechnoClass& unit) noexcept
 {
     const auto* b=unit.Observations;
-    if (!b) return false;
+    if (!b || unit.DestructionSettled) return false;
     if (!b->ph || b->ph->views.empty()) return b->frozen && Policy();
     // A weapon or factory may query before the recipient ticks. Use the
     // same pure preview as speed and damage, without committing a pulse.
@@ -1088,7 +1088,7 @@ static bool ContinueBursts(TechnoClass& u)
     while (!book->bursts.empty() && book->bursts.begin()->first<=Frame) {
         auto task=book->bursts.extract(book->bursts.begin());
         auto& r=task.mapped();
-        if ((*r.effect && !RulesActive()) || !RoundActive(*book,r)) continue;
+        if ((*r.effect && !ObservationRulesActive()) || !RoundActive(*book,r)) continue;
         auto* target=RoundTarget(r);
         if (!target || unsigned(r.gun)>=unsigned(Weapons.Count()) ||
             RoundHouse(&u)!=r.shooterHouse || RoundHouse(target)!=r.targetHouse) continue;
@@ -1972,6 +1972,13 @@ const VoxelDataStruct* ChargeModel(const TechnoClass& u) noexcept
 }
 bool PauseForObservation(TechnoClass& u)
 {
+    // Native death callbacks can still borrow the book. At the first
+    // crash AI step they have unwound. Retire both projections together,
+    // before a delayed wreck can publish another effect or be saved again.
+    if (u.IsCrashing && u.DestructionSettled) {
+        Obs::Clear(u);
+        return false;
+    }
     if (!u.IsActive || u.IsInLimbo || u.Strength<=0 || u.IsCrashing || u.IsSinking) return false;
     auto* effects=Obs::PAE::Find(u);
     const bool shared=effects && !effects->views.empty();
@@ -2007,6 +2014,7 @@ bool PauseForObservation(TechnoClass& u)
 bool ObservationFrozen(const TechnoClass& u) noexcept { return Obs::Frozen(u); }
 void SeedScenarioObservations()
 {
+    if (PendingSharedEffects()) return;
     // New maps place their objects before binding type rules. No prior
     // membership list exists. Visit only this initial roster once, never
     // on restore (which already owns the serialized leases and managers).

@@ -87,7 +87,12 @@
 #include <algorithm>
 
 namespace GameExtensions {
-namespace Modules { bool CounterReplayProvider() noexcept; bool SharedRulesConfirmed() noexcept; }
+namespace Modules {
+bool CounterReplayProvider() noexcept;
+bool SharedRulesConfirmed() noexcept;
+bool EffectProvider(uint64_t,uint64_t) noexcept;
+}
+void SeedScenarioObservations();
 namespace {
 uint64_t revision{};
 const YR_CounterPolicyV1* CounterApi() {
@@ -206,9 +211,16 @@ int32_t __cdecl HasEntry(void* context, uint32_t source, const char* section, co
     ini->Reset();
     return present;
 }
-// Only this opt-in service participates in the native replay rule pass.
+// Only providers with an explicit simulation declaration participate.
 // The ordinary offline services, including their UI input, stay unbound.
 uint64_t counterRevision{};
+struct SharedEffects {
+    uint64_t revision{};
+    bool behavior{}, attributes{}, pending{};
+    bool current() const noexcept {
+        return revision && revision==GameModule().ServiceRevision();
+    }
+} sharedEffects;
 const YR_SyncedRulesV1* synced{};
 const YR_SyncedRulesV1* SharedProvider() {
     const auto* api=Lookup<YR_SyncedRulesV1>(YR_SYNCED_RULES_SERVICE,1);
@@ -225,6 +237,7 @@ const YR_SyncedRulesV1* SharedProvider() {
 namespace CP = ModuleProtocol;
 struct CounterView {
     const YR_SidebarConfigV2& original;
+    bool effects=false;
     YR_SidebarConfigV2 view{"",this,Read,nullptr};
     static bool Shared(uint32_t source) { return source==YR_INI_RULES || source==YR_INI_MAP; }
     static int32_t __cdecl Read(void* raw,uint32_t src,const char* sec,const char* key,char* out,uint32_t cap) {
@@ -244,6 +257,11 @@ struct CounterView {
     }
     static void __cdecl Keys(void* raw,uint32_t src,const char* sec,YR_EntryVisitV1 visit,void* user) {
         if (!Shared(src) || !visit) return;
+        // Restrict the shared registry to explicit opt-ins. Old names can
+        // refer to unrelated rules in the two private catalogues.
+        if (static_cast<CounterView*>(raw)->effects && sec &&
+            (!_stricmp(sec,"AttachEffectTypes") || !_stricmp(sec,"ObservationTypes") ||
+             !_stricmp(sec,"TelescopeObservationTypes") || !_stricmp(sec,"SharedDamageTypes"))) return;
         struct Call { YR_EntryVisitV1 visit; void* user; } callback{visit,user};
         CP::Mix(3); CP::Mix(src); CP::Text(sec);
         VisitSection<true>(static_cast<CounterView*>(raw)->original.context,src,sec,
@@ -343,6 +361,19 @@ bool CounterReplayActive() noexcept {
         Modules::Coordinated();
 }
 bool SyncedRulesActive() noexcept { return synced && CounterReplayActive(); }
+bool ObservationRulesActive() noexcept {
+    return RulesActive() || (sharedEffects.behavior && sharedEffects.current() && Modules::SharedRulesConfirmed());
+}
+bool AttachRulesActive() noexcept {
+    return RulesActive() || (sharedEffects.attributes && sharedEffects.current() && Modules::SharedRulesConfirmed());
+}
+bool PendingSharedEffects() noexcept { return sharedEffects.pending; }
+void StartSharedEffects(bool restored) noexcept {
+    if (restored) { sharedEffects.pending=false; return; }
+    if (!sharedEffects.pending || !sharedEffects.current() || !Modules::SharedRulesConfirmed()) return;
+    sharedEffects.pending=false;
+    SeedScenarioObservations();
+}
 bool LiftRulesActive() noexcept {
     return RulesActive() || (synced && counterRevision==GameModule().ServiceRevision() &&
         Modules::SharedRulesConfirmed());
@@ -361,6 +392,50 @@ static const YR_AttachEffectV1* ObservationCatalog() {
     const auto* table=Policies::Tail<YR_ObservationLayersV1>(YR_OBSERVATION_LAYERS_SERVICE);
     const auto* a=table ? &table->base : nullptr;
     return a && a->reset && a->begin && a->bind && a->enabled && a->rule && a->binding ? a : nullptr;
+}
+static bool BeginSharedRules(const YR_SidebarConfigV2& cfg,bool network=false) {
+    const bool counters=BeginCounterReplay(cfg,network);
+    if (!Modules::NetworkState() || Session.Play || Session.Record || !cfg.read) return counters;
+    // The two catalogues may be supplied independently. Match each table to
+    // its own declared simulation module. Do not rely on DLL load order.
+    const auto* full=Policies::Tail<YR_AttachSyncV1>(YR_ATTACH_EFFECT_SERVICE);
+    const auto* companion=Policies::Tail<YR_ObservationLayerSyncV1>(YR_OBSERVATION_LAYERS_SERVICE);
+    const auto* a=full && Modules::EffectProvider(full->provider,full->configuration) ? AttachAPI() : nullptr;
+    const auto* k=companion && synced && companion->provider==synced->provider &&
+        companion->configuration==synced->configuration && Modules::EffectProvider(companion->provider,
+            companion->configuration) ? ObservationCatalog() : nullptr;
+    if (!a && !k) return counters;
+    CounterView reader{cfg,true};
+    CP::Mix(0x41450001u);
+    CP::Mix((a ? 1u : 0u) | (k ? 2u : 0u));
+    if (a) {
+        CP::Mix(full->provider); CP::Mix(full->configuration);
+        a->begin(&reader.view,CounterView::Has,CounterView::Keys);
+        sharedEffects.attributes=a->enabled()!=0;
+    }
+    if (k) {
+        CP::Mix(companion->provider); CP::Mix(companion->configuration);
+        k->begin(&reader.view,CounterView::Has,CounterView::Keys);
+        sharedEffects.behavior=k->enabled()!=0;
+    }
+    CP::Mix(sharedEffects.attributes); CP::Mix(sharedEffects.behavior);
+    if (sharedEffects.attributes || sharedEffects.behavior) {
+        sharedEffects.revision=GameModule().ServiceRevision();
+        // New-map objects precede rule binding. Seed once at Ready, after
+        // agreement, in the same phase for recording, peers and playback.
+        sharedEffects.pending=true;
+    }
+    return counters || sharedEffects.pending;
+}
+static void BindSharedEffects(const YR_SidebarConfigV2& cfg,const char* id,unsigned kind) {
+    if (!id || !sharedEffects.current()) return;
+    CounterView reader{cfg,true};
+    CP::Mix(kind); CP::Text(id);
+    const auto* full=sharedEffects.attributes ? AttachAPI() : nullptr;
+    if (full) full->bind(&reader.view,CounterView::Has,id,kind);
+    if (sharedEffects.behavior && (!full || !full->binding(id,kind))) {
+        if (const auto* k=ObservationCatalog()) k->bind(&reader.view,CounterView::Has,id,kind);
+    }
 }
 static void BindEffects(const YR_SidebarConfigV2& config,const char* id,unsigned kind) {
     const auto* full=AttachAPI();
@@ -432,6 +507,7 @@ bool IsSaveAction(const SuperWeaponTypeClass& type) {
     return !saveActions.empty() && RulesActive() && saveActions.contains(&type);
 }
 bool BeginRules(const YR_SidebarConfigV2& config) {
+    sharedEffects={};
     synced=nullptr;
     counterRevision=0;
     UpgradeWork::Clear();
@@ -461,10 +537,10 @@ bool BeginRules(const YR_SidebarConfigV2& config) {
     const bool coordinated=Modules::NetworkState() && Modules::NeedsTypes() && !Session.Play && !Session.Record;
     if (!Offline()) {
         if (YR::Spawn::Replay::Playing()) {
-            if (BeginCounterReplay(config,YR::Spawn::Replay::PlayingNetwork())) return true;
+            if (BeginSharedRules(config,YR::Spawn::Replay::PlayingNetwork())) return true;
         } else if (Session.Type==GAME_IPX) {
             if (coordinated) BindPlayerInput(config);
-            if (BeginCounterReplay(config,true)) return true;
+            if (BeginSharedRules(config,true)) return true;
         }
         return policy || (coordinated && (Session.Type==GAME_IPX || YR::Spawn::Replay::Playing()));
     }
@@ -472,7 +548,7 @@ bool BeginRules(const YR_SidebarConfigV2& config) {
     // even though its writer only opens later in scenario initialization.
     if (const auto* cfg = YR::Spawn::Current(); cfg && cfg->recordReplay && cfg->mode != YR::Spawn::Mode::Load) {
         if (coordinated) BindPlayerInput(config);
-        return BeginCounterReplay(config) || policy || coordinated;
+        return BeginSharedRules(config) || policy || coordinated;
     }
     if (!HaveTypeRules()) {
         // Event-only providers need the session guard, not a type registry pass.
@@ -536,6 +612,7 @@ void ConfigureRuleType(const YR_SidebarConfigV2& config, const TechnoTypeClass& 
     TechnoPolicy::Configure(config,type);
     if (!revision) {
         if (counterRevision) CounterSection(config,type.Name());
+        BindSharedEffects(config,type.Name(),YR_AE_UNIT);
         if (synced && counterRevision==GameModule().ServiceRevision()) {
             CounterView reader{config};
             synced->configure(&reader.view,type.Name(),CounterView::Has,CounterView::Keys);
@@ -622,7 +699,11 @@ void FinalizeRules(const YR_SidebarConfigV2& config) {
     const auto* counters=(revision || counterRevision) ? CounterApi() : nullptr;
     const auto* unit=revision ? Units::Policy() : nullptr;
     const auto warhead=+[](const YR_SidebarConfigV2* view,const char* name) {
-        if (counterRevision) { CounterSection(*view,name); return; }
+        if (counterRevision || sharedEffects.revision) {
+            CounterSection(*view,name);
+            BindSharedEffects(*view,name,YR_AE_WARHEAD);
+            return;
+        }
         RuleViews::BindImpact(*view,name);
         Shield::Warhead(*view,name);
         BindEffects(*view,name,YR_AE_WARHEAD);
@@ -633,8 +714,9 @@ void FinalizeRules(const YR_SidebarConfigV2& config) {
         if (const auto* api=CounterApi()) api->section(view,name,HasEntry,VisitSection<true>);
     };
     const auto bind=+[](const YR_SidebarConfigV2* view,const char* name,int32_t range,int32_t index) {
-        if (counterRevision) {
+        if (counterRevision || sharedEffects.revision) {
             CounterSection(*view,name);
+            BindSharedEffects(*view,name,YR_AE_WEAPON);
             if (synced) BindExtraWeapon(name,index);
             return;
         }
@@ -650,7 +732,7 @@ void FinalizeRules(const YR_SidebarConfigV2& config) {
     };
     const auto* effects=revision ? AttachAPI() : nullptr;
     const auto* neutral=revision ? ObservationCatalog() : nullptr;
-    const bool attachEnabled=(effects && effects->enabled()) || (neutral && neutral->enabled());
+    const bool attachEnabled=sharedEffects.current() || (effects && effects->enabled()) || (neutral && neutral->enabled());
     TechnoPolicy::ConfigureWarheads(config,unit || weapon || counters || attachEnabled || Shield::enabled || RuleViews::HaveImpacts() || (revision && Directional::Service()) ? warhead : nullptr);
     TechnoPolicy::ConfigureWeapons(config,unit || weapon || counters || attachEnabled || RuleViews::HaveWeapons() || Phase3Rules::HasBeam() ? bind : nullptr);
     if (counters) {
@@ -682,6 +764,7 @@ bool SameRecruit(const TechnoTypeClass* a, const TechnoTypeClass* b) {
     return Battle::RecruitMatch(a,b,same);
 }
 void EndRules() {
+    sharedEffects={};
     synced=nullptr;
     counterRevision=0;
     Units::ClearHubTimers();

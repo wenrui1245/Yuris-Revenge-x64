@@ -310,6 +310,7 @@ void Scenario(const N::ScenarioNotice& n) noexcept {
         Activate();
         // A restored targeting timer and its random draw already belong to
         // the loaded simulation. Only fresh maps need the initial pass.
+        StartSharedEffects(n.event==N::ScenarioEvent::Restored);
         if (n.event==N::ScenarioEvent::Ready) Battle::InitialMapScans();
         break;
     default: break;
@@ -610,6 +611,12 @@ uint32_t SyncWord() noexcept {
 bool Active() noexcept { return hub.enabled && !hub.slots.empty() && Approved(); }
 bool NetworkState() noexcept { return P::ready; }
 bool SharedRulesConfirmed() noexcept { return P::ready && Approved(); }
+bool EffectProvider(uint64_t key,uint64_t config) noexcept {
+    if (!key || !config || !P::ready || !P::manifest) return false;
+    const auto it=hub.slots.find(key);
+    return it!=hub.slots.end() && it->second.sync.provider==key &&
+        it->second.api.config==config && it->second.sync.configuration==config;
+}
 bool CounterReplayProvider() noexcept {
     if (!P::ready || !P::manifest) return false;
     const auto* svc=Lookup<YR_CounterReplayV1>(YR_COUNTER_REPLAY_SERVICE,1);
@@ -634,6 +641,7 @@ void RebuildRestoredRadar() {
 void ConfirmNetwork() noexcept {
     if (!N::OnSimulationThread() || Session.Type!=GAME_IPX || !YR::Spawn::NetworkConfig()) return;
     P::network=P::Loaded();
+    if (!loadedState && N::Scenario().phase==N::Phase::Running) StartSharedEffects();
     if (loadedState && N::Scenario().phase==N::Phase::Running) {
         Activate();
         if (radarPending && hub.enabled) RebuildRestoredRadar();

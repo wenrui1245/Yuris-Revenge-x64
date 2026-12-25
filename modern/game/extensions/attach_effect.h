@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 #pragma pack(push,8)
-// Offline game-thread service. All config pointers expire at callback return.
+// Game-thread service. Network and recordings require the verified sync tail. All config pointers expire at callback return.
 // Results belong to the provider until begin, disconnect or unload. No native
 // object pointers cross the boundary. Type names are canonical registry IDs.
 typedef int32_t (__cdecl *YR_AttachHasV1)(void*,uint32_t,const char*,const char*);
@@ -75,7 +75,7 @@ typedef struct YR_AttachEffectV1 {
     const YR_AttachBindingV1* (__cdecl *binding)(const char* id,uint32_t kind);
     uint32_t (__cdecl *enabled)(void);
 } YR_AttachEffectV1;
-// Optional offline companion catalog. Same contracts and lifetime as
+// Optional companion catalog. Same contracts and lifetime as
 // YR_AttachEffectV1. Supplies neutral factors for a standalone observation
 // provider. Only shared IDs are returned. Never bind the two DLLs directly.
 #define YR_OBSERVATION_LAYERS_SERVICE "yr.ae.observation"
@@ -129,6 +129,18 @@ typedef struct YR_AttachDecisionsV1 {
     // Never call both on an accepted decision. Host enforces capacity.
     int32_t (__cdecl *decide)(const YR_AttachCandidateV1*);
 } YR_AttachDecisionsV1;
+// Optional ABI 1 tails. The original struct_size covers the whole table.
+// Borrowed until disconnect. The host matches both numbers to a registered
+// simulation module before binding AETypes via the shared rule reader.
+// No local configuration, input, or fallback to unverified providers.
+typedef struct YR_AttachSyncV1 {
+    YR_AttachDecisionsV1 base;
+    uint64_t provider, configuration;
+} YR_AttachSyncV1;
+typedef struct YR_ObservationLayerSyncV1 {
+    YR_ObservationLayersV1 base;
+    uint64_t provider, configuration;
+} YR_ObservationLayerSyncV1;
 #pragma pack(pop)
 #ifdef __cplusplus
 }

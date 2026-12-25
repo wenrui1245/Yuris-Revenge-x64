@@ -132,7 +132,7 @@ int ActivePhobosTypes(const TechnoClass& unit) noexcept
     const auto* api=Api();
     if (!api) return -1;
     const auto* p=Find(unit);
-    if (!p) return 0;
+    if (!p || unit.DestructionSettled) return 0;
     if (!p->dirty && p->inputs.rules==rulesEpoch && p->due>Frame && !(p->watch&(Power|Dynamic))) return p->activeTypes;
     try {
         // Only a dirty/timed/dynamic recipient needs a current answer before

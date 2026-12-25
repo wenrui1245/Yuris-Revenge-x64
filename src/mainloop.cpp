@@ -411,10 +411,27 @@ bool __fastcall Main_Loop_End(void)
 
 extern bool UserInputLocked;
 extern bool GameInFocus;
+#if defined(YR_X64_DX11)
+int __fastcall FUN_0053E720(void);
+
+// An unattended, local session.ipb run may own its thread's active window
+// on a non-interactive desktop. Never grant it physical cursor ownership.
+bool Isolated_Input_Playback()
+{
+	if (FUN_0053E720() != 2 || Session.Play || YR::Spawn::Replay::Playing() ||
+		(Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH)) return false;
+	static const bool enabled = [] {
+		char flag[2]{};
+		return GetEnvironmentVariableA("YR_X64_ISOLATED_PLAYBACK", flag, sizeof flag) == 1 && flag[0] == '1';
+	}();
+	return enabled && GetActiveWindow() == MainWindow && GetFocus() == MainWindow && !IsIconic(MainWindow);
+}
+#endif
+
 static bool Has_Game_Input()
 {
 #if defined(YR_X64_DX11)
-	return GameInFocus && WindowPresentation::DesktopCursor::Owns_Input(MainWindow);
+	return GameInFocus && (WindowPresentation::DesktopCursor::Owns_Input(MainWindow) || Isolated_Input_Playback());
 #else
 	return GameInFocus;
 #endif

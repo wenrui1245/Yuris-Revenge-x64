@@ -52,6 +52,7 @@
 #include "display/lighting_controls.h"
 #include "session.h"
 extern bool UserInputLocked;
+extern bool Isolated_Input_Playback();
 #include "display/game_dialog_viewport.h"
 #include "display/game_display.h"
 #include "game/battlefield_camera.h"
@@ -345,7 +346,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 		// Windows may route hover and wheel messages to an inactive window.
 		// Reject them before either the HUD, map or keyboard queue sees them.
 		if (message >= WM_MOUSEMOVE && message <= WM_MOUSEHWHEEL &&
-			(!GameInFocus || !WindowPresentation::DesktopCursor::Owns_Input(hwnd))) return 0;
+			(!GameInFocus || (!WindowPresentation::DesktopCursor::Owns_Input(hwnd) && !Isolated_Input_Playback()))) return 0;
 		if (WindowPresentation::Cancels_Game_Pointer(message, wParam)) {
 			if (GetCapture() == hwnd) ReleaseCapture();
 		}

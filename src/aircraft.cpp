@@ -660,7 +660,7 @@ static bool FlightMissionTick(AircraftClass& plane)
 	if (!plane.Class->IsAirportBound || plane.Airstrike || plane.IsALoaner || plane.SpawnOwner ||
 		plane.IsKamikaze || plane.IsInLimbo || plane.IsSinking || plane.Strength<=0 || !plane.In_Air()) return false;
 	const auto m=GameExtensions::FlightPath::For(plane.Class);
-	if (!m.extended && !m.Hover()) return false;
+	if ((!m.extended && !m.Hover()) || GameExtensions::Core::Carrier(plane)) return false;
 	if (m.extended && plane.TarCom && !plane.IsLockedStraight && !FlightRounds(plane)) plane.Assign_Target(nullptr);
 	if (plane.CurrentMission==MISSION_ENTER || plane.MissionQueue==MISSION_ENTER || plane.HasAnyLink() ||
 		plane.DockNowHeadingTo || !m.Hover()) return false;
@@ -1951,6 +1951,7 @@ int AircraftClass::Do_MISSION_PATROL(void)
 bool AircraftClass::Enter_Idle_Mode(bool initial, bool resume_waypoint)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Core::Carrier(*this)) return false;
 	if (!initial && !TarCom && MissionQueue==MISSION_NONE && GameExtensions::Units::Deck::Return(*this)) return false;
 #endif
 	if (Has_Suspended_Mission()) {

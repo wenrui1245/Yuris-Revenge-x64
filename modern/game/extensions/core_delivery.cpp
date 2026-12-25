@@ -215,6 +215,14 @@ struct Notice {
 // Tick only the requesting house's dispatched orders in stable factory ID order.
 std::unordered_map<const HouseClass*,Dispatch> active;
 std::unordered_map<int,Trip*> flights;
+// Aircraft enter idle mode inside Unlimbo, before the paid order can
+// commit. Limit this exemption to that specific map-edge insertion.
+thread_local const TechnoClass* entering{};
+struct EdgeEntry {
+    const TechnoClass* prior=entering;
+    explicit EdgeEntry(const TechnoClass* u) { entering=u; }
+    ~EdgeEntry() { entering=prior; }
+};
 // Several released orders can deploy for a single producer. Keep maxima
 // at the source, so drawing never searches orders or consults the exit.
 struct Gauge {
@@ -558,7 +566,10 @@ struct Job {
             if (entry!=CELL_NONE && unsigned(entry.X)<MAP_CELL_W && unsigned(entry.Y)<MAP_CELL_H) {
                 ++ScenarioInit;
                 auto* flyer=transport ? static_cast<FootClass*>(transport.get()) : u.get();
-                released=flyer->Unlimbo(Coord(entry),DIR_N);
+                {
+                    EdgeEntry guard(transport ? nullptr : flyer);
+                    released=flyer->Unlimbo(Coord(entry),DIR_N);
+                }
                 --ScenarioInit;
                 if (released) {
                     auto* flightType=flyer->Techno_Type_Class();
@@ -762,21 +773,35 @@ struct Job {
         auto* node=f.House->Base.Get_Node(targetOf(f));
         return node && node->Type==type ? node : nullptr;
     }
-    static Trip* controlled(const TechnoClass& actor) {
-        if (flights.empty() || !actor.House || !RulesActive()) return nullptr;
+    static Trip* carrierTrip(const TechnoClass& actor) {
+        if (flights.empty() || !actor.House) return nullptr;
         auto it=flights.find(actor.Fetch_ID());
         if (it==flights.end() || it->second->unit!=&actor) return nullptr;
         auto& f=*it->second->order;
-        if (f.House!=actor.House || !f.Get_Object() || f.Get_Object()->House!=f.House ||
-            !f.House->Is_Human_Player()) return nullptr;
+        return f.House==actor.House && f.Get_Object() && f.Get_Object()->House==f.House && RulesActive()
+            ? it->second : nullptr;
+    }
+    static Trip* controlled(const TechnoClass& actor) {
+        auto* trip=carrierTrip(actor);
+        if (!trip || !actor.House->Is_Human_Player()) return nullptr;
+        auto& f=*trip->order;
         // Selection is local to an unrecorded single-player session. A hotkey
         // can arrive before the next house tick sees the new selection.
         return f.LineProbe==manual || f.LineProbe==deployHere ||
-            (f.LineProbe==travel && actor.House==PlayerPtr && actor.IsSelected) ? it->second : nullptr;
+            (f.LineProbe==travel && actor.House==PlayerPtr && actor.IsSelected) ? trip : nullptr;
     }
     static bool ready(const TechnoClass& u) {
         return u.IsActive && u.Strength>0 && !u.IsInLimbo && !u.Transporter &&
             !u.IsCrashing && !u.IsSinking && !u.IsFalling && !u.Parachute && !u.IsUnderEMP();
+    }
+    static bool holdFlight(const FootClass& u) {
+        auto* trip=carrierTrip(u);
+        if (!trip || !ready(u)) return false;
+        auto& f=*trip->order;
+        // One owner of vertical movement. Native landing otherwise reserves
+        // the footprint a second time or diverts an airport-bound carrier.
+        return f.LineInterval>1 || (f.LineProbe==manual && !u.NavCom &&
+            u.Get_Mission()==MISSION_GUARD && u.MissionQueue==MISSION_NONE);
     }
     static void stop(FootClass& u) {
         u.Assign_Destination(nullptr,true);
@@ -793,9 +818,17 @@ struct Job {
         stop(u);
     }
     static bool clear(FootClass& u,BuildingClass& b,Cell target) {
+        // A ground carrier can enter its target cell before the driving
+        // track finishes. Exclude its own track just as native deploy does.
+        // Only Drive restores track bits on MARK_DOWN. Use the actual
+        // locomotor, since a unit's type can differ during a temporary swap.
+        IPersistPtr persist(u.Locomotion);
+        CLSID loco{};
+        const bool driving=persist && SUCCEEDED(persist->GetClassID(&loco)) && loco==CLSID_DriveLocomotion;
         u.Mark(MARK_UP);
-        const bool free=b.Class->Legal_Placement(target,b.House) &&
-            b.Can_Enter_Cell(&Map[target],FACING_NONE,-1,nullptr,false)==MOVE_OK;
+        if (driving) u.Locomotion->Mark_All_Occupation_Bits(MARK_UP);
+        const bool free=b.Can_Enter_Cell(&Map[target],FACING_NONE,-1,nullptr,false)==MOVE_OK;
+        if (driving) u.Locomotion->Mark_All_Occupation_Bits(MARK_DOWN);
         u.Mark(MARK_DOWN);
         return free;
     }
@@ -824,6 +857,11 @@ struct Job {
         if (auto* trip=controlled(actor); trip && sender==actor.House) {
             trip->order->LineProbe=manual;
             trip->order->LineInterval=1;
+            if (actor.Fetch_RTTI()==RTTI_AIRCRAFT) {
+                // A new move must not cross a cell on the previous route.
+                trip->previousFlight=actor.Get_Coord();
+                trip->seenFlight=true;
+            }
         }
     }
     static void remove(Trip& trip) {
@@ -881,7 +919,21 @@ struct Job {
     static void move(Trip& trip,BuildingClass& b,const YR_CorePolicyV1& p) {
         auto& f=*trip.order;
         auto& u=*trip.unit;
-        if (f.LineProbe==manual) return;
+        if (f.LineProbe==manual) {
+            // An aircraft core has no airport to return to. Hold at the
+            // player's move cell until another order or an explicit deploy.
+            if (u.Fetch_RTTI()==RTTI_AIRCRAFT && ready(u) && u.NavCom &&
+                u.Get_Mission()==MISSION_MOVE && u.NavCom->Fetch_RTTI()==RTTI_CELL) {
+                const auto now=u.Get_Coord();
+                const auto goal=u.NavCom->Center_Coord();
+                if (now.As_Cell()==goal.As_Cell() || (trip.seenFlight &&
+                    CrossedCell(trip.previousFlight.X,trip.previousFlight.Y,now.X,now.Y,goal.X,goal.Y)))
+                    stop(u);
+                trip.previousFlight=now;
+                trip.seenFlight=true;
+            }
+            return;
+        }
         if (f.LineProbe==travel && f.House==PlayerPtr && u.IsSelected && !u.IsInLimbo) {
             handOver(f,u);
             return;
@@ -1069,6 +1121,8 @@ void Removed(const TechnoClass& u) {
     auto it=flights.find(u.Fetch_ID());
     if (it!=flights.end() && it->second->unit==&u) Job::remove(*it->second);
 }
+bool Carrier(const TechnoClass& u) { return entering==&u || Job::carrierTrip(u)!=nullptr; }
+bool HoldFlight(const FootClass& u) { return Job::holdFlight(u); }
 bool CanDeploy(const TechnoClass& u) { return Job::controlled(u) && Job::ready(u); }
 bool Deploy(TechnoClass& u,HouseClass* sender) { return Job::deploy(u,sender); }
 void Commanded(TechnoClass& u,HouseClass* sender) { Job::interrupt(u,sender); }

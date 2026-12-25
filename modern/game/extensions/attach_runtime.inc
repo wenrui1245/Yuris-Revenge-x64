@@ -32,13 +32,12 @@ static const YR_AttachUnifiedRuleV1* Unified(const RuleData& r) noexcept {
     return tail->unified==1 && tail->initial>=0 ? tail : nullptr;
 }
 static const Catalog* ObservationCatalog() noexcept {
-    const auto* t=RulesActive() && Policy() ? Policies::Tail<YR_ObservationLayersV1>(YR_OBSERVATION_LAYERS_SERVICE) : nullptr;
+    const auto* t=ObservationRulesActive() && Policy() ? Policies::Tail<YR_ObservationLayersV1>(YR_OBSERVATION_LAYERS_SERVICE) : nullptr;
     const auto* a=t ? &t->base : nullptr;
     return a && a->begin && a->reset && a->bind && a->enabled && a->rule && a->binding ? a : nullptr;
 }
 static const Catalog* Api() noexcept {
-    if (!RulesActive()) return nullptr;
-    auto* a=Lookup<YR_AttachEffectV1>(YR_ATTACH_EFFECT_SERVICE,1);
+    auto* a=AttachRulesActive() ? Lookup<YR_AttachEffectV1>(YR_ATTACH_EFFECT_SERVICE,1) : nullptr;
     if (a && a->begin && a->reset && a->bind && a->enabled && a->rule && a->binding && a->enabled()) return a;
     const auto* k=ObservationCatalog();
     return k && k->enabled() ? k : nullptr;
@@ -119,7 +118,7 @@ static bool Insert(State& p,const RuleData& r,int duration,int source,uint32_t c
     }
     const bool full=r.limit>0 && count>=r.limit;
     bool refreshOnly=false,refreshGroup=false;
-    if (auto* plans=Policies::Tail<YR_AttachPlansV1>(YR_ATTACH_EFFECT_SERVICE)) {
+    if (auto* plans=AttachRulesActive() ? Policies::Tail<YR_AttachPlansV1>(YR_ATTACH_EFFECT_SERVICE) : nullptr) {
         const bool match=shortest && sameSource(*shortest);
         int choice=-1;
         if (plans->base.struct_size>=sizeof(YR_AttachDecisionsV1)) {
@@ -352,7 +351,13 @@ static void Inspect(TechnoClass& u,Instance item,YR_BLayerInfoV1& out) {
     out.experience=r->experience;
     out.cloak=r->cloak;
     out.disable_weapons=r->disable_weapons;
-    if (Expired(item) && item.delay<0) { out.state=YR_B_ENDED_LAYER; return; }
+    // Match the public reader's inactive boundary, including the short
+    // interval between deployment/death and object deletion. Passengers
+    // in limbo are still alive and keep the same lease.
+    if (!u.IsActive || u.Strength<=0 || u.DestructionSettled || (Expired(item) && item.delay<0)) {
+        out.state=YR_B_ENDED_LAYER;
+        return;
+    }
     if (Expired(item)) Schedule(item,item.delay);
     if (item.start>Frame) out.state=YR_B_WAIT_LAYER;
     else if (Discard(u,item,*r,0)) {
@@ -470,7 +475,7 @@ static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,
     int raised=0;
     for (auto& row:p.active) row.second=0;
     bool pending=false;
-    const auto* plans=Policies::Tail<YR_AttachPlansV1>(YR_ATTACH_EFFECT_SERVICE);
+    const auto* plans=AttachRulesActive() ? Policies::Tail<YR_AttachPlansV1>(YR_ATTACH_EFFECT_SERVICE) : nullptr;
     const auto* companion=ObservationCatalog();
     const auto evaluate=[&](Instance& e) {
         const auto* r=Definition(api,e.id);
@@ -575,7 +580,7 @@ static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,
 static const Book::Factors& Stats(const TechnoClass& u) noexcept {
     static const Book::Factors neutral;
     auto* p=Find(u);
-    if (!p) return neutral;
+    if (!p || u.DestructionSettled) return neutral;
     const auto* api=Api();
     if (!api) return neutral;
     if (p->dirty || p->inputs.rules!=rulesEpoch || p->due<=Frame ||
@@ -589,7 +594,7 @@ static bool Has(const TechnoClass& u,const char* name) noexcept {
     const auto* api=Api();
     auto* p=Find(u);
     const auto* r=api && p ? Definition(*api,name) : nullptr;
-    if (!r) return false;
+    if (!r || u.DestructionSettled) return false;
     Stats(u);
     auto it=p->active.find(r->name);
     return it!=p->active.end() && it->second>0;

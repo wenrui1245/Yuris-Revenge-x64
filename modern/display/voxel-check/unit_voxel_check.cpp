@@ -50,6 +50,7 @@
 #include "game/voxel_shadow.h"
 #include "game/building_shadow.h"
 #include "display/building_shadow.h"
+#include "display/unit_projection.h"
 #include "draw.h"
 #include "msanim.h"
 #include "display/lighting_controls.h"
@@ -246,7 +247,7 @@ bool Compare_GPU(ID3D11Device& device, ID3D11DeviceContext& context,
     return equal;
 }
 
-enum class Bands { Normal, Both, Ground, Vertical };
+enum class Bands { Normal, Both, Ground, Vertical, Water };
 bool Check_Snapshot_Lifetime(const MotionLibrary& motion)
 {
     const auto matrix = Get_Isometric_View_Matrix();
@@ -337,7 +338,7 @@ bool Check_Bands(const Vehicle& unit, Bands bands)
     const auto& body = batch.pending.front();
     const auto& cmd = body.command;
     const int ground = body.voxel->projection.groundRows;
-    if (bands == Bands::Normal) return ground == 0;
+    if (bands == Bands::Normal || bands == Bands::Water) return ground == 0;
     if ((bands == Bands::Both && (ground <= 0 || ground >= cmd.height))
         || (bands == Bands::Ground && ground != cmd.height)
         || (bands == Bands::Vertical && ground != 0)) {
@@ -415,7 +416,9 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
         for (int y = 0; y < Height; ++y) {
             for (int x = 0; x < Width; ++x) {
                 // Probe both sides of the ground depth test as well as fully occluded/visible pixels.
-                const unsigned short z = x % 5 == 0 ? 0 : bands == Bands::Normal || x % 5 == 1 ? 0xffff
+                const unsigned short z = x % 5 == 0 ? 0 :
+                    bands == Bands::Water ? DepthBuffer->Get_Scroll_Delta(y) - Tactical::Z_Lepton_To_Pixel(832) - 1 :
+                    bands == Bands::Normal || x % 5 == 1 ? 0xffff
                     : DepthBuffer->Get_Scroll_Delta(y) + unit.Get_Z_Adjust() - 5 + x % 3 - 1;
                 DepthBuffer->Set(DepthBuffer->Get_Buffer_Offset({x, y}), 1, z);
                 AlphaBuffer->Set(AlphaBuffer->Get_Buffer_Offset({x, y}), 1, x % 2 ? 127 : 255);
@@ -2095,20 +2098,36 @@ int main(int argc, char** argv)
         const auto facing = unit.PrimaryFacing.Current();
         unit.PrimaryFacing.Set(DirType(DIR_NE << 8));
         const auto surfaceZ = unit.Get_Z_Adjust();
+        const auto surfaceAnchor = unit.Render_Coord();
         Pixels hull, below;
-        const auto drawHull = [&](Pixels& out) {
-            return Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43,38}, Area, out);
+        const auto drawHull = [&](Pixels& out, Bands plane) {
+            const int y=27 + Tactical::Z_Lepton_To_Pixel(surfaceAnchor.Z)
+                - Tactical::Z_Lepton_To_Pixel(unit.Render_Coord().Z);
+            return Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43,y}, Area,
+                out,false,nullptr,nullptr,plane);
         };
-        const bool surfaced = drawHull(hull);
+        const bool surfaced = drawHull(hull,Bands::Normal);
         unit.PositionCoord = Coord(old.X, old.Y, 688);
         unit.DiveDepth = 144;
-        const bool diving = unit.Get_Z_Adjust()==surfaceZ && unit.Get_Height()==688 &&
-            drawHull(below) && below==hull;
+        const int dy=Tactical::Z_Lepton_To_Pixel(832)-Tactical::Z_Lepton_To_Pixel(688);
+        bool diving = unit.Get_Z_Adjust()==surfaceZ-1 && unit.Get_Height()==688 && dy>0 && dy<Height &&
+            unit.Render_Coord().Z==surfaceAnchor.Z-144 && YR::Display::HullGradient(unit)==ZGRAD_GROUND &&
+            drawHull(below,Bands::Water);
+        // Compare every output pixel, including the empty area above the
+        // translated pose. Every fifth column is a solid foreground mask.
+        for (int i=0;diving && i<Width*Height;++i) {
+            const auto expected=i<dy*Width ? Background : (hull[i-dy*Width]&0xffffu);
+            diving=(below[i]&0xffffu)==expected;
+        }
+        unit.IsOnBridge=true;
+        const bool onDeck=!YR::Display::HullOffset(unit);
+        unit.IsOnBridge=false;
         unit.IsSinking = true;
-        const bool sinking = unit.Get_Z_Adjust()!=surfaceZ;
+        const bool sinking = unit.Get_Z_Adjust()!=surfaceZ && onDeck &&
+            YR::Display::HullGradient(unit)==unit.Get_Z_Gradient();
         unit.IsSinking = false;
         unit.DiveDepth = 0;
-        const bool cleared = unit.Get_Z_Adjust()!=surfaceZ;
+        const bool cleared = unit.Get_Z_Adjust()!=surfaceZ && !YR::Display::HullOffset(unit);
         unit.PositionCoord = old;
         type.Underwater = false;
         unit.PrimaryFacing.Set(facing);

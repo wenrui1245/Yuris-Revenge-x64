@@ -14,6 +14,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/unit_runtime.h"
 #include "game/extensions/flight_path.h"
+#include "game/extensions/core_delivery.h"
 #endif
 #include "_map.h"
 #include "_rand.h"
@@ -144,6 +145,9 @@ CoordStruct STDMETHODCALLTYPE FlyLocomotionClass::Destination(void)
 // FUNCTION: GAMEMD 0x004CCB40
 boolean STDMETHODCALLTYPE FlyLocomotionClass::Process(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Core::HoldFlight(*LinkedTo) && Is_Powered()) return false;
+#endif
 	if (!IsLanding && !IsTakingOff && TargetSpeed >= 1.0 && FlightLevel == 0) {
 		FlightLevel = LinkedTo->TClass->GetFlightLevel();
 	}

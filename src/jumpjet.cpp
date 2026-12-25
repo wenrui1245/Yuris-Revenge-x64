@@ -14,6 +14,7 @@
 #include "jumpjet.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/unit_runtime.h"
+#include "game/extensions/core_delivery.h"
 #endif
 #include "_map.h"
 #include "_rules.h"
@@ -191,6 +192,10 @@ CoordStruct STDMETHODCALLTYPE JumpjetLocomotionClass::Destination(void)
 // FUNCTION: GAMEMD 0x0054AEC0
 boolean STDMETHODCALLTYPE JumpjetLocomotionClass::Process(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (CurrentState!=GROUNDED && CurrentState!=CRASHING && GameExtensions::Core::HoldFlight(*LinkedTo) &&
+		!LinkedTo->House->IonSensitivesShouldBeOffline()) return false;
+#endif
 	LayerType layer = In_Which_Layer();
 	if (Is_Moving() || Is_Moving_Now()) {
 		Movement_AI();

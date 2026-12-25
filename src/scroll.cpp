@@ -484,7 +484,14 @@ void ScrollClass::Scroll_AI(void)
 {
 #if defined(YR_X64_DX11)
 	// Map.Input can pump focus changes before reaching this point.
-	if (!WindowPresentation::DesktopCursor::Owns_Input(MainWindow)) return;
+	if (!WindowPresentation::DesktopCursor::Owns_Input(MainWindow)) {
+		// Only advance a recorded left drag. No edge scrolling, pointer
+		// capture or physical cursor ownership on an isolated desktop.
+		extern bool Isolated_Input_Playback();
+		if (IsMouseDown && !UserInputLocked && Isolated_Input_Playback() && Keyboard->Down(KN_LMOUSE))
+			Map.Mouse_Left_Held(MouseCursor->Get_Mouse_Point() - TacticalRect.Top_Left());
+		return;
+	}
 #endif
 	if (!UserInputLocked) {
 		Point2D tacti = TacticalRect.Top_Left();

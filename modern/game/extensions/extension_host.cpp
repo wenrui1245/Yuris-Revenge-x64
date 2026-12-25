@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "extension_host.h"
+#include "extension_discovery.h"
 #include "../ui_controls.h"
 #include "settlement_api.h"
 
@@ -321,7 +322,7 @@ const char* Module::Load(const wchar_t* path)
 }
 
 void Module::Load_Configured()
-{
+try {
     wchar_t* primary = nullptr;
     wchar_t* others = nullptr;
     size_t length = 0;
@@ -331,6 +332,35 @@ void Module::Load_Configured()
     if (errorPrimary || errorOthers) {
         if (Host.log) Host.log(Host.log_context, "Could not read native extension configuration");
         return;
+    }
+    std::wstring discoveredPrimary, discoveredOthers;
+    if ((!primary || !*primary) && (!others || !*others)) {
+        wchar_t* setting = nullptr;
+        const auto errorSetting = _wdupenv_s(&setting, &length, L"YR_X64_AUTOLOAD");
+        const std::unique_ptr<wchar_t, decltype(&std::free)> autoload(setting, &std::free);
+        if (errorSetting || (setting && *setting && std::wcscmp(setting, L"0") && std::wcscmp(setting, L"1"))) {
+            if (Host.log) Host.log(Host.log_context, "Invalid native extension autoload setting");
+            return;
+        }
+        if (setting && !std::wcscmp(setting, L"0")) return;
+        if (Active || Changing) {
+            if (Host.log) Host.log(Host.log_context, "Native extension is already loaded or changing");
+            return;
+        }
+        std::vector<std::wstring> paths;
+        if (const auto error = Discovery::BesideExecutable(paths)) {
+            if (Host.log) Host.log(Host.log_context, error);
+            return;
+        }
+        if (paths.empty()) return;
+        discoveredPrimary = std::move(paths.front());
+        for (size_t i = 1; i < paths.size(); ++i) {
+            if (i > 1) discoveredOthers += L';';
+            discoveredOthers += paths[i];
+        }
+        primary = discoveredPrimary.data();
+        others = discoveredOthers.data();
+        if (Host.log) Host.log(Host.log_context, "Discovered native extensions beside executable");
     }
     if (!primary || !*primary) {
         if (!others || !*others) return;
@@ -353,6 +383,8 @@ void Module::Load_Configured()
         if (!error) Active->decisions = {};
     }
     if (Host.log) Host.log(Host.log_context, error ? error : "Native extension loaded");
+} catch (...) {
+    if (Host.log) Host.log(Host.log_context, "Native extension configuration failed");
 }
 
 const void* Module::FindService(const char* name, uint32_t version, uint32_t minimum_bytes) const

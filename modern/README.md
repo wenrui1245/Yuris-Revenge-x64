@@ -163,13 +163,40 @@ is skipped without preventing startup.
 
 ## Native x64 extension host
 
-Select a trusted primary DLL with YR_X64_EXTENSION. YR_X64_EXTENSIONS
-adds trusted companion DLLs using semicolon-separated absolute local paths.
-Without a primary, the first path becomes primary. With neither variable
-set, the host stays inactive. Optional YR_Extension_Services hooks publish
+With no explicit extension paths, the host discovers trusted native extensions
+beside its own EXE. A CNCNet client may launch the EXE directly: no wrapper or
+persistent environment settings are required. Discovery ignores the current
+working directory, subdirectories, reparse points, Win32 DLLs and ordinary
+runtime DLLs. Read-only PE inspection requires an AMD64 DLL with a direct,
+executable `YR_Extension_Query` export; it never runs candidate code or imports.
+The existing loader then checks the versioned ABI before initialization.
+Only install trusted DLLs: this filter is not a sandbox or signature check.
+
+Set `YR_X64_AUTOLOAD=0` to disable discovery and run the pure engine. Unset, empty
+or `1` enables it; any other value disables discovery with a diagnostic.
+An explicit `YR_X64_EXTENSION` selects a primary and `YR_X64_EXTENSIONS` adds
+companions using semicolon-separated absolute local paths. Nonempty explicit
+paths override discovery even with autoload disabled. Without a primary, the
+first companion becomes primary. Discovered DLLs are sorted by ordinal,
+case-insensitive filename, with an ordinal case-sensitive tie-break; no plugin
+name or provider version is preferred. The first becomes primary. Automatic
+discovery requires a local EXE directory without semicolons.
+
+Discovery enumerates only the EXE directory once per inactive startup, maps
+each regular DLL read-only and binary-searches its export names. Enumeration is
+necessary for unknown third-party extensions; fixed filenames or a manifest
+would require registration and would not provide drop-in installation. No
+discovery or directory cache is used in frame, UI or simulation callbacks.
+Remove an extension only after exit and restart all peers with matching modules.
+Existing save, network and replay module checks still apply.
+
+Optional YR_Extension_Services hooks publish
 versioned tables before binding peers. On group failure the host disconnects
 and unloads the group before retrying the primary alone. Test this with
-yr_extension_services_check. Startup diagnostics
+yr_extension_services_check. `yr_extension_autoload_check` covers bounded PE
+inspection and real subprocesses with different working directories, Unicode
+paths, non-plugin DLL side effects, explicit overrides, disable and rollback.
+Startup diagnostics
 and extension log messages are visible in the debugger and in the existing
 `YR_X64_STARTUP_TRACE` log when enabled.
 

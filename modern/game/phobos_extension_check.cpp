@@ -174,6 +174,7 @@ int wmain(int argc, wchar_t** argv)
     testProtocolGrid();
     const bool yrpp = argc == 4 && !std::wcscmp(argv[1], L"--yrpp-s1");
     const bool phase6=argc==4 && !std::wcscmp(argv[1],L"--phase6");
+    const bool autoload=argc==2 && !std::wcscmp(argv[1],L"--autoload");
     Verify(phase6 || yrpp || argc == 2 || argc == 3, "expected DLL and optional WoD uimd.ini");
     std::string text = "[Sidebar]\nCreditsIndicator.MaxStep=60\nPowerDelta.Show=yes\n"
         "PowerDelta.ConditionYellow=75%\nPowerDelta.ConditionRed=100%\nWeedsCounter.Show=no\nHarvesterCounter.Show=yes\nProducingProgress.Show=yes\n";
@@ -205,7 +206,18 @@ int wmain(int argc, wchar_t** argv)
     credits.AI(false);
     Verify(credits.Current == 143, "no plugin uses native credit step");
     auto& module = GameExtensions::GameModule();
+    if (autoload) {
+        module.Load_Configured();
+        Verify(module.FindService("Phobos.SelectedDisplay",1,1) && module.FindService("Kaleidoscope.HUD",1,1),
+            "EXE-local autoload registers both real independent extensions");
+        module.Stop();
+        Verify(!module.FindService("Phobos.SelectedDisplay",1,1) && !module.FindService("Kaleidoscope.HUD",1,1),
+            "autoload unload revokes both providers");
+        RuleINI=nullptr;
+        return 0;
+    }
     if (phase6) {
+        Verify(!_wputenv_s(L"YR_X64_AUTOLOAD",L"0"),"isolate explicit official loading matrix");
         const bool passed=OfficialMatrix(player,config,argv[2],argv[3]);
         RuleINI=nullptr;
         return passed ? 0 : 1;

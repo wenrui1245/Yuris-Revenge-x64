@@ -51,6 +51,7 @@ int wmain(int argc, wchar_t** argv)
     Log log;
     GameExtensions::Module module(&Log::Write, &log);
 
+    Require(_wputenv_s(L"YR_X64_AUTOLOAD", L"0") == 0, "disable automatic discovery for inactive host check");
     Require(_wputenv_s(L"YR_X64_EXTENSION", L"") == 0, "clear extension setting");
     module.Load_Configured();
     module.After_Logic(0);

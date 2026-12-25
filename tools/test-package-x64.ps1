@@ -24,7 +24,8 @@ foreach ($source in 'src/gscreen.cpp','modern/display/lighting_controls.h') {
 }
 $llf = Join-Path $repo 'modern/translations/stringtable98.llf'
 foreach ($line in [IO.File]::ReadAllLines($llf, [Text.UTF8Encoding]::new($false,$true))) {
-    if (!$line -or $line.StartsWith('#')) { continue }
+    # The shared overlay also contains hotkey translations checked by test_hotkey_translation.py.
+    if ($line -notmatch '^YRHUD:') { continue }
     if ($line -notmatch '^(YRHUD:[A-Za-z0-9]+): [^#\s]' -or !$labels.ContainsKey($Matches[1])) {
         throw "Invalid, duplicate or unknown HUD translation: $line"
     }

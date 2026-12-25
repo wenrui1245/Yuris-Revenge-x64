@@ -10,6 +10,7 @@
 #include "cast.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/type_select.h"
+#include "game/hotkey_settings.h"
 #include "game/extensions/core_delivery.h"
 #include "game/extensions/unit_runtime.h"
 #include "game/extensions/rule_views.h"
@@ -955,6 +956,10 @@ bool FUN_00731BF0(void)
 	if (DAT_00B0FE58) {
 		return true;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::Input::Attack_Move_Held()) return All_Selected_Can_Attack_Move();
+	return false;
+#else
 	bool a = Keyboard->Down(Options.KeyForceAttack1) || Keyboard->Down(Options.KeyForceAttack2);
 	bool b = Keyboard->Down(Options.KeySelect1) || Keyboard->Down(Options.KeySelect2);
 	if (a && b) {
@@ -970,6 +975,7 @@ bool FUN_00731BF0(void)
 		return true;
 	}
 	return false;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00731CB0

@@ -164,6 +164,10 @@ void Check_Viewport()
     Require(Is_Rect(Fit_Viewport({1, 1}, {320, 200}), 0, 0, 1, 1), "thin clients retain a pixel");
     const RECT empty = Fit_Viewport({0, 480}, {320, 200});
     Require(IsRectEmpty(&empty), "no viewport for empty client");
+    Require(Is_Rect(Fit_Viewport({1920,1080},{800,600},false),560,240,1360,840), "native loading page centered at 1080p");
+    Require(Is_Rect(Fit_Viewport({2560,1440},{800,600},false),880,420,1680,1020), "native loading page centered at 1440p");
+    Require(Is_Rect(Fit_Viewport({1921,1081},{800,600},false),560,240,1360,840), "odd client preserves native pixel size");
+    Require(Is_Rect(Fit_Viewport({640,480},{800,600},false),0,0,640,480), "smaller clients may downscale");
 }
 
 void Check_Chat_Ime()
@@ -271,6 +275,12 @@ void Check_Window()
     Require(Is_Rect(fixture.viewport, 16, 0, 784, 480), "present uses a fitted viewport");
 
     MappedPoint mapped{};
+    fixture.host.Allow_Upscale(window,false);
+    Require(fixture.host.Map_Client_Point(window,{240,140},mapped) && mapped.inside
+        && mapped.logical.x==0 && mapped.logical.y==0, "native loading input shares the centered origin");
+    Require(fixture.host.Map_Client_Point(window,{239,140},mapped) && !mapped.inside,
+        "native loading margin cannot target page controls");
+    fixture.host.Allow_Upscale(window,true);
     Require(fixture.host.Map_Client_Point(window, {-10, 500}, mapped) && !mapped.inside
         && mapped.client.x == 16 && mapped.client.y == 479 && mapped.logical.x == 0 && mapped.logical.y == 199,
         "letterbox and captured mouse clamp to the last logical pixel");

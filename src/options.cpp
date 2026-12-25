@@ -13,6 +13,7 @@
 #include "game/extensions/client_binding.h"
 #include "game/extensions/optional_policies.h"
 #include "game/extensions/sw_sidebar.h"
+#include "game/hotkey_dialog.h"
 #endif
 #include "audattr.h"
 #include "geometry.h"
@@ -395,6 +396,10 @@ void OptionsClass::Load_Settings(void)
 	detail.relief = strength("Terrain.Relief");
 	detail.ao = strength("Terrain.AO");
 	detail.clouds = strength("CloudShadow");
+	detail.cloudEnabled = RA2MDINI.Get_Bool("Video", "CloudShadow.Enabled", detail.clouds > 0);
+	detail.clouds = YR::Display::SurfaceSettings::Strength(float(RA2MDINI.Get_Float("Video", "CloudShadow.Opacity",
+		detail.clouds > 0 ? detail.clouds : 0.35f)));
+	detail.cloudSpeed = YR::Display::CloudMotion::Speed(float(RA2MDINI.Get_Float("Video", "CloudShadow.Speed", 1.0)));
 	detail.metal = strength("Voxel.Gloss");
 	detail.smaa = RA2MDINI.Get_Bool("Video", "SMAA", false);
 	YR::Display::waterSettings.Configure(RA2MDINI.Get_Bool("Video", "DynamicWater", false),
@@ -853,6 +858,9 @@ BOOL CALLBACK Hotkey_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARA
 // FUNCTION: GAMEMD 0x005FBEF0
 bool OptionsClass::Hotkey_Dialog(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return YR::Input::Show_Hotkey_Dialog();
+#else
 	int res = -1;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -876,6 +884,7 @@ bool OptionsClass::Hotkey_Dialog(void)
 		UI::EndDialog(handle);
 	}
 	return(true);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005FBF70

@@ -2186,13 +2186,13 @@ PlaneMapping Publish_Planes(Surface* dest, const Rect& destRect, const Rect& sou
     published.water = waterCamera;
     published.water.daylight = sunLight.Tint();
     published.water.surface = surfaceSettings;
-    if (surfaceSettings.Ground() || surfaceSettings.clouds > 0 || surfaceSettings.metal > 0) {
-        const int minutes = (sunLight.enabled || sunLight.shadows) ? sunLight.ShadowMinutes() : 720;
+    published.water.cloudTime = cloudMotion.Seconds();
+    const int minutes = (sunLight.enabled || sunLight.shadows) ? sunLight.ShadowMinutes() : 720;
+    published.water.sunStrength = std::clamp((420.f - std::abs(minutes-720)) / 120.f, 0.f, 1.f);
+    if (surfaceSettings.Ground() || surfaceSettings.Clouds() > 0 || surfaceSettings.metal > 0) {
         const auto ray = SunRay::At(minutes);
-        const float daylight = std::clamp((420.f - std::abs(minutes-720)) / 120.f, 0.f, 1.f);
         published.water.rayX = ray.x;
         published.water.rayY = ray.y * 2.f;
-        published.water.sunStrength = daylight;
     }
     published.visibleDamage = trackedColor ? ScenePlaneRect{} : ScenePlaneRect{0, 0, width, height};
     FrameCost::Timer planesCost(FrameCost::PublishPlanes);
@@ -4211,6 +4211,10 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
         if (published.bar) published.bar->resident = result == S_OK;
         if (result == S_OK) changes = {0, revision};
     } else {
+        if (!published.chrono) {
+            const auto clouds=cloudFrame.Read();
+            presenter.Update_Clouds(clouds.time,clouds.opacity);
+        }
         result = presenter.Redraw();
     }
     published.uploaded = result == S_OK;

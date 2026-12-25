@@ -285,6 +285,7 @@ HRESULT Dx11Presenter::InitializeAdapter(HWND window, RECT client, IDXGIAdapter*
     if (next->device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0)
         next->bloomProcessor.Initialize(*next->device.Get());
 #endif
+    next->renderer.Allow_Upscale(allowUpscale);
     state = std::move(next);
     return S_OK;
 }
@@ -365,6 +366,12 @@ HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene)
     return Redraw();
 }
 
+void Dx11Presenter::Allow_Upscale(bool allow) noexcept
+{
+    allowUpscale = allow;
+    if (state) state->renderer.Allow_Upscale(allow);
+}
+
 HRESULT Dx11Presenter::Submit_Page(ID3D11ShaderResourceView& pixels, SIZE logical)
 {
     if (!state || !deferredPresent || !state->target) return E_UNEXPECTED;
@@ -381,7 +388,7 @@ HRESULT Dx11Presenter::Draw_Cursor(const CursorView& cursor, SIZE logical)
 {
     if (!state || !deferredPresent || !*deferredPresent || !state->target) return E_UNEXPECTED;
     return state->cursor.Draw(*state->context.Get(), *state->target.Get(),
-        {static_cast<LONG>(state->bufferWidth), static_cast<LONG>(state->bufferHeight)}, logical, cursor);
+        {static_cast<LONG>(state->bufferWidth), static_cast<LONG>(state->bufferHeight)}, logical, cursor, allowUpscale);
 }
 
 HRESULT Dx11Presenter::Draw_Battle_Hud()
@@ -394,6 +401,14 @@ HRESULT Dx11Presenter::Draw_Battle_Hud()
 bool Dx11Presenter::Retains_Sprite_Scene() const noexcept
 {
     return state && state->scene;
+}
+
+void Dx11Presenter::Update_Clouds(float time, float opacity) noexcept
+{
+    if (!state || !state->scene) return;
+    state->water.cloudTime = time;
+    state->water.surface.clouds = SurfaceSettings::Strength(opacity);
+    state->water.surface.cloudEnabled = true;
 }
 
 bool Dx11Presenter::Uses_Warp() const noexcept

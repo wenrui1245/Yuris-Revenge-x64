@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "cloud_shadow.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -13,6 +14,9 @@ inline constexpr int WaterImpactMaxRadius = 96;
 struct SurfaceSettings {
     float relief{}, ao{}, clouds{}, metal{};
     bool smaa{};
+    bool cloudEnabled = true;
+    float cloudSpeed = 1;
+    float Clouds() const noexcept { return cloudEnabled ? Strength(clouds) : 0.f; }
     bool Ground() const noexcept { return relief > 0 || ao > 0; }
     static float Strength(float value) noexcept {
         return std::isfinite(value) ? std::clamp(value, 0.f, 1.f) : 0.f;
@@ -29,6 +33,7 @@ struct WaterView {
     unsigned daylight{}; // RGB multiplier shared by this retained world view.
     SurfaceSettings surface{};
     float rayX{}, rayY{}, sunStrength{1};
+    float cloudTime{};
     bool NeedsPlane() const noexcept { return enabled || surface.Ground(); }
 };
 

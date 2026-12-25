@@ -137,7 +137,7 @@ float3 SurfaceDetail(float3 color, float2 pixel, uint2 at, uint tag) {
         }
     }
     [branch] if (cloudStrength > 0) {
-        float2 uv = (world + float2(12,-6)*cloudTime)/4096;
+        float2 uv = (world + float2(48,-24)*cloudTime)/4096;
         float cloud = groundField.SampleLevel(groundWrap,uv,0).a;
         color *= 1 - cloudStrength * smoothstep(0.34,0.82,cloud)*float3(0.20,0.18,0.15);
     }

@@ -34,6 +34,9 @@ class HookGitIsolationTests(unittest.TestCase):
             root = Path(directory).resolve()
             binary = root / 'bin'
             binary.mkdir()
+            library = root / 'dependencies'
+            library.mkdir()
+            (library / 'hook_dependency.py').write_text('VALUE = 1\n')
             uv = binary / 'uv'
             uv.write_text('#!/bin/sh\nshift\nshift\nexec ' + shlex.quote(sys.executable) + ' "$@"\n')
             uv.chmod(0o755)
@@ -45,9 +48,13 @@ class HookGitIsolationTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout)
                 return result.stdout.strip()
 
-            for linked in (False, True):
-                with self.subTest(linked_worktree=linked):
-                    repo = root / ('linked' if linked else 'ordinary')
+            for linked, configured in ((False, False), (True, False),
+                                       (False, True), (True, True)):
+                with self.subTest(linked_worktree=linked, configured_python=configured):
+                    suffix = '-configured' if configured else ''
+                    uv.write_text('#!/bin/sh\nexit 97\n' if configured else
+                                  '#!/bin/sh\nshift\nshift\nexec ' + shlex.quote(sys.executable) + ' "$@"\n')
+                    repo = root / (('linked' if linked else 'ordinary') + suffix)
                     repo.mkdir()
                     git(repo, 'init', '-q')
                     git(repo, 'config', 'user.name', 'test')
@@ -58,16 +65,20 @@ class HookGitIsolationTests(unittest.TestCase):
                     before = git(repo, 'rev-parse', 'HEAD')
                     checkout = repo
                     if linked:
-                        checkout = root / 'checkout'
+                        checkout = root / ('checkout' + suffix)
                         git(repo, 'worktree', 'add', '-qb', 'topic', str(checkout))
-                    hooks = root / ('linked-hooks' if linked else 'ordinary-hooks')
+                    hooks = root / (('linked-hooks' if linked else 'ordinary-hooks') + suffix)
                     hooks.mkdir()
                     hook = hooks / 'pre-commit'
                     hook.write_bytes(HOOK.read_bytes())
                     hook.chmod(0o755)
                     git(checkout, 'config', 'core.hooksPath', str(hooks))
+                    if configured:
+                        git(checkout, 'config', 'yr.toolTestsPython', sys.executable)
+                        git(checkout, 'config', 'yr.toolTestsPythonPath', str(library))
                     (checkout / 'tools').mkdir()
-                    (checkout / 'tools/test_fixture.py').write_text(FIXTURE)
+                    fixture = ('import hook_dependency\n' if configured else '') + FIXTURE
+                    (checkout / 'tools/test_fixture.py').write_text(fixture)
                     git(checkout, 'add', 'tools/test_fixture.py')
                     git(checkout, 'commit', '-qm', 'add fixture')
                     self.assertEqual(git(checkout, 'show', '-s', '--format=%s'), 'add fixture')

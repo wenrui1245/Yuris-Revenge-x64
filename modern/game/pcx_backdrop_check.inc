@@ -59,6 +59,7 @@ static void CheckPcxBackdrop()
         if (stream == Stream::RowOverflow) data[128+stride-1] = 0xc2;
 
         HANDLE out = CreateFileA(file, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+        if (out==INVALID_HANDLE_VALUE) std::printf("PCX fixture creation error: %lu\n",GetLastError());
         Verify(out != INVALID_HANDLE_VALUE, "exclusive PCX fixture creation");
         DWORD written{};
         const bool writtenAll = WriteFile(out, data.data(), DWORD(data.size()), &written, nullptr) &&
@@ -91,6 +92,21 @@ static void CheckPcxBackdrop()
                     recording.ops[0].w == 960 && recording.ops[0].h == 540 &&
                     recording.ops[0].sourceWidth == 1920 && recording.ops[0].sourceHeight == 1080;
             }
+            if (matched && valid && !cached && width == 1024) {
+                using namespace YR::Display;
+                const Rect panel(560,280,800,520);
+                BSurface screen(1920,1080,2);
+                screen.Fill(0x1111);
+                matched = DrawPagePCX(screen,file,panel.Top_Left(),panel) &&
+                    screen.Get_Pixel(Point2D(447,156))==0x1111 &&
+                    screen.Get_Pixel(Point2D(448,156))==0 &&
+                    screen.Get_Pixel(Point2D(1471,923))==static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(255,255,255)) &&
+                    screen.Get_Pixel(Point2D(1472,923))==0x1111;
+                PageCommands recording;
+                PageCapture capture(&screen,&recording);
+                matched = matched && DrawPagePCX(screen,file,panel.Top_Left(),panel) && recording.ops.size()==1 &&
+                    recording.ops[0].x==448 && recording.ops[0].y==156 && recording.ops[0].w==1024 && recording.ops[0].h==768;
+            }
             if (cached) AresUI::ResetAssets();
         }
         const bool removed = DeleteFileA(file) != FALSE;
@@ -98,6 +114,7 @@ static void CheckPcxBackdrop()
     };
     test(354, 100, 354, true, true, "354x100 cached PCX");
     test(256, 128, 256, true, true, "cached HUD art taller than 100");
+    test(1024,768,1024,false,true,"1024x768 PCX remains native and centered at 1080p in software and capture");
     test(1920, 1080, 1920, true, false, "large images bypass HUD cache");
     test(1920, 1080, 1920, false, true, "1920x1080 PCX above 1 MiB: software corners and centered 960x540 capture");
     test(3840, 2160, 3840, false, true, "4K loading PCX reload without stale cache");

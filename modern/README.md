@@ -238,6 +238,29 @@ starts at the selected hour. Tint follows whole minutes and shadow poses
 share a five-minute direction to limit cache churn. The clock is local
 to the renderer and never enters saves or synchronization checks.
 
+The Detail page has separate Clouds, Cloud opacity and Cloud speed controls.
+Opacity is 0..1 (0 is fully transparent); speed is 0..4x in 0.05x steps,
+with 0 freezing the current pattern. At 1x the cloud field travels at
+(48,-24) world pixels per 60 simulation ticks, independently of water or
+the daylight clock. Changing speed does not reposition the pattern. Pause,
+skipped draws and reverse replay seeks use signed simulation-frame deltas;
+each match/load starts a fresh local phase. A coherent 8-byte publication
+refreshes cloud phase/opacity on live retained redraws without rerasterizing
+the world. Frozen chrono snapshots retain their captured cloud view.
+
+The existing debounced Video settings writer persists `CloudShadow.Enabled`,
+`CloudShadow.Opacity` and `CloudShadow.Speed`. An old numeric `CloudShadow`
+still supplies the initial opacity and enabled state when the new keys are
+absent. An unconfigured installation remains off, with 0.35 opacity and 1x
+speed ready for the enable switch. High visual detail and GPU rendering
+remain required, and temporarily lowering quality preserves requested values.
+
+Right-button drag scrolling selects the same full-size eight-direction
+Scroll/NoScroll cursor family as edge scrolling, based on the actual drag
+direction after any configured reversal. Release, capture cancellation and
+focus loss restore the normal full-size cursor. Legacy x86 coasting artwork
+and input behavior are unchanged.
+
 Ground units use the same Shadows, Opacity and five-minute sun direction as
 buildings. SHP casters scale projected height by 1.75. VXL casters extend
 the ground ray before the 30-degree camera foreshortening to keep the
@@ -436,3 +459,126 @@ Automatic bars skip hidden and disguised objects. The renderer reuses the
 veterancy visibility check and draws at most one health bar per marker pass.
 This local preference stays outside the serialized recording settings.
 Run `check_unit_hud.ps1` to compare hardware and WARP rendering.
+
+## Hotkey editor
+
+The native x64 keyboard page replaces the old category combo and live-edit
+workflow. It reuses the original dialog frame, fonts, list rendering,
+scrollbars and checkboxes. Content actions explicitly use the native YR
+CloseButtonShape skin, not the generic TS-style owner-draw fallback. Their
+83x15 dialog-unit size matches the original small buttons. The native return
+control 1670 occupies the stock bottom-right sidebar slot; content stays out of
+that sidebar. No new artwork or dictionary files are required.
+Categories are on the left, command and key columns on the right,
+with descriptions and binding controls below. `*` marks an unsaved edit;
+`xN` marks a key shared by N commands, not an error.
+
+- Search accepts localized names, English command identifiers, full pinyin,
+  pinyin initials and key names. Space-separated terms are combined with AND.
+  Typing searches all categories; selecting a category narrows the results.
+  Ctrl+F focuses search, Enter in the command list starts recording, and Esc
+  cancels recording. Search retains normal IME composition handling.
+- Recording immediately changes the draft, not the active bindings. Unbind,
+  reset selected and reset all operate on the draft. Apply saves and publishes
+  it; OK additionally closes the page. Back, Esc outside recording, and window
+  close prompt if changes remain since the last successful Apply: save and
+  return, keep editing, or explicitly discard. Escape/closing the prompt selects
+  keep editing, not discard. A failed save cannot close the page.
+  Saving preserves unknown command entries and other
+  INI sections, but not comments or original formatting. A same-directory
+  temporary file is replaced atomically before the live table is switched.
+  A failed save retains both the draft and the previous live bindings.
+- Defaults come directly from the loaded MIX member, bypassing the loose user
+  `KEYBOARDMD.INI`. Missing or unreadable archive defaults disable reset rather
+  than deleting the user file. Explicit zero bindings survive reload, including
+  the native Delete, Options, recent-event and FPS commands. The engine retains
+  its existing unassigned Esc, Tab and arrow-key fallback behavior.
+- Each command still has one full key combination. Several commands may share
+  that same combination and are dispatched in stable unique-identifier order
+  from one input event. Each keeps its own context and release conditions;
+  contradictory orders may override one another through their original logic.
+  Existing plain-key commands that reserve modifiers retain that precedence;
+  the editor explains that restriction separately from harmless key sharing.
+- `AttackMove` provides press-once targeting through the existing sidebar
+  action. `AttackMoveModifier` supplies the held variant, initially Ctrl+Shift,
+  independently of ForceAttack/Select preferences. Only the held variant accepts
+  modifier-only combinations. Unbinding it removes the old implicit chord.
+  Both are stored in `[Hotkey]` of `KEYBOARDMD.INI`; zero means unbound.
+
+Pinyin is indexed once per dialog through the optional Windows system ICU
+`Han-Latin; Latin-ASCII; Lower` transliterator, loaded only from System32.
+Common 重 phrases have alternate readings. This is not complete polyphonic
+disambiguation. On systems without those ICU exports, localized-name, English
+ID and key search remain available and the page reports the missing facility.
+There is no new static DLL dependency. API reference:
+[ICU transliteration](https://unicode-org.github.io/icu-docs/apidoc/dev/icu4c/utrans_8h.html).
+
+`yr_hotkey_check` covers grouping, immutable snapshots, editor drafts, search,
+content-button skin selection and all unsaved-exit decisions.
+`check_type_selection.ps1` additionally exercises the actual production keyboard
+dispatcher, shared releases, repeat suppression, locking, modifier precedence,
+configurable attack-move registration and unchanged scenario RNG, twice. It
+also saves and reloads shared and zero bindings through the real INI layer,
+checks unknown-entry preservation, and verifies a read-only destination cannot
+replace the original configuration or publish an unsaved draft. Run native
+fixtures with TEMP and TMP pointing to an existing writable build scratch leaf.
+`python tools/check_hotkey_dialog.py <player-exe>` validates the linked dialog's
+control IDs, classes, bounds, original font, native small-button dimensions,
+reserved sidebar and the stock return-control slot.
+These headless checks do not replace a live-game check of clipping, theme
+materials, physical IME/key capture, move-order targeting or CNCNet operation.
+
+The optional `translations/stringtable98.llf` now supplies all new hotkey page
+labels, status messages, unsaved-exit choices and both attack-move descriptions,
+as well as the existing lighting/cloud panel translations. Install the updated
+file even if an earlier lighting-only version is present. Merge into a MOD's
+existing file or choose a free numbered LLF slot rather than overwriting its
+translations. `tools/test_hotkey_translation.py` checks coverage, duplicates and
+printf arguments; the native LLF fixture checks lookup before language fallback.
+
+## Loading page pixel size
+
+Loading presentation does not upscale its logical canvas to fill a larger
+client. An 800x600 loading page stays 800x600, centered at (560,240) in a
+1920x1080 client; its image, text, preview and progress bar retain one transform.
+Mouse mapping and the GPU cursor use the same centered viewport. Smaller
+clients still downscale to fit. The PCX background helper also never enlarges
+an image merely because it exceeds the stock panel; oversized images may only
+shrink to fit their loading surface. Stock panel and authored overlay offsets
+are unchanged. Menus, movies and battlefield presentation keep their existing
+scaling; loading error dialogs temporarily use normal presentation.
+
+Software page replay and device restoration retain this loading-only policy
+until loading cleanup, rather than tying it to the GPU page's lifetime.
+`yr_game_loading_{warp,hardware}` and `yr_game_cursor_{warp,hardware}` exercise
+the embedded production shaders; the standalone display checks exercise
+source-compiled programs, and the window fixture checks native input mapping.
+The real-extension fixture includes native-size PCX placement and oversized
+downscale checks. These are offscreen regressions, not a live MOD screenshot.
+
+## Native UI update — 2026-12-25
+
+- Rebuild the hotkey editor around categorized command/key lists, Chinese and
+  English search, optional pinyin/initials, draft edits, MOD-supplied defaults
+  and atomic Apply/OK saves. Shared keys dispatch every applicable command in
+  stable order; press-once and held attack move are independently configurable.
+- Use native YR content-button skins and the stock sidebar return slot. Unsaved
+  exit offers save, keep editing or discard; Escape and failed saves preserve
+  the draft. Add 40 Chinese LLF entries without removing lighting translations.
+- Keep loading pages at native pixel size when the client is larger, including
+  text, preview, progress and cursor mapping. PCX backgrounds never upscale;
+  oversized content can downscale. Retain the policy through software replay
+  and device restoration without changing ordinary menu/movie scaling.
+- Separate cloud enablement, opacity and drift speed, including retained GPU
+  animation. Restore stock eight-direction Scroll/NoScroll cursor artwork and
+  the right-drag vector, boundary and focus handling.
+
+Validation for this update: canonical `yr_game_x64` Release build and final
+embedded-shader/DPI receipt; 14 selected engine/embedded-rendering CTests;
+4 source-program display/cursor CTests and 1 window/input-mapping CTest;
+production keyboard/configuration fixtures repeated twice; native LLF lookup;
+the real optional-extension loading/unloading matrix; linked dialog and binary
+privacy checks. The Python tools suite ran 633 tests with 10 conditional skips.
+No live MOD session, physical input/IME or CNCNet multiplayer test is claimed.
+Save, layout and network versions are unchanged; this update adds no persisted
+simulation fields, proprietary artwork or required extension DLL dependency.

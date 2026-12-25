@@ -58,7 +58,9 @@ public:
     // Overlay the borrowed cursor after a successful submission inside Draw_Then_Present.
     HRESULT Draw_Cursor(const CursorView& cursor, SIZE logical);
     HRESULT Draw_Battle_Hud();
+    void Allow_Upscale(bool allow) noexcept;
     bool Retains_Sprite_Scene() const noexcept;
+    void Update_Clouds(float time, float opacity) noexcept;
     bool Uses_Warp() const noexcept;
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
     bool Calibrate(unsigned width,unsigned height);
@@ -77,6 +79,7 @@ private:
     struct State;
     std::unique_ptr<State> state;
     bool* deferredPresent = nullptr;
+    bool allowUpscale = true;
 };
 
 } // namespace YR::Display

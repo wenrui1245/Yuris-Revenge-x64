@@ -409,6 +409,7 @@ ret_addr:
 #if defined(YR_X64_DX11)
 		if (YR::Display::lightingPanel.open) YR::Display::lightingPanel.Toggle();
 		YR::Display::sunLight.Begin(::Frame);
+		YR::Display::cloudMotion.Begin(::Frame);
 		YR::Display::Clear_Building_Shadows();
 #endif
 		YR::Spawn::Replay::Begin();

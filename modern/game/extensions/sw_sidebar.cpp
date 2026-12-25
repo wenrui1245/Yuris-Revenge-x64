@@ -389,10 +389,8 @@ public:
     }
 };
 
-// A row belongs to a command, not a specific SW or an individual match.
-// Capture bindings during the engine's existing load/edit passes. Validate
-// lazily after any edit (a different command may take our key), using only
-// the native index and the same plain-key precedence as the input dispatcher.
+// Bindings belong to commands rather than individual matches or SW instances.
+// Validate shared-key membership lazily with the input dispatcher's modifier precedence.
 struct Shortcuts {
     struct Entry {
         int key{};
@@ -414,10 +412,12 @@ const wchar_t* FireLabel(int row)
         binding.label[0] = 0;
         const int plain = key & 0xff;
         if (unsigned(key) > 0x7ff || !MapVirtualKeyW(plain, MAPVK_VK_TO_VSC)) return nullptr;
-        const auto* owner = HotkeyCommands[plain];
-        if (!owner || !owner->PreventCombinationOverride(key)) owner = HotkeyCommands[key];
-        const auto* cmd = dynamic_cast<const Command*>(owner);
-        if (!cmd || cmd->Row() != row) return nullptr;
+        bool matches=false;
+        HotkeyCommands.Resolve(key,plain).Each([&](const CommandClass* owner) {
+            const auto* cmd=dynamic_cast<const Command*>(owner);
+            matches|=cmd && cmd->Row()==row;
+        });
+        if (!matches) return nullptr;
         UI::GetKeyboardKeyString(Key_To_Hotkey(static_cast<unsigned short>(key)), binding.label);
         // Do not wrap long localized key names over the rest of the cameo.
         if (BitFont::Instance && BitFont::Instance->String_Pixel_Width(binding.label, 0) > 58)

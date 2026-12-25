@@ -34,6 +34,7 @@ constexpr Effect ControlEffect(int id)
     if (id < 16) return Effect::Bloom;
     if (id < 19) return Effect::Water;
     if (id == 19) return Effect::Reflection;
+    if (id == 29 || id == 30) return Effect::Clouds;
     return Effect(int(Effect::Relief) + id - 24);
 }
 

@@ -37,7 +37,7 @@ int Fail(const char* message, HRESULT result = E_FAIL)
 
 int CompareDraw(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11DeviceContext& context,
     UINT width, UINT height, const std::uint32_t* expected, ID3D11ShaderResourceView* scene = nullptr,
-    const BattlePresentation& layout = {})
+    const BattlePresentation& layout = {}, SIZE sceneSize = {})
 {
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = width;
@@ -53,8 +53,8 @@ int CompareDraw(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11DeviceC
     result = device.CreateRenderTargetView(rendered.Get(), nullptr, view.GetAddressOf());
     if (FAILED(result)) return Fail("Create render target view", result);
     const bool drawn = scene ? renderer.Draw_Sprite_Scene(context, *view.Get(), width, height, *scene,
-                                    layout.source.cx ? layout.source.cx : width,
-                                    layout.source.cy ? layout.source.cy : height, layout)
+                                    sceneSize.cx ? sceneSize.cx : layout.source.cx ? layout.source.cx : width,
+                                    sceneSize.cy ? sceneSize.cy : layout.source.cy ? layout.source.cy : height, layout)
                              : renderer.Draw(context, *view.Get(), width, height, layout);
     if (!drawn) return Fail("Draw retained RGB565 frame");
     if (battleHud.mask && FAILED(renderer.Draw_Battle_Hud(device, context, *view.Get(), width, height)))
@@ -1155,8 +1155,45 @@ int CheckTooltipBackdrop(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D
     return 0;
 }
 
+int CheckNativeLoading(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    constexpr SIZE source{3,2};
+    constexpr std::array<unsigned short,6> colors{0xf800,0x07e0,0x001f,0,0x7bef,0xffff};
+    constexpr std::array<unsigned,6> rgba{0xffff0000,0xff00ff00,0xff0000ff,0xff000000,0xff7b7d7b,0xffffffff};
+    if (FAILED(renderer.Upload(device,context,{colors.data(),3,2,6}))) return Fail("Upload native loading reference");
+    std::array<unsigned,6> packed{};
+    for (size_t i=0;i<packed.size();++i) packed[i]=(32767u<<16)|colors[i];
+    D3D11_BUFFER_DESC desc{};
+    desc.ByteWidth=sizeof(packed);
+    desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+    desc.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    desc.StructureByteStride=sizeof(unsigned);
+    D3D11_SUBRESOURCE_DATA data{packed.data()};
+    ComPtr<ID3D11Buffer> buffer;
+    ComPtr<ID3D11ShaderResourceView> scene;
+    if (device.GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0 &&
+        (FAILED(device.CreateBuffer(&desc,&data,buffer.GetAddressOf())) ||
+         FAILED(device.CreateShaderResourceView(buffer.Get(),nullptr,scene.GetAddressOf()))))
+        return Fail("Create native loading scene");
+    for (const bool allow : {false,true,false}) for (const SIZE client : {SIZE{8,6},SIZE{9,7},SIZE{2,1}}) {
+        renderer.Allow_Upscale(allow);
+        const auto viewport=WindowPresentation::Fit_Viewport(client,source,allow);
+        std::vector<unsigned> expected(client.cx*client.cy,0xff000000);
+        for (LONG y=0;y<client.cy;++y) for (LONG x=0;x<client.cx;++x) {
+            const auto p=WindowPresentation::Map_Viewport_Point(viewport,source,{x,y});
+            if (p.inside) expected[y*client.cx+x]=rgba[p.logical.y*source.cx+p.logical.x];
+        }
+        if (CompareDraw(renderer,device,context,client.cx,client.cy,expected.data()) ||
+            (scene && CompareDraw(renderer,device,context,client.cx,client.cy,expected.data(),scene.Get(),{},source)))
+            return Fail("Native loading software/scene pixels, resize and upscale policy restore");
+    }
+    renderer.Allow_Upscale(true);
+    return 0;
+}
+
 int CheckFramePixels(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11DeviceContext& context)
 {
+    if (CheckNativeLoading(renderer,device,context)) return 1;
     if (CheckBattlePresentation(renderer, device, context)) return 1;
     if (CheckTooltipBackdrop(renderer, device, context)) return 1;
     constexpr std::uint32_t black = 0xff000000;

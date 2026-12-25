@@ -35,10 +35,10 @@ public:
     // The frame renderer has already set up its full-screen triangle. Draw it only over
     // client pixels whose centers map inside the cursor, preserving the scene and bars.
     HRESULT Draw(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
-        SIZE client, SIZE logical, const CursorView& cursor)
+        SIZE client, SIZE logical, const CursorView& cursor, bool allowUpscale = true)
     {
         if (!cursor.indices || !cursor.palette || !cursor.width || !cursor.height) return S_OK;
-        const RECT viewport = WindowPresentation::Fit_Viewport(client, logical);
+        const RECT viewport = WindowPresentation::Fit_Viewport(client, logical, allowUpscale);
         if (viewport.right <= viewport.left || viewport.bottom <= viewport.top) return S_OK;
         constexpr LONG limit = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
         if (client.cx > limit || client.cy > limit || logical.cx > limit || logical.cy > limit ||

@@ -32,7 +32,7 @@ scan_text() {  # $1: where the text came from; the text arrives on stdin
   text=$(cat)
   [ -n "$text" ] || return 0
   for pattern in "${secret_patterns[@]}"; do
-    if hit=$(grep -oE -e "$pattern" <<<"$text" | head -1) && [ -n "$hit" ]; then
+    if hit=$(grep -oE -e "$pattern" <<<"$text" | sed -n '1p') && [ -n "$hit" ]; then
       report "$where: looks like a secret (${hit:0:10}...)"
     fi
   done
@@ -58,7 +58,7 @@ check_email() {  # $1: whose address, $2: the address
 added_lines() { grep '^+' | grep -v '^+++' | cut -c2- || true; }
 
 check_staged() {
-  local ident
+  local ident magic
   ident=$(git var GIT_AUTHOR_IDENT); ident=${ident#*<}; check_email author "${ident%%>*}"
   ident=$(git var GIT_COMMITTER_IDENT); ident=${ident#*<}; check_email committer "${ident%%>*}"
 
@@ -66,7 +66,11 @@ check_staged() {
     if grep -qiE "$blocked_name_pattern" <<<"$path"; then
       report "$path: file name looks like a secret"
     fi
-    if [ "$(git cat-file -p ":$path" | head -c 2)" = MZ ]; then
+    if ! magic=$(git cat-file -p ":$path" | { head -c 2; cat >/dev/null; }); then
+      report "$path: cannot read staged blob"
+      continue
+    fi
+    if [ "$magic" = MZ ]; then
       report "$path: Windows executable (game files and compilers are never committed)"
     fi
   done < <(git diff --cached --name-only --diff-filter=ACMR -z)

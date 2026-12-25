@@ -102,6 +102,9 @@
 #include "dsurface.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_screenshot.h"
+#include "game/hotkey_settings.h"
+#include <string_view>
+#include <unordered_map>
 #endif
 #include "egos.h"
 #include "empulse.h"
@@ -5600,8 +5603,20 @@ void Init_Commands(void)
 	}
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Input::Register_Hotkey_Commands();
+	YR::Input::Set_Default_Hotkey(delcmd,KN_DELETE);
+	YR::Input::Set_Default_Hotkey(optcmd,KN_ESC);
+	YR::Input::Set_Default_Hotkey(reventcmd,KN_SPACE);
+	YR::Input::Set_Default_Hotkey(fpsCommand,KN_GRAVE);
+#endif
 	Init_Hotkeys();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!YR::Input::Was_Hotkey_Configured(delcmd)) HotkeyCommands.Add_Index(KN_DELETE,delcmd);
+	if (!YR::Input::Was_Hotkey_Configured(optcmd)) HotkeyCommands.Add_Index(KN_ESC,optcmd);
+	if (!YR::Input::Was_Hotkey_Configured(reventcmd)) HotkeyCommands.Add_Index(KN_SPACE,reventcmd);
+#else
 	if (HotkeyCommands.Is_Present(KN_DELETE)) {
 		HotkeyCommands.Remove_Index(KN_DELETE);
 	}
@@ -5616,6 +5631,7 @@ void Init_Commands(void)
 		HotkeyCommands.Remove_Index(KN_SPACE);
 	}
 	HotkeyCommands.Add_Index(KN_SPACE, reventcmd);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00533D20
@@ -5626,10 +5642,30 @@ bool Init_Hotkeys(void)
 
 	if (ini.Load(file, false)) {
 
-		HotkeyCommands.Clear();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		std::unordered_map<std::string_view,const CommandClass*> commands;
+		commands.reserve(AllCommands.Count());
+		for (int i=0;i<AllCommands.Count();++i) commands.emplace(AllCommands[i]->Get_Unique_Name(),AllCommands[i]);
+		std::vector<YR::Input::Bindings<CommandClass>::Entry> loaded;
+		std::vector<const CommandClass*> configured;
+		loaded.reserve(AllCommands.Count());
+		const int count=ini.Entry_Count("Hotkey");
+		for (int i=0;i<count;++i) {
+			const char* name=ini.Get_Entry("Hotkey",i);
+			if (!name || !_stricmp(name,"FPSCounter")) continue;
+			const auto found=commands.find(name);
+			if (found==commands.end()) continue;
+			configured.push_back(found->second);
+			const int key=ini.Get_Int("Hotkey",name,0);
+			if (key && !(key & ~0x7ff)) loaded.push_back({key,found->second});
+		}
+		HotkeyCommands.Replace(loaded);
+		YR::Input::Clear_Configured_Hotkeys();
+		for (const auto* command : configured) YR::Input::Mark_Configured_Hotkey(command);
 		GameExtensions::SWBar::ClearHotkeys();
-#endif
+		for (const auto& binding : loaded) GameExtensions::SWBar::BindingChanged(binding.command,binding.key);
+#else
+		HotkeyCommands.Clear();
 
 		for (int index = 0; index < ini.Entry_Count("Hotkey"); index++) {
 			const char *entry = ini.Get_Entry("Hotkey", index);
@@ -5645,6 +5681,9 @@ bool Init_Hotkeys(void)
 				}
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (command) YR::Input::Mark_Configured_Hotkey(command);
+#endif
 			if ((command != NULL) && (id != 0)) {
 				HotkeyCommands.Add_Index(id, command);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -5652,15 +5691,23 @@ bool Init_Hotkeys(void)
 #endif
 			}
 		}
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		YR::PerfHud::Bind(fpsCommand, ini.Get_Int("Hotkey", "FPSCounter", KN_GRAVE));
+		if (fpsCommand && ini.Is_Present("Hotkey","FPSCounter")) {
+			YR::Input::Mark_Configured_Hotkey(fpsCommand);
+			if (const int key=ini.Get_Int("Hotkey","FPSCounter",0); key && !(key & ~0x7ff)) HotkeyCommands.Add_Index(key,fpsCommand);
+		} else YR::PerfHud::Bind(fpsCommand);
+		if (const auto* command=YR::Input::Attack_Move_Modifier(); command && !YR::Input::Was_Hotkey_Configured(command))
+			HotkeyCommands.Add_Index(WWKEY_CTRL_BIT|WWKEY_SHIFT_BIT,command);
 #endif
 		return(true);
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	YR::PerfHud::Bind(fpsCommand);
+	if (fpsCommand && !YR::Input::Was_Hotkey_Configured(fpsCommand)) YR::PerfHud::Bind(fpsCommand);
+	if (const auto* command=YR::Input::Attack_Move_Modifier(); command && !YR::Input::Was_Hotkey_Configured(command))
+		HotkeyCommands.Add_Index(WWKEY_CTRL_BIT|WWKEY_SHIFT_BIT,command);
 #endif
 	DebugString("Unable to load KEYBOARDMD.INI\n");
 	return(false);

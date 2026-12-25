@@ -51,3 +51,33 @@ After `guard.sh` passes, `pre-commit` runs `tool-tests.sh`: a commit that change
 file under `tools/` must pass the tool test suite (`python -m unittest discover -s tools`),
 the same suite the Tool tests workflow runs on every push. A failing suite blocks the commit
 until it is fixed, never `--no-verify`.
+
+### Windows interpreter selection
+
+The default is `.venv/Scripts/python.exe`, then `uv run python`, then `python3`.
+An explicit interpreter can be selected for this clone without changing the tests:
+
+```powershell
+git config --local yr.toolTestsPython C:/path/to/python.exe
+```
+
+Use a trusted interpreter with the tool dependencies installed. An invalid selection
+fails the hook; it never skips the suite or silently falls back. To restore automatic
+selection, run `git config --local --unset yr.toolTestsPython`.
+
+When using a virtual environment's matching base interpreter, its existing dependencies
+can be retained with `git config --local yr.toolTestsPythonPath C:/path/to/venv/Lib/site-packages`.
+This prepends that trusted directory to `PYTHONPATH` for the suite; the base interpreter
+must match the virtual environment's Python version and ABI. Unset the same key to restore
+the inherited module path. Missing dependencies remain errors, not skipped checks.
+
+An executable carrying a Windows Low mandatory integrity label starts Low-integrity
+children even from a normal terminal. Git's MSYS helpers can then fail to create
+`BaseNamedObjects` with `NtCreateDirectoryObject ... 0xC0000022`. Select a normal-integrity
+interpreter rather than disabling hooks, granting administrator rights or changing system
+permissions. A successful standalone run is not a substitute for the hook's full suite.
+
+The guard drains each staged blob once while retaining only its first two bytes for the
+executable check. Secret matching likewise consumes its complete input. These per-commit
+reads avoid early pipe closure, preserve producer errors and do not add game-frame work;
+temporary blob files would add filesystem I/O without avoiding the required read.

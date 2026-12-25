@@ -4,6 +4,7 @@
 #include "vxl_benchmark_gpu.h"
 #include "dx11_frame_renderer.h"
 #include "gpu_path_trace.h"
+#include "window_viewport.h"
 
 #include <algorithm>
 #include <bit>
@@ -46,27 +47,21 @@ struct SceneViewportConstants {
 
 static_assert(sizeof(SceneViewportConstants) == 128);
 
-D3D11_VIEWPORT FitViewport(UINT width, UINT height, UINT sourceWidth, UINT sourceHeight)
+D3D11_VIEWPORT FitViewport(UINT width, UINT height, UINT sourceWidth, UINT sourceHeight, bool allowUpscale = true)
 {
-    UINT scaledWidth = width;
-    UINT scaledHeight = height;
-    if (std::uint64_t(width) * sourceHeight > std::uint64_t(height) * sourceWidth) {
-        scaledWidth = (std::max)(1u, static_cast<UINT>(std::uint64_t(height) * sourceWidth / sourceHeight));
-    } else {
-        scaledHeight = (std::max)(1u, static_cast<UINT>(std::uint64_t(width) * sourceHeight / sourceWidth));
-    }
-    return {float((width - scaledWidth) / 2), float((height - scaledHeight) / 2),
-        float(scaledWidth), float(scaledHeight), 0.0f, 1.0f};
+    const auto r = WindowPresentation::Fit_Viewport({LONG(width), LONG(height)},
+        {LONG(sourceWidth), LONG(sourceHeight)}, allowUpscale);
+    return {float(r.left), float(r.top), float(r.right-r.left), float(r.bottom-r.top), 0.0f, 1.0f};
 }
 
 SceneViewportConstants PrepareDraw(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
     UINT clientWidth, UINT clientHeight, UINT width, UINT height, const BattlePresentation& layout,
-    ID3D11Buffer* dimensions, ID3D11VertexShader* vertex)
+    ID3D11Buffer* dimensions, ID3D11VertexShader* vertex, bool allowUpscale)
 {
     const bool battle = layout.Matches(width, height);
     const UINT logicalWidth = battle ? UINT(layout.logical.cx) : width;
     const UINT logicalHeight = battle ? UINT(layout.logical.cy) : height;
-    const auto viewport = FitViewport(clientWidth, clientHeight, logicalWidth, logicalHeight);
+    const auto viewport = FitViewport(clientWidth, clientHeight, logicalWidth, logicalHeight, battle || allowUpscale);
     SceneViewportConstants constants{width, height,
         UINT(viewport.TopLeftX), UINT(viewport.TopLeftY), UINT(viewport.Width), UINT(viewport.Height),
         logicalWidth, logicalHeight};
@@ -285,7 +280,7 @@ bool Dx11FrameRenderer::Draw(ID3D11DeviceContext& context, ID3D11RenderTargetVie
 {
     if (!frameView || !width || !height) return false;
 
-    PrepareDraw(context, target, width, height, frameWidth, frameHeight, layout, spriteDimensions.Get(), vertexShader.Get());
+    PrepareDraw(context, target, width, height, frameWidth, frameHeight, layout, spriteDimensions.Get(), vertexShader.Get(), allowUpscale);
     context.PSSetShader(pixelShader.Get(), nullptr, 0);
     auto* input = frameView.Get();
     context.PSSetShaderResources(0, 1, &input);
@@ -311,7 +306,7 @@ bool Dx11FrameRenderer::Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11Re
     const bool aa = camera.surface.smaa && bloomWorld.right > bloomWorld.left && bloomWorld.bottom > bloomWorld.top
         && smaa.Prepare(context,clientWidth,clientHeight);
     const auto viewport = PrepareDraw(context, aa ? *smaa.scene.target.Get() : target, clientWidth, clientHeight,
-        sceneWidth, sceneHeight, layout, spriteDimensions.Get(), vertexShader.Get());
+        sceneWidth, sceneHeight, layout, spriteDimensions.Get(), vertexShader.Get(), allowUpscale);
     // Ground relief also uses the material plane. Only actual water needs
     // the wave and reflection code. The general program covers either case.
     const bool dry = !water || !camera.enabled;
@@ -323,7 +318,7 @@ bool Dx11FrameRenderer::Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11Re
     if (exposure != 1.f || debug || bloomBounds.left >= bloomBounds.right ||
         bloomBounds.top >= bloomBounds.bottom || bloomBounds.right > sceneWidth || bloomBounds.bottom > sceneHeight)
         bloomBounds = {0, 0, sceneWidth, sceneHeight};
-    bool detail = (water && camera.surface.Ground()) || camera.surface.clouds > 0;
+    bool detail = (water && camera.surface.Ground()) || camera.surface.Clouds() > 0;
     if (detail) {
         if (!ground.attempted) {
             ComPtr<ID3D11Device> device;
@@ -339,7 +334,7 @@ bool Dx11FrameRenderer::Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11Re
         water && camera.enabled ? 1u : 0u, camera.x, camera.y, camera.time, camera.waves,
         reflectionRows ? camera.reflection : 0.f, camera.daylight,
         detail && water ? camera.surface.relief : 0.f, detail && water ? camera.surface.ao : 0.f,
-        detail ? camera.surface.clouds*camera.sunStrength : 0.f, float(camera.tick % 122880u)/60.f,
+        detail ? camera.surface.Clouds()*camera.sunStrength : 0.f, camera.cloudTime,
         camera.rayX, camera.rayY, camera.sunStrength, 0, bloomBounds};
     if (bloomDimensions) context.UpdateSubresource(bloomDimensions.Get(), 0, nullptr, &parameters, 0, 0);
     context.PSSetConstantBuffers(1, 1, bloomDimensions.GetAddressOf());

@@ -6,6 +6,8 @@
 #include "_rules.h"
 #include "_map.h"
 #include "globals.h"
+#include "ccfile.h"
+#include "ccini.h"
 #include "event.h"
 #include "queue.h"
 #include "planning.h"
@@ -15,6 +17,9 @@
 #include "_command.h"
 #include "mainloop.h"
 #include "game/type_select.h"
+#include "game/hotkey_settings.h"
+#include "game/hotkey_dialog.h"
+#include "game/hotkey_editor.h"
 #include <vector>
 #include "house.h"
 #include "houstype.h"
@@ -30,6 +35,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <array>
+#include <filesystem>
+#include <fstream>
+
+bool Init_Hotkeys();
+bool __fastcall Command_Allows_Key(int key);
 
 using NameList = DynamicVectorClass<char const *>;
 NameList * FUN_00732D10();
@@ -38,7 +49,7 @@ void __fastcall FUN_00732280(bool clear);
 bool IsTypeSelecting();
 extern KeyboardClass* Keyboard;
 extern bool UserInputLocked;
-void __fastcall Modern_Type_Select_Visible(char const * name, char const * deploys_into, char const * undeploys_into);
+void __fastcall Modern_Type_Select_Visible(TechnoClass * primary,char const * name,char const * deploys_into,char const * undeploys_into);
 extern bool DAT_00B0FE64;
 extern bool AllowVoice;
 extern QueueClass<EventClass, MAX_EVENTS * 2> MirrorList;
@@ -90,10 +101,158 @@ bool Select_Type()
     }
 }
 
+void Check_Shared_Hotkeys(KeyboardClass& keyboard,ScenarioClass& scenario)
+{
+    std::array<unsigned char,sizeof(scenario.RandomNumber)> random{};
+    std::memcpy(random.data(),&scenario.RandomNumber,random.size());
+    YR::Input::Bindings<CommandClass> saved;
+    saved.Swap(HotkeyCommands);
+    std::array<int,32> log{};
+    unsigned count=0;
+    struct Binding final : CommandClass {
+        const char* name;
+        int id;
+        std::array<int,32>& log;
+        unsigned& count;
+        bool clear=false,repeat=false,protect=false;
+        KeyNumType* mutate=nullptr;
+        mutable int lastInput=0;
+        Binding(const char* label,int value,std::array<int,32>& output,unsigned& size) : name(label),id(value),log(output),count(size) {}
+        const char* Get_Unique_Name() const override { return name; }
+        const wchar_t* Get_Category() const override { return L"Control"; }
+        const wchar_t* Get_Description() const override { return L""; }
+        bool ExtraTriggerCondition(int) const override { return true; }
+        bool PreventCombinationOverride(int) const override { return protect; }
+        bool Unknown1C(int key) const override { return repeat && !(key & KN_RLSE_BIT); }
+        void Execute(int key) const override {
+            Require(count<log.size(),"bounded shared hotkey trace");
+            log[count++]=id+((key & KN_RLSE_BIT) ? 100 : 0);
+            lastInput=key;
+            if (mutate) *mutate=KN_K;
+            if (clear) HotkeyCommands.Clear();
+        }
+    } alpha("HOTKEY_ALPHA",1,log,count),beta("HOTKEY_BETA",2,log,count);
+    HotkeyCommands.Add_Index(KN_J,&beta);
+    HotkeyCommands.Add_Index(KN_J,&alpha);
+    KeyNumType input=KN_J;
+    Keyboard_Process(input);
+    Require(count==2 && log[0]==1 && log[1]==2,"production dispatch fans out in unique-name order");
+    input=KeyNumType(KN_J|KN_RLSE_BIT);
+    Keyboard_Process(input);
+    Require(count==4 && log[2]==101 && log[3]==102,"release reaches every shared binding");
+    count=0;
+    alpha.clear=true;
+    alpha.mutate=&input;
+    input=KN_J;
+    Keyboard_Process(input);
+    Require(count==2 && log[0]==1 && log[1]==2 && !HotkeyCommands.Count(),"nested binding changes retain the in-flight command snapshot");
+    Require(input==KN_K && beta.lastInput==KN_J,"every shared command receives the original event despite a nested input change");
+    alpha.clear=false;
+    alpha.mutate=nullptr;
+    HotkeyCommands.Add_Index(KN_J,&beta);
+    HotkeyCommands.Add_Index(KN_J,&alpha);
+    count=0;
+    alpha.repeat=true;
+    Require(keyboard.Put(KN_J) && keyboard.Put(KN_J) && keyboard.Put(KN_J),"queue repeated shared hotkey input");
+    input=KN_J;
+    Keyboard_Process(input);
+    Require(count==2 && !keyboard.Has_Queued_Input(),"repeat suppression runs after every shared command executed once");
+    alpha.repeat=false;
+    const bool savedLock=UserInputLocked;
+    UserInputLocked=true;
+    count=0;
+    input=KN_J;
+    Keyboard_Process(input);
+    UserInputLocked=savedLock;
+    Require(!count,"input lock blocks the entire non-debug group");
+    beta.protect=true;
+    input=KeyNumType(KN_J|KN_CTRL_BIT);
+    Keyboard_Process(input);
+    Require(count==1 && log[0]==2 && !Command_Allows_Key(KN_J|KN_CTRL_BIT),"modifier protection considers every member rather than a representative owner");
+    HotkeyCommands.Clear();
+    Require(AllCommands.Count()==0,"isolated fixture owns the command catalog");
+    {
+        namespace fs=std::filesystem;
+        struct SettingsDirectory {
+            fs::path previous=fs::current_path();
+            fs::path parent=fs::absolute(fs::temp_directory_path()).lexically_normal();
+            fs::path path=parent/(L"YRHotkey-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
+            SettingsDirectory() {
+                if (parent!=parent.root_path() && parent.filename().empty()) parent=parent.parent_path();
+                Require(path.is_absolute() && path.parent_path()==parent,"verify the absolute owned settings directory");
+                Require(fs::create_directory(path),"create an owned isolated settings directory");
+                fs::current_path(path);
+            }
+            ~SettingsDirectory() {
+                fs::current_path(previous);
+                if (path.is_absolute() && path.parent_path()==parent && path.filename().wstring().starts_with(L"YRHotkey-")) fs::remove_all(path);
+            }
+        } directory;
+        std::puts("PASS: isolated hotkey configuration directory");
+        { std::ofstream file("KEYBOARDMD.INI"); file<<"[Hotkey]\nUNKNOWN_EXTENSION=314\n[Unrelated]\nKeep=42\n"; }
+        AllCommands.Add(&alpha);
+        AllCommands.Add(&beta);
+        alpha.protect=false;
+        beta.protect=false;
+        YR::Input::HotkeyDraft<CommandClass> draft;
+        for (const auto* command : {&alpha,&beta}) {
+            YR::Input::HotkeyDraft<CommandClass>::Row row;
+            row.command=command; row.key=row.saved=KN_J; row.label=L"J";
+            draft.rows.push_back(std::move(row));
+        }
+        draft.Rebuild();
+        Require(YR::Input::Save_Hotkey_Config(draft),"save shared bindings through production INI code");
+        std::puts("PASS: production hotkey configuration saved");
+        Require(Init_Hotkeys(),"reload shared bindings through production INI code");
+        Require(HotkeyCommands.At(KN_J) && HotkeyCommands.At(KN_J)->size()==2,"config reload retains every command sharing a key");
+        draft.Set_Key(0,0,L"Unbound");
+        Require(YR::Input::Save_Hotkey_Config(draft) && Init_Hotkeys(),"save and reload an explicit zero binding");
+        Require(!HotkeyCommands.Key(&alpha) && HotkeyCommands.Key(&beta)==KN_J && YR::Input::Was_Hotkey_Configured(&alpha),"zero remains explicit without removing a shared peer");
+        {
+            CCINIClass ini;
+            CCFileClass file("KEYBOARDMD.INI");
+            Require(ini.Load(file,false) && ini.Get_Int("Hotkey","UNKNOWN_EXTENSION",0)==314 &&
+                ini.Get_Int("Unrelated","Keep",0)==42,"saving preserves unknown commands and unrelated sections");
+        }
+        std::ifstream beforeFile("KEYBOARDMD.INI",std::ios::binary);
+        const std::string before((std::istreambuf_iterator<char>(beforeFile)),{});
+        beforeFile.close();
+        draft.Set_Key(1,KN_K,L"K");
+        Require(SetFileAttributesW(L"KEYBOARDMD.INI",FILE_ATTRIBUTE_READONLY)!=0,"make only the owned test configuration read-only");
+        Require(!YR::Input::Save_Hotkey_Config(draft),"atomic replacement failure is reported without publication");
+        Require(SetFileAttributesW(L"KEYBOARDMD.INI",FILE_ATTRIBUTE_NORMAL)!=0,"restore the owned test file attributes");
+        std::ifstream afterFile("KEYBOARDMD.INI",std::ios::binary);
+        const std::string after((std::istreambuf_iterator<char>(afterFile)),{});
+        Require(before==after && HotkeyCommands.Key(&beta)==KN_J && draft.rows[1].key==KN_K && draft.changed==2,
+            "failed save preserves the original file, live bindings and unsaved draft");
+        AllCommands.Clear();
+        HotkeyCommands.Clear();
+    }
+    std::puts("PASS: production hotkey INI sharing, explicit zeros, unknown entries and failed-save rollback");
+    YR::Input::Register_Hotkey_Commands();
+    const auto* held=YR::Input::Attack_Move_Modifier();
+    Require(held && !std::strcmp(held->Get_Unique_Name(),"AttackMoveModifier") &&
+        YR::Input::Default_Hotkey(held)==(WWKEY_CTRL_BIT|WWKEY_SHIFT_BIT),"held attack move exposes a configurable default chord");
+    HotkeyCommands.Add_Index(KN_A,held);
+    Require(HotkeyCommands.Key(held)==KN_A,"held attack move can use an ordinary key");
+    HotkeyCommands.Remove_Command(held);
+    const bool savedFocus=GameInFocus;
+    GameInFocus=true;
+    Require(!YR::Input::Attack_Move_Held(),"explicitly unbound attack move has no legacy modifier fallback");
+    GameInFocus=savedFocus;
+    YR::Input::Clear_Hotkey_State();
+    for (int i=0;i<AllCommands.Count();++i) delete AllCommands[i];
+    AllCommands.Clear();
+    saved.Swap(HotkeyCommands);
+    Require(!std::memcmp(random.data(),&scenario.RandomNumber,random.size()),"hotkey configuration and shared input preserve simulation RNG");
+    std::puts("PASS: production shared-key ordering, release, snapshot, repeats, locks, modifiers and attack-move configuration");
+}
+
 } // namespace
 
 int main()
 {
+    std::setvbuf(stdout,nullptr,_IONBF,0);
     RulesClass rules;
     Rule = &rules;
     ScenarioClass scenario;
@@ -206,6 +365,7 @@ int main()
     Keyboard_Process(normalRelease);
     Require(RedrawProbe::Count() == redraws, "type selection does not request full tactical redraws");
     HotkeyCommands.Remove_Index(KN_X);
+    Check_Shared_Hotkeys(keyboard,scenario);
     Keyboard = savedKeyboard;
     Require(!IsTypeSelecting(), "normal release exits type selection");
     std::puts("PASS: type-select tap, repeat, remapping, modifiers, queue and lost key-up recovery");
@@ -223,14 +383,14 @@ int main()
     while (CurrentObject.Count()) CurrentObject[0]->Unselect();
     Require(seed.Select() && visible.Select(), "select the visible matches");
     DAT_00B0FE64 = false;
-    Modern_Type_Select_Visible("TYPE_TEST_A", nullptr, nullptr);
+    Modern_Type_Select_Visible(&seed, "TYPE_TEST_A", nullptr, nullptr);
     Require(seed.IsSelected && visible.IsSelected && !offscreen.IsSelected
               && !other.IsSelected && !hostile.IsSelected && !disabled.IsSelected
               && !DAT_00B0FE64 && CurrentObject.Count() == 2,
             "visible-only type selection keeps the same-screen scope after every visible match is selected");
     while (CurrentObject.Count()) CurrentObject[0]->Unselect();
     Require(other.Select(), "select a different type");
-    Modern_Type_Select_Visible("TYPE_TEST_A", nullptr, nullptr);
+    Modern_Type_Select_Visible(&seed, "TYPE_TEST_A", nullptr, nullptr);
     Require(other.IsSelected && seed.IsSelected && visible.IsSelected && !offscreen.IsSelected
               && CurrentObject.Count() == 3,
             "the double-click type selection adds without clearing the current selection");

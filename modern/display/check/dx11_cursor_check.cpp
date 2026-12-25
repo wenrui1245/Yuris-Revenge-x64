@@ -22,8 +22,9 @@ unsigned Color(unsigned short value)
 }
 
 bool Check(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRenderer& renderer,
-    Dx11Cursor& cursor, SIZE client, SIZE logical, CursorView image, bool scene)
+    Dx11Cursor& cursor, SIZE client, SIZE logical, CursorView image, bool scene, bool allowUpscale = true)
 {
+    renderer.Allow_Upscale(allowUpscale);
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = client.cx;
     desc.Height = client.cy;
@@ -57,12 +58,12 @@ bool Check(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRenderer
             !renderer.Draw(context, *target.Get(), desc.Width, desc.Height)) return false;
     }
 
-    const HRESULT result = cursor.Draw(context, *target.Get(), client, logical, image);
+    const HRESULT result = cursor.Draw(context, *target.Get(), client, logical, image, allowUpscale);
     if (result != S_OK) {
         std::fprintf(stderr, "Draw failed (0x%08lX)\n", static_cast<unsigned long>(result));
         return false;
     }
-    const auto viewport = WindowPresentation::Fit_Viewport(client, logical);
+    const auto viewport = WindowPresentation::Fit_Viewport(client, logical, allowUpscale);
     UINT count = 1;
     D3D11_VIEWPORT active{};
     context.RSGetViewports(&count, &active);
@@ -118,12 +119,17 @@ int Run(D3D_DRIVER_TYPE driver, bool force10)
         indices[i] = static_cast<unsigned char>(i);
         palette[i] = static_cast<unsigned short>(0xabcd + i * 1319u);
     }
-    const auto check = [&](SIZE client, SIZE logical, CursorView image, bool scene = false) {
-        return Check(*device.Get(), *context.Get(), renderer, cursor, client, logical, image, scene);
+    const auto check = [&](SIZE client, SIZE logical, CursorView image, bool scene = false, bool allowUpscale = true) {
+        return Check(*device.Get(), *context.Get(), renderer, cursor, client, logical, image, scene, allowUpscale);
     };
     const SIZE size{32, 24};
     CursorView image{2, 3, 5, 3, indices.data(), palette.data()};
     if (!check(size, size, image) || !check({65, 75}, size, image)) return 1;
+    if (!check({1920,1080},{800,600},image,false,false) ||
+        !check({1921,1081},{800,600},image,false,false) ||
+        !check({13,9},size,image,false,false) || !check({65,75},size,image)) return 1;
+    if (device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0 &&
+        !check({1920,1080},{800,600},image,true,false)) return 1;
     // The input pointers remain stable while the animation and palette both change.
     indices[0] = 255;
     indices[1] = 0;

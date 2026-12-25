@@ -65,6 +65,35 @@ int main(int argc,char** argv) {
     panel.ApplyLimits(2,true);
     REQUIRE(panel.local && sunLight.enabled && sunLight.shadows && sunLight.automatic && waterSettings.enabled);
     REQUIRE(surfaceSettings.clouds && surfaceSettings.Ground() && bloomSettings.enabled);
+    {
+        REQUIRE(ControlEffect(26)==Effect::Clouds && ControlEffect(29)==Effect::Clouds && ControlEffect(30)==Effect::Clouds);
+        panel.page=3; panel.row=5; panel.Set(11);
+        REQUIRE(panel.Count()==7 && surfaceSettings.cloudEnabled && surfaceSettings.clouds==0.55f);
+        panel.row=6; panel.Set(40);
+        REQUIRE(surfaceSettings.cloudSpeed==2.f);
+        panel.row=2; panel.Set(0);
+        REQUIRE(!surfaceSettings.Clouds() && surfaceSettings.clouds==0.55f);
+        int cloudWrites=0;
+        REQUIRE(panel.SaveChanges(saved,[&](const char* key,const char* value) {
+            if (!std::strcmp(key,"CloudShadow.Opacity") && !std::strcmp(value,"0.55")) cloudWrites|=1;
+            if (!std::strcmp(key,"CloudShadow.Speed") && !std::strcmp(value,"2")) cloudWrites|=2;
+            if (!std::strcmp(key,"CloudShadow.Enabled") && !std::strcmp(value,"no")) cloudWrites|=4;
+            return true;
+        }));
+        REQUIRE(cloudWrites==7);
+        panel.ApplyLimits(1,true);
+        REQUIRE(!surfaceSettings.Clouds());
+        panel.ApplyLimits(2,true);
+        REQUIRE(!surfaceSettings.cloudEnabled && surfaceSettings.clouds==0.55f && surfaceSettings.cloudSpeed==2.f);
+        panel.row=2; panel.Set(1);
+        REQUIRE(surfaceSettings.Clouds()==0.55f);
+        panel.row=5; panel.Set(0);
+        REQUIRE(surfaceSettings.cloudEnabled && !surfaceSettings.Clouds());
+        panel.row=2; panel.Set(0); panel.Set(1);
+        REQUIRE(surfaceSettings.cloudEnabled && !surfaceSettings.clouds);
+        panel.Reset();
+        REQUIRE(surfaceSettings.Clouds()==1 && surfaceSettings.cloudSpeed==1);
+    }
     renderBudget.profile=slow;
     renderBudget.profile.cost[int(Effect::Day)]=2;
     panel.page=0; panel.row=6;

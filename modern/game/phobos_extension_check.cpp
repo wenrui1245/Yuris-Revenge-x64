@@ -32,6 +32,9 @@
 #include "unittype.h"
 #include "builtype.h"
 #include "factory.h"
+#include "mouse.h"
+#include "game/scroll_cursor.h"
+extern FacingType Facing_Between_Points(Point2D const&,Point2D const&);
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -168,6 +171,22 @@ static LONG CALLBACK TraceAccess(EXCEPTION_POINTERS* info) {
 }
 int wmain(int argc, wchar_t** argv)
 {
+    const Point2D directions[]={{0,-100},{100,-100},{100,0},{100,100},
+        {0,100},{-100,100},{-100,0},{-100,-100}};
+    for (int direction=FACING_FIRST;direction<FACING_COUNT;++direction) {
+        const auto facing=FacingType(direction);
+        Verify(Facing_Between_Points(Point2D(0,0),directions[direction])==facing,
+            "right drag screen vector preserves Scroll direction");
+        const auto scroll=GameInput::ScrollCursor(facing,true);
+        const auto blocked=GameInput::ScrollCursor(facing,false);
+        Verify(int(scroll)==int(MOUSE_N)+direction && int(blocked)==int(MOUSE_NO_N)+direction,
+            "right drag uses directional Scroll and NoScroll cursors");
+        Verify(MouseClass::Stock_Cursor(int(scroll)).Mini<0,
+            "directional scroll cursor never selects radar artwork");
+        Verify(MouseClass::Stock_Cursor(int(scroll)).Frame==direction+2 &&
+            MouseClass::Stock_Cursor(int(blocked)).Frame==direction+10,"Scroll cursor stock frame bindings");
+    }
+    Verify(GameInput::ScrollCursor(FACING_NONE,true)==MOUSE_NORMAL,"neutral drag cursor");
     if (std::getenv("YR_P6_DIAG")) AddVectoredExceptionHandler(1,TraceAccess);
     CheckPcxBackdrop();
     CheckLimboKillPlan();

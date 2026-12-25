@@ -8,9 +8,13 @@
 
 namespace WindowPresentation {
 
-inline RECT Fit_Viewport(SIZE client, SIZE logical)
+inline RECT Fit_Viewport(SIZE client, SIZE logical, bool allowUpscale = true)
 {
     if (client.cx <= 0 || client.cy <= 0 || logical.cx <= 0 || logical.cy <= 0) return {};
+    if (!allowUpscale && logical.cx <= client.cx && logical.cy <= client.cy) {
+        const LONG x = (client.cx - logical.cx) / 2, y = (client.cy - logical.cy) / 2;
+        return {x, y, x + logical.cx, y + logical.cy};
+    }
 
     const auto wide = static_cast<std::int64_t>(client.cx) * logical.cy;
     const auto tall = static_cast<std::int64_t>(client.cy) * logical.cx;

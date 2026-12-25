@@ -33,11 +33,15 @@ bool __fastcall Command_Allows_Key(int input)
 {
 	int key = input & ~KN_RLSE_BIT;
 	int plain = key & ~(WWKEY_SHIFT_BIT|WWKEY_ALT_BIT|WWKEY_CTRL_BIT|WWKEY_VK_BIT);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return key==plain || !HotkeyCommands.Resolve(key,plain).protectedOnly;
+#else
 	CommandClass const * command = HotkeyCommands[plain];
 	if (command == NULL) {
 		return true;
 	}
 	return !command->PreventCombinationOverride(key);
+#endif
 }
 
 // TEMPLATE: GAMEMD 0x0048BC20

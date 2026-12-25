@@ -1576,6 +1576,31 @@ void Keyboard_Process(KeyNumType & input)
 	KeyNumType key = KeyNumType(input & ~KN_RLSE_BIT);
 	KeyNumType plain = KeyNumType(key & ~(WWKEY_SHIFT_BIT|WWKEY_ALT_BIT|WWKEY_CTRL_BIT|WWKEY_VK_BIT));
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto bindings = HotkeyCommands.Resolve(key,plain);
+	if (!bindings && GameInFocus && !UserInputLocked && !(input & (WWKEY_RLS_BIT|WWKEY_BTN_BIT)) &&
+		(GameExtensions::Modules::LocalKey(unsigned(plain),unsigned(key ^ plain)) ||
+		 GameExtensions::Modules::Input(unsigned(plain),unsigned(key ^ plain)) ||
+		 GameExtensions::Battle::LocalKey(unsigned(plain),unsigned(key ^ plain)))) return;
+	bool handled=false, suppressRepeat=false;
+	const int trigger=input;
+	bindings.Each([&](const CommandClass* command) {
+		if (UserInputLocked) {
+			const auto* category=command->Get_Category();
+			if (!category || wcsicmp(category,L"Debug")) return;
+		}
+		handled=true;
+		if (command->ExtraTriggerCondition(trigger)) command->Execute(trigger);
+		suppressRepeat|=command->Unknown1C(trigger);
+	});
+	if (handled) {
+		if (suppressRepeat) {
+			int count=0;
+			while (count<10 && (Keyboard->Check() & 0xffff)==trigger) { Keyboard->Get(); ++count; }
+		}
+		return;
+	}
+#else
 	const CommandClass * cmd = HotkeyCommands[plain];
 	if (cmd == NULL) {
 		cmd = HotkeyCommands[key];
@@ -1607,6 +1632,7 @@ void Keyboard_Process(KeyNumType & input)
 		return;
 	}
 
+#endif
 	if (plain == KN_ESC) {
 		Queue_Options();
 	} else if (plain == KN_TAB) {

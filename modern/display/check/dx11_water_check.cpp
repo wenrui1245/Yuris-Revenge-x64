@@ -247,11 +247,13 @@ int main(int argc, char** argv)
     input.planes.pitch = w * 2;
     input.planes.alpha = alpha;
     input.planes.world = {0, 0, unsigned(world.right), h};
-    auto capture = [&](WaterView camera, std::vector<unsigned>& pixels) {
+    ID3D11ShaderResourceView* retainedScene=nullptr;
+    auto capture = [&](WaterView camera, std::vector<unsigned>& pixels, bool retain=false) {
         input.water = camera;
         RasterFailure error{};
-        auto* scene = raster.Render_Checked(*device.Get(), *context.Get(), input, error);
+        auto* scene = retain ? retainedScene : raster.Render_Checked(*device.Get(), *context.Get(), input, error);
         if (!scene) { std::fprintf(stderr, "raster error %u\n", unsigned(error)); return false; }
+        retainedScene=scene;
         if (camera.surface.Ground() && !raster.Water_View()) return false;
         if (!camera.NeedsPlane() && raster.Water_View()) return false;
         if (raster.Reflection_View() && (!raster.Water_View() || camera.reflection <= 0)) return false;
@@ -531,8 +533,32 @@ int main(int argc, char** argv)
     detail.surface.clouds=1;
     CHECK(capture(detail,waves));
     detail.tick=600;
+    detail.cloudTime=10;
     CHECK(capture(detail,pan) && pan!=waves);
+    detail.cloudTime=20;
+    CHECK(capture(detail,off,true) && off!=pan && off!=waves);
+    detail.cloudTime=10;
     CHECK(pan[w-1]==original[w-1]);
+    CHECK(capture(detail,off) && off==pan);
+    detail.surface.cloudEnabled=false;
+    CHECK(capture(detail,off) && off==original);
+    detail.surface.cloudEnabled=true;
+    detail.surface.clouds=0;
+    CHECK(capture(detail,off) && off==original);
+    detail.surface.clouds=0.5f;
+    CHECK(capture(detail,off) && off!=original && off!=pan);
+    detail.surface.clouds=1;
+    const auto retainedCloud=detail;
+    cloudMotion.Begin(0);
+    cloudMotion.Update(1800,4);
+    CHECK(capture(retainedCloud,off) && off==pan);
+    {
+        auto dryShader=std::move(FrameCheck::Dry(renderer));
+        CHECK(dryShader && capture(retainedCloud,off) && off==pan);
+        FrameCheck::Dry(renderer)=std::move(dryShader);
+    }
+    detail.cloudTime=0;
+    CHECK(capture(detail,off) && off==waves);
     detail.sunStrength=0;
     CHECK(capture(detail,off) && off==original);
     detail.sunStrength=1;
@@ -872,6 +898,30 @@ int main(int argc, char** argv)
     panel.Layout(0,0,640,480,14);
     CHECK(!panel.Contains(0,0) && !sunLight.Tint());
     CHECK(panel.Count()==8 && panel.Contains(panel.End(),panel.Top()+7*panel.step));
+    {
+        CloudMotion clock;
+        clock.Begin(90);
+        clock.Update(150,1); CHECK(clock.Seconds()==1);
+        clock.Update(150,4); CHECK(clock.Seconds()==1);
+        clock.Update(210,0); CHECK(clock.Seconds()==1);
+        clock.Update(270,1); CHECK(clock.Seconds()==2);
+        clock.Update(330,4); CHECK(clock.Seconds()==6);
+        clock.Update(270,4); CHECK(clock.Seconds()==2);
+        clock.Begin(0);
+        clock.Update(512*60,1); CHECK(!clock.phase);
+        clock.Update(-60,1); CHECK(clock.Seconds()==511);
+        clock.Begin(0);
+        clock.Update(120,0.05f); CHECK(clock.Seconds()==0.1f);
+        CHECK(CloudMotion::Speed(-1)==0 && CloudMotion::Speed(10)==4);
+        CHECK(CloudMotion::Speed(std::nanf(""))==1 && CloudMotion::Speed(INFINITY)==1);
+        CloudPublication publication;
+        publication.Publish({clock.Seconds(),0.65f});
+        const auto held=publication.Read();
+        clock.Update(180,4);
+        publication.Publish({clock.Seconds(),0});
+        CHECK(held.time==0.1f && held.opacity==0.65f);
+        CHECK(publication.Read().time==4.1f && !publication.Read().opacity);
+    }
     {
         SunLight clock;
         clock.automatic = clock.shadows = true;

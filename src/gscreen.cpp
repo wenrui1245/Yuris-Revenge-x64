@@ -468,7 +468,7 @@ void Draw_Lighting_Panel(const Rect& view)
 			if (level) hud.Fill_Rect(Rect(p.Track(),mid-2,level,4),ice);
 			hud.Fill_Rect(Rect(p.Track()+level-3,mid-6,6,12),i == p.row ? gold : white);
 			if (p.page == 0 && i == 3) swprintf_s(number,L"%02d:%02d",sunLight.minutes/60,sunLight.minutes%60);
-			else if (p.page == 0 && i == 7) swprintf_s(number,L"%.2fx",double(p.Value(i)));
+			else if ((p.page == 0 && i == 7) || (p.page == 3 && i == 6)) swprintf_s(number,L"%.2fx",double(p.Value(i)));
 			else if (p.page == 1 && i == 5) swprintf_s(number,L"%d",value+1);
 			else swprintf_s(number,L"%.2f",double(p.Value(i)));
 		}
@@ -1072,6 +1072,8 @@ void GScreenClass::Render(void)
 	// Keep requests from campaign actions until a live pass handles them.
 	if (drawTactical) {
 		YR::Display::sunLight.Update(::Frame);
+		YR::Display::cloudMotion.Update(::Frame,YR::Display::surfaceSettings.cloudSpeed);
+		YR::Display::cloudFrame.Publish({YR::Display::cloudMotion.Seconds(),YR::Display::surfaceSettings.Clouds()});
 		// Invalidate both depth in the pan pass and retained terrain in the
 		// background pass when switching between baked and dynamic shadows.
 		static thread_local unsigned previousEffects = 0;

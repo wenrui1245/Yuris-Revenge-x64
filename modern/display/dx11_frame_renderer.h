@@ -19,6 +19,7 @@ public:
     HRESULT Upload(ID3D11Device& device, ID3D11DeviceContext& context, Rgb565FrameView frame,
         FrameDamage damage = FrameDamage::Full(), UINT* uploadedPixels = nullptr);
     void Invalidate_Base() noexcept { sourceAddress = 0; }
+    void Allow_Upscale(bool allow) noexcept { allowUpscale = allow; }
     bool Draw(ID3D11DeviceContext& context, ID3D11RenderTargetView& target, UINT width, UINT height,
         const BattlePresentation& layout = {}) const;
     bool Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
@@ -33,6 +34,7 @@ public:
         UINT clientWidth, UINT clientHeight);
 
 private:
+    bool allowUpscale = true;
 #ifndef YR_MODERN_BUILD
     friend struct FrameCheck;
 #endif

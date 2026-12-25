@@ -80,7 +80,7 @@ static void CheckLLF(const std::vector<unsigned char>& base, const std::vector<u
     CD::Set_Required_Disk(DISK_LOCAL);
     if (write("base.csf", base) && write("stringtable99.csf", patch) &&
         write("stringtable00.llf", std::string("Name:Base: LLF\nWinner: low")) &&
-        write("stringtable99.llf", std::string("Winner: high\nTXT_RELEASE_NOTE: beta\nYRHUD:Reset: test\nYRHUD:Off: ")) &&
+        write("stringtable99.llf", std::string("Winner: high\nTXT_RELEASE_NOTE: beta\nYRHUD:Reset: test\nYRHUD:Off: \nTXT_HK_APPLY: \xe5\xba\x94\xe7\x94\xa8")) &&
         write("language-test.mix", mix)) {
         MixFileClass archive("language-test.mix", nullptr);
         auto lookup = [](const char* key) {
@@ -91,6 +91,8 @@ static void CheckLLF(const std::vector<unsigned char>& base, const std::vector<u
             AresReleaseNote && !wcscmp(AresReleaseNote, L"beta"),
             "LLF 00 overrides CSF 99, sparse MIX and loose LLF overlay in numeric order");
         const auto revision = AresCSF::TextRevision();
+        Check(!wcscmp(AresCSF::CommandText("TXT_HK_APPLY",L"Apply",L"fallback"),L"\u5e94\u7528"),
+            "hotkey labels use the LLF translation ahead of either language fallback");
         Check(!wcscmp(AresCSF::OptionalText("YRHUD:Reset", L"Reset"), L"test") &&
             !wcscmp(AresCSF::OptionalText("YRHUD:Off", L"OFF"), L"OFF") &&
             !wcscmp(AresCSF::OptionalText("YRHUD:On", L"ON"), L"ON"),

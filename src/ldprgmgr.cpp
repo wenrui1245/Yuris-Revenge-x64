@@ -495,6 +495,7 @@ static Rect Brief_Rect(void)
 #include "game/extensions/client_presentation.h"
 #include "game/loading_bar.h"
 #include "game/loading_background.h"
+#include "display/game_display.h"
 #include "game/yrpp_b2_page.inc"
 #include "globals.h"
 #include "houstype.h"
@@ -631,6 +632,7 @@ void LoadProgressMgr::Draw(void)
 	bool low_res = (VideoModeWidth == DAT_007F5BE0);
 #if defined(YR_X64_DX11)
 	campaignBar.reset();
+	YR::Display::Set_Loading_Presentation(true);
 	// A scenario preview can be followed by a second Draw on the same manager.
 	delete ProgressSurface;
 #endif
@@ -1010,6 +1012,7 @@ void LoadProgressMgr::FUN_00554370(void)
 {
 #if defined(YR_X64_DX11)
 	campaignBar.reset();
+	YR::Display::Set_Loading_Presentation(false);
 	if (YR::Display::Loading_Page()) YR::Display::Close_Game_Page();
 #endif
 	if (TitleBarSHP_loaded && TitleBarSHP != NULL) {

@@ -15,7 +15,22 @@ while IFS= read -r name; do
   unset "$name"
 done < <(git rev-parse --local-env-vars)
 
-if [[ -x .venv/Scripts/python.exe ]]; then
+configured=$(git config --get yr.toolTestsPython) || {
+  status=$?
+  [[ $status == 1 ]] || exit "$status"
+}
+configuredPath=$(git config --get yr.toolTestsPythonPath) || {
+  status=$?
+  [[ $status == 1 ]] || exit "$status"
+}
+if [[ -n $configuredPath ]]; then
+  separator=:
+  if [[ ${OSTYPE:-} == msys* || ${OSTYPE:-} == cygwin* ]]; then separator=';'; fi
+  export PYTHONPATH="$configuredPath${PYTHONPATH:+$separator$PYTHONPATH}"
+fi
+if [[ -n $configured ]]; then
+  run=("$configured")
+elif [[ -x .venv/Scripts/python.exe ]]; then
   run=(.venv/Scripts/python.exe)
 elif command -v uv >/dev/null 2>&1; then
   run=(uv run python)

@@ -33,6 +33,7 @@
 #include "dialog_data.h"
 #include "game/ares_ui.h"
 #include "game/ares_ui_colors.h"
+#include "game/hotkey_ids.h"
 const AresUI::CampaignIcon* Campaign_Icon(HWND window, int id);
 #include "dialog_paint_budget.h"
 #include "display/trackbar_layout.h"
@@ -4398,7 +4399,11 @@ bool FUN_00609E20(HWND dialog, HWND control)
 		return id == 0x5c1 || id == 0x6ca;
 	}
 	if (type == 0xa3) {
+	#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		return id == 0x4cf || YR::Input::Hotkey_Content_Button(id);
+	#else
 		return id == 0x4cf || id == 0x4d0;
+	#endif
 	}
 	if (type == 0x105) {
 		return id == 0x620 || id == 0x621;

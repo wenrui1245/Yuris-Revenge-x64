@@ -13,7 +13,11 @@
 
 class CommandClass;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+YR::Input::Bindings<CommandClass> HotkeyCommands;
+#else
 IndexClass<int, CommandClass const *> HotkeyCommands;
+#endif
 DynamicVectorClass<CommandClass const *> AllCommands;
 
 // SYNTHETIC: GAMEMD 0x0040BD50 SYMBOL

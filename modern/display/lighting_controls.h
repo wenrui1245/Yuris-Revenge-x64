@@ -97,7 +97,8 @@ struct LightingPanel {
         {{"YRHUD:Bloom",L"Bloom",1,1},{"YRHUD:Intensity",L"Intensity",80,20},{"YRHUD:Threshold",L"Threshold",320,20},{"YRHUD:Knee",L"Knee",160,20},
          {"YRHUD:Exposure",L"Exposure",160,20},{"YRHUD:Levels",L"Levels",5,1}},
         {{"YRHUD:Water",L"Water",1,1},{"YRHUD:Waves",L"Waves",40,20},{"YRHUD:Speed",L"Speed",80,20},{"YRHUD:Reflection",L"Reflection",20,20}},
-        {{"YRHUD:Relief",L"Relief",20,20},{"YRHUD:AO",L"Terrain AO",20,20},{"YRHUD:Clouds",L"Clouds",20,20},{"YRHUD:Gloss",L"VXL gloss",20,20},{"YRHUD:SMAA",L"SMAA",1,1}}
+        {{"YRHUD:Relief",L"Relief",20,20},{"YRHUD:AO",L"Terrain AO",20,20},{"YRHUD:Clouds",L"Clouds",1,1},{"YRHUD:Gloss",L"VXL gloss",20,20},{"YRHUD:SMAA",L"SMAA",1,1},
+         {"YRHUD:CloudOpacity",L"Cloud opacity",20,20},{"YRHUD:CloudSpeed",L"Cloud speed",80,20}}
     };
     static constexpr int tabs = 4;
     bool open{}, held{}, dragging{};
@@ -128,6 +129,7 @@ struct LightingPanel {
             v.sun.automatic=retained.sun.automatic;
             v.water=retained.water;
             v.surface.clouds=retained.surface.clouds;
+            v.surface.cloudEnabled=retained.surface.cloudEnabled;
         }
         if (!Allowed(Effect::Shadows)) v.sun.shadows=retained.sun.shadows;
         if (!Allowed(Effect::Bloom)) {
@@ -153,7 +155,7 @@ struct LightingPanel {
         waterSettings.enabled=Allowed(Effect::Water) && retained.water;
         bloomSettings.enabled=Allowed(Effect::Bloom) && retained.bloom.enabled;
         surfaceSettings=retained.surface;
-        if (!Allowed(Effect::Clouds)) surfaceSettings.clouds=0;
+        if (!Allowed(Effect::Clouds)) { surfaceSettings.clouds=0; surfaceSettings.cloudEnabled=false; }
         if (!Allowed(Effect::Relief)) surfaceSettings.relief=surfaceSettings.ao=0;
         if (!hardware) { surfaceSettings.smaa=false; surfaceSettings.metal=0; }
         dragging=false;
@@ -166,7 +168,7 @@ struct LightingPanel {
         const bool reflects=waterSettings.reflection.load()>0;
         const bool enabled[EffectCount]={local, sunLight.enabled, sunLight.shadows,
             bloomSettings.enabled.load(), water, water && reflects, surfaceSettings.relief>0,
-            surfaceSettings.ao>0,surfaceSettings.clouds>0,surfaceSettings.metal>0,surfaceSettings.smaa};
+            surfaceSettings.ao>0,surfaceSettings.Clouds()>0,surfaceSettings.metal>0,surfaceSettings.smaa};
         float sum=0;
         // Fixed UI controls only, until live frame samples are ready.
         if (renderBudget.samples<3)
@@ -232,7 +234,9 @@ struct LightingPanel {
         put("Water.ReflectionStrength",saved.reflection,now.reflection);
         put("Terrain.Relief",saved.surface.relief,now.surface.relief);
         put("Terrain.AO",saved.surface.ao,now.surface.ao);
-        put("CloudShadow",saved.surface.clouds,now.surface.clouds);
+        put("CloudShadow.Opacity",saved.surface.clouds,now.surface.clouds);
+        put("CloudShadow.Enabled",saved.surface.cloudEnabled,now.surface.cloudEnabled);
+        put("CloudShadow.Speed",saved.surface.cloudSpeed,now.surface.cloudSpeed);
         put("Voxel.Gloss",saved.surface.metal,now.surface.metal);
         put("SMAA",saved.surface.smaa,now.surface.smaa);
         pending=false; // Retry a failed write on the next edit, never on every frame.
@@ -240,7 +244,7 @@ struct LightingPanel {
         return ok;
     }
 
-    int Count() const { return page == 0 ? rows : page == 1 ? 6 : page == 2 ? 4 : 5; }
+    int Count() const { return page == 0 ? rows : page == 1 ? 6 : page == 2 ? 4 : 7; }
     int Track() const { return x + 114; }
     int End() const { return x + width - 74; }
     int Top() const { return y + step * 2; }
@@ -311,9 +315,11 @@ struct LightingPanel {
         case 18: return waterSettings.speed;
         case 24: return surfaceSettings.relief;
         case 25: return surfaceSettings.ao;
-        case 26: return surfaceSettings.clouds;
+        case 26: return float(surfaceSettings.cloudEnabled);
         case 27: return surfaceSettings.metal;
         case 28: return float(surfaceSettings.smaa);
+        case 29: return surfaceSettings.clouds;
+        case 30: return surfaceSettings.cloudSpeed;
         default: return waterSettings.reflection;
         }
     }
@@ -350,9 +356,13 @@ struct LightingPanel {
         case 19: waterSettings.reflection = v; break;
         case 24: surfaceSettings.relief = v; break;
         case 25: surfaceSettings.ao = v; break;
-        case 26: surfaceSettings.clouds = v; break;
+        case 26:
+            surfaceSettings.cloudEnabled = index != 0;
+            break;
         case 27: surfaceSettings.metal = v; break;
         case 28: surfaceSettings.smaa = index != 0; break;
+        case 29: surfaceSettings.clouds = v; surfaceSettings.cloudEnabled = true; break;
+        case 30: surfaceSettings.cloudSpeed = v; break;
         }
         if (page == 0 && row >= 6 && sunLight.automatic && !sunLight.shadows)
             sunLight.enabled = true;

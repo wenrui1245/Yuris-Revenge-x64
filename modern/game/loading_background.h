@@ -23,7 +23,7 @@ inline bool DrawPagePCX(Surface& target, const char* file, Point2D origin, const
 	Rect dest(origin.X, origin.Y, w, h);
 	if (w > panel.Width || h > panel.Height) {
 		const int tw = target.Get_Width(), th = target.Get_Height();
-		const double scale = (std::min)(double(tw) / w, double(th) / h);
+		const double scale = (std::min)({1.0, double(tw) / w, double(th) / h});
 		dest.Width = (std::max)(1, int(w * scale + 0.5));
 		dest.Height = (std::max)(1, int(h * scale + 0.5));
 		dest.X = (tw - dest.Width) / 2;

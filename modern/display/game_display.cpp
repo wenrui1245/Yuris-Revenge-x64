@@ -86,6 +86,8 @@ struct GameDisplay {
     HWND fallbackDialog{};
     bool presented = false;
     bool gpuMenu = false;
+    bool loadingPresentation = false;
+    bool allowUpscale = true;
 
     bool Show_Menu() const noexcept
     {
@@ -165,11 +167,16 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
     auto& game = *static_cast<GameDisplay*>(context);
     if (game.recovery.retryAt && !game.recovery.Due(GetTickCount64())) return {};
     SIZE logical{};
+    bool frameAllowUpscale = true;
     unsigned menuDrawn = 0;
     const auto draw = [&]() -> HRESULT {
         logical = {};
         menuDrawn = 0;
         auto& screen = game.fullscreen;
+        const bool allowUpscale = !game.loadingPresentation || game.modal || screen.owner || screen.vqa
+            || (!gamePage.visible && game.Show_Menu());
+        frameAllowUpscale = allowUpscale;
+        game.presenter.Allow_Upscale(allowUpscale);
         if ((Frame_Layout().shake.x || Frame_Layout().shake.y) &&
             (gamePage.visible || game.modal || screen.owner || screen.vqa || game.Show_Menu()))
             Clear_Battle_Shake();
@@ -436,6 +443,10 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
     if (!game.presented && result == S_OK) {
         Trace_Startup("DX11 first present", result);
         game.presented = true;
+    }
+    if (game.allowUpscale != frameAllowUpscale) {
+        WindowPresentation::GameWindow.Allow_Upscale(window, frameAllowUpscale);
+        game.allowUpscale = frameAllowUpscale;
     }
     return logical;
 }
@@ -988,6 +999,12 @@ void Stop_Game_Display() noexcept
     display.gpuMenu = false;
     framePending.store(false, std::memory_order_relaxed);
     baseDirty.Reset();
+}
+
+void Set_Loading_Presentation(bool active) noexcept
+{
+    display.loadingPresentation = active;
+    Request_Cursor_Present();
 }
 
 void Request_Game_Present() noexcept

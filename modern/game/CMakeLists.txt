@@ -25,6 +25,8 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     ares_radar_jam.cpp
     frame_cost.cpp
     performance_hud.cpp
+    hotkey_settings.cpp
+    hotkey_dialog.cpp
     sidebar_scale.cpp
     sidebar_modules.cpp
     battlefield_camera.cpp
@@ -193,6 +195,9 @@ if(YR_GAME_DATA_DIR)
     endif()
 endif()
 target_compile_features(yr_game_x64 PRIVATE cxx_std_20)
+if(MSVC)
+    set_source_files_properties(hotkey_settings.cpp hotkey_dialog.cpp PROPERTIES COMPILE_OPTIONS "/utf-8")
+endif()
 target_compile_definitions(yr_game_x64 PRIVATE
     WIN32 YR_MODERN_BUILD YR_X64_DX11 _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
 if(FFmpeg_ROOT)
@@ -243,6 +248,10 @@ if(BUILD_TESTING)
         set_tests_properties(yr_game_${name}_hardware PROPERTIES SKIP_RETURN_CODE 77)
     endfunction()
     yr_add_scene_check(raster water)
+    yr_add_scene_check(loading presenter)
+    target_sources(yr_game_loading_check PRIVATE ../display/dx11_presenter.cpp)
+    target_link_libraries(yr_game_loading_check PRIVATE user32)
+    yr_add_scene_check(cursor cursor)
     add_executable(yr_counter_capacity_check extensions/counter_capacity_check.cpp)
     target_compile_features(yr_counter_capacity_check PRIVATE cxx_std_20)
     add_test(NAME yr_counter_capacity_check COMMAND yr_counter_capacity_check)
@@ -328,6 +337,10 @@ if(BUILD_TESTING)
     target_link_libraries(yr_map_pack_check PRIVATE yr_modern_core)
     target_compile_features(yr_map_pack_check PRIVATE cxx_std_20)
     add_test(NAME yr_map_pack_check COMMAND yr_map_pack_check)
+    add_executable(yr_hotkey_check hotkey_check.cpp)
+    target_compile_features(yr_hotkey_check PRIVATE cxx_std_20)
+    target_compile_definitions(yr_hotkey_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    add_test(NAME yr_hotkey_check COMMAND yr_hotkey_check)
     foreach(check IN ITEMS view_cull light_grid ground_redraw anim_attachment team_production production_callbacks presentation_policy performance sidebar_scale battlefield_camera)
         add_executable(yr_${check}_check ${check}_check.cpp)
         target_compile_features(yr_${check}_check PRIVATE cxx_std_20)

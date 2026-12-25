@@ -48,6 +48,7 @@
 #endif
 #include "game/ares_toggle_power.h"
 #include "game/sidebar_scale.h"
+#include "game/scroll_cursor.h"
 #endif
 #if defined(YR_X64_DX11)
 #include "display/window_viewport.h"
@@ -130,7 +131,20 @@ ScrollClass::ScrollClass(void) :
 void ScrollClass::AI(KeyNumType &input, Point2D const & xy)
 {
 	Scroll_AI();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool coasting = IsMouseDown && IsDragOperation && IsCoastScrollAllowed;
+	const auto cursor = coasting ? Get_Mouse_Shape() : MOUSE_NORMAL;
+#endif
 	BASECLASS::AI(input, xy);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (coasting && IsMouseDown && IsDragOperation && !UserInputLocked && GameActive &&
+		(TacticalActive || Debug_Map) && Keyboard && Keyboard->Down(KN_RMOUSE)) {
+#if defined(YR_X64_DX11)
+		if (!WindowPresentation::DesktopCursor::Owns_Input(MainWindow)) return;
+#endif
+		Set_Default_Mouse(cursor, false);
+	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00692300
@@ -576,6 +590,7 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 #if defined(YR_X64_DX11)
 	if (WindowPresentation::Cancels_Game_Pointer(message, wParam)) {
 		Inertia = 0;
+		if (IsDragOperation) Set_Default_Mouse(MOUSE_NORMAL, false);
 		IsCoastScrollAllowed = IsDragOperation = false;
 		if (IsMouseDown) Abort_Drag_Select();
 		return;
@@ -840,6 +855,7 @@ void ScrollClass::Scroll_Coast(Point2D const & point)
 			int posx = point.X - RightPressPoint.X;
 			int posy = point.Y - RightPressPoint.Y;
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			static FacingType _facing[FACING_COUNT+1] = {
 				FACING_NONE,
 				FACING_NE,
@@ -856,6 +872,7 @@ void ScrollClass::Scroll_Coast(Point2D const & point)
 			if (face != _facing[0]) {
 				_facing[0] = face;
 			}
+#endif
 
 			int distx;
 			int disty;
@@ -920,6 +937,14 @@ void ScrollClass::Scroll_Coast(Point2D const & point)
 					break;
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			MouseType dragCursor = MOUSE_NORMAL;
+			if (posx || posy) {
+				const auto facing = Facing_Between_Points(Point2D(0,0),Point2D(posx,posy));
+				int distance = 1;
+				dragCursor = GameInput::ScrollCursor(facing,Map.Scroll_Map(facing,distance,false));
+			}
+#else
 			int index = 0;
 			for (int direction = FACING_FIRST; direction < FACING_COUNT; direction += FACING_90) {
 				int dist = 1;
@@ -927,6 +952,7 @@ void ScrollClass::Scroll_Coast(Point2D const & point)
 					index |= 1 << (direction / 2);
 				}
 			}
+#endif
 
 			if (posx > 0) {
 				Map.Scroll_Map(FACING_E, distx, true);
@@ -939,6 +965,9 @@ void ScrollClass::Scroll_Coast(Point2D const & point)
 				Map.Scroll_Map(FACING_N, disty, true);
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Set_Default_Mouse(dragCursor, false);
+#else
 			MouseType const MOUSE_SCROLL_COASTING = (MouseType)61;
 			MouseType const MOUSE_SCROLL_COASTING_N = (MouseType)62;
 			MouseType const MOUSE_SCROLL_COASTING_NE = (MouseType)63;
@@ -969,6 +998,7 @@ void ScrollClass::Scroll_Coast(Point2D const & point)
 			};
 
 			Set_Default_Mouse(_mouse[index], true);
+#endif
 		}
 	}
 }
@@ -980,7 +1010,12 @@ void ScrollClass::Mouse_Right_Release(Point2D const & point)
 	if (GameExtensions::MouseMode() == YR_MOUSE_RIGHT && Map.Is_Coasting_Cursor()) IsDragOperation = true;
 #endif
 	if (IsDragOperation) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Set_Default_Mouse(MOUSE_NORMAL, false);
+		IsCoastScrollAllowed = false;
+#else
 		Set_Default_Mouse(MOUSE_NORMAL, Map.IsSmall);
+#endif
 		IsDragOperation = false;
 		return;
 	}
@@ -1039,6 +1074,10 @@ void ScrollClass::Mouse_Right_Press(Point2D const & point)
 void ScrollClass::Abort_Drag_Select(void)
 {
 	BASECLASS::Abort_Drag_Select();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (IsDragOperation && MouseCursor) Set_Default_Mouse(MOUSE_NORMAL, false);
+	IsDragOperation = IsCoastScrollAllowed = false;
+#endif
 	IsMouseDown = false;
 	HWND hwnd = GetCapture();
 	if (hwnd == MainWindow) {

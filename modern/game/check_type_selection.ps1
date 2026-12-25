@@ -37,9 +37,9 @@ $linkArgs = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO'
 if ($LASTEXITCODE) { throw 'Type selection fixture link failed.' }
 
 $first = Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory
-if ($LASTEXITCODE) { throw 'Type selection fixture failed on the first run.' }
+if ($LASTEXITCODE) { $first; throw 'Type selection fixture failed on the first run.' }
 $second = Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory
-if ($LASTEXITCODE) { throw 'Type selection fixture failed on the second run.' }
+if ($LASTEXITCODE) { $second; throw 'Type selection fixture failed on the second run.' }
 if (($first -join "`n") -cne ($second -join "`n")) { throw 'Type selection runs produced different output.' }
 $first
 'PASS: identical output from two independent runs'

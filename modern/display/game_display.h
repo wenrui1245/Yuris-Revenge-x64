@@ -16,6 +16,7 @@ bool Get_Game_D3D11_Device(ID3D11Device*& device, ID3D11DeviceContext*& context)
 void Request_Game_Present() noexcept;
 void Request_Game_Present(RECT area) noexcept;
 void Request_Cursor_Present() noexcept;
+void Set_Loading_Presentation(bool active) noexcept;
 // Only valid inside the locked Read_Window_Frame callback.
 CursorView Get_Game_Cursor() noexcept;
 void Present_Game_Window(HWND window);

@@ -11,6 +11,7 @@
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
+#include "game/hotkey_settings.h"
 #include "game/spawn.h"
 #include "game/debug_log.h"
 #include "simulation_fp.h"
@@ -1455,6 +1456,9 @@ void __cdecl Prog_End(void)
 	}
 	Movies.Clear();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Input::Clear_Hotkey_State();
+#endif
 	for (i = 0; i < AllCommands.Count(); i++) {
 		delete AllCommands[i];
 	}

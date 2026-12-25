@@ -111,6 +111,12 @@ public:
         return Read_Endpoint(window).window != nullptr;
     }
 
+    void Allow_Upscale(HWND window, bool allow)
+    {
+        const std::lock_guard lock(mutex_);
+        if (endpoint_.window == window) endpoint_.allowUpscale = allow;
+    }
+
     void On_Size(HWND window, WPARAM reason) const
     {
         if (reason != SIZE_MINIMIZED && Is_Attached(window)) {
@@ -122,7 +128,7 @@ public:
     {
         const auto endpoint = Read_Endpoint(window);
         if (!endpoint.window || IsIconic(window)) return false;
-        const RECT viewport = Client_Viewport(window, endpoint.logical);
+        const RECT viewport = Client_Viewport(window, endpoint.logical, endpoint.allowUpscale);
         if (IsRectEmpty(&viewport)) return false;
         result = Map_Viewport_Point(viewport, endpoint.logical, point);
         return true;
@@ -180,6 +186,7 @@ private:
         Present present{};
         void* context{};
         std::uint64_t attachment{};
+        bool allowUpscale = true;
     };
 
     class PaintScope {
@@ -196,11 +203,11 @@ private:
         return endpoint_.window == window ? endpoint_ : Endpoint{};
     }
 
-    static RECT Client_Viewport(HWND window, SIZE logical)
+    static RECT Client_Viewport(HWND window, SIZE logical, bool allowUpscale)
     {
         RECT client{};
         if (!GetClientRect(window, &client)) return {};
-        return Fit_Viewport({client.right, client.bottom}, logical);
+        return Fit_Viewport({client.right, client.bottom}, logical, allowUpscale);
     }
 
     mutable std::mutex mutex_;

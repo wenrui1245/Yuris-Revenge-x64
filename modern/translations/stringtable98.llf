@@ -1,4 +1,4 @@
-# 简体中文 · 光影设置面板 (Home)
+# 简体中文 · 光影设置面板 (Home) 与快捷键设置
 # 可使用任意空闲的 stringtable00.llf 至 stringtable99.llf 文件名。
 YRHUD:TitleGPU: 光影设置   GPU
 YRHUD:TitleCPU: 光影设置   CPU
@@ -44,5 +44,51 @@ YRHUD:Reflection: 水面倒影
 YRHUD:Relief: 地形起伏
 YRHUD:AO: 地形遮蔽
 YRHUD:Clouds: 云影
+YRHUD:CloudOpacity: 云影浓度
+YRHUD:CloudSpeed: 云影速度
 YRHUD:Gloss: 载具光泽
 YRHUD:SMAA: 抗锯齿
+
+# 快捷键设置
+GUI:KeyboardOptions: 快捷键设置
+TXT_HK_UNBOUND: 未绑定
+TXT_HK_OTHER: 其他
+TXT_HK_CURRENT: 当前：
+TXT_HK_DEFAULT: 默认：
+TXT_HK_NO_DEFAULT: 不可用
+TXT_HK_SHARING: 同时触发：
+TXT_HK_STATUS: 显示 %zu / %zu 项，未保存 %zu 项。同键命令按固定顺序触发。
+TXT_HK_CHANGE: 更改绑定
+TXT_HK_RECORD: 请按键… Esc 取消
+TXT_HK_NEED_KEY: 请再按一个普通按键
+TXT_HK_MODIFIER_RESERVED: 此命令内部使用修饰键，请选择不带修饰键的按键。
+TXT_HK_COMBO_RESERVED: 此普通按键的命令保留了修饰键，请先更改该命令的绑定。
+TXT_HK_SAVE_ERROR: 保存失败，当前生效的绑定未改动；编辑内容仍保留在此页面。
+TXT_HK_EXIT_ASK: 快捷键有未保存的改动。要保存、放弃改动，还是返回快捷键页面继续修改？
+TXT_HK_SAVE_EXIT: 保存并返回
+TXT_HK_KEEP_EDITING: 继续修改
+TXT_HK_DISCARD: 放弃改动
+TXT_HK_SEARCH: 搜索名称、拼音、首字母或按键（Ctrl+F）
+TXT_HK_CATEGORIES: 分类
+TXT_HK_COMMANDS: 命令
+TXT_HK_KEYS: 快捷键
+TXT_HK_CLEAR_SEARCH: 清空搜索
+TXT_HK_CHANGED_ONLY: 仅已修改
+TXT_HK_SHARED_ONLY: 仅同键共用
+TXT_HK_UNBIND: 清除绑定
+TXT_HK_RESET_ONE: 此项默认
+TXT_HK_RESET_ALL: 全部默认
+TXT_HK_APPLY: 应用
+TXT_HK_OK: 确定
+TXT_HK_BACK: 返回
+TXT_HK_ALL: 所有快捷键
+TXT_HK_NO_ICU: 系统 ICU 不可用：仍可按中文名称、英文命令名和按键搜索。
+TXT_HK_RESET_ASK: 恢复此 MOD 提供的全部默认快捷键？点击应用或确定后才会保存。
+TXT_HK_YES: 恢复默认
+TXT_HK_CANCEL: 取消
+
+# 移动攻击
+TXT_ATTACK_MOVE_X64: 移动攻击
+TXT_ATTACK_MOVE_HOLD_X64: 移动攻击（按住）
+TXT_ATTACK_MOVE_X64_DESC: 按一下后，点击目标位置执行移动攻击；右键取消目标选择。可与按住式移动攻击分别设置。
+TXT_ATTACK_MOVE_HOLD_X64_DESC: 按住此键或修饰键组合，点击目标位置执行移动攻击。默认 Ctrl+Shift；设为未绑定可关闭此操作。

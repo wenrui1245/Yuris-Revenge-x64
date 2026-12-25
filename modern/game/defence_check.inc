@@ -89,10 +89,15 @@ static void DefenceChecks(RulesClass &rules)
 
     // Stub only world-side notifications. Use the actual permission, order and transfer logic.
     struct Site final : BuildingClass {
+        int redraws = 0, unloads = 0;
+        bool Player_Assign_Mission(MissionType mission, AbstractClass *, AbstractClass *, AbstractClass *) override {
+            if (mission == MISSION_UNLOAD) ++unloads;
+            return true;
+        }
         using BuildingClass::BuildingClass;
         Coord Center_Coord() const override { return PositionCoord; }
         CellClass *Get_Cell_Ptr() const override { return nullptr; }
-        bool Mark(MarkType) override { return true; }
+        bool Mark(MarkType mark) override { if (mark == MARK_CHANGE) ++redraws; return true; }
         bool Captured(HouseClass *next, bool) override { House = next; return true; }
     };
     struct Soldier final : InfantryClass {
@@ -113,6 +118,100 @@ static void DefenceChecks(RulesClass &rules)
     pad.CanBeOccupied = true;
     pad.MaxNumberOccupants = 1;
     Site a(&pad, &owner), b(&pad, &enemy);
+    {
+        const auto mode = Session.Type;
+        const bool human = owner.IsHuman;
+        Session.Type = GAME_SKIRMISH;
+        owner.IsHuman = false;
+        Check(!wcscmp(owner.Score_Name(), L"Computer"), "D334 AI record uses the language-independent key");
+        owner.IsHuman = true;
+        Check(owner.Score_Name() == owner.UIName, "D334 player record retains the original wide name");
+        owner.IsHuman = human;
+        Session.Type = mode;
+
+        const bool active = GameActive;
+        GameActive = true;
+        AirstrikeClass own(&a), first(&b), second(&man);
+        a.Airstrike = &own;
+        b.Airstrike = &first;
+        man.Airstrike = &second;
+        own.Set_Target_Link(&b);
+        first.Set_Target_Link(&a);
+        second.Set_Target_Link(&a);
+        Check(a.Airstrike == &own && b.Airstrike == &first && a.Targeting_Airstrike() == &second &&
+            b.Targeting_Airstrike() == &own, "D213 incoming and outgoing designations can coexist");
+        first.ResetTarget(&b);
+        Check(a.Targeting_Airstrike() == &second && !second.NextOnTarget &&
+            b.Targeting_Airstrike() == &first && first.NextOnTarget == &own,
+            "D213 retarget unlinks only the departing strike");
+        first.ClearTarget();
+        Check(b.Targeting_Airstrike() == &own && !own.PreviousOnTarget && b.AirstrikeTimer() > 0,
+            "D213 clearing the head preserves the previous designation");
+        second.AirstrikeRechargeTime = second.EliteAirstrikeRechargeTime = 100;
+        second.FUN_0041DD10();
+        Check(!second.FUN_0041D7E0(&a), "D213 leaving the target does not skip same-target recharge");
+        own.InvalidatePointer(&a);
+        Check(!a.IncomingAirstrike && !b.IncomingAirstrike && !a.AirstrikeTimer() && !b.AirstrikeTimer() &&
+            a.Airstrike == &own && b.Airstrike == &first, "D213 last plane and owner removal retire both marks");
+        own.Set_Target_Link(&man);
+        Check(man.IncomingAirstrike == &own && man.Airstrike == &second,
+            "D213 a marked mobile designator retains its own team");
+        own.ClearTarget();
+        a.Airstrike = b.Airstrike = man.Airstrike = nullptr;
+        GameActive = active;
+    }
+    {
+        struct Gun final : UnitClass {
+            Gun(UnitTypeClass &kind, HouseClass &house) { Class = &kind; House = &house; }
+            ~Gun() override { Class = nullptr; House = nullptr; }
+            bool Mark(MarkType) override { return true; }
+        } gun(truck, owner);
+        WeaponTypeClass weapon("D56FX");
+        truck.Weapons[0].Weapon = &weapon;
+        truck.Weapons[0].FireFLH = Coord(80, 32, 10);
+        gun.IsActive = true;
+        gun.IsInLimbo = false;
+        gun.BurstIndex = 1;
+        const Coord source = gun.Fire_Coord(0, Coord(0,0,0));
+        const WeaponShot shot{source, Coord(512, 600, 32), 1, true};
+        gun.BurstIndex = 0;
+        auto *laser = gun.CreateLaser(&man, 0, &weapon, COORD_NONE, &shot);
+        auto *bolt = gun.FireEBolt(&man, 0, &shot);
+        auto *beam = gun.CreateRadBeam(&man, 0, 0, &shot);
+        Check(source != gun.Fire_Coord(0, Coord(0,0,0)) && laser->Start == source &&
+            bolt->Point1 == source && bolt->GetSourceCoords() == source && beam->SourceLocation == source &&
+            !gun.BurstIndex, "D56 effects retain the previous barrel after the burst advances");
+        Check(laser->End == shot.Impact && bolt->Point2 == shot.Impact && beam->TargetLocation == shot.Impact,
+            "D199 all visual endpoints use the same resolved invisible projectile scatter");
+        delete laser;
+        EBoltArray.Delete(bolt);
+        delete bolt;
+        RadBeamArray.Delete(beam);
+        delete beam;
+        truck.Weapons[0].Weapon = nullptr;
+        gun.IsInLimbo = true;
+
+        TemporalClass field(&man);
+        SpawnManagerClass manager;
+        manager.Owner = &a;
+        manager.Target = &gun;
+        a.SpawnManager = &manager;
+        man.TemporalImUsing = &field;
+        gun.BeingWarpedOut = true;
+        gun.TemporalTargetingMe = &field;
+        field.Target = &gun;
+        gun.SuspendedNavCom = gun.SuspendedTarCom = &man;
+        man.SuspendedTarCom = &gun;
+        gun.BecomeUntargetable();
+        Check(!gun.TemporalTargetingMe && !gun.BeingWarpedOut && !field.Target && !manager.Target &&
+            !gun.SuspendedNavCom && !gun.SuspendedTarCom && !man.SuspendedTarCom,
+            "D270 owner change releases temporal, carrier and suspended orders");
+        manager.NewTarget = &gun;
+        gun.BecomeUntargetable();
+        Check(!manager.NewTarget, "D270 a queued carrier order cannot reacquire a captured target");
+        a.SpawnManager = nullptr;
+        man.TemporalImUsing = nullptr;
+    }
     auto local = Map.LocalRect, play = Map.PlayRect;
     Map.LocalRect = Map.PlayRect = Rect(0, 0, 10, 10);
     const int old = Map.Array.Length();
@@ -134,6 +233,116 @@ static void DefenceChecks(RulesClass &rules)
     };
     auto savedA = place(a, left, 7);
     auto savedB = place(b, middle, 8);
+    {
+        const auto previousYellow = rules.ConditionYellow;
+        const auto previousHeal = pad.Healing;
+        const bool previouslyEnabled = pad.IsSelfHealing;
+        rules.ConditionYellow = 0.5;
+        pad.IsSelfHealing = true;
+        pad.Healing.Interval = 1;
+        pad.Healing.Amount[0] = 1;
+        pad.Healing.Limit[0] = 1.0;
+        a.Strength = 49;
+        a.IsDamagedAnims = true;
+        const auto before = a.redraws;
+        a.Apply_Self_Heal();
+        Check(a.Strength == 50 && a.IsDamagedAnims && a.redraws == before,
+            "D70 yellow threshold still uses damaged art");
+        a.Apply_Self_Heal();
+        Check(a.Strength == 51 && !a.IsDamagedAnims && a.redraws == before + 1,
+            "D70 crossing out of yellow restores healthy animations");
+        a.Apply_Self_Heal();
+        Check(a.Strength == 52 && a.redraws == before + 1, "D70 subsequent heal ticks do not replay art");
+        a.Strength = 100;
+        rules.ConditionYellow = previousYellow;
+        pad.Healing = previousHeal;
+        pad.IsSelfHealing = previouslyEnabled;
+    }
+    {
+        struct Evacuee final : InfantryClass {
+            explicit Evacuee(InfantryTypeClass& kind, HouseClass& house) : InfantryClass(nullptr, nullptr) {
+                Class = &kind;
+                House = &house;
+            }
+            ~Evacuee() override { Class = nullptr; House = nullptr; }
+            bool blocked = false, failPlacement = false, deleted = false, released = false;
+            MoveType Can_Enter_Cell(CellClass const *cell, FacingType, int, CellClass const *, bool) const override {
+                return !blocked && cell && cell->CellID == Cell(8,8) ? MOVE_OK : MOVE_NO;
+            }
+            void Delete_Me() override { deleted = true; }
+            bool Unlimbo(const Coord&, Dir256) override { return released = !failPlacement; }
+            void Scatter(const Coord&, bool, bool) override {}
+        } one(guard, owner), two(guard, owner);
+        const auto capacity = pad.MaxNumberOccupants;
+        pad.MaxNumberOccupants = 2;
+        const auto mission = a.MissionQueue;
+        auto unload = [&] {
+            a.CurrentMission = MISSION_UNLOAD;
+            a.Do_MISSION_UNLOAD();
+            a.CurrentMission = MISSION_GUARD;
+            a.MissionQueue = mission;
+        };
+        a.Occupants.Add(&one);
+        one.blocked = true;
+        unload();
+        Check(a.GetOccupantCount() == 1 && !one.deleted && !one.released,
+            "D241 a surrounded garrison survives a voluntary unload");
+        a.Occupants.Delete_All();
+        one.deleted = one.blocked = false;
+        one.failPlacement = true;
+        a.Occupants.Add(&one);
+        a.Occupants.Add(&two);
+        const int marks = a.redraws;
+        unload();
+        Check(a.GetOccupantCount() == 1 && a.Occupants[0] == &one && !one.deleted && two.released,
+            "D241 failed placements stay inside while successful occupants leave");
+        Check(a.redraws > marks, "D240 a partial evacuation invalidates the building");
+        one.failPlacement = false;
+        unload();
+        Check(!a.GetOccupantCount() && one.released && !one.deleted && a.redraws > marks + 1,
+            "D240 the last occupant can retry and redraw the empty building");
+        a.Occupants.Delete_All();
+        one.released = two.released = false;
+        two.House = &enemy;
+        a.Occupants.Add(&one);
+        a.Occupants.Add(&two);
+        a.Evacuate_Garrison(&owner);
+        Check(a.GetOccupantCount() == 1 && a.Occupants[0] == &two && !two.released && one.released,
+            "D241 scoped evacuation leaves other houses inside");
+        a.Evacuate_Garrison(&enemy);
+        Check(!a.GetOccupantCount() && two.released && a.House == &owner && a.BeforeRaid == -1,
+            "D241 last scoped departure hands a raidable site back to its original owner");
+        a.Occupants.Delete_All();
+        one.blocked = true;
+        a.Occupants.Add(&one);
+        a.FUN_00457DE0(false, false);
+        Check(!a.GetOccupantCount() && one.deleted, "D241 mandatory evacuation retains destruction semantics");
+        a.Occupants.Delete_All();
+        pad.MaxNumberOccupants = capacity;
+    }
+    {
+        auto category = pad.ToBuild;
+        const bool leader = a.IsLeader;
+        pad.ToBuild = RTTI_UNITTYPE;
+        a.IsLeader = false;
+        a.Occupants.Add(&man);
+        OutList.Init();
+        a.Active_Click_With(ACTION_SELF, &a, false);
+        Check(!a.unloads && OutList.Count == 1 && OutList.First().Type == EventClass::PRIMARY,
+            "D328 a factory self click only requests primary status");
+        OutList.Init();
+        a.IsLeader = true;
+        a.Active_Click_With(ACTION_SELF, &a, false);
+        Check(!a.unloads && !OutList.Count, "D328 clicking the primary factory cannot send a stray unload");
+        OutList.Init();
+        a.IsLeader = leader;
+        pad.ToBuild = RTTI_NONE;
+        a.unloads = 0;
+        a.Active_Click_With(ACTION_SELF, &a, false);
+        Check(a.unloads == 1, "D328 ordinary garrison still accepts a self-click unload");
+        a.Occupants.Delete_All();
+        pad.ToBuild = category;
+    }
     {
         // PlayAnim changes the damage state before looking up art. Unregistered
         // names let the test observe a replay without allocating a render object.

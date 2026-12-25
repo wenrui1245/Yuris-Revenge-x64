@@ -8,6 +8,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/yrpp_b_native.h"
 #include "game/extensions/yrpp_b2_labels.inc"
+#include "game/campaign_refs.h"
 #endif
 #if defined(YR_X64_DX11)
 #include "game/battlefield_camera.h"
@@ -300,7 +301,12 @@ void TActionClass::Read_INI(void)
 	if (Action == 511 && code == -10) code = 10;
 #endif
 	char * text = strtok(NULL, ",");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int val = text ? atoi(text) : 0;
+	if (code == 0 || code == 11) val = CampaignRefs::Action(Action, text, val);
+#else
 	int val = atoi(text);
+#endif
 
 	switch (code) {
 		case 0:
@@ -380,6 +386,14 @@ void TActionClass::Read_INI(void)
 
 		case 9:
 		case 10:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Action == 125 || Action == 131) {
+				const auto *name = CampaignRefs::Building(text);
+				if (!name) { Data.Value = CampaignRefs::Invalid; break; }
+				TechnoID = TStringID<24>(name);
+				break;
+			}
+#endif
 			TechnoID = TStringID<24>(text);
 			break;
 	}
@@ -411,6 +425,9 @@ void TActionClass::Read_INI(void)
 // FUNCTION: GAMEMD 0x006DD8B0
 bool TActionClass::operator() (HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const & cell)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Data.Value == CampaignRefs::Invalid) return false;
+#endif
 	bool success = true;
 
 	if (object != NULL && !object->IsActive) {
@@ -1429,7 +1446,14 @@ bool TActionClass::TAction_DZ(HouseClass * , ObjectClass * , TriggerClass * , Ce
 // FUNCTION: GAMEMD 0x006E1DC0
 bool TActionClass::TAction_WIN(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!PlayerPtr || Data.Value == CampaignRefs::Invalid) return false;
+	const bool exact = CampaignRefs::IsSlot(Data.Value);
+	if (exact && !CampaignRefs::Slot(Data.Value)) return false;
+	if (exact ? CampaignRefs::Slot(Data.Value) == PlayerPtr : Data.House == PlayerPtr->Class->House) {
+#else
 	if (Data.House == PlayerPtr->Class->House) {
+#endif
 		PlayerPtr->Flag_To_Win();
 	} else {
 		PlayerPtr->Flag_To_Lose();
@@ -1440,7 +1464,14 @@ bool TActionClass::TAction_WIN(HouseClass * , ObjectClass * , TriggerClass * , C
 // FUNCTION: GAMEMD 0x006E1E00
 bool TActionClass::TAction_LOSE(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!PlayerPtr || Data.Value == CampaignRefs::Invalid) return false;
+	const bool exact = CampaignRefs::IsSlot(Data.Value);
+	if (exact && !CampaignRefs::Slot(Data.Value)) return false;
+	if (exact ? CampaignRefs::Slot(Data.Value) != PlayerPtr : Data.House != PlayerPtr->Class->House) {
+#else
 	if (Data.House != PlayerPtr->Class->House) {
+#endif
 		PlayerPtr->Flag_To_Win();
 	} else {
 		PlayerPtr->Flag_To_Lose();
@@ -1598,7 +1629,7 @@ bool TActionClass::TAction_PLAY_ANIM(HouseClass * , ObjectClass * , TriggerClass
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Cell waypoint;
-	if (!Scen->WaypointAt(EffectLocation,waypoint) ||
+	if (!Scen || !Scen->WaypointAt(EffectLocation,waypoint) ||
 		unsigned(Data.Anim)>=unsigned(AnimTypes.Count()) || !AnimTypes[Data.Anim]) return false;
 #else
 	Cell waypoint = Scen->Get_Waypoint_Cell(EffectLocation);
@@ -1627,6 +1658,10 @@ bool TActionClass::TAction_PLAY_ANIM(HouseClass * , ObjectClass * , TriggerClass
 // FUNCTION: GAMEMD 0x006E2390
 bool TActionClass::TAction_DO_EXPLOSION(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unsigned(Data.Weapon) >= unsigned(Weapons.Count()) || !Weapons[Data.Weapon] ||
+		!Weapons[Data.Weapon]->WarheadPtr || !Scen || !Scen->Is_Valid_Waypoint(EffectLocation)) return false;
+#endif
 	Cell waypoint = Scen->Get_Waypoint_Cell(EffectLocation);
 	Coord coord = Coord (waypoint);
 	coord.Z = Map.Get_Height_GL(coord);
@@ -1651,6 +1686,10 @@ bool TActionClass::TAction_DO_EXPLOSION(HouseClass * , ObjectClass * , TriggerCl
 // FUNCTION: GAMEMD 0x006E2520
 bool TActionClass::TAction_METEOR_IMPACT(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unsigned(Data.VAnim) >= unsigned(VoxelAnimTypes.Count()) || !VoxelAnimTypes[Data.VAnim] ||
+		!Scen || !Scen->Is_Valid_Waypoint(EffectLocation)) return false;
+#endif
 	Cell waypoint = Scen->Get_Waypoint_Cell(EffectLocation);
 	Coord coord = Coord (waypoint);
 	coord.Z = Map.Get_Height_GL(coord);
@@ -2587,7 +2626,7 @@ bool TActionClass::TAction_CreateBuildingAt(HouseClass * house, ObjectClass * , 
 	if (house != NULL) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Cell cell;
-		if (!Scen->WaypointAt(EffectLocation,cell)) return false;
+		if (!Scen || !Scen->WaypointAt(EffectLocation,cell)) return false;
 #else
 		Cell cell = Scen->Get_Waypoint_Cell(EffectLocation);
 #endif
@@ -2784,6 +2823,9 @@ HouseClass * TActionClass::FindHouseByIndex(TriggerClass * trig, int index) cons
 	if (trig == NULL) {
 		return(NULL);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (CampaignRefs::IsSlot(index)) return CampaignRefs::Slot(index);
+#endif
 	return((index == 0x2325) ? trig->Get_House() : ((index == -1) ? NULL : (FUN_00510F60(index) ? FUN_00510ED0(index) : HouseClass::FindByCountryIndex(index))));
 }
 

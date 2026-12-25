@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/campaign_refs.h"
+#endif
 #include "globals.h"
 #include "geometry.h"
 #include "trigtype.h"
@@ -72,6 +75,9 @@ TriggerTypeClass::TriggerTypeClass(char const * name) :
 	LinkedTo(NULL),
 	FirstEvent(NULL),
 	FirstAction(NULL)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	, CampaignOwner(-1)
+#endif
 {
 	EventActionPtrTracker.Add(this);
 	AbstractTypePtrTracker.Add(this);
@@ -280,11 +286,19 @@ bool TriggerTypeClass::Read_INI(CCINIClass & ini)
 	ini.Reset();
 	if (ini.Get_String(INI_NAME, IniName, "", buffer, sizeof(buffer))) {
 		char * token = strtok(buffer, ",");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!token) return false;
+		if (!CampaignRefs::Trigger(ini, *this, token)) {
+			const int id = !_stricmp(token, "<none>") ? HOUSE_FIRST : HouseTypeClass::From_Name(token);
+			House = unsigned(id) < unsigned(HouseTypes.Count()) ? HouseTypes[id] : nullptr;
+		}
+#else
 		if (stricmp(token, "<none>") == 0) {
 			House = HouseTypes[HOUSE_FIRST];
 		} else {
 			House = HouseTypes[HouseTypeClass::From_Name(token)];
 		}
+#endif
 		token = strtok(NULL, ",");
 		LinkedTo = NULL;
 		if (stricmp(token, "<none>") != 0) {
@@ -514,6 +528,7 @@ void TriggerTypeClass::Compute_CRC(CRCEngine & crc) const
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (House != nullptr) crc(House->Fetch_ID());
+	if (CampaignOwner != -1) crc(CampaignOwner);
 #else
 	crc(House->Fetch_ID());
 #endif

@@ -19,6 +19,9 @@ class EBolt
 		int Random;
 		TechnoClass * Owner;
 		int WeaponSlot;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool LeftMuzzle = false;
+#endif
 		int Lifetime;
 		bool AlternateColor;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

@@ -61,12 +61,26 @@ DynamicVectorClass<AirstrikeClass *> Airstrikes;
 // FUNCTION: GAMEMD 0x0041D300
 AirstrikeClass::AirstrikeClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	PreviousOnTarget = NextOnTarget = nullptr;
+	Target = nullptr;
+	Owner = nullptr;
+	FirstObject = nullptr;
+	PlanesLeft = PlanesReleased = PlaneCount = TeamDissolveFrame = 0;
+	unknown_bool_3D = IsOnMission = false;
+	FinishedTargetID = -1;
+#endif
 	Airstrikes.Add(this);
 }
 
 // FUNCTION: GAMEMD 0x0041D380
 AirstrikeClass::AirstrikeClass(TechnoClass * owner)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	PreviousOnTarget = NextOnTarget = nullptr;
+	PlanesLeft = PlanesReleased = PlaneCount = TeamDissolveFrame = 0;
+	FinishedTargetID = -1;
+#endif
 	Airstrikes.Add(this);
 	IsOnMission = false;
 	Owner = owner;
@@ -90,6 +104,9 @@ AirstrikeClass::AirstrikeClass(NoInitClass const & x) :
 // FUNCTION: GAMEMD 0x0041D4C0
 AirstrikeClass::~AirstrikeClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameActive && Target) Set_Target_Link(nullptr);
+#endif
 	Airstrikes.Delete(this);
 }
 
@@ -104,7 +121,11 @@ void AirstrikeClass::InvalidatePointer(AbstractClass * ptr)
 			object = NULL;
 		} else {
 			foot = (ptr->AbstractFlags & 4) ? (FootClass *)ptr : NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			object = As_Techno(ptr);
+#else
 			object = (ptr->Fetch_RTTI() == RTTI_BUILDING) ? (TechnoClass *)ptr : NULL;
+#endif
 		}
 		if (ptr == Owner) {
 			if (unknown_bool_3D && Owner != NULL && FirstObject != NULL && Owner->House->Is_Player_Control()) {
@@ -120,17 +141,23 @@ void AirstrikeClass::InvalidatePointer(AbstractClass * ptr)
 			while (FirstObject != NULL) {
 				FUN_0041DC80(FirstObject);
 			}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			if (Target != NULL && (Target->AbstractFlags & 1)) {
 				As_Techno(Target)->Airstrike = NULL;
 			}
 			Target = NULL;
+#endif
 			return;
 		}
 		if (foot != NULL && foot->Airstrike == this) {
 			FUN_0041DC80(foot);
 			return;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (object && object == Target) {
+#else
 		if (object != NULL && object->Airstrike == this) {
+#endif
 			if (object->Strength <= 0 || !object->IsActive) {
 				ClearTarget();
 			}
@@ -161,9 +188,20 @@ HRESULT STDMETHODCALLTYPE AirstrikeClass::Load(IStream * stream)
 
 		Swizzle_Pointer(&Owner);
 		Swizzle_Pointer(&Target);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&PreviousOnTarget);
+		Swizzle_Pointer(&NextOnTarget);
+#endif
 		Swizzle_Pointer(&AirstrikeTeamType);
 		Swizzle_Pointer(&EliteAirstrikeTeamType);
 		Swizzle_Pointer(&FirstObject);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	} else {
+		Owner = nullptr;
+		FirstObject = nullptr;
+		Target = nullptr;
+		PreviousOnTarget = NextOnTarget = nullptr;
+#endif
 	}
 	return(result);
 }
@@ -189,6 +227,11 @@ bool AirstrikeClass::FUN_0041D7E0(ObjectClass * target)
 	if (!IsOnMission && (int)TeamDissolveFrame + recharge <= ::Frame) {
 		return true;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Dropping the visual link when the last plane leaves must not let
+	// the same marker bypass recharge on its next firing tick.
+	if (!IsOnMission && target && target->Fetch_ID() == FinishedTargetID) return false;
+#endif
 	if (target != Target) {
 		return true;
 	}
@@ -213,6 +256,43 @@ void AirstrikeClass::StartMission(ObjectClass * target)
 #include "map.h"
 
 extern int __fastcall Create_Airstrike_Planes(HouseClass * house, int type, int count, MissionType mission, AbstractClass * target, AbstractClass * destination, int infantrytype, int infantrycount, AirstrikeClass * sender);
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void AirstrikeClass::Set_Target_Link(ObjectClass * target)
+{
+	if (Target == target) return;
+	if (auto * old = As_Techno(Target)) {
+		if (PreviousOnTarget) PreviousOnTarget->NextOnTarget = NextOnTarget;
+		else old->IncomingAirstrike = NextOnTarget;
+		if (NextOnTarget) NextOnTarget->PreviousOnTarget = PreviousOnTarget;
+		PreviousOnTarget = NextOnTarget = nullptr;
+		if (!old->IncomingAirstrike) {
+			old->StopAirstrikeTimer();
+			old->Mark(MARK_CHANGE);
+		}
+	}
+
+	Target = target;
+	FinishedTargetID = -1;
+	if (auto * victim = As_Techno(target)) {
+		NextOnTarget = victim->IncomingAirstrike;
+		if (NextOnTarget) NextOnTarget->PreviousOnTarget = this;
+		victim->IncomingAirstrike = this;
+		if (!NextOnTarget) {
+			victim->StartAirstrikeTimer(100000);
+			if (auto * site = As_Building(target)) {
+				const auto & color = Rule->ColorAdd[Rule->LaserTargetColor];
+				site->ColorAdd = color.Get_Red();
+				site->ColorAddG = color.Get_Green();
+				site->ColorAddB = color.Get_Blue();
+				site->unknown_int_6FC = 1;
+			}
+			victim->Mark(MARK_CHANGE);
+		}
+	}
+	if (Owner) YR_LINKS_CHANGED(Owner);
+}
+#endif
 
 // FUNCTION: GAMEMD 0x0041D860
 void AirstrikeClass::FUN_0041D860(ObjectClass * target)
@@ -246,6 +326,11 @@ void AirstrikeClass::FUN_0041D860(ObjectClass * target)
 			VocClass::PlayAt(Rule->AirstrikeAttackVoice, FirstObject->Get_Coord());
 #endif
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Set_Target_Link(target);
+	} else {
+		IsOnMission = unknown_bool_3D = false;
+#else
 		Target = target;
 		if (target != NULL && target->Fetch_RTTI() == RTTI_BUILDING) {
 			BuildingClass * building = (BuildingClass *)target;
@@ -257,6 +342,7 @@ void AirstrikeClass::FUN_0041D860(ObjectClass * target)
 			building->unknown_int_6FC = 1;
 			building->Mark(MARK_CHANGE);
 		}
+#endif
 	}
 }
 
@@ -274,6 +360,10 @@ void AirstrikeClass::ResetTarget(ObjectClass * target)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Set_Target_Link(target);
+	FootClass * foot = FirstObject;
+#else
 	TechnoClass * oldbuilding;
 	TechnoClass * newbuilding;
 	ObjectClass * old = Target;
@@ -300,6 +390,7 @@ void AirstrikeClass::ResetTarget(ObjectClass * target)
 	}
 	FootClass * foot = FirstObject;
 	Target = target;
+#endif
 	for (int i = 0; i < PlanesLeft; i++) {
 		if (foot != NULL) {
 			if (foot->Ammo > 0) {
@@ -335,6 +426,11 @@ void AirstrikeClass::ClearTarget(void)
 			foot = foot->Member;
 			if (++i > 100) break;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		unknown_bool_3D = false;
+		Set_Target_Link(nullptr);
+		FinishedTargetID = -1;
+#else
 		ObjectClass * target = Target;
 		unknown_bool_3D = false;
 		if (target != NULL && target->Fetch_RTTI() == RTTI_BUILDING && ((TechnoClass *)target)->Airstrike == this) {
@@ -352,6 +448,7 @@ void AirstrikeClass::ClearTarget(void)
 			}
 		}
 		Target = NULL;
+#endif
 	}
 }
 
@@ -402,6 +499,13 @@ void AirstrikeClass::FUN_0041DC80(FootClass * foot)
 // FUNCTION: GAMEMD 0x0041DD10
 void AirstrikeClass::FUN_0041DD10(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameActive && Target) {
+		const int id = Target->Fetch_ID();
+		Set_Target_Link(nullptr);
+		FinishedTargetID = id;
+	}
+#endif
 	TeamDissolveFrame = ::Frame;
 	IsOnMission = false;
 	unknown_bool_3D = false;

@@ -44,4 +44,15 @@ static void PhobosBridgeChecks()
             "D39 absent, negative, empty and too-short marble references do not escape their set");
     }
     while (IsometricTileTypes.Count()) delete IsometricTileTypes[IsometricTileTypes.Count() - 1];
+    ini.Put_Int("General", "ShorePieces", 0);
+    ini.Put_Int("General", "WaterSet", 1);
+    ini.Put_Int("General", "CliffSet", 2);
+    ini.Put_Int("General", "WaterCliffs", 3);
+    ini.Put_Int("General", "WaterBridge", 4);
+    Tile::Read_Tile_Sets(ini, THEATER_LUNAR, true);
+    Check(Tile::ShorePieces == ISOTILE_INVALID && Tile::WaterSet == ISOTILE_INVALID &&
+        Tile::CliffSet == ISOTILE_INVALID && Tile::WaterCliffs == ISOTILE_INVALID &&
+        Tile::WaterBridge == ISOTILE_INVALID && Tile::BridgeSet == ISOTILE_INVALID &&
+        Tile::TrainBridgeSet == ISOTILE_INVALID, "D161 stock lunar theater ignores all seven global indices");
+    while (IsometricTileTypes.Count()) delete IsometricTileTypes[IsometricTileTypes.Count() - 1];
 }

@@ -773,6 +773,9 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		void FUN_0050DFE0(Cell cell);
 		void FUN_0050DFF0(void);
 		bool Is_Human_Player(void) const;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const wchar_t * Score_Name() const { return Is_Human_Player() ? UIName : L"Computer"; }
+#endif
 
 		bool Can_Build_Here(BuildingTypeClass *building,  Cell const & cell);
 		double GetArmorMultiplier(TechnoTypeClass const * type) const;

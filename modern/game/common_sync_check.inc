@@ -54,7 +54,8 @@ static void CheckCommandLifetime(HouseClass& owner, BuildingTypeClass& type) {
     site.CountDown = 30;
     const auto producer = type.ToBuild;
     type.ToBuild = RTTI_UNITTYPE;
-    site.IsLeader = true;
+    // Only a non-primary factory can enqueue a primary change.
+    site.IsLeader = false;
     auto primary = [&] { return site.Active_Click_With(ACTION_SELF, &site, false); };
     Check(Orders::CanOrder(site) && Orders::Request(ref, MISSION_GUARD_AREA, false) == CommandResult::Queued &&
         submit() == CommandResult::Queued && mission() && primary() && OutList.Count == 3,
@@ -66,7 +67,7 @@ static void CheckCommandLifetime(HouseClass& owner, BuildingTypeClass& type) {
         submit() == CommandResult::ConditionFailed && OutList.Count == 3,
         "settled one-hit-point site refuses new input and drops an earlier mission");
     Queue_AI();
-    Check(site.IsOn && site.IsLeader && site.CurrentMission == MISSION_GUARD && site.MissionQueue == MISSION_NONE &&
+    Check(site.IsOn && !site.IsLeader && site.CurrentMission == MISSION_GUARD && site.MissionQueue == MISSION_NONE &&
         !OutList.Count && !DoList.Count, "executing delayed input rechecks settlement");
     type.ToBuild = producer;
     site.IronCurtain(5, &owner, false);

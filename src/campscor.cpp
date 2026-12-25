@@ -12,6 +12,9 @@
 #include "coopcamp.h"
 #include "goptions.h"
 #include "house.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/score_record.h"
+#endif
 #include "scenario.h"
 #include "houstype.h"
 #include "ipxmgr.h"
@@ -332,7 +335,11 @@ void CampaignScoreClass::FUN_0046DA70(void)
 		if (house && house->Class->IsMultiplayPassive != true && house->Is_Human_Player()) {
 			int index = Session.NumScores++;
 			Session.Score[index].Wins = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			wcsncpy_s(Session.Score[index].Name, house->Score_Name(), _TRUNCATE);
+#else
 			wcscpy(Session.Score[index].Name, house->UIName);
+#endif
 			Session.Score[index].Lost[0] = 0;
 			Session.Score[index].Kills[0] = 0;
 			Session.Score[index].Built[0] = 0;
@@ -361,8 +368,12 @@ void CampaignScoreClass::FUN_0046DA70(void)
 				Session.Score[index].Score[0] += house->PointTotal;
 			}
 			char const * result = Session.Score[index].Wins > 0 ? "Winner" : "Loser";
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			YR::Score::Log(Session.Score[index], result);
+#else
 			FUN_004068E0("%s: %s\n Scheme: %d\n Lost = %d\n Kills = %d\n Built = %d\n Score = %d\n",
 				Session.Score[index].Name, result, Session.Score[index].Scheme, Session.Score[index].Lost[0], Session.Score[index].Kills[0], Session.Score[index].Built[0], Session.Score[index].Score[0]);
+#endif
 		}
 	}
 }

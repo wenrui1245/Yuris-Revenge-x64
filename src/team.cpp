@@ -6,6 +6,9 @@
 #define INCLUDE_COM
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/campaign_refs.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_status.h"
 #include "game/ares_operator.h"
 #include "game/team_production.h"
@@ -2204,10 +2207,19 @@ void TeamClass::TMission_SCATTER(TeamMissionClass * mission, bool)
 // FUNCTION: GAMEMD 0x006ECF50
 void TeamClass::TMission_CHANGE_HOUSE(TeamMissionClass * mission, bool)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto *destination = CampaignRefs::IsSlot(mission->Data.Value)
+		? CampaignRefs::Slot(mission->Data.Value) : HouseClass::FindByCountryIndex(mission->Data.House);
+	if (!destination) { IsNextMission = true; return; }
+#endif
 	FootClass * unit = Member;
 	while (unit != NULL) {
 		FootClass * next = unit->Member;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		unit->Captured(destination);
+#else
 		unit->Captured(HouseClass::FindByCountryIndex(mission->Data.House));
+#endif
 		unit = next;
 	}
 	IsNextMission = true;

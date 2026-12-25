@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/campaign_refs.h"
+#endif
 #include "globals.h"
 #include "geometry.h"
 #include "rect.h"
@@ -187,7 +190,7 @@ bool TriggerClass::Should_Spring(TEventType event, ObjectClass * object, bool fo
 	bool all_sprung = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!Class || !Class->House) return false;
-	const auto *owner = forced ? nullptr : HouseClass::FindByCountryIndex(Class->House->HeapID);
+	const auto *owner = forced ? nullptr : CampaignRefs::Owner(*Class);
 	unsigned remembered = 0;
 	bool hasSpyCondition = false;
 #endif
@@ -258,10 +261,18 @@ bool TriggerClass::Spring(ObjectClass * object, Cell cell)
 		return(false);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Class || !Class->House) return false;
+	auto *campaignOwner = CampaignRefs::Owner(*Class);
+#endif
 	bool done = false;
 	TActionClass * taction = Class->FirstAction;
 	while (taction != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (taction->operator()(campaignOwner, object, this, cell)) {
+#else
 		if (taction->operator()(HouseClass::FindByCountryIndex((HousesType)Class->House->HeapID), object, this, cell)) {
+#endif
 			done = true;
 		}
 		taction = taction->Next;

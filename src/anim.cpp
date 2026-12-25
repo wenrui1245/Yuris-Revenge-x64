@@ -867,7 +867,7 @@ void AnimClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) const
 			if (IsBuildingAnim) {
 				BuildingClass * building = Map[Center_Coord()].Cell_Building();
 				if (building != NULL) {
-					if (building->Airstrike != NULL) {
+					if (building->Targeting_Airstrike() != NULL) {
 						BYTE red = Rule->ColorAdd[Rule->LaserTargetColor].Get_Red();
 						BYTE green = Rule->ColorAdd[Rule->LaserTargetColor].Get_Green();
 						BYTE blue = Rule->ColorAdd[Rule->LaserTargetColor].Get_Blue();

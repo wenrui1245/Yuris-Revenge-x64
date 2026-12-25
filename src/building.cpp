@@ -1834,12 +1834,13 @@ void BuildingClass::Draw_It(Point2D const &drawpoint, Rect const &cliprect) cons
 
 #endif
 	WORD tint = 0;
-	if (Airstrike != NULL) {
+	if (Targeting_Airstrike() != NULL) {
 		int index=Rule->LaserTargetColor;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (unsigned(index)>=16) index=0;
-		if (Airstrike->Owner)
-			index=GameExtensions::Battle::Special::Color(*Airstrike->Owner,9,index,this);
+		const auto* incoming=Targeting_Airstrike();
+		if (incoming->Owner)
+			index=GameExtensions::Battle::Special::Color(*incoming->Owner,9,index,this);
 #endif
 		BYTE red = Rule->ColorAdd[index].Get_Red();
 		BYTE green = Rule->ColorAdd[index].Get_Green();
@@ -1954,12 +1955,13 @@ void BuildingClass::Draw_It(Point2D const &drawpoint, Rect const &cliprect) cons
 unsigned short BuildingClass::Extras_Tint() const
 {
 	WORD tint = 0;
-	if (Airstrike != NULL) {
+	if (Targeting_Airstrike() != NULL) {
 		int index=Rule->LaserTargetColor;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (unsigned(index)>=16) index=0;
-		if (Airstrike->Owner)
-			index=GameExtensions::Battle::Special::Color(*Airstrike->Owner,9,index,this);
+		const auto* incoming=Targeting_Airstrike();
+		if (incoming->Owner)
+			index=GameExtensions::Battle::Special::Color(*incoming->Owner,9,index,this);
 #endif
 		BYTE red = Rule->ColorAdd[index].Get_Red();
 		BYTE green = Rule->ColorAdd[index].Get_Green();
@@ -3118,7 +3120,7 @@ void BuildingClass::AI(void)
 		}
 #endif
 
-		if (Airstrike != NULL && Airstrike->Target == this) {
+		if (Targeting_Airstrike() != NULL && Targeting_Airstrike()->Target == this) {
 			Mark(MARK_CHANGE);
 		}
 
@@ -4255,13 +4257,20 @@ bool BuildingClass::Active_Click_With(ActionType action, ObjectClass * object, b
 
 	if (action == ACTION_SELF) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (GameExtensions::RuleViews::CanDeployFire(Class) && !Has_Deploy_Occupants() && !IsAbsorbAllowed()) {
-			Player_Assign_Mission(MISSION_UNLOAD,object,NULL,NULL);
+		if ((GameExtensions::RuleViews::CanDeployFire(Class) && !Has_Deploy_Occupants() && !IsAbsorbAllowed()) ||
+			(PlayerPtr != House && GameExtensions::Garrison::Controls(*this, PlayerPtr))) {
+			Player_Assign_Mission(MISSION_UNLOAD, object, NULL, NULL);
 			return true;
 		}
 #endif
 		if (Class->ToBuild != RTTI_NONE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Primary selection and passenger evacuation are separate commands.
+			if (!IsLeader) OutList.Add(EventClass(Owner(), EventClass::PRIMARY, TargetClass(this)));
+			return true;
+#else
 			OutList.Add(EventClass(Owner(), EventClass::PRIMARY, TargetClass(this)));
+#endif
 		}
 		if (Class->GapGenerator) {
 			Player_Assign_Mission(MISSION_UNLOAD, object, NULL, NULL);
@@ -4496,6 +4505,10 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 	bool vehicleExit = Class->IsWeaponsFactory;
 	bool infantryExit = Class->ToBuild == RTTI_INFANTRYTYPE || Class->IsHospital || Class->IsArmory || Class->Cloning;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Return the existing retry code before changing the product or the AI's
+	// pending unit request. A construction mission can also be queued.
+	if (base->Fetch_RTTI() == RTTI_UNIT && (vehicleExit || Class->ToBuild == RTTI_UNITTYPE) &&
+		(CurrentMission == MISSION_CONSTRUCTION || MissionQueue == MISSION_CONSTRUCTION)) return 1;
 	if (base->Fetch_RTTI()==RTTI_UNIT && GameExtensions::Airport::Restricted(*base->Techno_Type_Class()) &&
 		Class->ToBuild==RTTI_AIRCRAFTTYPE) {
 		if (!GameExtensions::Airport::Allows(*Class,*base->Techno_Type_Class())) return 1;
@@ -4515,6 +4528,14 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 	}
 	if (independent && base->Fetch_RTTI() == RTTI_AIRCRAFT)
 		return GameExtensions::LineJob::ReleasePlane(*this,*base) ? 2 : 1;
+	const bool wasInPlayfield = base->IsInPlayfield;
+	const bool landDoor = vehicleExit && !Class->Naval && !Class->IsRefinery && !Class->IsWeeder;
+	const auto notifyProduction = [&] {
+		if (Class->IsHospital || Class->IsArmory || independent || AresFactories::IsCloner(*Class)) return;
+		House->Update_Production_Mode(base->Fetch_RTTI());
+		if (base->Fetch_RTTI() == RTTI_UNIT) House->BuildUnit = UNIT_NONE;
+		else House->BuildInfantry = INFANTRY_NONE;
+	};
 #endif
 	base->IsInPlayfield = true;
 
@@ -4618,13 +4639,10 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 			}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (!Class->IsHospital && !Class->IsArmory && !AresFactories::IsCloner(*Class) &&
-				!independent) {
-				House->Update_Production_Mode(base->Fetch_RTTI());
+			if (!landDoor) notifyProduction();
 #else
 			if (!Class->IsHospital && !Class->IsArmory) {
 				House->Update_Production_Mode(base->Fetch_RTTI());
-#endif
 
 				if (base->Fetch_RTTI() == RTTI_UNIT) {
 					House->BuildUnit = UNIT_NONE;
@@ -4633,6 +4651,7 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 					House->BuildInfantry = INFANTRY_NONE;
 				}
 			}
+#endif
 
 			if (Class->IsRefinery || Class->IsWeeder) {
 
@@ -4716,6 +4735,7 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 								if (result == 2) return result;
 							}
 						}
+						base->IsInPlayfield = wasInPlayfield;
 #else
 						int count = House->Buildings.Count();
 						for (int index = 0; index < count; index++) {
@@ -4741,6 +4761,10 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 #else
 					if (base->Unlimbo(Exit_Coord(0), DIR_E)) {
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						// Only the door which accepted the order consumes the AI request.
+						notifyProduction();
+#endif
 						base->Mark(MARK_UP);
 						base->Set_Coord(Exit_Coord(0));
 						base->Mark(MARK_DOWN);
@@ -4751,8 +4775,9 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 						return(2);
 					}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					// A failed exit, native or independent, must leave the scenario
-					// initialization depth balanced for later production attempts.
+					base->IsInPlayfield = wasInPlayfield;
+					// A blocked door is temporary. Balance the scope here exactly once,
+					// then retain the completed order for the next placement attempt.
 					--ScenarioInit;
 					return 1;
 #endif
@@ -4867,7 +4892,12 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 						return(2);
 					}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					if (independent) --ScenarioInit;
+					if (independent) {
+						// This retry must not fall through to the shared decrement below.
+						--ScenarioInit;
+						base->IsInPlayfield = wasInPlayfield;
+						return 1;
+					}
 #endif
 				} else {
 
@@ -5432,16 +5462,16 @@ static inline void Replay_Anim(BuildingClass * building, BAnimType anim, bool da
 
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-static bool Super_Uses_Charged_Art(BuildingClass const &site)
+bool BuildingClass::Super_Uses_Charged_Art() const
 {
 	// SuperWeapon indexes the owner's list. Type only identifies the behavior
 	// and several independent timers can share it.
-	const auto slot = site.Class->SuperWeapon;
-	if (!site.House || unsigned(slot) >= unsigned(site.House->SuperWeapon.Count())) return false;
-	const auto *power = site.House->SuperWeapon[slot];
+	const auto slot = Class->SuperWeapon;
+	if (!House || unsigned(slot) >= unsigned(House->SuperWeapon.Count())) return false;
+	const auto *power = House->SuperWeapon[slot];
 	if (!power || !power->IsPresent) return false;
 	if (power->IsReady) return true;
-	const float minutes = site.Class->ChargedAnimTime;
+	const float minutes = Class->ChargedAnimTime;
 	if (minutes > 990.0f) return false; // No advance animation configured.
 	const int left = power->Control.Value();
 	return left > 0 && left <= minutes * TICKS_PER_MINUTE;
@@ -5505,7 +5535,7 @@ void BuildingClass::Grand_Opening(bool captured)
 
 			if (Class->SuperWeapon != SUPER_NONE) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				Begin_Anim(Super_Uses_Charged_Art(*this) ? BANIM_SUPER_THREE : BANIM_SUPER_ONE,
+				Begin_Anim(Super_Uses_Charged_Art() ? BANIM_SUPER_THREE : BANIM_SUPER_ONE,
 					HealthRatio <= Rule->ConditionYellow);
 #else
 				for (int i = 0; i < House->SuperWeapon.Count(); i++) {
@@ -8384,7 +8414,8 @@ int BuildingClass::Do_MISSION_UNLOAD(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (GameExtensions::Counters::Slots::ReleaseOne(*this)) return 15;
-#endif
+	if (GetOccupantCount() > 0) Evacuate_Garrison();
+#else
 	if (GetOccupantCount() > 0) {
 		FUN_00457DE0(false, false);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -8396,6 +8427,7 @@ int BuildingClass::Do_MISSION_UNLOAD(void)
 		}
 #endif
 	}
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (IsAbsorbAllowed() && Passenger_Cargo().How_Many() > 0) {
@@ -9702,6 +9734,12 @@ void BuildingClass::Factory_AI(void)
 				break;
 
 			case 2:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// Human placement sends RADIO_COMPLETE via HouseClass::Place_Object.
+				// The AI's successful direct placement bypasses that callback.
+				if (Class->ToBuild == RTTI_BUILDINGTYPE && product && product->Fetch_RTTI() == RTTI_BUILDING &&
+					!House->Is_Human_Player()) Transmit_Message(RADIO_COMPLETE, this);
+#endif
 				VocClass::PlayIndexAtPos(Class->CreateUnitSound, PositionCoord, 0);
 				House->Just_Built(product);
 				Factory->Completed();
@@ -10154,7 +10192,7 @@ void BuildingClass::Animation_AI(void)
 	if (Class->SuperWeapon != SUPER_NONE && Get_Mission() != MISSION_CONSTRUCTION &&
 		Get_Mission() != MISSION_DECONSTRUCTION && MissionQueue != MISSION_DECONSTRUCTION &&
 		(Anim_Active(BANIM_SUPER_ONE) || Anim_Active(BANIM_SUPER_THREE))) {
-		const bool charged = Super_Uses_Charged_Art(*this);
+		const bool charged = Super_Uses_Charged_Art();
 		const auto previous = charged ? BANIM_SUPER_ONE : BANIM_SUPER_THREE;
 		if (Anim_Active(previous)) {
 			const bool damaged = HealthRatio <= Rule->ConditionYellow;
@@ -10483,7 +10521,7 @@ void BuildingClass::PlayAnim(char const * name, BAnimType anim, bool damaged, bo
 			animptr->LightConvert = GetRemapColour();
 			int cellbrightness = Get_Cell_Ptr()->Brightness;
 			int brightness = Apparent_Brightness(cellbrightness);
-			if (IsIronCurtained() || (Airstrike != NULL && Airstrike->Target == As_Building(this))) {
+			if (IsIronCurtained() || (Targeting_Airstrike() != NULL && Targeting_Airstrike()->Target == As_Building(this))) {
 				brightness = GetEffectTintIntensity(brightness);
 			}
 			animptr->TintColor = brightness;
@@ -10533,7 +10571,7 @@ void BuildingClass::Detach_Anim(AnimClass * anim)
 					case BANIM_SUPER_FOUR:
 						// A launch, reset or capture may occur during the transition.
 						if (anim->TimeToDie && Can_Restore_Active_Anim(*this))
-							Replay_Anim(this, Super_Uses_Charged_Art(*this) ? BANIM_SUPER_THREE : BANIM_SUPER_ONE,
+							Replay_Anim(this, Super_Uses_Charged_Art() ? BANIM_SUPER_THREE : BANIM_SUPER_ONE,
 								HealthRatio <= Rule->ConditionYellow);
 						break;
 #else
@@ -12695,7 +12733,7 @@ int BuildingClass::Apparent_Brightness(int brightness) const
 int BuildingClass::Tinted_Brightness(int cellbrightness)
 {
 	int brightness = Apparent_Brightness(cellbrightness);
-	if (IsIronCurtained() || (Airstrike != NULL && Airstrike->Target == As_Building(this))) {
+	if (IsIronCurtained() || (Targeting_Airstrike() != NULL && Targeting_Airstrike()->Target == As_Building(this))) {
 		brightness = GetEffectTintIntensity(brightness);
 	}
 	return(brightness);
@@ -13198,12 +13236,53 @@ bool BuildingClass::CanBeOccupiedBy(InfantryClass * infantry) const
 	return(true);
 }
 
-// FUNCTION: GAMEMD 0x00457DE0
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-void BuildingClass::FUN_00457DE0(bool hunt, bool force, HouseClass* owner)
-#else
-void BuildingClass::FUN_00457DE0(bool hunt, bool force)
+// A player order is reversible. Destruction and forced evacuation keep
+// their original failure policy in FUN_00457DE0.
+void BuildingClass::Evacuate_Garrison(HouseClass * issuer)
+{
+	const int count = GetOccupantCount();
+	if (!count) return;
+	const Cell origin = Get_Cell();
+	const int width = Class->Width(), height = Class->Height(false);
+	for (int i = count - 1; i >= 0; --i) {
+		auto * passenger = Occupants[i];
+		if (issuer && passenger->House != issuer) continue;
+		// Each passenger can have a different movement zone, and an earlier
+		// success can fill the last infantry spot in the chosen cell.
+		int x = 0, y = 0;
+		if (!GameExtensions::Garrison::ExitCell(origin.X, origin.Y, width, height,
+			[&](int cx, int cy) {
+				const Cell at(cx, cy);
+				return Map.In_Radar(at) && passenger->Can_Enter_Cell(&Map[at], FACING_NONE, -1, nullptr, true) == MOVE_OK;
+			}, x, y)) continue;
+
+		const Coord position = Map[Cell(x, y)].Center_Coord();
+		++ScenarioInit;
+		const bool released = passenger->Unlimbo(position, DIR_N);
+		--ScenarioInit;
+		if (!released) continue;
+
+		Occupants.Delete_Index(i);
+		if (passenger->CounterData) GameExtensions::Garrison::Mark(*passenger, 0, 0, 0);
+		if (passenger->House->IsHuman) {
+			passenger->ShouldGarrisonStructure = false;
+			passenger->ShouldEnterOccupiable = false;
+		}
+		passenger->Assign_Target(nullptr);
+		passenger->Scatter(Center_Coord(), true, true);
+	}
+	if (GetOccupantCount() == count) return;
+	FiringOccupantIndex = 0;
+	AresDefence::SyncRaid(*this);
+	UpdateThreatInCell(Get_Cell_Ptr());
+	Mark(MARK_CHANGE);
+}
 #endif
+
+
+// FUNCTION: GAMEMD 0x00457DE0
+void BuildingClass::FUN_00457DE0(bool hunt, bool force)
 {
 	FiringOccupantIndex = 0;
 	int occupied = GetOccupantCount();
@@ -13220,19 +13299,13 @@ void BuildingClass::FUN_00457DE0(bool hunt, bool force)
 	cell.Y += height;
 	InfantryClass * occupant = Occupants[0];
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (owner) {
-		int i=0;
-		while (i<occupied && Occupants[i]->House!=owner) ++i;
-		if (i==occupied) return;
-		occupant=Occupants[i];
-	}
 	int exitX=0,exitY=0;
 	found=GameExtensions::Garrison::ExitCell(Get_Cell().X,Get_Cell().Y,width,height,
 		[&](int x,int y) { const Cell at(x,y); return Map.In_Radar(at) &&
 			occupant->Can_Enter_Cell(&Map[at],FACING_NONE,-1,NULL,true)==MOVE_OK; },exitX,exitY);
 	if (found) exit_cell=Cell(exitX,exitY);
 	else if (force) exit_cell=Get_Cell()+Cell(width-1,height-1);
-	else { if (!owner) KillOccupants(NULL); return; }
+	else { KillOccupants(NULL); return; }
 #else
 	if (occupant->Can_Enter_Cell(&Map[cell], FACING_NONE, -1, NULL, true) == MOVE_OK) {
 		found = true;
@@ -13280,9 +13353,6 @@ void BuildingClass::FUN_00457DE0(bool hunt, bool force)
 				exit_cell = Get_Cell() + Cell(width - 1, height - 1);
 				break;
 			}
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (owner) return;
-#endif
 			KillOccupants(NULL);
 			return;
 		}
@@ -13300,18 +13370,8 @@ void BuildingClass::FUN_00457DE0(bool hunt, bool force)
 	int count = Occupants.Count();
 	for (int index = count - 1; index >= 0; index--) {
 		InfantryClass * infantry = Occupants[index];
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (owner && (infantry->House!=owner ||
-			infantry->Can_Enter_Cell(cellptr,FACING_NONE,-1,NULL,true)!=MOVE_OK)) continue;
-#endif
 		bool unlimboed = infantry->Unlimbo(coord, DIR_N);
 		if (unlimboed) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (owner) {
-				Occupants.Delete(infantry);
-				GameExtensions::Garrison::Mark(*infantry,0,0,0);
-			}
-#endif
 			HouseClass * house = infantry->House;
 			if (house->IsHuman) {
 				infantry->ShouldGarrisonStructure = false;
@@ -13327,16 +13387,10 @@ void BuildingClass::FUN_00457DE0(bool hunt, bool force)
 				infantry->QueueMission(MISSION_HUNT, false);
 			}
 		} else {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (owner) continue;
-#endif
 			infantry->Delete_Me();
 		}
 	}
 	ScenarioInit--;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!owner)
-#endif
 	Occupants.Delete_All();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	AresDefence::SyncRaid(*this);

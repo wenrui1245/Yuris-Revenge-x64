@@ -1137,6 +1137,9 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 		if (LinkedTo->PathDelay != 0) {
 			return false;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Distribute_Parking(LinkedTo, DestinationCoord.As_Cell());
+#endif
 		LinkedTo->PathDelay = CDTimerClass<FrameTimerClass>((int)(Rule->PathDelay * TICKS_PER_MINUTE));
 
 		if (!LinkedTo->Basic_Path(DestinationCoord.As_Cell(), 0, 0)) {
@@ -1365,6 +1368,7 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 				}
 				if (LinkedTo->PathDelay == 0) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (Exchange_Parking(LinkedTo, destptr)) return true;
 					if (Traffic_Enabled() && Follow_Departing_Unit(LinkedTo, destptr, facing)) {
 #ifdef YR_PATH_BENCHMARK
 						if (PathBench::Traffic::active) ++PathBench::Traffic::waits;

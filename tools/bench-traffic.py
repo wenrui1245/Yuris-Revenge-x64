@@ -21,7 +21,10 @@ batches={"batch1":(1,1),"batch8":(4,2),"batch32":(8,4),"batch100":(10,10),"batch
 
 
 flows={name.replace("batch","flow"):shape for name,shape in batches.items()}
-flows.update(flowRecall=(10,10),flowLake=(10,10),flowRedirect=(10,10),flowNorth=(10,10),flowSouth=(10,10),flowAttack=(10,10))
+flows.update(dict.fromkeys(("flowLakeLong","flowLakeY","flowLakeRecall","flowBlocked","flowEarly",
+                            "flowInterior","flowGap","flowRecall","flowLake","flowRedirect","flowNorth",
+                            "flowSouth","flowAttack"),(10,10)))
+flows["flowOver"]=(21,25)
 lines=("flowLine","flowUp","flowDown","flowWest","flowBank")
 flows.update(dict.fromkeys(lines,(32,1)))
 sizes={**batches,**flows}
@@ -57,6 +60,10 @@ def scenario(scene):
                         x,y=y,x
                 else:
                     x+=6
+                    if scene=="flowInterior":
+                        x,y=188-(i+45)%10,195+((i+45)%100)//10
+                    if scene=="flowGap" and i==45:
+                        x-=10
         elif scene=="formLarge":
             x,y=185-i%16,193+i//16
         elif scene=="formDetour":
@@ -82,6 +89,8 @@ def scenario(scene):
             x,y = 191+i%5,136+(i//10)*14+(i%10)//5
         else:
             x,y = 178-i%10,196+(i%50)//10 if attack else 182+(i//10)*4
+        if scene=="flowLakeY":
+            x,y=y,x
         if scene=="formReverse":
             x=401-x
         if scene=="formCombined" and i>=50:
@@ -93,7 +102,7 @@ def scenario(scene):
             x=400-x
         if scene in ("singleLate","singleLongLate") and team:
             x-=5
-        facing=192 if team else 64
+        facing=128 if scene=="flowLakeY" else 192 if team else 64
         if scene in ("vertical","singleY","singleLongY","formY","formFallbackY") or (junction and i>=8):
             x,y=y,x
             if junction:
@@ -142,8 +151,9 @@ def edge_summary(trace):
 
 
 def trial(folder, out, scene, old, costs=False, check_sight=False, old_sight=False, edges=False, old_edges=False,
-          routes=False, no_corridor=False, flat=False, short_slots=False, no_flow=False, no_convoy=False, no_relief=False):
-    name = scene + ("-old" if old else "-reference" if old_sight or old_edges or no_corridor or short_slots or no_flow or no_convoy or no_relief else "-new")
+          routes=False, no_corridor=False, flat=False, short_slots=False, no_flow=False, no_convoy=False, no_relief=False,
+          no_parking=False, legacy_parking=False, no_arrival=False):
+    name = scene + ("-old" if old else "-reference" if old_sight or old_edges or no_corridor or short_slots or no_flow or no_convoy or no_relief or no_parking or no_arrival else "-new")
     level, count = scenario(scene)
     (folder/"YRNAV.MAP").write_text(level, "ascii")
     (folder/"spawn.ini").write_text(
@@ -169,7 +179,9 @@ def trial(folder, out, scene, old, costs=False, check_sight=False, old_sight=Fal
                       ("YR_TRAFFIC_NO_CORRIDOR",no_corridor or old),("YR_TRAFFIC_ROUTES",routes),
                       ("YR_TRAFFIC_SHORT_SLOTS",short_slots),
                       ("YR_TRAFFIC_NO_FLOW",no_flow),("YR_TRAFFIC_NO_CONVOY",no_convoy),
-                      ("YR_TRAFFIC_NO_RELIEF",no_relief)):
+                      ("YR_TRAFFIC_NO_RELIEF",no_relief),
+                      ("YR_TRAFFIC_NO_EXCHANGE",no_arrival),("YR_TRAFFIC_NO_APPROACH",no_arrival),
+                      ("YR_TRAFFIC_NO_PARKING",old or no_parking or legacy_parking)):
         env.pop(key,None)
         if value:
             env[key]="1"
@@ -238,25 +250,50 @@ def trial(folder, out, scene, old, costs=False, check_sight=False, old_sight=Fal
             return max(abs(sx+dx-x),abs(sy+dy-y))
         errors=[deviation(*r) for r in ends]
         print(name,"unshifted final within one/max error",sum(e<=1 for e in errors),max(errors),flush=True)
+    parking=[tuple(map(int,r[1:])) for r in rows if r[0]=="parking"]
+    adjustments=[tuple(map(int,r[1:])) for r in rows if r[0]=="adjust"]
+    checkpoint=[tuple(map(int,r[1:])) for r in rows if r[0]=="checkpoint"]
+    if scene in ("flowLakeY","flowLakeLong"):
+        if len(checkpoint)!=1 or checkpoint[0][0]!=1200 or len(ticks)!=2400:
+            raise RuntimeError(f"{name} missing mid-run snapshot or settling period")
+        remaining=sum(r[0]=="active" for r in rows)
+        print(name,"tick/active/assigned/longest/retries",*checkpoint[0],"final active",remaining,flush=True)
+        if remaining:
+            raise RuntimeError(f"{name} still moving at frame 2400")
+    pending=[int(r[1]) for r in rows if r[0]=="pending"]
+    if (no_arrival or not parking) and (adjustments or pending!=[0]):
+        raise RuntimeError(f"{name} unexpected parking activity")
+    if parking and (len(pending)!=1 or pending[0]):
+        raise RuntimeError(f"{name} unfinished parking {pending}")
+    if parking and (old or no_parking or legacy_parking or parking!=[(1,count)]):
+        raise RuntimeError(f"{name} unexpected parking batch {parking}")
     if scene in flows:
         # All units are deliberately ordered onto ONE cell. Record congestion
         # and compare exact motion against the baseline, not distinct slots.
         print(name,"distinct end cells",len({tuple(r[2:4]) for r in ends}),flush=True)
-        if scene=="flowRecall":
+        if scene in ("flowRecall","flowEarly","flowLakeRecall"):
+            when=800 if scene=="flowRecall" else 750 if scene=="flowLakeRecall" else 15
+            prior=[tuple(map(int,r[1:])) for r in rows if r[0]=="before_recall"]
+            if len(prior)!=count or any(r[-1]!=when for r in prior):
+                raise RuntimeError(f"{name} incomplete interruption trace")
+            if when==15 and not all(r[-2] for r in prior):
+                raise RuntimeError(f"{name} no active orders to interrupt")
+            if when==800 and parking and any(busy or (x,y)!=(sx+49,sy) for sx,sy,x,y,busy,_ in prior):
+                raise RuntimeError(f"{name} vehicles did not settle at their slots before recall")
             recalls=[tuple(map(int,r[1:])) for r in rows if r[0]=="recall"]
-            expected={(sx,sy):(180+3*(sx-184),200+3*(sy-200)) for sx,sy,*_ in ends}
+            expected={(sx,sy):((155 if when==15 else 180)+3*(sx-184),200+3*(sy-200)) for sx,sy,*_ in ends}
             if (len(recalls)!=count or len(expected)!=count or
                     {(x,y):(tx,ty) for x,y,tx,ty,*_ in recalls}!=expected or
-                    not any(r[4] and r[5] for r in recalls) or
+                    (when==800 and not parking and not any(r[4] and r[5] for r in recalls)) or
                     any(blocked or delay for *_,blocked,delay in recalls) or
-                    any((x,y)!=expected[sx,sy] or reached<=800 for sx,sy,x,y,reached,_ in ends)):
+                    any((x,y)!=expected[sx,sy] or reached<=when for sx,sy,x,y,reached,_ in ends)):
                 raise RuntimeError(f"{name} failed to interrupt queues or return to separate slots")
         if scene=="flowRedirect":
             changes=[r[1:] for r in rows if r[0]=="redirect"]
             redirected=[r[2:4] for r in ends if r[:2]==[179,200]]
             if changes!=[["45","165","200"]] or redirected!=[[165,200]]:
                 raise RuntimeError(f"{name} failed to redirect the rear vehicle")
-        if alive!=count or not crossed:
+        if alive!=count or (not crossed and scene!="flowEarly"):
             raise RuntimeError(f"{name} missing units or failed to advance")
     if not old and not shared and scene not in flows and scene not in ("ore","attack"):
         if scene=="singleOrder":
@@ -317,9 +354,61 @@ def trial(folder, out, scene, old, costs=False, check_sight=False, old_sight=Fal
     positions=[row[1] for row in rows if row[0]=="positions"]
     if check_sight and len(positions)!=1:
         raise RuntimeError(f"Missing position digest in {name}")
-    return SimpleNamespace(sight=sight,redraw=redraw,positions=positions,crossed=crossed,credits=credits,first=int(rows[-1][2]),served=arrived, retries=retries, p95=p95, ends=ends,
+    return SimpleNamespace(checkpoint=checkpoint,adjustments=adjustments,parking=parking,sight=sight,redraw=redraw,positions=positions,crossed=crossed,credits=credits,first=int(rows[-1][2]),served=arrived, retries=retries, p95=p95, ends=ends,
                            orders=[row for row in rows if row[0] in ("slot","turn","done")],
                            samples=[row[2:] for row in ticks])
+
+
+def check_parking(scene,out,reference,after,arrival=False):
+    if not after.parking:
+        raise RuntimeError(f"No parking batch in {scene}")
+    def metrics(version,run):
+        with (out/f"{scene}-{version}.cost.csv").open() as f:
+            nodes=sum(int(row["expanded"]) for row in csv.DictReader(f))
+        waits=sorted(r[-1] for r in run.ends)
+        print(scene,version,"nodes/idle sum/p95/max",nodes,sum(waits),waits[(95*len(waits)-1)//100],max(waits),flush=True)
+        return nodes,sum(waits)
+    prev,old_wait=metrics("reference",reference)
+    nodes,wait=metrics("new",after)
+    if arrival:
+        if after.parking!=reference.parking:
+            raise RuntimeError(f"Changed initial slots in {scene}")
+        swaps=sum(r[1] for r in after.adjustments)
+        turns=sum(r[2] for r in after.adjustments)
+        print(scene,"exchanges/approaches",swaps,turns,flush=True)
+        if scene in ("flowLake","flowNorth","flowSouth") and (
+                not turns or wait>=old_wait or nodes>=prev or after.retries>=reference.retries or
+                max(r[-1] for r in after.ends)>=max(r[-1] for r in reference.ends)):
+            raise RuntimeError(f"No reduction in stalled traffic in {scene}")
+        if scene in ("flowLakeY","flowLakeLong"):
+            _,active,_,longest,retries=after.checkpoint[0]
+            _,prior_active,_,prior_longest,prior_retries=reference.checkpoint[0]
+            if active>=prior_active or longest>=prior_longest or retries>=prior_retries:
+                raise RuntimeError(f"Lake traffic did not improve at frame 1200 in {scene}")
+        if scene in ("flowLake","flowLakeRecall") and not swaps:
+            raise RuntimeError("Lake test did not exercise slot exchange")
+    if scene in ("flowEarly","flowLakeRecall"):
+        return  # Both runs have already verified every new destination.
+    count=len(after.ends)
+    if (len({(x,y) for _,_,x,y,*_ in after.ends})!=count or after.crossed<count-int(scene=="flowRedirect")
+            or (not arrival and (after.retries>=reference.retries or wait>=old_wait or nodes>prev*1.05))):
+        raise RuntimeError(f"Congestion or search work regressed in {scene}")
+    if scene=="flowRecall":
+        return
+    width,height=flows[scene]
+    gy=194 if scene=="flowNorth" else 206 if scene=="flowSouth" else 200
+    dx=233-(188-(width-1)//2)
+    distances=[]
+    for sx,sy,x,y,*_ in after.ends:
+        if scene=="flowRedirect" and (sx,sy)==(179,200):
+            continue
+        if scene=="flowLakeY": x,y=y,x
+        if scene not in ("flowLake","flowLakeLong","flowLakeY","flowNorth","flowSouth") and (x,y)!=(sx+dx,sy):
+            raise RuntimeError(f"{scene} missed slot from {sx},{sy}")
+        distances.append(max(abs(x-233),abs(y-gy)))
+    print(scene,"final distance median/max",median(distances),max(distances),flush=True)
+    if max(distances)>max(width,height)//2+2:
+        raise RuntimeError(f"Stragglers in {scene}")
 
 
 def check_convoy(scene,out,reference,after,relief):
@@ -384,7 +473,7 @@ def check_convoy(scene,out,reference,after,relief):
         raise RuntimeError("Dense group made insufficient progress")
 
 
-def time_search(folder,out,scene,pairs,flow,convoy,relief):
+def time_search(folder,out,scene,pairs,flow,convoy,relief,parking,arrival):
     # Keep game startup and presentation out of the measurement. Alternate
     # pair order to reduce bias from warming up and changing CPU clocks.
     results={True:[],False:[]}
@@ -392,8 +481,9 @@ def time_search(folder,out,scene,pairs,flow,convoy,relief):
         dest=out/f"pair-{i+1}"
         dest.mkdir(exist_ok=True)
         for disabled in ((False,True) if i%2 else (True,False)):
-            trial(folder,dest,scene,False,costs=True,no_corridor=disabled and not (flow or convoy or relief),
-                  no_flow=disabled and flow,no_convoy=disabled and convoy,no_relief=disabled and relief)
+            trial(folder,dest,scene,False,costs=True,no_corridor=disabled and not (flow or convoy or relief or parking or arrival),
+                  no_flow=disabled and flow,no_convoy=disabled and convoy,no_relief=disabled and relief,
+                  no_parking=disabled and parking,no_arrival=disabled and arrival,legacy_parking=convoy or relief)
             version="reference" if disabled else "new"
             with (dest/f"{scene}-{version}.cost.csv").open() as trace:
                 rows=list(csv.DictReader(trace))
@@ -418,6 +508,10 @@ def main():
     p.add_argument("--edges", action="store_true", help="Trace actual directed edges on the new run (distorts timing)")
     p.add_argument("--check-flat", action="store_true", help="Compare with flat cell shortcut disabled; includes edge trace and position checks")
     p.add_argument("--check-corridor",action="store_true",help="Compare identical commands and raw routes with and without straight corridors")
+    p.add_argument("--check-arrival",action="store_true",help="Compare parking approaches and exchanges on identical slots")
+    p.add_argument("--time-arrival",type=int,metavar="PAIRS",help="Alternate parking approaches and exchanges off/on")
+    p.add_argument("--check-parking",action="store_true",help="Compare dynamic parking on identical shared orders")
+    p.add_argument("--time-parking",type=int,metavar="PAIRS",help="Alternate dynamic parking off/on")
     p.add_argument("--check-relief",action="store_true",help="Compare parking retries against the previous convoy rules")
     p.add_argument("--time-relief",type=int,metavar="PAIRS",help="Alternate parking retry off/on")
     p.add_argument("--check-convoy",action="store_true",help="Compare same-goal convoy handling with identical commands")
@@ -429,15 +523,16 @@ def main():
     p.add_argument("--time-corridor",type=int,metavar="PAIRS",
                    help="Alternate corridor off/on with stage timers only. Specify scenes via --cases.")
     args=p.parse_args()
-    if args.check_convoy or args.check_relief: args.costs=True
-    timings=[v for v in (args.time_flow,args.time_corridor,args.time_convoy,args.time_relief) if v is not None]
+    legacy=args.check_convoy or args.check_relief
+    if legacy or args.check_parking or args.check_arrival: args.costs=True
+    timings=[v for v in (args.time_flow,args.time_corridor,args.time_convoy,args.time_relief,args.time_parking,args.time_arrival) if v is not None]
     timing=timings[0] if timings else None
-    checks=sum((args.check_flow,args.check_corridor,args.check_banks,args.check_convoy,args.check_relief))
+    checks=sum((args.check_flow,args.check_corridor,args.check_banks,args.check_convoy,args.check_relief,args.check_parking,args.check_arrival))
     if timing is not None and (timing<1 or checks or args.check_flat or args.check_sight or args.edges or
                                args.cases is cases or len(timings)>1):
         p.error("Specify one timing mode, positive PAIRS and explicit --cases without trace options")
     if checks and (checks>1 or args.check_flat or args.check_sight or args.edges):
-        p.error("Use one of --check-relief, --check-convoy, --check-flow, --check-banks or --check-corridor without other trace options")
+        p.error("Use one of --check-arrival, --check-parking, --check-relief, --check-convoy, --check-flow, --check-banks or --check-corridor without other trace options")
     args.out.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.out) as tmp:
         folder=Path(tmp).resolve()
@@ -445,20 +540,28 @@ def main():
                                      height=600,no_shadows=True),folder)
         for scene in args.cases:
             if timing:
-                time_search(folder,args.out,scene,timing,args.time_flow is not None,args.time_convoy is not None,args.time_relief is not None)
+                time_search(folder,args.out,scene,timing,args.time_flow is not None,args.time_convoy is not None,args.time_relief is not None,args.time_parking is not None,args.time_arrival is not None)
                 continue
             if not checks:
                 before=trial(folder,args.out,scene,True,args.costs)
             verify=args.check_sight or args.check_flat or bool(checks)
             after=trial(folder,args.out,scene,False,args.costs,verify,edges=args.edges or args.check_flat,
-                        routes=bool(checks),flat=args.check_flat)
+                        routes=bool(checks),flat=args.check_flat,legacy_parking=legacy)
             if args.edges or args.check_flat:
                 edge_summary(args.out/(scene+"-new.edges.csv"))
             if verify:
                 reference=trial(folder,args.out,scene,False,args.costs,True,old_sight=args.check_sight,
                                 edges=args.check_flat,old_edges=args.check_flat,
                                 routes=bool(checks),no_corridor=args.check_corridor,no_flow=args.check_flow,
-                                short_slots=args.check_banks,no_convoy=args.check_convoy,no_relief=args.check_relief)
+                                short_slots=args.check_banks,no_convoy=args.check_convoy,no_relief=args.check_relief,
+                                no_parking=args.check_parking,legacy_parking=legacy,no_arrival=args.check_arrival)
+                if args.check_parking or args.check_arrival:
+                    if scene in flows and scene not in (*lines,"flowGap","flowBlocked","flowOver","flow1","flowAttack"):
+                        check_parking(scene,args.out,reference,after,args.check_arrival)
+                        if not args.check_arrival or scene in ("flowLake","flowLakeLong","flowLakeY","flowLakeRecall","flowNorth","flowSouth","flow500"):
+                            continue
+                    elif after.parking:
+                        raise RuntimeError(f"Unexpected parking for {scene}")
                 if (args.check_convoy or args.check_relief) and ((scene in flows and scene not in ("flow1","flowAttack")) or
                                           scene in ("formHidden","formSealed","formFog")):
                     check_convoy(scene,args.out,reference,after,args.check_relief)
@@ -467,7 +570,7 @@ def main():
                     if after.retries>=reference.retries or after.served<=reference.served:
                         raise RuntimeError(f"No improvement on obstructed flank in {scene}")
                     continue
-                if (args.check_convoy or args.check_relief) and scene=="bridge":
+                if (legacy or args.check_parking or args.check_arrival) and scene=="bridge":
                     # Seven other houses issue independent MOVE orders. Compare
                     # the actual bridge paths and all 12 vehicle tracks, while
                     # allowing unrelated AI paths and global counters to differ.
@@ -513,7 +616,7 @@ def main():
                             (scene in ("flow1","formLarge") and now[2])):
                         raise RuntimeError(f"Flow counters failed in {scene}")
                 continue
-            if args.check_banks or args.check_convoy or args.check_relief:
+            if args.check_banks or legacy or args.check_parking or args.check_arrival:
                 continue
             if args.check_corridor:
                 if args.costs:

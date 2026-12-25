@@ -93,6 +93,10 @@ class TriggerTypeClass : public AbstractTypeClass
 
 		TEventClass * FirstEvent;
 		TActionClass * FirstAction;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Stable scenario slot. -1 delegates to the legacy country lookup.
+		int CampaignOwner;
+#endif
 
 		static char const * const INI_NAME;
 		static char const * const INI_ACTION_NAME;

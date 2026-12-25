@@ -795,6 +795,8 @@ void CheckProductionLoad(const SaveFixture &file)
     rejectVersion(11, 0x6400002BU);
     rejectVersion(12, 0x6400002CU);
     rejectVersion(15, 0x6400002FU);
+    rejectVersion(56, 0x64000059U); // before split airstrike links
+    rejectVersion(55, 0x64000058U); // before parking dispatches
     save();
     auto rejectPolicy = [&] {
         const auto before = recorded;

@@ -25,7 +25,8 @@ namespace NetworkProtocol {
 // 9B: combine those rules with large-map, fog and group movement changes.
 // A0: combine counter exchange, orders, gift deadlines, burst ownership and transfer rules.
 // A1: opt-in counter events and shared settings in native replay manifests.
-inline constexpr std::int32_t Version = 0x640700A2;
+// Parking dispatch, typed campaign references and sampled weapon impacts.
+inline constexpr std::int32_t Version = 0x640700A3;
 
 inline constexpr bool Matches_Build(std::uint32_t build)
 {

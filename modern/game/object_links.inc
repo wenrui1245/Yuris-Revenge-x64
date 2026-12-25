@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Included by tracker.cpp in x64 builds only.
+#include "airstrike.h"
 #include "alphashp.h"
 #include "anim.h"
 #include "blight.h"
@@ -610,7 +611,10 @@ void TechnoClass::Collect_Object_Links(Collector& links) const
         links.Link(TemporalImUsing->Owner);
         links.Link(TemporalImUsing->Target);
     }
-    if (Airstrike) links.Link(Airstrike);
+    if (Airstrike) {
+        links.Link(Airstrike);
+        if (Airstrike->Owner == this && Airstrike->Target) links.Link(Airstrike->Target);
+    }
     if (Effects.Head) Effects.CollectSources(links);
 }
 

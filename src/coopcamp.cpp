@@ -11,6 +11,9 @@
 #include "game/spawn.h"
 #endif
 #include "house.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/score_record.h"
+#endif
 #include "houstype.h"
 #include "mplayerscore.h"
 #include <cstring>
@@ -232,7 +235,11 @@ void __fastcall FUN_0049B7E0(MPlayerScoreType * stats, bool second)
 		if (house && house->Class->IsMultiplayPassive != true && house->IsHuman) {
 			if (!second) {
 				stats->Wins = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				wcsncpy_s(stats->Name, house->Score_Name(), _TRUNCATE);
+#else
 				wcscpy(stats->Name, house->UIName);
+#endif
 				stats->Lost[0] = 0;
 				stats->Kills[0] = 0;
 				stats->Built[0] = 0;
@@ -262,9 +269,13 @@ void __fastcall FUN_0049B7E0(MPlayerScoreType * stats, bool second)
 				if (stats->Wins <= 0) {
 					result = "Loser";
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Score::Log(*stats, result);
+#else
 				char * name = FUN_007350C0(stats->Name);
 				FUN_004068E0("@@@@ %s: %s\n Scheme: %d\n Lost = %d\n Kills = %d\n Built = %d\n Score = %d\n",
 					name, result, stats->Scheme, stats->Lost[0], stats->Kills[0], stats->Built[0], stats->Score[0]);
+#endif
 				return;
 			}
 			second = false;

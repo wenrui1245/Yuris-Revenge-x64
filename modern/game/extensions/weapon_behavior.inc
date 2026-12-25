@@ -139,6 +139,7 @@ struct Tracking {
     bool sustained,aimAtObject;
     uint64_t targetRegistration{};
     int dx{},dy{},dz{};
+    Coord impactOffset{0,0,0};
     Key key() const { return {shooter.id,slot,burst}; }
 };
 static std::map<Key,LaserDrawClass*> beams;
@@ -189,7 +190,7 @@ void Update(LaserDrawClass* beam) noexcept
             auto* obj=entry && entry->Registration==t.targetRegistration ? entry->Data : nullptr;
             auto* live=obj && (obj->AbstractFlags&2) ? static_cast<ObjectClass*>(obj) : nullptr;
             if (live && live->IsActive && !live->IsInLimbo)
-                beam->End=live->Target_Coord();
+                beam->End=live->Target_Coord()+t.impactOffset;
             else t.follow&=~Obs::MoveTarget;
         }
         if (!(t.follow&3)) tracking.erase(it);
@@ -216,11 +217,11 @@ void Update(LaserDrawClass* beam) noexcept
         const auto pos=Muzzle(*actor,t);
         beam->Start=Coord(pos.X+t.dx,pos.Y+t.dy,pos.Z+t.dz);
     }
-    if (t.follow&2) beam->End=t.aimAtObject && (target->AbstractFlags&2)
-        ? static_cast<ObjectClass*>(target)->Target_Coord() : target->Center_Coord();
+    if (t.follow&2) beam->End=(t.aimAtObject && (target->AbstractFlags&2)
+        ? static_cast<ObjectClass*>(target)->Target_Coord() : target->Center_Coord())+t.impactOffset;
     beam->Set_Stage(0);
 }
-static void Track(TechnoClass& actor,AbstractClass* target,WeaponTypeClass* weapon,int slot,LaserDrawClass* beam)
+static void Track(TechnoClass& actor,AbstractClass* target,WeaponTypeClass* weapon,int slot,LaserDrawClass* beam,const WeaponShot* shot)
 {
     const auto* info=Obs::Behavior(weapon);
     if (!beam || !target || !weapon || !actor.TClass) return;
@@ -250,7 +251,9 @@ static void Track(TechnoClass& actor,AbstractClass* target,WeaponTypeClass* weap
         static_cast<BuildingClass&>(actor).Class->MaxNumberOccupants>0)
         mode&=~Obs::MoveMuzzle;
     Tracking t{YR::Common::Reference(actor),target->Fetch_ID(),weapon->Fetch_ID(),slot,
-        actor.BurstIndex,mode,actor.TClass->Fetch_ID(),sustained,(style&Obs::MoveTarget)!=0};
+        shot ? shot->Burst : actor.BurstIndex,mode,actor.TClass->Fetch_ID(),sustained,(style&Obs::MoveTarget)!=0};
+    if (shot && shot->Scattered) t.impactOffset=shot->Impact-(t.aimAtObject && (target->AbstractFlags&2)
+        ? static_cast<ObjectClass*>(target)->Target_Coord() : target->Center_Coord());
     if (!t.shooter.registration) return;
     if (mode&style&Obs::MoveMuzzle) {
         const auto origin=Muzzle(actor,t);

@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/campaign_refs.h"
+#endif
 #include "geometry.h"
 
 #include "script.h"
@@ -213,6 +216,10 @@ bool ScriptTypeClass::Read_INI(CCINIClass & ini)
 
 			if (ini.Get_String(Name(), entry, "", buf, sizeof(buf)) > 0) {
 				tmission.Fill_In(buf);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (const char *operand = strchr(buf, ','))
+					tmission.Data.Value = CampaignRefs::Script(ini, tmission.Mission, operand + 1, tmission.Data.Value);
+#endif
 				if (MissionCount < MAX_TEAM_MISSIONS) {
 					MissionList[MissionCount] = tmission;
 					MissionCount++;

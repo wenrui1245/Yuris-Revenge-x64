@@ -331,10 +331,10 @@ class BuildingClass : public TechnoClass
 		void Start_Delayed_Fire(int stage, CoordStruct const & coords);
 		void Update_Overpowerers(void);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		void FUN_00457DE0(bool, bool, HouseClass* owner=nullptr);
-#else
-		void FUN_00457DE0(bool, bool);
+		void Evacuate_Garrison(HouseClass * issuer = nullptr);
+		bool Super_Uses_Charged_Art() const;
 #endif
+		void FUN_00457DE0(bool, bool);
 		void FUN_00458200(void);
 		void FUN_00458330(void);
 		void Produce_Cash(void);

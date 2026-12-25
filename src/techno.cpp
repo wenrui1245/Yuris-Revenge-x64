@@ -447,6 +447,9 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	ChronoLockRemaining(0),
 	ChronoDestCoords(COORD_NONE),
 	YR_RAW_LINK(Airstrike)(NULL),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	IncomingAirstrike(nullptr),
+#endif
 	Berzerk(false),
 	BerzerkDurationLeft(0),
 	SprayOffsetIndex(0),
@@ -1018,6 +1021,15 @@ int TechnoClass::Combat_Damage(int which) const
 // FUNCTION: GAMEMD 0x006F3AD0
 Coord TechnoClass::Fire_Coord(int which, Point3D base) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Muzzle_Coord(which, base, GameExtensions::Battle::MuzzleStep(*this,which,BurstIndex)%2!=0);
+}
+
+Coord TechnoClass::Muzzle_Coord(int which, Point3D base, bool left) const
+{
+#else
+	const bool left = BurstIndex % 2 != 0;
+#endif
 	TechnoTypeClass const * tclass = TClass;
 	int flhx = 0;
 	int flhy = 0;
@@ -1086,7 +1098,7 @@ Coord TechnoClass::Fire_Coord(int which, Point3D base) const
 	const float flhScale=bodyPort ? 1.f : GameExtensions::Battle::Pivot(matrix,*this,tclass->TurretOffset,1.f,1);
 	matrix.Rotate_Z(angle);
 	if (mount.lateral) matrix.Translate(0.f,float(mount.lateral),0.f);
-	matrix.Translate(flhx*flhScale,flhy*flhScale*(GameExtensions::Battle::MuzzleStep(*this,which,BurstIndex)%2 ? -1 : 1),flhz*flhScale);
+	matrix.Translate(flhx*flhScale,flhy*flhScale*(left ? -1 : 1),flhz*flhScale);
 #else
 	matrix.Translate(tclass->TurretOffset, 0, 0);
 	matrix.Rotate_Z(angle);
@@ -1306,6 +1318,8 @@ TechnoClass::~TechnoClass(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (GameActive && (GameExtensions::Modules::cargoWatchActive || GameExtensions::Modules::retirementActive))
 		GameExtensions::Modules::CargoRetired(Fetch_ID());
+	// The designator may already have switched its normal combat target.
+	while (GameActive && IncomingAirstrike) IncomingAirstrike->ClearTarget();
 	GameExtensions::Sea::Remove(*this);
 	GameExtensions::Units::ForgetPatrol(*this);
 	GameExtensions::Units::Deck::Release(*this,false);
@@ -1354,6 +1368,9 @@ TechnoClass::~TechnoClass(void)
 	}
 
 	if (Airstrike != NULL && Airstrike->Owner == this) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (GameActive) Airstrike->InvalidatePointer(this);
+#endif
 		delete Airstrike;
 		Airstrike = NULL;
 	}
@@ -4095,12 +4112,10 @@ void TechnoClass::AI(void)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (const int amount = Self_Heal_Amount()) {
-		YR::Common::Combat::Engine::SetHealth(*this, Strength + amount, YR::Common::Combat::Change::Heal);
+	Apply_Self_Heal();
 #else
 	if (Should_Self_Heal_Now()) {
 		Strength++;
-#endif
 		if (HealthRatio > Rule->ConditionYellow || HeightAGL < -10) {
 			if (ParticleSystems[ATTACHED_PARTICLE_DAMAGE] != NULL) {
 				ParticleSystems[ATTACHED_PARTICLE_DAMAGE]->Delete_Me();
@@ -4108,6 +4123,7 @@ void TechnoClass::AI(void)
 		}
 	}
 
+#endif
 	bool skip_self_heal = false;
 	if (Strength >= Techno_Type_Class()->MaxStrength) {
 		skip_self_heal = true;
@@ -5379,7 +5395,11 @@ int TechnoClass::Rearm_Delay(int which) const
 }
 
 // FUNCTION: GAMEMD 0x006FD210
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+LaserDrawClass * TechnoClass::CreateLaser(AbstractClass * target, int which, WeaponTypeClass * weapon, Coord const & source_coord, WeaponShot const * shot)
+#else
 LaserDrawClass * TechnoClass::CreateLaser(AbstractClass * target, int which, WeaponTypeClass * weapon, Coord const & source_coord)
+#endif
 {
 	RGBClass color;
 	int duration = weapon->LaserDuration;
@@ -5404,7 +5424,11 @@ LaserDrawClass * TechnoClass::CreateLaser(AbstractClass * target, int which, Wea
 	if (source_coord != COORD_NONE) {
 		source = source_coord;
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		source = shot ? shot->Source : Fire_Coord(which, Coord(0, 0, 0));
+#else
 		source = Fire_Coord(which, Coord(0, 0, 0));
+#endif
 		if (RTTI == RTTI_BUILDING) {
 			Point2D p1 = TacticalMap->Coord_To_Pixel_Absolute(source);
 			Point2D p2 = TacticalMap->Coord_To_Pixel_Absolute(Render_Coord());
@@ -5415,6 +5439,10 @@ LaserDrawClass * TechnoClass::CreateLaser(AbstractClass * target, int which, Wea
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (shot && shot->Scattered) dest = shot->Impact;
+	else
+#endif
 	if (target != NULL && (target->AbstractFlags & 2)) {
 		dest = ((ObjectClass *)target)->Target_Coord();
 	} else {
@@ -5432,13 +5460,17 @@ LaserDrawClass * TechnoClass::CreateLaser(AbstractClass * target, int which, Wea
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (laser && weapon && weapon->Effects.LaserThickness >= 0) laser->Thickness = weapon->Effects.LaserThickness;
-	GameExtensions::Beams::Track(*this,target,weapon,which,laser);
+	GameExtensions::Beams::Track(*this,target,weapon,which,laser,shot);
 #endif
 	return(laser);
 }
 
 // FUNCTION: GAMEMD 0x006FD460
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+EBolt * TechnoClass::CreateEBolt(AbstractClass * target, WeaponTypeClass * weapon, Coord const & source_coord, WeaponShot const * shot)
+#else
 EBolt * TechnoClass::CreateEBolt(AbstractClass * target, WeaponTypeClass * weapon, Coord const & source_coord)
+#endif
 {
 	int zadjust = 0;
 	Coord dest;
@@ -5466,6 +5498,10 @@ EBolt * TechnoClass::CreateEBolt(AbstractClass * target, WeaponTypeClass * weapo
 	}
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (shot && shot->Scattered) dest = shot->Impact;
+	else
+#endif
 	if (target != NULL && (target->AbstractFlags & 2)) {
 		dest = ((ObjectClass *)target)->Target_Coord();
 	} else {
@@ -5488,7 +5524,7 @@ EBolt * TechnoClass::CreateEBolt(AbstractClass * target, WeaponTypeClass * weapo
 
 // FUNCTION: GAMEMD 0x006FD570
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-EBolt * TechnoClass::FireEBolt(ObjectClass * target, int which)
+EBolt * TechnoClass::FireEBolt(ObjectClass * target, int which, WeaponShot const * shot)
 {
 	if (which < 0) which = What_Weapon_Should_I_Use(target);
 #else
@@ -5497,9 +5533,16 @@ EBolt * TechnoClass::FireEBolt(ObjectClass * target)
 	int which = What_Weapon_Should_I_Use(target);
 #endif
 	WeaponTypeClass * weapon = Get_Class_Weapon_Data(which)->Weapon;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Coord source = shot ? shot->Source : Fire_Coord(which, Coord(0, 0, 0));
+	EBolt * ebolt = CreateEBolt(target, weapon, source, shot);
+#else
 	Coord source = Fire_Coord(which, Coord(0, 0, 0));
 	EBolt * ebolt = CreateEBolt(target, weapon, source);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool left=GameExtensions::Battle::MuzzleStep(*this,which,shot ? shot->Burst : BurstIndex)%2!=0;
+	if (ebolt) ebolt->LeftMuzzle=left;
 	if (ebolt && ebolt->FollowMode) {
 		ebolt->TrackSource(*this,which);
 		return ebolt;
@@ -5508,21 +5551,27 @@ EBolt * TechnoClass::FireEBolt(ObjectClass * target)
 	if (ebolt != NULL && Fetch_RTTI() == RTTI_UNIT && IsActive && ((UnitClass *)this)->ElectricBolt == NULL) {
 		((UnitClass *)this)->ElectricBolt = ebolt;
 		ebolt->SetOwner(this, which);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ebolt->LeftMuzzle = left;
+#endif
 	}
 	return(ebolt);
 }
 
 // FUNCTION: GAMEMD 0x006FD620
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-RadBeam * TechnoClass::CreateRadBeam(ObjectClass * target, int type, int slot)
+RadBeam * TechnoClass::CreateRadBeam(ObjectClass * target, int type, int slot, WeaponShot const * shot)
 #else
 RadBeam * TechnoClass::CreateRadBeam(ObjectClass * target, int type)
 #endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!target) return nullptr;
+#endif
 	RadBeam * beam = RadBeam::Allocate(1);
 	int zadjust = 0;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	Coord source = Fire_Coord(slot, Coord(0, 0, 0));
+	Coord source = shot ? shot->Source : Fire_Coord(slot, Coord(0, 0, 0));
 #else
 	Coord source = Fire_Coord(0, Coord(0, 0, 0));
 #endif
@@ -5534,6 +5583,10 @@ RadBeam * TechnoClass::CreateRadBeam(ObjectClass * target, int type)
 	}
 
 	Coord dest;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (shot && shot->Scattered) dest = shot->Impact;
+	else dest = (target->AbstractFlags & 2) ? target->Target_Coord() : target->As_Coord();
+#else
 	if (target == NULL) goto none;
 	if (!(target->AbstractFlags & 2)) {
 none:
@@ -5541,6 +5594,7 @@ none:
 	} else {
 		dest = target->Target_Coord();
 	}
+#endif
 
 	RGBClass color;
 	switch (type) {
@@ -5903,7 +5957,8 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	const bool leftMuzzle=GameExtensions::Battle::MuzzleStep(*this,which,BurstIndex)%2!=0;
+	const int firingBurst = BurstIndex;
+	const bool leftMuzzle=GameExtensions::Battle::MuzzleStep(*this,which,firingBurst)%2!=0;
 #endif
 	Coord fire_coord = Fire_Coord(which, Coord(0, 0, 0));
 
@@ -6191,6 +6246,12 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 				bullet = NULL;
 			} else {
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// Unlimbo already resolved scatter and obstacles. Occupant and burst
+				// selection can advance before any of the visual effects are created.
+				const WeaponShot shot{fire_coord, bullet->PositionCoord, firingBurst,
+					bullet->Class->IsInvisible && bullet->Class->FlakScatter};
+#endif
 				if (CanOccupyFire() && As_Building(this) != NULL) {
 					BuildingClass * building = As_Building(this);
 					building->FiringOccupantIndex++;
@@ -6364,7 +6425,7 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						auto &tower = *static_cast<BuildingClass *>(this);
 						// A secondary laser owns its colors, lifetime and thickness too.
-						LaserDrawClass * laser = CreateLaser(target, which, weapon, COORD_NONE);
+						LaserDrawClass * laser = CreateLaser(target, which, weapon, COORD_NONE, &shot);
 						if (laser && tower.Prism.Root) AresPrism::StyleLaser(*laser, tower, weapon);
 #else
 						WeaponTypeClass * turret_weapon = GetTurretWeapon()->Weapon;
@@ -6378,7 +6439,11 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 						}
 #endif
 					} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						LaserDrawClass * laser = CreateLaser(target, which, weapon, COORD_NONE, &shot);
+#else
 						LaserDrawClass * laser = CreateLaser(target, which, weapon, COORD_NONE);
+#endif
 						if (laser != NULL && weapon->IsHouseColor) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 							if (weapon->Effects.LaserThickness < 0) laser->Thickness = 2;
@@ -6389,20 +6454,20 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 					}
 				} else if (weapon->IsElectricBolt) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					FireEBolt((ObjectClass *)target, which);
+					FireEBolt((ObjectClass *)target, which, &shot);
 #else
 					FireEBolt((ObjectClass *)target);
 #endif
 				} else if (weapon->IsRadBeam) {
 					if (weapon->WarheadPtr != NULL && weapon->WarheadPtr->Temporal) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-						CreateRadBeam((ObjectClass *)target, 1, which);
+						CreateRadBeam((ObjectClass *)target, 1, which, &shot);
 #else
 						CreateRadBeam((ObjectClass *)target, 1);
 #endif
 					} else {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-						CreateRadBeam((ObjectClass *)target, 0, which);
+						CreateRadBeam((ObjectClass *)target, 0, which, &shot);
 #else
 						CreateRadBeam((ObjectClass *)target, 0);
 #endif
@@ -9596,7 +9661,7 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 
 		if (IsIronCurtained()) {
 			brightness = GetEffectTintIntensity(brightness);
-		} else if (this != NULL && RTTI == RTTI_BUILDING && Airstrike != NULL && Airstrike->Target == As_Building((TechnoClass *)this)) {
+		} else if (this != NULL && RTTI == RTTI_BUILDING && Targeting_Airstrike() != NULL && Targeting_Airstrike()->Target == As_Building((TechnoClass *)this)) {
 			brightness = GetEffectTintIntensity(brightness);
 		}
 
@@ -9742,7 +9807,7 @@ void TechnoClass::Draw_Voxel(VoxelDataStruct const & nativeVoxel, int frame, int
 
 	brightness = Apparent_Brightness(brightness);
 
-	if (IsIronCurtained() || (this != NULL && RTTI == RTTI_BUILDING && Airstrike != NULL && Airstrike->Target == As_Building((TechnoClass *)this))) {
+	if (IsIronCurtained() || (this != NULL && RTTI == RTTI_BUILDING && Targeting_Airstrike() != NULL && Targeting_Airstrike()->Target == As_Building((TechnoClass *)this))) {
 		brightness = GetAirstrikeTintIntensity(GetInvulnerabilityTintIntensity(brightness));
 	}
 
@@ -12330,6 +12395,23 @@ int TechnoClass::Get_Predator_Offset(void) const
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void TechnoClass::Apply_Self_Heal()
+{
+	const int amount = Self_Heal_Amount();
+	if (!amount) return;
+	YR::Common::Combat::Engine::SetHealth(*this, Strength + amount, YR::Common::Combat::Change::Heal);
+	const bool healthy = HealthRatio > Rule->ConditionYellow;
+	if (healthy && RTTI == RTTI_BUILDING) {
+		auto & site = *static_cast<BuildingClass *>(this);
+		if (site.IsDamagedAnims) {
+			site.Set_Anim_Damage_State(false);
+			site.Mark(MARK_CHANGE);
+		}
+	}
+	if ((healthy || HeightAGL < -10) && ParticleSystems[ATTACHED_PARTICLE_DAMAGE])
+		ParticleSystems[ATTACHED_PARTICLE_DAMAGE]->Delete_Me();
+}
+
 int TechnoClass::Self_Heal_Amount() const
 {
 	auto *type = Techno_Type_Class();
@@ -12406,6 +12488,7 @@ HRESULT STDMETHODCALLTYPE TechnoClass::Load(IStream * stream)
 		SlaveManager = nullptr;
 		YR_RAW_LINK(TemporalImUsing) = nullptr;
 		YR_RAW_LINK(Airstrike) = nullptr;
+		IncomingAirstrike = nullptr;
 		BehindAnim = nullptr;
 		DeployAnim = nullptr;
 		IsSubmittedToLayer = false;
@@ -12456,6 +12539,9 @@ HRESULT STDMETHODCALLTYPE TechnoClass::Load(IStream * stream)
 		Swizzle_Pointer(&YR_RAW_LINK(TemporalImUsing));
 		Swizzle_Pointer(&TemporalTargetingMe);
 		Swizzle_Pointer(&YR_RAW_LINK(Airstrike));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Swizzle_Pointer(&IncomingAirstrike);
+#endif
 		Swizzle_Pointer(&YR_RAW_LINK(DrainTarget));
 		Swizzle_Pointer(&YR_RAW_LINK(DrainingMe));
 		Swizzle_Pointer(&YR_RAW_LINK(Transporter));
@@ -13046,12 +13132,33 @@ bool TechnoClass::Is_Sensed_By_House(HouseClass const * house) const
 void AbstractClass::BecomeUntargetable(void)
 {
 	TechnoClass * self = As_Techno(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (self) {
+		self->SuspendedTarCom = nullptr;
+		if (auto * foot = As_Foot(this)) foot->SuspendedNavCom = nullptr;
+	}
+#endif
 	for (int i = Technos.Count() - 1; i >= 0; i--) {
 		TechnoClass * techno = Technos[i];
 		bool allowed = true;
 		if (self != NULL && techno->Airstrike != NULL && techno->Airstrike->Target == this && self->Strength > 0 && self->IsActive) {
 			allowed = false;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Reuse the existing reverse walk. Clear suspended orders before Restore_Mission.
+		if (allowed && techno->SuspendedTarCom == this) techno->SuspendedTarCom = nullptr;
+		if (self && techno->TemporalImUsing && techno->TemporalImUsing->Target == self) {
+			techno->TemporalImUsing->LetGo();
+		}
+		if (auto * manager = techno->SpawnManager) {
+			if (manager->Target == this) {
+				manager->ResetTarget();
+			} else if (manager->NewTarget == this) {
+				manager->NewTarget = nullptr;
+				YR_LINKS_CHANGED(techno);
+			}
+		}
+#endif
 		if (techno->TarCom == this && allowed) {
 			techno->Restore_Mission();
 			if (techno->Fetch_RTTI() == RTTI_AIRCRAFT && techno->CurrentMission == MISSION_PATROL) {
@@ -13874,7 +13981,7 @@ void TechnoClass::FUN_0070E5A0(void)
 // FUNCTION: GAMEMD 0x0070E920
 void TechnoClass::FUN_0070E920(void)
 {
-	if (this != NULL && RTTI == RTTI_BUILDING && Airstrike != NULL && Airstrike->Target == ((RTTI == RTTI_BUILDING) ? this : NULL)) {
+	if (this != NULL && RTTI == RTTI_BUILDING && Targeting_Airstrike() != NULL && Targeting_Airstrike()->Target == ((RTTI == RTTI_BUILDING) ? this : NULL)) {
 	switch (AirstrikeTintStage) {
 	case 0:
 		AirstrikeTintStage = 1;

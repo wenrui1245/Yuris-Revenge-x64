@@ -79,6 +79,20 @@ struct NativeSaveStateCheck {
 
     static void CheckObjects(void (*check)(bool, const char*))
     {
+        {
+            AirstrikeClass strike, before, after, restoredBefore, restoredAfter;
+            strike.AirstrikeTeamType = strike.EliteAirstrikeTeamType = nullptr;
+            strike.PreviousOnTarget = &before;
+            strike.NextOnTarget = &after;
+            const bool restored = RoundTrip(strike, [&] {
+                strike.PreviousOnTarget = strike.NextOnTarget = nullptr;
+                Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(&before), &restoredBefore);
+                Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(&after), &restoredAfter);
+            });
+            check(restored && strike.PreviousOnTarget == &restoredBefore && strike.NextOnTarget == &restoredAfter,
+                "D213 both neighboring designators remap to new addresses across a save");
+            strike.PreviousOnTarget = strike.NextOnTarget = nullptr;
+        }
         BulletClass bullet;
         const Coord target(256, 512, 0);
         bullet.Fuse.Arm_Fuse(Coord(0, 0, 0), target, 8, 42);

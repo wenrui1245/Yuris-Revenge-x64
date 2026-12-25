@@ -144,6 +144,15 @@ class FootClass : public TechnoClass
 		int Traffic_Range(int normal) const;
 		unsigned short FormationFacing;
 		short FormationOwner;
+		// Saved with the vehicle. Zero origin cancels the entire dispatch.
+		struct ParkingDispatch {
+			unsigned origin;
+			unsigned short tick;
+			short owner;
+			bool operator==(const ParkingDispatch&) const = default;
+		} Parking;
+		bool HasParkingOrder() const { return Parking.origin != 0; }
+		void ClearFormation() { FormationSlot = 0; Parking = {}; }
 #else
 		int Traffic_Range(int normal) const { return normal; }
 #endif

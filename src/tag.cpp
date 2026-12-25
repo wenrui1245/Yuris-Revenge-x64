@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/campaign_refs.h"
+#endif
 #include "globals.h"
 #include "geometry.h"
 #include "tag.h"
@@ -114,10 +117,17 @@ TagClass::~TagClass(void)
 
 	if (GameActive && ScenarioActive &&
 		Trigger != NULL && Trigger->Class != NULL && Trigger->Class->House != NULL && Class->Is_Allow_Win()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (auto *hptr = CampaignRefs::Owner(*Trigger->Class)) {
+			if (hptr->Blockage) hptr->Blockage--;
+			hptr->BorrowedTime = TICKS_PER_SECOND*4;
+		}
+#else
 		HouseClass *hptr = HouseClass::FindByCountryIndex(Trigger->Class->House->House);
 
 		if (hptr->Blockage) hptr->Blockage--;
 		hptr->BorrowedTime = TICKS_PER_SECOND*4;
+#endif
 	}
 
 	TriggerClass *trigger = Trigger;

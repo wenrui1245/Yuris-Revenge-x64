@@ -261,7 +261,7 @@ FootClass::FootClass(HouseClass * house) :
 	IsInitiated(false),
 	IsNewNavCom(false),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	RecruitRow(-1), FormationSlot(0), YieldDeadline(0), FormationFacing(0), FormationOwner(-1),
+	RecruitRow(-1), FormationSlot(0), YieldDeadline(0), FormationFacing(0), FormationOwner(-1), Parking{},
 #endif
 	IsPlanningToLook(false),
 	IsDeploying(false),
@@ -2485,8 +2485,7 @@ void FootClass::Assign_Destination(AbstractClass * target, bool)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	YieldDeadline=0;
-#endif
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (HasParkingOrder()) Parking = {};
 	// Only the mover needs a locomotor here. The target can supply a
 	// destination of its own, including for aircraft tracking a missile aim.
 	if (target && !Locomotion) return;
@@ -3169,7 +3168,12 @@ void FootClass::AI(void)
 		IsIdle = false;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (FormationSlot) {
+		if (HasParkingOrder()) {
+			if (IsToScatter || IsScattering || !House || int(House->HeapID)!=Parking.owner ||
+				IsInLimbo || IsInTransport || !NavCom || TarCom || Team ||
+				(CurrentMission != MISSION_MOVE && MissionQueue != MISSION_MOVE) ||
+				static_cast<unsigned short>(unsigned(Frame) - Parking.tick) >= 4096) Parking = {};
+		} else if (FormationSlot) {
 			if (IsToScatter || IsScattering || !House || int(House->HeapID)!=FormationOwner || IsInLimbo || IsInTransport ||
 				!GameExtensions::RulesActive()) FormationSlot=0;
 			else if (!TarCom && !Locomotion->Is_Moving_Now() &&
@@ -3466,7 +3470,7 @@ void FootClass::Draw_It(Point2D const &, Rect const &) const
 bool FootClass::Limbo(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	FormationSlot=0;
+	ClearFormation();
 	YieldDeadline=0;
 	EndPursuit(*this);
 	// UnitClass publishes after its own flag handoff.
@@ -3519,7 +3523,9 @@ HRESULT STDMETHODCALLTYPE FootClass::Load(IStream * stream)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (SUCCEEDED(result) && (SpeedHeld>1 || HeldSpeedDestination || HeldSpeedTarget ||
 		RecruitRow < -1 || RecruitRow >= MAX_TEAM_CLASSCOUNT ||
-		(RecruitRow>=0 && !Team) || FormationSlot>MAP_CELL_TOTAL || (FormationSlot && unsigned(FormationOwner)>=32)))
+		(RecruitRow>=0 && !Team) || FormationSlot>MAP_CELL_TOTAL || (FormationSlot && unsigned(FormationOwner)>=32) ||
+		(HasParkingOrder() && (FormationSlot || RTTI != RTTI_UNIT || Parking.origin > MAP_CELL_TOTAL ||
+			unsigned(Parking.owner) >= 32))))
 		result=Swizzler.Fail(STG_E_INVALIDHEADER);
 	Locomotion.Detach();
 	new (&RouteQueue) decltype(RouteQueue);
@@ -3796,6 +3802,11 @@ void FootClass::Compute_CRC(CRCEngine & crc) const
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(ActiveSensorCell);
 	if (Is_Yielding()) crc(int(YieldDeadline));
+	if (HasParkingOrder()) {
+		crc(int(Parking.origin));
+		crc(int(Parking.owner));
+		crc(int(Parking.tick));
+	}
 	crc(int(LastOreX));
 	crc(int(LastOreY));
 #endif
@@ -3886,6 +3897,9 @@ bool FootClass::Captured(HouseClass * newowner, bool announce)
 		RemoveSensorsAt(PositionCell);
 	}
 	if (BASECLASS::Captured(newowner, true)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (HasParkingOrder()) Parking = {};
+#endif
 		if (House->IsHuman && Team != NULL) {
 			Team->Remove(this, -1, false);
 		}

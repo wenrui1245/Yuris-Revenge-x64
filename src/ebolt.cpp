@@ -296,7 +296,11 @@ void EBolt::FUN_004C2830(void)
 		bolt->RefreshSource();
 #else
 		if (bolt->Owner != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Coord source = bolt->GetSourceCoords();
+#else
 			Coord source = bolt->Owner->Fire_Coord(bolt->WeaponSlot, Coord(0, 0, 0));
+#endif
 			if (source != COORD_NONE) {
 				bolt->Point1 = source;
 			}
@@ -392,7 +396,7 @@ void EBolt::RefreshSource()
 			FollowSource={};
 			return;
 		}
-		source=current->Fire_Coord(WeaponSlot,Coord(0,0,0));
+		source=current->Muzzle_Coord(WeaponSlot,Coord(0,0,0),LeftMuzzle);
 	} else if (Owner) {
 		source=GetSourceCoords();
 	}
@@ -404,7 +408,11 @@ void EBolt::RefreshSource()
 Coord EBolt::GetSourceCoords(void) const
 {
 	if (Owner != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		return Owner->Muzzle_Coord(WeaponSlot, Coord(0, 0, 0), LeftMuzzle);
+#else
 		return(Owner->Fire_Coord(WeaponSlot, Coord(0, 0, 0)));
+#endif
 	}
 	return(COORD_NONE);
 }
@@ -415,6 +423,9 @@ void EBolt::SetOwner(TechnoClass * owner, int weapon)
 	if (owner != NULL && owner->RTTI == RTTI_UNIT && owner->IsActive && !owner->IsInLimbo) {
 		Owner = owner;
 		WeaponSlot = weapon;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		LeftMuzzle = owner->BurstIndex % 2 != 0;
+#endif
 	}
 }
 

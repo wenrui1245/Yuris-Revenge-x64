@@ -14,6 +14,9 @@
 #include "geometry.h"
 #include "house.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/score_record.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/spawn.h"
 #endif
 #include "houstype.h"
@@ -182,7 +185,11 @@ void MP_Tally_Scores(void)
 		}
 		int score_index = Session.NumScores++;
 		Session.Score[score_index].Wins = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		wcsncpy_s(Session.Score[score_index].Name, hptr->Score_Name(), _TRUNCATE);
+#else
 		wcscpy(Session.Score[score_index].Name, hptr->UIName);
+#endif
 		Session.Score[score_index].Lost[0] = 0;
 		Session.Score[score_index].Kills[0] = 0;
 		Session.Score[score_index].Built[0] = 0;
@@ -214,6 +221,9 @@ void MP_Tally_Scores(void)
 			int score = Session.Score[score_index].Score[0];
 			Session.Score[score_index].Score[0] = score + score / 2 + Scen->RandomNumber(score / 2, score);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Score::Log(Session.Score[score_index], Session.Score[score_index].Wins > 0 ? "Winner" : "Loser");
+#else
 		FUN_004068E0("%hs: %s\n Scheme: %d\n Lost = %d\n Kills = %d\n Built = %d\n Score = %d\n",
 			Session.Score[score_index].Name,
 			Session.Score[score_index].Wins > 0 ? "Winner" : "Loser",
@@ -222,6 +232,7 @@ void MP_Tally_Scores(void)
 			Session.Score[score_index].Kills[0],
 			Session.Score[score_index].Built[0],
 			Session.Score[score_index].Score[0]);
+#endif
 	}
 }
 

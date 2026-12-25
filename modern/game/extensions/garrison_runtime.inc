@@ -43,7 +43,7 @@ bool Order(BuildingClass& site,HouseClass* issuer,int mission,AbstractClass* tar
         (mission!=MISSION_UNLOAD && mission!=MISSION_ATTACK && mission!=MISSION_GUARD) ||
         !Controls(site,issuer)) return false;
     if (mission==MISSION_UNLOAD) {
-        site.FUN_00457DE0(false,false,issuer);
+        site.Evacuate_Garrison(issuer);
         return true;
     }
     if (mission==MISSION_ATTACK && (!target || target==&site ||

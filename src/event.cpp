@@ -793,7 +793,7 @@ void EventClass::Execute(void)
 					plane.OrbitReturnPending=false;
 					if (mission!=MISSION_ATTACK) plane.OrbitLast={};
 				}
-				if (techno->Is_Foot()) static_cast<FootClass*>(techno)->FormationSlot=0;
+				if (techno->Is_Foot()) static_cast<FootClass*>(techno)->ClearFormation();
 				if (techno->Fetch_RTTI()==RTTI_UNIT) static_cast<UnitClass*>(techno)->RetainMoveTarget=0;
 #endif
 				techno->QueueMission(mission, false);
@@ -892,7 +892,7 @@ void EventClass::Execute(void)
 			techno = OrderActor(Data.Target.Whom);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (BlockLiftOrder(techno) || ReturnFromOrbit(techno)) break;
-			if (techno && techno->Is_Foot()) static_cast<FootClass*>(techno)->FormationSlot=0;
+			if (techno && techno->Is_Foot()) static_cast<FootClass*>(techno)->ClearFormation();
 			Group_Move_Order(techno,house,nullptr);
 #endif
 			Planning_Clear_Techno(techno, NULL);
@@ -965,7 +965,7 @@ void EventClass::Execute(void)
 				static_cast<UnitClass*>(techno)->AutoDeployCell=0;
 			}
 			if (BlockLiftOrder(techno) || ReturnFromOrbit(techno)) break;
-			if (techno && techno->Is_Foot()) static_cast<FootClass*>(techno)->FormationSlot=0;
+			if (techno && techno->Is_Foot()) static_cast<FootClass*>(techno)->ClearFormation();
 			if (techno && GameExtensions::Core::Deploy(*techno,house)) break;
 #endif
 			if (techno != NULL && techno->IsActive && !techno->IsInLimbo && !techno->IsTethered && techno->EMPLockRemaining == 0) {
@@ -1018,7 +1018,7 @@ void EventClass::Execute(void)
 			if (techno != NULL && techno->Is_Foot() && techno->IsActive && !techno->IsInLimbo && !techno->IsTethered) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				if (BlockLiftOrder(techno)) break;
-				static_cast<FootClass*>(techno)->FormationSlot=0;
+				static_cast<FootClass*>(techno)->ClearFormation();
 				GameExtensions::Core::Commanded(*techno,house);
 #endif
 				((FootClass *)techno)->IsScattering = true;

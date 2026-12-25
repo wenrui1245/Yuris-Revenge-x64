@@ -22,7 +22,8 @@ inline bool Tick() {
     static std::vector<Sample> samples;
     static int begin=0, limit=0, firstOre=-1;
     static bool ore=false, attack=false, bridge=false, vertical=false;
-    static bool redirect=false, lake=false, recall=false;
+    static bool redirect=false, lake=false, blockedSlotTest=false;
+    static int recall=0;
     static bool reroute=false, junction=false, turn=false, detour=false;
     static int middle=200, exitDistance=8;
     static int money=0;
@@ -30,6 +31,10 @@ inline bool Tick() {
         char scene[32]{};
         if (!GetEnvironmentVariableA("YR_TRAFFIC",scene,sizeof scene)) return true;
         checkSight=GetEnvironmentVariableA("YR_TRAFFIC_CHECK_SIGHT",nullptr,0)!=0;
+        noExchange=GetEnvironmentVariableA("YR_TRAFFIC_NO_EXCHANGE",nullptr,0)!=0;
+        noApproach=GetEnvironmentVariableA("YR_TRAFFIC_NO_APPROACH",nullptr,0)!=0;
+        invalidExchanges=exchanges=approaches=0;
+        noParking=GetEnvironmentVariableA("YR_TRAFFIC_NO_PARKING",nullptr,0)!=0;
         noRelief=GetEnvironmentVariableA("YR_TRAFFIC_NO_RELIEF",nullptr,0)!=0;
         noConvoy=GetEnvironmentVariableA("YR_TRAFFIC_NO_CONVOY",nullptr,0)!=0;
         nearRetry=midRetry=farRetry=emptyRetry=sharedRetry=failedRetry=deferred=merges=keptDeadline=boxedRetry=selfScatter=0;
@@ -44,12 +49,17 @@ inline bool Tick() {
         prior=original || GetEnvironmentVariableA("YR_TRAFFIC_PRIOR",nullptr,0)!=0;
         previous=prior || GetEnvironmentVariableA("YR_TRAFFIC_PREVIOUS",nullptr,0)!=0;
         originalSlots=previous || GetEnvironmentVariableA("YR_TRAFFIC_OLD_SLOTS",nullptr,0)!=0;
-        const bool flowVertical=!std::strcmp(scene,"flowUp") || !std::strcmp(scene,"flowDown");
+        const bool lakeY=!std::strcmp(scene,"flowLakeY");
+        const bool settle=lakeY || !std::strcmp(scene,"flowLakeLong");
+        const bool flowVertical=lakeY || !std::strcmp(scene,"flowUp") || !std::strcmp(scene,"flowDown");
         const bool flowReverse=!std::strcmp(scene,"flowUp") || !std::strcmp(scene,"flowWest");
-        lake=!std::strcmp(scene,"flowLake");
+        lake=settle || !std::strcmp(scene,"flowLake") || !std::strcmp(scene,"flowLakeRecall");
         redirect=!std::strcmp(scene,"flowRedirect");
-        recall=!std::strcmp(scene,"flowRecall");
-        const bool flowBank=lake || !std::strcmp(scene,"flowBank");
+        recall=!std::strcmp(scene,"flowRecall") ? 800 : !std::strcmp(scene,"flowEarly") ? 15 :
+            !std::strcmp(scene,"flowLakeRecall") ? 750 : 0;
+        parkingSlots=0;
+        blockedSlotTest=!std::strcmp(scene,"flowBlocked");
+        const bool flowBank=blockedSlotTest || lake || !std::strcmp(scene,"flowBank");
         const bool attackGoal=!std::strcmp(scene,"flowAttack");
         const bool sharedGoal=!std::strncmp(scene,"flow",4);
         const bool combined=!std::strcmp(scene,"formCombined");
@@ -88,8 +98,8 @@ inline bool Tick() {
             const bool blocked=fallback || obstructed;
             const int bank=mirror ? 199 : 201;
             const int width=hidden ? 7 : sealed ? 15 : rotated ? 9 : mirror ? 8 : 7;
-            const int firstX=flowBank ? 215 : detour ? 198 : blocked ? (fallback ? 247-width : 244) : 201-exitDistance;
-            const int lastX=flowBank ? 217 : detour ? 202 : blocked ? (fallback ? 246 : 244) : 199+exitDistance;
+            const int firstX=blockedSlotTest ? 237 : flowBank ? 215 : detour ? 198 : blocked ? (fallback ? 247-width : 244) : 201-exitDistance;
+            const int lastX=blockedSlotTest ? 237 : flowBank ? 217 : detour ? 202 : blocked ? (fallback ? 246 : 244) : 199+exitDistance;
             for (int x=firstX;x<=lastX;++x)
             for (int y=flowBank ? 198 : detour ? 219 : blocked ? bank : 134;
                  y<=(flowBank ? 202 : detour ? 225 : blocked ? bank : 266);++y) {
@@ -192,7 +202,7 @@ inline bool Tick() {
         active=true;
         begin=Frame;
         money=PlayerPtr->Available_Money();
-        limit=recall ? 2600 : combined ? 2000 : longWay ? 2200 : ore ? 1800 : 1200;
+        limit=recall ? 2600 : settle ? 2400 : combined ? 2000 : longWay ? 2200 : ore ? 1800 : 1200;
         std::fprintf(stream,"start,%s,%d,%d,%d,%d\n",scene,int(samples.size()),limit,int(originalSlots),money);
         if (formation) {
             const Cell click=diagonal ? Cell(221,244) : reverse ? Cell(179,156) : vertical ? Cell(200,241) : Cell(samples.size()==1 ? 246 : 241,200);
@@ -259,6 +269,15 @@ inline bool Tick() {
         return false;
     }
     const int elapsed=Frame-begin;
+    if (invalidExchanges) return true;
+    if (exchanges || approaches) {
+        std::fprintf(stream,"adjust,%d,%u,%u\n",elapsed,exchanges,approaches);
+        exchanges=approaches=0;
+    }
+    if (parkingSlots) {
+        std::fprintf(stream,"parking,%d,%u\n",elapsed,parkingSlots);
+        parkingSlots=0;
+    }
     // Diagnostic only, outside the simulation timer. Sample the whole grid
     // on selected ticks so cells behind the convoy are also checked.
     if (checkSight && (elapsed==1 || elapsed==2 || elapsed==13 || elapsed==46 ||
@@ -312,7 +331,7 @@ inline bool Tick() {
             s.reached=-1;
         }
     }
-    int arrived=0, alive=0, crossed=0, stopped=0, longest=0;
+    int arrived=0, alive=0, crossed=0, stopped=0, longest=0, pending=0, enRoute=0;
     static unsigned long long positions=14695981039346656037ULL;
     for (auto& s:samples) {
         auto* u=s.id.As_Foot();
@@ -327,20 +346,30 @@ inline bool Tick() {
         }
         if (!u || !u->IsActive || u->IsInLimbo) continue;
         ++alive;
+        if (u->HasParkingOrder()) ++pending;
+        if (u->NavCom) ++enRoute;
+        if (elapsed==limit && u->NavCom && u->NavCom->Fetch_RTTI()==RTTI_CELL) {
+            const Cell dst=u->NavCom->Destination_Coord().As_Cell();
+            std::fprintf(stream,"active,%d,%d,%d,%d,%d,%d,%d\n",s.start.X,s.start.Y,
+                u->Get_Cell().X,u->Get_Cell().Y,dst.X,dst.Y,int(u->HasParkingOrder()));
+        }
         const Cell pos=u->Get_Cell();
-        if ((lake || detour) && Map[pos].Land_Type()==LAND_WATER) {
+        if ((lake || detour || blockedSlotTest) && Map[pos].Land_Type()==LAND_WATER) {
             std::fprintf(stream,"water,%d,%d,%d\n",elapsed,pos.X,pos.Y);
             std::fclose(stream);
             return true;
         }
-        if (recall && elapsed==800) {
+        if (recall && elapsed==recall) {
+            std::fprintf(stream,"before_recall,%d,%d,%d,%d,%d,%d\n",s.start.X,s.start.Y,pos.X,pos.Y,int(u->NavCom!=nullptr),elapsed);
             const bool blocked=u->IsToPathAroundBlockage;
             const int delay=u->PathDelay;
-            s.goal=Cell(180+(s.start.X-184)*3,200+(s.start.Y-200)*3);
+            // Early recall needs a clear gap behind the entire starting block.
+            s.goal=Cell((recall==15 ? 155 : 180)+(s.start.X-184)*3,200+(s.start.Y-200)*3);
             s.reached=-1;
             s.idle=0;
             EventClass order(u->House->HeapID,s.id,MISSION_MOVE,TargetClass(),TargetClass(s.goal),TargetClass());
             order.Execute();
+            if (u->HasParkingOrder()) return true;
             std::fprintf(stream,"recall,%d,%d,%d,%d,%d,%d,%d,%d\n",s.start.X,s.start.Y,s.goal.X,s.goal.Y,
                 int(blocked),delay,int(u->IsToPathAroundBlockage),int(u->PathDelay));
         }
@@ -348,6 +377,7 @@ inline bool Tick() {
             s.goal=Cell(165,200);
             EventClass order(u->House->HeapID,s.id,MISSION_MOVE,TargetClass(),TargetClass(s.goal),TargetClass());
             order.Execute();
+            if (u->HasParkingOrder()) return true;
             std::fprintf(stream,"redirect,%d,%d,%d\n",elapsed,s.goal.X,s.goal.Y);
         }
         if (reroute && elapsed==140 && s.start.X>200) {
@@ -398,7 +428,10 @@ inline bool Tick() {
     if (credits>0 && firstOre<0) firstOre=elapsed;
     std::fprintf(stream,"tick,%d,%lld,%u,%u,%u,%u,%d,%d,%d,%d,%d,%d\n",elapsed,logicNs,
         plans,retries,blocks,waits,alive,crossed,arrived,stopped,longest,credits);
+    if (lake && elapsed==1200 && limit==2400)
+        std::fprintf(stream,"checkpoint,%d,%d,%d,%d,%d\n",elapsed,enRoute,pending,longest,retries);
     if (elapsed<limit) return false;
+    std::fprintf(stream,"pending,%d\n",pending);
     if (checkSight) std::fprintf(stream,"positions,%016llx\n",positions);
     for (const auto& s:samples) {
         if (profile && s.longest>=60)

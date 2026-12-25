@@ -22,7 +22,11 @@ class AirstrikeClass : public AbstractClass
 		int PlaneCount;
 		int PlanesLeft;
 		int PlanesReleased;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int FinishedTargetID;
+#else
 		DWORD unknown_38;
+#endif
 		bool IsOnMission;
 		bool unknown_bool_3D;
 		DWORD TeamDissolveFrame;
@@ -33,6 +37,12 @@ class AirstrikeClass : public AbstractClass
 		AircraftTypeClass * AirstrikeTeamType;
 		AircraftTypeClass * EliteAirstrikeTeamType;
 		FootClass * FirstObject;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Intrusive list of designators sharing a target, independent of its own team.
+		AirstrikeClass * PreviousOnTarget;
+		AirstrikeClass * NextOnTarget;
+		void Set_Target_Link(ObjectClass * target);
+#endif
 
 		AirstrikeClass(void);
 		AirstrikeClass(TechnoClass * owner);

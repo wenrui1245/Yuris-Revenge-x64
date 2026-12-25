@@ -49,9 +49,15 @@ void TeamMissionClass::Fill_In(char const * entry)
 {
 	if (entry != NULL) {
 		TeamMissionType tmission;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int value = 0;
+		tmission = TeamMissionType(0);
+		sscanf(entry, "%d,%d", &tmission, &value);
+#else
 		int value;
 
 		sscanf(entry, "%d,%d", &tmission, &value);
+#endif
 
 		Mission = tmission;
 		Data.Value = value;

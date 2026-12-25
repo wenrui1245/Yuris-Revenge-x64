@@ -30,6 +30,11 @@ VocClass * __fastcall Audio_Event_Type_Find(const char *);
 #include "game/ares_sensors.h"
 #include "weapon.h"
 #include "temporal.h"
+#include "airstrike.h"
+#include "laser.h"
+#include "radbeam.h"
+#include "ebolt.h"
+extern DynamicVectorClass<RadBeam *> RadBeamArray;
 #include "bomb.h"
 #include "bomblist.h"
 #include "kamikaze.h"
@@ -1264,6 +1269,7 @@ static void CountriesChecks()
 #include "firestorm_check.inc"
 #include "prism_check.inc"
 #include "trigger_check.inc"
+#include "campaign_refs_check.inc"
 #include "delivery_check.inc"
 #include "hidden_delivery_check.inc"
 #include "powers_check.inc"
@@ -1501,6 +1507,7 @@ int main(int argc, char** argv)
     DefenceChecks(rules);
     PrismChecks(rules);
     TriggerChecks(rules);
+    CampaignReferenceChecks();
     DeliveryChecks(rules);
     PowersChecks(rules);
     SWChecks(rules);

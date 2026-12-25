@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/campaign_refs.h"
+#endif
 #include "globals.h"
 #include "geometry.h"
 #include "teamtype.h"
@@ -403,19 +406,25 @@ bool TeamTypeClass::Read_INI(CCINIClass & ini)
 {
 	ini.Reset();
 	if (BASECLASS::Read_INI(ini)) {
-		HousesType house = HOUSE_NONE;
-		if (House != NULL) {
-			house = House->Class->House;
-		}
-		house = ini.Get_HousesType(IniName, "House", house);
-		if (FUN_00510F60(house)) {
-			idxHouse = house;
-			House = NULL;
-		} else if (house != HOUSE_NONE) {
-			House = HouseClass::FindByCountryIndex(house);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (CampaignRefs::Team(ini, IniName, House)) {
 			idxHouse = -1;
+		} else
+#endif
+		{
+			HousesType house = HOUSE_NONE;
+			if (House != NULL) {
+				house = House->Class->House;
+			}
+			house = ini.Get_HousesType(IniName, "House", house);
+			if (FUN_00510F60(house)) {
+				idxHouse = house;
+				House = NULL;
+			} else if (house != HOUSE_NONE) {
+				House = HouseClass::FindByCountryIndex(house);
+				idxHouse = -1;
+			}
 		}
-
 		VeteranLevel = ini.Get_Int(IniName, "VeteranLevel", VeteranLevel);
 		MindControlDecision = ini.Get_Int(IniName, "MindControlDecision", MindControlDecision);
 		IsLoadable = ini.Get_Bool(IniName, "Loadable", IsLoadable);

@@ -9,6 +9,7 @@
 #include "game/extensions/yrpp_a.h"
 #include "game/extensions/yrpp_b.h"
 #include "game/yrpp_module_protocol.h"
+#include "game/campaign_refs.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game_exit.h"
@@ -1193,7 +1194,11 @@ void Fill_In_Data(void)
 
 		if (tp->Attaches_To() & 8) {
 			TagClass * tt = Find_Or_Make(tp);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			HouseClass * house = CampaignRefs::Owner(*tt->Class->FirstTrigger);
+#else
 			HouseClass * house = HouseClass::FindByCountryIndex(tt->Class->FirstTrigger->House->House);
+#endif
 			if (house != NULL) {
 				house->HouseTags.Add(tt);
 			}
@@ -1205,8 +1210,12 @@ void Fill_In_Data(void)
 	for (index = 0; index < TagTypes.Count(); index++) {
 		TagTypeClass * tp = TagTypes[index];
 		if (tp->Is_Allow_Win()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (auto *owner = CampaignRefs::Owner(*tp->FirstTrigger)) owner->Blockage++;
+#else
 			HouseClass * owner = HouseClass::FindByCountryIndex(tp->FirstTrigger->House->HeapID);
 			owner->Blockage++;
+#endif
 		}
 	}
 
@@ -2620,6 +2629,9 @@ again:
 	Scen->Read_Global_INI(*RuleINI);
 	Call_Back();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CampaignRefs::Scope campaignRefs(ini, Session.Type == GAME_NORMAL);
+#endif
 	Rule->Addition(ini);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Apply the final layered rules to missions too. A launcher can opt
@@ -2636,6 +2648,7 @@ again:
 	if (Session.Type == GAME_NORMAL) {
 		HouseClass::Read_All(ini);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		campaignRefs.Bind();
 		if (YR::Spawn::Enabled() && !Houses.Count()) {
 			--ScenarioInit;
 			return false;

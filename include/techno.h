@@ -55,6 +55,14 @@ struct ObservationBook;
 class AnimClass;
 class TemporalClass;
 class AirstrikeClass;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+struct WeaponShot {
+	Coord Source;
+	Coord Impact;
+	int Burst;
+	bool Scattered;
+};
+#endif
 class FootClass;
 class CaptureManagerClass;
 class SpawnManagerClass;
@@ -224,6 +232,9 @@ class TechnoClass : public RadioClass
 		int ChronoLockRemaining;
 		Coord ChronoDestCoords;
 		YR_OBJECT_LINK(AirstrikeClass, Airstrike);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		AirstrikeClass * IncomingAirstrike;
+#endif
 		bool Berzerk;
 		int BerzerkDurationLeft;
 		int SprayOffsetIndex;
@@ -458,6 +469,7 @@ class TechnoClass : public RadioClass
 		virtual bool Should_Self_Heal_Now(void) const;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		int Self_Heal_Amount() const;
+		void Apply_Self_Heal();
 #endif
 		virtual bool Is_Voxel_Loaded(void) const;
 		virtual bool Is_Ready_To_Move(void) const;
@@ -656,14 +668,18 @@ class TechnoClass : public RadioClass
 		virtual bool RefreshMegaMission(void);
 
 		bool FUN_005F6C70(void) const;
-		EBolt * CreateEBolt(AbstractClass * target, WeaponTypeClass * weapon, Coord const & source_coord);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		EBolt * FireEBolt(ObjectClass * target, int which = -1);
+		EBolt * CreateEBolt(AbstractClass * target, WeaponTypeClass * weapon, Coord const & source_coord, WeaponShot const * shot = nullptr);
+#else
+		EBolt * CreateEBolt(AbstractClass * target, WeaponTypeClass * weapon, Coord const & source_coord);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		EBolt * FireEBolt(ObjectClass * target, int which = -1, WeaponShot const * shot = nullptr);
 #else
 		EBolt * FireEBolt(ObjectClass * target);
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		RadBeam * CreateRadBeam(ObjectClass * target, int type, int slot);
+		RadBeam * CreateRadBeam(ObjectClass * target, int type, int slot, WeaponShot const * shot = nullptr);
 #else
 		RadBeam * CreateRadBeam(ObjectClass * target, int type);
 #endif
@@ -674,7 +690,11 @@ class TechnoClass : public RadioClass
 #endif
 		void FUN_006FF950(void);
 		int Estimate_Damage(TechnoClass * target, WeaponTypeClass const * weapon) const;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		LaserDrawClass * CreateLaser(AbstractClass * target, int which, WeaponTypeClass * weapon, Coord const & source_coord, WeaponShot const * shot = nullptr);
+#else
 		LaserDrawClass * CreateLaser(AbstractClass * target, int which, WeaponTypeClass * weapon, Coord const & source_coord);
+#endif
 		FireErrorType FUN_006FC090(AbstractClass * target, int which) const;
 		bool CanPassiveAcquireTargets(void) const;
 		bool CanOpportunityFire(void) const;
@@ -728,6 +748,16 @@ class TechnoClass : public RadioClass
 		virtual ActionType What_Action(ObjectClass const *, bool disallow_force = false) const override;
 		virtual ActionType What_Action(Cell const &, bool check_fog = false, bool disallow_force = false) const override;
 		virtual Coord Fire_Coord(int which, Point3D base) const override;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Coord Muzzle_Coord(int which, Point3D base, bool left) const;
+#endif
+		AirstrikeClass * Targeting_Airstrike() const {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			return IncomingAirstrike;
+#else
+			return Airstrike;
+#endif
+		}
 
 		virtual HousesType Owner(void) const override;
 		virtual HouseClass * Owner_HouseClass(void) const override;

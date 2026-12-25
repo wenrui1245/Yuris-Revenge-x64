@@ -2,6 +2,63 @@
 
 这里只列出与 Ares 3.0p1 有差异的 INI 标签。移植进度见 [Ares 原生集成计划](ARES-INTEGRATION.md)。
 
+## 单人战役的国家、所属方和素材引用
+
+Ares 3.0p1 的旧地图把不少参数写成运行时数组下标。调换注册顺序、合并国家或删掉原有类型后，同一个数字可能选中不同的对象。x64 允许在单人地图选择来源规则，不要求重排 MOD 的注册表。
+
+```ini
+[Basic]
+ReferenceProfile=YR
+```
+
+- 省略时，引擎按地图内容识别已收录的 14 张 YR 原版战役，其他地图保持原有数字语义。编辑过的地图或不同发行版可显式指定。写 `Native` 保留当前 MOD 的数字含义。
+- `YR` 和 `RA2` 分别使用含和不含 YuriCountry 的原版国家顺序，再按出现顺序追加地图自有的不同国家。`[Countries]` 左侧的键不参与排序。原版 RA2 地图需手动指定。
+- 可以自定义配置名，按下面的 `CountrySlots` 显式填写需要转换的旧下标。不要把单人兼容表用于遭遇战或联机。
+- 地图的 `[Houses]`、`[Basic] Player=`、`Allies=` 仍使用原来的所属方名称。保留各所属方，按需替换其 `Country=` 及地图国家的 `ParentCountry=`。两个国家映射到同一个 MOD 国家后，两支部队仍可分别下令。
+
+在游戏根目录新建可选的 `CampaignCompatibility.ini`。下面是格式示例，每行都可按实际需要省略，目标 ID 必须由 MOD 提供。将节名前缀换成地图选定的配置名即可复用。
+
+```ini
+[YR.Countries]
+French=British
+[YR.Houses]
+French=BlueForce
+[YR.CountrySlots]
+8=Russians
+[YR.Animations]
+483=MyArrow
+[YR.Weapons]
+OilExplosion=MyExplosionWeapon
+[YR.VoxelAnims]
+17=MyDebris
+[YR.SuperWeapons]
+2=MySpecial
+```
+
+`Countries` 按原国家 ID 指定目标国家。`Houses` 在旧称呼出现歧义时直接指定地图所属方，示例要求存在 BlueForce。`CountrySlots` 把旧国家下标指向原国家名或显式所属方。旧称呼优先按原国家解析，找不到国家实例时再尝试同名所属方。显式写法不使用这项回退。
+
+素材表可按旧下标指定 ID，也可替换已经解析出的 ID。YR 内置动画 254、480、483 分别指向 WAKE2、ARRWNW、ARRWSE，武器 13、50 分别指向 OilExplosion、120mmE。其他未配置的素材数字保持当前数组下标含义。没有按左侧注册键重排任何全局数组。
+
+新地图可以直接在原参数位置使用下列写法，无须启用旧表。保留原动作编号、参数类型码和其他字段。
+
+| 参数位置 | x64 写法 |
+| --- | --- |
+| 触发所属方、小队 House、所属方事件、改变所属方等动作和地图脚本 | `@House:BlueForce` 精确指定所属方，或 `@Country:French` 指定唯一对应的所属方 |
+| 动作 41 和地图脚本播放动画 | `@Anim:ARRWSE` |
+| 动作 42 引爆 | `@Weapon:OilExplosion`，由武器提供弹头和伤害 |
+| 动作 43 | `@VoxelAnim:MyDebris` |
+| 动作 33、34、129、132 至 134 | `@SuperWeapon:MySpecial` |
+| 动作 125、131 的建筑 ID 字段 | `@Building:GAPOWR`，也可沿用原来的裸 ID |
+
+例如，下面的触发动作在路径点 A 播放动画，在 B 引爆武器。编辑器若只接受数字，可保留原地图并在兼容表中映射。
+
+```ini
+[Actions]
+MyTrigger=2,41,0,@Anim:ARRWSE,0,0,0,0,A,42,0,@Weapon:OilExplosion,0,0,0,0,B
+```
+
+国家对应多个所属方时优先使用 `@House:`。无法解析的显式所属方和素材索引不会当成编号 0。使用 `-LOG` 时可在 `Debug/debug.log` 搜索 `campaign:`。保留“受到某方攻击”事件原有的所属方编号，以及 -1、8997 和玩家槽等特殊值。
+
 ## 直线激光的颜色和粗细
 
 新版 x64 的 `IsLaser=yes` 可以同时使用自定义颜色和 `LaserThickness`。原先为了加粗而设置 `IsHouseColor=yes` 的武器，改成 `no` 后即可指定束心、外沿和色差。例如黑色束心配紫色外沿可写成

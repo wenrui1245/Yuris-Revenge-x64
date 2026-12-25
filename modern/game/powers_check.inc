@@ -91,6 +91,18 @@ static void PowersChecks(RulesClass &rules)
             b.End_Anim(slot);
             return retained;
         };
+        const int savedFrame = Frame;
+        Frame = 0;
+        primary.IsPresent = true;
+        primary.IsReady = false;
+        primary.Control = 0;
+        Check(!b.Super_Uses_Charged_Art() && tick(BANIM_SUPER_ONE),
+            "D111 a preplaced superweapon with a zero timer stays closed on frame zero");
+        primary.IsReady = true;
+        Check(b.Super_Uses_Charged_Art() && tick(BANIM_SUPER_THREE),
+            "D111 an explicitly ready grant still takes precedence over a zero timer");
+        primary.IsReady = primary.IsPresent = false;
+        Frame = savedFrame;
         Check(tick(BANIM_SUPER_ONE), "super art stays idle before the first grant");
         primary.IsPresent = true;
         primary.Control = 9000;

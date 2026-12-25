@@ -6,6 +6,9 @@
 #define INCLUDE_COM
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/campaign_refs.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_triggers.h"
 #include "infantry.h"
 #include "infatype.h"
@@ -138,9 +141,12 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 
 	extern HouseClass * __fastcall FUN_00510ED0(int);
 	const bool needsOwner = Event_Needs(Event) == NEED_HOUSE;
+	if (needsOwner && Data.Value == CampaignRefs::Invalid) return false;
+	const bool exactOwner = needsOwner && CampaignRefs::IsSlot(Data.Value);
 	const bool playerSlot = needsOwner && Data.House >= 4475 && Data.House <= 4482;
-	const HouseClass *eventOwner = playerSlot ? FUN_00510ED0(Data.House) :
+	const HouseClass *eventOwner = exactOwner ? CampaignRefs::Slot(Data.Value) : playerSlot ? FUN_00510ED0(Data.House) :
 		(needsOwner && Data.House != HOUSE_NONE ? HouseClass::FindByCountryIndex(Data.House) : nullptr);
+	if (exactOwner && !eventOwner) return false;
 	if (playerSlot && (!eventOwner || eventOwner->IsDefeated)) return false;
 	if (Event == 60 || Event == 61 || (Event >= 66 && Event <= 88))
 		return AresTriggers::Event(*this, event, house, object, eventOwner, source);
@@ -305,7 +311,7 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 	}
 	else if (Event == TEVENT_ATTACKED_BY) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (event != Event || !source || (playerSlot ? source->House != eventOwner : Data.House != source->House->HeapID)) {
+		if (event != Event || !source || ((playerSlot || exactOwner) ? source->House != eventOwner : Data.House != source->House->HeapID)) {
 #else
 		if (event != Event || source == NULL || Data.House != source->House->HeapID) {
 #endif
@@ -477,7 +483,13 @@ void TEventClass::Read_INI(void)
 	Event = TEventType(atoi(strtok(NULL, ",")));
 	int code = atoi(strtok(NULL, ","));
 	char * text = strtok(NULL, ",");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int val = text ? atoi(text) : 0;
+	if ((code == 0 || code == 2) && Event_Needs(Event) == NEED_HOUSE)
+		val = CampaignRefs::Event(Event, text, val);
+#else
 	int val = atoi(text);
+#endif
 	char * extra = NULL;
 	if (code == 2) {
 		extra = strtok(NULL, ",");

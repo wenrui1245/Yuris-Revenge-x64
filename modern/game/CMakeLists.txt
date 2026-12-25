@@ -42,6 +42,7 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     ares_defence.cpp
     ares_sw.cpp
     ares_triggers.cpp
+    campaign_refs.cpp
     ares_delivery.cpp
     ares_powers.cpp
     ares_prism.cpp

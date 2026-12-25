@@ -14,6 +14,98 @@ static void FactoriesChecks(RulesClass &rules)
             return 0; // blocked: caller must discard the unpaid copy
         }
     };
+    {
+        HouseTypeClass side("P9SIDE");
+        HouseClass cpu(&side);
+        BuildingTypeClass yardType("P9YARD"), productType("P9POWER");
+        UnitTypeClass tankType("P9TANK");
+        struct Yard final : BuildingClass {
+            using BuildingClass::BuildingClass;
+            int exitResult = 1, signals = 0;
+            int Exit_Object(TechnoClass *, Cell) override { return exitResult; }
+            RadioMessageType Transmit_Message(RadioMessageType msg, RadioClass *to) override {
+                if (msg == RADIO_COMPLETE && to == this) ++signals;
+                return RADIO_ROGER;
+            }
+            Coord Exit_Coord(int) const override { return Coord(512,512,0); }
+            Cell Find_Exit_Cell(TechnoClass *, Cell) const override { return Cell(2,2); }
+        };
+        struct Blocked final : UnitClass {
+            int attempts = 0;
+            bool Unlimbo(Coord const &, Dir256) override { ++attempts; return false; }
+            ~Blocked() override { Class = nullptr; House = nullptr; }
+        };
+        const auto mode = Session.Type;
+        Session.Type = GAME_SKIRMISH;
+        cpu.IsHuman = cpu.IsPlayerControl = cpu.IsStarted = false;
+        yardType.ToBuild = RTTI_BUILDINGTYPE;
+        yardType.IsConstructionYard = true;
+        Yard factory(&yardType, &cpu);
+        factory.CurrentMission = MISSION_GUARD;
+        factory.IsPoweredOn = true;
+        factory.IsInLimbo = false;
+        BuildingClass product(&productType, &cpu);
+        factory.Factory = new FactoryClass;
+        factory.Factory->Set(product);
+        factory.PlacementDelay = 0;
+        factory.Factory_AI();
+        Check(!factory.signals && factory.Factory && factory.Factory->Has_Completed(),
+            "D331 a blocked AI building does not signal completion");
+        factory.PlacementDelay = 0;
+        factory.exitResult = 2;
+        factory.Factory_AI();
+        Check(factory.signals == 1 && !factory.Factory,
+            "D331 successful AI placement signals production on the originating yard once");
+        if (factory.Factory) {
+            factory.Factory->Completed();
+            delete factory.Factory;
+            factory.Factory = nullptr;
+        }
+        yardType.ToBuild = RTTI_UNITTYPE;
+        yardType.IsWeaponsFactory = true;
+        yardType.IsConstructionYard = false;
+        Blocked tank;
+        tank.Class = &tankType;
+        tank.House = &cpu;
+        tank.IsInPlayfield = false;
+        cpu.BuildUnit = static_cast<UnitType>(1);
+        const auto init = ScenarioInit;
+        const auto release = [&] { return factory.BuildingClass::Exit_Object(&tank, CELL_NONE); };
+        factory.CurrentMission = MISSION_CONSTRUCTION;
+        Check(release() == 1 && !tank.attempts && !tank.IsInPlayfield,
+            "D188 construction cannot release a unit or mark it as in play");
+        factory.CurrentMission = MISSION_GUARD;
+        factory.MissionQueue = MISSION_CONSTRUCTION;
+        Check(release() == 1 && !tank.attempts, "D188 queued construction also blocks the exit");
+        factory.MissionQueue = MISSION_NONE;
+        Check(release() == 1 && tank.attempts == 1 && ScenarioInit == init && !tank.IsInPlayfield &&
+            cpu.BuildUnit == static_cast<UnitType>(1),
+            "D188 blocked door defers delivery and balances the scenario scope");
+        struct Recruit final : InfantryClass {
+            Recruit() : InfantryClass(nullptr, nullptr) {}
+            bool attempted = false;
+            bool Unlimbo(Coord const &, Dir256) override { attempted = true; return false; }
+            ~Recruit() override { Class = nullptr; House = nullptr; }
+        };
+        InfantryTypeClass recruitType("P9GI");
+        Recruit recruit;
+        recruit.Class = &recruitType;
+        recruit.House = &cpu;
+        recruit.IsInPlayfield = false;
+        factory.IndependentInfantry = new FactoryClass;
+        factory.IndependentInfantry->Set(recruit);
+        const int result = factory.BuildingClass::Exit_Object(&recruit, CELL_NONE);
+        Check(result == 1 && recruit.attempted && ScenarioInit == init && !recruit.IsInPlayfield &&
+            factory.IndependentInfantry->Get_Object() == &recruit && factory.IndependentInfantry->Has_Completed(),
+            "independent infantry blocked during placement keeps its order and balances the scenario scope");
+        // Keep a failed balance assertion local to this case.
+        ScenarioInit = init;
+        factory.IndependentInfantry->Completed();
+        delete factory.IndependentInfantry;
+        factory.IndependentInfantry = nullptr;
+        factory.IsInLimbo = true;
+        Session.Type = mode;
+    }
     HouseTypeClass country("FCOUNTRY");
     HouseClass owner(&country), rival(&country);
     VehicleOrder car("FCAR"), replacement("FREPLACE");

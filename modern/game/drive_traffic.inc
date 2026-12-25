@@ -11,9 +11,10 @@ inline bool Traffic_Enabled()
 #endif
 }
 
-bool Ordinary_Drive_Order(FootClass* self)
+bool Ordinary_Drive_Order(FootClass* self, bool pending = false)
 {
-	if (self->RTTI != RTTI_UNIT || self->CurrentMission != MISSION_MOVE || self->TClass->IsTrain ||
+	if (self->RTTI != RTTI_UNIT || (pending ? (self->CurrentMission != MISSION_GUARD || self->MissionQueue != MISSION_MOVE)
+		: self->CurrentMission != MISSION_MOVE) || self->TClass->IsTrain ||
 		(self->TClass->Speed != SPEED_TRACK && self->TClass->Speed != SPEED_WHEEL))
 		return false;
 	auto* unit = static_cast<UnitClass*>(self);
@@ -22,14 +23,19 @@ bool Ordinary_Drive_Order(FootClass* self)
 		   !self->MegaMissionIsAttackMove();
 }
 
+bool Parking_Order(FootClass* self, bool pending)
+{
+	return Traffic_Enabled() && !self->Team && !self->IsOnBridge && !self->FormationSlot &&
+		!self->RouteQueue.Count() && Ordinary_Drive_Order(self, pending) && !self->HasAnyLink() &&
+		!static_cast<UnitClass*>(self)->AutoDeployCell;
+}
+
 bool Parking_Retry(FootClass* self)
 {
 #ifdef YR_PATH_BENCHMARK
 	if (PathBench::Traffic::noRelief || PathBench::Traffic::noConvoy) return false;
 #endif
-	return Traffic_Enabled() && !self->Team && !self->IsOnBridge && !self->FormationSlot &&
-		!self->RouteQueue.Count() && Ordinary_Drive_Order(self) && !self->HasAnyLink() &&
-		!static_cast<UnitClass*>(self)->AutoDeployCell;
+	return Parking_Order(self, false);
 }
 
 // A hard retry is still allowed even in a fully packed queue. Space out
@@ -113,6 +119,176 @@ bool Open_Road(Cell c, int height, SpeedType speed)
 	const auto& t = Map[c];
 	return !t.Ramp && t.Height == height && !t.IsUnderBridge && t.Passability == PASSABLE_LAND &&
 		   t.Overlay == OVERLAY_NONE && Ground[t.Land_Type()].Cost[speed] > 0;
+}
+
+// A fresh, solid block of ordinary drive orders can share a single cell
+// even after local click processing (e.g. replayed individual orders).
+// Work from simulation state only. No local selection, vision or frame cache.
+void Distribute_Parking(FootClass* self, Cell goal)
+{
+#ifdef YR_PATH_BENCHMARK
+	if (PathBench::Traffic::noParking) return;
+#endif
+	if (self->HasParkingOrder() || self->IsToPathAroundBlockage || !self->House || !self->House->IsHuman ||
+		self->MissionQueue != MISSION_NONE || !Parking_Order(self, false) ||
+		unsigned(goal.X) >= MAP_CELL_W || unsigned(goal.Y) >= MAP_CELL_H ||
+		static_cast<UnitClass*>(self)->Class->MovementRestrictedTo != LAND_NONE || self->TClass->Underwater ||
+		self->TClass->Locomotor != CLSID_DriveLocomotion || self->NavCom != &Map[goal]) return;
+	const Cell at = self->Get_Cell();
+	// The first driver has commenced MOVE. Other members still have MOVE
+	// queued behind GUARD. Include already moving neighbours in the outline
+	// so a later driver cannot peel a subrectangle off a rejected group.
+	const auto same = [&](Cell c) -> UnitClass* {
+		if (unsigned(c.X) >= MAP_CELL_W || unsigned(c.Y) >= MAP_CELL_H || !Map.In_Local_Radar(c, true)) return nullptr;
+		auto* obj = Map[c].Cell_Occupier();
+		if (!obj || obj->RTTI != RTTI_UNIT || !obj->IsActive || obj->IsInLimbo) return nullptr;
+		auto* u = static_cast<UnitClass*>(obj);
+		return u->House == self->House && u->NavCom == &Map[goal] ? u : nullptr;
+	};
+	constexpr int span = 25, capacity = 512;
+	const auto extent = [&](Cell step) {
+		Cell c = at;
+		for (int i = 0; i < span; ++i) {
+			c += step;
+			auto* u = same(c);
+			if (!u) return i;
+			if (u->MissionQueue != MISSION_MOVE || u->CurrentMission != MISSION_GUARD) return -1;
+		}
+		return -1;
+	};
+	const int left = extent(Cell(-1,0)), right = extent(Cell(1,0));
+	const int w = left + right + 1;
+	if (left < 0 || right < 0 || w < 2 || w > span) return;
+	const int up = extent(Cell(0,-1)), down = extent(Cell(0,1));
+	const int h = up + down + 1;
+	if (up < 0 || down < 0 || h < 2 || h > span || w*h > capacity || w*h < 8) return;
+	const Cell corner = at - Cell(left,up);
+	const auto middle = [](int low, int size, int target) {
+		const int mid = low + (size-1)/2;
+		return mid + (size%2 == 0 && target > mid);
+	};
+	const Cell anchor(middle(corner.X,w,goal.X), middle(corner.Y,h,goal.Y));
+	const Cell delta = goal - anchor;
+	if (abs(delta.X) <= w && abs(delta.Y) <= h) return;
+
+	struct Slot { UnitClass* unit; Cell cell; };
+	Slot slots[capacity];
+	const auto speed = self->TClass->Speed;
+	const auto mode = self->TClass->MZone;
+	const auto height = Map[goal].Height;
+	if (unsigned(mode) >= MZONE_COUNT || !Open_Road(goal, height, speed)) return;
+	const int zone = Map.Get_Cell_Zone(&goal, mode);
+	for (int i = 0; i < w; ++i)
+		if (same(corner + Cell(i,-1)) || same(corner + Cell(i,h))) return;
+	for (int j = 0; j < h; ++j) {
+		if (same(corner + Cell(-1,j)) || same(corner + Cell(w,j))) return;
+		for (int i = 0; i < w; ++i) {
+			Cell from = corner + Cell(i,j);
+			auto* u = same(from);
+			if (!u || u->TClass != self->TClass || u->Get_Cell() != from ||
+				u->Path[0] != FACING_NONE || u->PathDelay != 0 || u->IsToPathAroundBlockage ||
+				u->NavQueue.Count() || !Parking_Order(u, u != self) || u->IsInTransport ||
+				u->CurrentTube >= 0 || u->In_Air() || u->IsTethered || u->Deployed || u->Deploying ||
+				u->Undeploying || u->LocomotorSource || u->LocomotorTarget || u->IsUnderEMP() ||
+				u->IsParalyzed() || u->IsBeingWarpedOut() || u->IsWarpingIn() ||
+				!u->Locomotion || u->Locomotion->Is_Moving_Now() ||
+				Coord(u->Locomotion->Destination()).As_Cell() != goal) return;
+			// Ignore mobile occupants: checking distant units would expose
+			// unseen traffic. Normal driving still validates every actual step.
+			Cell c = from + delta;
+			if (unsigned(c.X) >= MAP_CELL_W || unsigned(c.Y) >= MAP_CELL_H ||
+				!Open_Road(c, height, speed) || !Map[c].Is_Clear_To_Move(speed, true, true) ||
+				Map.Get_Cell_Zone(&from, mode) != zone || Map.Get_Cell_Zone(&c, mode) != zone) return;
+			slots[j*w+i] = {u,c};
+		}
+	}
+	// Translation is one-to-one. Publish only after the entire footprint
+	// passed. A subsequent MOVE, STOP or load uses ordinary destinations.
+	for (int i = 0; i < w*h; ++i) {
+		auto* u = slots[i].unit;
+		u->Assign_Destination(&Map[slots[i].cell]);
+#ifdef YR_PATH_BENCHMARK
+		if (PathBench::Traffic::noExchange && PathBench::Traffic::noApproach) continue;
+#endif
+		u->Parking = {unsigned(1 + corner.X + MAP_CELL_W*corner.Y),
+			static_cast<unsigned short>(Frame), short(self->House->HeapID)};
+	}
+#ifdef YR_PATH_BENCHMARK
+	if (PathBench::Traffic::active) PathBench::Traffic::parkingSlots += w*h;
+#endif
+}
+
+// Only two idle drivers of the same dispatch may trade. Neither the
+// selection nor any other car's target is consulted.
+bool Exchange_Pair(FootClass* self, CellClass* next)
+{
+	if (next->IsUnderBridge) return false;
+	auto* obj = next->Cell_Occupier();
+	if (!obj || obj == self || obj->RTTI != RTTI_UNIT || !obj->IsActive || obj->IsInLimbo) return false;
+	auto* peer = static_cast<UnitClass*>(obj);
+	if (peer->Parking != self->Parking ||
+		peer->House != self->House || peer->TClass != self->TClass || peer->Get_Cell() != next->CellID)
+		return false;
+	const auto ready = [](FootClass* u) {
+		auto* unit = static_cast<UnitClass*>(u);
+		return !unit->Deployed && !unit->Deploying && !unit->Undeploying && !u->IsAttackedByLocomotor &&
+			!u->InOpenToppedTransport && !u->BunkerLinkedItem && !u->unknown_bool_6AC && Parking_Order(u,false) && u->House && int(u->House->HeapID) == u->Parking.owner &&
+			u->MissionQueue == MISSION_NONE && !u->NavQueue.Count() && !u->IsToScatter && !u->IsScattering &&
+			!u->IsInTransport && !u->IsTethered && u->CurrentTube < 0 && !u->LocomotorSource && !u->LocomotorTarget &&
+			!u->IsUnderEMP() && !u->IsParalyzed() && !u->IsBeingWarpedOut() && !u->IsWarpingIn() &&
+			u->Locomotion && !u->Locomotion->Is_Moving_Now() &&
+			Coord(u->Locomotion->Head_To_Coord()).As_Cell() == u->Get_Cell() &&
+			Coord(u->Locomotion->Destination()).As_Cell() == u->NavCom->Destination_Coord().As_Cell();
+	};
+	if (!ready(self) || !ready(peer)) return false;
+	const Cell a = self->Get_Cell(), b = peer->Get_Cell();
+	const Cell x = self->NavCom->Destination_Coord().As_Cell(), y = peer->NavCom->Destination_Coord().As_Cell();
+	const auto distance = [](Cell from, Cell to) {
+		const int dx = abs(from.X-to.X), dy = abs(from.Y-to.Y);
+		return 10*(std::max)(dx,dy) + 4*(std::min)(dx,dy);
+	};
+	const int ax = distance(a,x), by = distance(b,y);
+	const int ay = distance(a,y), bx = distance(b,x);
+	// Strict improvement by at least the extra cost of one axis step
+	// over a diagonal component. Never increase the worse of the two.
+	if (!ax || !by || ax+by-ay-bx < 6 || (std::max)(ay,bx) > (std::max)(ax,by)) return false;
+	const int height = Map[a].Height;
+	const auto speed = self->TClass->Speed;
+	if (!Open_Road(a,height,speed) || !Open_Road(b,height,speed) ||
+		!Open_Road(x,height,speed) || !Open_Road(y,height,speed) ||
+		!self->Is_In_Same_Zone(Coord(y)) || !peer->Is_In_Same_Zone(Coord(x))) return false;
+	const auto order = self->Parking;
+	self->Assign_Destination(&Map[y]);
+	peer->Assign_Destination(&Map[x]);
+	self->Parking = peer->Parking = order;
+#ifdef YR_PATH_BENCHMARK
+	if (PathBench::Traffic::active) {
+		++PathBench::Traffic::exchanges;
+		if (self->NavCom != &Map[y] || peer->NavCom != &Map[x] ||
+			Coord(self->Locomotion->Destination()).As_Cell() != y || Coord(peer->Locomotion->Destination()).As_Cell() != x)
+			++PathBench::Traffic::invalidExchanges;
+	}
+#endif
+	return true;
+}
+
+bool Exchange_Parking(FootClass* self, CellClass* next)
+{
+	if (!self->HasParkingOrder()) return false;
+#ifdef YR_PATH_BENCHMARK
+	if (PathBench::Traffic::noExchange) return false;
+#endif
+	if (!self->NavCom || self->NavCom->Fetch_RTTI() != RTTI_CELL) return false;
+	const Cell at = self->Get_Cell();
+	const Cell delta = self->NavCom->Destination_Coord().As_Cell() - at;
+	if (abs(delta.X) > 24 || abs(delta.Y) > 24) return false;
+	if (Exchange_Pair(self, next)) return true;
+	for (int i = 0; i < FACING_COUNT; ++i) {
+		const Cell c = Adjacent_Cell(at, FacingType(i));
+		if (c != next->CellID && unsigned(c.X) < MAP_CELL_W && unsigned(c.Y) < MAP_CELL_H &&
+			Map.In_Local_Radar(c,true) && Exchange_Pair(self,&Map[c])) return true;
+	}
+	return false;
 }
 
 void Short_Prefix(FootClass* self, FacingType first, FacingType second, FacingType third)
@@ -216,11 +392,20 @@ bool Convoy_Prefix(FootClass* self, Cell at, Cell goal, FacingType forward)
 		return false;
 	const Cell step = Adjacent_Cell(at, forward) - at;
 	const Cell side(-step.Y, step.X);
+	bool parked = self->HasParkingOrder();
+	// Leave the final approach to the normal pathfinder. Cars may
+	// need to change files to reach their own individual destinations.
+	if (parked && (std::max)(abs(at.X-goal.X),abs(at.Y-goal.Y)) < 24) return false;
+#ifdef YR_PATH_BENCHMARK
+	parked = parked && !PathBench::Traffic::noApproach;
+#endif
 	const auto peer = [&](ObjectClass* o) {
 		if (!o || o->RTTI != RTTI_UNIT || o == self) return false;
 		auto* u = static_cast<UnitClass*>(o);
-		return u->House == self->House && u->IsActive && !u->IsInLimbo && !u->Team &&
-			!u->IsOnBridge && Ordinary_Drive_Order(u) && u->NavCom->Destination_Coord().As_Cell() == goal;
+		if (u->House != self->House || !u->IsActive || u->IsInLimbo || u->Team || u->IsOnBridge) return false;
+		if (parked && u->Parking == self->Parking)
+			return Ordinary_Drive_Order(u, u->MissionQueue == MISSION_MOVE);
+		return Ordinary_Drive_Order(u) && u->NavCom->Destination_Coord().As_Cell() == goal;
 	};
 	const auto alongside = [&](Cell c) {
 		return unsigned(c.X) < MAP_CELL_W && unsigned(c.Y) < MAP_CELL_H &&
@@ -261,6 +446,59 @@ bool Convoy_Prefix(FootClass* self, Cell at, Cell goal, FacingType forward)
 	for (int i = 0; i < horizon; ++i) self->Path[i] = i < straight ? forward : bend;
 #ifdef YR_PATH_BENCHMARK
 	if (PathBench::Traffic::profile) ++PathBench::Traffic::merges;
+	if (parked && PathBench::Traffic::active) ++PathBench::Traffic::approaches;
+#endif
+	return true;
+}
+
+// Look for a short water obstruction ahead of a straight parking file.
+// Keep separate lanes around it, returning exactly to the original file.
+bool Parking_Bank(FootClass* self, Cell at, int remaining, FacingType forward)
+{
+	if (!self->HasParkingOrder() || self->IsOnBridge || self->IsToPathAroundBlockage) return false;
+#ifdef YR_PATH_BENCHMARK
+	if (PathBench::Traffic::noApproach) return false;
+#endif
+	constexpr int look = 14, width = 3, depth = 6;
+	static_assert(look + depth + width < CONQUER_PATH_MAX);
+	if (remaining < look + depth + width) return false;
+	const Cell step = Adjacent_Cell(at,forward) - at;
+	const Cell side(-step.Y,step.X);
+	const Cell edge = at + Cell(look*step.X,look*step.Y);
+	const auto water = [](Cell c) {
+		return !YR::BankPath::banks.Dry(c.X,c.Y) && unsigned(c.X) < MAP_CELL_W && unsigned(c.Y) < MAP_CELL_H &&
+			Map.In_Local_Radar(c,true) && !Map[c].IsUnderBridge && Map[c].Land_Type() == LAND_WATER;
+	};
+	if (!water(edge) || water(edge-step) || !Parking_Order(self,false) ||
+		Ground[LAND_WATER].Cost[self->TClass->Speed] > 0) return false;
+	int sign = 0;
+	for (int d = 1; d <= width; ++d) {
+		const Cell offset(side.X*d,side.Y*d);
+		// Prefer the left bank on ties, relative to the travel direction.
+		if (!water(edge-offset)) { sign = -1; break; }
+		if (!water(edge+offset)) { sign = 1; break; }
+	}
+	if (!sign) return false;
+	const int height = Map[at].Height;
+	const auto speed = self->TClass->Speed;
+	const auto open = [&](Cell c) {
+		return unsigned(c.X) < MAP_CELL_W && unsigned(c.Y) < MAP_CELL_H &&
+			Open_Road(c,height,speed) && Map[c].Is_Clear_To_Move(speed,true,true);
+	};
+	const auto out = FacingType((forward + sign + 8) & 7);
+	const auto back = FacingType((forward - sign + 8) & 7);
+	const int n = look + depth + width;
+	Cell c = at;
+	for (int i = 0; i < n; ++i) {
+		const auto dir = i < width ? out : i < n-width ? forward : back;
+		const Cell dest = Adjacent_Cell(c,dir);
+		if (!open(dest) || (dir != forward && (!open(Cell(c.X,dest.Y)) || !open(Cell(dest.X,c.Y))))) return false;
+		c = dest;
+	}
+	for (int i = 0; i < n; ++i) self->Path[i] = i < width ? out : i < n-width ? forward : back;
+	self->Path[n] = FACING_NONE;
+#ifdef YR_PATH_BENCHMARK
+	if (PathBench::Traffic::active) ++PathBench::Traffic::approaches;
 #endif
 	return true;
 }
@@ -283,6 +521,7 @@ FacingType Crossing_Lane(FootClass* self, FacingType planned, Cell goal)
 	const int remaining = abs(eastWest ? delta.X : delta.Y);
 	const auto forward = eastWest ? (delta.X > 0 ? FACING_E : FACING_W) : (delta.Y > 0 ? FACING_S : FACING_N);
 	const int lateral = abs(eastWest ? delta.Y : delta.X);
+	if (!lateral && Parking_Bank(self,at,remaining,forward)) return self->Path[0];
 	if (remaining - lateral >= 16 && ((planned - forward + 1 + 8) & 7) <= 2 &&
 		(planned != forward || self->Path[1] != forward || self->Path[2] != forward) &&
 		Convoy_Prefix(self, at, goal, forward)) return forward;

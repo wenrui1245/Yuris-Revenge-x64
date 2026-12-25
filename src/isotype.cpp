@@ -46,6 +46,9 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/client_assets.h"
 #include "game/light_grid.h"
+#include "game/extensions/battle_visuals.h"
+#include <map>
+extern CCINIClass ArtINI;
 #endif
 
 #if defined(YR_X64_DX11)
@@ -77,6 +80,11 @@ static std::unique_ptr<char[]> Read_Iso_Tile_File(char const* filename, int& byt
 	bytesRead = size;
 	return data;
 }
+#endif
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static int TileLightLevels(int r,int g,int b) { return r+g+b<2000 ? 27 : 53; }
+#include "game/extensions/water_art.inc"
 #endif
 
 static __forceinline IsoTileSet* Load_Theater_Tile_File(char const* filename)
@@ -297,6 +305,9 @@ IsometricTileTypeClass::IsometricTileTypeClass(IsometricTileType type, int unkno
 	ToSnowTheater(-1),
 	ToTemperateTheater(-1),
 	Anim(ANIM_NONE),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	TileAnimName{},
+#endif
 	Offset(Point2D(0,0)),
 	AttachesTo(-1),
 	ZAdjust(0),
@@ -544,10 +555,14 @@ LightConvertClass * IsometricTileTypeClass::Find_Or_Make_Drawer(int r, int g, in
 	}
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int levels=TileLightLevels(r,g,b);
+#else
 	int levels = 53;
 	if (r + g + b < 2000) {
 		levels = 27;
 	}
+#endif
 	drawer = new LightConvertClass(IsoTilePalette, GamePalette, *VisibleSurface, r, g, b, TileDrawers.Count() != 0, NULL, levels);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (TileDrawers.Add(drawer)) drawers.Remember(r, g, b, TileDrawers.Count() - 1);
@@ -986,6 +1001,9 @@ void IsometricTileTypeClass::Read_Tile_Sets(CCINIClass &ini, TheaterType theater
 							AnimTypeClass * animtype = AnimTypeClass::Find_Or_Make(anim_name);
 							if (animtype != NULL) {
 								tile->Anim = (AnimType)animtype->Fetch_Heap_ID();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								strcpy_s(tile->TileAnimName,animtype->Name());
+#endif
 								sprintf(entry, "Tile%02dXOffset", i + 1);
 								tile->Offset.X = ini.Get_Int(set_name, entry, tile->Offset.X);
 								sprintf(entry, "Tile%02dYOffset", i + 1);
@@ -1309,12 +1327,50 @@ int IsometricTileTypeClass::Load_Tile_Data(void)
 // FUNCTION: GAMEMD 0x00547110
 void IsometricTileTypeClass::Clear_Use_Counts(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Same-theater reload keeps the tile chains but can discard animation
+	// types. Check the original registry during the existing reset walk.
+	// Defer registration so no insertion forces another full index rebuild.
+	std::vector<IsometricTileTypeClass*> missing;
+#endif
 	IsometricTileTypeClass * t;
 	for (int i = 0; i < IsometricTileTypes.Count(); i++) {
 		for (t = IsometricTileTypes[i]; t != NULL; t = t->NextTileTypeInSet) {
 			t->UseCount = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!t->TileAnimName[0]) continue;
+			const int index=GameExtensions::Battle::TileAnimation(int(t->Anim),t->TileAnimName);
+			t->Anim=index<0 ? ANIM_NONE : AnimType(index);
+			if (index<0 && strnlen(t->TileAnimName,24)<24) missing.push_back(t);
+#endif
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (missing.empty()) return;
+	// Only unresolved tiles, once per reload. Register in tile order, once
+	// per case-insensitive name. Art can itself register referenced types,
+	// so use native find-or-make and read only newly created definitions.
+	const auto less=[](const char* a,const char* b) { return _stricmp(a,b)<0; };
+	std::map<const char*,AnimType,decltype(less)> restored(less);
+	for (auto* tile : missing) {
+		auto [at,first]=restored.try_emplace(tile->TileAnimName,ANIM_NONE);
+		if (first) {
+			const int before=AnimTypes.Count();
+			auto* anim=AnimTypeClass::Find_Or_Make(tile->TileAnimName);
+			if (!anim) continue;
+			const int slot=anim->Fetch_Heap_ID();
+			if (unsigned(slot)>=unsigned(AnimTypes.Count()) || AnimTypes[slot]!=anim) continue;
+			if (slot>=before) {
+				anim->Read_INI(ArtINI);
+				// Theater-specific art is loaded by the following Init(theater).
+				if (!anim->ImageData && !anim->DemandLoad && !anim->IsTheater && !anim->IsNewTheater)
+					anim->Load_Image(THEATER_NONE);
+			}
+			at->second=AnimType(slot);
+		}
+		tile->Anim=at->second;
+	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00547150
@@ -1544,7 +1600,11 @@ extern "C" void __cdecl Iso_Blit_Asm2(IsoBlitState *state);
 #endif
 
 // FUNCTION: GAMEMD 0x00547CF0
-void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, Surface & surface, int x, int y, Rect cliprect, int height, int brightness, bool use_z, int cell_variation, bool fill, bool depth_only, bool fog, signed int fog_color) const
+void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, Surface & surface, int x, int y, Rect cliprect, int height, int brightness, bool use_z, int cell_variation, bool fill, bool depth_only, bool fog, signed int fog_color
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    , const IsoTileSet* art
+#endif
+    ) const
 {
 	static IsoBlitState IsoDrawData;
 	static int const _iso_row_bases[30] = {
@@ -1648,7 +1708,11 @@ void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, 
 		}
 
 		if (surface.Bytes_Per_Pixel() == 2) {
-			const IsoTileSet * set = (const IsoTileSet *)this->Get_Image_Data();
+			const IsoTileSet * set =
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                art ? art :
+#endif
+                (const IsoTileSet *)this->Get_Image_Data();
 			if (set != NULL) {
 				if (use_z) {
 					IsoDrawData.BaseDepth = (unsigned short)(LOWORD(DepthBuffer->Bounds.Y) + LOWORD(DepthBuffer->ScrollOffset) - y - LOWORD(set->Height));
@@ -2575,6 +2639,13 @@ HRESULT STDMETHODCALLTYPE IsometricTileTypeClass::Load(IStream * stream)
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
 		new (this) IsometricTileTypeClass(NoInitClass());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Anim=ANIM_NONE;
+		if (TileAnimName[23] || TileAnimName[sizeof(TileAnimName)-1]) {
+			TileAnimName[0]=0;
+			return STG_E_INVALIDHEADER;
+		}
+#endif
 
 		Swizzle_Pointer(&NextTileTypeInSet);
 		for (j = 0; j < TileDrawers.Count(); j++) {
@@ -2611,7 +2682,11 @@ void IsometricTileTypeClass::Detach(AbstractClass const * target, bool all)
 		NextTileTypeInSet = NULL;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unsigned(Anim)>=unsigned(AnimTypes.Count()) || AnimTypes[Anim]==target) {
+#else
 	if (Anim != ANIM_NONE && AnimTypes[Anim] == target) {
+#endif
 		Anim = ANIM_NONE;
 	}
 }

@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 #pragma pack(push,8)
-// Offline game-thread service. All config pointers expire at callback return.
+// Game-thread service. Network and recordings require the verified sync tail. All config pointers expire at callback return.
 // Results belong to the provider until begin, disconnect or unload. No native
 // object pointers cross the boundary. Type names are canonical registry IDs.
 typedef int32_t (__cdecl *YR_AttachHasV1)(void*,uint32_t,const char*,const char*);
@@ -37,6 +37,22 @@ typedef struct YR_AttachTransferRuleV1 {
     const char* const* allow;
     const char* const* deny;
 } YR_AttachTransferRuleV1;
+// Optional offline ABI 1 rule tail, valid for this synchronous query only.
+// Zero keeps an ordinary effect. Animation IDs are borrowed, never retained.
+enum { YR_AE_DEATH_KILL=1, YR_AE_DEATH_VANISH=2, YR_AE_DEATH_SELL=3 };
+typedef struct YR_AttachDeathRuleV1 {
+    YR_AttachTransferRuleV1 prefix;
+    uint32_t behavior, animation_count;
+    const char* const* animations;
+} YR_AttachDeathRuleV1;
+// Only definitions explicitly registered in [AETypes] carry this ABI 1
+// tail. A coincident legacy ID is not a request to combine providers.
+// Initial delay is applied once, before the shared duration starts.
+typedef struct YR_AttachUnifiedRuleV1 {
+    YR_AttachDeathRuleV1 prefix;
+    uint32_t unified;
+    int32_t initial;
+} YR_AttachUnifiedRuleV1;
 typedef struct YR_AttachItemV1 {
     const char* name;
     int32_t duration,initial,delay,recreate;
@@ -59,6 +75,72 @@ typedef struct YR_AttachEffectV1 {
     const YR_AttachBindingV1* (__cdecl *binding)(const char* id,uint32_t kind);
     uint32_t (__cdecl *enabled)(void);
 } YR_AttachEffectV1;
+// Optional companion catalog. Same contracts and lifetime as
+// YR_AttachEffectV1. Supplies neutral factors for a standalone observation
+// provider. Only shared IDs are returned. Never bind the two DLLs directly.
+#define YR_OBSERVATION_LAYERS_SERVICE "yr.ae.observation"
+typedef struct YR_ObservationLayersV1 {
+    YR_AttachEffectV1 base;
+} YR_ObservationLayersV1;
+// Optional ABI 1 tail. Pure, synchronous, borrowed for one call. The host
+// still enforces capacity and protects leases belonging to other passengers.
+typedef struct YR_AttachPlansV1 {
+    YR_AttachEffectV1 base;
+    // 0 decline, 1 use normal insertion, 2 refresh the shortest eligible
+    // existing lease only. Other values retain descriptor policy.
+    int32_t (__cdecl *insert)(const char* effect,int32_t count,int32_t limit,
+        int32_t duration,int32_t has_candidate,int32_t same_source);
+    // Same pure fold for projected and committed factors. Return a finite
+    // nonnegative multiplier or a negative value for normal multiplication.
+    double (__cdecl *experience)(const char* effect,double accumulated,double factor);
+} YR_AttachPlansV1;
+// Optional offline ABI 1. One immutable snapshot per insertion attempt,
+// borrowed only during decide. No reentry, retained references or writes.
+// binding and item are the provider's own descriptors when available,
+// otherwise null. Neither is an engine address. Check struct_size first.
+// count includes all unexpired leases of this type. source_count counts
+// those with matching invoker, origin, channel, initial house and kind,
+// before eligibility filtering. eligible_count excludes passenger leases
+// and disallowed sources, and is zero for an incoming passenger lease.
+// same_source and remaining refer to the shortest eligible lease. Remaining
+// ticks include pending delay, -1 is permanent, 0 means no eligible lease.
+typedef struct YR_AttachCandidateV1 {
+    uint32_t struct_size;
+    const char* effect;
+    const YR_AttachBindingV1* binding;
+    const YR_AttachItemV1* item;
+    int32_t count,limit,duration,source_count,eligible_count,same_source;
+    int64_t remaining;
+} YR_AttachCandidateV1;
+// Optional input tail for decide. Pass &view.base and set base.struct_size
+// to sizeof(view). pending is zero for an active or absent lease. For a
+// finite candidate, 0 <= pending < remaining; subtract it only when the
+// policy compares active time. Permanent remaining stays -1. Shorter
+// inputs have no separate delay observation, retain the old comparison.
+typedef struct YR_AttachTimingV1 {
+    YR_AttachCandidateV1 base;
+    int64_t pending;
+} YR_AttachTimingV1;
+typedef struct YR_AttachDecisionsV1 {
+    YR_AttachPlansV1 base;
+    // 0 reject, 1 descriptor policy, 2 refresh shortest only, 3 refresh
+    // all eligible only, even below capacity. 2 and 3 without an eligible
+    // lease reject. Other results, missing or short tail use legacy insert.
+    // Never call both on an accepted decision. Host enforces capacity.
+    int32_t (__cdecl *decide)(const YR_AttachCandidateV1*);
+} YR_AttachDecisionsV1;
+// Optional ABI 1 tails. The original struct_size covers the whole table.
+// Borrowed until disconnect. The host matches both numbers to a registered
+// simulation module before binding AETypes via the shared rule reader.
+// No local configuration, input, or fallback to unverified providers.
+typedef struct YR_AttachSyncV1 {
+    YR_AttachDecisionsV1 base;
+    uint64_t provider, configuration;
+} YR_AttachSyncV1;
+typedef struct YR_ObservationLayerSyncV1 {
+    YR_ObservationLayersV1 base;
+    uint64_t provider, configuration;
+} YR_ObservationLayerSyncV1;
 #pragma pack(pop)
 #ifdef __cplusplus
 }

@@ -59,7 +59,9 @@ TERMS = {
     "environment_policy": "场景地形与光照", "power_enhancer": "电厂增幅",
     "counter_slots": "乘员和心控槽位", "shield_policy": "护盾与伤害吸收",
     "mission_display": "任务显示", "interceptor_policy": "抛射体拦截",
-    "counter_policy": "资源、冷却与协议", "observation_policy": "附加效果与命中",
+    "counter_policy": "通用计数器", "counter_replay": "通用计数器单机回放",
+    "synced_rules": "联机和录像共享规则",
+    "choice_route": "协议选择路由", "observation_policy": "附加效果与命中",
     "achievement": "成就记录", "control_policy": "离线操作控制",
     "attach_effect": "附加效果及其来源", "directional_armor": "方向装甲与来袭角度",
     "directional": "航空队航向", "loose_assets": "资源搜索路径",
@@ -69,7 +71,11 @@ TERMS = {
     "team_chrono_api": "超时空小队", "team_combat_api": "小队战斗", "team_flow_api": "脚本流程",
     "team_load_api": "小队装载与运输机登机", "team_orders_api": "小队命令",
     "team_raid_api": "工程师突袭", "team_repair_api": "小队维修",
-    "techno_policy_api": "单位规则、战斗与箱子", "techno_ref_api": "对象读取、生命快照、移动对象与所在格",
+    "controls_api": "本地控件、布局、分页与输入",
+    "local_events_api": "离线只读场景、对象与地图通知",
+    "scenario_commands_api": "受控效果操作与场景变量",
+    "phase3_rules_api": "弹体、超武、世界、美术与 AI 规则",
+    "techno_policy_api": "单位规则、战斗与箱子", "techno_ref_api": "对象、类型、效果摘要、所属方关系与分层地格",
     "tooltip_api": "提示文字", "yard_skin": "建造场皮肤",
 }
 
@@ -200,6 +206,16 @@ def header_entries(path, source, parser, aliases=None):
                 emit(n, "别名", prefix + value(n.child_by_field_name("name")), template + value(n))
             elif t in ("field_declaration", "function_definition", "declaration", "type_definition"):
                 d = n.child_by_field_name("declarator")
+                # Inline union/struct payloads can contain callbacks. Follow
+                # the field path without descending into parameter types.
+                if external and t == "field_declaration":
+                    nested = n.child_by_field_name("type")
+                    if nested and nested.type in ("struct_specifier", "union_specifier"):
+                        body = nested.child_by_field_name("body")
+                        if body:
+                            member = identifier(d)
+                            visit(body, prefix + (member + "." if member else ""), True)
+                            continue
                 if not d:
                     continue
                 if "delete_method_clause" in [c.type for c in n.named_children]:
@@ -259,6 +275,11 @@ def header_entries(path, source, parser, aliases=None):
 # Raw Service()/FindService() use erased pointers; verify these bindings against
 # the headers as well. Typed Lookup<T>() and publish(...,sizeof(T)) are discovered.
 ERASED = {
+    "yr.simulation.actions": "YR_ActionsV1",  # Actions()->struct_size publishes the negotiated suffix
+    "yr.b.operations": "YR_BOperationsV1",  # Operations()->struct_size can publish a suffix
+    "Phobos.ExtendedBuildingPlacing": "PhobosPlacingV1",  # placing.cpp rechecks registered tail size
+    "yr.client.presentation": "YR_ClientPresentationV1",  # PresentationTail<T> checks the same base
+    "Phobos.Mission": "PhobosMissionV1",  # optional presence check beside the typed lookup
     "yr.unit.policy": "YR_UnitPolicyV1",
     "yr.construction.core": "YR_CorePolicyV1",
     "yr.counter.policy": "YR_CounterPolicyV1",
@@ -281,6 +302,30 @@ def uncomment(s):
     return COMMENTS.sub(lambda m: m[0] if m[0][0] == '"' else "\n" * m[0].count("\n"), s)
 
 
+def call_tail(text, start):
+    """Limit sizeof inference to this call, even in a chain of registrations."""
+    # The indexer visits only the argument tokens of each untyped call.
+    depth = 1
+    for token in re.compile(r'"(?:\\.|[^"\\])*"|[();]').finditer(text, start):
+        if token[0] == '(':
+            depth += 1
+        elif token[0] == ')':
+            depth -= 1
+            if not depth:
+                return text[start:token.start()]
+        elif token[0] == ';':
+            break
+    raise ValueError("unterminated service call")
+
+
+# These tables borrow the binary prefix of another service, without
+# inheriting its service ID or any of its optional sibling tables.
+BORROWED_PREFIXES = {
+    "YR_AIPlansV1": ("yr.ai.routes", "YR_AIPlanningV1"),
+    "YR_ObservationLayersV1": ("yr.ae.observation", "YR_AttachEffectV1"),
+}
+
+
 def connect_services(entries, headers, sources):
     ids = {}
     for path, source in headers.items():
@@ -291,19 +336,23 @@ def connect_services(entries, headers, sources):
     structures = {e.name: e for e in entries if e.scope == ABI and e.kind == "结构"}
     bindings = {}
     for path, source in sources:
-        if "Lookup" not in source and "Service" not in source and "publish" not in source:
+        if "Lookup" not in source and "Service" not in source and "publish" not in source and "Tail<" not in source:
             continue
         text = uncomment(source)
         # These helpers hard-code ABI 1. Preserve newlines for the site index.
-        if path.endswith(("/phase3_rules.cpp", "/optional_policies.h")):
+        if path.endswith(("/phase3_rules.cpp", "/optional_policies.h", "/yrpp_b2_access.h")):
             text = re.sub(r'\b(?:Prefix|Tail)<(\w+)>\((\w+_SERVICE)\)', r'Lookup<\1>(\2,1)', text)
+        # GameExtensions::Policies::Tail<T> queries ABI 1 even at call
+        # sites outside optional_policies.h. Do not infer unrelated Tail<T>.
+        if path.startswith(EXT) and "Policies::Tail" in text:
+            text = re.sub(r'\bPolicies::Tail<(\w+)>\((\w+_SERVICE)\)', r'Lookup<\1>(\2,1)', text)
         for m in CALL.finditer(text):
             key = m["key"]
             service = ids[key] if key[0] != '"' else key[1:-1]
             role = "宿主发布" if m["publish"] else "宿主查询"
             table = m["table"]
             if not table:
-                size = re.search(r'\bsizeof\s*\(\s*(\w+)\s*\)', text[m.end():].split(";", 1)[0])
+                size = re.search(r'\bsizeof\s*\(\s*(\w+)\s*\)', call_tail(text, m.end()))
                 table = size[1] if size and size[1] in structures else ERASED.get(service)
             if not table or table not in structures:
                 raise ValueError(f"{path}: verify service table for {service} ({table})")
@@ -324,6 +373,8 @@ def connect_services(entries, headers, sources):
     tails = defaultdict(set)
     for table, decl in structures.items():
         prefix = re.match(r'(\w+)\s+base(?:\s*;|$)', decl.signature)
+        if prefix and table in BORROWED_PREFIXES and BORROWED_PREFIXES[table][1] == prefix[1]:
+            continue
         if prefix and prefix[1] in structures:
             tails[prefix[1]].add(table)
             tails[table].add(prefix[1])
@@ -443,7 +494,9 @@ def collect(files=None):
         entries.extend(header_entries(path, s, parser, aliases))
     sources = ((p, read(p)) for p in sorted(files)
                if p.startswith(("modern/", "src/")) and p.endswith((".cpp", ".h", ".hpp", ".inc"))
-               and "check" not in Path(p).stem and not p.endswith(("extension_sample.cpp", "extension_peer.cpp")))
+               and "check" not in Path(p).stem and not p.endswith(("extension_sample.cpp", "extension_peer.cpp"))
+               # The yrpp_* peer DLLs and their test drivers consume the host API.
+               and not re.fullmatch(r"modern/game/yrpp_\w+_(?:peer|test)\.(?:cpp|inc)", p))
     services = connect_services(entries, headers, sources)
     docs = ((p, read(p)) for p in sorted(files) if p.lower().endswith(".md") and p != INDEX)
     chapters = chapter_refs(entries, services, docs)

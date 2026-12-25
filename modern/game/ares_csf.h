@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 namespace AresCSF {
 unsigned TextRevision();
@@ -24,6 +25,14 @@ struct Entry {
     bool prepared = false;
     unsigned char llfSource = 0; // Number + 1. Zero identifies a binary CSF entry.
     std::shared_ptr<const std::wstring> styled;
+    std::shared_ptr<const std::wstring> original;
+    bool borrowed = false;
+
+    const wchar_t* BorrowOriginal() noexcept {
+        if (!original) return nullptr;
+        borrowed = true;
+        return original->c_str();
+    }
 };
 
 // The legacy CSFLabel buffer is not part of the x64 table. Keep full
@@ -48,19 +57,36 @@ class Table {
     using Index = std::unordered_map<std::string, Entry, Hash, std::equal_to<>>;
     Index Entries;
 
-    static void Decode(std::wstring &text) {
+    // Retain only previously handed-out strings, until table unload.
+    std::vector<std::shared_ptr<const std::wstring>> retired;
+    void Retire(const Entry& item) {
+        if (item.borrowed) retired.push_back(item.original);
+    }
+
+    static void Decode(Entry& item) {
+        auto& text = item.Text;
+        std::shared_ptr<std::wstring> original;
         // Preserve the original space normalization at line/tab boundaries.
         size_t used = 0;
         wchar_t previous = L'\n';
         for (wchar_t encoded : text) {
             const auto c = static_cast<wchar_t>(~encoded);
             if (!c) break;
-            if (c == L' ' && (previous == L' ' || previous == L'\n' || previous == L'\t')) continue;
-            if ((c == L'\n' || c == L'\t') && previous == L' ') --used;
+            const bool skip = c == L' ' && (previous == L' ' || previous == L'\n' || previous == L'\t');
+            const bool trim = (c == L'\n' || c == L'\t') && previous == L' ';
+            // Up to the first changed character the decoded prefix is identical.
+            if (!original && (skip || trim)) original = std::make_shared<std::wstring>(text.data(), used);
+            if (original) original->push_back(c);
+            if (skip) continue;
+            if (trim) --used;
             text[used++] = c;
             previous = c;
         }
-        if (previous == L' ') --used;
+        if (previous == L' ') {
+            if (!original) original = std::make_shared<std::wstring>(text.data(), used);
+            --used;
+        }
+        item.original = std::move(original);
         text.resize(used);
     }
 
@@ -95,6 +121,7 @@ public:
         const bool duplicate = item.llfSource == number + 1;
         Values += 1 - item.Count;
         if (int(label.size()) > Longest) Longest = int(label.size());
+        Retire(item);
         item = Entry{std::move(text), {}, 1};
         item.llfSource = static_cast<unsigned char>(number + 1);
         if (key == std::string_view("txt_release_note")) HasReleaseNote = !item.Text.empty();
@@ -141,7 +168,7 @@ public:
                     !read(&length, 4) || length < 0 || size_t(length) > bytes.size() / 2) return false;
                 if (!j) item.Text.resize(length);
                 if (!read(j ? nullptr : item.Text.data(), size_t(length) * 2)) return false;
-                if (!j) Decode(item.Text);
+                if (!j) Decode(item);
                 if (id == CSF_EXVALUE_SIGNATURE) {
                     if (!read(&length, 4) || length < 0 || size_t(length) > bytes.size()) return false;
                     if (!j) item.Extra.resize(length);
@@ -162,13 +189,18 @@ public:
         }
         if (seen != header.NumValues || values > Limit || !bytes.empty()) return false;
         if (base) {
+            retired.clear();
             Entries = std::move(pending);
             HasReleaseNote = false;
             Language = language;
         } else {
             if (auto note = pending.find(std::string_view("txt_release_note")); note != pending.end())
                 HasReleaseNote = !note->second.Text.empty();
-            for (auto &pair : pending) Entries.insert_or_assign(pair.first, std::move(pair.second));
+            for (auto &pair : pending) {
+                auto [slot, fresh] = Entries.try_emplace(pair.first);
+                if (!fresh) Retire(slot->second);
+                slot->second = std::move(pair.second);
+            }
         }
         Values = values;
         Longest = longest;

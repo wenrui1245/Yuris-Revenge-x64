@@ -2,6 +2,8 @@
 #include "always.h"
 #include "geometry.h"
 #include "core_delivery.h"
+#include "yrpp_b2_followup_access.h"
+#include "placement_forms.h"
 #include "core_flight.h"
 #include "phase3_rules.h"
 #include "site_values.h"
@@ -25,6 +27,7 @@
 #include "service_lookup.h"
 #include "optional_policies.h"
 #include "../production_index.h"
+#include "counter_runtime.h"
 #include "globals.h"
 #include "index.h"
 #include "target.h"
@@ -128,7 +131,7 @@ int CoreFrames(const HouseClass& owner,const BuildingTypeClass& type,int frames,
     if (!std::isfinite(factor) || factor<=0. || factor==1.) return frames;
     // Fixed durations receive only MultipleFactory. Truncate per extra yard
     // as in the native clock. Read the indexed count once at stage start.
-    int n=owner.FUN_00500910(RTTI_BUILDING,false);
+    int n=Counters::SpeedFactories(owner,RTTI_BUILDINGTYPE,false);
     for (;n>1;--n) {
         const double scaled=frames*factor;
         const int next=scaled>=INT_MAX ? INT_MAX : (std::max)(1,int(scaled));
@@ -166,7 +169,11 @@ bool valid(Cell pos) {
         Map.Is_Valid(pos) && Map.In_Local_Radar(pos,false) && Map[pos].CellID==pos;
 }
 Cell destination(BuildingClass& b,Cell target) {
-    return b.Class->Width()>2 || b.Class->Height(false)>2 ? target+Cell(1,1) : target;
+    const auto* form=Placing::Selected(b);
+    const auto* api=Policies::Tail<YR_CoreDispatchV1>(YR_CORE_POLICY_SERVICE);
+    const bool inset=api && api->inset ? api->inset(form->Width(),form->Height(false))!=0 :
+        form->Width()>2 || form->Height(false)>2;
+    return inset ? target+Cell(1,1) : target;
 }
 struct Trip {
     FactoryClass* order{};
@@ -194,6 +201,7 @@ void unhold(Trip& trip) {
     trip.held=false;
 }
 struct Dispatch {
+    bool restoreHolds{};
     std::map<int,Trip> orders;
     std::set<int> pending;
     std::map<int,int> nodes;
@@ -207,6 +215,14 @@ struct Notice {
 // Tick only the requesting house's dispatched orders in stable factory ID order.
 std::unordered_map<const HouseClass*,Dispatch> active;
 std::unordered_map<int,Trip*> flights;
+// Aircraft enter idle mode inside Unlimbo, before the paid order can
+// commit. Limit this exemption to that specific map-edge insertion.
+thread_local const TechnoClass* entering{};
+struct EdgeEntry {
+    const TechnoClass* prior=entering;
+    explicit EdgeEntry(const TechnoClass* u) { entering=u; }
+    ~EdgeEntry() { entering=prior; }
+};
 // Several released orders can deploy for a single producer. Keep maxima
 // at the source, so drawing never searches orders or consults the exit.
 struct Gauge {
@@ -364,6 +380,29 @@ struct Job {
         }
         return true;
     }
+    static void reserve(FactoryClass& f,Trip& trip) {
+        YR_CorePlanV1 cfg{};
+        YR_CoreOptionsV1 options{};
+        if (plan(*f.House,*f.Get_Object()->Techno_Type_Class(),cfg,nullptr,nullptr,nullptr,&options) && options.wait) {
+            auto* entry=TargetTracker.Find_Index(f.CoreProducerID);
+            auto* producer=entry ? dynamic_cast<TechnoClass*>(entry->Data) : nullptr;
+            if (producer && producer->House!=f.House) producer=nullptr;
+            trip.lane=lane(*f.House,*static_cast<BuildingClass*>(f.Get_Object())->Class,producer);
+            ++holds[trip.lane];
+            trip.held=true;
+        }
+    }
+    // The native index precedes extension activation on load. Reconstruct
+    // derived lane holds at first admission, after providers and producer IDs
+    // are bound. Only this house's live orders are visited, once per reload.
+    static void bindHolds(const HouseClass& h) {
+        auto it=active.find(&h);
+        if (it==active.end() || !it->second.restoreHolds || !service()) return;
+        it->second.restoreHolds=false;
+        for (auto& [id,trip]:it->second.orders)
+            if (trip.counted && !trip.held && dispatched(*trip.order) && trip.order->Get_Object())
+                reserve(*trip.order,trip);
+    }
     static void index(FactoryClass& f,FootClass* unit=nullptr) {
         if (f.CoreProducerID>=0) track(f,f.CoreProducerID);
         if ((!dispatched(f) && !ai(f) && !(waiting(f) && f.Get_Object()) && f.CorePlacement!=2) || !f.House) return;
@@ -375,16 +414,8 @@ struct Job {
         unhold(trip);
         trip={&f,unit,counted};
         if (dispatched(f) && counted) {
-            YR_CorePlanV1 cfg{};
-            YR_CoreOptionsV1 options{};
-            if (plan(*f.House,*f.Get_Object()->Techno_Type_Class(),cfg,nullptr,nullptr,nullptr,&options) && options.wait) {
-                auto* entry=TargetTracker.Find_Index(f.CoreProducerID);
-                auto* producer=entry ? dynamic_cast<TechnoClass*>(entry->Data) : nullptr;
-                if (producer && producer->House!=f.House) producer=nullptr;
-                trip.lane=lane(*f.House,*static_cast<BuildingClass*>(f.Get_Object())->Class,producer);
-                ++holds[trip.lane];
-                trip.held=true;
-            }
+            if (unit) reserve(f,trip);
+            else state.restoreHolds=true;
         }
         // Restore only this saved carrier ID after swizzling; no aircraft scan.
         if (!unit && flying(f) && f.LineFrame>=0) {
@@ -438,7 +469,7 @@ struct Job {
     static bool reserved(BuildingClass& b,Cell target) {
         auto owner=active.find(b.House);
         if (owner==active.end()) return false;
-        auto* cells=b.Class->Occupy_List(true);
+        auto* cells=Placing::Selected(b)->Occupy_List(true);
         if (!cells || *cells==REFRESH_EOL) return true;
         for (auto& [id,trip]:owner->second.orders) {
             auto& f=*trip.order;
@@ -446,7 +477,7 @@ struct Job {
                 (f.LineProbe!=travel && f.LineProbe!=deployHere && f.LineProbe!=restoreUnit))) continue;
             if (!f.Get_Object() || f.Get_Object()==&b) continue;
             auto* site=static_cast<BuildingClass*>(f.Get_Object());
-            auto* occupied=site->Class->Occupy_List(true);
+            auto* occupied=Placing::Selected(*site)->Occupy_List(true);
             if (!occupied) continue;
             const auto pos=f.CorePlacement==2 && !waiting(f) ?
                 Cell(short(f.CoreTarget&65535),short((f.CoreTarget>>16)&0x3fff)) : targetOf(f);
@@ -473,7 +504,16 @@ struct Job {
             auto* b=dynamic_cast<BuildingClass*>(f.Get_Object());
             if (!b || !b->Class || !f.House || b->House!=f.House || !b->IsInLimbo || f.IsSuspended ||
                 (yard && yard->House!=f.House) || !valid(target) || !valid(destination(*b,target)) ||
-                reserved(*b,target) || !b->Class->Legal_Placement(target,f.House)) return false;
+                reserved(*b,target) || !Placing::Selected(*b)->Legal_Placement(target,f.House)) return false;
+            const auto* selected=Placing::Selected(*b);
+            if (selected!=b->Class) {
+                YR_CorePlanV1 cfg{};
+                YR_CoreTimingV1 timing{};
+                if (!plan(*f.House,*selected,cfg,nullptr,&timing) || !carrier(cfg)) return false;
+                const int duration=CoreFrames(*f.House,*selected,cfg.build_frames,timing.build_bonus!=0);
+                if (f.LineInterval) f.LineInterval=duration;
+                else f.LineFrame=duration;
+            }
             f.CoreTarget=packed(target);
             f.CorePlacement=2;
             b->ClearSidebarTabObject();
@@ -489,8 +529,9 @@ struct Job {
         YR_CoreRouteV1 route{};
         int32_t source=-1;
         YR_CoreOptionsV1 options{};
-        if (!b.Class || b.House!=f.House || !b.IsInLimbo || !plan(*f.House,*b.Class,cfg,&route,nullptr,&source,&options) ||
-            reserved(b,target) || !b.Class->Legal_Placement(target,f.House)) return false;
+        auto* form=Placing::Selected(b);
+        if (!form || b.House!=f.House || !b.IsInLimbo || !plan(*f.House,*form,cfg,&route,nullptr,&source,&options) ||
+            reserved(b,target) || !form->Legal_Placement(target,f.House)) return false;
         auto dest=destination(b,target);
         auto* type=carrier(cfg);
         if (!type || !valid(dest)) return false;
@@ -525,7 +566,10 @@ struct Job {
             if (entry!=CELL_NONE && unsigned(entry.X)<MAP_CELL_W && unsigned(entry.Y)<MAP_CELL_H) {
                 ++ScenarioInit;
                 auto* flyer=transport ? static_cast<FootClass*>(transport.get()) : u.get();
-                released=flyer->Unlimbo(Coord(entry),DIR_N);
+                {
+                    EdgeEntry guard(transport ? nullptr : flyer);
+                    released=flyer->Unlimbo(Coord(entry),DIR_N);
+                }
                 --ScenarioInit;
                 if (released) {
                     auto* flightType=flyer->Techno_Type_Class();
@@ -551,6 +595,14 @@ struct Job {
             f.Get_Object()!=&b || f.House!=b.House || (u && u->House!=f.House)) return false;
         if (!released) return postpone(f,b,target);
         auto order=std::make_unique<FactoryClass>();
+        // Freeze the actual building on the trip. The ordered identity and
+        // producer remain unchanged for retries, refunds and lane release.
+        std::unique_ptr<BuildingClass> replacement;
+        if (form!=b.Class) {
+            replacement.reset(static_cast<BuildingClass*>(form->Create_One_Of(f.House)));
+            if (!replacement) return false;
+            replacement->PurchasePrice=b.PurchasePrice;
+        }
         const int producer=f.CoreProducerID;
         if (!f.Completed()) return false;
         if (ai(f)) forget(f);
@@ -558,7 +610,10 @@ struct Job {
         // cannot clear a newer cursor. Set resets it on the next order.
         if (!waiting(f)) f.LineProbe=-1;
         b.ClearSidebarTabObject();
-        order->Set(b);
+        if (replacement) {
+            order->Set(*replacement.release());
+            Placing::Discard(&b);
+        } else order->Set(b);
         order->Production.Set_Stage(0);
         order->LineProbe=travel;
         order->LineFrame=u->Fetch_ID();
@@ -645,10 +700,13 @@ struct Job {
             return at!=CELL_NONE && at!=exclude && valid(at) && valid(destination(b,at)) &&
                 b.Class->Legal_Placement(at,&h) && !reserved(b,at);
         };
-        if (usable(preferred)) return preferred;
+        const bool node=usable(preferred);
+        if (node && B2::Choose(YR_B2_PREFER_NODE,h.HeapID,b.Class->HeapID,preferred.X,preferred.Y,1))
+            return preferred;
         if (b.Class->Naval && (!h.ConYards.Count() || !h.FirstBuildableFromArray(Rule->Shipyard))) return CELL_NONE;
         auto at=h.Where_To_Place_Building(b.Class,HouseClass::Base_Cell_Weight_By_Distance,-1);
         if (usable(at)) return at;
+        if (node) return preferred;
         if (b.Class->Naval || h.Base.PlacementCenter==CELL_NONE ||
             b.Class->FactoryRules.PrefersCenter(b.Class->IsCloakGenerator)) return CELL_NONE;
         const int n=h.Base.InnerCells.Count();
@@ -685,16 +743,21 @@ struct Job {
         const Cell requested=f.CorePlacement==2 ?
             Cell(short(f.CoreTarget&65535),short((f.CoreTarget>>16)&0x3fff)) : preferred;
         const auto target=findTarget(*b,requested,CELL_NONE,it->second.cursor);
-        if (target==CELL_NONE) return remaining<90 ? int(remaining) : 90;
+        const auto retry=[&](bool exit) {
+            const auto* api=Policies::Tail<YR_CoreDispatchV1>(YR_CORE_POLICY_SERVICE);
+            if (api && api->retry) return (std::max)(1,api->retry(exit,remaining));
+            return int((std::min)(remaining,exit ? 15LL : 90LL));
+        };
+        if (target==CELL_NONE) return retry(false);
         if (needsPlacement(f)) {
             YR_CorePlanV1 cfg{};
             YR_CoreTimingV1 timing{};
             if (!plan(*h,*b->Class,cfg,nullptr,&timing) || !launch(f,&yard,target))
-                return remaining<15 ? int(remaining) : 15;
+                return retry(true);
             f.LineFrame=CoreFrames(*h,*b->Class,cfg.build_frames,timing.build_bonus!=0);
             return 1;
         }
-        if (!launch(f,&yard,target,node>=0)) return remaining<15 ? int(remaining) : 15;
+        if (!launch(f,&yard,target,node>=0)) return retry(true);
         if (h->BuildStructure==id) h->BuildStructure=STRUCT_NONE;
         if (node>=0 && node<h->Base.Nodes.Count()) {
             auto& entry=h->Base.Nodes[node];
@@ -710,21 +773,35 @@ struct Job {
         auto* node=f.House->Base.Get_Node(targetOf(f));
         return node && node->Type==type ? node : nullptr;
     }
-    static Trip* controlled(const TechnoClass& actor) {
-        if (flights.empty() || !actor.House || !RulesActive()) return nullptr;
+    static Trip* carrierTrip(const TechnoClass& actor) {
+        if (flights.empty() || !actor.House) return nullptr;
         auto it=flights.find(actor.Fetch_ID());
         if (it==flights.end() || it->second->unit!=&actor) return nullptr;
         auto& f=*it->second->order;
-        if (f.House!=actor.House || !f.Get_Object() || f.Get_Object()->House!=f.House ||
-            !f.House->Is_Human_Player()) return nullptr;
+        return f.House==actor.House && f.Get_Object() && f.Get_Object()->House==f.House && RulesActive()
+            ? it->second : nullptr;
+    }
+    static Trip* controlled(const TechnoClass& actor) {
+        auto* trip=carrierTrip(actor);
+        if (!trip || !actor.House->Is_Human_Player()) return nullptr;
+        auto& f=*trip->order;
         // Selection is local to an unrecorded single-player session. A hotkey
         // can arrive before the next house tick sees the new selection.
         return f.LineProbe==manual || f.LineProbe==deployHere ||
-            (f.LineProbe==travel && actor.House==PlayerPtr && actor.IsSelected) ? it->second : nullptr;
+            (f.LineProbe==travel && actor.House==PlayerPtr && actor.IsSelected) ? trip : nullptr;
     }
     static bool ready(const TechnoClass& u) {
         return u.IsActive && u.Strength>0 && !u.IsInLimbo && !u.Transporter &&
             !u.IsCrashing && !u.IsSinking && !u.IsFalling && !u.Parachute && !u.IsUnderEMP();
+    }
+    static bool holdFlight(const FootClass& u) {
+        auto* trip=carrierTrip(u);
+        if (!trip || !ready(u)) return false;
+        auto& f=*trip->order;
+        // One owner of vertical movement. Native landing otherwise reserves
+        // the footprint a second time or diverts an airport-bound carrier.
+        return f.LineInterval>1 || (f.LineProbe==manual && !u.NavCom &&
+            u.Get_Mission()==MISSION_GUARD && u.MissionQueue==MISSION_NONE);
     }
     static void stop(FootClass& u) {
         u.Assign_Destination(nullptr,true);
@@ -741,9 +818,17 @@ struct Job {
         stop(u);
     }
     static bool clear(FootClass& u,BuildingClass& b,Cell target) {
+        // A ground carrier can enter its target cell before the driving
+        // track finishes. Exclude its own track just as native deploy does.
+        // Only Drive restores track bits on MARK_DOWN. Use the actual
+        // locomotor, since a unit's type can differ during a temporary swap.
+        IPersistPtr persist(u.Locomotion);
+        CLSID loco{};
+        const bool driving=persist && SUCCEEDED(persist->GetClassID(&loco)) && loco==CLSID_DriveLocomotion;
         u.Mark(MARK_UP);
-        const bool free=b.Class->Legal_Placement(target,b.House) &&
-            b.Can_Enter_Cell(&Map[target],FACING_NONE,-1,nullptr,false)==MOVE_OK;
+        if (driving) u.Locomotion->Mark_All_Occupation_Bits(MARK_UP);
+        const bool free=b.Can_Enter_Cell(&Map[target],FACING_NONE,-1,nullptr,false)==MOVE_OK;
+        if (driving) u.Locomotion->Mark_All_Occupation_Bits(MARK_DOWN);
         u.Mark(MARK_DOWN);
         return free;
     }
@@ -772,6 +857,11 @@ struct Job {
         if (auto* trip=controlled(actor); trip && sender==actor.House) {
             trip->order->LineProbe=manual;
             trip->order->LineInterval=1;
+            if (actor.Fetch_RTTI()==RTTI_AIRCRAFT) {
+                // A new move must not cross a cell on the previous route.
+                trip->previousFlight=actor.Get_Coord();
+                trip->seenFlight=true;
+            }
         }
     }
     static void remove(Trip& trip) {
@@ -829,7 +919,21 @@ struct Job {
     static void move(Trip& trip,BuildingClass& b,const YR_CorePolicyV1& p) {
         auto& f=*trip.order;
         auto& u=*trip.unit;
-        if (f.LineProbe==manual) return;
+        if (f.LineProbe==manual) {
+            // An aircraft core has no airport to return to. Hold at the
+            // player's move cell until another order or an explicit deploy.
+            if (u.Fetch_RTTI()==RTTI_AIRCRAFT && ready(u) && u.NavCom &&
+                u.Get_Mission()==MISSION_MOVE && u.NavCom->Fetch_RTTI()==RTTI_CELL) {
+                const auto now=u.Get_Coord();
+                const auto goal=u.NavCom->Center_Coord();
+                if (now.As_Cell()==goal.As_Cell() || (trip.seenFlight &&
+                    CrossedCell(trip.previousFlight.X,trip.previousFlight.Y,now.X,now.Y,goal.X,goal.Y)))
+                    stop(u);
+                trip.previousFlight=now;
+                trip.seenFlight=true;
+            }
+            return;
+        }
         if (f.LineProbe==travel && f.House==PlayerPtr && u.IsSelected && !u.IsInLimbo) {
             handOver(f,u);
             return;
@@ -940,7 +1044,9 @@ bool Fabricating(const FactoryClass& f) { return Job::making(f); }
 OrderState InspectOrder(const FactoryClass& f) { return Job::inspect(f); }
 bool NeedsPlacement(const FactoryClass& f) { return f.Get_Object() && Job::needsPlacement(f); }
 bool Blocked(const HouseClass& h,const TechnoTypeClass& t,const TechnoClass* producer) {
-    return t.Fetch_RTTI()==RTTI_BUILDINGTYPE && holds.contains(lane(h,static_cast<const BuildingTypeClass&>(t),producer));
+    if (t.Fetch_RTTI()!=RTTI_BUILDINGTYPE) return false;
+    Job::bindHolds(h);
+    return holds.contains(lane(h,static_cast<const BuildingTypeClass&>(t),producer));
 }
 bool AwaitingExit(const FactoryClass& f) { return Job::waiting(f); }
 void Producer(FactoryClass& f,const BuildingClass& b) {
@@ -991,20 +1097,15 @@ void Forget(const HouseClass& h) {
 void ResetRules() { ++rules; carriers.clear(); effects.clear(); notice={}; }
 void BindEffects(const YR_SidebarConfigV2& cfg,const BuildingTypeClass& type,YR_EntryExistsV1 has) {
     if (!cfg.read || !service()) return;
-    auto read=[&](const char* key,bool phobos) {
-        char text[2048]{};
-        // An empty map value cancels the entire inherited list.
-        const auto source=has && has(cfg.context,YR_INI_MAP,type.Name(),key) ? YR_INI_MAP : YR_INI_RULES;
-        if (!cfg.read(cfg.context,source,type.Name(),key,text,sizeof text)) return;
-        text[sizeof text-1]=0;
-        char* cursor=nullptr;
-        // Split the two per-building lists at rule binding. At launch the
-        // lookup is by producer product type, not by scanning global effects.
-        for (auto* id=strtok_s(text,", \t",&cursor);id;id=strtok_s(nullptr,", \t",&cursor))
-            if (_stricmp(id,"none") && strlen(id)<64) effects[&type].push_back({id,phobos});
-    };
-    read("Construction.Core.KAE",false);
-    read("Construction.Core.PAE",true);
+    const auto* api=Policies::Tail<YR_CoreDispatchV1>(YR_CORE_POLICY_SERVICE);
+    if (!api || !api->launch_effects) return;
+    std::vector<LaunchEffect> plan;
+    api->launch_effects(&cfg,has,type.Name(),&plan,[](void* context,const char* id,int32_t kind) {
+        if (id && *id && unsigned(kind)<=1 && strnlen_s(id,64)<64)
+            static_cast<std::vector<LaunchEffect>*>(context)->push_back({id,kind!=0});
+    });
+    if (plan.empty()) effects.erase(&type);
+    else effects.insert_or_assign(&type,std::move(plan));
 }
 std::uint64_t RuleRevision() { return rules; }
 void Clear() { flights.clear(); active.clear(); producers.clear(); holds.clear(); ResetRules(); }
@@ -1020,6 +1121,8 @@ void Removed(const TechnoClass& u) {
     auto it=flights.find(u.Fetch_ID());
     if (it!=flights.end() && it->second->unit==&u) Job::remove(*it->second);
 }
+bool Carrier(const TechnoClass& u) { return entering==&u || Job::carrierTrip(u)!=nullptr; }
+bool HoldFlight(const FootClass& u) { return Job::holdFlight(u); }
 bool CanDeploy(const TechnoClass& u) { return Job::controlled(u) && Job::ready(u); }
 bool Deploy(TechnoClass& u,HouseClass* sender) { return Job::deploy(u,sender); }
 void Commanded(TechnoClass& u,HouseClass* sender) { Job::interrupt(u,sender); }

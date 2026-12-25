@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_ui.h"
+#include "game/extensions/yrpp_b_commands.h"
 #include "game/spawn_playback.h"
 #include "keyboard.h"
 #endif
@@ -51,6 +52,7 @@
 #include "display/lighting_controls.h"
 #include "session.h"
 extern bool UserInputLocked;
+extern bool Isolated_Input_Playback();
 #include "display/game_dialog_viewport.h"
 #include "display/game_display.h"
 #include "game/battlefield_camera.h"
@@ -344,7 +346,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 		// Windows may route hover and wheel messages to an inactive window.
 		// Reject them before either the HUD, map or keyboard queue sees them.
 		if (message >= WM_MOUSEMOVE && message <= WM_MOUSEHWHEEL &&
-			(!GameInFocus || !WindowPresentation::DesktopCursor::Owns_Input(hwnd))) return 0;
+			(!GameInFocus || (!WindowPresentation::DesktopCursor::Owns_Input(hwnd) && !Isolated_Input_Playback()))) return 0;
 		if (WindowPresentation::Cancels_Game_Pointer(message, wParam)) {
 			if (GetCapture() == hwnd) ReleaseCapture();
 		}
@@ -397,6 +399,23 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 		hwnd == MainWindow && GameActive && !SpecialDialog && YR::Spawn::Replay::Playing()) {
 		YR::Spawn::Replay::navigation.EscapeDown(GameInFocus && GetFocus() == hwnd, lParam);
 		return 0;
+	}
+	if (hwnd == MainWindow && (message == WM_KEYDOWN || message == WM_KEYUP || message == WM_KILLFOCUS)) {
+		static bool capturedKeys[256]{};
+		if (message == WM_KILLFOCUS) {
+			GameExtensions::Battle::ReleaseKey(0);
+			memset(capturedKeys, 0, sizeof(capturedKeys));
+		} else if (wParam < 256) {
+			auto& captured = capturedKeys[wParam];
+			if (captured && (message == WM_KEYUP || (lParam & (1L << 30)))) {
+				if (message == WM_KEYUP) captured = false;
+				return 0;
+			}
+			if (message == WM_KEYDOWN && !(lParam & (1L << 30))) {
+				captured = !WS_Top_Window() && !Game::IsMoviePlaying() && GameExtensions::UIShortcut(unsigned(wParam));
+				if (captured) return 0;
+			}
+		}
 	}
 #endif
 	if (PacketTransport) {
@@ -903,7 +922,7 @@ void Create_Main_Window(HINSTANCE instance, int command_show, int width, int hei
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!MainWindow) return;
-	clientIcons.Apply(MainWindow, YR::Spawn::Enabled());
+	clientIcons.Apply(MainWindow, YR::Spawn::Enabled(),YR::Spawn::explicitIcon.c_str());
 	Game::hIMC = ImmAssociateContext(MainWindow, nullptr);
 #else
 	Game::hIMC = ImmGetContext(MainWindow);

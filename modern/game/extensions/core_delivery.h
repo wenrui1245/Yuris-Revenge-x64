@@ -4,6 +4,7 @@
 #include "production_gate.h"
 class BuildingClass;
 class FactoryClass;
+class FootClass;
 class HouseClass;
 class TechnoClass;
 class TechnoTypeClass;
@@ -32,6 +33,9 @@ std::uint64_t RuleRevision();
 bool Limited(HouseClass&,const TechnoTypeClass&);
 void Released(FactoryClass&);
 void Forget(const HouseClass&);
+// Only a live, paid carrier can be held by the delivery order.
+bool Carrier(const TechnoClass&);
+bool HoldFlight(const FootClass&);
 bool CanDeploy(const TechnoClass&);
 bool Deploy(TechnoClass&,HouseClass*);
 void Commanded(TechnoClass&,HouseClass*);

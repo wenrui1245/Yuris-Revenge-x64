@@ -54,6 +54,16 @@ class CatalogueTest(unittest.TestCase):
         self.assertEqual([r.name for r in rows if r.optional], ["Demo.refresh", "Demo.report"])
         self.assertEqual(len([r for r in rows if r.kind == "表成员" and r.services]), 4)
 
+    def test_inline_union_callbacks_keep_full_member_path(self):
+        rows = self.parse("""typedef struct Event {
+            union {
+                struct { int count; int (__cdecl *at)(int); } pick;
+                struct { int (__cdecl *at)(int, int); } group;
+            } data;
+        } Event;""")
+        self.assertEqual([r.name for r in rows if r.kind == "表成员"],
+                         ["Event.data.pick.at", "Event.data.group.at"])
+
     def test_nested_callback_is_a_parameter_not_a_second_service_member(self):
         rows = self.parse("""struct Policy {
             int (__cdecl *configure)(const char* name,
@@ -130,11 +140,26 @@ class RepositoryTest(unittest.TestCase):
                 self.assertEqual(self.services[label]["role"], "宿主发布" if owner == "H" else "宿主查询")
         self.assertTrue(seen)
 
+    def test_observation_lookup_borrows_only_the_shared_prefix(self):
+        catalog = self.services["yr.ae.observation ABI 1"]
+        self.assertEqual(catalog["role"], "宿主查询")
+        self.assertEqual(set(catalog["tables"]), {"YR_ObservationLayersV1", "YR_ObservationLayerSyncV1"})
+        self.assertEqual({s.split("#")[0].rsplit("/", 1)[-1] for s in catalog["sites"]},
+                         {"attach_runtime.inc", "rules_session.cpp"})
+        primary = self.services["phobos.attach_effect ABI 1"]["tables"]
+        self.assertIn("YR_AttachPlansV1", primary)
+        self.assertIn("YR_AttachSyncV1", primary)
+        self.assertNotIn("YR_ObservationLayersV1", primary)
+
     def test_host_services_and_named_callback_types(self):
         self.assertEqual(self.services["yr.techno.reader ABI 1"]["role"], "宿主发布")
         self.assertEqual(self.services["yr.simulation.v1 ABI 1"]["role"], "宿主发布")
         names = {r.name: r for r in self.rows}
         self.assertEqual(names["PhobosBannerV1.tick"].services, ["Phobos.Banner ABI 1"])
+        for method in ("read_foot", "read_relation", "read_cell"):
+            callback = names["YR_TechnoReaderV1." + method]
+            self.assertTrue(callback.optional)
+            self.assertEqual(callback.services, ["yr.techno.reader ABI 1"])
         self.assertTrue(names["PhobosPlacingAutoV1.decide"].optional)
         self.assertEqual(len([r for r in self.rows if r.name == "YR::Common::Space::Lookup"]), 2)
         self.assertIn("YR::Common::ScenarioState::Accepts", names)
@@ -153,6 +178,12 @@ class RepositoryTest(unittest.TestCase):
         for name, targets in refs.items():
             for key in targets:
                 self.assertIn(name, self.chapters[key]["symbols"])
+
+    def test_test_module_is_not_a_host_publication(self):
+        self.assertNotIn("test.modules ABI 1", self.services)
+        for service in self.services.values():
+            for site in service["sites"]:
+                self.assertNotRegex(site, r"^modern/game/yrpp_\w+_(?:peer|test)\.(?:cpp|inc)#")
 
     def test_declaration_and_service_links_resolve(self):
         locations = [f"{r.path}#L{r.line}" for r in self.rows]

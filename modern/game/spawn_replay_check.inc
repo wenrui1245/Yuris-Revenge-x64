@@ -6,6 +6,7 @@
 #include "game/spawn_playback.h"
 #include "game/spawn_replay_orders.h"
 #include "game/spawn_replay_reader.h"
+#include "game/yrpp_module_protocol.h"
 #include "saveload.h"
 
 static bool WriteCheckpointFixture()
@@ -291,7 +292,16 @@ static void SpawnReplayChecks()
         order.ID = 2;
         order.Frame = 0;
         order.IsExecuted = true;
-        for (int i = 0; i < 300; ++i) Replay::Accept(order);
+        for (int i = 0; i < 298; ++i) Replay::Accept(order);
+        order.Data.MegaMission = {};
+        order.Data.MegaMission.Mission = MISSION_GUARD;
+        order.Data.MegaMission.IsPlanningEvent = 6;
+        order.Data.MegaMission.Whom = {101, RTTI_UNIT};
+        order.Data.MegaMission.Follow = {104, RTTI_NONE};
+        Replay::Accept(order);
+        order.Data.MegaMission.Whom = {102, RTTI_UNIT};
+        order.Data.MegaMission.Follow.ID = 103;
+        Replay::Accept(order);
         Replay::EndFrame(0);
         if (Replay::Active()) {
             Replay::View();
@@ -330,11 +340,11 @@ static void SpawnReplayChecks()
     const unsigned flags = u32(stream, 8);
     const size_t selected = 12 + ((flags & 1) ? 8 : 0);
     const size_t first = selected + 4 + u32(stream, selected) * 4ull;
-    const size_t events = first + 20;
+    const size_t events = first + 8 + sizeof(Replay::NativeMarker);
     const size_t next = events + 300 * 111;
     Check(final && pos == stats && u32(stream, 0) == 0 && u32(stream, 4) == 300 &&
         (flags & ~1u) == (2 | 8 | 16 | 64) && u32(stream, first) == 0x12345678 && u32(stream, first + 4) == 4 &&
-        u32(stream, first + 8) == 8 && u32(stream, first + 12) == 0x02343658 &&
+        u32(stream, first + 8) == 24 && u32(stream, first + 12) == 0x04343658 &&
         NetworkProtocol::Matches_Build(u32(stream, first + 16)) &&
         stream.size() == next + 24 && stream[events] == EventClass::MEGAMISSION && stream[events + 1] == 0 &&
         stream[events + 2] == 2 && stream[events + 7] == char(0xcd) && stream[events + 30] == 0 &&
@@ -369,10 +379,14 @@ static void SpawnReplayChecks()
             Replay::Events().back().Type == EventClass::MEGAMISSION && Replay::FrameData().speed == 4 &&
             Replay::FrameData().crc == 0x12345678, "read recorded commands across block boundary");
         Replay::CompleteFrame();
+        // Stand in for a loaded extension in the module-free replay fixture.
+        GameExtensions::ModuleProtocol::playback = 123;
         Check(Replay::Playing() && Replay::PrepareFrame(1) && Replay::Events().empty() &&
-            Replay::FrameData().speed == -1, "advance playback without repeating commands");
+            Replay::FrameData().speed == -1 && GameExtensions::ModuleProtocol::playback == 123,
+            "preserve module binding through the last simulation tick");
         Replay::CompleteFrame();
-        Check(!Replay::Playing() && !GameActive, "stop at final recorded tick");
+        Check(!Replay::Playing() && !GameActive && !GameExtensions::ModuleProtocol::playback,
+            "release module binding after the last simulation tick");
         GameActive = active;
         Replay::ClosePlayback();
     }
@@ -382,6 +396,10 @@ static void SpawnReplayChecks()
     Check(Replay::Open(cfg.replayFileOut, meta, error) &&
         !Replay::CaptureCursor(cursor, error) && cursor.NextFrame() == -1 &&
         Replay::ReadFrame(0, decoded, error) && decoded.events.size() == 300 &&
+        decoded.events[298].Data.MegaMission.IsPlanningEvent == 6 &&
+        decoded.events[299].Data.MegaMission.IsPlanningEvent == 6 &&
+        decoded.events[298].Data.MegaMission.Follow.ID == 104 &&
+        decoded.events[299].Data.MegaMission.Follow.ID == 103 &&
         Replay::CaptureCursor(cursor, error) && cursor.NextFrame() == 1 &&
         Replay::Rewind(meta, error) && Replay::ResumeCursor(cursor, error) &&
         Replay::ReadFrame(1, decoded, error) && decoded.frame == 1 && decoded.events.empty() &&
@@ -402,6 +420,10 @@ static void SpawnReplayChecks()
         return rejected;
     };
     const size_t base = 1084 + launch.size() + map.size() + 5;
+    Check(damage(base + first + 28) && damage(base + first + 32),
+        "reject configuration markers for a replay with no module owners");
+    Check(damage(base + first + 20) && damage(base + first + 24),
+          "native replay rejects a wrong module manifest before dispatch");
     Check(damage(base + first + 8) && damage(base + first + 16),
         "native replay rejects a wrong extension size or simulation protocol");
     {

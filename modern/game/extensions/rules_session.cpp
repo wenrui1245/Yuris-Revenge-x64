@@ -2,18 +2,30 @@
 #include "always.h"
 #include "geometry.h"
 #include "rules_session.h"
+#include "../yrpp_module_protocol.h"
+#include "shield_break.h"
+#include "yrpp_a_guard.h"
+#include "yrpp_unit_override_access.h"
+#include "yrpp_b_native.h"
+#include "yrpp_a.h"
 #include "upgrade_work.h"
 #include "optional_policies.h"
 #include "heading.h"
 #include "phase3_rules.h"
 #include "rule_views.h"
+#include "placement_forms.h"
 #include "environment_runtime.h"
+#include "water_art.h"
 #include "settlement_api.h"
 #include "unit_policy.h"
+#include "yrpp_b2_plans.h"
+#include "yrpp_b3_plans.h"
+#include "control_policy.h"
 #include "unit_runtime.h"
 #include "sea_coverage.h"
 #include "weapon_runtime.h"
 #include "counter_runtime.h"
+#include "synced_rules.h"
 #include "power_enhancer.h"
 #include "directional_hit.h"
 #include "unit_spawn.h"
@@ -50,6 +62,7 @@
 #include "production_callbacks.h"
 #include "production_lines.h"
 #include "airport_exit.h"
+#include "../production_admission.h"
 #include "refund.h"
 #include "reactor_power.h"
 #include "production_gate.h"
@@ -69,10 +82,17 @@
 #include "cell.h"
 #include "_map.h"
 #include "mouse.h"
+#include "yrpp_b2_settled.inc"
 #include "shields.inc"
 #include <algorithm>
 
 namespace GameExtensions {
+namespace Modules {
+bool CounterReplayProvider() noexcept;
+bool SharedRulesConfirmed() noexcept;
+bool EffectProvider(uint64_t,uint64_t) noexcept;
+}
+void SeedScenarioObservations();
 namespace {
 uint64_t revision{};
 const YR_CounterPolicyV1* CounterApi() {
@@ -111,7 +131,12 @@ int32_t __cdecl findExtra(const char* id) {
     if (const int i=BuildingTypeClass::From_Name(id);i>=0) return i|(3<<28);
     return -1;
 }
+BuildRange::Coverage cursorArea,rangeWork;
+BuildRange::DisplayLayer displayLayer;
 void resetRange() {
+    cursorArea={};
+    rangeWork={};
+    displayLayer={};
     Core::ResetRules();
     extraUnits.clear();
     extraTypes.clear();
@@ -186,10 +211,125 @@ int32_t __cdecl HasEntry(void* context, uint32_t source, const char* section, co
     ini->Reset();
     return present;
 }
+// Only providers with an explicit simulation declaration participate.
+// The ordinary offline services, including their UI input, stay unbound.
+uint64_t counterRevision{};
+struct SharedEffects {
+    uint64_t revision{};
+    bool behavior{}, attributes{}, pending{};
+    bool current() const noexcept {
+        return revision && revision==GameModule().ServiceRevision();
+    }
+} sharedEffects;
+const YR_SyncedRulesV1* synced{};
+const YR_SyncedRulesV1* SharedProvider() {
+    const auto* api=Lookup<YR_SyncedRulesV1>(YR_SYNCED_RULES_SERVICE,1);
+    const auto* base=Lookup<YR_CounterReplayV1>(YR_COUNTER_REPLAY_SERVICE,1);
+    if (!api || !base || api->reserved || !api->configure || api->provider!=base->provider ||
+        api->configuration!=base->configuration || api->counters!=base->policy) return nullptr;
+    const auto* obs=Lookup<YR_ObservationPolicyV1>(YR_OBSERVATION_POLICY_SERVICE,1);
+    const auto* units=Lookup<YR_UnitPolicyV1>(YR_UNIT_POLICY_SERVICE,1);
+    if (!obs || api->observation!=obs || !obs->extra || !obs->burst || !obs->filter ||
+        !obs->index || !obs->rule || !obs->source || !obs->advance ||
+        !units || api->units!=units || !units->traits || !units->lift) return nullptr;
+    return api;
+}
+namespace CP = ModuleProtocol;
+struct CounterView {
+    const YR_SidebarConfigV2& original;
+    bool effects=false;
+    YR_SidebarConfigV2 view{"",this,Read,nullptr};
+    static bool Shared(uint32_t source) { return source==YR_INI_RULES || source==YR_INI_MAP; }
+    static int32_t __cdecl Read(void* raw,uint32_t src,const char* sec,const char* key,char* out,uint32_t cap) {
+        auto& cfg=static_cast<CounterView*>(raw)->original;
+        if ((!Shared(src) && !(synced && src==YR_INI_ART)) || !cfg.read) { if (out && cap) out[0]=0; return 0; }
+        const int32_t n=cfg.read(cfg.context,src,sec,key,out,cap);
+        CP::Mix(1); CP::Mix(src); CP::Text(sec); CP::Text(key); CP::Mix(uint32_t(n));
+        // Hash only the returned prefix, never a buffer tail or a pointer.
+        if (n>0 && out) for (uint32_t i=0;i<cap && i<uint32_t(n);++i) CP::Mix(uint8_t(out[i]));
+        return n;
+    }
+    static int32_t __cdecl Has(void* raw,uint32_t src,const char* sec,const char* key) {
+        if (!Shared(src)) return 0;
+        const int32_t result=HasEntry(static_cast<CounterView*>(raw)->original.context,src,sec,key);
+        CP::Mix(2); CP::Mix(src); CP::Text(sec); CP::Text(key); CP::Mix(result);
+        return result;
+    }
+    static void __cdecl Keys(void* raw,uint32_t src,const char* sec,YR_EntryVisitV1 visit,void* user) {
+        if (!Shared(src) || !visit) return;
+        // Restrict the shared registry to explicit opt-ins. Old names can
+        // refer to unrelated rules in the two private catalogues.
+        if (static_cast<CounterView*>(raw)->effects && sec &&
+            (!_stricmp(sec,"AttachEffectTypes") || !_stricmp(sec,"ObservationTypes") ||
+             !_stricmp(sec,"TelescopeObservationTypes") || !_stricmp(sec,"SharedDamageTypes"))) return;
+        struct Call { YR_EntryVisitV1 visit; void* user; } callback{visit,user};
+        CP::Mix(3); CP::Mix(src); CP::Text(sec);
+        VisitSection<true>(static_cast<CounterView*>(raw)->original.context,src,sec,
+            +[](void* p,const char* key) {
+                auto& c=*static_cast<Call*>(p);
+                CP::Text(key);
+                c.visit(c.user,key);
+            },&callback);
+        CP::Mix(257);
+    }
+};
+bool BeginCounterReplay(const YR_SidebarConfigV2& cfg,bool network=false) {
+    if (!Modules::NetworkState() || Session.Play || Session.Record || !cfg.read) return false;
+    const auto* policy=CounterApi();
+    const auto* provider=SharedProvider();
+    if (!policy || (network && !provider) || !Modules::CounterReplayProvider()) return false;
+    synced=provider;
+    if (synced) CP::Mix(0x53520101u);
+    CounterView reader{cfg};
+    policy->begin(&reader.view,CounterView::Has,CounterView::Keys);
+    counterRevision=GameModule().ServiceRevision();
+    return true;
+}
+void CounterSection(const YR_SidebarConfigV2& cfg,const char* name) {
+    if (!counterRevision || counterRevision!=GameModule().ServiceRevision()) return;
+    const auto* api=CounterApi();
+    if (!api) return;
+    CounterView reader{cfg};
+    CP::Text(name);
+    api->section(&reader.view,name,CounterView::Has,CounterView::Keys);
+}
+uint32_t CounterReplayMask() {
+    // The extended provider consumes synchronized commands only. No local input
+    // is admitted to the simulation, including when playing a recorded match.
+    const uint32_t choices=synced ? ((1u<<YR_CT_TICK)|(1u<<YR_CT_PANEL)|(1u<<YR_CT_PICK)|
+        (1u<<YR_CT_MONEY)|(1u<<YR_CT_CAPTURE)|(1u<<YR_CT_LOSS)|(1u<<YR_CT_PRODUCED)|
+        (1u<<YR_CT_SUPER_CHECK)|(1u<<YR_CT_SUPER)|(1u<<YR_CT_BALANCE)|(1u<<YR_CT_SPY)) : 0;
+    return choices|(1u<<YR_CT_CAN_FIRE)|(1u<<YR_CT_SHOT)|(1u<<YR_CT_RELOAD)|
+        (1u<<YR_CT_HIT)|(1u<<YR_CT_CHARGE)|(1u<<YR_CT_RECOVER)|
+        (1u<<YR_CT_DAMAGE)|(1u<<YR_CT_HEAL)|(1u<<YR_CT_REBATE)|
+        (1u<<YR_CT_ACTION)|(1u<<YR_CT_KILL)|(1u<<YR_CT_QUOTE);
+}
 bool Offline() {
     // Separate services without replay/network manifests remain offline-only.
     return !Session.Play && !Session.Record && !YR::Spawn::Replay::Playing() &&
         (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH);
+}
+
+// Bind local hotkeys once on scenario start or restore. Keep the player
+// reader out of coordinated configuration and discard all gameplay filters.
+void BindPlayerInput(const YR_SidebarConfigV2& config) {
+    if (!PlayerPtr || !config.read || YR::Spawn::Replay::Playing()) return;
+    const auto* hud=Policies::Tail<PhobosHudRulesV1>("Phobos.HUD");
+    if (!hud || !hud->input_options) return;
+    const auto* source=&config;
+    YR_SidebarConfigV2 local{};
+    local.context=&source;
+    local.read=[](void* context,uint32_t layer,const char* section,const char* key,
+                  char* buffer,uint32_t size) -> int32_t {
+        if (!buffer || !size) return 0;
+        *buffer=0;
+        if (!context || layer!=YR_INI_PLAYER || !section || !key) return 0;
+        const auto* view=*static_cast<const YR_SidebarConfigV2* const*>(context);
+        return view->read(view->context,layer,section,key,buffer,size);
+    };
+    PH_InputFiltersV1 ignored{};
+    ReadOnlyScope guard;
+    hud->input_options(&local,"Phobos",&ignored.base,sizeof(ignored));
 }
 
 // V1 reads MAP then RULES on zero length. The legacy engineer parser treats
@@ -206,9 +346,37 @@ int32_t __cdecl ReadEngineer(void* raw, uint32_t source, const char* section, co
 }
 }
 
+int RuleTypeKey(const TechnoTypeClass& type) { return extraKey(type); }
+int RuleTypeKey(const char* name) { return findExtra(name); }
+int32_t __cdecl ConfigEntryExists(void* context,uint32_t source,const char* section,const char* key) {
+    return HasEntry(context,source,section,key);
+}
 const YR_IniKeysV1* IniKeys() noexcept {
     static const YR_IniKeysV1 api{sizeof(api),VisitSection<true>};
     return &api;
+}
+bool OfflineSession() noexcept { return Offline(); }
+bool CounterReplayActive() noexcept {
+    return counterRevision && counterRevision==GameModule().ServiceRevision() &&
+        Modules::Coordinated();
+}
+bool SyncedRulesActive() noexcept { return synced && CounterReplayActive(); }
+bool ObservationRulesActive() noexcept {
+    return RulesActive() || (sharedEffects.behavior && sharedEffects.current() && Modules::SharedRulesConfirmed());
+}
+bool AttachRulesActive() noexcept {
+    return RulesActive() || (sharedEffects.attributes && sharedEffects.current() && Modules::SharedRulesConfirmed());
+}
+bool PendingSharedEffects() noexcept { return sharedEffects.pending; }
+void StartSharedEffects(bool restored) noexcept {
+    if (restored) { sharedEffects.pending=false; return; }
+    if (!sharedEffects.pending || !sharedEffects.current() || !Modules::SharedRulesConfirmed()) return;
+    sharedEffects.pending=false;
+    SeedScenarioObservations();
+}
+bool LiftRulesActive() noexcept {
+    return RulesActive() || (synced && counterRevision==GameModule().ServiceRevision() &&
+        Modules::SharedRulesConfirmed());
 }
 bool RulesActive() noexcept {
     return revision && revision == GameModule().ServiceRevision() && Offline();
@@ -220,22 +388,106 @@ static const YR_AttachEffectV1* AttachAPI() {
     const auto* api=Lookup<YR_AttachEffectV1>(YR_ATTACH_EFFECT_SERVICE,1);
     return api && api->reset && api->begin && api->bind && api->rule && api->binding && api->enabled ? api : nullptr;
 }
+static const YR_AttachEffectV1* ObservationCatalog() {
+    const auto* table=Policies::Tail<YR_ObservationLayersV1>(YR_OBSERVATION_LAYERS_SERVICE);
+    const auto* a=table ? &table->base : nullptr;
+    return a && a->reset && a->begin && a->bind && a->enabled && a->rule && a->binding ? a : nullptr;
+}
+static bool BeginSharedRules(const YR_SidebarConfigV2& cfg,bool network=false) {
+    const bool counters=BeginCounterReplay(cfg,network);
+    if (!Modules::NetworkState() || Session.Play || Session.Record || !cfg.read) return counters;
+    // The two catalogues may be supplied independently. Match each table to
+    // its own declared simulation module. Do not rely on DLL load order.
+    const auto* full=Policies::Tail<YR_AttachSyncV1>(YR_ATTACH_EFFECT_SERVICE);
+    const auto* companion=Policies::Tail<YR_ObservationLayerSyncV1>(YR_OBSERVATION_LAYERS_SERVICE);
+    const auto* a=full && Modules::EffectProvider(full->provider,full->configuration) ? AttachAPI() : nullptr;
+    const auto* k=companion && synced && companion->provider==synced->provider &&
+        companion->configuration==synced->configuration && Modules::EffectProvider(companion->provider,
+            companion->configuration) ? ObservationCatalog() : nullptr;
+    if (!a && !k) return counters;
+    CounterView reader{cfg,true};
+    CP::Mix(0x41450001u);
+    CP::Mix((a ? 1u : 0u) | (k ? 2u : 0u));
+    if (a) {
+        CP::Mix(full->provider); CP::Mix(full->configuration);
+        a->begin(&reader.view,CounterView::Has,CounterView::Keys);
+        sharedEffects.attributes=a->enabled()!=0;
+    }
+    if (k) {
+        CP::Mix(companion->provider); CP::Mix(companion->configuration);
+        k->begin(&reader.view,CounterView::Has,CounterView::Keys);
+        sharedEffects.behavior=k->enabled()!=0;
+    }
+    CP::Mix(sharedEffects.attributes); CP::Mix(sharedEffects.behavior);
+    if (sharedEffects.attributes || sharedEffects.behavior) {
+        sharedEffects.revision=GameModule().ServiceRevision();
+        // New-map objects precede rule binding. Seed once at Ready, after
+        // agreement, in the same phase for recording, peers and playback.
+        sharedEffects.pending=true;
+    }
+    return counters || sharedEffects.pending;
+}
+static void BindSharedEffects(const YR_SidebarConfigV2& cfg,const char* id,unsigned kind) {
+    if (!id || !sharedEffects.current()) return;
+    CounterView reader{cfg,true};
+    CP::Mix(kind); CP::Text(id);
+    const auto* full=sharedEffects.attributes ? AttachAPI() : nullptr;
+    if (full) full->bind(&reader.view,CounterView::Has,id,kind);
+    if (sharedEffects.behavior && (!full || !full->binding(id,kind))) {
+        if (const auto* k=ObservationCatalog()) k->bind(&reader.view,CounterView::Has,id,kind);
+    }
+}
+static void BindEffects(const YR_SidebarConfigV2& config,const char* id,unsigned kind) {
+    const auto* full=AttachAPI();
+    if (full && full->enabled()) full->bind(&config,HasEntry,id,kind);
+    // Older providers may support only the original registry.
+    if (const auto* a=ObservationCatalog(); a && a->enabled() &&
+        (!full || !full->enabled() || !full->binding(id,kind))) a->bind(&config,HasEntry,id,kind);
+}
 static const YR_InterceptorV1* Interceptors() {
     auto* a=Lookup<YR_InterceptorV1>(YR_INTERCEPTOR_SERVICE,1);
     return a && a->reset && a->configure && a->weapon ? a : nullptr;
 }
 static bool HaveTypeRules() {
-    if (Phase3Rules::Available()) return true;
+    if (Modules::NeedsTypes() || Phase3Rules::Available()) return true;
     if (Interceptors()) return true;
-    if (AttachAPI() || Shield::Api()) return true;
+    // Standalone providers share the scenario pass. BeginRules gates the
+    // pass before binding any offline service, including launcher recording.
+    if (const auto* p=B3::UnitOverride(true); p && (p->bind || p->decide)) return true;
+    if (const auto* p=Policies::Tail<YR_UnitPlansV1>(YR_UNIT_POLICY_SERVICE);
+        p && p->semantics==1 && (p->bind || p->decide)) return true;
+    if (const auto* p=Policies::Tail<YR_WeaponPlansV1>(YR_WEAPON_POLICY_SERVICE);
+        p && p->semantics==1 && p->choose) return true;
+    if (const auto* p=Policies::Tail<YR_AirportPlansV1>(PH_AIRPORT_EXIT_SERVICE);
+        p && p->base.base.semantics==1 && p->base.base.configure && p->proxy) return true;
+    if (const auto* p=Lookup<YR_EnvironmentV1>(YR_ENVIRONMENT_SERVICE,1);
+        p && p->begin && p->bind && p->mix && p->trace) return true;
+    if (AttachAPI() || ObservationCatalog() || Shield::Api()) return true;
     return CounterApi() || TechnoPolicy::Available() || (Providers() && Adjacency()) || Gate() || Crew() || Engineer() || Speed() || Recruitment() ||
         QueuePolicy() || Refunds() || Income() || Reactor() || DispatchService() || Sites();
 }
-bool HaveRulesServices() {
-    return HaveTypeRules() || Actions() || Lookup<YR_SettlementEventsV1>(YR_SETTLEMENT_SERVICE,1);
+static bool HaveControl() {
+    const auto* policy=Lookup<YR_ControlPolicyV1>(YR_CONTROL_POLICY_SERVICE,1);
+    return policy && policy->decide;
 }
-bool HaveSuperActions() { return RulesActive() && (Phase3Rules::HasDelivery() || Phase3Rules::HasLimboKill() || CounterApi() || (Actions() && Actions()->action)); }
+bool HaveRulesServices() {
+    return HaveControl() || Modules::Registered() || HaveTypeRules() || Actions() || Lookup<YR_SettlementEventsV1>(YR_SETTLEMENT_SERVICE,1);
+}
+bool HaveSuperActions() {
+    if (counterRevision) return synced && counterRevision==GameModule().ServiceRevision();
+    if (!RulesActive()) return false;
+    const auto* plans=Policies::Tail<YR_SuperPlansV1>(YR_SUPER_RULES_SERVICE);
+    return (plans && plans->base.semantics==1 && (plans->tab || plans->weeds)) ||
+        Phase3Rules::HasDelivery() || Phase3Rules::HasLimboKill() || CounterApi() || (Actions() && Actions()->action);
+}
 void ConfigureSuperAction(const YR_SidebarConfigV2& config,const SuperWeaponTypeClass& type) {
+    if (counterRevision) {
+        if (synced && counterRevision==GameModule().ServiceRevision()) {
+            Counters::Bind(type.Name(),type.HeapID,false);
+            CounterSection(config,type.Name());
+        }
+        return;
+    }
     Phase3Rules::Super(config,HasEntry,type);
     if (type.Type==SUPER_SPY_PLANE || type.Type==SUPER_PARA_DROP || type.Type==SUPER_AMER_PARA_DROP) {
         YR_AirRouteV1 route{};
@@ -244,6 +496,7 @@ void ConfigureSuperAction(const YR_SidebarConfigV2& config,const SuperWeaponType
     Environment::Bind(config,HasEntry,type.Name());
     if (const auto* c=CounterApi()) {
         Counters::Bind(type.Name(),type.HeapID,false);
+        Counters::BindSuperLinks(config,type.Name(),type.HeapID);
         c->section(&config,type.Name(),HasEntry,VisitSection<true>);
         Counters::mask=c->events();
     }
@@ -254,6 +507,9 @@ bool IsSaveAction(const SuperWeaponTypeClass& type) {
     return !saveActions.empty() && RulesActive() && saveActions.contains(&type);
 }
 bool BeginRules(const YR_SidebarConfigV2& config) {
+    sharedEffects={};
+    synced=nullptr;
+    counterRevision=0;
     UpgradeWork::Clear();
     RuleViews::Clear();
     Phase3Rules::Clear();
@@ -268,6 +524,8 @@ bool BeginRules(const YR_SidebarConfigV2& config) {
     Placing::Clear();
     resetRange();
     Lines::Clear();
+    AirportExit::Clear();
+    ProductionAdmission::ResetPlanning();
     TechnoPolicy::Clear();
     revision = 0;
     aliases = false;
@@ -275,14 +533,26 @@ bool BeginRules(const YR_SidebarConfigV2& config) {
     if (auto* recruit = Recruitment(); recruit && recruit->reset) recruit->reset(recruit->state);
     const bool policy = TechnoPolicy::Begin();
     if (policy) MapRules::Configure(ConfigView::Map(config.context));
-    if (!Offline()) return policy;
+    // Share the existing type pass without enabling legacy offline services.
+    const bool coordinated=Modules::NetworkState() && Modules::NeedsTypes() && !Session.Play && !Session.Record;
+    if (!Offline()) {
+        if (YR::Spawn::Replay::Playing()) {
+            if (BeginSharedRules(config,YR::Spawn::Replay::PlayingNetwork())) return true;
+        } else if (Session.Type==GAME_IPX) {
+            if (coordinated) BindPlayerInput(config);
+            if (BeginSharedRules(config,true)) return true;
+        }
+        return policy || (coordinated && (Session.Type==GAME_IPX || YR::Spawn::Replay::Playing()));
+    }
     // Launcher recording has its own switch. Decide before the first order,
     // even though its writer only opens later in scenario initialization.
-    if (const auto* cfg = YR::Spawn::Current(); cfg && cfg->recordReplay && cfg->mode != YR::Spawn::Mode::Load)
-        return policy;
+    if (const auto* cfg = YR::Spawn::Current(); cfg && cfg->recordReplay && cfg->mode != YR::Spawn::Mode::Load) {
+        if (coordinated) BindPlayerInput(config);
+        return BeginSharedRules(config) || policy || coordinated;
+    }
     if (!HaveTypeRules()) {
         // Event-only providers need the session guard, not a type registry pass.
-        if (Actions() || Lookup<YR_SettlementEventsV1>(YR_SETTLEMENT_SERVICE,1))
+        if (HaveControl() || Modules::Registered() || Actions() || Lookup<YR_SettlementEventsV1>(YR_SETTLEMENT_SERVICE,1))
             revision = GameModule().ServiceRevision();
         return policy;
     }
@@ -315,27 +585,46 @@ bool BeginRules(const YR_SidebarConfigV2& config) {
     if (auto* gate = Gate(); gate && gate->reset) gate->reset(gate->state);
     revision = GameModule().ServiceRevision();
     if (const auto* effects=AttachAPI()) effects->begin(&config,HasEntry,VisitSection<true>);
+    if (const auto* effects=ObservationCatalog()) effects->begin(&config,HasEntry,VisitSection<true>);
     if (auto* a=Interceptors()) a->reset();
     if (const auto* counters=CounterApi()) counters->begin(&config,HasEntry,VisitSection<true>);
     Environment::Begin(config,HasEntry,VisitSection<true>);
+    // Initialize the armor request set before RuleViews registers InheritArmor.From.
     Shield::Begin(config,Entries);
     Phase3Rules::Begin(config,HasEntry);
     RuleViews::Begin(config,Entries);
     if (const auto* api=Directional::Service()) api->begin(&config);
+    ProductionAdmission::ConfigurePlanning(RuleINI,ConfigView::Map(config.context));
     Placing::Configure(ConfigView::Map(config.context));
     return true;
 }
 void ConfigureRuleType(const YR_SidebarConfigV2& config, const TechnoTypeClass& type) {
     if (revision && type.Fetch_RTTI()==RTTI_BUILDINGTYPE) {
+        ProductionAdmission::AddSuper(static_cast<const BuildingTypeClass&>(type));
         UpgradeWork::Configure(config,HasEntry,static_cast<const BuildingTypeClass&>(type));
         Core::BindEffects(config,static_cast<const BuildingTypeClass&>(type),HasEntry);
     }
     Phase3Rules::Type(config,HasEntry,type);
     RuleViews::BindType(config,type);
+    // Physical plant discounts must work with Phobos alone.
+    if (type.Fetch_RTTI()==RTTI_BUILDINGTYPE)
+        Counters::BindFactoryPlant(static_cast<const BuildingTypeClass&>(type),config);
     TechnoPolicy::Configure(config,type);
-    if (!revision) return;
+    if (!revision) {
+        if (counterRevision) CounterSection(config,type.Name());
+        BindSharedEffects(config,type.Name(),YR_AE_UNIT);
+        if (synced && counterRevision==GameModule().ServiceRevision()) {
+            CounterView reader{config};
+            synced->configure(&reader.view,type.Name(),CounterView::Has,CounterView::Keys);
+            Units::BindSharedLift(type,reader.view);
+        }
+        if (Modules::NetworkState() && Modules::NeedsTypes() && !Session.Play && !Session.Record &&
+            (Session.Type==GAME_IPX || YR::Spawn::Replay::Playing() || Offline()))
+            TechnoRefs::BindType(config,type);
+        return;
+    }
     TechnoRefs::BindType(config,type);
-    if (const auto* effects=AttachAPI(); effects && effects->enabled()) effects->bind(&config,HasEntry,type.Name(),YR_AE_UNIT);
+    BindEffects(config,type.Name(),YR_AE_UNIT);
     if (auto* a=Interceptors()) a->configure(&config,type.Name(),HasEntry);
     if (siteEnabled && type.Fetch_RTTI()==RTTI_BUILDINGTYPE)
         Sites()->configure(&config,HasEntry,FindBuilding,0,type.Fetch_Heap_ID(),type.Name());
@@ -356,8 +645,9 @@ void ConfigureRuleType(const YR_SidebarConfigV2& config, const TechnoTypeClass& 
             else trackFeet=true;
         }
     }
-    if (auto* d = DispatchService(); d && d->add_type) {
+    if (type.Fetch_RTTI()==RTTI_BUILDINGTYPE || type.Fetch_RTTI()==RTTI_AIRCRAFTTYPE || type.Fetch_RTTI()==RTTI_UNITTYPE)
         AirportExit::Configure(config,type,HasEntry);
+    if (auto* d = DispatchService(); d && d->add_type) {
         const auto kind = type.Fetch_RTTI();
         d->add_type(d->state,&config,type.Name(),
             kind == RTTI_BUILDINGTYPE ? 1 : (kind == RTTI_UNITTYPE || kind == RTTI_AIRCRAFTTYPE ? 2 : 0),HasEntry);
@@ -384,8 +674,8 @@ void ConfigureRuleType(const YR_SidebarConfigV2& config, const TechnoTypeClass& 
         if (const auto* api=Directional::Service()) api->vehicle(&config,type.Name());
     if (type.Fetch_RTTI()==RTTI_BUILDINGTYPE)
         if (const auto* e=Lookup<YR_PowerEnhancerV1>(YR_POWER_ENHANCER_SERVICE,1);e && e->configure)
-            e->configure(&config,FindBuilding,type.Fetch_Heap_ID(),type.Name());
-    if (type.Fetch_RTTI()==RTTI_BUILDINGTYPE) Environment::BindFoundation(config,HasEntry,type.Name());
+            e->configure(&config,RuleViews::UnitGrid() ? RuleViews::GridType : FindBuilding,type.Fetch_Heap_ID(),type.Name());
+    if (type.Fetch_RTTI()==RTTI_BUILDINGTYPE) Environment::BindFoundation(config,HasEntry,static_cast<const BuildingTypeClass&>(type));
     Environment::Bind(config,HasEntry,type.Name(),true);
     Shield::Bind(config,type);
     if (const auto* c=CounterApi()) {
@@ -406,12 +696,17 @@ void ConfigureRuleType(const YR_SidebarConfigV2& config, const TechnoTypeClass& 
 void FinalizeRules(const YR_SidebarConfigV2& config) {
     UpgradeWork::Finalize();
     const auto* weapon = revision ? Lookup<YR_WeaponPolicyV1>(YR_WEAPON_POLICY_SERVICE,1) : nullptr;
-    const auto* counters=revision ? CounterApi() : nullptr;
+    const auto* counters=(revision || counterRevision) ? CounterApi() : nullptr;
     const auto* unit=revision ? Units::Policy() : nullptr;
     const auto warhead=+[](const YR_SidebarConfigV2* view,const char* name) {
+        if (counterRevision || sharedEffects.revision) {
+            CounterSection(*view,name);
+            BindSharedEffects(*view,name,YR_AE_WARHEAD);
+            return;
+        }
         RuleViews::BindImpact(*view,name);
         Shield::Warhead(*view,name);
-        if (const auto* effects=AttachAPI(); effects && effects->enabled()) effects->bind(view,HasEntry,name,YR_AE_WARHEAD);
+        BindEffects(*view,name,YR_AE_WARHEAD);
         if (const auto* api=Directional::Service()) api->warhead(view,name);
         if (const auto* api=Units::Policy();api && api->warhead) api->warhead(view,name);
         Environment::Bind(*view,HasEntry,name);
@@ -419,10 +714,16 @@ void FinalizeRules(const YR_SidebarConfigV2& config) {
         if (const auto* api=CounterApi()) api->section(view,name,HasEntry,VisitSection<true>);
     };
     const auto bind=+[](const YR_SidebarConfigV2* view,const char* name,int32_t range,int32_t index) {
+        if (counterRevision || sharedEffects.revision) {
+            CounterSection(*view,name);
+            BindSharedEffects(*view,name,YR_AE_WEAPON);
+            if (synced) BindExtraWeapon(name,index);
+            return;
+        }
         Sea::Weapon(*view,name,index);
         Phase3Rules::Weapon(*view,HasEntry,name,index);
         RuleViews::BindWeapon(*view,name,index);
-        if (const auto* effects=AttachAPI(); effects && effects->enabled()) effects->bind(view,HasEntry,name,YR_AE_WEAPON);
+        BindEffects(*view,name,YR_AE_WEAPON);
         Environment::Bind(*view,HasEntry,name);
         if (const auto* api=Units::Policy(); api && api->weapon) api->weapon(view,name,range);
         const bool indexWeapon=WeaponPolicy::Service() || CounterApi();
@@ -430,27 +731,42 @@ void FinalizeRules(const YR_SidebarConfigV2& config) {
         if (const auto* api=CounterApi()) api->section(view,name,HasEntry,VisitSection<true>);
     };
     const auto* effects=revision ? AttachAPI() : nullptr;
-    const bool attachEnabled=effects && effects->enabled();
+    const auto* neutral=revision ? ObservationCatalog() : nullptr;
+    const bool attachEnabled=sharedEffects.current() || (effects && effects->enabled()) || (neutral && neutral->enabled());
     TechnoPolicy::ConfigureWarheads(config,unit || weapon || counters || attachEnabled || Shield::enabled || RuleViews::HaveImpacts() || (revision && Directional::Service()) ? warhead : nullptr);
     TechnoPolicy::ConfigureWeapons(config,unit || weapon || counters || attachEnabled || RuleViews::HaveWeapons() || Phase3Rules::HasBeam() ? bind : nullptr);
-    if (counters) Counters::mask=counters->events();
+    if (counters) {
+        Counters::mask=counters->events();
+        if (counterRevision) {
+            Counters::mask &= CounterReplayMask();
+            ModuleProtocol::Mix(Counters::mask);
+        }
+    }
     TechnoPolicy::Finalize();
     if (!revision) return;
     auto* api = Recruitment();
     aliases = api && api->add && api->finalize && api->same && api->finalize(api->state);
+    RuleViews::FinalizeForms();
+    RuleViews::PrepareGrid();
+    WaterArt::Prepare();
     Lines::Ready();
 }
 bool RecruitAliases(const HouseClass* house) {
-    return aliases && RulesActive() && house && !house->Is_Human_Player();
+    return ((aliases && RulesActive()) || Battle::Enabled(YR_B_RECRUIT_MATCH)) &&
+        house && !house->Is_Human_Player();
 }
 bool SameRecruit(const TechnoTypeClass* a, const TechnoTypeClass* b) {
-    if (!aliases || !a || !b || a == b || !RulesActive()) return false;
+    if (!a || !b || a == b) return false;
     const auto kind = Category(*a);
     if (kind >= YR_RECRUIT_KINDS || kind != Category(*b)) return false;
-    const auto* api = Recruitment();
-    return api && api->same && api->same(api->state,kind,a->Fetch_Heap_ID(),b->Fetch_Heap_ID());
+    const auto* api = aliases && RulesActive() ? Recruitment() : nullptr;
+    const bool same=api && api->same && api->same(api->state,kind,a->Fetch_Heap_ID(),b->Fetch_Heap_ID());
+    return Battle::RecruitMatch(a,b,same);
 }
 void EndRules() {
+    sharedEffects={};
+    synced=nullptr;
+    counterRevision=0;
     Units::ClearHubTimers();
     RuleViews::Clear();
     Phase3Rules::Clear();
@@ -468,12 +784,15 @@ void EndRules() {
     Placing::Clear();
     resetRange();
     Lines::Clear();
+    AirportExit::Clear();
+    ProductionAdmission::ResetPlanning();
     TechnoPolicy::Clear();
     if (auto* d = DispatchService(); d && d->configure) d->configure(d->state,nullptr,nullptr,0);
     queueBuildings = false;
     revision = 0;
     TechnoRefs::ClearTypes();
     if (auto* effects=AttachAPI()) effects->reset();
+    if (auto* effects=ObservationCatalog()) effects->reset();
     if (auto* a=Interceptors()) a->reset();
     aliases = false;
     if (auto* recruit = Recruitment(); recruit && recruit->reset) recruit->reset(recruit->state);
@@ -496,6 +815,7 @@ void ActiveBuildingChanged(HouseClass& owner, int index) {
 }
 bool KeepEmptyRule(const char* key) {
     if (Phase3Rules::KeepEmptyLimboKill(key)) return true;
+    if (key && CounterApi() && (!_stricmp(key,"Super.ResetRecharge") || !_stricmp(key,"Super.SetReady"))) return true;
     if (key && (!_stricmp(key,"EngineerCaptureLevel") || !_stricmp(key,"EngineerDamage") ||
         !_stricmp(key,"EngineerDetected.EVA")) && Engineer()) return true;
     if (auto* s=Sites(); s && s->keep_empty && s->keep_empty(key)) return true;
@@ -591,15 +911,17 @@ bool Prompt(FactoryClass* f,int id) {
 }
 
 namespace BuildRange {
-bool TrackUnits() { return trackFeet; }
+bool TrackUnits() { return trackFeet || RuleViews::SpatialGrid(); }
 bool TrackBuildings() { return trackBuildings; }
 void Register(TechnoClass& unit) {
+    RuleViews::GridRegister(unit);
     if (extraTypes.empty() || !RulesActive()) return;
     const auto it=extraTypes.find(unit.Techno_Type_Class());
     if (it!=extraTypes.end()) extraUnits.insert_or_assign(&unit,it->second);
-    else Remove(unit);
+    else if (!extraUnits.empty()) extraUnits.erase(&unit);
 }
 void Remove(TechnoClass& unit) {
+    RuleViews::GridRemove(unit);
     if (!extraUnits.empty()) extraUnits.erase(&unit);
 }
 unsigned Policy(const HouseClass* owner,const BuildingTypeClass* target) {
@@ -611,14 +933,16 @@ bool Unlimited(const HouseClass* owner,const BuildingTypeClass* target) {
 }
 // Use the map's occupied cells, so capture, custom foundations and removals are
 // observed immediately. Clamp before adding one even for INT_MAX Adjacent.
+template<bool projecting=false>
 static bool Nearby(const HouseClass& owner,const BuildingTypeClass& target,int x,int y,
-                   bool providerRadius,bool veto) {
+                   bool providerRadius,bool veto,Coverage* area=nullptr) {
     const auto* extras=useExtras ? Extras() : nullptr;
     const int overrideRadius=veto && extras ? extras->distance(target.HeapID) : 0;
     const int normal=providerRadius ? maxAdjacent : (std::max)(-1,target.Adjacent);
     const int limit=overrideRadius>0 ? (std::max)(normal,overrideRadius) : normal;
     const int maxRadius=1+(std::min)(limit,int(MAP_CELL_H));
-    const int right=x+target.Width()-1, bottom=y+target.Height()-1;
+    const int right=x+(projecting ? area->w : target.Width())-1;
+    const int bottom=y+(projecting ? area->h : target.Height())-1;
     const int left=(std::max)(0,x-maxRadius), top=(std::max)(0,y-maxRadius);
     const int endX=(std::min)(int(MAP_CELL_W)-1,right+maxRadius);
     const int endY=(std::min)(int(MAP_CELL_H)-1,bottom+maxRadius);
@@ -630,7 +954,7 @@ static bool Nearby(const HouseClass& owner,const BuildingTypeClass& target,int x
         for (int col=left;col<=endX;++col) {
             // A target cannot provide its own adjacency. Preserve the companion's
             // original provider-radius behavior for occupied footprint cells.
-            if (!providerRadius && dy<=0 && col>=x && col<=right) continue;
+            if (!projecting && !providerRadius && dy<=0 && col>=x && col<=right) continue;
             const int pos=offset+col;
             auto* cell=pos<Map.Array.Length()?Map.Array[pos]:nullptr;
             if (!cell) continue;
@@ -644,15 +968,22 @@ static bool Nearby(const HouseClass& owner,const BuildingTypeClass& target,int x
             const bool own=b->House==&owner;
             if (!own && (!Session.Options.BuildOffAlly || !b->House->Is_Ally(&owner))) continue;
             const int answer=filter->test(target.HeapID,b->Class->HeapID,own,b->CurrentMission==MISSION_CONSTRUCTION);
-            if (answer<0 && inVeto) return false;
+            if (answer<0 && inVeto) {
+                if constexpr (!projecting) return false;
+                area->mark(col,row,overrideRadius>0 ? overrideRadius : radius,true);
+                continue;
+            }
             // Outside a positive override the disallowed list is skipped,
             // but a normal exclusion (whitelist or buildup) still applies.
             if (!inRange || answer==0) continue;
             const bool eligible=own ? (b->Class->IsBase || (!providerRadius &&
                 Session.Options.BuildOffAlly && b->Class->EligibleForAllyBuilding)) : b->Class->EligibleForAllyBuilding;
             if (!eligible) continue;
-            if (!veto) return true;
-            found=true;
+            if constexpr (projecting) area->mark(col,row,radius,false);
+            else {
+                if (!veto) return true;
+                found=true;
+            }
         }
     }
     if (found || !extras || extraUnits.empty() || target.Adjacent<0) return found;
@@ -674,11 +1005,65 @@ static bool Nearby(const HouseClass& owner,const BuildingTypeClass& target,int x
             if (building.CurrentMission==MISSION_CONSTRUCTION &&
                 (Adjacency()->flags(building.Class->HeapID)&PH_ADJ_NO_BUILDUP)) continue;
         }
-        if (extras->accept(target.HeapID,key,own)) return true;
+        if (extras->accept(target.HeapID,key,own)) {
+            if constexpr (projecting) area->mark(at.X,at.Y,target.Adjacent,false);
+            else return true;
+        }
     }
     return false;
 }
 
+// Difference rectangles make each qualifying provider O(1), even when its
+// radius covers the viewport. The prefix sum touches each preview tile once.
+void Coverage::mark(int col,int row,int radius,bool veto) {
+    if (radius<0) return;
+    const int r=1+(std::min)(radius,int(MAP_CELL_H));
+    const int a=(std::max)(x,col-r), b=(std::max)(y,row-r);
+    const int c=(std::min)(x+w,col+r+1), d=(std::min)(y+h,row+r+1);
+    if (c<=a || d<=b) return;
+    auto add=[&](int i,int j,int delta) {
+        auto& v=at(i,j);
+        (veto ? v.deny : v.allow)+=delta;
+    };
+    add(a,b,1);
+    if (c<x+w) add(c,b,-1);
+    if (d<y+h) add(a,d,-1);
+    if (c<x+w && d<y+h) add(c,d,1);
+}
+void Project(Coverage& area,const HouseClass& owner,const BuildingTypeClass& target,int x,int y,int w,int h) {
+    area.w=area.h=0;
+    if ((!rangeEnabled && !adjacencyEnabled) || !RulesActive() || w<1 || h<1 ||
+        w>MAP_CELL_W || h>MAP_CELL_H) return;
+    const auto policy=Policy(&owner,&target);
+    if (policy&YR_UNLIMITED_PLACEMENT) return;
+    area.x=x; area.y=y; area.w=w; area.h=h;
+    area.cells.assign(size_t(w)*h,{});
+    const bool veto=!adjacencyEnabled || (Adjacency()->flags(target.HeapID)&PH_ADJ_VETO);
+    Nearby<true>(owner,target,x,y,(policy&YR_PROVIDER_RADIUS)!=0,veto,&area);
+    for (int row=0;row<h;++row) {
+        Coverage::Values sum;
+        for (int col=0;col<w;++col) {
+            const int i=row*w+col;
+            auto& value=area.cells[i];
+            sum.allow+=value.allow;
+            sum.deny+=value.deny;
+            value=sum;
+            if (row) {
+                value.allow+=area.cells[i-w].allow;
+                value.deny+=area.cells[i-w].deny;
+            }
+        }
+    }
+}
+#include "range_tiles.inc"
+void PrepareGrid(const HouseClass& owner,const BuildingTypeClass& target,int x,int y) {
+    Project(cursorArea,owner,target,x,y,target.Width(),target.Height());
+}
+bool Direct(int x,int y) {
+    if (!cursorArea.contains(x,y)) return true;
+    const auto v=cursorArea.at(x,y);
+    return v.allow && !v.deny;
+}
 Decision Proximity(const HouseClass& owner,const BuildingTypeClass& target,int x,int y) {
     if ((!rangeEnabled && !adjacencyEnabled) || !RulesActive()) return Decision::Native;
     const auto policy=rangeEnabled ? Range()->policy(owner.Class ? int(owner.Class->Side) : -1,target.HeapID) : 0u;

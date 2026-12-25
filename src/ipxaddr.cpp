@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <new>
 #include <optional>
@@ -63,6 +64,7 @@ unsigned InputWindowCount;
 std::optional<InputRecord> PendingInput;
 std::optional<POINT> InputCursor;
 short InputKeys[256];
+FILE * PlaybackTrace;
 
 }
 
@@ -75,7 +77,11 @@ void __fastcall FUN_0053E3C0(HWND window)
 	if (std::find(first, end, window) != end) return;
 
 	HWND * slot = std::find(first, end, nullptr);
-	if (slot != end) *slot = window;
+	if (slot != end) {
+		*slot = window;
+		if (PlaybackTrace) fprintf(PlaybackTrace, "window %d %d %d %d\n",
+			MessageLoopCount, ::Frame, int(slot - InputWindows.get()), GetDlgCtrlID(window));
+	}
 }
 
 void __fastcall FUN_0053E420(HWND window)
@@ -102,6 +108,10 @@ int __fastcall Audio_File_Init(int count, int /*size*/)
 void __fastcall Audio_File_Close_Stream(void)
 {
 	Mode.store(InputMode::Idle, std::memory_order_relaxed);
+	if (PlaybackTrace) {
+		fclose(PlaybackTrace);
+		PlaybackTrace = nullptr;
+	}
 	PendingInput.reset();
 	InputCursor.reset();
 	memset(InputKeys, 0, sizeof(InputKeys));
@@ -144,6 +154,10 @@ int __fastcall Audio_File_Open_Stream(char const * name)
 		Audio_File_Close_Stream();
 		return 0;
 	}
+	// Opt-in diagnostics for local file playback. Never log live input,
+	// message payloads or window text.
+	if (const char * path = std::getenv("YR_X64_INPUT_TRACE"); path && *path)
+		PlaybackTrace = fopen(path, "w");
 	Mode.store(InputMode::Play, std::memory_order_relaxed);
 	return 1;
 }
@@ -272,7 +286,12 @@ bool Peek_Due_Input(MSG * msg, HWND window, UINT filter_min, UINT filter_max, UI
 
 			*msg = MSG{ target, record.Message, record.WParamValue, record.LParamBits,
 				record.Time, { record.X, record.Y } };
-			if (remove & PM_REMOVE) PendingInput.reset();
+			if (remove & PM_REMOVE) {
+				if (PlaybackTrace) fprintf(PlaybackTrace, "event %d %d %u %u %u %d %d\n",
+					MessageLoopCount, ::Frame, record.Counter, record.WindowIndex, record.Message,
+					GetActiveWindow() == MainWindow, GetFocus() == MainWindow);
+				PendingInput.reset();
+			}
 			return true;
 		}
 		PendingInput.reset();

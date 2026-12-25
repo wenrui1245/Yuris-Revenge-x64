@@ -66,7 +66,11 @@ class IsometricTileTypeClass : public ObjectTypeClass
 		bool Is_Randomized(int tile) const;
 		void Draw_Shadow_Caster(int index, Surface * surf, Point2D pt, Rect rect, int offset);
 		Cell const * Shadow_Caster_List(void) const;
-		void Draw_Tile(LightConvertClass * drawer, int subtile, Surface & surface, int x, int y, Rect cliprect, int height, int brightness, bool use_z, int cell_variation, bool fill, bool depth_only, bool fog, signed int fog_color) const;
+		void Draw_Tile(LightConvertClass * drawer, int subtile, Surface & surface, int x, int y, Rect cliprect, int height, int brightness, bool use_z, int cell_variation, bool fill, bool depth_only, bool fog, signed int fog_color
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    , const IsoTileSet* art=nullptr
+#endif
+    ) const;
 		bool Get_Tile_Image(int tilenum, unsigned char **buffer, int width, int height);
 		int Get_Y_Offset(int index);
 		static void Clear_Z_Shapes(void);
@@ -95,6 +99,9 @@ class IsometricTileTypeClass : public ObjectTypeClass
 		int ToTemperateTheater;
 
 		AnimType Anim;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		char TileAnimName[32]; // canonical INI name survives slot changes
+#endif
 		Point2D Offset;
 		int AttachesTo;
 		int ZAdjust;

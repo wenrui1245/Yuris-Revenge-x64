@@ -2,6 +2,8 @@
 #pragma once
 #include <cstdint>
 class TechnoClass;
+class AircraftClass;
+class HouseClass;
 class TechnoTypeClass;
 class BuildingClass;
 class BuildingTypeClass;
@@ -11,6 +13,15 @@ struct IStream;
 struct YR_UnitSpawnDisplayV1;
 
 namespace GameExtensions::Units {
+inline const TechnoClass* restoringPassenger=nullptr;
+bool WaitingForMagazine(AircraftClass&);
+void DeathOwner(TechnoClass&,HouseClass*);
+void HiddenDeath(TechnoClass&);
+void ForgetDeath(TechnoClass&);
+void TickHiddenDeaths();
+bool DeathTick(TechnoClass&);
+void EffectDeath(TechnoClass&,uint32_t,const char* const*,uint32_t);
+void BindSharedLift(const TechnoTypeClass& type,const YR_SidebarConfigV2& config);
 void IndexType(const TechnoTypeClass& type,const YR_SidebarConfigV2& config);
 void TransferFeedback(TechnoClass&,bool receive);
 bool MatchesGiftMark(const TechnoTypeClass*,const char*);
@@ -31,6 +42,9 @@ long SaveHub(const BuildingClass&,IStream*);
 long LoadHub(const BuildingClass&,IStream*);
 void ResetTypes();
 void ClearHubTimers();
+void ForgetPatrol(const TechnoClass&);
+long SavePatrol(const TechnoClass&,IStream*);
+long LoadPatrol(const TechnoClass&,IStream*);
 void ClearDeployMarkers();
 bool SpawnTick(TechnoClass& actor);
 void OnDestroyed(TechnoClass& actor);
@@ -39,4 +53,8 @@ void InitialLift(TechnoClass& host);
 void InitialRider(TechnoClass& host,TechnoClass& rider,int ordinal);
 void OwnerChanged(TechnoClass& actor);
 void SelectSquad(TechnoClass& actor);
+void SquadRecycle(TechnoClass& leader,BuildingClass* grinder);
+bool SquadFits(TechnoClass& leader,const TechnoClass& host,bool garrison);
+void SquadEntered(TechnoClass& leader,TechnoClass& host,bool garrison);
+bool MemberSelectionBlocked(const TechnoClass& actor);
 }

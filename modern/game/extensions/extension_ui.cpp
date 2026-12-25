@@ -2,14 +2,19 @@
 #include "always.h"
 #include "geometry.h"
 #include "extension_ui.h"
+#include "heading.h"
+#include "../ui_controls.h"
 #include "tooltip_ui.h"
 #include "banners.h"
 #include "game/extensions/yard_ui.h"
+#include "game/extensions/client_presentation.h"
 #include "service_lookup.h"
 #include "companion_ui.h"
 #include "presentation_policy.h"
 #include "cinema.h"
 #include "selected_display.h"
+#include "yrpp_b2_labels.inc"
+#include "yrpp_b2_widget.inc"
 #include "production_lines.h"
 #include "upgrade_work.h"
 #include "building.h"
@@ -39,6 +44,10 @@
 #include <algorithm>
 #include <cmath>
 #include "game/sidebar_scale.h"
+#include "bitfont.h"
+#include "bsurface.h"
+#include <memory>
+#undef DrawText
 
 #include "protocol_panel.inc"
 #include "line_cards.inc"
@@ -61,7 +70,7 @@ const KaleidoscopeHudV1* Companion()
     if (auto* peer = Presentation::Companion(hud)) return peer;
     return Lookup<KaleidoscopeHudV1>("Kaleidoscope.HUD", 1);
 }
-enum class Panel { None, Selected, Special, Lines, Observer, Choices, Upgrade };
+enum class Panel { None, Selected, Special, Lines, Observer, Choices, Upgrade, Widget };
 Panel captured[2]{};
 bool Visible()
 {
@@ -86,7 +95,7 @@ bool ProtocolStatus(int* points, int* progress)
         if (!Choices::Status(points,progress)) return false;
         // Prefer the companion's matching snapshot. Older providers have
         // no HUD hooks and keep using the host's read-only view.
-        if (p && p->open_protocol && p->protocol_status)
+        if (p && p->open_protocol && p->protocol_status && !Client::Visual(YR_UI_PROTOCOL_SOURCE,0,1))
             p->protocol_status(p->context,points,progress);
         return true;
     }
@@ -97,7 +106,8 @@ bool OpenProtocol()
     auto* p = Companion();
     if (Counters::Active(YR_CT_PANEL)) {
         if (!Choices::Status(nullptr,nullptr)) return false;
-        if (p && p->protocol_status && p->open_protocol && p->open_protocol(p->context)) return true;
+        if (p && p->protocol_status && p->open_protocol && !Client::Visual(YR_UI_PROTOCOL_SOURCE,0,1) &&
+            p->open_protocol(p->context)) return true;
         return Choices::Open();
     }
     return p && p->open_protocol && p->open_protocol(p->context);
@@ -136,10 +146,40 @@ struct DirtyBalance {
         if (area.Is_Valid()) PublishHud(area.X,area.Y,area.Width,area.Height,slot);
     }
 };
+// A native composite can be narrower than the screen. Keep sidebar rows
+// off the tactical surface, including at 100% zoom. Reuse only pixels,
+// never balances or owner pointers. Clear the previous dirty bounds once.
+struct BalanceStrip {
+    std::unique_ptr<BSurface> image;
+    Rect dirty{0,0,0,0};
+    bool begin(int width,int height) noexcept {
+        if (width<=0 || height<=0) return false;
+        if (!image || image->Get_Width()!=width || image->Get_Height()!=height) {
+            try { image=std::make_unique<BSurface>(width,height,2); }
+            catch (...) { return false; }
+            dirty=image->Get_Rect();
+        }
+        if (dirty.Is_Valid()) image->Fill_Rect(dirty,0xf81f);
+        dirty=Rect(0,0,0,0);
+        return true;
+    }
+};
 struct BalanceCanvas {
     Surface& surface;
     YR_BalanceStyleV1 style{};
     DirtyBalance field{},side{};
+    BalanceStrip* strip{};
+    int origin{};
+    void publishSide() const {
+        const auto r=side.area;
+        if (!strip || !r.Is_Valid()) return;
+        strip->dirty=r;
+        auto& src=*strip->image;
+        const auto* data=static_cast<const unsigned short*>(src.Lock(r.Top_Left()));
+        YR::Display::Set_Battle_Hud(data,src.Stride(),
+            {origin+r.X,r.Y,origin+r.X+r.Width,r.Y+r.Height},BattleLayer::SidebarBalanceSlot);
+        src.Unlock();
+    }
     static void __cdecl line(void* ctx,const char*,const char*,double limit,double amount) {
         auto& canvas=*static_cast<BalanceCanvas*>(ctx);
         const auto& s=canvas.style;
@@ -155,13 +195,20 @@ struct BalanceCanvas {
                 const int left=grid.columns && grid.width>0 ? (std::min)(radar.left,grid.left) : radar.left;
                 box=Rect(left,0,radar.left+radar.width-left,HudHeight());
             } else {
-                if (HudWidth()+sw>VisibleRect.Width) return;
-                box=Rect(TacticalRect.X?0:VisibleRect.Width-sw,0,sw,HudHeight());
+                box=Rect(YR::Display::Sidebar_Screen_Left(),0,sw,HudHeight());
             }
+            if (!canvas.strip) {
+                static thread_local BalanceStrip rows;
+                if (!rows.begin(box.Width,box.Height)) return;
+                canvas.strip=&rows;
+                canvas.origin=box.X;
+            }
+            box.X=0;
         }
-        const int x=box.X+(s.sidebar?YR::Display::Sidebar_To_Screen(dx):dx);
+        const int x=box.X+(s.sidebar==2 ? (box.Width-168)/2 : 0)+
+            (s.sidebar?YR::Display::Sidebar_To_Screen(dx):dx);
         const int y=box.Y+(s.sidebar?YR::Display::Sidebar_To_Screen(dy):dy);
-        auto& dst=canvas.surface;
+        Surface& dst=s.sidebar ? static_cast<Surface&>(*canvas.strip->image) : canvas.surface;
         const Rect area=Intersect(Rect(x,y,168,16),Intersect(box,dst.Get_Rect()));
         if (!area.Is_Valid()) return;
         dst.Fill_Rect(area,Choices::Color(0x141814));
@@ -191,23 +238,25 @@ void DrawBalances() {
     Counters::Run(YR_CT_BALANCE,PlayerPtr,nullptr,nullptr,nullptr,0,nullptr,nullptr,
         -1,-1,nullptr,nullptr,nullptr,nullptr,nullptr,1.,&view.base);
     canvas.field.publish(BattleLayer::BalanceSlot);
-    canvas.side.publish(BattleLayer::SidebarBalanceSlot);
+    canvas.publishSide();
 }
 }
+#include "controls_hud.inc"
 void DrawUI()
 {
-    YR::Display::battleHud.mask &= ~balanceMask;
+    YR::Display::battleHud.mask &= ~(balanceMask | (1u<<BattleLayer::ControlSlot));
     UpgradeCards::Hide();
     Banners::Draw();
     if (!Visible()) { CancelUIInput(); ObserverCards::Hide(); LineCards::Reset(); return; }
     SWBar::Draw();
     SelectedDisplay::Draw();
     // Local production controls and spectator cards share one HUD slot.
-    if (ObserverCards::Draw()) return;
+    if (ObserverCards::Draw()) { DrawWidgets(); return; }
     UpgradeCards::Draw();
     DrawBalances();
     LineCards::Draw();
     Choices::Draw();
+    DrawWidgets();
 }
 void CancelUIInput()
 {
@@ -217,6 +266,7 @@ void CancelUIInput()
 }
 void ResetUI()
 {
+    if (auto* s=GameModule().Widgets()) s->Clear();
     UpgradeCards::Hide();
     CancelUIInput();
     Choices::Reset();
@@ -224,18 +274,19 @@ void ResetUI()
     SWBar::Reset();
     ObserverCards::Hide();
     LineCards::Reset();
-    YR::Display::battleHud.mask &= ~(balanceMask | (1u<<6) | (1u<<8) | (1u<<9));
+    YR::Display::battleHud.mask &= ~(balanceMask | (1u<<BattleLayer::ControlSlot) | (1u<<6) | (1u<<8) | (1u<<9));
 }
 void SelectionChanged() {
     UpgradeCards::Hide();
     SelectedDisplay::Changed();
     Lines::SelectionChanged();
+    Heading::FormationSelectionChanged();
 }
 void SupersChanged() { SWBar::Changed(); }
 
 bool UIWheel(int x, int y, bool up)
 {
-    return UIInteractive() && (Choices::Wheel(up) || ObserverCards::Wheel(x,y,up) || LineCards::Wheel(x,y,up) ||
+    return UIInteractive() && (Battle::Labels::Pointer(x,y,up ? 1 : -1) || WidgetInput(x,y,0) || Choices::Wheel(up) || ObserverCards::Wheel(x,y,up) || LineCards::Wheel(x,y,up) ||
         SelectedDisplay::Input(x, y, up ? 5 : 6, false, false) || SWBar::Hit(x, y));
 }
 bool UIInput(unsigned key, int x, int y)
@@ -244,7 +295,8 @@ bool UIInput(unsigned key, int x, int y)
     if (key && code != KN_LMOUSE && code != KN_RMOUSE) return false;
     if (!UIInteractive()) { CancelUIInput(); return false; }
     if (!key) {
-        if (Choices::Hit(x,y) || ObserverCards::Hit(x,y) || UpgradeCards::Hit(x,y)) return true;
+        Battle::Labels::Pointer(x,y,0);
+        if (WidgetInput(x,y,0) || Choices::Hit(x,y) || ObserverCards::Hit(x,y) || UpgradeCards::Hit(x,y)) return true;
         const bool selected = SelectedDisplay::Input(x,y,0,false,false);
         return captured[0] != Panel::None || captured[1] != Panel::None || LineCards::Hit(x,y) || selected || SWBar::Hit(x,y);
     }
@@ -254,11 +306,13 @@ bool UIInput(unsigned key, int x, int y)
     if (!down) {
         const auto panel = owner;
         owner = Panel::None;
+        if (panel == Panel::Widget) Battle::Widget::Release(x,y,i+1);
         if (panel == Panel::Selected) SelectedDisplay::Input(x,y,2+i*2,false,false);
         if (panel == Panel::Special) SWBar::Mouse(x,y,i+1,false);
         return panel != Panel::None;
     }
-    if (Choices::Mouse(x,y,i == 0)) owner=Panel::Choices;
+    if (WidgetInput(x,y,i+1)) owner=Panel::Widget;
+    else if (Choices::Mouse(x,y,i == 0)) owner=Panel::Choices;
     else if (ObserverCards::Mouse(x,y,i == 0)) owner = Panel::Observer;
     else if (LineCards::Mouse(x,y,i == 0)) owner = Panel::Lines;
     else if (UpgradeCards::Mouse(x,y,i!=0)) owner = Panel::Upgrade;

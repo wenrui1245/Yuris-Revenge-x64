@@ -13,7 +13,19 @@ namespace SaveFormat {
 // Hidden deliveries retain their per-group order across saves.
 // AI placement-first orders retain their unbilled search start or accepted target.
 // Visible fogged buildings carry frozen indexed turret and barrel images.
-inline constexpr int Version = 56;
+// Gattling rate-down delay is saved with the per-object observation stream.
+// Combined production, combat and animation source state.
+// Construction facing and an opaque presentation slot owned by the building service.
+// Mandatory module state stream with exact schemas, queue and variables.
+// Extended attachment origins and sparse waypoints. No partial legacy reads.
+// Negotiated module manifest, sender sequences and source-aware pending events.
+// Includes sparse spatial claims and the deterministic module mutation stamp.
+// Suspended movement adds a pair of typed references only for stopped actors.
+// Debris trailer phase now starts at the recorded first eligible update.
+// Offline upgrade selection persists the last committed catalog position.
+// Offline upgrade batches persist sampled state and pending catalog bits.
+// Delayed weapon rounds retain both original houses.
+inline constexpr int Version = 87; // AE observation clocks identify their owning layer.
 // Deconstruction phases 3 and 4 carry a settled invoice through a save.
 // Signed map variables, including the campaign restart checkpoint.
 // Scripted packing phases and timed team orders require the new map service set.
@@ -65,7 +77,34 @@ inline constexpr int Version = 56;
 // Spectator sight tables, sonar and lift transitions.
 // Pending hub deadlines and their display durations share the host lifetime.
 // Larger house threat grids and full-width subzone IDs.
-inline constexpr unsigned int Layout = 0x64000058;
+// Interception approach, pass geometry and manual target mode.
+// Selected building forms, upgrade batches and AI expansion reservations.
+// Fixed deployment sites survive intermediate route nodes independently of moves.
+// BuildingClass retains a facing and an opaque, aligned 64-bit presentation slot.
+// Module stream carries private and replicated messages under independent bounds.
+// Explicit projectile owner slot and persistent house identity.
+// Team and script IDs now identify live instances and script activations.
+// Standalone AI factory ownership is a persisted provider key.
+// Counted mobile team members retain their original task-force row.
+// Animation anchors and the swizzled invoking techno.
+// Base type sight and the layered ExtraSight rule.
+// Custom terrain offsets are stored as canonical coordinates.
+// Vehicle movement may retain its swizzled attack target.
+// Canonical tile animation name independent of the mutable type slot.
+// Module input retains the selected actor's stable ID and kind across loads.
+// Surface occupancy now excludes submerged hulls and their track reservations.
+// A stopped foot object retains swizzled destination and target until speed returns.
+// VoxelAnimClass::Unused1 now holds the first trailer frame (-1 until started).
+// Rules retain art image aliasing and techno types retain numbered weapon selection.
+// Transported units retain the original house until a committed exit.
+// Hidden update roles and the three independent rules persist with the logic layer.
+// House keep-alive totals include scenario category defaults. Older raw
+// totals would be decremented under a different predicate after loading.
+// PluginOrder.cursor now distinguishes catalog rotation from explicit windows.
+// Per-host pending selections are distinct from the legacy single window.
+// The default projectile participates in the type vector and object ID sequence.
+// Unified AE stores a serial link in each per-recipient observation lease.
+inline constexpr unsigned int Layout = 0x64000086;
 inline constexpr bool Accepts(int version, unsigned int layout)
 {
 	return version == Version && layout == Layout;

@@ -3,11 +3,14 @@
 #include "../debug_log.h"
 #include "geometry.h"
 #include "control_session.h"
+#include "client_binding.h"
 #include "loose_assets.h"
 #include "archive_file.h"
 #include "archive_asset_kind.h"
 #include "mixfile.h"
 #include "achievement.h"
+#include "techno_ref.h"
+#include "game/common_house.h"
 #include "optional_policies.h"
 #include "anim.h"
 #include "animtype.h"
@@ -28,6 +31,7 @@
 #include "_rules.h"
 #include "_command.h"
 #include "command.h"
+#include "advanced_drive.h"
 #include "map.h"
 #include "house.h"
 #include "houstype.h"
@@ -181,6 +185,13 @@ void Switch(HouseClass& next,int mode)
     if (skin) Yard::MapAction(mode ? int(next.Class->Side) : side);
     Map.Flag_To_Redraw(GS_REDRAW_ALL);
 }
+struct ReverseKey final : CommandClass {
+    const char* Get_Unique_Name() const override { return "ReversingStance"; }
+    const wchar_t* Get_Category() const override { return AresCSF::CommandText("TXT_CONTROL",L"Control",L"\u63a7\u5236"); }
+    const wchar_t* Get_Display_Name() const override { return AresCSF::CommandText("TXT_REVERSING_STANCE",L"Reversing Stance",L"\u5012\u8f66\u59ff\u6001"); }
+    const wchar_t* Get_Description() const override { return Get_Display_Name(); }
+    void Execute(int) const override { AdvancedDrive::Selection(); }
+};
 struct Key final : CommandClass {
     int id;
     const char* name;
@@ -204,8 +215,9 @@ std::vector<PendingRecord> queued;
 constexpr uint32_t maxQueued=4096;
 const YR_AchievementTimingV1* Timing(const YR_AchievementV1* api)
 {
-    if (!api || api->struct_size<sizeof(YR_AchievementTimingV1)) return nullptr;
-    auto* ext=reinterpret_cast<const YR_AchievementTimingV1*>(api);
+    if (!api) return nullptr;
+    auto* ext=Policies::Tail<YR_AchievementTimingV1>(YR_ACHIEVEMENT_SERVICE);
+    if (!ext || &ext->base.base!=api) return nullptr;
     return ext->timing && ext->finish ? ext : nullptr;
 }
 }
@@ -263,10 +275,81 @@ void FinishRecords(bool won)
             YR::DebugLog::Message("Achievement result was not saved.\n");
     }
 }
-static bool spawnRecords;
+static YR_SpawnMetricV1 spawnMetric{};
+static uint64_t spawnRevision{};
+static bool SpawnRecords() {
+    return spawnRevision && spawnRevision==GameModule().ServiceRevision();
+}
+namespace {
+uint32_t challenges{};
+uint64_t challengeEpoch{};
+const YR_AchievementBattleV1* Challenges(uint32_t bit)
+{
+    if (!(challenges&bit) || challengeEpoch!=GameModule().ServiceRevision() ||
+        !RulesActive() || Session.MultiplayerObserver) return nullptr;
+    return Policies::Tail<YR_AchievementBattleV1>(YR_ACHIEVEMENT_SERVICE);
+}
+int Observe(const YR_AchievementBattleV1& sink,uint32_t bit,const HouseClass& home,
+            const TechnoClass& unit,int identity,int value)
+{
+    if (!unit.TClass || unit.House!=&home || identity<=0 || !sink.challenge) return 0;
+    YR_ChallengeEventV1 event{sizeof(event),bit,{},identity,value,unit.TClass->Name(),nullptr};
+    std::memcpy(event.match,home.LocalRecords.Match,sizeof(event.match));
+    char text[256]{};
+    if (bit!=YR_CHALLENGE_BUFFS) {
+        const int key=YR::Common::TypeKey::From(*unit.TClass).UnscoredIndex();
+        uint32_t flags{};
+        if (key<0 || TechnoRefs::TypeInfo(key%4,key/4,text,sizeof(text),&flags)!=YR_TECHNO_OK)
+            flags=0;
+        if (bit==YR_CHALLENGE_WING && (flags&(YR_TYPE_FIXED_WING_VALID|YR_TYPE_FIXED_WING))!=
+            (YR_TYPE_FIXED_WING_VALID|YR_TYPE_FIXED_WING)) return 0;
+        if (flags&YR_TYPE_LABEL_VALID) event.description=text;
+    }
+    return sink.challenge(&event);
+}
+}
+void Produced(const TechnoClass& unit,const HouseClass* producer)
+{
+    const auto kind=unit.Fetch_RTTI();
+    const auto bit=kind==RTTI_AIRCRAFT ? YR_CHALLENGE_WING : kind==RTTI_UNIT ? YR_CHALLENGE_TANK : 0;
+    const auto* sink=Challenges(bit);
+    if (!sink || !producer || producer!=ProfileOwner()) return;
+    Observe(*sink,bit,*producer,unit,unit.Fetch_ID(),1);
+}
+void EnemyKilled(const TechnoClass& victim,const TechnoClass& attacker)
+{
+    const auto* sink=Challenges(YR_CHALLENGE_HERO);
+    if (!sink || victim.Fetch_RTTI()==RTTI_BUILDING || !victim.House ||
+        !victim.House->Class || victim.House->Class->IsMultiplayPassive) return;
+    auto* home=ProfileOwner();
+    if (!home || home!=attacker.House || home==victim.House || home->Is_Ally(victim.House)) return;
+    // A spawned attack may belong to the hero. Follow only this confirmed
+    // kill's direct parent links, with the same four-level limit as the mod.
+    const TechnoClass* source=&attacker;
+    for (int depth=0;source && depth<4;++depth) {
+        if (Observe(*sink,YR_CHALLENGE_HERO,*home,*source,victim.Fetch_ID(),1)!=0) return;
+        if (source->SpawnOwner==source) break;
+        source=source->SpawnOwner;
+    }
+}
+void ObserveBuffs(const TechnoClass& unit,int count)
+{
+    const auto* sink=Challenges(YR_CHALLENGE_BUFFS);
+    if (!sink || observedBuffPeak<0 || count<=observedBuffPeak || unit.Fetch_RTTI()==RTTI_BUILDING ||
+        !unit.IsActive || unit.IsInLimbo || unit.Strength<=0 || !unit.House || unit.House!=ProfileOwner()) return;
+    const auto result=Observe(*sink,YR_CHALLENGE_BUFFS,*unit.House,unit,unit.Fetch_ID(),count);
+    // Do not retry profile I/O each tick on a failed write. Match the legacy
+    // ten-type challenge cutoff. The profile's Max operation owns the record.
+    if (result<0 || count>=10) observedBuffPeak=-1;
+    else observedBuffPeak=count;
+}
 void ConfigureRecords(const YR_SidebarConfigV2* cfg)
 {
-    spawnRecords=false;
+    challenges=0;
+    challengeEpoch=0;
+    observedBuffPeak=-1;
+    spawnRevision=0;
+    spawnMetric={};
     if (!cfg) queued.clear();
     const auto* api=Lookup<YR_AchievementV1>(YR_ACHIEVEMENT_SERVICE,1);
     if (!api || !api->configure || !api->accept || !api->record) return;
@@ -276,7 +359,20 @@ void ConfigureRecords(const YR_SidebarConfigV2* cfg)
         return;
     }
     if (!api->configure(cfg,IniKeys()->keys)) return;
-    spawnRecords=api->struct_size>=sizeof(YR_AchievementSpawnV1) && Timing(api) && Timing(api)->timing("SoulGhosts");
+    const auto* battle=Policies::Tail<YR_AchievementBattleV1>(YR_ACHIEVEMENT_SERVICE);
+    if (battle && &battle->base.base.base.base.base==api && battle->challenge && battle->challenge_mask) {
+        challenges=battle->challenge_mask();
+        challengeEpoch=GameModule().ServiceRevision();
+        if (challenges&YR_CHALLENGE_BUFFS) observedBuffPeak=0;
+    }
+    const auto* spawn=Policies::Tail<YR_AchievementSpawnV1>(YR_ACHIEVEMENT_SERVICE);
+    if (spawn && spawn->observe_spawn && Timing(api)) {
+        // Compatibility only for the pre-metric observer.
+        spawnMetric=YRpp::Client::SpawnMetric(Policies::Tail<YR_AchievementMetricV1>(YR_ACHIEVEMENT_SERVICE),
+                                               {"SoulGhosts",1});
+        if (spawnMetric.id[0] && spawn->base.timing(spawnMetric.id))
+            spawnRevision=GameModule().ServiceRevision();
+    }
     // Allocate the local receipt namespace before any save can be made.
     // Loading that save again must not apply the same Add operation twice.
     auto& identity=h->LocalRecords.Match;
@@ -293,24 +389,33 @@ static uint64_t SpawnKey(const AnimClass& anim)
 }
 void SpawnSource(const AnimClass& anim,const TechnoClass* source)
 {
-    if (!spawnRecords || !anim.Type || anim.Type->MakeInfantry<0 || !source) return;
+    if (!SpawnRecords() || !anim.Owner) return;
+    PlanSpawn(anim,source,anim.Owner->HeapID);
+}
+void PlanSpawn(const AnimClass& anim,const TechnoClass* source,int owner)
+{
+    if (!SpawnRecords() || !anim.Type || !source || !source->TClass) return;
     auto* h=ProfileOwner();
-    if (!h || source->House!=h || anim.Owner!=h) return;
+    if (!h || source->House!=h || owner!=h->HeapID) return;
     Policies::ObserveSpawn({sizeof(YR_SpawnObservationV1),YR_SPAWN_SOURCE,SpawnKey(anim),
         h->HeapID,h->HeapID,h->HeapID,anim.Type->IniName,source->Techno_Type_Class()->IniName});
 }
 void SpawnLanded(const AnimClass& anim,const TechnoClass& result)
 {
-    if (!spawnRecords) return;
+    SpawnPlaced(anim.Fetch_ID(),result);
+}
+void SpawnPlaced(int animation,const TechnoClass& result)
+{
+    if (!SpawnRecords() || animation<0 || !result.TClass) return;
     auto* h=ProfileOwner();
     if (!h || result.House!=h) return;
-    if (Policies::ObserveSpawn({sizeof(YR_SpawnObservationV1),YR_SPAWN_LANDED,SpawnKey(anim),
+    if (Policies::ObserveSpawn({sizeof(YR_SpawnObservationV1),YR_SPAWN_LANDED,uint64_t(uint32_t(animation))+1,
         h->HeapID,h->HeapID,-1,result.Techno_Type_Class()->IniName,nullptr}))
-        Record("SoulGhosts",h->HeapID,1);
+        Record(spawnMetric.id,h->HeapID,spawnMetric.parameter);
 }
 void ReleaseSpawn(const AnimClass& anim)
 {
-    if (spawnRecords) Policies::ObserveSpawn({sizeof(YR_SpawnObservationV1),YR_SPAWN_RELEASE,
+    if (SpawnRecords()) Policies::ObserveSpawn({sizeof(YR_SpawnObservationV1),YR_SPAWN_RELEASE,
         SpawnKey(anim),-1,-1,-1,nullptr,nullptr});
 }
 void Record(const char* id,int owner,int parameter)
@@ -340,8 +445,7 @@ void Record(const char* id,int owner,int parameter)
     event.parameter=parameter;
     event.frames=Frame;
     event.cash=h->Available_Money();
-    const auto* extended=api->struct_size>=sizeof(YR_AchievementStatsV1) ?
-        reinterpret_cast<const YR_AchievementStatsV1*>(api) : nullptr;
+    const auto* extended=Policies::Tail<YR_AchievementStatsV1>(YR_ACHIEVEMENT_SERVICE);
     const auto ok=extended && extended->record_stats ?
         extended->record_stats(id,&event,h->PointTotal,h->UnitsLost,h->BuildingsLost) : api->record(id,&event);
     if (!ok) YR::DebugLog::Message("Achievement record was not saved.\n");
@@ -349,11 +453,23 @@ void Record(const char* id,int owner,int parameter)
 void Register()
 {
     if (!Policy()) return;
+    AllCommands.Add(new ReverseKey);
     AllCommands.Add(new Key(YR_TEST_TOGGLE,"Toggle Test Mode",L"Toggle Test Mode",L"\u5207\u6362\u6d4b\u8bd5\u6a21\u5f0f"));
     AllCommands.Add(new Key(YR_TEST_NEXT,"Test Next House",L"Test Next House",L"\u6d4b\u8bd5\uff1a\u5207\u6362\u4e0b\u4e00\u9635\u8425"));
     AllCommands.Add(new Key(YR_TEST_HOME,"Test Return Home",L"Test Return Home",L"\u6d4b\u8bd5\uff1a\u8fd4\u56de\u81ea\u5df1\u7684\u9635\u8425"));
     AllCommands.Add(new Key(YR_TAKE_NEXT,"Control Next House",L"Control Next House",L"\u63a7\u5236\u6743\uff1a\u5207\u6362\u4e0b\u4e00\u9635\u8425"));
     AllCommands.Add(new Key(YR_TAKE_HOME,"Control Return Home",L"Control Return Home",L"\u63a7\u5236\u6743\uff1a\u5f52\u8fd8\u539f\u9635\u8425"));
+}
+static int Decide(const YR_ControlPolicyV1& policy,int action,int current)
+{
+    unsigned flags=YR_CONTROL_OFFLINE;
+    if (Session.Type==GAME_NORMAL) flags|=YR_CONTROL_CAMPAIGN;
+    if (!Client::ControlOptions(Policies::Tail<YR_ControlOptionsV1>(YR_CONTROL_POLICY_SERVICE),
+                                ConfigView(nullptr,""),flags)) {
+        if (RuleINI->Get_Bool("General","TestMode.Enabled",false)) flags|=YR_TEST_ENABLED;
+        if (RuleINI->Get_Bool("General","CampaignControl.Enabled",false)) flags|=YR_TAKE_ENABLED;
+    }
+    return policy.decide(action,current,flags);
 }
 bool Execute(int action,int index)
 {
@@ -362,11 +478,7 @@ bool Execute(int action,int index)
     const auto* policy=Policy();
     if (!policy) return false;
     const int current=PlayerPtr->LocalControl.Mode;
-    unsigned flags=YR_CONTROL_OFFLINE;
-    if (Session.Type==GAME_NORMAL) flags|=YR_CONTROL_CAMPAIGN;
-    if (RuleINI->Get_Bool("General","TestMode.Enabled",false)) flags|=YR_TEST_ENABLED;
-    if (RuleINI->Get_Bool("General","CampaignControl.Enabled",false)) flags|=YR_TAKE_ENABLED;
-    const int mode=policy->decide(action,current,flags);
+    const int mode=Decide(*policy,action,current);
     if (unsigned(mode)>YR_CONTROL_TAKE) return false;
     auto* home=current ? At(PlayerPtr->LocalControl.Home) : PlayerPtr;
     if (!Eligible(home) || home->IsToWin || home->IsToLose) return false;
@@ -389,10 +501,17 @@ bool FocusTest(HouseClass* target)
     // Single clicks may move the current command context only to a house
     // already paused by this test session. Never change unit ownership.
     if (!PlayerPtr || PlayerPtr->LocalControl.Mode!=YR_CONTROL_TEST || !RulesActive() ||
-        !Policy() || !Eligible(target) || !target->LocalControl.Saved || Session.MultiplayerObserver ||
+        !Eligible(target) || !target->LocalControl.Saved || Session.MultiplayerObserver ||
         Map.IsTargettingMode!=SUPER_NONE || Map.PendingObject || Map.PendingObjectPtr ||
         Map.IsRepairMode || Map.IsSellMode || Map.IsPowerMode || !Scen) return false;
-    if (target!=PlayerPtr) Switch(*target,YR_CONTROL_TEST);
+    const auto* policy=Policy();
+    if (!policy) return false;
+    if (target==PlayerPtr) return true;
+    // A restored test session may still return home after testing is disabled.
+    // For every other new focus, apply the same admission rule as the Next key.
+    if (target!=At(PlayerPtr->LocalControl.Home) &&
+        (!RuleINI || Decide(*policy,YR_TEST_NEXT,YR_CONTROL_TEST)!=YR_CONTROL_TEST)) return false;
+    Switch(*target,YR_CONTROL_TEST);
     return true;
 }
 bool Validate()

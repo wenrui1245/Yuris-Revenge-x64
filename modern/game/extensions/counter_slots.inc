@@ -68,22 +68,25 @@ static int Seat(const API& a,TechnoClass& u,TechnoClass& p,bool fallback) {
     }
     const auto count=a.count(u.TClass->Name(),YR_SLOT_SEAT);
     const bool nested=p.Cargo.How_Many() || p.TClass->Max_Passengers()>0 || a.count(p.TClass->Name(),YR_SLOT_SEAT);
-    int match=-1;
-    for (unsigned i=0;i<count;++i) {
-        Slot s{};
-        if (!Describe(a,s,u,YR_SLOT_SEAT,i,&p) || !(s.flags&YR_SLOT_ALLOW)) continue;
-        if (u.House!=p.House && (!(s.flags&YR_SLOT_ALLIES) || !u.House->Is_Ally(p.House))) continue;
-        if (nested && !(s.flags&YR_SLOT_NESTED)) continue;
-        if (match<0) match=int(i);
-        const double cost=Cost(a,u,i,p,s);
-        if (cost>=0. && Read(u,s.name).value+cost<=Capacity(u,s)) return int(i);
-    }
-    return fallback && count ? (std::max)(0,match) : -1;
+    if (a.struct_size<sizeof(YR_SeatPolicyV1)) return -1;
+    const auto* seats=reinterpret_cast<const YR_SeatPolicyV1*>(&a);
+    if (!seats->select) return -1;
+    struct Query { const API& api; TechnoClass& host; TechnoClass& rider; unsigned count; } info{a,u,p,count};
+    const uint32_t kind=p.Fetch_RTTI()==RTTI_INFANTRY ? 1 : p.Fetch_RTTI()==RTTI_UNIT ? 2 : p.Fetch_RTTI()==RTTI_AIRCRAFT ? 4 : 8;
+    const int selected=seats->select(u.TClass->Name(),p.TClass->Name(),kind,p.TClass->Size,u.House==p.House,
+        u.House->Is_Ally(p.House),nested,fallback,&info,[](void* ctx,uint32_t index,const Slot* s)->int32_t {
+            auto& q=*static_cast<Query*>(ctx);
+            if (!s || s->struct_size<sizeof(*s) || index>=q.count || !valid(s->name) ||
+                !s->channel || !*s->channel || !std::isfinite(s->cost)) return 0;
+            const double cost=Cost(q.api,q.host,index,q.rider,*s);
+            return cost>=0. && Read(q.host,s->name).value+cost<=Capacity(q.host,*s);
+        });
+    return unsigned(selected)<count ? selected : -1;
 }
 bool Carrier(const TechnoClass& u) {
     if (!Active(YR_CT_SEAT) || !u.TClass || (!u.Is_Foot() && u.Fetch_RTTI()!=RTTI_BUILDING)) return false;
     const auto* a=Service();
-    return a && a->count(u.TClass->Name(),YR_SLOT_SEAT);
+    return a && a->struct_size>=sizeof(YR_SeatPolicyV1) && reinterpret_cast<const YR_SeatPolicyV1*>(a)->select && a->count(u.TClass->Name(),YR_SLOT_SEAT);
 }
 bool FastTransfer(TechnoClass& u,TechnoClass& rider,bool exiting) {
     if (!RulesActive() || !u.TClass || u.MindControlledBy==&rider ||
@@ -117,7 +120,7 @@ bool CanBoard(const TechnoClass& rider,const ObjectClass* object) {
     if (host.Fetch_RTTI()==RTTI_UNIT && rider.Fetch_RTTI()!=RTTI_AIRCRAFT && !rider.In_Air()) {
         // Respect the jumpjet sling's reserved boarding and landing path.
         if (!host.In_Air()) return false;
-        const auto* cfg=Units::Traits(host.TClass->Name());
+        const auto* cfg=Units::LiftTraits(host.TClass->Name());
         if (cfg && (cfg->flags&YR_LIFT_ENABLE)) return false;
     }
     return HasRoom(host,const_cast<TechnoClass*>(&rider));
@@ -292,7 +295,7 @@ static void LoadChanged(TechnoClass& u,const Slot& s,double cap) {
     ledger["$MCx:"+name].value=excess;
     if (!(s.flags&YR_SLOT_NATIVE_OVERLOAD)) return;
     const auto row="$Hot:"+name;
-    if (excess>0.) ledger[row].value=load;
+    if (load>cap+0.0001 && cap>=0.) ledger[row].value=load;
     else ledger.erase(row);
     // An edge change can remove the previous maximum. Only the controller's
     // overloaded slots need revisiting, no repeated scans in HandleOverload.
@@ -378,7 +381,7 @@ void DrawContributors(TechnoClass& target) {
     }
 }
 static bool Evict(TechnoClass& u,const Slot& s,unsigned position,double cap,bool apply) {
-    if (!(s.flags&(YR_SLOT_OLDEST|YR_SLOT_NEWEST)) || s.cost>cap || !u.CounterData) return false;
+    if (!(s.flags&(YR_SLOT_OLDEST|YR_SLOT_NEWEST)) || s.cost>cap+0.0001 || !u.CounterData) return false;
     auto& ledger=u.CounterData->entries;
     const auto prefix="$Slot:"+std::to_string(position)+":";
     std::vector<Value> candidates;
@@ -392,8 +395,8 @@ static bool Evict(TechnoClass& u,const Slot& s,unsigned position,double cap,bool
     });
     double load=Read(u,s.name).value;
     size_t count=0;
-    while (count<candidates.size() && load+s.cost>cap) load=(std::max)(0.,load-candidates[count++].value);
-    if (load+s.cost>cap) return false;
+    while (count<candidates.size() && load+s.cost>cap+0.0001) load=(std::max)(0.,load-candidates[count++].value);
+    if (load+s.cost>cap+0.0001) return false;
     if (!apply) return true;
     ledger[s.name].value=load;
     for (size_t i=0;i<count;++i) {
@@ -437,7 +440,7 @@ static bool Plan(TechnoClass& u,TechnoClass& v,bool apply,const char* weapon) {
         const double cap=s.flags&YR_SLOT_OVERLOAD ? s.limit : Capacity(u,s);
         if (!std::isfinite(load+s.cost)) continue;
         if (apply && (Book(u).size()+9>=limit || Book(v).size()+5*targets+6>=limit)) continue;
-        if (cap>=0. && load+s.cost>cap && !Evict(u,s,i,cap,apply)) continue;
+        if (cap>=0. && load+s.cost>cap+0.0001 && !Evict(u,s,i,cap,apply)) continue;
         if (!apply) return true;
         Book(u)[outgoing]={s.cost,i,v.Fetch_ID()};
         Book(u)[Key("$Slot:",i,v.Fetch_ID())]={s.cost,++Book(u)[s.name].frame,v.Fetch_ID()};
@@ -478,7 +481,7 @@ static bool Evaluate(TechnoClass& v) {
         if (!n) {
             std::string channel=s.channel;
             for (auto& c:channel) if (c>='A' && c<='Z') c=char(c+32);
-            p.ready|=(p.channels[channel]+=it->second.value)>=1.;
+            p.channels[channel]+=it->second.value;
         } else {
             p.totals.resize(n);
             for (unsigned j=0;j<n;++j)
@@ -492,7 +495,7 @@ static bool Evaluate(TechnoClass& v) {
         if (n) {
             bool all=true,any=false;
             for (unsigned j=0;j<n;++j) {
-                const bool reached=targets[j].maximum>0 && p.totals[j]>=targets[j].maximum;
+                const bool reached=Reached(*a,p.totals[j],targets[j].maximum,true);
                 all&=reached; any|=reached;
                 maximum[j]=(std::max)(maximum[j],p.totals[j]);
                 pressure[j]+=p.totals[j];
@@ -500,6 +503,7 @@ static bool Evaluate(TechnoClass& v) {
             p.ready=targets[0].flags&YR_SLOT_ANY ? any : all;
         } else {
             for (auto& [channel,amount]:p.channels) {
+                p.ready|=Reached(*a,amount,1.,false);
                 auto& [peak,total]=channels[channel];
                 peak=(std::max)(peak,amount);
                 total+=amount;
@@ -593,33 +597,41 @@ static bool MoveLinks(TechnoClass& from,TechnoClass& to,TechnoClass& target,bool
     if (busy || !a || !from.CounterData || !target.CounterData || !from.TClass || !to.TClass ||
         &from==&to || &target==&to || !target.IsActive || target.IsInLimbo || target.Strength<=0 ||
         !target.TClass || (primary && !target.CounterData->entries.contains("$Controlled"))) return false;
-    // Preserve one receiving connection per outgoing slot. Refuse a
-    // partial handoff if any channel lacks a compatible free slot.
+    // Prefer distinct connections. A channel with neither a free slot
+    // nor an equivalent connection rejects the entire handoff.
     struct Move { Slot slot; unsigned position; };
     std::vector<Move> pairs;
     const auto prefix="$Out:"+std::to_string(target.Fetch_ID())+":";
     auto& source=from.CounterData->entries;
     const unsigned count=a->count(to.TClass->Name(),YR_SLOT_SOURCE);
     std::set<unsigned> assigned;
+    bool coalesced=false;
     for (auto it=source.lower_bound(prefix);it!=source.end() && it->first.starts_with(prefix);++it) {
         Slot s{};
         if (!Describe(*a,s,from,YR_SLOT_SOURCE,it->second.frame,&target)) return false;
-        bool found=false;
+        bool found=false,duplicate=false;
         for (unsigned i=0;i<count;++i) {
             Slot r{};
-            if (assigned.contains(i) || !Describe(*a,r,to,YR_SLOT_SOURCE,i,&target) ||
+            if (!Describe(*a,r,to,YR_SLOT_SOURCE,i,&target) ||
                 !(r.flags&YR_SLOT_ALLOW) || _stricmp(r.channel,s.channel)) continue;
             const double maxCost=(r.flags&YR_SLOT_OVERLOAD) ? r.limit : Capacity(to,r);
-            if (to.CounterData && to.CounterData->entries.contains(Key("$Out:",target.Fetch_ID(),i))) continue;
-            if (maxCost>=0. && Read(to,r.name).value+r.cost>maxCost) continue;
+            // Prefer a free compatible slot. The same receiver/slot/target
+            // tuple already carries its own strength and incurs no new cost.
+            const bool reuse=assigned.contains(i) || (to.CounterData &&
+                to.CounterData->entries.contains(Key("$Out:",target.Fetch_ID(),i)));
+            const double used=Read(to,r.name).value+(reuse ? 0. : r.cost);
+            if (!std::isfinite(used) || (maxCost>=0. && used>maxCost+0.0001)) continue;
+            if (reuse) { duplicate=true; continue; }
             assigned.insert(i);
             pairs.push_back({r,i});
             found=true;
             break;
         }
-        if (!found) return false;
+        if (!found && !duplicate) return false;
+        coalesced|=!found;
     }
-    if (pairs.empty() || (to.CounterData && to.CounterData->entries.size()+9*pairs.size()>=limit)) return false;
+    if (pairs.empty() && !coalesced) return false;
+    if (!pairs.empty() && to.CounterData && to.CounterData->entries.size()+9*pairs.size()>=limit) return false;
     if (!commit) return true;
     Disconnect(from,target);
     for (auto& moved:pairs) {

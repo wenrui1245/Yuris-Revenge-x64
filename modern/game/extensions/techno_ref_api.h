@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+// The host ships the same contract header from its extensions directory while
+// extension SDKs keep their own snapshot. #pragma once cannot dedupe two
+// paths, so the content guard keeps both includable in one translation unit.
+#ifndef YR_TECHNO_READER_API
+#define YR_TECHNO_READER_API
 #include <stdint.h>
 #define YR_TECHNO_READER_SERVICE "yr.techno.reader"
 
@@ -225,3 +230,4 @@ typedef struct YR_TechnoReaderV1 {
 #ifdef __cplusplus
 }
 #endif
+#endif /* YR_TECHNO_READER_API */

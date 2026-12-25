@@ -604,6 +604,22 @@ static void ProfileChecks(HouseClass& player) {
     C::Record("Lost",-1,9);
     C::FinishRecords(false);
     CHECK(read(L"Lost")==9);
+    // The optional session tail. The module accepts exactly the three known
+    // kinds; the host reports the kind before configure on the success path.
+    const auto* session=static_cast<const YR_AchievementSessionV1*>(
+        GameExtensions::GameModule().FindService(YR_ACHIEVEMENT_SERVICE,1,sizeof(YR_AchievementSessionV1)));
+    CHECK(session && session->session && session->session(YR_SESSION_MULTIPLAYER) &&
+        session->session(YR_SESSION_SKIRMISH) && session->session(YR_SESSION_CAMPAIGN) &&
+        !session->session(3));
+    const GameType sessionType=Session.Type;
+    for (const auto kind:{GAME_NORMAL,GAME_SKIRMISH,GAME_IPX}) {
+        Session.Type=kind;
+        C::ConfigureRecords(nullptr);
+        C::ConfigureRecords(&view);
+        C::ConfigureRecords(nullptr);
+        CHECK(!api->accept("Instant"));
+    }
+    Session.Type=sessionType;
     C::ConfigureRecords(nullptr);
     CHECK(!api->accept("Instant"));
     Session.MultiplayerObserver=observer;

@@ -71,6 +71,16 @@ typedef struct YR_AchievementBattleV1 {
     // 1 accepted (including a replayed receipt), 0 ineligible, -1 write failed.
     int32_t (__cdecl *challenge)(const YR_ChallengeEventV1*);
 } YR_AchievementBattleV1;
+enum { YR_SESSION_MULTIPLAYER=0, YR_SESSION_CAMPAIGN=1, YR_SESSION_SKIRMISH=2 };
+// Optional ABI 1 tail. The host reports the session kind before each
+// configure on the success path, because the module cannot observe the
+// session itself and applies the kind during profile setup. Loading a
+// campaign save keeps the campaign kind for the whole match.
+typedef struct YR_AchievementSessionV1 {
+    YR_AchievementBattleV1 base;
+    // 1 accepted, 0 for an unknown kind. One call per rules load.
+    int32_t (__cdecl *session)(uint32_t type);
+} YR_AchievementSessionV1;
 #ifdef __cplusplus
 namespace YRpp::Client {
 inline YR_SpawnMetricV1 SpawnMetric(const YR_AchievementMetricV1* api,YR_SpawnMetricV1 fallback) {

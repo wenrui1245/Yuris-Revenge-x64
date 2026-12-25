@@ -358,6 +358,13 @@ void ConfigureRecords(const YR_SidebarConfigV2* cfg)
         api->configure(nullptr,nullptr);
         return;
     }
+    const auto* session=Policies::Tail<YR_AchievementSessionV1>(YR_ACHIEVEMENT_SERVICE);
+    if (session && session->session && &session->base.base.base.base.base.base==api) {
+        // Before configure: the module applies the kind during profile setup.
+        // Loading a campaign save keeps GAME_NORMAL for the whole match.
+        session->session(Session.Type==GAME_NORMAL ? uint32_t(YR_SESSION_CAMPAIGN) :
+            Session.Type==GAME_SKIRMISH ? uint32_t(YR_SESSION_SKIRMISH) : uint32_t(YR_SESSION_MULTIPLAYER));
+    }
     if (!api->configure(cfg,IniKeys()->keys)) return;
     const auto* battle=Policies::Tail<YR_AchievementBattleV1>(YR_ACHIEVEMENT_SERVICE);
     if (battle && &battle->base.base.base.base.base==api && battle->challenge && battle->challenge_mask) {

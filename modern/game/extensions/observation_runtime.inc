@@ -1710,7 +1710,7 @@ HRESULT Save(const TechnoClass& unit,IStream* stream)
         const uint32_t layers=uint32_t(p.effects.size()),levels=uint32_t(p.low.size());
         if (p.seeded<0 || layers>1048576 || levels>65535 || !put(layers) || !put(levels) || !put(p.seeded))
             return STG_E_WRITEFAULT;
-        if (!YRpp::SaveRecords(p.effects,1048576,[&](const auto& item) {
+        if (!::YRpp::SaveRecords(p.effects,1048576,[&](const auto& item) {
             return ValidAttached(item) && put(item);
         })) return STG_E_WRITEFAULT;
         for (auto status:p.low) if (!put(status)) return STG_E_WRITEFAULT;
@@ -1732,7 +1732,7 @@ HRESULT Save(const TechnoClass& unit,IStream* stream)
     if (tag&262144u) {
         const uint32_t n=uint32_t(b->extraReady.size());
         if (n>65535 || !put(n)) return STG_E_WRITEFAULT;
-        if (!YRpp::SaveRecords(b->extraReady,65535,[&](const auto& entry) {
+        if (!::YRpp::SaveRecords(b->extraReady,65535,[&](const auto& entry) {
             return put(entry.first) && put(entry.second);
         })) return STG_E_WRITEFAULT;
     }
@@ -1770,10 +1770,10 @@ HRESULT Load(TechnoClass& unit,IStream* stream)
                 c.original<0 || c.assigned< -2 || c.target< -1) return STG_E_INVALIDHEADER;
         }
         if (tag&8388608u) {
-            if (!YRpp::ExtensionSlot(b->ph).Restore([&](Book::Phobos& p) {
+            if (!::YRpp::ExtensionSlot(b->ph).Restore([&](Book::Phobos& p) {
                 uint32_t layers,levels;
                 if (!get(layers) || !get(levels) || !get(p.seeded) || p.seeded<0 || levels>65535) return false;
-                if (!YRpp::LoadRecords(p.effects,layers,1048576,[&](auto& rows) {
+                if (!::YRpp::LoadRecords(p.effects,layers,1048576,[&](auto& rows) {
                     Book::Attached item{};
                     if (!get(item) || !ValidAttached(item) || !LayerOrder::AcceptSerial(item.serial)) return false;
                     rows.push_back(item);
@@ -1824,7 +1824,7 @@ HRESULT Load(TechnoClass& unit,IStream* stream)
             return STG_E_INVALIDHEADER;
         if (tag&262144u) {
             uint32_t n=0;
-            if (!get(n) || !n || !YRpp::LoadRecords(b->extraReady,n,65535,[&](auto& clocks) {
+            if (!get(n) || !n || !::YRpp::LoadRecords(b->extraReady,n,65535,[&](auto& clocks) {
                 int32_t index;
                 int64_t next;
                 return get(index) && index>=0 && get(next) && next>=0 && clocks.emplace(index,next).second;

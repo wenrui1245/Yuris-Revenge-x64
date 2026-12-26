@@ -297,12 +297,24 @@ static bool Erase(State& p,const char* name,uint32_t channel,Changes& changes,bo
     p.publishLayers|=changed;
     return changed;
 }
-static bool Discard(TechnoClass& u,Instance& e,const RuleData& r,uint32_t event) {
+static bool Discard(TechnoClass& u,Instance& e,const RuleData& r,uint32_t event,int damageHouse=0) {
     const unsigned flags=r.discard;
     if (!flags || e.channel==Passenger) return false;
     if ((flags&event&YR_AE_ENTRY)!=0) return true;
     if ((flags&event&YR_AE_FIRE)!=0 && ++e.shots>=r.fire_count) return true;
-    if ((flags&event&YR_AE_DAMAGE)!=0 && ++e.hits>=r.damage_count) return true;
+    if ((flags&event&YR_AE_DAMAGE)!=0) {
+        // The original compares the damaging house against the recipient's
+        // owner. Zero is the unset default and never counts.
+        if (r.struct_size>=sizeof(YR_AttachDamageRuleV1)) {
+            const auto mask=reinterpret_cast<const YR_AttachDamageRuleV1&>(r).damage_house&15u;
+            const auto* from=unsigned(damageHouse)<unsigned(Houses.Count()) ? Houses[damageHouse] : nullptr;
+            const YRpp::HouseTargetFacts facts{u.House && from && u.House==from,
+                from && from->Class && from->Class->IsMultiplayPassive,
+                u.House && from && u.House->Is_Ally(from)};
+            if (!YRpp::CanTargetHouse(YRpp::AffectedHouse(mask),facts)) return false;
+        }
+        if (++e.hits>=r.damage_count) return true;
+    }
     if ((flags&YR_AE_INVOKER_DIE) && e.invoker>0) {
         const auto* node=TargetTracker.Find_Index(e.invoker);
         if (!node || !node->Data || !node->Data->Is_Techno() || static_cast<TechnoClass*>(node->Data)->Strength<=0) return true;
@@ -487,7 +499,7 @@ static void Visual(TechnoClass& u,Instance& e,const RuleData& rule,bool active) 
     anim->Paused=temporal && (art->temporal_action==3 || art->temporal_action==4);
     anim->UnderTemporal=temporal && (art->temporal_action==2 || art->temporal_action==4);
 }
-static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,bool notify=false,bool preview=false,Changes* incoming=nullptr) {
+static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,bool notify=false,bool preview=false,Changes* incoming=nullptr,int damageHouse=0) {
     if (!(p.hasAnimation && p.visualTemporal!=(u.TemporalTargetingMe!=nullptr)) && !p.dirty && p.inputs.rules==rulesEpoch && (!p.previewed || preview) &&
         p.due>Frame && !(p.watch&(event|Dynamic|Power))) return;
 #ifdef YR_ECS_EFFECT_PROBE
@@ -762,7 +774,7 @@ static bool Sleeping(const TechnoClass& u,const State& p) {
     if (!p.low.empty() && (p.health!=u.Strength || p.maximum!=u.TClass->MaxStrength)) return false;
     return !p.inputs.Changed(u,p.watch,(p.watch&Power)!=0);
 }
-static void Update(TechnoClass& u,unsigned event=0) noexcept {
+static void Update(TechnoClass& u,unsigned event=0,int damageHouse=0) noexcept {
     auto* p=Find(u);
     if (!p || !u.TClass) return;
 #ifdef YR_ECS_EFFECT_PROBE
@@ -790,7 +802,7 @@ static void Update(TechnoClass& u,unsigned event=0) noexcept {
         Changes changes;
         if (event!=YR_AE_ENTRY && !p->low.empty() && (p->health!=u.Strength || p->maximum!=u.TClass->MaxStrength))
             Health(u,*p,*api,Levels(u),changes);
-        Rebuild(u,*p,*api,event,!event,false,&changes);
+        Rebuild(u,*p,*api,event,!event,false,&changes,damageHouse);
     } catch (...) {}
 }
 // Explicit Observation.* keys participate only for opted-in IDs. Their
@@ -840,7 +852,11 @@ static void Hit(TechnoClass& u,const WarheadTypeClass* wh,TechnoClass* source,in
     auto* api=Api();
     if (!api || !wh || !u.IsActive || u.IsInLimbo || u.Strength<=0) return;
     try {
-        if (damage>0) Update(u,YR_AE_DAMAGE);
+        // The damaging house resolves before the iron curtain branch, so
+        // filtered discard counting sees every received hit.
+        const auto damageHouse=owner ? owner->Fetch_ID() :
+            source && source->House ? source->House->Fetch_ID() : 0;
+        if (damage>0) Update(u,YR_AE_DAMAGE,damageHouse);
         auto* b=Bound(*api,wh->Name(),YR_AE_WARHEAD);
         if (u.IsIronCurtained()) {
             // A penetrating effect does not grant penetration to adjacent

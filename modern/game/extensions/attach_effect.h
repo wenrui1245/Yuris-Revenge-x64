@@ -69,6 +69,14 @@ typedef struct YR_AttachTintRuleV1 {
     // Warhead-applied effects only. Bit 0 iron curtain, bit 1 force shield.
     uint32_t penetrates;
 } YR_AttachTintRuleV1;
+// Optional ABI 1 damage tail. Received-damage discard counting compares the
+// damaging house against the recipient's owner with this visibility bitmask:
+// owner 1, allies 2, enemies 4, neutral 8, all 15. Zero never counts, which
+// is the original's unset default.
+typedef struct YR_AttachDamageRuleV1 {
+    YR_AttachTintRuleV1 base;
+    uint32_t damage_house;
+} YR_AttachDamageRuleV1;
 typedef struct YR_AttachItemV1 {
     const char* name;
     int32_t duration,initial,delay,recreate;

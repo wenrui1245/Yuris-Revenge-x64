@@ -110,6 +110,17 @@ typedef struct YR_AttachWeaponFilterV1 {
     int32_t required_houses,blocked_houses;
     int32_t ignore_same_source,same_source_only;
 } YR_AttachWeaponFilterV1;
+// Optional cumulative-removal tail, published as the larger struct_size.
+// Entry i of the remove list reads element min(i, count-1) of each array.
+// A minimum only gates a cumulative definition against its active stack,
+// a maximum caps the instances removed or reset in one pass, and zero
+// removes everything as before. Providers publish nonnegative counts.
+typedef struct YR_AttachCumulativeRemoveV1 {
+    YR_AttachBindingV1 base;
+    uint32_t remove_min_count,remove_max_count;
+    const int32_t* remove_min;
+    const int32_t* remove_max;
+} YR_AttachCumulativeRemoveV1;
 typedef struct YR_AttachEffectV1 {
     uint32_t struct_size;
     void (__cdecl *reset)(void);

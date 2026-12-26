@@ -60,7 +60,7 @@ static const Binding* Bound(const Catalog& a,const char* id,unsigned kind) {
 }
 static State* Find(const TechnoClass& u) { return u.Observations ? u.Observations->ph.get() : nullptr; }
 static State& Need(TechnoClass& u) {
-    return YRpp::ExtensionSlot(Ensure(u).ph).Ensure();
+    return ::YRpp::ExtensionSlot(Ensure(u).ph).Ensure();
 }
 static void Schedule(Instance& e,int delay) {
     e.start=int64_t(Frame)+(std::max)(0,delay);
@@ -281,11 +281,26 @@ struct Changes {
         } catch (...) {}
     }
 };
-static bool Erase(State& p,const char* name,uint32_t channel,Changes& changes,bool spent=false) {
+static bool Erase(State& p,const char* name,uint32_t channel,Changes& changes,bool spent=false,
+    const Catalog* api=nullptr,uint32_t minimum=0,uint32_t maximum=0) {
     if (!name || !*name) return false;
+    // A minimum only gates cumulative definitions: the original compares
+    // the configured count with the active stack before removing anything.
+    if (minimum && api) {
+        if (const auto* r=Definition(*api,name); r && r->cumulative) {
+            uint32_t stack=0;
+            for (const auto& e:p.effects)
+                if (e.channel!=Passenger && (!channel || e.channel==channel) &&
+                    !std::strcmp(e.id,name) && !Expired(e)) ++stack;
+            if (stack<minimum) return false;
+        }
+    }
+    uint32_t taken=0;
     bool changed=false;
     std::erase_if(p.effects,[&](Instance& e){
         if ((!spent && e.channel==Passenger) || (channel && e.channel!=channel) || _stricmp(e.id,name)) return false;
+        if (maximum && taken>=maximum) return false;
+        ++taken;
         changed=true;
         changes.Add(e,spent ? YR_B_DISCARD_LAYER : YR_B_REMOVE_LAYER);
         EndAttached(e);
@@ -848,6 +863,15 @@ static bool Grant(TechnoClass& u,const Def& obs,int source,int duration,int adju
     if (ok && channel==Passenger) Rebuild(u,p,*a);
     return ok;
 }
+// Optional cumulative-removal tail. Entry i of the remove list reads
+// element min(i, count-1) of each count array, as the original indexes
+// its count lists per removal pass.
+static const YR_AttachCumulativeRemoveV1* CumulativeRemove(const Binding& b) noexcept {
+    if (b.struct_size<sizeof(YR_AttachCumulativeRemoveV1)) return nullptr;
+    const auto* t=reinterpret_cast<const YR_AttachCumulativeRemoveV1*>(&b);
+    const auto ok=[](const int32_t* p,uint32_t n) {return !n || (p && n<=4096);};
+    return ok(t->remove_min,t->remove_min_count) && ok(t->remove_max,t->remove_max_count) ? t : nullptr;
+}
 static void Hit(TechnoClass& u,const WarheadTypeClass* wh,TechnoClass* source,int damage,HouseClass* owner=nullptr) noexcept {
     auto* api=Api();
     if (!api || !wh || !u.IsActive || u.IsInLimbo || u.Strength<=0) return;
@@ -883,8 +907,16 @@ static void Hit(TechnoClass& u,const WarheadTypeClass* wh,TechnoClass* source,in
             return;
         }
         Changes changes;
-        if (auto* p=Find(u); p && b->remove.items)
-            for (uint32_t i=0;i<b->remove.count;++i) Erase(*p,b->remove.items[i].name,0,changes);
+        if (auto* p=Find(u); p && b->remove.items) {
+            const auto* cr=CumulativeRemove(*b);
+            const auto at=[](const int32_t* v,uint32_t n,uint32_t i) {
+                return v && n ? uint32_t((std::max)(0,v[(std::min)(i,n-1)])) : 0u;
+            };
+            for (uint32_t i=0;i<b->remove.count;++i)
+                Erase(*p,b->remove.items[i].name,0,changes,false,api,
+                    cr ? at(cr->remove_min,cr->remove_min_count,i) : 0,
+                    cr ? at(cr->remove_max,cr->remove_max_count,i) : 0);
+        }
         if (!owner && source) owner=source->House;
         AddList(u,*api,*b,source ? source->Fetch_ID() : 0,wh->Fetch_ID(),0,
             owner ? owner->Fetch_ID() : 0,YR_B_ORIGIN_WARHEAD);

@@ -53,6 +53,22 @@ typedef struct YR_AttachUnifiedRuleV1 {
     uint32_t unified;
     int32_t initial;
 } YR_AttachUnifiedRuleV1;
+// Optional ABI 1 animation tail. Animation names follow the rule lifetime.
+// temporal_action: 0 none, 1 hides, 2 temporal, 3 paused, 4 pausedtemporal.
+typedef struct YR_AttachAnimationRuleV1 {
+    YR_AttachUnifiedRuleV1 base;
+    const char* animation;
+    int32_t reset_on_reapply,temporal_action;
+} YR_AttachAnimationRuleV1;
+// Optional appearance tail. RGB is 0xRRGGBB, intensity is in thousandths.
+// Visibility bits: owner 1, allies 2, enemies 4, neutral 8. All = 15.
+typedef struct YR_AttachTintRuleV1 {
+    YR_AttachAnimationRuleV1 base;
+    uint32_t rgb,visible;
+    int32_t intensity,cumulative;
+    // Warhead-applied effects only. Bit 0 iron curtain, bit 1 force shield.
+    uint32_t penetrates;
+} YR_AttachTintRuleV1;
 typedef struct YR_AttachItemV1 {
     const char* name;
     int32_t duration,initial,delay,recreate;
@@ -66,6 +82,26 @@ typedef struct YR_AttachBindingV1 {
     YR_AttachListV1 add,remove,passenger,required,blocked;
     int32_t self,refresh_all,refresh_on_attach,same_source;
 } YR_AttachBindingV1;
+// Optional weapon-condition tail, published as the larger struct_size.
+// Count arrays follow the original indexing: entry i of a pass reads
+// element min(i, count-1). required_types and blocked_types split each
+// list into the plain names before group expansions, and each pass
+// indexes counts from its own start. Houses reuse the tint visibility
+// bitmask: owner 1, allies 2, enemies 4, neutral 8, all 15. Same-source
+// comparison needs both the firing invoker and the fired warhead.
+typedef struct YR_AttachWeaponFilterV1 {
+    YR_AttachBindingV1 base;
+    uint32_t required_min_count,required_max_count;
+    uint32_t blocked_min_count,blocked_max_count;
+    uint32_t required_types,blocked_types;
+    const int32_t* required_min;
+    const int32_t* required_max;
+    const int32_t* blocked_min;
+    const int32_t* blocked_max;
+    int32_t required_any,blocked_any;
+    int32_t required_houses,blocked_houses;
+    int32_t ignore_same_source,same_source_only;
+} YR_AttachWeaponFilterV1;
 typedef struct YR_AttachEffectV1 {
     uint32_t struct_size;
     void (__cdecl *reset)(void);

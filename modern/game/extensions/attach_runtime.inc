@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Included in GameExtensions::Obs. The host owns all instance data. Phobos
 // lends definitions for a synchronous call; never store provider pointers.
+#include "yrpp_target.hpp"
 namespace PAE {
 using Catalog=YR_AttachEffectV1;
 using Binding=YR_AttachBindingV1;
@@ -25,6 +26,10 @@ static const YR_AttachDeathRuleV1* DeathRule(const RuleData& r) noexcept {
     const auto* rule=reinterpret_cast<const YR_AttachDeathRuleV1*>(&r);
     return rule->behavior>=YR_AE_DEATH_KILL && rule->behavior<=YR_AE_DEATH_SELL &&
         rule->animation_count<=2048 && (!rule->animation_count || rule->animations) ? rule : nullptr;
+}
+static const YR_AttachAnimationRuleV1* AnimationRule(const RuleData& r) noexcept {
+    return r.struct_size>=sizeof(YR_AttachAnimationRuleV1) ?
+        reinterpret_cast<const YR_AttachAnimationRuleV1*>(&r) : nullptr;
 }
 static const YR_AttachUnifiedRuleV1* Unified(const RuleData& r) noexcept {
     if (r.struct_size<sizeof(YR_AttachUnifiedRuleV1)) return nullptr;
@@ -149,6 +154,7 @@ static bool Insert(State& p,const RuleData& r,int duration,int source,uint32_t c
                 (shared && e.channel!=channel && (channel>=Low || e.channel>=Low)) ||
                 (r.cumulative && behavior && behavior->same_source && !sameSource(e))) continue;
             e.duration=duration;
+            if (const auto* art=AnimationRule(r); art && art->reset_on_reapply) e.resetAnimation=1;
             // Refreshing an active lease must not replay its activation.
             const auto applied=e.applied,view=e.viewIndex;
             Schedule(e,0);
@@ -173,6 +179,7 @@ static bool Insert(State& p,const RuleData& r,int duration,int source,uint32_t c
     e.recreate=item ? item->recreate : -1;
     const auto refreshed=reuse && e.applied && (shared || !item || !item->initial);
     const auto view=e.viewIndex;
+    if (reuse) if (const auto* art=AnimationRule(r); art && art->reset_on_reapply) e.resetAnimation=1;
     const int delay=item && item->initial ? item->initial : shared ? shared->initial : 0;
     Schedule(e,shared && refreshed ? 0 : delay);
     if (reuse) e.viewIndex=view;
@@ -281,6 +288,7 @@ static bool Erase(State& p,const char* name,uint32_t channel,Changes& changes,bo
         if ((!spent && e.channel==Passenger) || (channel && e.channel!=channel) || _stricmp(e.id,name)) return false;
         changed=true;
         changes.Add(e,spent ? YR_B_DISCARD_LAYER : YR_B_REMOVE_LAYER);
+        EndAttached(e);
         if (e.recreate<0) return true;
         Schedule(e,spent ? (std::max)(1,e.recreate) : e.recreate);
         return false;
@@ -455,8 +463,32 @@ static int Truncate(double value) {
     if (!std::isfinite(value)) return value<0 ? INT_MIN : INT_MAX;
     return int((std::clamp)(value,double(INT_MIN),double(INT_MAX)));
 }
+static void Visual(TechnoClass& u,Instance& e,const RuleData& rule,bool active) {
+    const auto* art=AnimationRule(rule);
+    if (!art || !art->animation || !*art->animation || strnlen(art->animation,128)>=128) {
+        EndAttached(e); return;
+    }
+    const bool temporal=u.TemporalTargetingMe!=nullptr;
+    if (e.resetAnimation) EndAttached(e);
+    if (!active || u.IsInLimbo || u.Strength<=0 || u.DestructionSettled) {
+        EndAttached(e); return;
+    }
+    auto* anim=AttachedAnimation(e.animation);
+    if (anim && (anim->OwnerObject!=&u || anim->TimeToDie)) {attachedVisuals.erase(e.animation);e.animation=0;anim=nullptr;}
+    if (temporal && art->temporal_action==1) { EndAttached(e); return; }
+    if (!anim) {
+        attachedVisuals.erase(e.animation);
+        e.animation=EvadeVisual(u,art->animation,true);
+        anim=AttachedAnimation(e.animation);
+    }
+    if (!anim) return;
+    attachedVisuals.insert(e.animation);
+    anim->Invisible=temporal && art->temporal_action==1;
+    anim->Paused=temporal && (art->temporal_action==3 || art->temporal_action==4);
+    anim->UnderTemporal=temporal && (art->temporal_action==2 || art->temporal_action==4);
+}
 static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,bool notify=false,bool preview=false,Changes* incoming=nullptr) {
-    if (!p.dirty && p.inputs.rules==rulesEpoch && (!p.previewed || preview) &&
+    if (!(p.hasAnimation && p.visualTemporal!=(u.TemporalTargetingMe!=nullptr)) && !p.dirty && p.inputs.rules==rulesEpoch && (!p.previewed || preview) &&
         p.due>Frame && !(p.watch&(event|Dynamic|Power))) return;
 #ifdef YR_ECS_EFFECT_PROBE
     YR::ECS::EffectsProbe::Rebuilt(p.effects.size());
@@ -464,6 +496,8 @@ static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,
     if ((p.due>0 && p.due<=Frame) || (p.inputs.rules && p.inputs.rules!=rulesEpoch))
         p.publishLayers=true;
     p.dirty=true; // Retry if a definition or cache allocation throws.
+    p.hasAnimation=false;
+    if (!preview) p.visualTemporal=u.TemporalTargetingMe!=nullptr;
     Changes local;
     auto& changes=incoming ? *incoming : local;
     p.factors={};
@@ -477,22 +511,41 @@ static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,
     bool pending=false;
     const auto* plans=AttachRulesActive() ? Policies::Tail<YR_AttachPlansV1>(YR_ATTACH_EFFECT_SERVICE) : nullptr;
     const auto* companion=ObservationCatalog();
+    // Non-stacking tints are folded into the existing active-lease pass.
+    // Only stacking colors need the final per-type count before RGB packing.
+    struct StackTint {const YR_AttachTintRuleV1* rule;const int* count;};
+    std::vector<StackTint> stacked;
+    const auto shade=[&](const YR_AttachTintRuleV1& t,int count) {
+        const auto channel=[&](unsigned shift) {
+            return unsigned((std::min)(255LL,static_cast<long long>((t.rgb>>shift)&255)*count));
+        };
+        const unsigned short color=static_cast<unsigned short>(((channel(16)>>3)<<11)|((channel(8)>>2)<<5)|(channel(0)>>3));
+        auto add=[&](int index) {
+            auto& dst=p.factors.shades[index];
+            dst.color|=color;
+            dst.delta+=int64_t(t.intensity)*count;
+        };
+        if (t.visible&1) add(0);
+        if (t.visible&2) add(1);
+        if (t.visible&4) add(2);
+        if (t.visible==15) add(3);
+    };
     const auto evaluate=[&](Instance& e) {
         const auto* r=Definition(api,e.id);
-        if (!r) { p.publishLayers=true; return true; }
+        if (!r) { p.publishLayers=true; if (!preview) EndAttached(e); return true; }
         if (Expired(e)) {
             p.publishLayers=true;
-            if (!preview) changes.Add(e,YR_B_EXPIRE_LAYER);
+            if (!preview) { changes.Add(e,YR_B_EXPIRE_LAYER); EndAttached(e); }
             if (e.delay<0) return true;
             Schedule(e,e.delay);
         }
-        if (e.start>Frame) { p.due=(std::min)(p.due,e.start); return false; }
+        if (e.start>Frame) { if (!preview) EndAttached(e); p.due=(std::min)(p.due,e.start); return false; }
         // Reuse the committed lease walk. Lookups and previews must not
         // advance a DLL counter, trigger a removal or change a due time.
         if (Discard(u,e,*r,event) ||
             (!preview && (r->discard&YR_B_WATCH_LAYER) && LayerDiscard(u,e,event))) {
             p.publishLayers=true;
-            if (!preview) changes.Add(e,YR_B_DISCARD_LAYER);
+            if (!preview) { changes.Add(e,YR_B_DISCARD_LAYER); EndAttached(e); }
             if (e.recreate<0) return true;
             Schedule(e,(std::max)(1,e.recreate));
             p.due=(std::min)(p.due,e.start);
@@ -506,6 +559,8 @@ static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,
             p.publishLayers|=offline!=p.inputs.offline;
             p.inputs.offline=offline;
         }
+        if (const auto* art=AnimationRule(*r); art && art->animation && *art->animation) p.hasAnimation=true;
+        if (!preview) Visual(u,e,*r,!(r->powered && p.inputs.offline));
         if (r->powered && p.inputs.offline) return false;
         if (!e.applied && !preview) {
             if (u.Tag && !notify) pending=true;
@@ -528,6 +583,13 @@ static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,
         auto& f=p.factors;
         if (!i->second++) {
             ++p.activeTypes;
+            if (r->struct_size>=sizeof(YR_AttachTintRuleV1)) {
+                const auto& t=*reinterpret_cast<const YR_AttachTintRuleV1*>(r);
+                if (t.visible && t.visible<=15) {
+                    if (r->cumulative && t.cumulative) stacked.push_back({&t,&i->second});
+                    else shade(t,1);
+                }
+            }
             if (!f.frozen && companion && Unified(*r)) {
                 const auto* neutral=companion->rule(r->name);
                 if (neutral && Unified(*neutral)) {
@@ -553,6 +615,7 @@ static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,
         // claim a 606 activation. A later update commits the real list.
         for (auto item:p.effects) evaluate(item);
     } else std::erase_if(p.effects,evaluate);
+    for (const auto& tint:stacked) shade(*tint.rule,*tint.count);
     p.previewed=preview || pending;
     p.inputs.ammo=u.Ammo;
     p.inputs.strength=u.Strength;
@@ -657,7 +720,13 @@ static void AddList(TechnoClass& u,const Catalog& api,const Binding& b,int invok
     auto& p=Need(u);
     for (uint32_t i=0;i<b.add.count;++i) {
         const auto& e=b.add.items[i];
-        if (auto* r=Definition(api,e.name)) Insert(p,*r,e.duration,invoker,channel,origin,&e,&b,houseId,kind,true);
+        if (auto* r=Definition(api,e.name)) {
+            if (kind==YR_B_ORIGIN_WARHEAD && u.IsIronCurtained()) {
+                if (r->struct_size<sizeof(YR_AttachTintRuleV1) ||
+                    !(reinterpret_cast<const YR_AttachTintRuleV1*>(r)->penetrates&(u.ForceShielded?2u:1u))) continue;
+            }
+            Insert(p,*r,e.duration,invoker,channel,origin,&e,&b,houseId,kind,true);
+        }
     }
 }
 static void Seed(TechnoClass& u,bool notify=true) noexcept {
@@ -672,7 +741,7 @@ static void Seed(TechnoClass& u,bool notify=true) noexcept {
         const int kind=u.TClass->Fetch_ID();
         if (live.seeded!=kind || !live.seeded) {
             if (live.seeded) {
-                std::erase_if(live.effects,[](const Instance& e){return e.channel==Innate || (e.channel>=Low && e.channel<Innate);});
+                std::erase_if(live.effects,[](Instance& e){if (e.channel!=Innate && !(e.channel>=Low && e.channel<Innate)) return false; EndAttached(e); return true;});
                 live.low.clear();
                 live.publishLayers=live.dirty=true;
             }
@@ -688,7 +757,7 @@ static void Seed(TechnoClass& u,bool notify=true) noexcept {
 // threshold crossing or explicit event still goes through the original path.
 static bool Sleeping(const TechnoClass& u,const State& p) {
     constexpr auto poll=Dynamic & ~(YR_AE_AMMO|YR_AE_HEALTH);
-    if (p.dirty || p.previewed || p.due<=Frame || p.inputs.rules!=rulesEpoch ||
+    if ((p.hasAnimation && p.visualTemporal!=(u.TemporalTargetingMe!=nullptr)) || p.dirty || p.previewed || p.due<=Frame || p.inputs.rules!=rulesEpoch ||
         (p.watch&poll) || !p.seeded || p.seeded!=u.TClass->Fetch_ID()) return false;
     if (!p.low.empty() && (p.health!=u.Strength || p.maximum!=u.TClass->MaxStrength)) return false;
     return !p.inputs.Changed(u,p.watch,(p.watch&Power)!=0);
@@ -709,7 +778,7 @@ static void Update(TechnoClass& u,unsigned event=0) noexcept {
     if (!api) return;
     try {
         if (event==YR_AE_ENTRY) {
-            if (std::erase_if(p->effects,[](const Instance& e){return e.channel>=Low && e.channel<Innate;}))
+            if (std::erase_if(p->effects,[](Instance& e){if (!(e.channel>=Low && e.channel<Innate)) return false; EndAttached(e); return true;}))
                 p->publishLayers=true;
             p->low.clear();
             p->health=-1;
@@ -742,6 +811,7 @@ static bool Grant(TechnoClass& u,const Def& obs,int source,int duration,int adju
             if (e.end) {
                 if (e.end+adjust<=Frame || int64_t(e.duration)+adjust<=0) {
                     changes.Add(e,YR_B_EXPIRE_LAYER);
+                    EndAttached(e);
                     return true;
                 }
                 e.duration=int((std::min)(int64_t(e.duration)+adjust,int64_t(INT_MAX)));
@@ -772,7 +842,17 @@ static void Hit(TechnoClass& u,const WarheadTypeClass* wh,TechnoClass* source,in
     try {
         if (damage>0) Update(u,YR_AE_DAMAGE);
         auto* b=Bound(*api,wh->Name(),YR_AE_WARHEAD);
-        if (u.IsIronCurtained()) return;
+        if (u.IsIronCurtained()) {
+            // A penetrating effect does not grant penetration to adjacent
+            // effects, removals, direct damage or the legacy observer.
+            if (b && b->add.count) {
+                if (!owner && source) owner=source->House;
+                AddList(u,*api,*b,source ? source->Fetch_ID() : 0,wh->Fetch_ID(),0,
+                    owner ? owner->Fetch_ID() : 0,YR_B_ORIGIN_WARHEAD);
+                if (auto* p=Find(u);p && p->dirty) Rebuild(u,*p,*api,0,true);
+            }
+            return;
+        }
         bool observed=false;
         if (const auto* k=ObservationCatalog(); k && k->enabled()) {
             const auto* policy=Policy();
@@ -795,17 +875,131 @@ static void Hit(TechnoClass& u,const WarheadTypeClass* wh,TechnoClass* source,in
         if (auto* p=Find(u)) Rebuild(u,*p,*api,0,true,false,&changes);
     } catch (...) {}
 }
-static bool Allow(const TechnoClass& u,AbstractClass* target,const WeaponTypeClass& weapon) noexcept {
-    if (Find(u) && Stats(u).blocked) return false;
+// Optional weapon-condition tail. The original walks the recipient's own
+// lease vector per fired shot; each vector is bounded by per-effect limits,
+// so this linear scan mirrors the 32-bit implementation's own per-instance
+// walk. Unfiltered presence still reads the published active map. A lease's
+// powered or discard state is only aggregated by the rebuild, so a filtered
+// scan treats every unexpired lease as active.
+static const YR_AttachWeaponFilterV1* WeaponFilter(const Binding& b) noexcept {
+    if (b.struct_size<sizeof(YR_AttachWeaponFilterV1)) return nullptr;
+    const auto* f=reinterpret_cast<const YR_AttachWeaponFilterV1*>(&b);
+    const auto ok=[](const int32_t* p,uint32_t n) {return !n || (p && n<=2048);};
+    return ok(f->required_min,f->required_min_count) && ok(f->required_max,f->required_max_count) &&
+        ok(f->blocked_min,f->blocked_min_count) && ok(f->blocked_max,f->blocked_max_count) &&
+        f->required_types<=b.required.count && f->blocked_types<=b.blocked.count ? f : nullptr;
+}
+struct WeaponEnv {
+    const TechnoClass* firer;
+    const TechnoClass* subject;
+    const std::vector<Instance>* leases;
+    int invoker{},warhead{};
+    bool source=false,ignoreSame=false,sameOnly=false;
+};
+// The original prefers a live invoker's owner and falls back to the house
+// stored at attach time. Source identity compares the firing invoker and
+// the fired warhead against the lease's own origin kind.
+static bool LeaseSelected(const WeaponEnv& env,const Instance& e,unsigned houses,bool check) noexcept {
+    if (Expired(e)) return false;
+    const bool from=env.source && e.invoker==env.invoker &&
+        e.origin==env.warhead && e.sourceKind==YR_B_ORIGIN_WARHEAD;
+    if (env.ignoreSame && from) return false;
+    if (env.sameOnly && !from) return false;
+    if (check && env.firer && env.firer->House) {
+        auto* holder=e.invoker ? LayerInvoker(e.invoker,0) : nullptr;
+        const auto* house=holder && holder->House ? holder->House :
+            unsigned(e.sourceHouseId)<unsigned(Houses.Count()) ? Houses[e.sourceHouseId] : nullptr;
+        if (!house) return false;
+        const YRpp::HouseTargetFacts facts{env.firer->House==house,
+            house->Class && house->Class->IsMultiplayPassive,env.firer->House->Is_Ally(house)};
+        return YRpp::CanTargetHouse(YRpp::AffectedHouse(houses),facts);
+    }
+    return true;
+}
+// One original pass over a plain name list or a group expansion. An empty
+// pass neither requires nor blocks. Cumulative counts honor the per-entry
+// min/max, indexed from the pass start and reusing the last value when
+// the array is shorter, exactly like the original's clamp.
+static bool PassFound(const WeaponEnv& env,const YR_AttachListV1& list,uint32_t lo,uint32_t hi,
+    const int32_t* mins,uint32_t minN,const int32_t* maxs,uint32_t maxN,bool all,
+    unsigned houses,bool check) noexcept {
+    if (lo>=hi || lo>=list.count || !list.items) return false;
+    hi=(std::min)(hi,list.count);
+    const auto* api=Api();
+    if (!api) return false;
+    for (uint32_t i=lo;i<hi;++i) {
+        const auto* r=Definition(*api,list.items[i].name);
+        bool matched=false;
+        if (r && env.subject) {
+            const bool filtered=env.ignoreSame || env.sameOnly || check;
+            if (r->cumulative) {
+                int n=0;
+                if (!filtered) {
+                    Stats(*env.subject);
+                    if (auto* p=Find(*env.subject)) {
+                        const auto it=p->active.find(r->name);
+                        n=it==p->active.end() ? 0 : it->second;
+                    }
+                } else if (env.leases) {
+                    for (const auto& e:*env.leases)
+                        if (!std::strcmp(e.id,r->name) && LeaseSelected(env,e,houses,check)) ++n;
+                }
+                matched=n>0;
+                if (matched && minN) matched=n>=mins[(std::min)(minN-1,i-lo)];
+                if (matched && maxN) matched=n<=maxs[(std::min)(maxN-1,i-lo)];
+            } else if (!filtered) {
+                matched=Has(*env.subject,r->name);
+            } else if (env.leases) {
+                for (const auto& e:*env.leases)
+                    if (!std::strcmp(e.id,r->name) && LeaseSelected(env,e,houses,check)) {matched=true;break;}
+            }
+        }
+        if (matched) {
+            if (!all) return true;
+        } else if (all) return false;
+    }
+    return all;
+}
+static bool EffectsAllow(const TechnoClass* u,AbstractClass* target,const WeaponTypeClass& weapon) noexcept {
     const auto* api=Api();
     auto* b=api ? Bound(*api,weapon.Name(),YR_AE_WEAPON) : nullptr;
     if (!b) return true;
-    auto* subject=b->self ? &u : target && target->Is_Techno() ? static_cast<const TechnoClass*>(target) : nullptr;
-    if (b->required.items) for (uint32_t i=0;i<b->required.count;++i)
-        if (!subject || !Has(*subject,b->required.items[i].name)) return false;
-    if (subject && b->blocked.items) for (uint32_t i=0;i<b->blocked.count;++i)
-        if (Has(*subject,b->blocked.items[i].name)) return false;
-    return true;
+    auto* subject=b->self ? u : target && target->Is_Techno() ? static_cast<const TechnoClass*>(target) : nullptr;
+    const auto* f=WeaponFilter(*b);
+    if (!f) {
+        if (b->required.items) for (uint32_t i=0;i<b->required.count;++i)
+            if (!subject || !Has(*subject,b->required.items[i].name)) return false;
+        if (subject && b->blocked.items) for (uint32_t i=0;i<b->blocked.count;++i)
+            if (Has(*subject,b->blocked.items[i].name)) return false;
+        return true;
+    }
+    // The original allows every shot when no subject remains to check.
+    if (!subject) return true;
+    try {
+        auto* p=Find(*subject);
+        if (p) Stats(*subject);
+        const auto* wh=weapon.WarheadPtr;
+        WeaponEnv env{u,subject,p ? &p->effects : nullptr,
+            u ? u->Fetch_ID() : 0,wh ? wh->Fetch_ID() : 0,u && wh,
+            f->ignore_same_source && u && wh,f->same_source_only && u && wh};
+        const auto rhouses=unsigned(f->required_houses)&15u,bhouses=unsigned(f->blocked_houses)&15u;
+        const auto rcheck=u && u->House && rhouses && rhouses!=15u;
+        const auto bcheck=u && u->House && bhouses && bhouses!=15u;
+        // Original order: disallowed plain, disallowed groups, required
+        // plain, required groups. Each pass indexes its own counts.
+        if (PassFound(env,b->blocked,0,f->blocked_types,f->blocked_min,f->blocked_min_count,
+            f->blocked_max,f->blocked_max_count,f->blocked_any==0,bhouses,bcheck)) return false;
+        if (PassFound(env,b->blocked,f->blocked_types,b->blocked.count,f->blocked_min,f->blocked_min_count,
+            f->blocked_max,f->blocked_max_count,f->blocked_any==0,bhouses,bcheck)) return false;
+        if (!PassFound(env,b->required,0,f->required_types,f->required_min,f->required_min_count,
+            f->required_max,f->required_max_count,f->required_any==0,rhouses,rcheck)) return false;
+        if (!PassFound(env,b->required,f->required_types,b->required.count,f->required_min,f->required_min_count,
+            f->required_max,f->required_max_count,f->required_any==0,rhouses,rcheck)) return false;
+        return true;
+    } catch (...) { return true; }
+}
+static bool Allow(const TechnoClass& u,AbstractClass* target,const WeaponTypeClass& weapon) noexcept {
+    return !(Find(u) && Stats(u).blocked) && EffectsAllow(&u,target,weapon);
 }
 static void Passengers(TechnoClass& u) noexcept {
     const auto* api=Api();
@@ -825,9 +1019,10 @@ static void Passengers(TechnoClass& u) noexcept {
         }
         Changes changes;
         if (auto* p=Find(u)) {
-            auto n=std::erase_if(p->effects,[&](const Instance& e){
+            auto n=std::erase_if(p->effects,[&](Instance& e){
                 if (e.channel!=Passenger || (e.invoker ? aboard.contains(e.invoker) : !aboard.empty())) return false;
                 changes.Add(e,YR_B_REMOVE_LAYER);
+                EndAttached(e);
                 return true;
             });
             if (n) p->publishLayers=p->dirty=true;

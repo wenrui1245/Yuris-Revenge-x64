@@ -52,7 +52,7 @@ struct RunChar {
 struct Layout {
     String text;
     LayoutRole role{};
-    int wrap{}, tab{}, spacing{}, line{}, base{}, width{}, height{};
+    int wrap{}, tab{}, spacing{}, line{}, base{}, width{}, height{}, scale{};
     std::vector<RunChar> chars;
     // Dynamic text must never consume permanent CSF style IDs.
     std::vector<Style> inlineStyles;
@@ -429,7 +429,7 @@ static bool BitmapGlyph(Entry& e, bool italic)
 const Glyph* Lookup(wchar_t ch, int legacyWidth, int height)
 {
     auto* f = font.get();
-    if (!f || (!f->factory && !f->active.size && !f->active.italic)) return nullptr;
+    if (!f || (!f->factory && !f->active.size && !f->active.italic && ScreenText::scale == ScreenText::Unit)) return nullptr;
     if (ch < 32 || (ch >= 0xd800 && ch <= 0xdfff) || legacyWidth < 0 ||
         legacyWidth > 128 || height < 4 || height > 64) return nullptr;
     const int id = f->faces.empty() ? -1 : f->Select(ch);
@@ -438,6 +438,8 @@ const Glyph* Lookup(wchar_t ch, int legacyWidth, int height)
     else if (face.size) height = face.size;
     else if (f->primary.size) height = f->primary.size;
     if (currentRole == LayoutRole::Counter) height = std::min(height,f->legacy.creditPixels);
+    height = std::min(64,ScreenText::Pixels(height));
+    if (f->factory && f->legacyWidths) legacyWidth = std::min(128,ScreenText::Pixels(legacyWidth));
     uint64_t key = ch | (uint64_t(height)<<16) | (uint64_t(id+1)<<24) |
         (uint64_t(f->active.italic)<<32) | (uint64_t(f->legacyWidths ? legacyWidth : 0)<<33);
     const auto bucket = [](uint64_t value) { return (value * 0x9e3779b97f4a7c15ULL) >> 48; };
@@ -714,20 +716,22 @@ Layout* Prepare(BitFont& face, const wchar_t* text, int wrap)
 {
     if (!font || &face != BitFont::Instance || !face.InternalPTR || !text || !*text) return nullptr;
     auto& f = *font;
-    if (!f.sized && (f.styles.empty() || !wcschr(text,Marker))) return nullptr;
+    if (ScreenText::scale == ScreenText::Unit && !f.sized && (f.styles.empty() || !wcschr(text,Marker))) return nullptr;
     const std::wstring_view value(text);
     const auto hash = std::hash<std::wstring_view>{}(value) ^ unsigned(wrap);
     auto& out = f.layouts[hash % std::size(f.layouts)];
-    const int base = face.InternalPTR->FontHeight;
+    const int sourceHeight = face.InternalPTR->FontHeight;
+    const int base = ScreenText::Pixels(sourceHeight);
     const int spacing = face.State_2C;
     const bool brief = currentRole == LayoutRole::Brief;
-    const int line = brief ? std::max(face.field_1C,(base*f.legacy.briefLine+50)/100) : face.field_1C;
-    const int tab = std::max(1,face.Unknown_28);
-    if (out.role == currentRole && out.wrap == wrap && out.base == base && out.line == line && out.tab == tab &&
+    const int line = brief ? std::max(face.field_1C,(base*f.legacy.briefLine+50)/100) : ScreenText::Pixels(face.field_1C);
+    const int tab = std::max(1,ScreenText::Pixels(face.Unknown_28));
+    if (out.scale == ScreenText::scale && out.role == currentRole && out.wrap == wrap && out.base == base && out.line == line && out.tab == tab &&
         out.spacing == spacing && out.text == value) return &out;
     Scope restore(f);
     out.text = value;
     out.role = currentRole;
+    out.scale = ScreenText::scale;
     out.wrap = wrap;
     out.line = line;
     out.spacing = spacing;
@@ -781,7 +785,7 @@ Layout* Prepare(BitFont& face, const wchar_t* text, int wrap)
         int width = 0, height = base;
         if (ch >= 32) {
             auto* data = face.GetCharacterBitmap(ch);
-            if (auto* glyph = Lookup(ch,data ? *data : 0,base)) {
+            if (auto* glyph = Lookup(ch,data ? *data : 0,sourceHeight)) {
                 width = glyph->width;
                 height = glyph->height;
             } else if (data) width = *data;

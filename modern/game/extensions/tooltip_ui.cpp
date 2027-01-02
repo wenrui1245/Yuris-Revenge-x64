@@ -33,6 +33,7 @@
 #include "display/battle_presentation.h"
 #include "globals.h"
 #include "_map.h"
+#include "_rect.h"
 #include "scenario.h"
 #include "side.h"
 #include "_rules.h"
@@ -76,7 +77,7 @@ bool TooltipOverlay(const Surface& dst)
 // Never retain a source surface, a borrowed string or a DLL callback.
 struct Appearance {
     uint64_t service{};
-    int radius{}, fadeIn{}, fadeOut{}, tick{}, absent{}, cameraX{}, cameraY{};
+    int radius{}, fadeIn{}, fadeOut{}, tick{}, absent{}, cameraX{}, cameraY{}, textScale{};
     bool drawn{}, sidebar{}, overlay{}, coverage{};
     Rect box{0,0,0,0};
     std::wstring text;
@@ -187,7 +188,9 @@ struct Appearance {
         inkRGB = (unsigned(DAT_00B0FA1C.Get_Red())<<16) | (unsigned(DAT_00B0FA1C.Get_Green())<<8) |
             unsigned(DAT_00B0FA1C.Get_Blue());
         const bool same = text == value;
-        if (!same || w!=box.Width || h!=box.Height || face!=font.InternalPTR || border!=ink || coverage!=vector) {
+        if (!same || w!=box.Width || h!=box.Height || face!=font.InternalPTR || border!=ink || coverage!=vector ||
+            textScale!=YR::Text::ScreenText::scale) {
+            textScale=YR::Text::ScreenText::scale;
             text=value;
             border=ink;
             face=font.InternalPTR;
@@ -255,7 +258,7 @@ struct Last {
     std::string name;
     PhobosTipKeys keys{};
     std::wstring description, locked, withRequirements;
-    int player = -1, frame = -1, speed{}, fps{}, limit{}, width{}, height{};
+    int player = -1, frame = -1, speed{}, fps{}, limit{}, width{}, height{}, textScale{};
     bool special{}, selected{}, measured{};
     wchar_t text[4096]{};
     std::wstring grouped;
@@ -450,12 +453,14 @@ bool Paint(const PhobosTooltipV1* api, Surface& target, Point2D mouse, bool prod
     const int available = right - left - 4;
     const int bottom = (std::min)(target.Get_Height(),HudHeight()-32);
     if (available < 40 || bottom < 24) return false;
-    const int limit = std::clamp(o.max_width > 0 ? o.max_width : available,40,available);
-    if (!last.measured || last.limit != limit) {
+    const YR::Text::ScreenText screen(VisibleRect.Width,VisibleRect.Height);
+    const int limit = std::clamp(o.max_width > 0 ? screen.Pixels(o.max_width) : available,40,available);
+    if (!last.measured || last.limit != limit || last.textScale != screen.scale) {
         int w = 0, h = 0;
         font->GetTextDimension(text,&w,&h,limit-8);
         if (w <= 0 || h <= 0) return false;
         last.limit = limit;
+        last.textScale = screen.scale;
         last.width = (std::min)(limit,w+8);
         last.height = h+4;
         last.measured = true;

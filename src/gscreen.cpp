@@ -124,7 +124,7 @@ struct BriefPanel {
 	bool painting{};
 	struct SourceLine { std::wstring text, markup; bool styled{}; };
 	std::vector<SourceLine> sourceLines;
-	int sourceWidth{};
+	int sourceWidth{}, textScale{};
 	int player{-1};
 	bool richText{};
 	bool jumping{};
@@ -243,7 +243,9 @@ struct BriefPanel {
 			return false;
 		}
 		if (!refreshed && !changed && (!jumping || jumpTick == tick) && face == font.InternalPTR &&
-			lineHeight == font.field_1C && richText == YR::Text::RichTextEnabled()) return true;
+			lineHeight == font.field_1C && textScale == YR::Text::ScreenText::scale &&
+			richText == YR::Text::RichTextEnabled()) return true;
+		textScale = YR::Text::ScreenText::scale;
 		richText = YR::Text::RichTextEnabled();
 		jumpTick = tick;
 		jumping = false;
@@ -261,7 +263,7 @@ struct BriefPanel {
 				YR::Text::CompileCsf(line);
 			}
 			int w = 0, h = 0;
-			if (!line.empty() && font.GetTextDimension(line.c_str(), &w, &h, sourceWidth)) {
+			if (!line.empty() && font.GetTextDimension(line.c_str(), &w, &h, YR::Text::ScreenText::Pixels(sourceWidth))) {
 				width = MAX(width, w);
 				height = MAX(height, h);
 			}
@@ -378,6 +380,7 @@ void Draw_Brief_Panel(Surface& hud, Rect view)
 	}
 	// The brief service already decoded legacy escapes, including literal ##.
 	const YR::Text::LayoutScope formatted(YR::Text::LayoutRole::FormattedPanel);
+	const YR::Text::ScreenText scale(VisibleRect.Width, VisibleRect.Height);
 	if (!panel.Update(*font,*text,current)) return;
 
 	const int inset = std::clamp(GameExtensions::CinemaFrame.bar_height, 0, view.Height / 2);
@@ -1143,6 +1146,7 @@ void Draw_Cinema_Frame(Surface& target, const YR::Display::CinemaTextSource::Fra
 		}
 	}
 	if (!frame.subtitle || !font) return;
+	const YR::Text::ScreenText scale(width,height);
 	const int available = width - 2 * (width / 10), bottom = height - 36;
 	const bool dirty = !cache.rows || cache.text != input.content;
 	if (dirty) {

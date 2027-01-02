@@ -6,6 +6,8 @@
 #include "always.h"
 #if defined(YR_X64_DX11)
 #include "game/battlefield_camera.h"
+#include "game/vector_font.h"
+#include "_rect.h"
 #include "game/extensions/ime_follow.h"
 #include "game/extensions/service_lookup.h"
 #include "display/window_viewport.h"
@@ -33,6 +35,7 @@
 #include "vector.h"
 #include "bitfont.h"
 #include "dsurface.h"
+#include "session.h"
 #include "geometry.h"
 #include <cstdio>
 #include <math.h>
@@ -171,6 +174,12 @@ void MessageListClass::Init(int x, int y, int max_msg, int maxchars,
 	if (MaxChars > MAX_MESSAGE_LENGTH)
 		MaxChars = MAX_MESSAGE_LENGTH;
 	Height = 19;
+#if defined(YR_X64_DX11)
+	if (this == &Session.Messages) {
+		const YR::Text::ScreenText scale(VisibleRect.Width, VisibleRect.Height);
+		Height = scale.Pixels(Height);
+	}
+#endif
 	EnableOverflow = overflow_on;
 	IsEdit = 0;
 	if (edit_x == -1 || edit_y == -1) {
@@ -199,13 +208,15 @@ void MessageListClass::Init(int x, int y, int max_msg, int maxchars,
 	}
 }
 
-#include "session.h"
 #include "voc.h"
 
 // FUNCTION: GAMEMD 0x005D3BA0
 TextLabelClass * MessageListClass::Add_Message(wchar_t const * name, int id, wchar_t const * txt,
 	int color, TextPrintType style, int timeout, bool singleplayer)
 {
+#if defined(YR_X64_DX11)
+	const YR::Text::ScreenText scale(this == &Session.Messages ? VisibleRect.Width : 0, VisibleRect.Height);
+#endif
 	BitFont * font = Font_From_TPF(style);
 	if (!txt) return NULL;
 	if (!font) return NULL;
@@ -314,6 +325,9 @@ TextLabelClass * MessageListClass::Get_Label(int id)
 // FUNCTION: GAMEMD 0x005D3FC0
 int MessageListClass::Concat_Message(wchar_t const * name, int id, wchar_t const * txt, int timeout)
 {
+#if defined(YR_X64_DX11)
+	const YR::Text::ScreenText scale(this == &Session.Messages ? VisibleRect.Width : 0, VisibleRect.Height);
+#endif
 	int min_chars;
 	int max_chars;
 	wchar_t * msg;
@@ -713,6 +727,11 @@ void MessageListClass::Draw(void)
 	}
 
 	if (MessageList) {
+#if defined(YR_X64_DX11)
+		// In-game movie captions share these rows. Keep the editable chat
+		// control above in its original layout, including the IME caret.
+		const YR::Text::ScreenText scale(this == &Session.Messages ? VisibleRect.Width : 0, VisibleRect.Height);
+#endif
 		MessageList->Draw_All();
 	}
 #if defined(YR_X64_DX11)

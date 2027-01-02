@@ -125,6 +125,8 @@ bool CCToolTip::Update(ToolTipText * text)
 		if (trect) {
 #if defined(YR_X64_DX11)
 			if (trect == &TacticalRect && YR::Display::Battlefield_Active()) trect = &screen;
+			const bool virtualBar = text->OnSidebar && !YR::Display::Floating_Radar() && !YR::Display::Sidebar_Scale_Native();
+			const YR::Text::ScreenText scale(virtualBar ? 0 : VisibleRect.Width, VisibleRect.Height);
 #endif
 			int width;
 			int height;
@@ -297,11 +299,13 @@ void CCToolTip::Draw(ToolTipText const * text)
 		int textheight;
 		int wrap = surface->Get_Width();
 #if defined(YR_X64_DX11)
+		const bool virtualBar = surface == SidebarSurface && !YR::Display::Sidebar_Scale_Native();
+		const YR::Text::ScreenText scale(virtualBar ? 0 : VisibleRect.Width, VisibleRect.Height);
 		const auto* legacy = YR::Text::Legacy();
 		// PowerClass::GADGET_POWER. Reserve the actual margins in the
 		// wrap calculation so long localized values fit the power panel.
 		const bool power = CurrentToolTip && CurrentToolTip->ID == 999 && legacy && legacy->tipBox;
-		if (power && wrap>8) wrap-=8;
+		if ((power || scale.scale != scale.Unit) && wrap>8) wrap-=8;
 #endif
 		font->GetTextDimension(text->Text, &textwidth, &textheight, wrap);
 		bounds.Right = bounds.Left + textwidth;
@@ -310,7 +314,7 @@ void CCToolTip::Draw(ToolTipText const * text)
 		int height = bounds.Bottom - bounds.Top + 4;
 		if (bounds.Left + width > surface->Get_Width()) bounds.Left = surface->Get_Width() - width;
 #if defined(YR_X64_DX11)
-		if (power) {
+		if (power || scale.scale != scale.Unit) {
 			bounds.Left = MAX(0,bounds.Left);
 			bounds.Top = MAX(0,MIN(bounds.Top,surface->Get_Height()-height));
 		}

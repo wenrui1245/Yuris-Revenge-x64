@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "../simd/raster.h"
+#include <algorithm>
+#include <climits>
 #include <string>
 class BitFont;
 
@@ -24,6 +26,25 @@ struct LegacyOptions {
 };
 const LegacyOptions* Legacy();
 enum class LayoutRole { Normal, Counter, Brief, Menu, FormattedPanel };
+// Scope only screen-space text. Sidebar design surfaces and movie canvases
+// already scale during presentation. Use the same factor for layout and ink.
+struct ScreenText {
+    static constexpr int Unit = 1080;
+    static inline thread_local int scale = Unit;
+    static constexpr int Factor(int width, int height) {
+        const int w = std::clamp(width,1920,3840);
+        return std::clamp(height,Unit,w * 9 / 16);
+    }
+    static int Pixels(int n) {
+        if (scale == Unit || n <= 0) return n;
+        const auto scaled = (static_cast<long long>(n) * scale + Unit/2) / Unit;
+        return scaled > INT_MAX ? INT_MAX : int(scaled);
+    }
+    const int previous = scale;
+    ScreenText(int width, int height) { scale = Factor(width,height); }
+    ~ScreenText() { scale = previous; }
+    ScreenText(const ScreenText&) = delete;
+};
 struct LayoutScope {
     LayoutRole previous;
     explicit LayoutScope(LayoutRole role);

@@ -1179,6 +1179,26 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
     font->GetTextDimension(styled.c_str(), nullptr, &wrapped, styledWidth-1);
     Check(wrapped > styledHeight && font->String_Pixel_Width(sampleText,0) == measured,
         "wrap rich text without leaking style into the next line of plain text");
+    auto checkScreenText = [&](const wchar_t* rich) {
+        using YR::Text::ScreenText;
+        static_assert(ScreenText::Factor(1280,720)==1080 && ScreenText::Factor(2560,1080)==1080 &&
+            ScreenText::Factor(2560,1600)==1440 && ScreenText::Factor(7680,4320)==2160);
+        const int normal = font->String_Pixel_Width(sampleText,0);
+        int w{}, h{};
+        font->GetTextDimension(rich,&w,&h,0);
+        {
+            const ScreenText scale(2560,1440);
+            int wide{}, tall{};
+            font->GetTextDimension(rich,&wide,&tall,0);
+            Check(wide>w && tall>h && wide==text.Print(font,&scratch,rich,0,0,0,0) &&
+                font->String_Pixel_Width(sampleText,0)>normal, "scale tooltip runs and plain captions together");
+            const ScreenText nested(1920,1080);
+            Check(font->String_Pixel_Width(rich,0)==w, "nested unscaled HUD layout");
+        }
+        Check(font->String_Pixel_Width(sampleText,0)==normal && font->String_Pixel_Width(rich,0)==w,
+            "restore original caption and tooltip metrics after resolution changes");
+    };
+    checkScreenText(styled.c_str());
     std::wstring unknown = L"[not-a-style] %s";
     YR::Text::CompileCsf(unknown);
     Check(unknown == L"[not-a-style] %s", "unknown markup and format placeholders stay literal");
@@ -1371,6 +1391,7 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
             return s;
         };
         auto red = compile(L"[color=#AA0000][b]AB[/b][/color]");
+        checkScreenText(compile(L"[size=14]Wide[/size] 123").c_str());
         auto green = compile(L"[color=#55FF55]AB[/color]");
         auto under = compile(L"[u][b]AB[/b][/u]");
         auto mixedBitmap = compile(L"[icon=badge][Gold]AB[/Gold][font=Heading][size=24][i]Test[/i][/size][/font]");

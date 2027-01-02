@@ -12,6 +12,9 @@
 #include "geometry.h"
 #include "vector.h"
 #include "bitfont.h"
+#if defined(YR_X64_DX11)
+#include "game/vector_font.h"
+#endif
 #include "rules.h"
 #include "voc.h"
 #include <mmsystem.h>
@@ -85,6 +88,9 @@ int TextLabelClass::Draw_Me(int forced)
 				rect.Y = Y;
 				rect.Width = PixWidth < 0 ? LogicalSurface->Get_Width() : PixWidth;
 				rect.Height = font->field_1C;
+#if defined(YR_X64_DX11)
+				rect.Height = YR::Text::ScreenText::Pixels(rect.Height);
+#endif
 				int over = rect.X + rect.Width - LogicalSurface->Get_Width();
 				if (over > 0) {
 					rect.Width -= over;

@@ -177,7 +177,7 @@ struct Appearance {
 
     bool Paint(Surface& dst, const Rect& area, const wchar_t* value, unsigned rgb, int opacityPercent,
         float blurSize, const PhobosTooltipV1* api) {
-        const bool vector = YR::Text::Enabled();
+        const bool needCoverage = YR::Text::Enabled() || YR::Text::ScreenText::scale > YR::Text::ScreenText::Unit;
         const bool useOverlay = TooltipOverlay(dst);
         if (!Active() && !useOverlay) return false;
         if (!value || !*value || !BitFont::Instance || !BitText::Instance) return false;
@@ -188,13 +188,13 @@ struct Appearance {
         inkRGB = (unsigned(DAT_00B0FA1C.Get_Red())<<16) | (unsigned(DAT_00B0FA1C.Get_Green())<<8) |
             unsigned(DAT_00B0FA1C.Get_Blue());
         const bool same = text == value;
-        if (!same || w!=box.Width || h!=box.Height || face!=font.InternalPTR || border!=ink || coverage!=vector ||
+        if (!same || w!=box.Width || h!=box.Height || face!=font.InternalPTR || border!=ink || coverage!=needCoverage ||
             textScale!=YR::Text::ScreenText::scale) {
             textScale=YR::Text::ScreenText::scale;
             text=value;
             border=ink;
             face=font.InternalPTR;
-            coverage=vector;
+            coverage=needCoverage;
             const int pitch=coverage ? w*2 : w;
             pixels.resize(size_t(pitch)*h);
             BSurface image(pitch,h,2,pixels.data());
@@ -257,7 +257,7 @@ const PhobosTooltipV1* ServiceTable()
 struct Last {
     std::string name;
     PhobosTipKeys keys{};
-    std::wstring description, locked, withRequirements;
+    std::wstring description, locked, checklistFooter;
     int player = -1, frame = -1, speed{}, fps{}, limit{}, width{}, height{}, textScale{};
     bool special{}, selected{}, measured{};
     wchar_t text[4096]{};
@@ -265,9 +265,9 @@ struct Last {
 
     // Never append to the cached Phobos output. A changed selection can
     // replace the suffix even if the hovered cameo and frame are unchanged.
-    const wchar_t* WithDetails(const wchar_t* base, std::wstring_view details)
+    const wchar_t* WithDetails(const wchar_t* base, std::wstring_view details, std::wstring_view footer)
     {
-        if (details.empty()) {
+        if (details.empty() && footer.empty()) {
             if (!grouped.empty()) {
                 grouped.clear();
                 measured = false;
@@ -275,8 +275,9 @@ struct Last {
             return base;
         }
         const std::wstring_view old(grouped), prefix(base);
-        if (old.size() != prefix.size()+details.size() || !old.starts_with(prefix) || !old.ends_with(details)) {
-            grouped.assign(prefix).append(details);
+        if (old.size() != prefix.size()+details.size()+footer.size() || !old.starts_with(prefix) ||
+            old.substr(prefix.size(),details.size()) != details || !old.ends_with(footer)) {
+            grouped.assign(prefix).append(details).append(footer);
             measured = false;
         }
         return grouped.c_str();
@@ -287,6 +288,7 @@ struct Local {
     int side = -1;
     PhobosTipOptions options{};
     bool showPrerequisites = true;
+    AresRequirements::ChecklistColors checklist;
     bool chinese = false;
     float blurSize{};
     Last last{};
@@ -312,6 +314,8 @@ void Configure(const PhobosTooltipV1& api, int side)
     const auto cfg = ConfigView(nullptr,side >= 0 && side < Sides.Count() && Sides[side] ?
         Sides[side]->Name() : "");
     api.configure(&cfg,&ui.options);
+    ui.checklist = {};
+    ui.checklist.Compile(YR::Text::CompileCsf);
     char value[32]{};
     if (cfg.read) cfg.read(cfg.context,YR_INI_UI,"ToolTips","ShowPrerequisites",value,sizeof(value));
     ui.showPrerequisites = _stricmp(value,"no") && _stricmp(value,"false") && strcmp(value,"0");
@@ -377,6 +381,7 @@ bool Compose(const PhobosTooltipV1& api, const TechnoTypeClass* type, int index,
         v.fps = fps;
         v.description = last.description.c_str();
         v.disabled = last.locked.c_str();
+        last.checklistFooter.clear();
         if (type && opt.enabled) {
             v.price = type->Cost_Of(PlayerPtr);
             v.ticks = type->Build_Time_For(*PlayerPtr);
@@ -392,14 +397,12 @@ bool Compose(const PhobosTooltipV1& api, const TechnoTypeClass* type, int index,
                     GameExtensions::Client::Visual(YR_UI_LOCK_HINT,1,1,type->Fetch_Heap_ID(),
                         type->Fetch_RTTI(),reason==Reason::MissingPrerequisite);
                 if (v.locked && explain) {
-                    auto& block = last.withRequirements;
-                    AresRequirements::DescribeLock(block,*PlayerPtr,*type,last.locked,ui.chinese);
+                    auto& block = last.checklistFooter;
+                    AresRequirements::DescribeLock(block,*PlayerPtr,*type,last.locked,ui.chinese,ui.checklist);
                     if (!block.empty()) {
-                        // Keep the author's styled lock message once, above the
-                        // checklist and any long UIDescription. Preserve v.locked
-                        // for other extensions and the original formatter ABI.
-                        if (!last.description.empty()) block.append(L"\n").append(last.description);
-                        v.description = block.c_str();
+                        // Append once after the description, extension lines and
+                        // collection details, outside the formatter's 4096 limit.
+                        block.insert(0,1,L'\n');
                         v.disabled = L"";
                     }
                 }
@@ -438,7 +441,7 @@ bool Paint(const PhobosTooltipV1* api, Surface& target, Point2D mouse, bool prod
     auto& last = ui.last;
     static constexpr PhobosTipOptions native{.anchored=1,.opacity=100};
     const auto& o = api ? ui.options : native;
-    const auto* text = last.WithDetails(base,details);
+    const auto* text = last.WithDetails(base,details,api ? std::wstring_view(last.checklistFooter) : std::wstring_view{});
     auto* font = BitFont::Instance;
     if (!font || !BitText::Instance) return false;
     int left = Battlefield_Screen_Left();

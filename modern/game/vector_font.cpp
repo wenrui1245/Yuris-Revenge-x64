@@ -397,10 +397,10 @@ int CounterY(int y)
 }
 bool HasPrivateFile() { return font && font->primary.file.Get(); }
 
-// Only explicit resizing or italic needs a derived mask. Keep GAME.FNT's
-// hard edges, including at non-integral scales. BitFont::Blit can submit
-// this 0/255 mask through the same clipped CPU and retained GPU paths.
-static bool BitmapGlyph(Entry& e, bool italic)
+// On fractional enlargement, one destination pixel covers at most four
+// source cells. Integrate their areas once on a glyph cache miss. Only
+// retained tooltips have a separate alpha plane for these partial strokes.
+static bool BitmapGlyph(Entry& e, bool italic, bool filtered)
 {
     auto* face = BitFont::Instance;
     if (!face || !face->InternalPTR) return false;
@@ -415,8 +415,27 @@ static bool BitmapGlyph(Entry& e, bool italic)
     const int pitch = w + skew;
     e.pixels.assign(pitch*h,0);
     for (int y = 0; y < h; ++y) {
-        const auto* row = bits + ((2*y+1)*sourceH/(2*h))*data.Stride;
         auto* dst = e.pixels.data() + y*pitch + (h-1-y)*skew/(h-1);
+        if (filtered) {
+            const int sy = y*sourceH/h;
+            const int bottom = std::max(0,(y+1)*sourceH-(sy+1)*h);
+            const auto* row = bits + sy*data.Stride;
+            const int area = e.width*sourceH;
+            for (int x = 0; x < w; ++x) {
+                const int sx = x*e.width/w;
+                const int right = std::max(0,(x+1)*e.width-(sx+1)*w);
+                const auto span = [&](const unsigned char* p) {
+                    int ink = (p[sx/8] & (0x80 >> (sx%8))) ? e.width-right : 0;
+                    if (right && (p[(sx+1)/8] & (0x80 >> ((sx+1)%8)))) ink += right;
+                    return ink;
+                };
+                int ink = span(row)*(sourceH-bottom);
+                if (bottom) ink += span(row+data.Stride)*bottom;
+                dst[x] = static_cast<unsigned char>((ink*255+area/2)/area);
+            }
+            continue;
+        }
+        const auto* row = bits + ((2*y+1)*sourceH/(2*h))*data.Stride;
         for (int x = 0; x < w; ++x) {
             const int sx = (2*x+1)*e.width/(2*w);
             dst[x] = row[sx/8] & (0x80 >> (sx%8)) ? 255 : 0;
@@ -434,14 +453,17 @@ const Glyph* Lookup(wchar_t ch, int legacyWidth, int height)
         legacyWidth > 128 || height < 4 || height > 64) return nullptr;
     const int id = f->faces.empty() ? -1 : f->Select(ch);
     const FaceSet& face = id < 0 ? f->primary : f->faces[id];
+    const int sourceHeight = height;
     if (f->active.size) height = f->active.size;
     else if (face.size) height = face.size;
     else if (f->primary.size) height = f->primary.size;
     if (currentRole == LayoutRole::Counter) height = std::min(height,f->legacy.creditPixels);
     height = std::min(64,ScreenText::Pixels(height));
+    const bool filtered = !f->factory && TooltipGlyphScope::target && height > sourceHeight && height % sourceHeight;
     if (f->factory && f->legacyWidths) legacyWidth = std::min(128,ScreenText::Pixels(legacyWidth));
     uint64_t key = ch | (uint64_t(height)<<16) | (uint64_t(id+1)<<24) |
-        (uint64_t(f->active.italic)<<32) | (uint64_t(f->legacyWidths ? legacyWidth : 0)<<33);
+        (uint64_t(f->active.italic)<<32) | (uint64_t(f->legacyWidths ? legacyWidth : 0)<<33) |
+        (uint64_t(filtered)<<41);
     const auto bucket = [](uint64_t value) { return (value * 0x9e3779b97f4a7c15ULL) >> 48; };
     if (!f->glyphs) {
         f->glyphs.reset(new (std::nothrow) GlyphCache);
@@ -464,7 +486,7 @@ const Glyph* Lookup(wchar_t ch, int legacyWidth, int height)
     e.height = height;
     e.result = {};
     try {
-        if (!f->factory) return BitmapGlyph(e,f->active.italic) ? &e.result : nullptr;
+        if (!f->factory) return BitmapGlyph(e,f->active.italic,filtered) ? &e.result : nullptr;
         auto raster = [&](const FaceSet& slot) {
             return f->Raster(e,slot.file.Get()) || f->Raster(e,slot.system.Get());
         };

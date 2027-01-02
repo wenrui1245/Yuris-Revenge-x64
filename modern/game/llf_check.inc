@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/llf.h"
 #include "game/vector_font.h"
+#include "game/prerequisite_tip.h"
 #include "game/extensions/heading.h"
 #include "mixfile.h"
 #include "crc.h"
@@ -100,7 +101,18 @@ static void CheckLLF(const std::vector<unsigned char>& base, const std::vector<u
             styled.data()==lookup("Name:Bitmap").data() &&
             colored.find(L'[')==colored.npos && colored.find(L"Title")!=colored.npos,
             "LLF bitmap markup and stable string pointers without a vector font");
+        AresRequirements::ChecklistColors checklist;
+        checklist.Compile(YR::Text::CompileCsf);
+        std::wstring reference = L"[color=#FF7272]Missing[/color]\n[color=#69E694]Met[/color]";
+        YR::Text::CompileCsf(reference);
+        Check(reference.find(L'[')==reference.npos &&
+            checklist.missing+L"Missing"+checklist.end+L"\n"+checklist.met+L"Met"+checklist.end==reference,
+            "dynamic prerequisite rows use the same colors and resets as localized rich text");
         YR::Text::Close();
+        AresRequirements::ChecklistColors plain;
+        plain.Compile(YR::Text::CompileCsf);
+        Check(plain.missing.empty() && plain.met.empty() && plain.end.empty(),
+            "unavailable rich text never prints literal color tags");
         const auto revision = AresCSF::TextRevision();
         Check(!wcscmp(AresCSF::CommandText("TXT_HK_APPLY",L"Apply",L"fallback"),L"\u5e94\u7528"),
             "hotkey labels use the LLF translation ahead of either language fallback");

@@ -597,7 +597,7 @@ std::wstring RequirementName(int value, RequirementText text)
 }
 
 void DescribeLock(std::wstring& out, HouseClass const& owner, TechnoTypeClass const& type,
-    std::wstring const& unbuildable, bool chinese)
+    std::wstring const& unbuildable, bool chinese, const ChecklistColors& colors)
 {
     out.clear();
     if (!Rule || !YR::Common::OnSimulationThread() || GameExtensions::Counters::Permission(owner,type) > 0) return;
@@ -609,10 +609,11 @@ void DescribeLock(std::wstring& out, HouseClass const& owner, TechnoTypeClass co
             if (!unbuildable.empty()) out = unbuildable;
             else out = text("TXT_REQ_TITLE", L"Prerequisites", L"\u5efa\u9020\u524d\u63d0");
         }
-        out.append(met ? L"\n[color=#69E694]" : L"\n[color=#FF7272]");
+        out.push_back(L'\n');
+        out.append(met ? colors.met : colors.missing);
         out.append(label ? label : met ? text("TXT_REQ_MET",L"Met",L"\u5df2\u6ee1\u8db3") :
             text("TXT_REQ_MISSING",L"Missing",L"\u7f3a\u5c11"));
-        out.append(L"  ").append(name).append(L"[/color]");
+        out.append(L"  ").append(name).append(colors.end);
     };
     // Negative and stolen-tech gates precede normal overrides in Can_Build.
     for (int i = 0; i < cfg.Negative.Count() && out.size() < maxChecklist; ++i)

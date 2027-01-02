@@ -71,6 +71,8 @@ Every push runs the [native x64 build workflow](.github/workflows/build-x64.yml)
 
 When the game catches a fatal error, it writes `Debug\except.txt` and asks in English or Chinese whether to create a local minidump. Choose **Yes** to save `crash.dmp`, the report and the current session's log (when available) in `Debug\snapshot-YYYYMMDDhhmmssfff`. **Open Debug folder** opens the parent directory. Nothing is uploaded. Logs and dumps can contain private data, so share the folder privately with the author. [Troubleshooting and symbols](modern/EXCEPTION-REPORT.md)
 
+If a foreground match stops advancing for six seconds, the engine automatically saves a local `hang.dmp` and `hang.txt` in a new snapshot folder. Give it about ten seconds before ending the task. The engine attempts at most two hang captures per process. Set `YR_X64_HANG_DUMP=0` to disable automatic captures.
+
 ### Launch games from CnCNet
 
 Place `gamemd_x64.exe` in a test installation. Edit the existing `[Settings]` in `Resources\ClientDefinitions.ini`. This example uses the WD launcher name. Keep any additional required assets and client checks for your installation.

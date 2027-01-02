@@ -3295,7 +3295,13 @@ bool TechnoClass::In_Weapon_Range(Coord const & coord, AbstractClass * target, W
 		const auto* type = static_cast<const BuildingClass*>(target)->Class;
 		reach.Foundation(type->Height(false), type->Width());
 	}
-	const bool flat = GameExtensions::Battle::FireGeometry::Flat(*this, *weapon, *target, RTTI == RTTI_AIRCRAFTTYPE);
+	// A submarine at the edge of its range must stay in range throughout
+	// ascent. Otherwise each depth step can cancel and restart the shot.
+	// Keep actual Z for minimum range, bridge checks and projectile flight.
+	const bool surfaceShot = TClass && TClass->Underwater && target->Fetch_RTTI() == RTTI_UNIT &&
+		GameExtensions::Sea::Unified(*this) && GameExtensions::Sea::NeedsSurface(weapon) &&
+		GameExtensions::Sea::Submerged(*static_cast<TechnoClass*>(target));
+	const bool flat = GameExtensions::Battle::FireGeometry::Flat(*this, *weapon, *target, RTTI == RTTI_AIRCRAFTTYPE) || surfaceShot;
 	if (!shot.Within(reach.value, flat) || YR::ECS::ShotGeometry::BlockedByDeck(coord, tcoord, Map[coord]))
 		return false;
 #else

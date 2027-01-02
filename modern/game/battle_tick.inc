@@ -146,7 +146,7 @@ public:
 
 	// A held simulation still accepts input and presents its freshly drawn UI.
 	// The caller owns the message pump and the pause wait.
-	bool Advance()
+	bool Advance(const ExceptionReport::Hang::Tick& watch)
 	{
 #if defined(YR_X64_DX11)
 		// Also cover skipped draws and playback changes inside a callback.
@@ -165,7 +165,9 @@ public:
 			FrameCost::Timer sort_cost(FrameCost::LayerSort);
 			DisplayClass::Layer[2].Sort();
 		}
+		watch.Mark(ExceptionReport::Hang::Phase::Idle);
 		SaveBeforeSimulation();
+		watch.Mark(ExceptionReport::Hang::Phase::Simulation);
 
 		firstSkirmish = Frame == 0 && Session.Type == GAME_SKIRMISH && !Session.Play;
 		if (firstSkirmish) Trace_Startup("Skirmish frame 0: logic entered", S_OK);

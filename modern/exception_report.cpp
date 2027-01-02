@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "exception_report.h"
+#include "hang_watch.h"
 #include "sidebar_trace.h"
 #include "crash_index.h"
 #if __has_include("yr_crash_revision.h")
@@ -16,6 +17,7 @@
 #include <cstring>
 #include <cwchar>
 #include <dbghelp.h>
+#include <initializer_list>
 
 namespace {
 
@@ -574,11 +576,12 @@ struct FatalWork {
     char extra[65536]{};
 };
 
-DWORD Write_Dump(ExceptionReport::Fatal::Snapshot& work)
+DWORD Write_Dump(ExceptionReport::Fatal::Snapshot& work, bool hang)
 {
     wchar_t pending[MAX_PATH], dump[MAX_PATH];
-    if (_snwprintf_s(pending, _TRUNCATE, L"%s\\crash.tmp", work.folder) < 0 ||
-        _snwprintf_s(dump, _TRUNCATE, L"%s\\crash.dmp", work.folder) < 0)
+    const auto name = hang ? L"hang" : L"crash";
+    if (_snwprintf_s(pending, _TRUNCATE, L"%s\\%s.tmp", work.folder, name) < 0 ||
+        _snwprintf_s(dump, _TRUNCATE, L"%s\\%s.dmp", work.folder, name) < 0)
         return ERROR_FILENAME_EXCED_RANGE;
     const auto file = YR::Win::OpenFileW(pending, GENERIC_WRITE, 0, nullptr,
         CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -593,7 +596,7 @@ DWORD Write_Dump(ExceptionReport::Fatal::Snapshot& work)
             MINIDUMP_EXCEPTION_INFORMATION info{work.threadId, &pointers, FALSE};
             // Include thread stacks, not the full heap or a handle inventory.
             const auto flags = static_cast<MINIDUMP_TYPE>(MiniDumpNormal | MiniDumpFilterModulePaths);
-            error = write(GetCurrentProcess(), GetCurrentProcessId(), file, flags, &info, nullptr, nullptr)
+            error = write(GetCurrentProcess(), GetCurrentProcessId(), file, flags, hang ? nullptr : &info, nullptr, nullptr)
                 ? ERROR_SUCCESS : GetLastError();
         } else error = GetLastError();
         if (library) FreeLibrary(library);
@@ -790,9 +793,7 @@ DWORD Copy_Log(const ExceptionReport::Fatal::Snapshot& snapshot)
     return error;
 }
 
-} // namespace
-
-DWORD ExceptionReport::Fatal::SaveSnapshot(Snapshot& snapshot)
+DWORD Create_Snapshot(ExceptionReport::Fatal::Snapshot& snapshot)
 {
     if (const auto error = Ensure_Debug(snapshot.debug)) return error;
     const auto& t = snapshot.prompted;
@@ -811,15 +812,112 @@ DWORD ExceptionReport::Fatal::SaveSnapshot(Snapshot& snapshot)
             if (error == ERROR_ALREADY_EXISTS) continue;
             return error;
         }
-        if (const auto error = Write_Dump(snapshot)) {
-            RemoveDirectoryW(snapshot.folder); // Only our new, empty directory.
-            return error;
-        }
-        snapshot.reportError = Copy_Attachment(snapshot.report, snapshot.folder, L"except.txt");
-        if (*snapshot.log) snapshot.logError = Copy_Log(snapshot);
         return ERROR_SUCCESS;
     }
     return ERROR_ALREADY_EXISTS;
+}
+
+std::atomic<bool> fatalStarted{};
+
+// Process lifetime. Only the one-shot timer touches the detector and save
+// buffers after startup. Never wait for a game object, log or window lock.
+struct HangMonitor {
+    ExceptionReport::Hang::Detector detector;
+    ExceptionReport::Fatal::Snapshot snapshot;
+    HWND window{};
+
+    void Save(std::uint64_t sample, std::uint64_t elapsed) {
+        GetLocalTime(&snapshot.prompted);
+        if (Create_Snapshot(snapshot)) return;
+        // Commit the small text report first, even if the process is killed
+        // during DbgHelp initialization. A hang has no exception context.
+        wchar_t path[MAX_PATH];
+        swprintf_s(path, L"%s\\hang.txt", snapshot.folder);
+        const auto file = YR::Win::OpenFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+            CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file != INVALID_HANDLE_VALUE) {
+            static constexpr const char* phases[]{"idle","input","display","simulation","commands","callback"};
+            char text[2048]{};
+            Report report{text, sizeof(text)};
+            const unsigned phase = unsigned(sample & 255);
+            report.Append("Battle loop stalled / 对局主循环停止推进\r\n"
+                "pid=%lu main_thread=%lu frame=%u phase=%s stalled_ms=%llu\r\n",
+                GetCurrentProcessId(), snapshot.threadId, unsigned(sample >> 32),
+                phase < ARRAYSIZE(phases) ? phases[phase] : "unknown", elapsed);
+            Append_Identity(report);
+            Write_Text(file, text);
+            CloseHandle(file);
+        }
+        if (fatalStarted.load() || ExceptionReport::Hang::progress.load() != sample) return;
+        const auto error = Write_Dump(snapshot, true);
+        if (*snapshot.log) snapshot.logError = Copy_Log(snapshot);
+        if (error || snapshot.logError) {
+            const auto note = YR::Win::OpenFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
+                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (note != INVALID_HANDLE_VALUE) {
+                char line[100];
+                const auto n = sprintf_s(line, "dump_error=%lu log_error=%lu\r\n", error, snapshot.logError);
+                Write_Bytes(note, line, n);
+                CloseHandle(note);
+            }
+        }
+    }
+
+    static void Arm(PTP_TIMER timer) {
+        LARGE_INTEGER delay{};
+        delay.QuadPart = -500 * 10000LL;
+        FILETIME due{delay.LowPart, DWORD(delay.HighPart)};
+        SetThreadpoolTimer(timer, &due, 0, 0);
+    }
+    static void CALLBACK Poll(PTP_CALLBACK_INSTANCE, void* context, PTP_TIMER timer) {
+        auto& self = *static_cast<HangMonitor*>(context);
+        if (fatalStarted.load()) return;
+        const auto sample = ExceptionReport::Hang::progress.load(std::memory_order_acquire);
+        ULONGLONG time{};
+        // Unbiased time excludes system sleep. A modal dialog may own input
+        // while the engine is waiting inside a window message handler.
+        if (QueryUnbiasedInterruptTime(&time)) {
+            const auto now = time / 10000;
+            const auto w = self.window;
+            const bool skip = !sample || IsDebuggerPresent() || (w && (!IsWindowEnabled(w) || IsIconic(w)));
+            if (self.detector.Due(skip ? 0 : sample, now) &&
+                ExceptionReport::Hang::progress.load(std::memory_order_acquire) == sample)
+                self.Save(sample, now - self.detector.since);
+        }
+        if (self.detector.attempts < 2 && !fatalStarted.load()) Arm(timer);
+    }
+};
+} // namespace
+
+bool ExceptionReport::Hang::Start(HWND window, const wchar_t* log)
+{
+    // Startup only registers a directory when the engine's reporter is
+    // enabled. Never use a file picker's current directory as a fallback.
+    if (!*gameDirectory) return false;
+    wchar_t option[2]{};
+    for (const auto* name : {L"YR_X64_HANG_DUMP", L"YR_X64_CRASH_DUMP"})
+        if (GetEnvironmentVariableW(name, option, 2) == 1 && option[0] == L'0') return false;
+    static HangMonitor monitor{};
+    monitor.window = window;
+    monitor.snapshot.threadId = GetCurrentThreadId();
+    if (!Debug_Path(gameDirectory, monitor.snapshot.debug)) return false;
+    if (log) wcscpy_s(monitor.snapshot.log, log);
+    const auto timer = CreateThreadpoolTimer(HangMonitor::Poll, &monitor, nullptr);
+    if (!timer) return false;
+    HangMonitor::Arm(timer);
+    return true;
+}
+
+DWORD ExceptionReport::Fatal::SaveSnapshot(Snapshot& snapshot)
+{
+    if (const auto error = Create_Snapshot(snapshot)) return error;
+    if (const auto error = Write_Dump(snapshot, false)) {
+        RemoveDirectoryW(snapshot.folder); // Only our new, empty directory.
+        return error;
+    }
+    snapshot.reportError = Copy_Attachment(snapshot.report, snapshot.folder, L"except.txt");
+    if (*snapshot.log) snapshot.logError = Copy_Log(snapshot);
+    return ERROR_SUCCESS;
 }
 
 void ExceptionReport::Format(char* destination, std::size_t capacity, const EXCEPTION_POINTERS* exception,
@@ -844,6 +942,7 @@ void ExceptionReport::RememberGameDirectory()
 void ExceptionReport::SaveFatal(char* buffer, std::size_t capacity, const EXCEPTION_POINTERS* exception,
                                 const GameContext& game)
 {
+    fatalStarted.store(true);
     Format_Text(buffer, capacity, exception, &game, true);
     static Fatal::Snapshot snapshot;
     Debug_Path(*gameDirectory ? gameDirectory : L".", snapshot.debug);

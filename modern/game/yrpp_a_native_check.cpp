@@ -1735,6 +1735,8 @@ static __declspec(noinline) void UnifiedSeaChecks(YR_SidebarConfigV2& base,UnitT
                 if (!strcmp(key,"Submarine.SurfaceTime")) v="4";
             }
             if (!strcmp(name,"A_TORP") && !strcmp(key,"CanTarget.Underwater")) v="yes";
+            if (!strcmp(name,"A_SURFACE_EMP") && (!strcmp(key,"CanTarget.Underwater") ||
+                !strcmp(key,"Submarine.SurfaceToFire") || !strcmp(key,"Submarine.TargetActualDepth"))) v="yes";
             if (!strcmp(name,"A_CHARGE") && !strcmp(key,"CanDamage.Underwater")) v="yes";
             if (!strcmp(name,"A_PULSE") && !strcmp(key,"Submarine.SurfaceOnHit")) v="yes";
             if (!strcmp(name,"A_PULSE") && !strcmp(key,"Submarine.SurfaceTime")) v="3";
@@ -1748,13 +1750,13 @@ static __declspec(noinline) void UnifiedSeaChecks(YR_SidebarConfigV2& base,UnitT
     CHECK(Sea::Unified(boat));
     struct Sample {
         UnitTypeClass sonar{"A_SONAR"};
-        WeaponTypeClass deck{"A_DECK"},torp{"A_TORP"};
+        WeaponTypeClass deck{"A_DECK"},torp{"A_TORP"},emp{"A_SURFACE_EMP"};
         BulletTypeClass round{"A_SEA_ROUND"};
         WarheadTypeClass he{"A_REGULAR"},charge{"A_CHARGE"},pulse{"A_PULSE"};
         Vehicle scout;
     };
     auto sample=std::make_unique<Sample>();
-    auto& [sonar,deck,torp,round,he,charge,pulse,scout]=*sample;
+    auto& [sonar,deck,torp,emp,round,he,charge,pulse,scout]=*sample;
     deck.Bullet=torp.Bullet=&round;
     round.IsAntiGround=true;
     deck.WarheadPtr=&he;
@@ -1916,6 +1918,63 @@ static __declspec(noinline) void UnifiedSeaChecks(YR_SidebarConfigV2& base,UnitT
     boat.TarCom=&scout;
     boat.Ammo=3;
     CHECK(boat.TechnoClass::Can_Fire(&scout,0,true)==FIRE_REARM);
+    {
+        // A two-cell EMP with zero ammo cost. At exactly two cells the
+        // vertical separation must not make the dive controller turn around.
+        emp.Bullet=&round;
+        emp.WarheadPtr=&charge;
+        emp.Attack=60;
+        emp.Range=2*CELL_LEPTON_W;
+        emp.AmmoCost=0;
+        emp.AreaFire=emp.FireOnce=emp.OmniFire=true;
+        emp.Burst=1;
+        Sea::Weapon(cfg,emp.Name(),Weapons.ID(&emp));
+        CHECK(Sea::NeedsSurface(&emp));
+        const auto previous=sub.Weapons[1].Weapon;
+        const int radius=sub.SeaSensorRadius, maxAmmo=sub.MaxAmmo;
+        const Coord start=scout.PositionCoord;
+        const bool naval=sonar.Naval;
+        sub.Weapons[1].Weapon=&emp;
+        sub.NavalTargeting=1;
+        sub.SeaSensorRadius=8;
+        sub.MaxAmmo=6;
+        Sea::Update(boat);
+        sonar.Naval=sonar.Underwater=true;
+        Sea::Bind(sonar,cfg,128);
+        scout.DiveDepth=128;
+        for (int ammo : {0,6}) {
+            boat.Ammo=ammo;
+            Coord pos(Cell(3,1));
+            pos.Z=-128;
+            scout.PositionCoord=pos;
+            CHECK(boat.What_Weapon_Should_I_Use(&scout)==1);
+            for (int i=0;i<8;++i) boat.Update_Dive();
+            CHECK(!boat.DiveDepth && boat.Can_Fire(&scout,1,true)==FIRE_OK);
+            // A normal submerged shot still uses the full spatial distance.
+            const auto range=torp.Range;
+            torp.Range=emp.Range;
+            CHECK(!boat.In_Weapon_Range(boat.Center_Coord(),&scout,&torp));
+            torp.Range=range;
+            pos.X-=CELL_LEPTON_W;
+            scout.PositionCoord=pos;
+            CHECK(boat.Can_Fire(&scout,1,true)==FIRE_OK);
+            pos.X+=2*CELL_LEPTON_W;
+            scout.PositionCoord=pos;
+            boat.Update_Dive();
+            CHECK(boat.DiveDepth==7 && !boat.In_Range(&scout,1));
+        }
+        scout.PositionCoord=start;
+        scout.DiveDepth=0;
+        sonar.Naval=naval;
+        sonar.Underwater=false;
+        Sea::Bind(sonar,cfg,-1);
+        sub.SeaSensorRadius=radius;
+        Sea::Update(boat);
+        sub.MaxAmmo=maxAmmo;
+        sub.Weapons[1].Weapon=previous;
+        sub.NavalTargeting=0;
+        boat.Ammo=3;
+    }
     CHECK(!boat.TechnoClass::Fire_At(&scout,0) && boat.Ammo==3 && !boat.SurfaceDelay);
     boat.DiveDepth=10;
     boat.Update_Dive();

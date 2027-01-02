@@ -9,6 +9,7 @@
 #include "debug_log.h"
 #include "exception_report.h"
 #include "exception_dialog.h"
+#include "hang_watch.h"
 #include "game_exit.h"
 #include "mouse_worker.h"
 #include <dbghelp.h>
@@ -172,6 +173,25 @@ int Child(bool worker, bool overflow, bool damagedScenario, bool textOnly)
     if (Mode(L"relocated") && (!CreateDirectoryW(L"other", nullptr) || !SetCurrentDirectoryW(L"other"))) return 2;
     static YR::DebugLog::Section active;
     if (Mode(L"active-log") && !active.Open(nullptr)) return 2;
+    if (Mode(L"hang")) {
+        using namespace ExceptionReport::Hang;
+        SetEnvironmentVariableW(L"YR_X64_HANG_DUMP", L"0");
+        if (Start(nullptr, nullptr)) return 2;
+        SetEnvironmentVariableW(L"YR_X64_HANG_DUMP", nullptr);
+        {
+            Tick inactive(false, 100, nullptr, nullptr);
+            inactive.Mark(Phase::Display);
+            if (progress.load()) return 2;
+        }
+        {
+            Tick tick(true, 39353, nullptr, YR::DebugLog::path);
+            tick.Mark(Phase::Idle);
+            if (progress.load()) return 2;
+            tick.Mark(Phase::Simulation);
+            Sleep(Detector::thresholdMs + 2500);
+        }
+        return progress.load() ? 2 : 0;
+    }
     MainThread = reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(GetCurrentThreadId()));
     ScenarioActive = true;
     Frame = 4321;
@@ -242,6 +262,23 @@ bool Check_Dump(const std::wstring& path, const std::string& text, DWORD code, D
             header.StreamDirectoryRva > size || header.NumberOfStreams >
             (size - header.StreamDirectoryRva) / sizeof(MINIDUMP_DIRECTORY)) return false;
         const auto* streams = reinterpret_cast<const MINIDUMP_DIRECTORY*>(bytes + header.StreamDirectoryRva);
+        if (!code) {
+            bool found = false;
+            for (ULONG i = 0; i < header.NumberOfStreams; ++i) {
+                if (streams[i].StreamType == ExceptionStream) return false;
+                if (streams[i].StreamType != ThreadListStream) continue;
+                const auto loc = streams[i].Location;
+                if (loc.Rva > size || loc.DataSize > size - loc.Rva || loc.DataSize < sizeof(ULONG)) return false;
+                const auto& list = *reinterpret_cast<const MINIDUMP_THREAD_LIST*>(bytes + loc.Rva);
+                if (list.NumberOfThreads > (loc.DataSize - sizeof(ULONG)) / sizeof(MINIDUMP_THREAD)) return false;
+                for (ULONG j=0; j<list.NumberOfThreads; ++j) {
+                    const auto& t = list.Threads[j];
+                    if (t.ThreadId == mainId && t.Stack.Memory.DataSize && t.ThreadContext.DataSize >= sizeof(CONTEXT))
+                        found = true;
+                }
+            }
+            return found;
+        }
         for (ULONG i = 0; i < header.NumberOfStreams; ++i) {
             if (streams[i].StreamType != ExceptionStream) continue;
             const auto location = streams[i].Location;
@@ -352,11 +389,27 @@ bool Parent(const wchar_t* root, const wchar_t* mode)
     const bool finished = WaitForSingleObject(process.hProcess, 24000) == WAIT_OBJECT_0;
     if (!finished) TerminateProcess(process.hProcess, 5);
     DWORD exitCode = 0;
-    const auto expectedCode = overflow ? EXCEPTION_STACK_OVERFLOW : EXCEPTION_ACCESS_VIOLATION;
+    const DWORD expectedCode = Mode(L"hang") ? 0 : overflow ? EXCEPTION_STACK_OVERFLOW : EXCEPTION_ACCESS_VIOLATION;
     const bool correctExit = finished && GetExitCodeProcess(process.hProcess, &exitCode) && exitCode == expectedCode;
     CloseHandle(process.hProcess);
     if (fallback) wcscat_s(directory, L"\\YR-x64");
     const auto debug = std::wstring(directory) + L"\\Debug";
+    if (Mode(L"hang")) {
+        WIN32_FIND_DATAW match{};
+        const auto h = FindFirstFileW((debug + L"\\snapshot-*").c_str(), &match);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        const auto dir = debug + L"\\" + match.cFileName;
+        const bool single = !FindNextFileW(h,&match) && GetLastError()==ERROR_NO_MORE_FILES;
+        FindClose(h);
+        const auto note = Read((dir + L"\\hang.txt").c_str());
+        const bool ok = correctExit && single && Absent(debug + L"\\except.txt") && Absent(dir + L"\\*.tmp") &&
+            note.find("frame=39353 phase=simulation") != std::string::npos &&
+            note.find("main_thread=" + std::to_string(process.dwThreadId) + " ") != std::string::npos &&
+            Read((dir + L"\\debug.log").c_str()).find("current test session") != std::string::npos &&
+            Check_Dump(dir + L"\\hang.dmp", note, 0, process.dwThreadId, false);
+        std::printf("%s hang snapshot and main thread stack\n", ok ? "PASS" : "FAIL");
+        return ok;
+    }
     swprintf_s(latest, L"%s\\except.txt", debug.c_str());
     const auto text = Read(latest);
     swprintf_s(search, L"%s\\Crash-*.txt", debug.c_str());
@@ -414,7 +467,11 @@ int wmain(int argc, wchar_t** argv)
     if (!GetCurrentDirectoryW(MAX_PATH, current) ||
         swprintf_s(root, L"%s\\game-report-%lu", current, GetCurrentProcessId()) < 0 || !CreateDirectoryW(root, nullptr)) return 2;
     bool ok = true;
-    for (const auto mode : {L"main", L"worker", L"overflow", L"worker-overflow", L"damaged-scenario",
+    ExceptionReport::Hang::Detector d;
+    ok &= !d.Due(0,0) && !d.Due(1,10) && !d.Due(1,6009) && !d.Due(2,6010) &&
+        !d.Due(0,14000) && !d.Due(3,15000) && d.Due(3,21000) && !d.Due(3,28000) &&
+        !d.Due(4,30000) && d.Due(4,36000) && !d.Due(5,37000) && !d.Due(5,45000);
+    for (const auto mode : {L"hang", L"main", L"worker", L"overflow", L"worker-overflow", L"damaged-scenario",
             L"text-only", L"fallback", L"decline", L"close", L"no-log", L"lost-log", L"collision",
             L"relocated", L"open-failed", L"early", L"long-path", L"escape", L"replaced-log", L"active-log"})
         ok &= Parent(root, mode);

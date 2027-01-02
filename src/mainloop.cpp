@@ -81,6 +81,7 @@
 #include "game/ecs/parallel.h"
 #endif
 #include "game/debug_log.h"
+#include "hang_watch.h"
 #include "audattr.h"
 extern AudioAttribs * AudioVoiceAttribs;
 extern AudioAttribs * AudioScoreAttribs;
@@ -1305,6 +1306,10 @@ bool Main_Battle_Loop(YR::Display::BattlePresentTail* previous)
 		return true;
 	}
 #endif
+	using WatchPhase = ExceptionReport::Hang::Phase;
+	ExceptionReport::Hang::Tick watch(Frame > 0 && GameInFocus && ScenarioActive && TacticalActive &&
+		SpecialDialog == SDLG_NONE && Scen && !Scen->HoldCount && !Scen->IsGamePaused,
+		Frame, MainWindow, YR::DebugLog::initialized ? YR::DebugLog::path : nullptr);
 	FrameCost::Begin(Frame, [](unsigned index) -> const char* {
 		if (index >= static_cast<unsigned>(AnimTypes.Count()) || !AnimTypes[index]) return nullptr;
 		return AnimTypes[index]->IniName;
@@ -1395,6 +1400,7 @@ bool Main_Battle_Loop(YR::Display::BattlePresentTail* previous)
 			// Capture the redraw request after input. The producer may stage
 			// camera candidates and pure TMP commands, never consume the request.
 			// GScreen still validates the actual redraw after the foreground returns.
+			watch.Mark(WatchPhase::Display);
 			tick.BeforeScene(battlePresent, Map.DirtyOnly());
 #endif
 			input_part.Next(FrameCost::InputFog);
@@ -1455,7 +1461,8 @@ bool Main_Battle_Loop(YR::Display::BattlePresentTail* previous)
 	drag_select_aborted = false;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!tick.Advance()) {
+	if (!tick.Advance(watch)) {
+		watch.Mark(WatchPhase::Idle);
 		FrameCost::Finish();
 		YR::PerfHud::Pause();
 		Windows_Message_Handler();
@@ -1538,6 +1545,9 @@ bool Main_Battle_Loop(YR::Display::BattlePresentTail* previous)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	tail_cost.Next(FrameCost::QueueAI);
+	// Multiplayer Queue_AI may legitimately wait for other players.
+	watch.Mark(Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH ?
+		WatchPhase::Commands : WatchPhase::Idle);
 #endif
 	Queue_AI();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1552,6 +1562,7 @@ bool Main_Battle_Loop(YR::Display::BattlePresentTail* previous)
 	Planning_Free_Nodes();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	tail_cost.Next(FrameCost::Callback);
+	watch.Mark(WatchPhase::Callback);
 #endif
 	Call_Back();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1563,6 +1574,7 @@ bool Main_Battle_Loop(YR::Display::BattlePresentTail* previous)
 #endif
 	FrameCost::EndWork();
 	GameTrace::Capture_Frame(replayOutcome);
+	watch.Mark(WatchPhase::Idle);
 	if (replay && !GameActive) {
 		DAT_00ABCD58 = false;
 		return true;

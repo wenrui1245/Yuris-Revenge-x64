@@ -27,6 +27,7 @@
 #include "selected_display.h"
 #include "game/common_house.h"
 #include "game/common_production.h"
+#include "game/prerequisite_tip.h"
 #include "game/battlefield_camera.h"
 #include "game/sidebar_scale.h"
 #include "display/battle_presentation.h"
@@ -253,7 +254,7 @@ const PhobosTooltipV1* ServiceTable()
 struct Last {
     std::string name;
     PhobosTipKeys keys{};
-    std::wstring description, locked;
+    std::wstring description, locked, withRequirements;
     int player = -1, frame = -1, speed{}, fps{}, limit{}, width{}, height{};
     bool special{}, selected{}, measured{};
     wchar_t text[4096]{};
@@ -282,6 +283,8 @@ struct Local {
     uint64_t revision{}, service{};
     int side = -1;
     PhobosTipOptions options{};
+    bool showPrerequisites = true;
+    bool chinese = false;
     float blurSize{};
     Last last{};
     std::unordered_map<std::string,PhobosTipKeys> overrides;
@@ -306,6 +309,13 @@ void Configure(const PhobosTooltipV1& api, int side)
     const auto cfg = ConfigView(nullptr,side >= 0 && side < Sides.Count() && Sides[side] ?
         Sides[side]->Name() : "");
     api.configure(&cfg,&ui.options);
+    char value[32]{};
+    if (cfg.read) cfg.read(cfg.context,YR_INI_UI,"ToolTips","ShowPrerequisites",value,sizeof(value));
+    ui.showPrerequisites = _stricmp(value,"no") && _stricmp(value,"false") && strcmp(value,"0");
+    // LLF translations may overlay an English base CSF without changing its language ID.
+    char language[32]{};
+    if (cfg.read) cfg.read(cfg.context,YR_INI_PLAYER,"Options","Translation",language,sizeof(language));
+    ui.chinese = *language ? !_strnicmp(language,"zh",2) : StringTable::Language == CSF_CHINESE;
     ui.blurSize = api.blur_size ? api.blur_size(&cfg) : 0;
     ui.side = side;
     ui.service = ServiceRevision();
@@ -371,12 +381,25 @@ bool Compose(const PhobosTooltipV1& api, const TechnoTypeClass* type, int index,
                 auto* b = static_cast<const BuildingTypeClass*>(type);
                 v.power = b->Power - b->Drain;
             }
-            if (!selected && (!last.locked.empty() || Battle::Enabled(YR_B_TOOLTIP))) {
+            const bool explain = opt.descriptions && ui.showPrerequisites;
+            if (!selected && (explain || !last.locked.empty() || Battle::Enabled(YR_B_TOOLTIP))) {
                 using YR::Common::Production::Reason;
                 const auto reason=YR::Common::Production::Build(*PlayerPtr,*type,false);
                 v.locked = (reason==Reason::Restricted || reason==Reason::MissingPrerequisite) &&
                     GameExtensions::Client::Visual(YR_UI_LOCK_HINT,1,1,type->Fetch_Heap_ID(),
                         type->Fetch_RTTI(),reason==Reason::MissingPrerequisite);
+                if (v.locked && explain) {
+                    auto& block = last.withRequirements;
+                    AresRequirements::DescribeLock(block,*PlayerPtr,*type,last.locked,ui.chinese);
+                    if (!block.empty()) {
+                        // Keep the author's styled lock message once, above the
+                        // checklist and any long UIDescription. Preserve v.locked
+                        // for other extensions and the original formatter ABI.
+                        if (!last.description.empty()) block.append(L"\n").append(last.description);
+                        v.description = block.c_str();
+                        v.disabled = L"";
+                    }
+                }
             }
         } else if (sw && opt.enabled) {
             v.price = sw->Class->SW.Amount;

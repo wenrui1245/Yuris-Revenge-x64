@@ -11,7 +11,11 @@
 #include "ares_triggers.h"
 #include "geometry.h"
 #include "ares_requirements.h"
+#include "ares_csf.h"
+#include "prerequisite_tip.h"
 #include "ecs/technology_inputs.h"
+#include <algorithm>
+#include <vector>
 #include <unordered_map>
 #include <unordered_set>
 #include "common_production.h"
@@ -490,7 +494,7 @@ bool Allowed(HouseClass const &owner, TechnoTypeClass const &type)
 }
 
 static bool Matches(HouseClass const &owner, TechnoTypeClass const &type,
-    DynamicVectorClass<BuildingTypeClass const *> const *planned, int count)
+    DynamicVectorClass<BuildingTypeClass const *> const *planned, int count, int* matchedExtra = nullptr)
 {
     if (planned && (count < 0 || count > planned->Count())) return false;
     const auto &primary = type.Prerequisite;
@@ -499,10 +503,15 @@ static bool Matches(HouseClass const &owner, TechnoTypeClass const &type,
         if (!Test(owner, primary[i], planned, count)) { ok = false; break; }
     if (ok) return true;
     const auto &extra = type.Requirements.Alternatives;
+    int start = 0;
     ok = true;
     for (int i = 0; i < extra.Count(); ++i) {
         if (extra[i] == End) {
-            if (ok) return true;
+            if (ok) {
+                if (matchedExtra) *matchedExtra = start;
+                return true;
+            }
+            start = i + 1;
             ok = true;
         } else if (ok) ok = Test(owner, extra[i], planned, count);
     }
@@ -528,6 +537,127 @@ bool Reversed(HouseClass const &owner, TechnoTypeClass const &type)
     if (!owner.ReversedTypes.Count()) return false;
     const int key = ReverseKey(type);
     return key >= 0 && key / 32 < owner.ReversedTypes.Count() && (owner.ReversedTypes[key / 32] & Bit(key & 31));
+}
+
+namespace {
+struct RequirementText {
+    bool chinese;
+    const wchar_t* operator()(const char* key, const wchar_t* en, const wchar_t* zh) const
+    {
+        return AresCSF::OptionalText(key,chinese ? zh : en);
+    }
+};
+
+std::wstring RequirementName(int value, RequirementText text)
+{
+    const auto unknown = [text] { return text("TXT_REQ_UNKNOWN", L"Unknown prerequisite", L"\u672a\u77e5\u524d\u63d0"); };
+    if (value >= 0) {
+        const int id = value & 0x0fffffff;
+        const TechnoTypeClass* type = nullptr;
+        switch (value & 0x70000000) {
+            case Unit: if (id < UnitTypes.Count()) type = UnitTypes[id]; break;
+            case Infantry: if (id < InfantryTypes.Count()) type = InfantryTypes[id]; break;
+            case Aircraft: if (id < AircraftTypes.Count()) type = AircraftTypes[id]; break;
+            case 0: if (id < BuildingTypes.Count()) type = BuildingTypes[id]; break;
+        }
+        if (!type) return unknown();
+        if (type->UIName && *type->UIName && _wcsnicmp(type->UIName,L"MISSING:",8)) return type->UIName;
+        const char* name = type->Name();
+        if (!name || !*name) return unknown();
+        return {name, name + std::strlen(name)};
+    }
+    const int index = -(value + 1);
+    const auto* group = index < Rule->RequirementGroups.Count() ? &Rule->RequirementGroups[index] : nullptr;
+    if (index < 6 && (!group || !group->OverrideBuildings)) {
+        static constexpr const wchar_t* en[] = {L"Power plant",L"War factory",L"Barracks",L"Radar",L"Battle lab",L"Refinery"};
+        static constexpr const wchar_t* zh[] = {L"\u7535\u5382",L"\u6218\u8f66\u5de5\u5382",L"\u5175\u8425",L"\u96f7\u8fbe",
+            L"\u4f5c\u6218\u5b9e\u9a8c\u5ba4",L"\u77ff\u77f3\u7cbe\u70bc\u5382"};
+        return text((std::string("TXT_REQ_") + Names[index]).c_str(),en[index],zh[index]);
+    }
+    if (!group) return unknown();
+    // One group is one condition. Rotated factories often share the same UIName.
+    const auto& members = Rule->RequirementMembers;
+    std::wstring names;
+    if (group->Start >= 0 && group->Count > 0 && group->Start <= members.Count() - group->Count) {
+        std::vector<std::wstring> unique;
+        for (int i = 0; i < group->Count; ++i) {
+            const int member = members[group->Start + i];
+            if (member < 0) continue;
+            auto name = RequirementName(member,text);
+            if (std::find(unique.begin(),unique.end(),name) != unique.end()) continue;
+            if (!names.empty()) names.append(L" / ");
+            names.append(name);
+            unique.push_back(std::move(name));
+            if (names.size() > 128) break;
+        }
+    }
+    if (!names.empty() && names.size() <= 128) return names;
+    return {group->Name, group->Name + std::strlen(group->Name)};
+}
+}
+
+void DescribeLock(std::wstring& out, HouseClass const& owner, TechnoTypeClass const& type,
+    std::wstring const& unbuildable, bool chinese)
+{
+    out.clear();
+    if (!Rule || !YR::Common::OnSimulationThread() || GameExtensions::Counters::Permission(owner,type) > 0) return;
+    const auto& cfg = type.Requirements;
+    const RequirementText text{chinese};
+    constexpr size_t maxChecklist = 1536; // share the 4096-character buffer with the normal description
+    const auto row = [&](bool met, const std::wstring& name, const wchar_t* label = nullptr) {
+        if (out.empty()) {
+            if (!unbuildable.empty()) out = unbuildable;
+            else out = text("TXT_REQ_TITLE", L"Prerequisites", L"\u5efa\u9020\u524d\u63d0");
+        }
+        out.append(met ? L"\n[color=#69E694]" : L"\n[color=#FF7272]");
+        out.append(label ? label : met ? text("TXT_REQ_MET",L"Met",L"\u5df2\u6ee1\u8db3") :
+            text("TXT_REQ_MISSING",L"Missing",L"\u7f3a\u5c11"));
+        out.append(L"  ").append(name).append(L"[/color]");
+    };
+    // Negative and stolen-tech gates precede normal overrides in Can_Build.
+    for (int i = 0; i < cfg.Negative.Count() && out.size() < maxChecklist; ++i)
+        if (Owns(owner,cfg.Negative[i])) row(false,RequirementName(cfg.Negative[i],text),
+            text("TXT_REQ_CONFLICT",L"Conflicts with",L"\u51b2\u7a81"));
+    if (Reversed(owner,type)) return;
+    const auto& overrides = type.PrerequisiteOverride;
+    bool bypass = BuildingIndex::HasBoon(&owner,&type) || GameExtensions::Counters::VirtualBoon(owner,type);
+    for (int i = 0; i < overrides.Count() && !bypass; ++i) bypass = Owns(owner,overrides[i]);
+    int matchedExtra = -1;
+    const bool complete = bypass || Matches(owner,type,nullptr,0,&matchedExtra);
+    const bool needsSpy = !bypass && ((type.RequiresStolenAlliedTech && !owner.Side0TechInfiltrated) ||
+        (type.RequiresStolenSovietTech && !owner.Side1TechInfiltrated) ||
+        (type.RequiresStolenThirdTech && !owner.Side2TechInfiltrated));
+    if (complete && out.empty() && !needsSpy && !(cfg.Stolen & ~owner.StolenTechs)) return;
+    for (unsigned bits = cfg.Stolen, id = 0; bits && out.size() < maxChecklist; bits >>= 1, ++id)
+        if (bits & 1) row((owner.StolenTechs & (1u << id)) != 0,
+            std::wstring(text("TXT_REQ_STOLEN",L"Stolen technology",L"\u7a83\u53d6\u79d1\u6280")) + L" " + std::to_wstring(id));
+    if (bypass) return;
+    if (type.RequiresStolenAlliedTech) row(owner.Side0TechInfiltrated,text("TXT_REQ_SPY0",L"Stolen Allied tech",L"\u7a83\u53d6\u76df\u519b\u79d1\u6280"));
+    if (type.RequiresStolenSovietTech) row(owner.Side1TechInfiltrated,text("TXT_REQ_SPY1",L"Stolen Soviet tech",L"\u7a83\u53d6\u82cf\u519b\u79d1\u6280"));
+    if (type.RequiresStolenThirdTech) row(owner.Side2TechInfiltrated,text("TXT_REQ_SPY2",L"Stolen Yuri tech",L"\u7a83\u53d6\u5c24\u91cc\u79d1\u6280"));
+
+    const auto alternative = [&] {
+        out.append(L"\n").append(text("TXT_REQ_OR",L"Or",L"\u6216"));
+    };
+    const auto condition = [&](int value) { row(Owns(owner,value),RequirementName(value,text)); };
+    const auto& primary = type.Prerequisite;
+    const auto& extra = cfg.Alternatives;
+    // If only a global gate fails, show the route actually satisfied.
+    if (matchedExtra >= 0) {
+        for (int i = matchedExtra; i < extra.Count() && extra[i] != End && out.size() < maxChecklist; ++i) condition(extra[i]);
+        return;
+    }
+    for (int i = 0; i < primary.Count() && out.size() < maxChecklist; ++i) condition(primary[i]);
+    if (complete) return;
+    for (int i = 0; i < extra.Count() && out.size() < maxChecklist; ++i) {
+        if (extra[i] == End) continue;
+        if (!i || extra[i-1] == End) alternative();
+        condition(extra[i]);
+    }
+    for (int i = 0; i < overrides.Count() && out.size() < maxChecklist; ++i) {
+        alternative();
+        row(false,RequirementName(overrides[i],text));
+    }
 }
 
 bool Reverse(BuildingClass const &building, TechnoTypeClass const &victim)

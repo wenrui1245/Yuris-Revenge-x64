@@ -1,5 +1,23 @@
 # 简体中文 · 光影设置面板 (Home) 与快捷键设置
 # 可使用任意空闲的 stringtable00.llf 至 stringtable99.llf 文件名。
+# 侧边栏建造前提
+TXT_REQ_TITLE: 建造前提
+TXT_REQ_MET: 已满足
+TXT_REQ_MISSING: 缺少
+TXT_REQ_CONFLICT: 冲突
+TXT_REQ_OR: 或
+TXT_REQ_UNKNOWN: 未知前提
+TXT_REQ_STOLEN: 窃取科技
+TXT_REQ_SPY0: 窃取盟军科技
+TXT_REQ_SPY1: 窃取苏军科技
+TXT_REQ_SPY2: 窃取尤里科技
+TXT_REQ_Power: 电厂
+TXT_REQ_Factory: 战车工厂
+TXT_REQ_Barracks: 兵营
+TXT_REQ_Radar: 雷达
+TXT_REQ_Tech: 作战实验室
+TXT_REQ_Proc: 矿石精炼厂
+
 YRHUD:TitleGPU: 光影设置   GPU
 YRHUD:TitleCPU: 光影设置   CPU
 YRHUD:Reset: 重置

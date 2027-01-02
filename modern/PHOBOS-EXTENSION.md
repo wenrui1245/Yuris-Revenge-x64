@@ -2,6 +2,22 @@
 
 最新一批见[军衔显示和玩家自动维修](#军衔显示和玩家自动维修)。此前的[拦截落点和方向装甲](#拦截落点和方向装甲)另有记录。下文早期批次的版本号仅记录当时的环境。
 
+## 侧边栏建造前提
+
+在 `uimd.ini` 中开启扩展提示，玩家的 `ra2md.ini` 需允许 `[Phobos] ToolTipDescriptions=yes`。
+
+```ini
+[ToolTips]
+ExtendedToolTips=yes
+ShowPrerequisites=yes
+```
+
+`ShowPrerequisites` 默认开启。只有未解锁的生产图标会显示清单。引擎把 `UIDescription.Unbuildable` 的本地化文本用作标题，保留原有富文本样式，随后列出绿色的已满足项和红色的缺少项，最后显示普通 `UIDescription`。未设置标题时使用 `TXT_REQ_TITLE`。建议把手写的前提列表改成简短的说明，避免与自动清单重复。关掉 `ShowPrerequisites` 或没有可列出的条件时沿用 Phobos 原有提示。
+
+`Prerequisite` 和 `Prerequisite.List0` 按规则读取后的结果显示，`Prerequisite.ListN` 与 `PrerequisiteOverride` 用“或”分隔。通用组里同名的多个朝向合并，名称不同的成员以斜线分隔，满足其中之一即可。已拥有的负面前提显示为“冲突”。窃取科技条件按阵营或科技编号显示。清单不推断扩展脚本内部的限制，也不把资金不足、队列繁忙或达到数量上限当成缺科技。
+
+可通过 CSF 或 LLF 覆盖[中文示例](translations/stringtable98.llf)中的 `TXT_REQ_` 文本。缺少翻译时按客户端的 `[Options] Translation` 选择中英文，未配置时按 CSF 语言选择。
+
 ## 军衔显示和玩家自动维修
 
 配套引擎使用联机与原生回放协议 `0x640700C7`、存档格式 108、布局 `0x6400009C`。Phobos 模拟配置仍为 `0x0006003A0000008A`。旧版存档和原生录像不兼容，请重新开局。

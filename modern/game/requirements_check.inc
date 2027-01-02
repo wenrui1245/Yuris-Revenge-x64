@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "game/building_index.h"
+#include "game/prerequisite_tip.h"
 
 static void RequirementsChecks(RulesClass &rules)
 {
@@ -382,12 +383,54 @@ static void RequirementsChecks(RulesClass &rules)
     owner.ABQuantity.Clear();
     owner.ABQuantity.Increment(first.HeapID);
     Check(!available(), "a partial conjunction cannot authorize construction");
+    std::wstring tip;
+    const std::wstring header = L"[b]Custom lock message[/b]";
+    {
+        const auto* oldFirst = first.UIName;
+        const auto* oldMiner = miner.UIName;
+        const auto* oldWorker = worker.UIName;
+        first.UIName = miner.UIName = worker.UIName = L"Shared factory";
+        AresRequirements::DescribeLock(tip,owner,item,header);
+        Check(tip.starts_with(header) && tip.find(header,1) == std::wstring::npos &&
+            tip.find(L"Shared factory") != std::wstring::npos &&
+            tip.find(L"Shared factory") == tip.rfind(L"Shared factory") &&
+            tip.find(L"#69E694") < tip.find(L"Shared factory") &&
+            tip.find(L"#FF7272") < tip.find(L"RQSECOND") &&
+            tip.find(L"RQSECOND") < tip.find(L"RQBLOCK") && tip.find(L"RQBLOCK") != std::wstring::npos,
+            "locked tooltip keeps styled author text once, collapses equivalent members and shows both routes");
+        first.UIName = oldFirst;
+        miner.UIName = oldMiner;
+        worker.UIName = oldWorker;
+        AresRequirements::DescribeLock(tip,owner,item,{});
+        Check(!tip.empty() && !tip.starts_with(L"\n") && tip.find(L"RQWORKER") != std::wstring::npos &&
+            tip.find(header) == std::wstring::npos, "tooltip falls back to a generic heading and non-building group members");
+    }
     owner.ABQuantity.Increment(blocker.HeapID);
     Check(available(), "an independent alternative authorizes construction");
+    AresRequirements::DescribeLock(tip,owner,item,header);
+    Check(tip.empty(), "an alternative unlock clears the entire tooltip checklist");
+    owner.StolenTechs = 1;
+    AresRequirements::DescribeLock(tip,owner,item,{},true);
+    Check(tip.starts_with(L"\u5efa\u9020\u524d\u63d0") &&
+        tip.find(L"\u5df2\u6ee1\u8db3  \u7a83\u53d6\u79d1\u6280 0") != std::wstring::npos &&
+        tip.find(L"\u7f3a\u5c11  \u7a83\u53d6\u79d1\u6280 31") != std::wstring::npos &&
+        tip.find(L"RQBLOCK") != std::wstring::npos && tip.find(L"RQSECOND") == std::wstring::npos,
+        "translated lock tip lists global gates and the completed option only");
+    owner.StolenTechs = 0x80000001u;
+    const bool savedSpy = owner.Side0TechInfiltrated;
+    item.RequiresStolenAlliedTech = true;
+    owner.Side0TechInfiltrated = false;
+    AresRequirements::DescribeLock(tip,owner,item,header);
+    Check(tip.find(L"Missing  Stolen Allied tech") != std::wstring::npos && tip.find(L"Met  RQBLOCK") != std::wstring::npos,
+        "stock spy gate stays distinct from numbered technologies");
+    item.RequiresStolenAlliedTech = false;
+    owner.Side0TechInfiltrated = savedSpy;
     owner.ABQuantity.Clear();
     owner.ABQuantity.Increment(second.HeapID);
     owner.AIQuantity.Increment(worker.HeapID);
     Check(available(), "an infantry alternate satisfies a generic group");
+    AresRequirements::DescribeLock(tip,owner,item,header);
+    Check(tip.empty(), "a complete primary list suppresses incomplete alternatives");
     owner.AIQuantity.Clear();
     owner.AUQuantity.Increment(miner.HeapID);
     Check(available(), "vehicle alternate and overridden built-in group satisfy List0");
@@ -398,10 +441,15 @@ static void RequirementsChecks(RulesClass &rules)
         "AI planned prerequisites only read the completed planning prefix");
     item.PrerequisiteOverride.Add(second.HeapID);
     Check(available(), "override skips an unsatisfied primary clause");
+    AresRequirements::DescribeLock(tip,owner,item,header);
+    Check(tip.empty(), "prerequisite override skips the checklist");
     Scen->Theater = THEATER_LUNAR;
     Check(!available(), "override cannot bypass theater restrictions");
     Scen->Theater = THEATER_NEW_URBAN;
     owner.ABQuantity.Increment(plans.HeapID);
+    AresRequirements::DescribeLock(tip,owner,item,header);
+    Check(tip.find(L"RQPLANS") != std::wstring::npos && tip.find(L"RQSECOND") == std::wstring::npos,
+        "a negative prerequisite blocks an override without advertising the bypassed route");
     Check(!available(), "override cannot bypass negative prerequisites");
     owner.ABQuantity.Clear();
     item.PrerequisiteOverride.Clear();

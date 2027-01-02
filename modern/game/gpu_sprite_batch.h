@@ -143,6 +143,14 @@ void Set_Scene_Pan(int dx, int dy) noexcept;
 class BattlePresentTail;
 void Prepare_Terrain_Pan(const Rect& source, const Rect& destination, const BattlePresentTail& previous) noexcept;
 bool Begin_Terrain_Frame(const Rect& view, bool full);
+struct TerrainRedrawBudget {
+    std::size_t commands{}, pixelsPerCommand{};
+};
+TerrainRedrawBudget Retained_Terrain_Allowance(std::size_t diamondPixels) noexcept;
+// Absolute tile coordinates. On success the clear belongs to the same
+// ordered stream as the earlier draws. The caller must leave the ring alone.
+bool Try_Queue_Depth_Clear(const Rect& area);
+bool Try_Queue_Depth_Clear(const TerrainDiamond& diamond);
 void Invalidate_Terrain_Frame() noexcept;
 // Discard only after replacing the primary and world planes together, or
 // when abandoning a partial pan before a compulsory full background redraw.

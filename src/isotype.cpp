@@ -1891,6 +1891,11 @@ void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, 
 						skip_extra = true;
 					}
 #if defined(YR_X64_DX11)
+					else if (depth_only && use_z && !fill && !fog && &surface == TileSurface &&
+						set->Width == ISO_DRAW_WIDTH && set->Height == ISO_DRAW_HEIGHT + 1 &&
+						YR::Display::Try_Queue_Depth_Clear(diamond)) {
+						surface.Unlock();
+					}
 					else if (capture && YR::Display::Try_Queue_Terrain(terrain_draw(
 						reinterpret_cast<const unsigned char*>(record + 1),
 						use_z ? reinterpret_cast<const unsigned char*>(record) + record->ZDataOffset : nullptr), diamond)) {

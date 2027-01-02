@@ -98,7 +98,7 @@ struct ProjectionTiming {
         context.End(query.Get());
     }
 
-    void Collect(UINT64 first, UINT64 last, UINT64 frequency) {
+    void Collect(UINT64 first, UINT64 last, UINT64 frequency, UINT64 compositionFirst = 0) {
         if (!row) return;
         UINT64 previous = first, total[unsigned(Stage::Count)]{};
         // Ready check only. Discard the sample on partial or invalid timing.
@@ -109,10 +109,12 @@ struct ProjectionTiming {
             if (i & 1) total[unsigned(stages[i / 2])] += value - previous;
             previous = value;
         }
-        UINT64 end[2]{last, last};
+        if (!compositionFirst) compositionFirst = last;
+        if (compositionFirst < last) failed = true;
+        UINT64 end[2]{compositionFirst, compositionFirst};
         for (unsigned i=0; !failed && i<outputCount; ++i) {
             if (owner->GetData(output[i].Get(), &end[i], sizeof(UINT64), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
-                end[i] < (i ? end[0] : last)) failed = true;
+                end[i] < (i ? end[0] : compositionFirst)) failed = true;
         }
         if (failed || (count & 1)) {
             ++row->gpu_incomplete;
@@ -120,7 +122,7 @@ struct ProjectionTiming {
             return;
         }
         ++row->gpu_samples;
-        row->gpu_composite_us += static_cast<UINT64>((end[0]-last)*1.0e6/frequency + 0.5);
+        row->gpu_composite_us += static_cast<UINT64>((end[0]-compositionFirst)*1.0e6/frequency + 0.5);
         if (outputCount == 2) row->gpu_smaa_us += static_cast<UINT64>((end[1]-end[0])*1.0e6/frequency + 0.5);
         row->gpu_scene_us += static_cast<UINT64>((last-first)*1.0e6/frequency + 0.5);
         const auto us = [&](Stage stage) {

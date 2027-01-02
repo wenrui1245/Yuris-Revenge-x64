@@ -68,6 +68,9 @@ struct Dx11Presenter::State {
     {
         Workers::SharedPool().Close(rasterWork);
         if (!context) return;
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+        EndTiming();
+#endif
         #ifdef YR_UNIT_GLB
         YR::Glb::DropDevice(device.Get());
         #endif
@@ -131,7 +134,7 @@ struct Dx11Presenter::State {
     }
 
     // Profile one scene in 17 (coprime with the 8/120 tick groups). One
-    // outstanding triplet per device. Never flush or wait for the GPU.
+    // outstanding interval per device. Never flush or wait for the GPU.
     ComPtr<ID3D11Query> disjoint, start, finish;
     FrameCost::SceneSample sample{};
 #ifdef YR_ZEP_BENCHMARK
@@ -161,79 +164,119 @@ struct Dx11Presenter::State {
 #endif
     bool reporting{}, profiling{};
     unsigned revision{};
-    ComPtr<ID3D11Query> composite;
+    ComPtr<ID3D11Query> composite, compositionStart;
     unsigned cooldown = 0;
     bool pending = false;
     bool disabled = false;
 
-    // With begin=false, poll/age existing samples on the owner and report
-    // whether this frame must stay synchronous to start a fresh interval.
-    bool BeginTiming(bool begin = true)
+    bool timingOpen{}, rasterTimed{}, compositionTimed{}, splitInterval{};
+
+    // Owner only: collect an old interval and freeze report identity before
+    // handing the immediate context to the raster worker. Never flush/wait.
+    bool PrepareTiming()
     {
-        if ((!FrameCost::active && !renderBudget.observing) || disabled) return false;
+        if (disabled) return false;
         if (pending && cooldown <= 13) {
             constexpr auto flags = D3D11_ASYNC_GETDATA_DONOTFLUSH;
             D3D11_QUERY_DATA_TIMESTAMP_DISJOINT status{};
             const auto result = context->GetData(disjoint.Get(), &status, sizeof(status), flags);
             if (result == S_FALSE) return false;
-            pending = false;
-            UINT64 first{}, last{};
-            if (result == S_OK && !status.Disjoint && status.Frequency &&
-                context->GetData(start.Get(), &first, sizeof(first), flags) == S_OK &&
-                context->GetData(finish.Get(), &last, sizeof(last), flags) == S_OK && last >= first) {
+            UINT64 first{}, last{}, whole{}, compositionFirst{};
+            if (result == S_OK && !status.Disjoint && status.Frequency) {
+                const auto a = context->GetData(start.Get(), &first, sizeof(first), flags);
+                const auto b = context->GetData(finish.Get(), &last, sizeof(last), flags);
+                const auto c = profiling ? context->GetData(composite.Get(), &whole, sizeof(whole), flags) : S_OK;
+                const auto d = compositionTimed ? context->GetData(compositionStart.Get(), &compositionFirst,
+                    sizeof(compositionFirst), flags) : S_OK;
+                // Do not reuse any query while one timestamp is still pending.
+                if (a == S_FALSE || b == S_FALSE || c == S_FALSE || d == S_FALSE) return false;
+                // The legacy synchronous interval includes the contiguous
+                // submission gap. Only background loans remove cross-tick idle.
+                if (!splitInterval) compositionFirst = last;
+                if (a == S_OK && b == S_OK && last >= first) {
 #ifdef YR_ZEP_BENCHMARK
-                projectionTiming.Collect(first,last,status.Frequency);
+                    projectionTiming.Collect(first,last,status.Frequency,
+                        compositionTimed && d == S_OK ? compositionFirst : last);
 #endif
-                const double us = (last - first) * 1.0e6 / status.Frequency;
-                if (reporting && FrameCost::active && us <= UINT_MAX) FrameCost::RecordScene(sample, static_cast<unsigned>(us));
-                if (profiling && renderBudget.actualGPU && revision==renderBudget.revision &&
-                    context->GetData(composite.Get(),&last,sizeof(last),flags)==S_OK && last>=first)
-                    renderBudget.Sample(float((last-first)*1000.0/status.Frequency));
+                    const double us = (last - first) * 1.0e6 / status.Frequency;
+                    if (reporting && us <= UINT_MAX)
+                        FrameCost::RecordScene(sample, static_cast<unsigned>(us));
+                    if (profiling && c == S_OK && d == S_OK && compositionFirst >= last &&
+                        whole >= compositionFirst && renderBudget.actualGPU && revision == renderBudget.revision)
+                        // Sum only submitted GPU intervals: a cross-tick loan can
+                        // leave an intentional CPU/idle gap before composition.
+                        renderBudget.Sample(float(((last-first)+(whole-compositionFirst))*1000.0/status.Frequency));
+                }
             }
+            pending = false;
         }
-        if (cooldown) {
-            --cooldown;
-            return false;
-        }
-        if (!begin) return true;
+        if (cooldown) { --cooldown; return false; }
+        if (pending || (!FrameCost::active && !renderBudget.observing)) return false;
         if (!disjoint) {
             const D3D11_QUERY_DESC range{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
             const D3D11_QUERY_DESC stamp{D3D11_QUERY_TIMESTAMP, 0};
             if (FAILED(device->CreateQuery(&range, disjoint.GetAddressOf())) ||
                 FAILED(device->CreateQuery(&stamp, start.GetAddressOf())) ||
-                FAILED(device->CreateQuery(&stamp, finish.GetAddressOf()))) {
+                FAILED(device->CreateQuery(&stamp, finish.GetAddressOf())) ||
+                FAILED(device->CreateQuery(&stamp, compositionStart.GetAddressOf()))) {
                 disabled = true;
                 return false;
             }
         }
-        reporting=FrameCost::active;
+        reporting = FrameCost::active;
         if (reporting) sample = FrameCost::CaptureScene();
-        profiling=renderBudget.observing && renderBudget.actualGPU;
-        revision=renderBudget.revision;
+        profiling = renderBudget.observing && renderBudget.actualGPU;
+        revision = renderBudget.revision;
         if (profiling && !composite) {
             const D3D11_QUERY_DESC stamp{D3D11_QUERY_TIMESTAMP,0};
-            if (FAILED(device->CreateQuery(&stamp,&composite))) profiling=false;
+            if (FAILED(device->CreateQuery(&stamp,&composite))) profiling = false;
         }
-        context->Begin(disjoint.Get());
-        context->End(start.Get());
 #ifdef YR_ZEP_BENCHMARK
         projectionTiming.Begin(context.Get());
+        projectionTiming.End();
 #endif
         return true;
     }
 
-    void EndTiming(bool rendered=false)
+    // The current exclusive context borrower issues these commands. No
+    // FrameCost or render-budget state is read on the worker.
+    void StartTiming(bool background = false)
     {
-        if (!rendered) context->End(finish.Get());
+        splitInterval = background;
+        timingOpen = true;
+        rasterTimed = compositionTimed = false;
+        context->Begin(disjoint.Get());
+        context->End(start.Get());
+#ifdef YR_ZEP_BENCHMARK
+        if (projectionTiming.row) VxlBench::ProjectionTiming::active = &projectionTiming;
+#endif
+    }
+    void RasterTiming()
+    {
+        if (!timingOpen) return;
+        context->End(finish.Get());
+        rasterTimed = true;
+#ifdef YR_ZEP_BENCHMARK
+        projectionTiming.End();
+#endif
+    }
+    // Owner only, after the worker has joined. A cancelled composition still
+    // closes the interval, but cannot train the whole-frame rendering budget.
+    void EndTiming(bool composed = false)
+    {
+        if (!timingOpen) return;
+        if (!rasterTimed) RasterTiming();
         if (profiling) context->End(composite.Get());
-        profiling=profiling && rendered;
+        profiling = profiling && composed && compositionTimed;
 #ifdef YR_ZEP_BENCHMARK
         projectionTiming.End();
 #endif
         context->End(disjoint.Get());
+        timingOpen = false;
         pending = true;
         cooldown = profiling && !reporting ? 5 : 16;
     }
+
 #endif
     ID3D11ShaderResourceView* scene = nullptr;
     ID3D11ShaderResourceView* scene888 = nullptr; // Borrowed for exactly the same lifetime as scene.
@@ -251,6 +294,9 @@ struct Dx11Presenter::State {
 
     void DropScene() noexcept
     {
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+        EndTiming();
+#endif
         awaitingComposition = 0;
         composedExtension = false;
         shownScene = 0;
@@ -282,6 +328,9 @@ struct Dx11Presenter::State {
     const SceneColors888* rasterColors{};
     ScenePresentation rasterSettings{};
     unsigned rasterControl{};
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+    bool rasterTiming{};
+#endif
     HRESULT rasterResult = E_UNEXPECTED;
     struct RasterOutput {
         ID3D11ShaderResourceView* normal{};
@@ -294,6 +343,7 @@ struct Dx11Presenter::State {
     } rasterOutput;
 #ifdef YR_ZEP_BENCHMARK
     VxlBench::Counters rasterCounters{};
+    VxlBench::Counters* rasterTimingRow{};
     LARGE_INTEGER rasterQueued{}, rasterStarted{}, rasterFinished{};
 #endif
 
@@ -367,11 +417,18 @@ struct Dx11Presenter::State {
             ~CountersGuard() { VxlBench::current = previous; VxlBench::ProjectionTiming::active = timing; }
         } counters(s.rasterCounters);
         QueryPerformanceCounter(&s.rasterStarted);
+        if (s.rasterTiming && s.projectionTiming.row) s.projectionTiming.row = &s.rasterCounters;
+#endif
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+        if (s.rasterTiming) s.StartTiming(true);
 #endif
         try {
             s.rasterResult = s.Rasterize(s.rasterInput, s.rasterColors, s.rasterSettings, s.rasterOutput);
         } catch (const std::bad_alloc&) { s.rasterResult = E_OUTOFMEMORY; }
         catch (...) { s.rasterResult = E_FAIL; }
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+        if (s.rasterTiming) s.RasterTiming();
+#endif
 #ifdef YR_ZEP_BENCHMARK
         QueryPerformanceCounter(&s.rasterFinished);
 #endif
@@ -404,11 +461,6 @@ bool Dx11Presenter::Begin_World_Raster(const SpriteRasterInput& input, const Sce
         !state || !state->Idle() || !deferredPresent || *deferredPresent || state->minimized ||
         !state->target || state->device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0 ||
         (state->device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED)) return false;
-#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
-    // Sampling frames retain the complete original raster/composite interval.
-    // Poll and age existing queries here, so sampling never starves overlap.
-    if (state->BeginTiming(false)) return false;
-#endif
     if (!state->rasterWork) state->rasterWork = Workers::SharedPool().Create(State::RasterWorld, state.operator->(), 1);
     if (!state->rasterWork) return false;
     state->rasterInput = input;
@@ -422,6 +474,12 @@ bool Dx11Presenter::Begin_World_Raster(const SpriteRasterInput& input, const Sce
 #endif
     state->renderer.Invalidate_Base();
     state->DropScene();
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+    state->rasterTiming = state->PrepareTiming();
+#ifdef YR_ZEP_BENCHMARK
+    state->rasterTimingRow = state->rasterTiming ? state->projectionTiming.row : nullptr;
+#endif
+#endif
     state->sceneWorld = ECS::WorldLifetime();
     state->rasterComplete.store(false, std::memory_order_relaxed);
     rasterBorrowed = true;
@@ -462,6 +520,8 @@ HRESULT Dx11Presenter::Finish_World_Raster(PendingSceneComposition& out, bool ca
         counters.overlap_join_us = us(started.QuadPart, finished.QuadPart);
         VxlBench::current->Merge(counters);
     }
+    if (state->rasterTiming) state->projectionTiming.row = state->rasterTimingRow;
+    state->rasterTimingRow = nullptr;
     state->rasterCounters = {};
 #endif
     HRESULT result = state->rasterResult;
@@ -715,7 +775,13 @@ HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene, const
     // A later software frame must include changes made during scene rendering.
     state->renderer.Invalidate_Base();
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
-    const bool timing = state->BeginTiming();
+    const bool timing = state->PrepareTiming();
+    if (timing) state->StartTiming();
+    struct TimingGuard {
+        State* owner;
+        bool armed;
+        ~TimingGuard() { if (armed) owner->EndTiming(); }
+    } timingGuard{state.operator->(), timing};
     FrameCost::Timer raster_cost(FrameCost::SceneRaster);
 #endif
     State::RasterOutput output{};
@@ -723,6 +789,7 @@ HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene, const
     if (raster == S_OK) state->Install(scene, output);
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
     raster_cost.Stop();
+    if (timing) state->RasterTiming();
     if (FAILED(raster)) {
         state->ReportColor(ColorStatus888::RenderFailed);
         if (timing) state->EndTiming();
@@ -732,17 +799,16 @@ HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene, const
     if (FAILED(raster)) return raster;
 #endif
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
-    // A whole-frame GPU budget sample includes composition. Keep those
-    // samples synchronous so a failed surface unlock cannot strand a query.
-    if (timing && (!defer || state->profiling)) {
-        state->context->End(state->finish.Get());
+    if (timing && !defer) {
         const HRESULT result = Redraw_Scene(settings);
-        state->EndTiming(true);
+        state->EndTiming(result == S_OK);
         return result;
     }
-    if (timing) state->EndTiming();
 #endif
     if (defer) {
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+        timingGuard.armed = false; // The composition claim now owns closure.
+#endif
         *deferredPresent = false;
         state->rasterSettings = settings;
         *pending = state->Claim();
@@ -771,7 +837,16 @@ HRESULT Dx11Presenter::Compose_Scene(PendingSceneComposition& pending)
         return E_ABORT;
     }
     state->awaitingComposition = 0;
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+    struct TimingGuard {
+        State* owner;
+        ~TimingGuard() { owner->EndTiming(); }
+    } timingGuard{state.operator->()};
+#endif
     const auto result = Redraw_Scene(state->rasterSettings);
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+    state->EndTiming(result == S_OK);
+#endif
     if (result != S_OK) state->DropScene();
     return result;
 }
@@ -1149,6 +1224,20 @@ HRESULT Dx11Presenter::Redraw_Scene(const ScenePresentation& settings, const Wat
     if (!state || !state->Idle()) return E_UNEXPECTED;
     if (state->minimized) return S_FALSE;
     if (!state->target) return DXGI_ERROR_INVALID_CALL;
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+    if (state->timingOpen && !state->compositionTimed) {
+        state->context->End(state->compositionStart.Get());
+        state->compositionTimed = true;
+    }
+#endif
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11) && defined(YR_ZEP_BENCHMARK)
+    struct ProjectionGuard {
+        VxlBench::ProjectionTiming* previous = VxlBench::ProjectionTiming::active;
+        ~ProjectionGuard() { VxlBench::ProjectionTiming::active = previous; }
+    } projection;
+    if (state->timingOpen && state->projectionTiming.row)
+        VxlBench::ProjectionTiming::active = &state->projectionTiming;
+#endif
     // A retained scene may be redrawn without any prior device operation.
     // Avoid queuing work on a removed device for Reset to flush.
     // Draw_Then_Present checks again after the source is unlocked.

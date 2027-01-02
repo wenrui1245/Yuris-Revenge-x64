@@ -12,6 +12,7 @@
 #include "cell.h"
 #include "display.h"
 #include "dsurface.h"
+#include "_convert.h"
 #include "globals.h"
 #include "ini.h"
 #include "isotype.h"
@@ -41,6 +42,10 @@
 
 extern Rect TacticalDimensions;
 extern const char Keys[];
+
+namespace YR::Display::SpriteDetail {
+bool Retain_Command_Bar(std::span<const SpriteRasterCommand> world, const Rect& next);
+}
 
 namespace {
 using namespace YR::Display;
@@ -838,6 +843,12 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
     CHECK(testBudget.GrowthLimit()==1024);
     testBudget.initialCommands=2700;
     CHECK(testBudget.GrowthLimit()==1350);
+    testBudget.retainedCommands = 2650;
+    CHECK(testBudget.BurstAllowance() == 1350);
+    testBudget.retainedCommands = 2900;
+    CHECK(testBudget.BurstAllowance() == 1150);
+    testBudget.retainedCommands = 4000;
+    CHECK(testBudget.BurstAllowance() == 675);
     testBudget.New_Stream();
     CHECK(testBudget.GrowthLimit()==1350 && !testBudget.recordedTiles);
     CHECK(batch.terrain.GrowthLimit()==TerrainHistory::MaxExtraCommands);
@@ -2419,6 +2430,78 @@ struct Fixture {
         CHECK(submit(shorter, false, blue) && published.bar);
         Forget_Sprite_Surface(VisibleSurface);
         CHECK(!published.bar && published.commands.empty());
+        // Use the production Composite glyph capture: unlike sidebar rows,
+        // these rows share one allocation and retain the caller's byte stride.
+        // Cross the split so retention must also skip the first source row.
+        for (const bool gray : {false, true}) for (const int stride : {1, 2, 3, 5}) {
+            batch.frameActive = false;
+            CHECK(CompositeSurface->Fill(Background));
+            batch.frameActive = true;
+            std::array<unsigned char, 15> mask;
+            for (unsigned i = 0; i < mask.size(); ++i)
+                mask[i] = gray ? (i % 3 ? 255 : 0) : (i % 2 ? 0x5a : 0xa5);
+            const int width = gray ? stride : stride * 8 - 1;
+            const int lead = gray ? 0 : 1;
+            const int top = shorter.Height - 1;
+            constexpr unsigned short ink = 0x07e0;
+            CHECK(Try_Queue_Glyph(*CompositeSurface, 20, top, width, 3,
+                mask.data(), stride, lead, ink, gray));
+            CHECK(submit(full, false, red));
+            for (int y = 0; y < 3; ++y) for (int x = 0; x < width; ++x) {
+                const bool painted = gray ? mask[y * stride + x] != 0 :
+                    (mask[y * stride + ((lead + x) >> 3)] & (0x80u >> ((lead + x) & 7))) != 0;
+                expected[(top + y) * Width + 20 + x] = 0xffff0000u | (painted ? ink : Background);
+            }
+            CHECK(Compare_GPU(fresh, device, context, expected, true));
+            CHECK(submit(shorter, false, blue) && published.bar && !published.bar->attached);
+            for (int x = 20; x < 20 + width; ++x) expected[top * Width + x] = 0xffff0000u | Background;
+            CHECK(published.bar->art.commands.size() == 1 && published.bar->art.commands[0].height == 2);
+            CHECK(Compare_GPU(fresh, device, context, expected, true));
+            // Device reconstruction and an explicit CPU read both consume the
+            // compact retained rows rather than the original glyph storage.
+            published.Prepare_Bar(false);
+            CHECK(Compare_GPU(fresh, device, context, expected, true));
+            CHECK(VisibleSurface->Get_Pixel({20 + width - 1, top + 2}) ==
+                (expected[(top + 2) * Width + 20 + width - 1] & 0xffffu));
+            CHECK(published.commands.empty() && !published.bar);
+            CHECK(VisibleSurface->Get_Pixel({20, top + 1}) == (expected[(top + 1) * Width + 20] & 0xffffu));
+        }
+        // White-box malformed payloads must decline retention before anyone
+        // attempts replay. Cover exact byte bounds and image companion bounds.
+        const auto payload = [&](SceneRasterMode mode, unsigned offset, unsigned size, unsigned high) {
+            published.bar.reset();
+            published.worldCopy = full;
+            published.mapped = Intersect(full, map);
+            published.surface = VisibleSurface;
+            published.bytes = {0x03020100u, 0x07060504u, 0x0b0a0908u};
+            published.rows = {{offset, size, SpriteRasterRow::FlatDepth, 0, 0, high}};
+            SpriteRasterCommand command{};
+            command.x = 20;
+            command.y = Height - 2;
+            command.width = 1;
+            command.height = 1;
+            command.mode = mode;
+            command.depthWrite = 0;
+            published.commands = {command};
+            published.hudStart = 1;
+            return Retain_Command_Bar(published.commands, shorter);
+        };
+        CHECK(payload(SceneRasterMode::GlyphAlpha, 11, 1, 0));
+        CHECK(published.bar->art.bytes.size() == 1 && published.bar->art.bytes[0] == 11u);
+        CHECK(!payload(SceneRasterMode::GlyphAlpha, 11, 2, 0) && !published.bar);
+        CHECK(!payload(SceneRasterMode::GlyphAlpha, UINT_MAX, 1, 0) && !published.bar);
+        CHECK(payload(SceneRasterMode::HudImage, 0, 2, 8));
+        CHECK(published.bar->art.rows[0].firstColumn == 4 && published.bar->art.bytes.size() == 2);
+        CHECK(published.bar->art.bytes[0] == 0x0100u && published.bar->art.bytes[1] == 0x0b0a0908u);
+        CHECK(!payload(SceneRasterMode::HudImage, 0, 2, 12) && !published.bar);
+        CHECK(!payload(SceneRasterMode::HudImage, 0, 3, 4) && !published.bar);
+        CHECK(!payload(SceneRasterMode::HudImage, 0, 2, 3) && !published.bar);
+        CHECK(!payload(SceneRasterMode::WaterWake, 0, 1, 0) && !published.bar);
+        CHECK(payload(SceneRasterMode::GlyphAlpha, 1, 1, 0));
+        published.bar.reset();
+        published.mapped = full;
+        CHECK(!Retain_Command_Bar(published.commands, shorter) && !published.bar);
+        Forget_Sprite_Surface(VisibleSurface);
         published.commands.clear();
         Clear_Batch();
         batch.frameActive = false;
@@ -3017,6 +3100,8 @@ struct Fixture {
             CHECK(!published.commands.empty() && Compare_GPU(raster, device, context, expected));
             return true;
         };
+#include "depth_clear_check.inc"
+        CHECK(checkDepthClear());
         CHECK(Begin_Terrain_Frame(View, false));
         LogicalSurface = TileSurface;
         tactical.Render_Tiles(RECT_NONE, RECT_NONE, true);
@@ -3179,7 +3264,13 @@ struct Fixture {
         cell.Smudge = SMUDGE_NONE;
         CHECK(Tactical::DirtyAreas.Add(DirtyAreaStruct(Rect(43, 32 - Top, 10, 5), false)));
         LogicalSurface = TileSurface;
+        const auto beforeWipe = batch.pending.size();
+        std::vector<SpriteRasterCommand> wipePrefix;
+        for (const auto& draw : batch.pending) wipePrefix.push_back(draw.command);
         tactical.Wipe_Depth(false, 0, 0, View);
+        CHECK(batch.pending.size() == beforeWipe + 1 && batch.pending.back().command.mode == SceneRasterMode::DepthClear);
+        for (std::size_t i = 0; i < beforeWipe; ++i)
+            CHECK(!std::memcmp(&batch.pending[i].command, &wipePrefix[i], sizeof(SpriteRasterCommand)));
         tactical.Render_Tiles(RECT_NONE, RECT_NONE, false);
         CHECK(blit() && publish(clean) && Read_Composite(replay) && replay == clean);
         CHECK(published.prefix.id == stream.id && published.prefix.rows > rows);

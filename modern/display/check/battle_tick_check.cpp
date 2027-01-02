@@ -816,7 +816,8 @@ bool Check_Battle_Record_Admission(YR::Display::BattlePresentTail& previous,
 }
 
 bool Check_Battle_Boundaries(const std::function<bool()>& publish, const std::function<bool()>& readback,
-    const std::function<bool()>& record)
+    const std::function<bool()>& record, const std::function<void()>& ready,
+    const std::function<bool(bool)>& checkReady)
 {
     using namespace YR::Display;
     static ScenarioClass scenario;
@@ -839,6 +840,29 @@ bool Check_Battle_Boundaries(const std::function<bool()>& publish, const std::fu
     auto& module = GameExtensions::GameModule();
     TICK_CHECK(!module.HasFrameObservers());
     TICK_CHECK(record());
+    {
+        BattlePresentTail next;
+        BattleTick tick(false, &next);
+        TICK_CHECK(publish());
+        {
+            YR::PerfHud::BattleDraw draw;
+            BattlePresentScope scope(true);
+            TICK_CHECK(scope.Local());
+            tick.Submit(scope);
+        }
+        TICK_CHECK(Sprite_Raster_In_Flight());
+        ready();
+        tick.AfterSimulation();
+        TICK_CHECK(checkReady(true));
+        // Queue_AI and Call_Back execute between these production barriers.
+        // Their work must not trigger another borrow or synchronous Present.
+        FrameTimer = 0;
+        tick.BeforeWait(YR::Timing::LocalFrame{});
+        TICK_CHECK(checkReady(false));
+        tick.EndDisplay();
+        TICK_CHECK(!next && !Sprite_Raster_In_Flight());
+        std::puts("PASS BattleTick ready raster leaves the refused flip for the commands barrier.");
+    }
     wchar_t executable[MAX_PATH]{};
     const DWORD length = GetModuleFileNameW(nullptr, executable, MAX_PATH);
     TICK_CHECK(length && length < MAX_PATH);

@@ -52,6 +52,9 @@
 #include "dsurface.h"
 #include "bsurface.h"
 #include "draw.h"
+#if defined(YR_X64_DX11)
+#include "game/gpu_panel.h"
+#endif
 #include "shapeset.h"
 #include "_convert.h"
 #include "stringtable.h"
@@ -81,6 +84,12 @@ struct Art {
     void Paint(Surface& dst, ConvertClass* palette, int frame, int x, int y, int edge = -1,
         const Art* previous = nullptr, ConvertClass* oldPalette = nullptr) const {
         if (!image || !palette || unsigned(frame) >= unsigned(image->Get_Count())) return;
+#if defined(YR_X64_DX11)
+        // These SHAPE_WIN_REL decorations are color-only HUD art, including
+        // the footer below the tactical Z/A planes. Use the existing scene
+        // HUD capture before Draw_Shape falls back to the native blitter.
+        YR::Display::SidebarPanelScope hud(YR::Display::SidebarPanelScope::CommandBar);
+#endif
         Rect clip = dst.Get_Rect();
         if (edge >= 0 && previous && previous->image && oldPalette && frame < previous->image->Get_Count() &&
             previous->image->Get_Width() == image->Get_Width() && previous->image->Get_Height() == image->Get_Height()) {

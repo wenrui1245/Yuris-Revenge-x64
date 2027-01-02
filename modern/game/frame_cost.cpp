@@ -50,7 +50,7 @@ constexpr const char* names[] = {
     "effect_storm", "effect_radiation", "tint_sources", "tint_tiles", "tint_schemes", "tint_hash", "tint_cells", "terrain_compact",
     "building_replay", "other_replay", "raster_shroud", "raster_upload_commands", "raster_upload_rows",
     "raster_upload_art", "raster_upload_bins", "facade_bake", "shadow_project", "facade_warm", "shadow_warm",
-    "present_probe", "present_retry", "present_overlap", "shadow_batch"
+    "present_probe", "present_retry", "present_overlap", "shadow_batch", "world_collect", "battle_compose"
 };
 constexpr const char* counters[] = {
     "dirty_rects", "dirty_cells", "full_redraws", "unit_draws", "anim_draws", "particle_draws",
@@ -222,7 +222,7 @@ struct Report {
     wchar_t cadence[MAX_PATH + 16]{};
     // Keep individual HUD intervals, including those below the slow-frame cutoff.
     // Encode a fixed number of fields at frame close, then issue one block write.
-    static constexpr unsigned RowBytes = 67 * 11;
+    static constexpr unsigned RowBytes = 69 * 11;
     // Only the capture thread owns live. The worker sees a sealed batch
     // with copied names and counters, never pointers into the scenario.
     struct Batch {
@@ -314,7 +314,7 @@ struct Report {
                     "pacing_overrun_us,wake_to_input_us,input_to_present_us,"
                     "shadow_project_us,shadow_warm_us,shadow_batch_us,shadow_jobs,shadow_workers,shadow_ready,shadow_late,"
                     "terrain_fold_matches,terrain_region_matches,terrain_removed,"
-                    "terrain_receivers,terrain_region_blocked,terrain_short_by\n", out);
+                    "terrain_receivers,terrain_region_blocked,terrain_short_by,world_collect_us,battle_compose_us\n", out);
             const bool wrote = std::fwrite(intervals, 1, intervalBytes, out) == intervalBytes;
             if ((unified ? block.Close() : std::fclose(out) == 0) && wrote) {
                 intervalBytes = 0;
@@ -395,7 +395,9 @@ struct Report {
         append(metrics[TerrainReceivers]);
         append(metrics[TerrainRegionBlocked]);
         append(metrics[TerrainShortBy]);
-        static_assert(28 + TerrainReclaimedWords - TerrainPressure + 1 + 7 + 9 + 7 + 6 == RowBytes / 11);
+        append(Micros(WorldCollect));
+        append(Micros(BattleCompose));
+        static_assert(28 + TerrainReclaimedWords - TerrainPressure + 1 + 7 + 9 + 7 + 6 + 2 == RowBytes / 11);
         next[-1] = '\n';
         intervalBytes = size_t(next - intervals);
     }

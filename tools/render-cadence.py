@@ -18,8 +18,9 @@ BUILDING = ("shadow_project_us", "shadow_warm_us", "shadow_batch_us")
 TIMINGS = ("work_us", "present_interval_us", "present_us", "submit_us", "logic_us", "render_us",
            "scene_raster_us", "sync_us", "mouse_wait_us", "raster_upload_bins_us",
            "terrain_compact_us", "present_probe_us", "present_overlap_us", "present_retry_us",
-           "building_preparation_us")
-EVENT_TIMINGS = {"terrain_compact_us", "present_probe_us", "present_overlap_us", "present_retry_us"}
+           "building_preparation_us", "world_collect_us", "battle_compose_us")
+EVENT_TIMINGS = {"terrain_compact_us", "present_probe_us", "present_overlap_us", "present_retry_us",
+                 "world_collect_us", "battle_compose_us"}
 PACING = ("pacing_mode", "pacing_budget_us", "pacing_restart", "pacing_waits", "pacing_early_us",
           "pacing_late_us", "pacing_overrun_us", "wake_to_input_us", "input_to_present_us")
 MODES = ("inactive", "original", "deadline", "fallback")

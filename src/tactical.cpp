@@ -1328,6 +1328,33 @@ using YR::Display::Terrain_Stamp;
 using YR::Display::Mask_Origin;
 using YR::Display::Tile_Area;
 
+// A stationary reveal can enqueue thousands of clipped diamonds just
+// after a full draw. Avoid submitting both that over-budget delta and a
+// compulsory full redraw next tick. Inspect at most the existing damage
+// plan's limit, only on a burst, never scan cells or actors here.
+static bool Broad_Terrain_Damage(int dirtyCells)
+{
+	const auto& areas = Tactical::DirtyAreas;
+	if (areas.Count() < 8) return false;
+	constexpr std::uint64_t width = ISO_TILE_PIXEL_W, height = ISO_TILE_PIXEL_H;
+	constexpr auto diamond = width * height / 2;
+	const auto [commands, pixelsPerCommand] = YR::Display::Retained_Terrain_Allowance(diamond);
+	if (!commands) return false;
+	const auto budget = commands * pixelsPerCommand;
+	// Flag_Cell already screens the independent cell list against the
+	// camera. Each diamond typically emits both a Z wipe and a tile paint.
+	std::uint64_t area = dirtyCells > 0 ? dirtyCells * (diamond + pixelsPerCommand) : 0;
+	for (int i = 0; i < areas.Count() && i < TerrainWork::Limit; ++i) {
+		const auto r = TerrainWork::Shift(areas[i].Area, TacticalRect, 0, 0);
+		if (!r.Is_Valid()) continue;
+		// Estimate tile centres in a rectangle expanded by a half diamond
+		// on each edge. Repeated clips really do issue separate paints.
+		area += (r.Width + width) * (r.Height + height) - diamond + pixelsPerCommand;
+		if (area > budget) return true;
+	}
+	return false;
+}
+
 template<bool Mask>
 auto Cell_Area(Tactical& map, int i)
 {
@@ -1386,8 +1413,10 @@ void Tactical::Wipe_Depth(bool fullredraw, int xoff, int yoff, Rect const & clip
 				DirtyAreas.Delete_Index(i);
 			} else {
 #if defined(YR_X64_DX11)
-				// Read old color and depth dependencies before clearing their Z samples.
-				YR::Display::SpriteAccessScope access(TileSurface, redraw + TacticalRect.Top_Left());
+				const auto area = redraw + TacticalRect.Top_Left();
+				if (YR::Display::Try_Queue_Depth_Clear(area)) continue;
+				// A native clear still needs the old depth tests to run first.
+				YR::Display::SpriteAccessScope access(TileSurface, area);
 #endif
 				DepthBuffer->Update(redraw);
 			}
@@ -2635,6 +2664,10 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 				surface = CompositeSurface;
 				fullredraw = true;
 				redrawReasons |= FrameCost::LostTerrain;
+			}
+			if (!fullredraw && !xoffset && !yoffset && Broad_Terrain_Damage(CellRedrawCount)) {
+				redrawReasons |= FrameCost::BroadDamage;
+				fullredraw = true;
 			}
 			if (YR::Display::Begin_Terrain_Frame(TacticalRect, fullredraw)) {
 				if (!fullredraw) redrawReasons |= FrameCost::LostTerrain;

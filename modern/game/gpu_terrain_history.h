@@ -35,9 +35,20 @@ struct TerrainHistory {
         Commands = 1, Growth = 2, Rows = 4, Words = 8, Tables = 16, Lookups = 32
     };
     std::size_t initialCommands{};
+    // Space out attempts when a previous, unrelated burst left a large
+    // live suffix. The absolute growth limit is still checked on every save.
+    std::size_t nextRepaint{};
     // Exact retained command boundary, including non-TMP draws. Row indices
     // may be shared across this boundary. Only valid while tile is live.
     std::size_t retainedCommands{};
+    constexpr std::size_t BurstAllowance() const noexcept
+    {
+        // Repaints can still reclaim earlier patches. Always leave half the
+        // growth allowance before treating a burst as a mandatory redraw.
+        const auto limit = GrowthLimit();
+        const auto growth = retainedCommands > initialCommands ? retainedCommands - initialCommands : 0;
+        return limit - (std::min)(limit / 2, growth);
+    }
     std::size_t forwarded{}, publishedPrefix{};
     // The leading TMPs from the last confirmed mapping can be attached
     // together. They are not forwarded or publishable while detached.
@@ -82,14 +93,16 @@ struct TerrainHistory {
         // may use an unrelated ring position even when their bounds fit.
         const auto& command = pending.command;
         if (Is_Terrain(command.mode)) return true;
-        if (!pending.target.pixels || !pending.target.alpha || !pending.target.depth || pending.voxel || Is_Warp(command.mode))
-            return false;
         const auto maps = [&](const auto& buffer, RasterBufferAddress first, const unsigned short* data, int pitch) {
             const auto& b = buffer.Get_Bounds();
             return pitch == b.Width && command.x <= pitch - command.width &&
                 reinterpret_cast<RasterBufferAddress>(data) == buffer.Wrap_Overflow(first +
                     (std::size_t(command.y - b.Y) * pitch + command.x) * sizeof(unsigned short));
         };
+        if (command.mode == SceneRasterMode::DepthClear)
+            return pending.target.depth && maps(*depth, firstZ, pending.target.depth, pending.target.depthStride);
+        if (!pending.target.pixels || !pending.target.alpha || !pending.target.depth || pending.voxel || Is_Warp(command.mode))
+            return false;
         return maps(*depth, firstZ, pending.target.depth, pending.target.depthStride) &&
             maps(*alpha, firstA, pending.target.alpha, pending.target.alphaStride);
     }

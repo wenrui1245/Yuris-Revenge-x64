@@ -96,6 +96,7 @@ static const uint SparkMode = 11u;
 static const uint GlyphMode = 12u;
 static const uint GlyphAlphaMode = 24u;
 static const uint ExtensionArgbMode = 25u;
+static const uint DepthClearMode = 26u;
 static const uint IndexedMode = 13u;
 static const uint SolidMode = 14u;
 static const uint Warp25Mode = 15u;
@@ -1806,7 +1807,19 @@ void RasterSpan(uint3 thread, uint spanWidth, bool mixed = false) {
         const bool constantRect = command.mode == SolidMode || command.mode == HudShadeMode || command.mode == WhiteBlendMode;
         const bool direct = command.mode == SpotlightMode || command.mode == SparkMode || command.mode == GlyphMode ||
             command.mode == GlyphAlphaMode || command.mode == ExtensionArgbMode || constantRect || command.mode == HudImageMode;
-        if (!mixed && command.mode == LocalLightMode) {
+        if (command.mode == DepthClearMode) {
+            // This is an ordered depth edit, not a draw. Keep RGB565, RGB888,
+            // alpha, water, bloom and receiver history exactly as they were.
+            // The same span owns these pixels for coarse, fine and mixed bins.
+            uint clearFirst = x, clearEnd = end;
+            if (command.tint == 1u) {
+                const Row shape = rows[command.firstRow + row];
+                clearFirst += shape.firstColumn;
+                clearEnd = min(clearFirst + shape.pixelCount, end);
+            }
+            for (uint column = max(firstX, clearFirst); column < clearEnd; ++column)
+                colorDepth[scanline + column] |= 0xffff0000u;
+        } else if (!mixed && command.mode == LocalLightMode) {
             for (uint column = max(firstX, x); column < end; ++column)
                 Illuminate(command, column, thread.y, scanline + column);
         } else if (!mixed && command.mode == WaterWakeMode) {
@@ -2206,6 +2219,7 @@ static_assert(static_cast<unsigned>(SceneRasterMode::Spark) == 11);
 static_assert(static_cast<unsigned>(SceneRasterMode::GlyphMask) == 12);
 static_assert(static_cast<unsigned>(SceneRasterMode::GlyphAlpha) == 24);
 static_assert(static_cast<unsigned>(SceneRasterMode::ExtensionArgb) == 25);
+static_assert(static_cast<unsigned>(SceneRasterMode::DepthClear) == 26);
 static_assert(static_cast<unsigned>(SceneRasterMode::IndexedSprite) == 13);
 static_assert(static_cast<unsigned>(SceneRasterMode::Solid) == 14);
 static_assert(static_cast<unsigned>(SceneRasterMode::Warp25) == 15);
@@ -3037,7 +3051,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
             const bool hud = Is_Hud_Art(command);
             using Mode = SceneRasterMode;
             const auto mode = command.mode;
-            const bool direct = mode == Mode::Solid || mode == Mode::HudShade || mode == Mode::HudImage ||
+            const bool direct = mode == Mode::DepthClear || mode == Mode::Solid || mode == Mode::HudShade || mode == Mode::HudImage ||
                 mode == Mode::GlyphMask || mode == Mode::GlyphAlpha || mode == Mode::ExtensionArgb || mode == Mode::WhiteBlend ||
                 mode == Mode::Spark || mode == Mode::Spotlight || mode == Mode::LocalLight ||
                 mode == Mode::WaterWake || mode == Mode::Radar || mode == Mode::RadarAlarm ||
@@ -3234,6 +3248,28 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
             continue;
         }
         if (command.firstRow >= input.rows.size()) return false;
+        if (command.mode == SceneRasterMode::DepthClear) {
+            // Rectangles share one empty descriptor, as for Solid. Shaped
+            // clears carry one bounded span per row, including empty rows.
+            // Neither layout consumes bytes, palettes or secondary planes.
+            if (command.depthWrite != 1 || command.voxelSlot != SpriteRasterCommand::NoVoxel ||
+                command.voxelX || command.voxelY || command.shadeOffset || command.paletteOffset ||
+                command.baseZ || command.tint > 1 || command.emission || command.lightOffset || command.lightStride ||
+                command.emissionPaletteOffset != SpriteRasterCommand::NoShade) return false;
+            const auto rowCount = command.tint == 1 ? unsigned(command.height) : 1u;
+            if (rowCount > input.rows.size() - command.firstRow) return false;
+            // Every shaped descriptor must be checked before GPU submission;
+            // the ordinary viewport validation has already bounded height.
+            for (const auto& row : input.rows.subspan(command.firstRow, rowCount)) {
+                if (row.rleOffset || row.rleSize || row.baseZ || row.leadSkip ||
+                    (row.depthOffset && row.depthOffset != SpriteRasterRow::FlatDepth)) return false;
+                if (!command.tint) {
+                    if (row.firstColumn || row.pixelCount) return false;
+                } else if (row.firstColumn > unsigned(command.width) ||
+                    row.pixelCount > unsigned(command.width) - row.firstColumn) return false;
+            }
+            continue;
+        }
         if (command.mode == SceneRasterMode::Radar) {
             if (hasRadar || !input.radar || !input.radar->Valid(command.width, command.height) ||
                 command.depthWrite || command.voxelSlot != SpriteRasterCommand::NoVoxel) return false;

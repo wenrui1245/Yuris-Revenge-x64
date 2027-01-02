@@ -46,7 +46,8 @@
 
 #if defined(YR_CHECK_CROSS_TICK)
 bool Check_Battle_Boundaries(const std::function<bool()>& publish, const std::function<bool()>& readback,
-    const std::function<bool()>& record);
+    const std::function<bool()>& record, const std::function<void()>& ready,
+    const std::function<bool(bool)>& checkReady);
 bool Check_Battle_Record_Turn(YR::Display::BattlePresentTail& next, const std::function<bool()>& draw);
 bool Check_Battle_Record_Admission(YR::Display::BattlePresentTail& previous,
     const YR::Display::BattlePresentScope& scope, bool skip);
@@ -1060,6 +1061,74 @@ bool CheckWorldOverlap(bool transitionsOnly = false, bool (*changeViewer)() = nu
         return true;
     };
 
+    // Complete the real worker before the simulation barrier. A refused
+    // flip owns only the composed backbuffer, not producer memory; stale
+    // raster tickets and window timers must not consume that successor.
+    const auto checkReadyPresent = [&]() -> bool {
+        const bool held = RasterStart::hold;
+        RasterStart::hold = true;
+        CHECK(begin() && RasterStart::pending);
+        const auto raster = Pending_Battle_Work();
+        const auto output = battleCapture.Output();
+        const auto shown = battleCapture.PresentedPixels();
+        const auto beforeProbes = probes, beforeSyncs = syncs, beforeAccepted = accepted;
+        CHECK(!tail.DeferReadyPresent() && Pending_Battle_Work() == raster && probes == beforeProbes);
+        RasterStart::Release(true);
+        const bool upscale = display.allowUpscale;
+        display.allowUpscale = false;
+        const bool refused = !tail.DeferReadyPresent() && Pending_Battle_Work() == raster;
+        display.allowUpscale = upscale;
+        CHECK(refused);
+        probeStatus = DXGI_ERROR_WAS_STILL_DRAWING;
+        CHECK(tail.DeferReadyPresent() && !p.World_Raster_Active() && !Sprite_Raster_In_Flight());
+        CHECK(!published.publication.Detached() && !display.overlayFrame.Active());
+        if (p.Has_Queued_Present()) {
+            const auto flip = Pending_Battle_Work();
+            CHECK(flip.stage == BattleStage::Flip && flip != raster && display.queuedRaster);
+            CHECK(probes == beforeProbes + 1 && syncs == beforeSyncs && accepted == beforeAccepted);
+            CHECK(battleCapture.PresentedPixels() == shown);
+            CHECK(!tail.DeferReadyPresent() && Pending_Battle_Work() == flip);
+            End_Battle_Work(raster, BattleEnd::Complete);
+            Request_Cursor_Present();
+            CHECK(Handle_Game_Present_Timer(window, presentTimer) && Pending_Battle_Work() == flip);
+            CHECK(syncs == beforeSyncs && framePending.load());
+            reenter = true;
+            tail.Finish(BattleBarrier::Commands);
+            CHECK(syncs == beforeSyncs + 1 && accepted == beforeAccepted + 1 && !display.queuedRaster);
+            if (transitionsOnly || pairTest) CHECK(battleCapture.PresentedPixels() == output.pixels);
+            tail.Finish();
+            CHECK(syncs == beforeSyncs + 1 && !Pending_Battle_Work());
+
+            if (transitionsOnly || pairTest) {
+                CHECK(begin());
+                RasterStart::Release(true);
+                probeStatus = DXGI_ERROR_WAS_STILL_DRAWING;
+                CHECK(tail.DeferReadyPresent() && p.Has_Queued_Present());
+                const auto beforeDiscard = syncs;
+                Cover_Battle_Presentation();
+                tail.Finish();
+                CHECK(!p.Has_Queued_Present() && syncs == beforeDiscard && !display.queuedRaster);
+                CHECK(begin());
+                RasterStart::Release(true);
+                probeStatus = DXGI_ERROR_WAS_STILL_DRAWING;
+                coverDuringProbe = true;
+                CHECK(tail.DeferReadyPresent() && !p.Has_Queued_Present() && !coverDuringProbe);
+                tail.Finish();
+                CHECK(syncs == beforeDiscard);
+            }
+        } else {
+            // WARP and legacy chains retain their synchronous path.
+            CHECK(probes == beforeProbes && syncs == beforeSyncs + 1 && accepted == beforeAccepted + 1);
+            tail.Finish();
+        }
+        probeStatus = S_OK;
+        RasterStart::hold = held;
+        CHECK(released() && !bad && !mismatches);
+        std::puts("PASS ready raster: nonblocking flip, exact successor, timer/ABA exclusion, one retry, cover and reentrant cancellation.");
+        return true;
+    };
+    CHECK(checkReadyPresent());
+
 #if defined(YR_CHECK_VIEWPORT)
     if (viewport == ViewportCheck::Device) {
 #include "device_handoff.inc"
@@ -1357,12 +1426,32 @@ bool CheckWorldOverlap(bool transitionsOnly = false, bool (*changeViewer)() = nu
         };
         const auto prior = display.overlap.returns;
         const auto paced = markerCommandTotals.paced;
-        CHECK(Check_Battle_Boundaries(seed, readback, record) && released() && !bad && !mismatches);
+        unsigned readySyncs{}, readyAccepted{}, readyProbes{};
+        bool readyQueued{};
+        const auto ready = [&] {
+            RasterStart::Release(true);
+            readySyncs = syncs;
+            readyAccepted = accepted;
+            readyProbes = probes;
+            probeStatus = DXGI_ERROR_WAS_STILL_DRAWING;
+        };
+        const auto checkReady = [&](bool deferred) -> bool {
+            CHECK(!p.World_Raster_Active() && !Sprite_Raster_In_Flight());
+            if (deferred) readyQueued = probes != readyProbes;
+            if (readyQueued && deferred) {
+                CHECK(p.Has_Queued_Present() && display.queuedRaster && syncs == readySyncs && accepted == readyAccepted);
+            } else {
+                CHECK(!p.Has_Queued_Present() && !display.queuedRaster && syncs == readySyncs + 1 && accepted == readyAccepted + 1);
+            }
+            return true;
+        };
+        CHECK(Check_Battle_Boundaries(seed, readback, record, ready, checkReady) && released() && !bad && !mismatches);
         CHECK(markerCommandTotals.paced == paced + (p.Uses_Warp() ? 0 : 2));
         const auto delta = [&](BattleBarrier at) {
             return display.overlap.returns.At(at) - prior.At(at);
         };
         CHECK(delta(BattleBarrier::Observer) == 1 && delta(BattleBarrier::Simulation) == 3);
+        CHECK(display.overlap.returns.notBusy > prior.notBusy);
         CHECK(delta(BattleBarrier::Pacing) == 2 && delta(BattleBarrier::Unlock) == 1);
         CHECK(delta(BattleBarrier::Commands) == 1 && delta(BattleBarrier::Handoff) == 1);
         CHECK(delta(BattleBarrier::Scene) > 0);
@@ -1758,6 +1847,9 @@ bool CheckRestart()
     return true;
 }
 
+#include "gpu_timing_check.inc"
+#include "world_replay_stats_check.inc"
+
 bool CheckSceneComposition()
 {
     auto& p = display.presenter;
@@ -1998,7 +2090,7 @@ bool Run(bool warp, bool transitionsOnly, bool crossTick, ViewportCheck viewport
     if (transitionsOnly)
         return CheckBattleTransitions() && CheckFrameSources() && CheckCinemaSource() &&
             CheckCaptureRead() && CheckWorldOverlap(true);
-    CHECK(CheckSceneComposition());
+    CHECK(CheckWorldReplayStats() && CheckGpuTimingOverlap() && CheckSceneComposition());
     CHECK(CheckOverlayLifetime() && CheckOverlayExchange() && CheckQueue(p.Uses_Warp()) &&
         CheckOverlayQueue() && CheckHudFailures() && CheckGeometryTail() && CheckCaptureRead() && CheckWorldOverlap());
     CHECK(CheckExtensionLifetime());

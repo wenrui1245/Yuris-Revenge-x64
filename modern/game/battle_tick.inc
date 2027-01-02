@@ -128,10 +128,15 @@ public:
 		// Legacy frame callbacks keep their original, fully drained context.
 		// The synchronized module callbacks have already run in the batch.
 		if (output) {
-			if (!next || !output.CanContinue() || !CanExtend())
+			// A ready world can release its context now while a refused flip
+			// waits behind Queue_AI/Call_Back. Legacy observers still receive
+			// the fully presented context, and every explicit barrier drains.
+			if (!next || !CanExtend())
 				output.Finish(Barrier::Simulation);
 			else if (GameExtensions::GameModule().HasFrameObservers())
-				output.Finish(Barrier::Observer);
+				output.Finish(output.CanContinue() ? Barrier::Observer : Barrier::Simulation);
+			else if (!output.DeferReadyPresent() && !output.CanContinue())
+				output.Finish(Barrier::Simulation);
 		}
 #endif
 		if (firstSkirmish) Trace_Startup("Skirmish frame 0: logic returned", S_OK);

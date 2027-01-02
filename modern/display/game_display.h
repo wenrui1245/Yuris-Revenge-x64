@@ -104,6 +104,9 @@ public:
     BattlePresentTail& operator=(const BattlePresentTail&) = delete;
     explicit operator bool() const noexcept { return bool(work); }
     bool CanContinue() const noexcept;
+    // After simulation only: finish a ready raster without blocking on a
+    // busy swap chain. The exact refused flip remains owned by this tail.
+    bool DeferReadyPresent() noexcept;
     // Only for interruptible camera preparation by the window thread.
     bool HasPreparationTime() const noexcept;
     // Offer this exact raster to the next main screen once. A skipped

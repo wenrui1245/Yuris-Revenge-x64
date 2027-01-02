@@ -100,6 +100,19 @@ other text
             with self.assertRaises(ValueError):
                 self.analyze(text)
 
+    def test_collect_and_composition_are_separate_from_present(self):
+        [result] = self.analyze(f"""{HEADER},world_collect_us,battle_compose_us,present_retry_us
+41,1,10,0,5000,1,0,0,12,37,0
+41,1,11,50,900,1,12000,0,0,80,470
+41,1,12,50,8000,1,11000,6000,2900,4200,5100
+""")
+        stats = result["excluding_saves_us"]
+        self.assertEqual(stats["world_collect_us"]["n"], 1)
+        self.assertEqual(stats["world_collect_us"]["max"], 12)
+        self.assertEqual(stats["battle_compose_us"]["n"], 2)
+        self.assertEqual(stats["battle_compose_us"]["max"], 80)
+        self.assertEqual(stats["present_retry_us"]["max"], 470)
+
     def test_save_and_first_valid_gap(self):
         source = f"""{HEADER},present_probe_us,present_deferred,present_overlap_us,present_retry_us,present_fallback
 2,1,4,0,100000,1,17000,99000,1,0,0,0,1

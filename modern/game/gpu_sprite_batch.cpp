@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/gpu_sprite_state.h"
+#include "_rect.h"
 #include "game/rgb_sprite.h"
 #include "game/gpu_actor_commands.h"
 #include "game/ecs/voxel_rows.h"
@@ -12,6 +13,7 @@
 #include "game/terrain_handoff.h"
 #include "display/raster_upload_trace.h"
 #include "display/vxl_benchmark.h"
+#include "display/world_replay_stats.h"
 #include "display/battle_hud_frame.h"
 #include "display/rle_blend.h"
 #include "palette_bank.h"
@@ -346,22 +348,33 @@ bool Retain_Command_Bar(std::span<const SpriteRasterCommand> world, const Rect& 
             draw.firstRow = unsigned(art.rows.size());
             for (unsigned y = 0; y < count; ++y) {
                 auto row = published.rows[first + y];
-                if (row.depthOffset != SpriteRasterRow::FlatDepth || (row.rleOffset & 3u)) return false;
-                const auto start = row.rleOffset / 4;
+                if (row.depthOffset != SpriteRasterRow::FlatDepth) return false;
+                const std::uint64_t start = row.rleOffset;
+                const auto sourceBytes = std::uint64_t(published.bytes.size()) * 4u;
                 const auto words = (row.rleSize + 3ull) / 4;
-                if (start + words > published.bytes.size()) return false;
-                const auto data = published.bytes.begin() + start;
+                if (start + row.rleSize > sourceBytes ||
+                    art.bytes.size() + words > UINT_MAX / 4u) return false;
+                // Composite glyphs retain their original byte stride. A row
+                // can begin inside a word; copy its exact span, not adjacent
+                // padding or a rounded-down prefix. Each retained row gets
+                // aligned private storage for the existing replay/GPU paths.
                 row.rleOffset = unsigned(art.bytes.size() * 4);
-                art.bytes.insert(art.bytes.end(), data, data + words);
+                art.bytes.resize(art.bytes.size() + std::size_t(words), 0);
+                if (row.rleSize) std::memcpy(reinterpret_cast<unsigned char*>(art.bytes.data()) + row.rleOffset,
+                    reinterpret_cast<const unsigned char*>(published.bytes.data()) + start, row.rleSize);
                 // The optional RGB888 plane follows the packed pixels by a
                 // relative byte offset. Rebase only this row's companion.
                 if (image && row.firstColumn) {
-                    const auto high = start + std::size_t(row.firstColumn / 4);
+                    const auto high = start + row.firstColumn;
                     if ((row.firstColumn & 3u) || (row.rleSize & 1u) ||
-                        high + row.rleSize / 2 > published.bytes.size()) return false;
+                        high + std::uint64_t(row.rleSize) * 2u > sourceBytes ||
+                        art.bytes.size() + row.rleSize / 2u > UINT_MAX / 4u) return false;
                     row.firstColumn = unsigned(words * 4);
-                    const auto rgb = published.bytes.begin() + high;
-                    art.bytes.insert(art.bytes.end(), rgb, rgb + row.rleSize / 2);
+                    const auto firstHigh = art.bytes.size();
+                    art.bytes.resize(firstHigh + row.rleSize / 2u);
+                    if (row.rleSize) std::memcpy(art.bytes.data() + firstHigh,
+                        reinterpret_cast<const unsigned char*>(published.bytes.data()) + high,
+                        std::size_t(row.rleSize) * 2u);
                 }
                 art.rows.push_back(row);
             }
@@ -1323,6 +1336,24 @@ static bool Replay_Draw(const PendingDraw& pending, unsigned* reflectedRow)
 {
     const auto& command = pending.command;
     if (command.No_Software_Pixels()) return true;
+    if (command.mode == SceneRasterMode::DepthClear) {
+        // Both surfaces share this ring. Earlier tests have already run
+        // in command order. Do not borrow or dirty either RGB surface.
+        const auto& target = pending.target;
+        if (!DepthBuffer || !target.depth) return false;
+        for (int y = 0; y < command.height; ++y) {
+            const auto& span = batch.rows[command.firstRow + (command.tint ? y : 0)];
+            const auto count = command.tint ? span.pixelCount : unsigned(command.width);
+            if (!count) continue;
+            auto* row = Blit_Wrap_Z_Buffer(Depth_Row(target.depth, target.depthStride, y) + span.firstColumn);
+            const auto limit = (DepthBuffer->Get_Buffer_End() - reinterpret_cast<RasterBufferAddress>(row)) / sizeof(*row);
+            const auto first = (std::min)(std::size_t(count), std::size_t(limit));
+            std::fill_n(row, first, 0xffffu);
+            if (first < count)
+                std::fill_n(Blit_Wrap_Z_Buffer(row + first), count - first, 0xffffu);
+        }
+        return true;
+    }
     const unsigned short* snapshot = nullptr;
     if (command.mode == SceneRasterMode::Chrono) {
         if (!batch.chrono || !(snapshot = batch.chrono->Software())) return false;
@@ -1559,12 +1590,16 @@ bool Replay_Selected(ReplayRange range, const char* reason, const GpuReplayAcces
 {
     auto selected = range.count;
     FrameCost::Timer cost(FrameCost::ReplaySelected);
+    WorldReplay::Scope summary(cost, WorldReplay::Kind::Selected, access ? access->caller : reason,
+        access ? WorldReplay::Area(access->width, access->height) : 0, selected);
     FrameCost::Add(FrameCost::SelectedReplays);
     const auto count = batch.pending.size();
     if (selected != count) {
         FrameCost::Timer dependencies(FrameCost::ReplayDependencies);
         selected = Select_Predecessors(selected, range.first, range.last);
     }
+    summary.commands = selected;
+    summary.dependencies = selected - range.count;
     // Include transitive predecessors. Compaction preserves every earlier slot.
     batch.terrain.Changed_From(selected == count ? 0 : range.first);
     FrameCost::Timer paint(FrameCost::ReplayPaint);
@@ -1653,6 +1688,7 @@ bool Replay_Selected(ReplayRange range, const char* reason, const GpuReplayAcces
     paint.Stop();
     FrameCost::Add(FrameCost::ReplayCommands, static_cast<unsigned>(selected));
     Trace_Gpu_Path("replay_selected", reason, selected, 0, 0, access);
+    summary.succeeded = true;
     return true;
 }
 
@@ -1660,6 +1696,9 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
     const GpuReplayAccess* access)
 {
     FrameCost::Timer cost(FrameCost::ReplayPublished);
+    WorldReplay::Scope summary(cost, WorldReplay::Kind::Published, access ? access->caller : reason,
+        access ? WorldReplay::Area(access->width, access->height) :
+            std::uint64_t(published.width) * published.height, published.commands.size());
     // Allocate before changing any pixel, including a possible frozen cut.
     // Freeze_Chrono prevents nesting, so at most two scenes need storage.
     const auto prepare = [](PublishedScene& scene) {
@@ -1674,6 +1713,7 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
     const unsigned short* snapshot = nullptr;
     try {
         published.Attach_Bar();
+        summary.commands = published.commands.size();
         prepare(published);
         if (published.chrono && !(snapshot = published.chrono->Software())) return false;
     } catch (const std::bad_alloc&) {
@@ -1690,6 +1730,16 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
     auto* bytes = reinterpret_cast<unsigned char*>(published.bytes.data());
     for (const auto& command : published.commands) {
         if (command.mode == SceneRasterMode::WaterWake || command.mode == SceneRasterMode::LocalLight || command.No_Software_Pixels()) continue;
+        if (command.mode == SceneRasterMode::DepthClear) {
+            // The published snapshot has its own linear, translated Z plane.
+            auto* start = published.depth.data() + std::size_t(command.y) * published.width + command.x;
+            for (int y = 0; y < command.height; ++y) {
+                const auto& span = published.rows[command.firstRow + (command.tint ? y : 0)];
+                std::fill_n(start + std::size_t(y) * published.width + span.firstColumn,
+                    command.tint ? span.pixelCount : unsigned(command.width), 0xffffu);
+            }
+            continue;
+        }
         if (command.Cropped_RLE()) {
             Replay_Cropped_RLE(command, pixels + command.y * pitch + command.x, pitch, nullptr, &published);
             continue;
@@ -1797,6 +1847,7 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
             });
         }
     }
+    summary.succeeded = true;
     return true;
 }
 
@@ -2202,7 +2253,7 @@ bool Materialize(const Surface* surface, const Coverage<Row>* region, const char
     if (!batch.MayTouch(surface)) return true;
     const auto replay = [&](ReplayRange selected) {
         const auto* reason = region ? "region" : "unbounded";
-        if (!Gpu_Path_Output()) return Replay_Selected(selected, reason);
+        if (!FrameCost::active && !Gpu_Path_Output()) return Replay_Selected(selected, reason);
         const auto r = region ? region->bounds : TerrainRect{0, 0, surface->Get_Width(), surface->Get_Height()};
         const GpuReplayAccess access{caller, r.x, r.y, r.width, r.height};
         return Replay_Selected(selected, reason, &access);
@@ -2808,7 +2859,7 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
             if (command.mode == SceneRasterMode::LitSprite) ++published.foregroundLit;
         }
         // Queued effect lines require a verified direct mapping for all accessed planes.
-        if (Is_Depth_Line(command.mode)) continue;
+        if (Is_Depth_Line(command.mode) || command.mode == SceneRasterMode::DepthClear) continue;
         if (Is_Transition(command.mode)) {
             if (command.mode == SceneRasterMode::Chrono) published.chrono = batch.chrono;
             continue;
@@ -3672,6 +3723,40 @@ static bool Clip_Pan_Command(PendingDraw& pending, const Rect& source,
     std::span<const SpriteRasterRow> prepared)
 {
     auto& draw = pending.command;
+    if (draw.mode == SceneRasterMode::DepthClear) {
+        // Keep every surviving depth sample at its original physical address.
+        // A horizontal cut into a diamond needs new immutable row extents.
+        const Rect kept = Intersect(Bounds(draw), source);
+        auto& t = pending.target;
+        if (!kept.Is_Valid() || t.surface != TileSurface || !t.depth || batch.Mirror(pending).surface) return false;
+        if (draw.tint) {
+            const auto first = draw.firstRow + unsigned(kept.Y - draw.y);
+            if (kept.Width == draw.width) draw.firstRow = first;
+            else {
+                if (batch.rows.size() + kept.Height > TerrainHistory::MaxRows) return false;
+                const unsigned left = kept.X - draw.x;
+                BatchAppend append;
+                try {
+                    for (int i = 0; i < kept.Height; ++i) {
+                        auto span = batch.rows[first + i];
+                        const auto from = (std::max)(span.firstColumn, left);
+                        const auto to = (std::min)(span.firstColumn + span.pixelCount, left + kept.Width);
+                        span.firstColumn = from < to ? from - left : 0;
+                        span.pixelCount = from < to ? to - from : 0;
+                        batch.rows.push_back(span);
+                    }
+                    draw.firstRow = append.firstRow;
+                    append.committed = true;
+                } catch (const std::bad_alloc&) { return false; }
+            }
+        }
+        t.depth = Blit_Wrap_Z_Buffer(Depth_Row(t.depth, t.depthStride, kept.Y - draw.y) + (kept.X - draw.x));
+        draw.x = kept.X;
+        draw.y = kept.Y;
+        draw.width = kept.Width;
+        draw.height = kept.Height;
+        return true;
+    }
     if (pending.target.surface != TileSurface || batch.Mirror(pending).surface || pending.voxel || !pending.target.pixels ||
         !pending.target.alpha || (!Is_Terrain(draw.mode) && draw.mode != SceneRasterMode::LitSprite &&
         draw.mode != SceneRasterMode::IndexedSprite && draw.mode != SceneRasterMode::ShadowSprite &&
@@ -3739,6 +3824,8 @@ static std::size_t Reattachable_Tiles(const Surface* dest, const Rect& destRect,
         !history.Same_Mapping(dest, sourceRect)) return 0;
     return history.detachedTiles;
 }
+
+#include "game/gpu_hud_tail.inc"
 
 SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
     const Surface* source, const Rect& sourceRect)
@@ -3844,6 +3931,10 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
         sourceRect.Width == dest->Get_Width() && dest->Stride() == 2 * sourceRect.Width) return;
     FrameCost::Timer selection(FrameCost::ReplaySelect);
     ReplayRange selected;
+    ReplayRange hudTails;
+    Rect hudTailArea(0, 0, 0, 0);
+    const bool splitHudTail = !pan && source == CompositeSurface && dest == VisibleSurface &&
+        sourceRect == destRect && sourceRect.Height < source->Get_Height();
     if (planned) {
         ++terrainPanTotals.reused;
         terrainPanTotals.usedTiles += planned;
@@ -3870,7 +3961,8 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
             area.X - int(Line_Alpha_Back(pending.command, batch.rows[pending.command.firstRow])) < sourceRect.X) {
             // The copy would lose part of the line's original alpha footprint.
             pending.selection.selected = true;
-        } else if ((pending.command.mode == SceneRasterMode::MaskedLine || Is_Depth_Line(pending.command.mode)) &&
+        } else if ((pending.command.mode == SceneRasterMode::MaskedLine || Is_Depth_Line(pending.command.mode) ||
+                (!pan && pending.command.mode == SceneRasterMode::DepthClear)) &&
             dest != VisibleSurface &&
             (destRect.X != sourceRect.X || destRect.Y != sourceRect.Y) && area.Is_Overlapping(sourceRect)) {
             // Only the final visible copy translates the scene planes with the color.
@@ -3880,9 +3972,16 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
                 && !Can_Copy_Warp(pending, *source, sourceRect, *dest, destRect)) pending.selection.selected = true;
         } else if (!Contains(sourceRect, area) && Overlaps(Coverage_On(pending, source), Rect_Coverage(sourceRect))) {
             pending.selection.selected = !pan || !Clip_For_Pan(pending, sourceRect);
+            if (splitHudTail && Hud_Tail_Candidate(pending, source, sourceRect)) {
+                hudTails.Include(pending);
+                const int bottom = sourceRect.Y + sourceRect.Height;
+                hudTailArea = Hud_Union(hudTailArea, {area.X, bottom, area.Width, area.Y + area.Height - bottom});
+            }
         }
         if (pending.selection.selected) selected.Include(pending);
     }
+    if (hudTails.count && hudTails.count == selected.count &&
+        Resolve_Hud_Tails(source, sourceRect, skip, hudTails, hudTailArea)) selected = {};
     selection.Stop();
     const GpuReplayAccess access{"SpriteCopyScope.partial_copy", sourceRect.X, sourceRect.Y,
         sourceRect.Width, sourceRect.Height};
@@ -3944,6 +4043,17 @@ void Prepare_Terrain_Pan(const Rect& source, const Rect& destination, const Batt
             &destination, ProducerCapture::Read(true));
 }
 
+TerrainRedrawBudget Retained_Terrain_Allowance(std::size_t diamondPixels) noexcept
+{
+    const auto& saved = batch.terrain;
+    if (!batch.frameActive || !saved.tile || !saved.id || !saved.initialCommands ||
+        !saved.view.Is_Valid() || !diamondPixels) return {};
+    // The original full view captures terrain extras and overlay density.
+    // Repeated incremental repaints must never inflate the density estimate.
+    const auto pixels = std::size_t(saved.view.Width) * saved.view.Height;
+    return {saved.BurstAllowance(), std::clamp(pixels / saved.initialCommands, std::size_t{1}, diamondPixels)};
+}
+
 bool Begin_Terrain_Frame(const Rect& view, bool full)
 {
     if (!batch.frameActive) return full;
@@ -3983,6 +4093,57 @@ bool Begin_Terrain_Frame(const Rect& view, bool full)
     saved.tile = nullptr; // A failed or skipped background copy cannot be reused.
     batch.reusingTerrain = true;
     return false;
+}
+
+static bool Queue_Depth_Clear(const Rect& area, const TerrainDiamond* diamond)
+{
+    // Only the retained, unmirrored terrain pass can defer a native Z edit.
+    // Keep the CPU ring *before* the edit as the base for older commands.
+    // A later lock consumes the edit with the same predecessor closure.
+    const auto& history = batch.terrain;
+    if (!batch.frameActive || !batch.reusingTerrain || !Terrain_Enabled() ||
+        !TileSurface || TileSurface != LogicalSurface || !batch.MayTouch(TileSurface) ||
+        !DepthBuffer || history.depth != DepthBuffer || history.alpha != AlphaBuffer ||
+        history.tile || history.view != TacticalRect || history.view.X || !area.Is_Valid() ||
+        !Contains(history.view, area) ||
+        batch.rows.size() + (diamond ? area.Height : 1) > TerrainHistory::MaxRows) return false;
+    const auto& bounds = DepthBuffer->Get_Bounds();
+    if (bounds.Y != history.view.Y || !Contains({0, bounds.Y, bounds.Width, bounds.Height}, area) ||
+        DepthBuffer->Get_Buffer_Width() != unsigned(bounds.Width)) return false;
+    auto* z = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset({area.X, area.Y - bounds.Y}));
+    if (!z) return false;
+    BatchAppend append;
+    try {
+        if (diamond) {
+            if (area.Width > TerrainDiamondWidth || area.Height > TerrainDiamondRows) return false;
+            for (int y = 0; y < area.Height; ++y) {
+                const auto& r = diamond->rows[y];
+                if (r.firstColumn > unsigned(area.Width) || r.pixelCount > unsigned(area.Width) - r.firstColumn) return false;
+                batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth, 0, 0, r.firstColumn, r.pixelCount});
+            }
+        } else batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth});
+        const SpriteRasterCommand command{area.X, area.Y, area.Width, area.Height,
+            append.firstRow, 0, 0, 0, diamond ? 1u : 0u, SceneRasterMode::DepthClear, 1};
+        batch.Queue({command, ReplayTarget::Planes(TileSurface, z, bounds.Width)});
+        append.committed = true;
+        return true;
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+}
+
+bool Try_Queue_Depth_Clear(const Rect& area)
+{
+    return Queue_Depth_Clear(area, nullptr);
+}
+
+bool Try_Queue_Depth_Clear(const TerrainDiamond& diamond)
+{
+    const auto& r = diamond.bounds;
+    if (r.height < 0 || r.height > TerrainDiamondRows || r.width < 0 || r.width > TerrainDiamondWidth) return false;
+    if (std::none_of(diamond.rows.begin(), diamond.rows.begin() + r.height,
+        [](const auto& span) { return span.pixelCount != 0; })) return true;
+    return Queue_Depth_Clear({r.x, r.y, r.width, r.height}, &diamond);
 }
 
 void Discard_Battlefield_Frame() noexcept
@@ -4936,6 +5097,16 @@ struct TerrainPacking {
         for (const auto& draw : b.pending) {
             const auto& c = draw.command;
             const bool terrain = Is_Terrain(c.mode);
+            if (c.mode == SceneRasterMode::DepthClear) {
+                const unsigned n = c.tint ? unsigned(c.height) : 1u;
+                if (c.firstRow >= b.rows.size() || n > b.rows.size() - c.firstRow) return false;
+                if (spans) for (unsigned i = c.firstRow; i < c.firstRow + n; ++i) {
+                    if (rows[i]) continue;
+                    if (++live > H::MaxRows) return false;
+                    rows[i] = 3; // Depth extent only, no byte or palette inputs.
+                }
+                continue;
+            }
             // Ordered streams can refer to hidden headers/cropped edge state.
             // Leave those and unknown layouts on the existing redraw path.
             if (draw.voxel || c.Ordered_RLE() || (!terrain && c.mode != SceneRasterMode::LitSprite &&
@@ -5001,12 +5172,13 @@ struct TerrainPacking {
         for (unsigned i = 0; i < rows.size(); ++i) {
             if (!rows[i]) continue;
             auto r = b.rows[i];
-            r.rleOffset = remap(r.rleOffset);
+            if (rows[i] != 3) r.rleOffset = remap(r.rleOffset);
             if (rows[i] == 2) {
                 const unsigned bit = r.Water_Bit();
                 r.Bind_Water(remap(bit / 8) * 8 + (bit & 7u));
             }
-            if (r.depthOffset != SpriteRasterRow::FlatDepth) r.depthOffset = remap(r.depthOffset);
+            if (rows[i] != 3 && r.depthOffset != SpriteRasterRow::FlatDepth)
+                r.depthOffset = remap(r.depthOffset);
             rows[i] = next;
             b.rows[next++] = r;
         }
@@ -5014,6 +5186,7 @@ struct TerrainPacking {
         for (auto& draw : b.pending) {
             auto& c = draw.command;
             if (spans) c.firstRow = rows[c.firstRow];
+            if (c.mode == SceneRasterMode::DepthClear) continue;
             if (spans && c.lightStride) c.lightOffset=remap(c.lightOffset);
             if (tables && c.mode != SceneRasterMode::ShadowSprite) {
                 if (c.emissionPaletteOffset != SpriteRasterCommand::NoShade)
@@ -5029,9 +5202,12 @@ struct TerrainPacking {
     }
 };
 
+#include "game/gpu_terrain_repaint.inc"
+
 void Save_Terrain(Batch& b, const Surface* source, const Surface* dest, const Rect& area)
 {
     auto& history = b.terrain;
+    TerrainRepaint::Fold(b, source, dest, area);
     const auto pressure = history.Pressure(b);
     const auto rows = unsigned(b.rows.size()), words = unsigned(b.bytes.size());
     if (FrameCost::active) {

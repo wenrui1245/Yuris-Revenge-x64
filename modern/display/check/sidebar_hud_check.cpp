@@ -2318,6 +2318,162 @@ bool Check_Sidebar_Base(ID3D11Device& device, ID3D11DeviceContext& context)
     return ok;
 }
 
+bool Check_Selection_Footer(ID3D11Device& device, ID3D11DeviceContext& context,
+    Dx11SpriteRaster& raster, const PaletteClass& palette)
+{
+    DSurface composite(Width, Height, false), reference(Width, Height, false), visible(Width, Height, false);
+    const Rect planes(0, 0, Width, Height - 12);
+    ZBuffer depth(planes);
+    ABuffer alpha(planes);
+    struct Restore {
+        DSurface* composite = CompositeSurface;
+        Surface* visible = VisibleSurface;
+        ZBuffer* depth = DepthBuffer;
+        ABuffer* alpha = AlphaBuffer;
+        ~Restore() {
+            Clear_Batch();
+            batch.frameActive = false;
+            Forget_Sprite_Surface(VisibleSurface);
+            CompositeSurface = composite;
+            VisibleSurface = visible;
+            DepthBuffer = depth;
+            AlphaBuffer = alpha;
+        }
+    } restore;
+    Clear_Batch();
+    batch.frameActive = false;
+    CompositeSurface = &composite;
+    VisibleSurface = &visible;
+    DepthBuffer = &depth;
+    AlphaBuffer = &alpha;
+    if (!depth.Fill(0) || !alpha.Fill(0) || !composite.Fill(World) || !reference.Fill(World)) return false;
+    ConvertClass colors(palette, palette, composite, 1, false);
+    PaletteClass oldPalette(palette);
+    oldPalette[1] = RGBClass(0, 248, 248);
+    ConvertClass oldColors(oldPalette, oldPalette, composite, 1, false);
+    Pixels base{}, expected{}, actual{};
+    if (!Read(composite, base)) return false;
+    // Match Art::Paint's split-skin coordinates, including a nonzero clip
+    // origin and left clipping. Both halves lie below the tactical planes.
+    const auto paint = [&](Surface& dst, const Shape& shape, int x) {
+        const int y = Height - 8, edge = Height - 5;
+        const Rect lower(0, edge, Width, Height - edge);
+        Draw_Shape(dst, oldColors, shape.Get(), 0, {x, y - edge}, lower, SHAPE_WIN_REL);
+        Draw_Shape(dst, colors, shape.Get(), 0, {x, y}, {0, 0, Width, edge}, SHAPE_WIN_REL);
+    };
+    Shape raw(false), rle(true);
+    paint(reference, raw, -2);
+    paint(reference, rle, 12);
+    if (!Read(reference, expected) || expected == base) return false;
+    batch.frameActive = true;
+    {
+        SidebarPanelScope hud(SidebarPanelScope::CommandBar);
+        paint(composite, raw, -2);
+        paint(composite, rle, 12);
+        // Depth/alpha-dependent art must retain its native path rather than
+        // silently becoming a color-only selected-display decoration.
+        const auto recorded = batch.pending.size();
+        if (Try_Queue_Panel_Art(composite, colors, raw.Get(), 0, {0, 0}, composite.Get_Rect(), SHAPE_ALPHA) ||
+            batch.pending.size() != recorded) return false;
+    }
+    if (batch.pending.size() != 4) return false;
+    std::vector<SpriteRasterCommand> commands;
+    for (const auto& pending : batch.pending) {
+        if (!Is_Hud_Art(pending.command) || pending.command.depthWrite || pending.target.depth || pending.target.alpha)
+            return false;
+        commands.push_back(pending.command);
+    }
+    {
+        const SpriteLockScope privateRead(&composite);
+        if (!Read(composite, actual) || actual != base) return false;
+    }
+    std::vector<unsigned> mask(Width * Height, 0);
+    const SpriteRasterInput input{Width, Height, base, mask, commands, batch.rows, batch.bytes, batch.tables};
+    if (!Compare(device, context, raster, input, expected)) return false;
+    // Captured artwork owns its pixels. CPU reconstruction must still agree
+    // after the caller reuses both SHP buffers, without touching Z or alpha.
+    raw.data.fill(0);
+    rle.data.fill(0);
+    if (!Replay_Selected({batch.pending.size()}, "selection_footer_check") ||
+        !batch.pending.empty() || !Read(composite, actual) || actual != expected) return false;
+    batch.frameActive = false;
+    // Disabled capture takes the same native drawing path as the reference.
+    Shape fallback(false);
+    if (!composite.Fill(World)) return false;
+    {
+        SidebarPanelScope hud(SidebarPanelScope::CommandBar);
+        paint(composite, fallback, -2);
+    }
+    if (!reference.Fill(World)) return false;
+    paint(reference, fallback, -2);
+    if (!Read(composite, actual) || !Read(reference, expected) || actual != expected || !batch.pending.empty()) return false;
+    const Rect copied(0, 0, Width, Height - 5);
+    for (int pass = 0; pass < 4; ++pass) {
+        Clear_Batch();
+        batch.frameActive = false;
+        Forget_Sprite_Surface(&visible);
+        if (!composite.Fill(World) || !reference.Fill(World) || !visible.Fill(Sidebar)) return false;
+        const Rect underlay(0, copied.Height, 8, 2);
+        if (pass == 3 && !reference.Fill_Rect(underlay, 0xf800)) return false;
+        Shape first(false), second(pass == 2);
+        const auto draw = [&](Surface& dst) {
+            Draw_Shape(dst, colors, first.Get(), 0, {0, Height - 8}, dst.Get_Rect(), SHAPE_WIN_REL);
+            Draw_Shape(dst, oldColors, second.Get(), 0, {1, Height - 8}, dst.Get_Rect(), SHAPE_WIN_REL);
+        };
+        draw(reference);
+        if (!Read(reference, expected)) return false;
+        batch.frameActive = true;
+        if (pass == 3 && !Try_Queue_Fill(composite, underlay, 0xf800)) return false;
+        {
+            SidebarPanelScope hud(SidebarPanelScope::CommandBar);
+            draw(composite);
+        }
+        if (batch.pending.size() != (pass == 3 ? 3u : 2u)) return false;
+        {
+            SpriteCopyScope copy(&visible, copied, &composite, copied);
+            if (pass >= 2) {
+                // A compressed crossing draw deliberately keeps the existing
+                // replay, as does an earlier tail writer outside the copy.
+                if (!batch.pending.empty()) return false;
+            } else {
+                if (batch.pending.size() != 2) return false;
+                for (const auto& pending : batch.pending)
+                    if (pending.command.y + pending.command.height != copied.Height || pending.selection.selected)
+                        return false;
+                const SpriteLockScope privateRead(&composite);
+                if (!Read(composite, actual)) return false;
+                for (int y = 0; y < Height; ++y) for (int x = 0; x < Width; ++x) {
+                    const auto want = y < copied.Height ? World : (expected[y * Width + x] & 65535u);
+                    if ((actual[y * Width + x] & 65535u) != want) return false;
+                }
+            }
+            if (pass == 0) {
+                if (!visible.Blit_From(copied, composite, copied, false, true)) return false;
+                copy.Commit();
+                if (published.commands.size() != 2) return false;
+                for (const auto& command : published.commands)
+                    if (command.y + command.height > copied.Height) return false;
+            }
+        }
+        // Both a successful copy and an abandoned copy leave the full original
+        // Composite picture readable. The omitted Visible rows stay untouched.
+        if (!Read(composite, actual) || actual != expected) return false;
+        if (!Read(visible, actual)) return false;
+        for (int y = 0; y < Height; ++y) for (int x = 0; x < Width; ++x) {
+            const auto want = pass == 0 && y < copied.Height ? (expected[y * Width + x] & 65535u) : Sidebar;
+            if ((actual[y * Width + x] & 65535u) != want) return false;
+        }
+        Clear_Batch();
+        // Next-frame command retirement must not lose the source-only tail.
+        {
+            const SpriteLockScope privateRead(&composite);
+            if (!Read(composite, actual) || actual != expected) return false;
+        }
+    }
+    std::puts("PASS selected footer: raw/RLE HUD capture below Z/A, split skin clipping, owned pixels and CPU fallback.");
+    return true;
+}
+
 bool Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix)
 {
     ColorSetup::Set_RGB565();
@@ -2335,7 +2491,8 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix)
     ConvertClass clocks(clockPalette, clockPalette, *sidebar);
     Dx11SpriteRaster raster;
 
-    if (!Check_Credit_Glyphs(device, context, raster, uiPalette) ||
+    if (!Check_Selection_Footer(device, context, raster, uiPalette) ||
+        !Check_Credit_Glyphs(device, context, raster, uiPalette) ||
         !Check_Radar_Map(device, context, raster, 269, 233, 0) ||
         !Check_Radar_Map(device, context, raster, 82, 47, 96)) return false;
 

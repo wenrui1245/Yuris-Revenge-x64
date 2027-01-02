@@ -27,7 +27,7 @@ enum Stage {
     EffectRadiation, TintSources, TintTiles, TintSchemes, TintHash, TintCells, TerrainCompact,
     BuildingReplay, OtherReplay, RasterShroud, RasterUploadCommands, RasterUploadRows,
     RasterUploadArt, RasterUploadBins, FacadeBake, ShadowProject, FacadeWarm, ShadowWarm,
-    PresentProbe, PresentRetry, PresentOverlap, ShadowBatch, Count
+    PresentProbe, PresentRetry, PresentOverlap, ShadowBatch, WorldCollect, BattleCompose, Count
 };
 enum Metric {
     DirtyRects, DirtyCells, FullRedraws, UnitDraws, AnimDraws, ParticleDraws, BuildingDraws,
@@ -59,7 +59,8 @@ enum Metric {
     MetricCount
 };
 constexpr unsigned SlowUs = 20000;
-enum RedrawReason : unsigned { Requested = 1, LargePan = 2, LostTerrain = 4, PreviousPan = 8, CopyFailed = 16 };
+enum RedrawReason : unsigned { Requested = 1, LargePan = 2, LostTerrain = 4, PreviousPan = 8, CopyFailed = 16,
+    BroadDamage = 32 };
 struct Distribution {
     // 0.1 ms buckets through 100 ms. Keep the true maximum even for overflow.
     unsigned bins[1001]{};

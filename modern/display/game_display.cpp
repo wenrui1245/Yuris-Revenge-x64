@@ -12,6 +12,7 @@
 #include "vxl_benchmark.h"
 #include "device_recovery.h"
 #include "gpu_path_trace.h"
+#include "world_replay_stats.h"
 #include "raster_preparation.h"
 #include "building_preparation.h"
 #include "screenshot_readback.h"
@@ -242,6 +243,7 @@ struct GameDisplay {
     SIZE presentedClient{}, presentedLogical{};
     BattleCapture::OutputStamp queuedOutput{};
     std::uint64_t queuedOutputTicket{};
+    bool queuedRaster{};
     bool gpuMenu = false;
     bool loadingPresentation = false;
     bool allowUpscale = true;
@@ -448,8 +450,18 @@ void Finish_Pending_Frame(GameDisplay& game, bool discard) noexcept
     const auto output = game.queuedOutput;
     const bool ownsOutput = game.queuedOutputTicket == game.presenter.Queued_Ticket() &&
         game.presenter.Queued_Frame_Current();
+    const bool raster = std::exchange(game.queuedRaster, false);
     game.queuedOutputTicket = 0;
     const HRESULT result = game.presenter.Finish_Queued_Present(discard);
+    if (raster) {
+        if (result == S_OK) {
+            ++game.overlap.completed;
+            YR_VXL_ADD(overlap_completed, 1);
+        } else {
+            ++game.overlap.discarded;
+            YR_VXL_ADD(overlap_discarded, 1);
+        }
+    }
     if (result==S_OK || discard || !ownsOutput || !battleCapture.TracksHud()) game.overlayFrame.Retire();
     if (stopPending || !window || game.window != window) return;
     if (result == E_ABORT) {
@@ -594,6 +606,8 @@ HRESULT Compose_Battle(GameDisplay& game, BattlePaint& paint, PendingSceneCompos
     SIZE logical, SIZE client)
 {
     if (!Battle_Paint_Current(game, paint, logical, client)) return E_ABORT;
+    // Owner time for scene composition and UI, excluding the DXGI flip.
+    FrameCost::Timer composition(FrameCost::BattleCompose);
     if (composite) {
         const auto result = game.presenter.Compose_Scene(composite);
         if (result != S_OK) return result;
@@ -643,13 +657,15 @@ HRESULT Compose_Battle(GameDisplay& game, BattlePaint& paint, PendingSceneCompos
     return result;
 }
 
-void Finish_Overlapped_Battle(GameDisplay& game, bool cancel, BattleBarrier at) noexcept
+void Finish_Overlapped_Battle(GameDisplay& game, bool cancel, BattleBarrier at,
+    BattlePresentTicket* queued = nullptr) noexcept
 {
     auto& pending = game.overlap;
     if (!pending.raster || pending.finishing) return;
     const DisplayOperation operation;
     pending.finishing = true;
     const auto window = game.window;
+    const auto generation = displayGeneration;
     const auto output = pending.Source();
     RECT bounds{};
     cancel = cancel || !window || !CanDelayBattlePaint() ||
@@ -662,7 +678,9 @@ void Finish_Overlapped_Battle(GameDisplay& game, bool cancel, BattleBarrier at) 
     // Busy is an observation before Collect, not a measurement of wait time.
     if (game.presenter.World_Raster_Busy()) ++pending.returns.busy[unsigned(at)];
     else ++pending.returns.notBusy;
+    FrameCost::Timer collection(FrameCost::WorldCollect);
     HRESULT result = pending.raster.Collect(composite, cancel);
+    collection.Stop();
     if (result == S_OK && !cancel && !stopPending && game.window == window) {
         ++game.overlays.rasterized;
         YR_VXL_ADD(world_sealed, 1);
@@ -676,13 +694,24 @@ void Finish_Overlapped_Battle(GameDisplay& game, bool cancel, BattleBarrier at) 
             result = game.presenter.Draw_Then_Present([&]() -> HRESULT {
                 if (!composite) return E_ABORT;
                 return Compose_Battle(game, pending, composite, game.presentedLogical, game.presentedClient);
-            });
+            }, queued != nullptr);
         } catch (const std::bad_alloc&) {
             result = E_OUTOFMEMORY;
         }
     }
     pending.ReleaseLayers();
     pending.finishing = false;
+    if (result == Dx11Presenter::Queued && queued && !stopPending &&
+        generation == displayGeneration && game.window == window) {
+        const auto serial = game.presenter.Queued_Ticket();
+        if (serial) {
+            game.queuedOutput = output;
+            game.queuedOutputTicket = serial;
+            game.queuedRaster = true;
+            *queued = {BattlePresentTicket::Stage::Flip, generation, serial};
+            return;
+        }
+    }
     if (cancel || (result==S_OK && !stopPending)) game.overlayFrame.Retire();
     if (result == S_OK && !cancel && !stopPending) {
         if (game.window == window) battleCapture.Presented(output, true);
@@ -1156,6 +1185,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
     if (result == Dx11Presenter::Queued) {
         game.queuedOutput = submittedOutput;
         game.queuedOutputTicket = game.presenter.Queued_Ticket();
+        game.queuedRaster = false;
         // The source dimensions are only known after the borrow. Never
         // change mouse mapping on the strength of a refused submission.
         if (game.presentedLogical.cx == logical.cx && game.presentedLogical.cy == logical.cy) return {};
@@ -2007,6 +2037,28 @@ void Stop_Game_Display() noexcept
             strips.prepared, strips.recorded, strips.horizontal, strips.diagonal, strips.reused, strips.partial, strips.paced);
     }
     const auto pans = std::exchange(terrainPanTotals, TerrainPanTotals{});
+    const auto replays = std::exchange(WorldReplay::totals, WorldReplay::Totals{});
+    if (replays.calls) {
+        LARGE_INTEGER frequency{};
+        QueryPerformanceFrequency(&frequency);
+        const auto us = [&](std::uint64_t ticks) {
+            return frequency.QuadPart > 0 ? static_cast<unsigned long long>(
+                static_cast<long double>(ticks) * 1000000 / frequency.QuadPart) : 0ull;
+        };
+        // Once per display teardown, visit only the fixed caller/operation
+        // buckets; ordinary frames never scan or print these counters.
+        for (unsigned kind = 0; kind < unsigned(WorldReplay::Kind::Count); ++kind)
+            for (unsigned source = 0; source < unsigned(WorldReplay::Source::Count); ++source) {
+                const auto& row = replays.rows[kind][source];
+                if (!row.calls) continue;
+                DebugLog::Write("world-replay: operation=%s caller=%s calls=%llu failures=%llu "
+                    "request_pixels=%llu commands=%llu dependency_commands=%llu total_us=%llu max_us=%llu",
+                    kind == unsigned(WorldReplay::Kind::Selected) ? "selected" : "published", WorldReplay::Names[source],
+                    static_cast<unsigned long long>(row.calls), static_cast<unsigned long long>(row.failures),
+                    static_cast<unsigned long long>(row.area), static_cast<unsigned long long>(row.commands),
+                    static_cast<unsigned long long>(row.dependencies), us(row.ticks), us(row.maxTicks));
+            }
+    }
     if (overlap.inputs || pans.requested) {
         DebugLog::Write("world-pan: requested=%llu unavailable=%llu no_time=%llu prepared=%llu "
             "selections=%llu reused=%llu tiles=%llu used_tiles=%llu rows=%llu used_rows=%llu "
@@ -2113,6 +2165,7 @@ void Stop_Game_Display() noexcept
     display.presentedLogical = {};
     display.queuedOutput = {};
     display.queuedOutputTicket = 0;
+    display.queuedRaster = false;
     display.deferBattle = false;
     display.overlap.crossTick = display.overlap.doubleFrame = false;
     const auto& samples = display.samples;
@@ -2298,6 +2351,29 @@ void Finish_Battle_Present() noexcept
 bool BattlePresentTail::CanContinue() const noexcept
 {
     return !received && Can_Overlap_Battle_Raster(work);
+}
+
+bool BattlePresentTail::DeferReadyPresent() noexcept
+{
+    // Keep all explicit Finish barriers draining. This optional transition
+    // is admitted only after the worker has completed, without a scene or
+    // window callback already borrowing the owner. Failed admission leaves
+    // the original ticket untouched for its normal synchronous barrier.
+    if (!Display_Thread() || stopPending || stopping || battleFrameOpen || displayOperations ||
+        !display.deferBattle || work.stage != BattleStage::Raster || work != Pending_Battle_Work() ||
+        display.overlap.finishing || display.presenter.World_Raster_Busy() ||
+        !CanDelayBattlePaint() || !UncoveredBattle() || !Battle_Work_Current(work.stage) ||
+        display.overlap.Source() != battleCapture.Output() || !display.overlap.raster.Current()) return false;
+    const auto current = std::exchange(work, {});
+    received = false;
+    if (display.overlap.offer == current) display.overlap.offer = {};
+    BattlePresentTicket flip{};
+    Finish_Overlapped_Battle(display, false, BattleBarrier::Simulation, &flip);
+    // Collection may pump a modal, resize or shutdown. Accept only the
+    // exact successor returned by that operation, never a replacement job
+    // found by rereading the queue after reentrant presentation.
+    if (flip && flip == Pending_Battle_Work()) work = flip;
+    return true;
 }
 
 bool BattlePresentTail::HasPreparationTime() const noexcept

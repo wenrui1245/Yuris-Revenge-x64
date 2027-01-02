@@ -39,6 +39,7 @@ enum class SceneRasterMode : unsigned {
     HudShade = 23, // Owner-draw black backdrop. Tint = 255 - alpha, one empty row.
     GlyphAlpha = 24, // 8-bit grayscale coverage, RGB565 ink in tint.
     ExtensionArgb = 25, // Copied straight-alpha 0xAARRGGBB rows. No depth or palette.
+    DepthClear = 26, // Z=0xffff only. Tint 0: rectangle/one empty row; tint 1: firstColumn/pixelCount span per row.
     Wave = 0x400, // Ordered scene samples, read-only depth.
     Ripple = 0x401, // Mirrored ion-blast displacement mask.
     Chrono = 0x402, // Rotation samples a frozen scene, never the prior transition frame.

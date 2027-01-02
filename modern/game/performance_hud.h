@@ -26,13 +26,26 @@ constexpr Level RateLevel(double rate, double target)
         rate < target * 0.9 ? Level::Warning : Level::Normal;
 }
 
+// -LOG can request hardware samples without a visible HUD. The rules
+// switch stops that background work, without disabling an explicit HUD.
+struct Demand { bool frames, hardware, log; };
+constexpr Demand Requested(Mode mode, bool sampling, bool logging) noexcept
+{
+    const bool log = sampling && logging;
+    return {sampling || mode != Mode::Hidden, log || mode == Mode::Hardware, log};
+}
+
 // The presenter also serves menus, the cursor timer and network waits.
 // Accept the first successful submission inside a battlefield draw only.
 struct Presentation {
     bool drawing{};
     std::int64_t stamp = -1;
+    bool collect = true;
+    bool WantsStamp(bool battleRetry = false) const noexcept {
+        return collect && (drawing || battleRetry) && stamp < 0;
+    }
     void Submitted(std::int64_t start, bool shown, bool battleRetry = false) noexcept {
-        if ((drawing || battleRetry) && shown && stamp < 0) stamp = start;
+        if (shown && WantsStamp(battleRetry)) stamp = start;
     }
     std::int64_t Take() noexcept {
         const auto result = stamp;

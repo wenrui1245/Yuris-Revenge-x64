@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "performance_hud.h"
+#include "performance_sampling.h"
 #include <algorithm>
 #include <chrono>
 #include <atomic>
@@ -271,7 +272,14 @@ void Reset()
 
 void Cycle()
 {
+    const auto previous = mode;
     mode = Next(mode);
+    if (!FrameCost::Sampling() && (previous == Mode::Hidden || mode == Mode::Hidden)) {
+        // No background history. A newly opened HUD starts a fresh interval.
+        Reset();
+        nextSample = 0;
+        presentation.collect = mode != Mode::Hidden;
+    }
     changed = true;
     if (mode == Mode::Hidden) panel.rows = 0;
     if (mode == Mode::Hardware) sampler.reset = true;
@@ -279,6 +287,9 @@ void Cycle()
 
 std::int64_t Tick(double target)
 {
+    const auto demand = Requested(mode, FrameCost::Sampling(), DebugLog::enabled);
+    presentation.collect = demand.frames;
+    if (!demand.frames) return 0;
     using namespace std::chrono;
     const auto now = duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
     const auto interval = lastInput >= 0 && now > lastInput ? now - lastInput : 0;
@@ -293,7 +304,7 @@ std::int64_t Tick(double target)
     constexpr const char* clockName = "input";
 #endif
     const bool refresh = stamp >= 0 && frames.Sample(stamp);
-    if (mode == Mode::Hardware || DebugLog::enabled) {
+    if (demand.hardware) {
         // Auto may draw on the CPU while a DX11 device still presents the window.
         // Discard an in-flight reading from the previous path before relabeling.
         const bool useGPU = Display::renderBudget.actualGPU;
@@ -305,7 +316,7 @@ std::int64_t Tick(double target)
             nextSample = frames.elapsed;
             panel.UpdateLoad({}, L"", useGPU);
         }
-        if (sampler.Poll(panel) && DebugLog::enabled) {
+        if (sampler.Poll(panel) && demand.log) {
             char gpu[512]{};
             WideCharToMultiByte(CP_UTF8,0,sampler.adapter.Description,-1,gpu,sizeof gpu,nullptr,nullptr);
             const auto& load = sampler.result;

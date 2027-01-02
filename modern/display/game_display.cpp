@@ -31,6 +31,7 @@
 #include "game/terrain_plan.h"
 #include "game/performance_hud.h"
 #include "game/frame_cost.h"
+#include "game/performance_sampling.h"
 #include "render_budget.h"
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
 #include "render_probe.h"
@@ -528,7 +529,7 @@ SIZE Present_CPU_Frame(GameDisplay& game, HWND window, SIZE client, const Window
     // Same submission clock as DX11. A driver call may re-enter the window
     // and invalidate this paint, so publish only after checking the output.
     auto& sample = PerfHud::presentation;
-    const auto started = sample.drawing && sample.stamp < 0
+    const auto started = sample.WantsStamp()
         ? std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()
         : -1;
     const auto measured = FrameCost::active ? FrameCost::Now() : 0;
@@ -2023,16 +2024,21 @@ void Stop_Game_Display() noexcept
     stopPending = false;
     End_Battle_Work(Pending_Battle_Work(), BattleEnd::Discard);
     auto& overlap = display.overlap;
+    // Counters also belong to the renderer's lifetime. Retire all state
+    // even when no performance summary is requested.
+    const auto report = [](const char* format, auto... values) {
+        if (FrameCost::Sampling()) DebugLog::Write(format, values...);
+    };
     const auto actors = std::exchange(actorCommandTotals, ActorCommandTotals{});
     if (actors.rows) {
-        DebugLog::Write("world-actor: prepared_shapes=%llu prepared_rows=%llu accepted_rle=%llu "
+        report("world-actor: prepared_shapes=%llu prepared_rows=%llu accepted_rle=%llu "
             "accepted_raw=%llu accepted_shadow=%llu accepted_blend=%llu accepted_depth_planes=%llu accepted_rows=%llu bound_bytes=%llu",
             actors.shapes, actors.rows, actors.rle, actors.raw, actors.shadows, actors.blends,
             actors.depthPlanes, actors.boundRows, actors.bytes);
     }
     const auto strips = std::exchange(markerCommandTotals, MarkerCommandTotals{});
     if (strips.prepared) {
-        DebugLog::Write("world-strips: prepared=%llu recorded_commands=%llu accepted_horizontal=%llu "
+        report("world-strips: prepared=%llu recorded_commands=%llu accepted_horizontal=%llu "
             "accepted_diagonal=%llu saved_rows=%llu partial_runs=%llu paced=%llu",
             strips.prepared, strips.recorded, strips.horizontal, strips.diagonal, strips.reused, strips.partial, strips.paced);
     }
@@ -2051,7 +2057,7 @@ void Stop_Game_Display() noexcept
             for (unsigned source = 0; source < unsigned(WorldReplay::Source::Count); ++source) {
                 const auto& row = replays.rows[kind][source];
                 if (!row.calls) continue;
-                DebugLog::Write("world-replay: operation=%s caller=%s calls=%llu failures=%llu "
+                report("world-replay: operation=%s caller=%s calls=%llu failures=%llu "
                     "request_pixels=%llu commands=%llu dependency_commands=%llu total_us=%llu max_us=%llu",
                     kind == unsigned(WorldReplay::Kind::Selected) ? "selected" : "published", WorldReplay::Names[source],
                     static_cast<unsigned long long>(row.calls), static_cast<unsigned long long>(row.failures),
@@ -2060,7 +2066,7 @@ void Stop_Game_Display() noexcept
             }
     }
     if (overlap.inputs || pans.requested) {
-        DebugLog::Write("world-pan: requested=%llu unavailable=%llu no_time=%llu prepared=%llu "
+        report("world-pan: requested=%llu unavailable=%llu no_time=%llu prepared=%llu "
             "selections=%llu reused=%llu tiles=%llu used_tiles=%llu rows=%llu used_rows=%llu "
             "recorded_commands=%llu accepted_commands=%llu moved_commands=%llu",
             pans.requested, pans.unavailable, pans.noTime, pans.prepared, pans.selections,
@@ -2068,10 +2074,10 @@ void Stop_Game_Display() noexcept
             pans.recorded, pans.accepted, pans.moved);
     }
     if (overlap.started) {
-        DebugLog::Write("world-overlap: started=%u completed=%u discarded=%u passed=%u inputs=%u",
+        report("world-overlap: started=%u completed=%u discarded=%u passed=%u inputs=%u",
             overlap.started, overlap.completed, overlap.discarded, overlap.passed, overlap.inputs);
         const auto& reason = overlap.returns;
-        DebugLog::Write("world-collect: not_busy=%u busy_cpu=%u busy_simulation=%u busy_observer=%u "
+        report("world-collect: not_busy=%u busy_cpu=%u busy_simulation=%u busy_observer=%u "
             "busy_commands=%u busy_pacing=%u busy_unlock=%u busy_handoff=%u busy_input=%u busy_scene=%u busy_other=%u",
             reason.notBusy, reason.At(BattleBarrier::CpuAccess), reason.At(BattleBarrier::Simulation),
             reason.At(BattleBarrier::Observer), reason.At(BattleBarrier::Commands), reason.At(BattleBarrier::Pacing),
@@ -2079,7 +2085,7 @@ void Stop_Game_Display() noexcept
             reason.At(BattleBarrier::Scene), reason.At(BattleBarrier::Other));
         const auto& r = overlap.recording;
         if (overlap.doubleFrame || r.offered) {
-            DebugLog::Write("world-double: offered=%u begun=%u primary=%u sidebar=%u interrupted=%u "
+            report("world-double: offered=%u begun=%u primary=%u sidebar=%u interrupted=%u "
                 "queued_at_join=%llu busy_primary=%u",
                 r.offered, r.begun, r.primary, r.sidebar, r.interrupted, r.queued, reason.At(BattleBarrier::Primary));
         }
@@ -2092,30 +2098,30 @@ void Stop_Game_Display() noexcept
     if (ECS::tacticalMarkers) ECS::tacticalMarkers->Reset();
     const auto markers = std::exchange(ECS::tacticalMarkerTotals, ECS::TacticalMarkerTotals{});
     if (markers.passes) {
-        DebugLog::Write("world-markers: passes=%llu visited=%llu skipped=%llu wake_misses=%llu",
+        report("world-markers: passes=%llu visited=%llu skipped=%llu wake_misses=%llu",
             markers.passes, markers.visited, markers.skipped, markers.wakeMisses);
     }
-    const auto reportProjections = [](const char* label, ECS::MobileProjectionTotals& totals) {
+    const auto reportProjections = [&report](const char* label, ECS::MobileProjectionTotals& totals) {
         const auto sample = std::exchange(totals, ECS::MobileProjectionTotals{});
         if (sample.sampled)
-            DebugLog::Write("%s: sampled=%llu prepared=%llu cached=%llu reused=%llu reused_cached=%llu",
+            report("%s: sampled=%llu prepared=%llu cached=%llu reused=%llu reused_cached=%llu",
                 label, sample.sampled, sample.prepared, sample.cached, sample.reused, sample.reusedCached);
     };
     reportProjections("world-mobile", ECS::mobileProjectionTotals);
     reportProjections("world-effects", ECS::effectProjectionTotals);
     const auto geometry = std::exchange(RasterBins::stagedCounts, RasterBins::StagedCounts{});
     if (geometry.staged) {
-        DebugLog::Write("world-geometry: staged=%llu ready=%llu late=%llu layout_changed=%llu",
+        report("world-geometry: staged=%llu ready=%llu late=%llu layout_changed=%llu",
             geometry.staged, geometry.ready, geometry.late, geometry.changed);
     }
     if (display.overlays.released || display.overlays.fallback || display.overlays.retries ||
         display.overlays.rasterized || display.overlays.rasterRetries || display.overlays.revoked || display.overlays.abandoned) {
-        DebugLog::Write("overlay-frame: after_unlock=%u fallback=%u hud_bytes=%llu scene_after_unlock=%u scene_retries=%u "
+        report("overlay-frame: after_unlock=%u fallback=%u hud_bytes=%llu scene_after_unlock=%u scene_retries=%u "
             "raster_after_unlock=%u raster_retries=%u raster_revoked=%u raster_abandoned=%u",
             display.overlays.released, display.overlays.fallback, display.overlays.copied,
             display.overlays.composed, display.overlays.retries, display.overlays.rasterized,
             display.overlays.rasterRetries, display.overlays.revoked, display.overlays.abandoned);
-        DebugLog::Write("overlay-producer: hud_staged=%u cursor_latched=%u", display.overlays.staged, display.overlays.moved);
+        report("overlay-producer: hud_staged=%u cursor_latched=%u", display.overlays.staged, display.overlays.moved);
         display.overlays = {};
     }
     battleCapture.Reset();
@@ -2170,11 +2176,11 @@ void Stop_Game_Display() noexcept
     display.overlap.crossTick = display.overlap.doubleFrame = false;
     const auto& samples = display.samples;
     if (samples.rate) {
-        DebugLog::Write("world-samples: hz=%u armed=%llu captured=%llu attempted=%llu shown=%llu "
+        report("world-samples: hz=%u armed=%llu captured=%llu attempted=%llu shown=%llu "
             "unchanged=%llu busy=%llu interrupted=%llu",
             samples.rate, samples.armed, samples.captured, samples.attempted, samples.shown,
             samples.unchanged, samples.busy, samples.interrupted);
-        DebugLog::Write("world-motion-display: shown=%llu actors=%llu rasterTiles=%llu rangeRefs=%llu "
+        report("world-motion-display: shown=%llu actors=%llu rasterTiles=%llu rangeRefs=%llu "
             "uploadBytes=%llu reused=%llu refused=%llu held=%llu projectionBytes=%llu "
             "worldReplays=%llu localReplays=%llu regionalReplays=%llu worldPixelBudget=%llu worldBlocked=%llu",
             samples.moved, samples.units, samples.pages, samples.refs, samples.uploads,
@@ -2183,7 +2189,7 @@ void Stop_Game_Display() noexcept
     }
     if (ECS::renderMotion) {
         const auto& m = ECS::renderMotion->Counts();
-        DebugLog::Write("world-motion: tracked=%llu collisions=%llu invalidated=%llu discontinuous=%llu "
+        report("world-motion: tracked=%llu collisions=%llu invalidated=%llu discontinuous=%llu "
             "changed=%llu ready=%llu samples=%llu maxAxis=%.3f grouped=%llu rejected=%llu "
             "groupSamples=%llu pixelMoves=%llu",
             m.tracked, m.collisions, m.invalidated, m.discontinuous, m.changed, m.ready, m.samples, m.maxOffset,

@@ -1034,7 +1034,7 @@ HRESULT Dx11Presenter::Present_Frame(bool allowQueue, bool retry, bool sampleOnl
         using namespace std::chrono;
         const auto measured = FrameCost::active ? FrameCost::Now() : 0;
         auto& sample = PerfHud::presentation;
-        const bool stamp = !sampleOnly && (sample.drawing || retry) && sample.stamp < 0;
+        const bool stamp = !sampleOnly && sample.WantsStamp(retry);
         const auto start = stamp ? duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count() : 0;
 #endif
         const auto result = SubmitSwapChain(*chain.Get(), attempt);

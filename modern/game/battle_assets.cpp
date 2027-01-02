@@ -7,6 +7,7 @@
 #include "filesystem.h"
 #include "msanim.h"
 #include "debug_log.h"
+#include "performance_sampling.h"
 #include <algorithm>
 #include <memory>
 
@@ -82,7 +83,8 @@ void Prepare()
         DebugLog::Write("battle-assets: enabled=0");
         return;
     }
-    const auto start = GetTickCount64();
+    const bool measure = FrameCost::Sampling() && DebugLog::enabled;
+    const auto start = measure ? GetTickCount64() : 0;
     const int cap = RA2MDINI.Get_Int("Options", "PreloadBattleAssets.MaxMB", 0);
     const size_t limit = Allowance(Available(), cap);
     Budget budget{limit};
@@ -101,13 +103,14 @@ void Prepare()
         }
     }
     WarmShapes(budget, shp);
-    const auto art = GetTickCount64();
+    const auto art = measure ? GetTickCount64() : 0;
     if (auto* bank = AudioIDXData::Instance) WarmSounds(*bank, budget, bag, loose);
-    const auto audio = GetTickCount64();
+    const auto audio = measure ? GetTickCount64() : 0;
     Counts depth;
 #if defined(YR_X64_DX11)
     if (budget.remaining) YR::Display::WarmBuildingDepth(budget, depth);
 #endif
+    if (!measure) return;
     const auto end = GetTickCount64();
     DebugLog::Write("battle-assets: enabled=1 limit_bytes=%zu added_bytes=%zu elapsed_ms=%llu art_ms=%llu audio_ms=%llu depth_ms=%llu "
         "shp=%u shp_ready=%u shp_bytes=%zu shp_skipped=%u shp_failed=%u "

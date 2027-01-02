@@ -11,6 +11,7 @@
 #include <vector>
 #include "audio/music_catalog.h"
 #include "game/instance_state.h"
+#include "game/extensions/archive_file.h"
 
 #include "always.h"
 #include "geometry.h"
@@ -27,6 +28,9 @@
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 #error This fixture requires native x64 WPAudio.
 #endif
+
+// These tests use loose PCM fixtures without a game extension host.
+bool GameExtensions::LooseAssets::CanPreload() noexcept { return false; }
 
 namespace {
 constexpr char firstName[] = "av03_a";

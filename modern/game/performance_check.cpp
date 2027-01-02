@@ -107,6 +107,23 @@ static int LogCapture() {
     log::BeginMatch("skirmish","one.map");
     Local::Options options;
     options.enabled=true;
+    CHECK(Sampling());
+    samplingEnabled = false;
+    log::Write("ordinary diagnostics");
+    const auto disabled = read(file);
+    CHECK(disabled.find("ordinary diagnostics") != std::string::npos);
+    Local::Configure(options);
+    Begin(1);
+    {
+        FileOperation load(true);
+        Timer timer(Render);
+        SearchTimer search(PathSearch);
+        CHECK(!fileSample && !active && !Local::level && !timer.start && !search.start);
+    }
+    Finish();
+    Flush();
+    CHECK(read(file) == disabled && !fs::exists("unwanted.csv"));
+    samplingEnabled = true;
     Local::Configure(options);
     { FileOperation load(true); CHECK(fileSample); }
     Begin(1);
@@ -583,6 +600,9 @@ static int CheckDiagnostics() {
     },nullptr};
     CHECK(!Local::Read(nullptr).enabled && !Local::Read(&cfg).enabled);
     s.standalone="yes";
+    samplingEnabled = false;
+    CHECK(!Local::Read(&cfg).enabled);
+    samplingEnabled = true;
     auto opts=Local::Read(&cfg);
     CHECK(opts.enabled && opts.standalone && !opts.native && opts.sampleFrames==30 && opts.reportMs==1250);
     s.enabled="no";
@@ -714,6 +734,25 @@ int main(int argc, char** argv) {
         presentation.Submitted(700, true, true);
         presentation.Submitted(800, true, true);
         CHECK(presentation.Take() == 700 && !presentation.drawing);
+        for (const auto view : {Mode::Hidden, Mode::Basic, Mode::Lows, Mode::Hardware}) {
+            for (const bool logging : {false, true}) {
+                const auto manual = Requested(view, false, logging);
+                CHECK(!manual.log && manual.frames == (view != Mode::Hidden));
+                CHECK(manual.hardware == (view == Mode::Hardware));
+                const auto normal = Requested(view, true, logging);
+                CHECK(normal.frames && normal.log == logging && normal.hardware == (logging || view == Mode::Hardware));
+                presentation.collect = manual.frames;
+                BattleDraw draw;
+                CHECK(presentation.WantsStamp() == manual.frames);
+                presentation.Submitted(900, true);
+                CHECK(presentation.Take() == (manual.frames ? 900 : -1));
+            }
+        }
+        presentation.collect = false;
+        CHECK(!presentation.WantsStamp(true));
+        presentation.Submitted(910, true, true);
+        CHECK(presentation.Take() == -1);
+        presentation.collect = true;
     }
     if (argc == 2 && std::string(argv[1]) == "--log") return LogCapture();
     if (argc == 2 && std::string(argv[1]) == "--local") return LocalCapture();

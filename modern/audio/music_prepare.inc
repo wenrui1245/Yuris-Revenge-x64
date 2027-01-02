@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Included by audplay.cpp next to the private streamer and channel helpers.
+#include "game/performance_sampling.h"
+
 namespace YR::Music {
 namespace {
 using MusicClock = std::chrono::steady_clock;
+MusicClock::time_point StartTiming()
+{
+    return FrameCost::Sampling() ? MusicClock::now() : MusicClock::time_point{};
+}
 std::uint64_t Elapsed(MusicClock::time_point since)
 {
+    if (since == MusicClock::time_point{}) return 0;
     return std::chrono::duration_cast<std::chrono::microseconds>(MusicClock::now() - since).count();
 }
 
@@ -112,7 +119,7 @@ class Preparer {
             }
             old.reset();
             if (!job.source) continue;
-            const auto start = MusicClock::now();
+            const auto start = StartTiming();
             std::unique_ptr<Prepared> next;
             try {
                 next = std::make_unique<Prepared>();
@@ -134,7 +141,7 @@ class Preparer {
     {
         auto source = GetSource(index);
         if (!source) return State::Legacy;
-        const auto start = MusicClock::now();
+        const auto start = StartTiming();
         if (!worker.joinable()) {
             try { worker = std::thread([this] { Run(); }); }
             catch (...) { return State::Legacy; }
@@ -196,7 +203,7 @@ public:
             done = false;
             stats.maxPrepareUs = (std::max)(stats.maxPrepareUs, workerUs);
         }
-        const auto start = MusicClock::now();
+        const auto start = StartTiming();
         State state = State::Failed;
         bool legacyFile = false;
         if (!next || next->legacy) {

@@ -74,6 +74,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/game/frame_trace.h"
 #include "game/frame_cost.h"
+#include "game/performance_sampling.h"
 #include "game/battle_wait.h"
 #if defined(YR_X64_DX11)
 #include "game/battle_view.h"
@@ -1051,7 +1052,7 @@ struct LocalRenderWindow {
 						// Never spend a missed refresh on another composition.
 						if (!interval.Timely(point, FrameCost::Now())) return true;
 					}
-					if (YR::DebugLog::enabled) motion->Sample(ticket, point.fraction);
+					if (FrameCost::Sampling() && YR::DebugLog::enabled) motion->Sample(ticket, point.fraction);
 				}
 				return YR::Display::Draw_Battle_Sample(ticket, point.fraction);
 			});

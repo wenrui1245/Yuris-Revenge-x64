@@ -2,6 +2,7 @@
 #pragma once
 #include "extensions/extension.h"
 #include "extensions/client_plans.h"
+#include "performance_sampling.h"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -18,7 +19,7 @@ struct Options {
 
 // Read only during scenario configuration. Invalid map values inherit.
 inline Options Read(const YR_SidebarConfigV2* cfg, const uint32_t* logging=nullptr) noexcept {
-    if (!cfg || !cfg->read) return {};
+    if (!Sampling() || !cfg || !cfg->read) return {};
     constexpr auto controls = "GlobalControls";
     auto read = [&](const char* section, const char* key, auto fallback) {
         for (auto source : {YR_INI_MAP, YR_INI_RULES}) {

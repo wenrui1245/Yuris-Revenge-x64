@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "music_catalog.h"
+#include "game/performance_sampling.h"
 #include <windows.h>
 #include <chrono>
 #include <cmath>
@@ -185,7 +186,7 @@ void BeginScan(int tracks)
 {
     Clear();
     stats = {};
-    scanStarted = Clock::now();
+    if (FrameCost::Sampling()) scanStarted = Clock::now();
     if (tracks <= 0 || tracks > MaxTracks) return;
     try {
         sources.resize(tracks);
@@ -241,7 +242,7 @@ ScanStats EndScan()
 #if defined(YR_MUSIC_CHECK)
     lastScan = stats;
 #else
-    if (stats.probes) DebugLog::Write("music-catalog: probed=%u cached=%u parsed=%u recorded=%u wrote=%d elapsed_us=%lld",
+    if (FrameCost::Sampling() && stats.probes) DebugLog::Write("music-catalog: probed=%u cached=%u parsed=%u recorded=%u wrote=%d elapsed_us=%lld",
         stats.probes, stats.hits, stats.probes - stats.hits, stats.recorded, int(stats.wrote),
         std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - scanStarted).count());
 #endif
@@ -267,7 +268,7 @@ std::unique_ptr<FileClass> Open(const Source& source, bool& ogg)
 void ReportPlayback(const PlaybackStats& s)
 {
 #if !defined(YR_MUSIC_CHECK)
-    if (s.queued) DebugLog::Write("music-prepare: queued=%u started=%u discarded=%u failed=%u busy=%u "
+    if (FrameCost::Sampling() && s.queued) DebugLog::Write("music-prepare: queued=%u started=%u discarded=%u failed=%u busy=%u "
         "max_queue_us=%llu max_worker_us=%llu max_publish_us=%llu start_retries=%u", s.queued, s.started,
         s.discarded, s.failed, s.busy, s.maxQueueUs, s.maxPrepareUs, s.maxPublishUs, s.retries);
 #endif

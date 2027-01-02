@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/debug_log.h"
+#include "game/performance_sampling.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/rule_views.h"
@@ -766,6 +767,13 @@ static CCINIClass *Select_Rules_INI()
 		if (choice < 0 || choice >= Rules.Count()) choice = 0;
 	}
 	CCINIClass *selected = Rules[choice];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Includes are resolved. Keep performance policy local to this ruleset,
+	// independent of map overrides and the lifetime of an individual match.
+	FrameCost::samplingEnabled = selected->Get_Bool("General", "Performance.Sampling", true);
+	if (YR::DebugLog::enabled)
+		YR::DebugLog::Write("rules: Performance.Sampling=%s", FrameCost::Sampling() ? "yes" : "no");
+#endif
 	// Dispose of the unselected INIs once, as in the original loader.
 	for (int index = 0; index < Rules.Count(); index++) {
 		if (Rules[index] != selected) delete Rules[index];

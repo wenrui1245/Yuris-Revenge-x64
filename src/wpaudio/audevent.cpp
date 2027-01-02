@@ -24,6 +24,7 @@ static bool prefetchSamples, prefetchEvents;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include <windows.h>
 #include "game/debug_log.h"
+#include "game/performance_sampling.h"
 namespace AudioEventCost {
 // Opt in separately from the frame report. Retain the most recent slow
 // services and do all file I/O outside the event and driver paths.
@@ -39,6 +40,7 @@ static void Configure()
 	LARGE_INTEGER hz;
 	frequency = 0;
 	next = used = 0;
+	if (!FrameCost::Sampling()) return;
 	if (YR::DebugLog::enabled) {
 		if (QueryPerformanceFrequency(&hz)) frequency = hz.QuadPart;
 		YR::DebugLog::flushAudio = &Flush;
@@ -96,6 +98,7 @@ static FILE* AppendReport(const wchar_t* name, const char* header)
 
 void Flush()
 {
+	if (!FrameCost::Sampling()) return;
 	wchar_t alternate[MAX_PATH + 24];
 	if (frequency && prefetchSamples) {
 		const auto c = AudioPrefetch::Snapshot(AudioIDXData::Instance);

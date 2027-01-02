@@ -14,6 +14,7 @@
 #include "game/hotkey_settings.h"
 #include "game/spawn.h"
 #include "game/debug_log.h"
+#include "game/performance_sampling.h"
 #include "game/ecs/parallel.h"
 #include "simulation_fp.h"
 #include "game/client_assets.h"
@@ -811,7 +812,7 @@ static int Finish_Startup(int exit_status)
 	// finish at their owning call site. Only final process shutdown retires
 	// the pool, never a scenario transition or a device reset.
 	YR::ECS::ShutdownParallelWork();
-	if (YR::DebugLog::enabled && YR::ECS::SimulationConfigured()) {
+	if (YR::DebugLog::enabled && FrameCost::Sampling() && YR::ECS::SimulationConfigured()) {
 		const auto report = [](const char* name, const YR::ECS::WorkTotals& work) {
 			YR::DebugLog::Write("ecs-work: group=%s limit=%u batches=%llu submissions=%llu assisted=%llu items=%llu offloaded=%llu",
 				name, YR::Workers::SimulationLimit(), work.batches, work.submissions,
@@ -1041,7 +1042,7 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		}
 		if (AresDebug::Logging) {
 			if (YR::DebugLog::Start()) {
-				YR::DebugLog::Write("startup: build=%s %s spawn=%d resolution=%dx%d frame_cost=on",
+				YR::DebugLog::Write("startup: build=%s %s spawn=%d resolution=%dx%d",
 					__DATE__, __TIME__, int(YR::Spawn::Enabled()), Options.ScreenWidth, Options.ScreenHeight);
 				for (unsigned i = 0; i < EarlyExtensionCount; ++i)
 					YR::DebugLog::Write("bootstrap: %s", EarlyExtensionLog[i]);

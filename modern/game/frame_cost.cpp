@@ -653,7 +653,7 @@ void Local::Drawing(bool running) {
 void Local::Configure(Local::Options options, FILE* stream,const void* displayEntry,const void* policyEntry) {
     auto& d=diagnostics;
     d.Close();
-    if (!options.enabled || !options.sampleFrames) return;
+    if (!Sampling() || !options.enabled || !options.sampleFrames) return;
     LARGE_INTEGER hz{};
     if (!QueryPerformanceFrequency(&hz) || hz.QuadPart<=0) return;
     YR::DebugLog::Section block;
@@ -698,6 +698,7 @@ long long Now() {
     return ticks.QuadPart;
 }
 FileOperation::FileOperation(bool load) {
+    if (!Sampling()) return;
     auto& stats = Stats();
     if (!stats.frequency || fileSample) return;
     report = &stats;
@@ -720,6 +721,9 @@ void RecordFile(const FileSample& sample) {
     if (!active) report->WriteFiles();
 }
 void Begin(unsigned frame, AnimLookup lookup) {
+    // Do not construct the report, open a CSV or create its background
+    // writer when a mod opted out but still wants normal -LOG output.
+    if (!Sampling()) return;
     auto& stats = Stats();
     // Keep the sample open through the message pump and frame pacing. Close it
     // before taking the next timestamp, so checkpoint I/O isn't a render spike.

@@ -1935,6 +1935,14 @@ Release 的 `yr_game_x64` 已验证启动导入、内嵌着色器、DPI 和成�
 
 **专项验证。** [前景复用](display/check/sprite_art_check.inc)、[四向接缝](display/check/terrain_seam_check.inc)、[覆盖缺口](display/check/terrain_repaint_check.inc)和[底栏](display/check/terrain_smudge_check.cpp)比较 GPU 与软件回放的颜色和深度。[上传检查](display/check/dx11_scene_planes_check.cpp)统计分设备上传字节，覆盖连续重排、漏帧、低位换色和表搬移。[退出画面](display/check/menu_scene_check.cpp)同时检查整屏替换和只差一列的部分替换。成本与回退边界见[性能记录](PERFORMANCE.md#战场素材常驻与滚屏)。
 
+### 第 123 批　限制底栏回放范围，回收海岸与悬崖下的旧地形
+
+**底栏。** 在 2560×1600 的曙光之战对局里，战场复制截止于 y=1568，SelectedDisplay 底图伸到 y=1572，文字伸到 y=1570。原来这几行会让整块面板下方的战场指令跟着回到 CPU。[底栏裁剪](game/gpu_hud_tail.inc)现在也识别战场绘制结束后提交的独立逐行 HUD 底图、字形遮罩和透明度字形。已复制部分留给 GPU，仅在 CPU 上依次画出越界的行。共享行、缩放、写深度、顺序不明或无法安全拆分时沿用完整回放。边界按实际复制范围计算。
+
+**地形。** [局部重绘](game/gpu_terrain_repaint.inc)在清除深度之后验证新地砖能否逐像素覆盖整个清除区。海岸的水陆掩码只选择材质，基础地砖调色板索引零也会写入颜色。若菱形之间仍有空隙，才检查带深度的附加层，且只承认非零索引，单次回收合计最多检查 8192 个附加层像素。只写材质的标记不贡献覆盖。少一个像素、行数据异常或预算不足，都保留原有指令。历史容量上限不变。
+
+**专项验证。** [重绘夹具](display/check/terrain_repaint_check.inc)覆盖水面、混合岸线、悬崖、透明孔洞与材质标记。[底栏夹具](display/check/terrain_smudge_check.cpp)对照 CPU 回放及实际预编译着色器，检查图片、两类文字遮罩、绘制顺序和冲突时的回退。性能对照使用同地图、同输入的固定帧段，分别记录缓存超限、完整重绘、回收耗时与长帧，避免将一次回收等同于一次卡顿。
+
 ## 既有 R0 至 R7 实验记录
 
 下列编号保留各次实验的前提、状态与遗留项。未完成的性能对照归入 H，采用与优化决定归入 I。

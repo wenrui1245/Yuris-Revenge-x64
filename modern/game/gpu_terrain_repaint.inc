@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A Z-only clear does not make older colors disposable. Prove that the
-// following dry, opaque TMP spans actually replace every pixel first.
+// following opaque TMP spans actually replace every pixel first.
 // Work on a few dirty rectangles, never a viewport-sized coverage map.
 namespace TerrainRepaint {
 using Mode = SceneRasterMode;
@@ -15,10 +15,11 @@ bool Local(const Batch& b, const TerrainHistory& mapping, const PendingDraw& dra
         c.emissionPaletteOffset != SpriteRasterCommand::NoShade || !mapping.Mapped(draw)) return false;
     if (c.mode == Mode::DepthClear) return true;
     if (Is_Terrain(c.mode)) {
-        if (c.mode == Mode::TerrainDepth && !c.Water_Material()) return true;
-        // A pan draws the newly exposed strip before the ordinary dirty
-        // cells. Water and transparent overhangs on that strip may be
-        // crossed only when disjoint. They can never prove coverage.
+        // A depth-tested extra either skips a texel or supplies a new
+        // opaque color with its Z. It cannot read a neighbor.
+        if (Has_Terrain_Depth(c.mode) && c.depthWrite) return true;
+        // A pan draws the exposed strip before ordinary dirty cells.
+        // Flat tiles may only be crossed when disjoint.
         return !areas.empty() && std::ranges::none_of(areas, [&](const auto& area) {
             return area.Is_Overlapping(Bounds(c));
         });
@@ -27,11 +28,14 @@ bool Local(const Batch& b, const TerrainHistory& mapping, const PendingDraw& dra
         !Is_Hud_Art(c) && !(c.tint & 0xc0000000u);
 }
 
-bool Opaque(const Batch& b, const Rect& area, std::span<const PendingDraw> tiles)
+bool Opaque(const Batch& b, const Rect& area, std::span<const PendingDraw> tiles, unsigned& extraBudget)
 {
-    // In a freshly cleared pixel the first TerrainDepth sample wins, even
-    // at Z=65535. Later diamonds there can only replace that new sample.
-    // Exclude TMP extras (zero is transparent) and material-only markers.
+    // At a freshly cleared pixel, a TerrainDepth sample wins even at
+    // Z=65535 unless a new opaque texel already replaced the old one.
+    // A shoreline's bit mask selects the water/land tag, not coverage.
+    // RasterizeTerrain and the ordinary path write color, Z and the new
+    // tag for every winning span, including palette index zero. Only TMP
+    // extras treat zero as transparent. A material-only marker never paints.
     constexpr unsigned MaxPixels = 256 * 256;
     if (area.Width <= 0 || area.Height <= 0 || unsigned(area.Width) > MaxPixels / unsigned(area.Height)) return false;
     const unsigned pixels = unsigned(area.Width * area.Height);
@@ -39,14 +43,17 @@ bool Opaque(const Batch& b, const Rect& area, std::span<const PendingDraw> tiles
     const unsigned words = (pixels + 63) / 64;
     std::fill_n(bits, words, std::uint64_t{});
     if (pixels % 64) bits[words - 1] = ~std::uint64_t{} << (pixels % 64);
+    bool hasExtras = false;
     for (const auto& draw : tiles) {
         const auto& c = draw.command;
-        if (c.mode != Mode::TerrainDepth || c.Water_Material() || c.Light_Only() || !Contains(area, Bounds(c))) continue;
+        hasExtras |= c.mode == Mode::TerrainExtraDepth;
+        if (c.mode != Mode::TerrainDepth || !c.depthWrite || c.Light_Only() || !Contains(area, Bounds(c))) continue;
         if (std::size_t(c.firstRow) + c.height > b.rows.size()) return false;
         for (unsigned y = 0; y < unsigned(c.height); ++y) {
             const auto& row = b.rows[c.firstRow + y];
             if (!row.pixelCount) continue;
-            if (row.firstColumn > unsigned(c.width) || row.pixelCount > unsigned(c.width) - row.firstColumn) return false;
+            if (row.depthOffset == SpriteRasterRow::FlatDepth || row.pixelCount != row.rleSize ||
+                row.firstColumn > unsigned(c.width) || row.pixelCount > unsigned(c.width) - row.firstColumn) return false;
             const unsigned left = (c.y - area.Y + y) * area.Width + (c.x - area.X) + row.firstColumn;
             const unsigned last = left + row.pixelCount - 1;
             const auto lo = ~std::uint64_t{} << (left % 64);
@@ -59,7 +66,33 @@ bool Opaque(const Batch& b, const Rect& area, std::span<const PendingDraw> tiles
             }
         }
     }
-    return std::all_of(bits, bits + words, [](auto word) { return word == ~std::uint64_t{}; });
+    const auto full = [&] { return std::all_of(bits, bits + words, [](auto word) { return word == ~std::uint64_t{}; }); };
+    if (full()) return true;
+    if (!hasExtras || !extraBudget) return false;
+    // A cliff can leave a small triangle between the base diamonds.
+    // Only inspect extra art on an incomplete proof. Its zero index is
+    // transparent, even when an adjacent base tile uses zero as a color.
+    const auto* bytes = reinterpret_cast<const unsigned char*>(b.bytes.data());
+    for (const auto& draw : tiles) {
+        const auto& c = draw.command;
+        if (c.mode != Mode::TerrainExtraDepth || !c.depthWrite || c.Light_Only() || !Contains(area, Bounds(c))) continue;
+        if (std::size_t(c.firstRow) + c.height > b.rows.size()) return false;
+        for (unsigned y = 0; y < unsigned(c.height); ++y) {
+            const auto& row = b.rows[c.firstRow + y];
+            if (!row.pixelCount) continue;
+            if (row.depthOffset == SpriteRasterRow::FlatDepth || row.pixelCount != row.rleSize ||
+                row.firstColumn > unsigned(c.width) || row.pixelCount > unsigned(c.width) - row.firstColumn ||
+                std::size_t(row.rleOffset) + row.pixelCount > b.bytes.size() * sizeof(unsigned) ||
+                row.pixelCount > extraBudget) return false;
+            extraBudget -= row.pixelCount;
+            const unsigned left = (c.y - area.Y + y) * area.Width + (c.x - area.X) + row.firstColumn;
+            for (unsigned x = 0; x < row.pixelCount; ++x) {
+                const auto at = left + x;
+                if (bytes[row.rleOffset + x]) bits[at / 64] |= std::uint64_t{1} << (at % 64);
+            }
+        }
+    }
+    return full();
 }
 
 void Fold(Batch& b, const Surface* source, const Surface* dest, const Rect& view)
@@ -98,10 +131,10 @@ void Fold(Batch& b, const Surface* source, const Surface* dest, const Rect& view
     while (end < b.pending.size() && Is_Terrain(b.pending[end].command.mode) &&
         Local(b, mapping, b.pending[end], source, {covered, candidates})) ++end;
     if (tiles == end) return;
-    unsigned count = 0;
+    unsigned count = 0, extraBudget = 8192;
     for (unsigned i = 0; i < candidates; ++i) {
         const auto area = covered[i];
-        if (Opaque(b, area, std::span(b.pending).subspan(tiles, end - tiles)))
+        if (Opaque(b, area, std::span(b.pending).subspan(tiles, end - tiles), extraBudget))
             covered[count++] = area;
     }
     if (!count) return;

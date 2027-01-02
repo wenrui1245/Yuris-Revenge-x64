@@ -2495,6 +2495,57 @@ struct Fixture {
             CHECK(published.commands.empty() && !published.bar);
             CHECK(VisibleSurface->Get_Pixel({20, top + 1}) == (expected[(top + 1) * Width + 20] & 0xffffu));
         }
+        // Exercise the actual short Composite -> Visible copy. The panel,
+        // its button and both font formats straddle the command bar. An
+        // earlier writer in the omitted strip must force ordered replay.
+        for (const bool conflict : {false, true}) {
+            batch.frameActive = false;
+            Forget_Sprite_Surface(VisibleSurface);
+            Clear_Batch();
+            DSurface image(6, 4);
+            CHECK(CompositeSurface->Fill(Background) && VisibleSurface->Fill(Background));
+            CHECK(image.Fill(blue) && image.Put_Pixel({0, 0}, 0) && image.Put_Pixel({0, 2}, 0));
+            const int cut = shorter.Height;
+            const unsigned char button[]{1, 0, 0, 2};
+            const unsigned char mono[]{0x40, 0x20};
+            const unsigned char alpha[]{255, 0, 0, 255};
+            batch.frameActive = true;
+            CHECK(Try_Queue_Fill(*CompositeSurface, {12, cut - 2, 6, 2}, red));
+            if (conflict) CHECK(Try_Queue_Fill(*CompositeSurface, {12, cut, 1, 1}, red));
+            const auto foreground = localLights.foreground;
+            localLights.foreground = true;
+            CHECK(Try_Queue_Surface_Copy(*CompositeSurface, Scene, {12, cut - 2, 6, 4},
+                image, image.Get_Rect(), image.Get_Rect(), true));
+            CHECK(Queue_Scene_Art(*CompositeSurface, {{12, cut - 1, 2, 2}, button, palette,
+                2, 0, 0, SceneRasterMode::IndexedSprite, 0}));
+            CHECK(Try_Queue_Glyph(*CompositeSurface, 14, cut - 1, 2, 2, mono, 1, 1, red, false));
+            CHECK(Try_Queue_Glyph(*CompositeSurface, 16, cut - 1, 2, 2, alpha, 2, 0, red, true));
+            localLights.foreground = foreground;
+            {
+                SpriteCopyScope copy(VisibleSurface, shorter, CompositeSurface, shorter);
+                if (!conflict) {
+                    CHECK(batch.pending.size() == 5);
+                    for (const auto& draw : batch.pending)
+                        CHECK(!draw.selection.selected && draw.command.y + draw.command.height == cut);
+                } else CHECK(batch.pending.empty());
+                CHECK(copy.Copy_Visible_Base());
+                copy.Commit();
+            }
+            expected.fill(0xffff0000u | Background);
+            for (int i = 0; i < 6; ++i) {
+                expected[(cut - 2) * Width + 12 + i] = 0xffff0000u | (i ? blue : red);
+                expected[(cut - 1) * Width + 12 + i] = 0xffff0000u | (i % 2 ? blue : red);
+            }
+            if (!conflict) CHECK(Compare_GPU(fresh, device, context, expected, true));
+            CHECK(CompositeSurface->Get_Pixel({12, cut}) == (conflict ? red : Background));
+            CHECK(CompositeSurface->Get_Pixel({13, cut}) == blue);
+            CHECK(CompositeSurface->Get_Pixel({15, cut}) == red);
+            CHECK(CompositeSurface->Get_Pixel({17, cut}) == red);
+            CHECK(CompositeSurface->Get_Pixel({12, cut + 1}) == blue);
+            CHECK(VisibleSurface->Get_Pixel({14, cut - 1}) == red);
+            CHECK(VisibleSurface->Get_Pixel({15, cut}) == Background);
+        }
+        std::puts("PASS HUD split: keyed panel, indexed button, mono and grayscale text, overlapping source, CPU and GPU pixels.");
         // White-box malformed payloads must decline retention before anyone
         // attempts replay. Cover exact byte bounds and image companion bounds.
         const auto payload = [&](SceneRasterMode mode, unsigned offset, unsigned size, unsigned high) {

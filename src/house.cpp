@@ -165,6 +165,8 @@ extern float DAT_007E2AC8;
 #include "game/engine_economy.h"
 #include "game/engine_production.h"
 #include "game/production_index.h"
+#include "game/sidebar_state.h"
+#include "game/ecs/factory_turn.h"
 #include "game/ecs/technology_inputs.h"
 #include "game/ecs/capture_exit.h"
 #endif
@@ -2868,6 +2870,7 @@ ProdFailType HouseClass::Abandon_Production(RTTIType type, int id, bool naval, b
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::FactoryTurn::Lane retiring(fptr);
 	// Placement already detached the product. Never cancel another copy
 	// of the just-placed type before advancing to the waiting front.
 	const bool structure = type == RTTI_BUILDINGTYPE || type == RTTI_BUILDING;
@@ -2922,6 +2925,9 @@ ProdFailType HouseClass::Abandon_Production(RTTIType type, int id, bool naval, b
 abandon:
 	if (PlayerPtr == this) {
 		Map.Abandon_Production(type, id, fptr);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!retiring.Live()) return PROD_OK;
+#endif
 
 		if ((type == RTTI_BUILDINGTYPE || type == RTTI_BUILDING)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -2937,7 +2943,9 @@ abandon:
 
 	fptr->Abandon();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!retiring.Live()) return PROD_OK;
 	fptr->Resume_Queue();
+	if (!retiring.Live()) return PROD_OK;
 	if (!fptr->Has_Production_Target()) {
 		Assign_Primary_Factory(this, Production_Lane(type, id, naval), naval, buildcat, NULL);
 		delete fptr;
@@ -5598,7 +5606,7 @@ int __fastcall Build_Category(RTTIType type, int id)
 	}
 	TechnoTypeClass const * tech = Fetch_Techno_Type(type, id);
 	if (type == RTTI_BUILDING || type == RTTI_BUILDINGTYPE) {
-		return(((BuildingTypeClass const *)tech)->BuildCat);
+		return tech ? ((BuildingTypeClass const *)tech)->BuildCat : 0;
 	}
 	return(0);
 }
@@ -9381,7 +9389,14 @@ void HouseClass::Update_Factories(RTTIType rtti, bool naval, int buildcat)
 		}
 		if (factory->Object != NULL) {
 			if (factory->Object->Techno_Type_Class()->Who_Can_Build_Me(true, false, true, this) == NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::ECS::FactoryTurn::Lane retiring(factory);
+				ProductionIndex::ForgetCards(factory);
+#endif
 				factory->Abandon();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!retiring.Live()) return;
+#endif
 				factory->Resume_Queue();
 			} else {
 				if (factory->Object->Techno_Type_Class()->Who_Can_Build_Me(true, true, true, this) == NULL) {

@@ -17,6 +17,7 @@ VocClass * __fastcall Audio_Event_Type_Find(const char *);
 #include "tooltip.h"
 #include "dsurface.h"
 #include "sidebar.h"
+#include "game/sidebar_state.h"
 #include "side.h"
 #include "game/start_roster.h"
 #include "multiplayer.h"

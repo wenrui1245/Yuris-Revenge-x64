@@ -46,6 +46,7 @@ struct LineRetirement {
 #include "map.h"
 #include "game/building_index.h"
 #include "game/production_index.h"
+#include "game/sidebar_state.h"
 #include "game/ecs/factory_schedule.h"
 #include "game/ecs/factory_turn.h"
 #include "game/engine_economy.h"
@@ -131,6 +132,7 @@ FactoryClass::~FactoryClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
     FactoryTurn::Erase(this);
+    ProductionIndex::ForgetCards(this);
 	GameExtensions::Battle::LineChange(*this,YR_B_FACTORY_GONE);
 	LineRetirement retire(this);
 	GameExtensions::Core::Forget(*this);

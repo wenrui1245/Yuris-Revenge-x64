@@ -19,6 +19,8 @@ $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/D
     '/DYR_MODERN_BUILD', '/DYR_X64_DX11', '/DNO_BLOWFISH_DLL', '/D_CRT_SECURE_NO_WARNINGS',
     '/D_CRT_NONSTDC_NO_WARNINGS', '/Zc:strictStrings-', "/I$build/legacy-headers",
     "/I$build/legacy-headers/vqalib", "/I$repo/src/resources", "/I$repo/modern")
+# Only the fixture and its private queue see the standalone device token.
+$flags += '/DGame_Sprite_Capture_Device=Sidebar_Fixture_Device'
 if ($UseGameShaders) { $flags += '/DYR_PRECOMPILED_RASTER' }
 & cl.exe @flags "/Fo$object" (Join-Path $PSScriptRoot 'sidebar_hud_check.cpp')
 if ($LASTEXITCODE) { throw 'Sidebar HUD fixture compilation failed.' }

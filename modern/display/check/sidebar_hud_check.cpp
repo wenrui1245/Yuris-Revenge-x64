@@ -52,6 +52,13 @@ extern RGBClass DAT_00B0FA1C;
 extern unsigned short ODRComponentMask, ODGComponentMask, ODBComponentMask;
 void __fastcall ODFillRectTrans(Rect*, Surface*, unsigned short, int);
 
+// No game presenter exists in this executable. Give the separately compiled
+// queue a live generation while it records against our standalone D3D device.
+namespace YR::Display {
+std::uint64_t Sidebar_Fixture_Device(bool) noexcept { return 1; }
+namespace SpriteDetail { extern thread_local ProducerCapture sidebarCapture; }
+}
+
 namespace {
 using namespace YR::Display;
 using Microsoft::WRL::ComPtr;
@@ -574,10 +581,8 @@ bool Check_Input_Buttons(ID3D11Device& device, ID3D11DeviceContext& context, Dx1
             if (!Read(visible, before)) return false;
         }
         {
-            // The fixture owns a standalone device, not the game presenter.
             SidebarInputScope input(true);
-            if (sidebarInput) return false;
-            sidebarInput = &input;
+            if (sidebarInput != &input || !sidebarCapture.Current(true)) return false;
             if (!paint() || !sidebarPips || !sidebarPips->panels) return false;
             batch.frameActive = true;
             if (!Blit_Sidebar_Hud(visible, bounds, side, bounds) || !sidebarCopy.pending || sidebarInput) return false;
@@ -598,6 +603,7 @@ bool Check_Input_Buttons(ID3D11Device& device, ID3D11DeviceContext& context, Dx1
         if (!side.Fill(Sidebar)) return false;
         {
             SidebarInputScope input(false);
+            sidebarCapture = ProducerCapture::Read(true);
             sidebarInput = &input;
             if (!paint() || !sidebarPips) return false;
             Release_Sprite_Device();
@@ -633,6 +639,15 @@ bool Check_Input_Buttons(ID3D11Device& device, ID3D11DeviceContext& context, Dx1
     const bool ok = check();
     batch.frameActive = false;
     Hide_Sidebar_Hud();
+    button.ClearShape();
+    if (button.Get_Shape_Data()) return false;
+    auto* bytes = new char[sizeof(art)];
+    std::memcpy(bytes, &art, sizeof(art));
+    button.Set_Shape(reinterpret_cast<const ShapeSet*>(bytes));
+    button.SetLoadedStatus(true);
+    button.ClearShape();
+    button.ClearShape();
+    if (button.Get_Shape_Data()) return false;
     SidebarDrawer = nullptr;
     SidebarSurface = nullptr;
     VisibleSurface = nullptr;
@@ -825,6 +840,18 @@ bool Check_Panels(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sprite
     Hide_Sidebar_Hud();
     ok = ok && Read(*side, base) && base == expected && Read(*visible, base) && base == expected;
     batch.frameActive = false;
+    // Paint out a previous highlight exactly as StripClass does when a mouse
+    // leaves either column. Compare every pixel, including adjacent slots.
+    for (const int x : {22, 86}) {
+        if (!ok) break;
+        const Rect cell(x, 242, 64, 50);
+        ok = side->Draw_Rect(bounds, Rect(x, 243, 60, 48), 0xf81f);
+        Draw_Shape(*side, ui, art[2], 0, {-x, 0}, cell, SHAPE_WIN_REL);
+        ok = ok && Read(*side, base) && base == expected;
+        if (!ok) std::fprintf(stderr, "Cameo restoration failed at %d (panel %dx%d).\n",
+            x, art[2]->Get_Width(), art[2]->Get_Height());
+    }
+    if (ok) std::puts("PASS both hover cells restore the full panel pixel-for-pixel.");
     Forget_Sprite_Surface(visible.get());
     VisibleSurface = SidebarSurface = nullptr;
     DepthBuffer = nullptr;

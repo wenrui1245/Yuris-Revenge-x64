@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "exception_report.h"
+#include "sidebar_trace.h"
 #include "crash_index.h"
 #if __has_include("yr_crash_revision.h")
 #include "yr_crash_revision.h"
@@ -207,6 +208,12 @@ void Append_Summary(Report& report, const EXCEPTION_RECORD* record, const Except
         record->NumberParameters >= 2 && record->ExceptionInformation[1] < 0x10000) {
         report.Append("低地址访问      0x%llX，可能涉及空指针或其成员，需结合出错指令确认。\r\n",
             record->ExceptionInformation[1]);
+    }
+    const auto& trace = SidebarTrace::current;
+    if (trace.phase) {
+        report.Append("Sidebar: phase=%s tab=%d slot=%d type=%d id=%d linked=%d stage=%d queued=%d held=%d\r\n",
+            trace.phase, trace.tab, trace.slot, trace.type, trace.id,
+            trace.linked, trace.stage, trace.queued, trace.held);
     }
     if (game && game->available) {
         report.Append("游戏状态        %s\r\n", game->inMatch ? "已进入对局，具体操作未记录。" : "未处于活动对局，可能在启动、菜单或退出阶段。");

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "exception_report.h"
+#include "sidebar_trace.h"
 #include "crash_index.h"
 
 #include <cstdio>
@@ -171,7 +172,19 @@ bool Check_Encoding_And_Limits()
     game.seed = 12345;
     game.mainThread = GetCurrentThreadId();
     std::wcscpy(game.map, L"private-folder\\测试地图.map");
+    {
+        SidebarTrace::Scope outer("panel", 1);
+        {
+            SidebarTrace::Scope inner("cameo", 1, 3, 7, 42);
+            SidebarTrace::current.queued = 5;
+            ExceptionReport::Format(buffer, sizeof(buffer), nullptr, &game);
+            if (!std::strstr(buffer, "Sidebar: phase=cameo tab=1 slot=3 type=7 id=42") ||
+                !std::strstr(buffer, "queued=5")) return false;
+        }
+        if (SidebarTrace::current.slot != -1) return false;
+    }
     ExceptionReport::Format(buffer, sizeof(buffer), nullptr, &game);
+    if (std::strstr(buffer, "Sidebar:")) return false;
     return Valid_Utf8(buffer) && !std::strstr(buffer, "private-folder") &&
         std::strstr(buffer, "测试地图.map") && std::strstr(buffer, "12345") &&
         std::strstr(buffer, "游戏主线程") && std::strstr(buffer, "1234");

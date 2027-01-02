@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 ra2-decomp contributors
 #include "sidebar_scale.h"
+#include "sidebar_state.h"
 #include "sidebar_modules.h"
 #include "sidebar_effects.h"
 #include "observer_inventory.h"
@@ -24,6 +25,15 @@ void Require(bool ok, const char* message)
 
 int main()
 {
+	SidebarState::Changes dirty;
+	Require(dirty.Mark(2, 6, 4, 10) && dirty.Mark(2, 6, 16, 10) && dirty.tab == -1,
+		"offscreen progress should not dirty a visible slot");
+	Require(dirty.Mark(2, 6, 6, 10) && dirty.Mark(2, 6, 15, 10) &&
+		dirty.Mark(2, 6, 15, 10) && dirty.slots.count() == 2 && dirty.slots[0] && dirty.slots[9],
+		"hover transitions and progress must coalesce by visible slot");
+	Require(!dirty.Mark(2, 8, 10, 10) && !dirty.Mark(3, 6, 10, 10) &&
+		!dirty.Mark(2, 6, 1030, 1030) && dirty.Matches(2, 6) && !dirty.Matches(2, 8),
+		"tab, scroll and unsupported grid changes require a full redraw");
 	using namespace YR::Display;
 	SidebarFlash flash;
 	ModularSidebar layout;

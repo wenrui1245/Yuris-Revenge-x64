@@ -15,6 +15,55 @@ static void FactoriesChecks(RulesClass &rules)
         }
     };
     {
+        auto& strip = Map.Column[3];
+        const auto oldID = strip.ID;
+        const auto oldCount = strip.BuildableCount;
+        const bool busy = strip.IsBuilding, redraw = strip.IsToRedraw, force = Map.IsForceCompleteRedraw;
+        auto saved = std::move(strip.Buildables);
+        strip.Buildables.clear();
+        strip.ID = 3;
+        strip.BuildableCount = 3;
+        for (int id : {7, 8, 9}) {
+            auto& entry = strip.Buildables.emplace_back(id, RTTI_UNITTYPE);
+            entry.unknown_10 = 1;
+            entry.FlashEndFrame = 0;
+        }
+        const int active = Map.ActiveTabIndex;
+        const bool allowed = strip.AllowedToDraw;
+        Map.ActiveTabIndex = 0;
+        Map.IsForceCompleteRedraw = false;
+        strip.AllowedToDraw = false;
+        strip.IsBuilding = false;
+        strip.Buildables[0].Progress.Just_Set_Rate(1);
+        KeyNumType input{};
+        Check(!strip.AI(input, Point2D(0, 0)) && !Map.IsForceCompleteRedraw &&
+            strip.Buildables[0].Progress.Fetch_Stage() == 1,
+            "hidden production clock advances without repainting the foreground tab");
+        Map.ActiveTabIndex = active;
+        strip.AllowedToDraw = allowed;
+        auto* first = new FactoryClass;
+        auto* second = new FactoryClass;
+        Check(strip.Factory_Link(first, RTTI_UNITTYPE, 7) &&
+            strip.Factory_Link(first, RTTI_UNITTYPE, 8), "link two sidebar entries");
+        strip.Buildables[2].Factory = second; // restored native pointer after swizzling
+        SidebarState::Restore();
+        std::swap(strip.Buildables[0], strip.Buildables[2]);
+        strip.IsToRedraw = false;
+        delete first;
+        Check(strip.IsBuilding && strip.IsToRedraw && strip.Buildables[0].Factory == second &&
+            !strip.Buildables[1].Factory && !strip.Buildables[2].Factory &&
+            !strip.Buildables[1].unknown_10 && !strip.Buildables[2].unknown_10,
+            "retire every moved cameo without dropping the other queue");
+        delete second;
+        Check(!strip.IsBuilding && !strip.Buildables[0].Factory, "retire restored queue");
+        strip.Buildables = std::move(saved);
+        strip.BuildableCount = oldCount;
+        strip.ID = oldID;
+        strip.IsBuilding = busy;
+        strip.IsToRedraw = redraw;
+        Map.IsForceCompleteRedraw = force;
+    }
+    {
         HouseTypeClass side("P9SIDE");
         HouseClass cpu(&side);
         BuildingTypeClass yardType("P9YARD"), productType("P9POWER");

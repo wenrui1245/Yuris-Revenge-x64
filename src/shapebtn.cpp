@@ -34,6 +34,9 @@ ShapeButtonClass::ShapeButtonClass(void) :
 	DrawOnSidebar(false),
 	ShapeDrawer(NormalDrawer),
 	DrawFaded(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ShapeData(nullptr),
+#endif
 	IsShapeLoaded(false)
 {
 }
@@ -89,6 +92,14 @@ void ShapeButtonClass::Set_Shape(ShapeSet const * data, int override_width, int 
 // FUNCTION: GAMEMD 0x0069DE70
 void ShapeButtonClass::ClearShape(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// SetLoadedStatus marks loose files allocated by LoadWholeFileEx.
+	// MIX bytes are borrowed, but the pointer expires with the same skin.
+	if (IsShapeLoaded) delete[] reinterpret_cast<const char*>(ShapeData);
+	ShapeData = nullptr;
+	IsShapeLoaded = false;
+	Width = Height = 0;
+#else
 	if (IsShapeLoaded && ShapeData) {
 		delete (void *)ShapeData;
 		ShapeData = 0;
@@ -96,6 +107,7 @@ void ShapeButtonClass::ClearShape(void)
 		Width = 0;
 		Height = 0;
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0069DEA0
@@ -126,6 +138,9 @@ int ShapeButtonClass::Draw_Me(int forced)
 		if (!DrawOnSidebar) {
 			surf = LogicalSurface;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!surf || !ShapeDrawer) return false;
+#endif
 		Rect rect = surf->Get_Rect();
 		Point2D position(DrawOffset.X + X, DrawOffset.Y + Y);
 #if defined(YR_X64_DX11)

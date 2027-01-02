@@ -589,6 +589,7 @@ bool PaintButton(int id, Surface& dst, const ShapeSet* original, int index, int 
 
 void PaintPanel(const ShapeSet* original, int y)
 {
+    if (!original || !SidebarSurface || !SidebarDrawer || original->Get_Count() <= 0) return;
     const auto bounds = SidebarSurface->Get_Rect();
     auto paint = [&](Panel* skin, int top, int bottom) {
         if (bottom <= top) return;

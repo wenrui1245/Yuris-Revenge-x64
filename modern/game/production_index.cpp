@@ -2,6 +2,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "production_index.h"
+#include "sidebar_state.h"
 #include "ecs/factory_schedule.h"
 #include "ecs/factory_turn.h"
 #include "extensions/rules_session.h"
@@ -40,6 +41,7 @@ struct Record {
     HouseClass const *owner{};
     TechnoTypeClass const *type{};
     bool gatherer{},defense{};
+    unsigned char sidebarTabs{};
     // MSVC allocates buckets even for a default-constructed empty table.
     // Factories without a waiting list need no such allocation.
     std::optional<std::unordered_map<TechnoTypeClass const *, int>> waiting;
@@ -214,6 +216,18 @@ void Register(FactoryClass &factory) {
     auto [it,created] = records.try_emplace(&factory);
     if (created) it->second.clock = {&factory,++lastOrder};
 }
+bool TrackCard(const FactoryClass* factory, int tab) {
+    if (!factory || unsigned(tab) >= 4) return false;
+    const auto it = records.find(factory);
+    if (it == records.end()) return false;
+    it->second.sidebarTabs |= static_cast<unsigned char>(1u << tab);
+    return true;
+}
+void ForgetCards(const FactoryClass* factory) {
+    const auto it = records.find(factory);
+    if (it != records.end() && it->second.sidebarTabs)
+        SidebarState::Unlink(factory, std::exchange(it->second.sidebarTabs, 0));
+}
 void ClockChanged(FactoryClass& factory) {
     Turns::Rate::Retire(&factory);
     const auto it = records.find(&factory);
@@ -280,6 +294,7 @@ void Remove(FactoryClass &factory) {
     auto it = records.find(&factory);
     if (it == records.end()) return;
     auto& r = it->second;
+    if (r.sidebarTabs) SidebarState::Unlink(&factory, r.sidebarTabs);
     clocks.Remove(r.clock);
     Bind(r,nullptr);
     Unlink(r);
@@ -460,6 +475,7 @@ void Forget(HouseClass const &owner) {
         auto* f = it->second;
         auto& r = records.at(f);
         Turns::Erase(f);
+        if (r.sidebarTabs) SidebarState::Unlink(f, std::exchange(r.sidebarTabs, 0));
         clocks.Remove(r.clock);
         GameExtensions::Core::Forget(*f);
         Unlink(r);
@@ -496,6 +512,7 @@ void Rebuild() {
         for (int n = 0; auto *type = YR::Common::Production::Engine::Orders::Queued(f, n); ++n)
             AdjustQueue(f, *type, 1);
     }
+    SidebarState::Restore();
     for (int i = 0; i < Units.Count(); ++i) {
         AddThief(Units[i]->House, Units[i]->EnteredByInfType);
         GameExtensions::Core::Reconnect(*Units[i]);

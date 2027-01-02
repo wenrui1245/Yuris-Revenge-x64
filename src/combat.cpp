@@ -24,6 +24,7 @@
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/engine_combat.h"
+#include "unit_trace.h"
 #include "game/common_counts.h"
 #include "game/extensions/yrpp_b_native.h"
 #include "animtype.h"
@@ -493,6 +494,9 @@ struct NativeAreaTarget {
 	}
 	bool Emp() const { return AresEMP::Apply(*unit,blast.wh,blast.source,blast.owner); }
 	bool Damage() const {
+		UnitTrace::Scope victim(UnitTrace::Target), attacker(UnitTrace::Attacker);
+		if (unit) victim.Set(unit->ID, unit->TClass);
+		if (blast.source) attacker.Set(blast.source->ID, blast.source->TClass);
 		int value=amount;
 		GameExtensions::Directional::Hit bearing(blast.projectile,object,value,art);
 		GameExtensions::Counters::BlastLocation center(object,&blast.wh,blast.at.X,blast.at.Y,blast.at.Z,blast.source);

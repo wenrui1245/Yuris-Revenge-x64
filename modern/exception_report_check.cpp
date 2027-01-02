@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "exception_report.h"
+#include "unit_trace.h"
 #include "sidebar_trace.h"
 #include "crash_index.h"
 
@@ -185,6 +186,24 @@ bool Check_Encoding_And_Limits()
     }
     ExceptionReport::Format(buffer, sizeof(buffer), nullptr, &game);
     if (std::strstr(buffer, "Sidebar:")) return false;
+    {
+        struct Type {
+            char IniName[25];
+            const char* Name() const { return IniName; }
+        } outer{"0123456789ABCDEFGHIJKLMN"}, inner{"IN\nNER"};
+        UnitTrace::Scope ai(UnitTrace::AI);
+        ai.Set(1, &outer);
+        {
+            UnitTrace::Scope nested(UnitTrace::AI);
+            nested.Set(2, &inner);
+            ExceptionReport::Format(buffer, sizeof(buffer), nullptr, &game);
+            if (!std::strstr(buffer, "Unit: role=AI id=2 INI=IN\\x0ANER") || std::strstr(buffer,"id=1 INI=")) return false;
+        }
+        ExceptionReport::Format(buffer, sizeof(buffer), nullptr, &game);
+        if (!std::strstr(buffer, "Unit: role=AI id=1 INI=0123456789ABCDEFGHIJKLMN")) return false;
+    }
+    ExceptionReport::Format(buffer, sizeof(buffer), nullptr, &game);
+    if (std::strstr(buffer,"Unit: role=")) return false;
     return Valid_Utf8(buffer) && !std::strstr(buffer, "private-folder") &&
         std::strstr(buffer, "测试地图.map") && std::strstr(buffer, "12345") &&
         std::strstr(buffer, "游戏主线程") && std::strstr(buffer, "1234");

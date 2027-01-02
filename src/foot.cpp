@@ -91,6 +91,8 @@
 #include "house.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/engine_lifetime.h"
+#include "game/passenger_lifetime.h"
+#include "unit_trace.h"
 #include "game/ecs/capture_exit.h"
 #include "game/ecs/ordered_pass.h"
 #include "game/ecs/cell_signals.h"
@@ -5303,8 +5305,11 @@ void FootClass::Spawn_Survivors(TechnoClass *killer, bool forced, bool noCrew, b
 	const bool first = !SurvivorsDone;
 	SurvivorsDone = true;
 	const auto *type = TClass;
+	UnitTrace::Scope carrierTrace(UnitTrace::Carrier, *this, type);
+	const ObjectLinks::PassengerToken host(this);
 	const int rank = 2 - Veterancy.Remaining_Levels();
 	const int killed = first ? AresHijack::Escape(*this, forced, select) : 0;
+	if (!host.Present()) return;
 	const int count = first && killed >= 0 && !forced && !noCrew && !DriverKilled && !IsInLimbo ?
 		How_Many_Survivors() - killed : 0;
 	const int pilotChance = type->PilotChance[rank] < 0 ? int(Rule->CrewEscape * 100.) : type->PilotChance[rank];
@@ -5332,7 +5337,11 @@ void FootClass::Spawn_Survivors(TechnoClass *killer, bool forced, bool noCrew, b
 		}
 		return true;
 	};
-	auto place = [&](FootClass &person, bool passenger, bool stock = false) {
+	auto place = [&](FootClass &person, const ObjectLinks::PassengerToken& token, bool passenger, bool stock = false) {
+		const auto current = [&] {
+			return host.Present() && token.Present() && person.IsActive && !person.DestructionSettled &&
+				(!person.Transporter || person.Transporter == this);
+		};
 		Coord pos = PositionCoord;
 		const bool adjacent = passenger && !stock;
 		const Cell origin = pos.As_Cell();
@@ -5354,17 +5363,23 @@ void FootClass::Spawn_Survivors(TechnoClass *killer, bool forced, bool noCrew, b
 		const bool placed = airborne ? person.Paradrop(pos) :
 			person.Unlimbo(pos, Dir256(Scen->RandomNumber(0, 7) << 5));
 		--ScenarioInit;
-		if (!placed || !person.IsActive) return placed;
+		if (!current()) return true; // A nested action consumed or transferred the survivor.
+		if (!placed) return false;
 		person.Transporter = nullptr;
+		person.IsInTransport = false;
 		person.ShouldEnterOccupiable = person.ShouldGarrisonStructure = false;
-		if (type->OpenTopped && House != person.House) person.Assign_Target(nullptr);
+		if (type->OpenTopped && House != person.House) {
+			person.Assign_Target(nullptr);
+			if (!current()) return true;
+		}
 		if (!airborne) {
 			person.Scatter(COORD_NONE, true);
+			if (!current()) return true;
 			if (passenger && stock && Team && !person.House->Is_Human_Player() && person.House == House)
 				Team->AddMember(&person, false);
 			else person.QueueMission(person.House->Is_Human_Player() ? MISSION_GUARD : MISSION_HUNT, false);
 		}
-		if (select && person.House->Is_Player_Control()) person.Select();
+		if (select && current() && person.House->Is_Player_Control()) person.Select();
 		return true;
 	};
 
@@ -5373,28 +5388,48 @@ void FootClass::Spawn_Survivors(TechnoClass *killer, bool forced, bool noCrew, b
 			const auto *crew = Crew_Type();
 			if (!crew) continue;
 			auto *pilot = static_cast<InfantryClass *>(crew->Create_One_Of(House));
+			if (!host.Present()) return;
 			if (!pilot) continue;
+			const ObjectLinks::PassengerToken member(pilot);
+			if (!member.stamp) continue;
 			pilot->Strength = pilot->EstimatedHealth = MAX(1, crew->MaxStrength / 2);
 			pilot->Veterancy.Experience = Veterancy.Experience;
-			if (Scen->RandomNumber(1, 100) > pilotChance || !place(*pilot, false)) {
+			const bool escaped = Scen->RandomNumber(1, 100) <= pilotChance && place(*pilot, member, false);
+			if (!host.Present()) return;
+			if (!member.Present() || !pilot->IsActive || pilot->DestructionSettled) continue;
+			if (!escaped) {
 				pilot->RegisterDestruction(killer);
-				pilot->Delete_Me();
+				if (member.Present() && pilot->IsActive) pilot->Delete_Me();
 			} else if (pilot->IsActive && (inheritance & YR_SURVIVOR_TAG_CREW) && Tag && Tag->Is_To_Inherit()) {
 				pilot->Attach_Tag(Tag);
 			}
+			if (!host.Present()) return;
 		}
 	}
 
-	while (Cargo.Is_Something_Attached()) {
-		auto *passenger = RemoveFirstPassenger();
-		if (!passenger) break;
+	// Bound this pass to the original seats. A roster or gunner callback
+	// can destroy a rider, transfer it, or put a new one in the same slot.
+	for (int left = Cargo.How_Many(); left > 0 && host.Present() && Cargo.Is_Something_Attached(); --left) {
+		auto* passenger = Cargo.Attached_Object();
+		const ObjectLinks::PassengerToken member(passenger);
+		UnitTrace::Scope riderTrace(UnitTrace::Passenger);
+		if (member.Live()) riderTrace.Set(passenger->ID, passenger->TClass);
+		const auto live = [&] {
+			return member.Live() &&
+				(!passenger->Transporter || passenger->Transporter == this);
+		};
+		if (RemoveFirstPassenger() != passenger || !host.Present() || !live()) continue;
 		if (passenger->PassengerOriginalHouse) {
-			using YR::Common::Combat::Engine::Identity;
-			const Identity host(this),member(passenger);
 			passenger->Restore_Passenger_Owner();
-			if (!host.Matches(this)) return;
-			if (!member.Matches(passenger)) continue;
+			if (!host.Present() || !live()) continue;
 		}
+		if (ObjectLinks::IsPassenger(passenger)) continue;
+		const auto destroy = [&] {
+			passenger->Transporter = nullptr;
+			passenger->IsInTransport = false;
+			passenger->RegisterDestruction(killer);
+			if (member.Present() && passenger->IsActive && !passenger->Transporter) passenger->Delete_Me();
+		};
 		if (Fetch_RTTI()==RTTI_UNIT && static_cast<UnitClass*>(this)->LiftedUnit==passenger->Fetch_ID()) {
 			auto& carrier=*static_cast<UnitClass*>(this);
 			carrier.LiftedUnit=-1;
@@ -5414,13 +5449,14 @@ void FootClass::Spawn_Survivors(TechnoClass *killer, bool forced, bool noCrew, b
 				Coord pos(Cell(x,y));
 				pos.Z=Map.Get_Height_GL(pos);
 				const YR::Common::Engine::UnloadScope unloading(passenger);
-				if (passenger->Unlimbo(pos,PrimaryFacing.Current().As_Dir256())) {
+				const bool placed = passenger->Unlimbo(pos,PrimaryFacing.Current().As_Dir256());
+				if (!host.Present() || !live()) continue;
+				if (placed) {
 					passenger->QueueMission(MISSION_GUARD,false);
 					continue;
 				}
 			}
-			passenger->RegisterDestruction(killer);
-			passenger->Delete_Me();
+			destroy();
 			continue;
 		}
 		if (type->OpenTopped) ExitedOpenTopped(passenger);
@@ -5429,23 +5465,23 @@ void FootClass::Spawn_Survivors(TechnoClass *killer, bool forced, bool noCrew, b
 		if (eligible) {
 			const auto* events = GameExtensions::Lookup<YR_SettlementEventsV1>(YR_SETTLEMENT_SERVICE,1);
 			if (events && events->try_escape && GameExtensions::RulesActive()) {
+				const auto* riderType = passenger->TClass;
+				if (!riderType) continue;
 				const YR_EscapeInputV1 input{sizeof(input),rank,2-passenger->Veterancy.Remaining_Levels(),
-					passengerChance,type->Name(),passenger->Techno_Type_Class()->Name()};
+					passengerChance,type->Name(),riderType->Name()};
 				const int value = events->try_escape(&input);
+				if (!host.Present() || !live() || ObjectLinks::IsPassenger(passenger)) continue;
 				if (unsigned(value) <= 100u) chance = value;
 			}
 		}
 		const bool stock = stockEligible && chance == -1;
 		const bool escape = eligible && (stock ||
 			(chance > 0 && Scen->RandomNumber(1, 100) <= chance));
-		if (escape && place(*passenger, true, stock)) {
-			if (passenger->IsActive && (inheritance & YR_SURVIVOR_TAG_PASSENGERS) && Tag && Tag->Is_To_Inherit())
-				passenger->Attach_Tag(Tag);
-			continue;
-		}
-		passenger->Transporter = nullptr;
-		passenger->RegisterDestruction(killer);
-		passenger->Delete_Me();
+		const bool escaped = escape && place(*passenger, member, true, stock);
+		if (!host.Present() || !live()) continue;
+		if (!escaped) destroy();
+		else if ((inheritance & YR_SURVIVOR_TAG_PASSENGERS) && Tag && Tag->Is_To_Inherit())
+			passenger->Attach_Tag(Tag);
 	}
 }
 #endif
@@ -5453,9 +5489,21 @@ void FootClass::Spawn_Survivors(TechnoClass *killer, bool forced, bool noCrew, b
 // FUNCTION: GAMEMD 0x004DE710
 FootClass * FootClass::RemoveFirstPassenger(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const ObjectLinks::PassengerToken host(this);
+#endif
 	FootClass * passenger = Cargo.Detach_Object();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!passenger || !host.Present() || !ObjectLinks::CanBoard(passenger)) return nullptr;
+#endif
 	if (Techno_Type_Class()->Gunner && !Cargo.How_Many()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const ObjectLinks::PassengerToken member(passenger);
+#endif
 		RemoveGunner(passenger);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!member.Live() || !host.Present()) return nullptr;
+#endif
 	}
 	return(passenger);
 }

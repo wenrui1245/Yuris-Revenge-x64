@@ -8,6 +8,7 @@
 #include "stringtable.h"
 #include "debug_log.h"
 #include "exception_report.h"
+#include "unit_trace.h"
 #include "exception_dialog.h"
 #include "hang_watch.h"
 #include "game_exit.h"
@@ -206,6 +207,14 @@ int Child(bool worker, bool overflow, bool damagedScenario, bool textOnly)
     if (!inaccessible || reinterpret_cast<ULONG_PTR>(inaccessible) <= 0xffffffffu) return 2;
     if (damagedScenario) Scen = reinterpret_cast<ScenarioClass*>(const_cast<unsigned char*>(inaccessible));
     if (textOnly) inaccessible = nullptr;
+    struct TestType {
+        char IniName[25];
+        const char* Name() const { return IniName; }
+    } bus{"TEST_APC"}, rider{"TEST_GI"};
+    UnitTrace::Scope carrier(UnitTrace::Carrier), passenger(UnitTrace::Passenger);
+    carrier.Set(1090583, &bus);
+    passenger.Set(42, &rider);
+    rider.IniName[0] = 0;
     if (worker) {
         SetUnhandledExceptionFilter(Worker_Exception);
         checkpoint = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -279,6 +288,19 @@ bool Check_Dump(const std::wstring& path, const std::string& text, DWORD code, D
             }
             return found;
         }
+        bool foundUnits = false;
+        for (ULONG i = 0; i < header.NumberOfStreams; ++i) {
+            if (streams[i].StreamType != CommentStreamA) continue;
+            const auto data = streams[i].Location;
+            if (worker || data.Rva > size || !data.DataSize || data.DataSize > size - data.Rva ||
+                bytes[data.Rva + data.DataSize - 1]) return false;
+            const std::string comment(reinterpret_cast<const char*>(bytes + data.Rva), data.DataSize - 1);
+            if (comment.find("Unit: role=carrier id=1090583 INI=TEST_APC") == std::string::npos ||
+                comment.find("Unit: role=passenger id=42 INI=TEST_GI") == std::string::npos ||
+                text.find(comment) == std::string::npos) return false;
+            foundUnits = true;
+        }
+        if (foundUnits == worker) return false;
         for (ULONG i = 0; i < header.NumberOfStreams; ++i) {
             if (streams[i].StreamType != ExceptionStream) continue;
             const auto location = streams[i].Location;
@@ -436,7 +458,9 @@ bool Parent(const wchar_t* root, const wchar_t* mode)
         (textOnly || decline || fallback ? Absent(debug + L"\\snapshot-*") :
             Check_Snapshot(debug, text, expectedCode, process, worker,
                 Mode(L"no-log") || Mode(L"lost-log") || Mode(L"replaced-log"), Mode(L"collision")));
-    const bool passed = correctExit && dialogOk && singleArchive && dumpOk && text == archive && text.starts_with("\xef\xbb\xbf") &&
+    const bool unitsOk = worker ? text.find("Unit: role=") == std::string::npos :
+        text.find("Unit: role=passenger id=42 INI=TEST_GI") != std::string::npos;
+    const bool passed = unitsOk && correctExit && dialogOk && singleArchive && dumpOk && text == archive && text.starts_with("\xef\xbb\xbf") &&
         (overflow || (text.find("Stack trace:") != std::string::npos &&
             text.find("C0000005 / exception_report_game_check.exe+0x") != std::string::npos)) &&
         MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.c_str() + 3, -1, nullptr, 0) &&

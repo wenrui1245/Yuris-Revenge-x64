@@ -14,6 +14,7 @@ struct Snapshot {
     wchar_t report[MAX_PATH]{};
     wchar_t log[MAX_PATH]{};
     wchar_t folder[MAX_PATH]{};
+    char units[1024]{}; // Frozen on the faulting thread, before prompting.
     bool chinese{};
     DWORD reportError{}, logError{};
 };

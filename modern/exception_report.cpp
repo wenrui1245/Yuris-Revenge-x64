@@ -2,6 +2,7 @@
 #include "exception_report.h"
 #include "hang_watch.h"
 #include "sidebar_trace.h"
+#include "unit_trace.h"
 #include "crash_index.h"
 #if __has_include("yr_crash_revision.h")
 #include "yr_crash_revision.h"
@@ -193,6 +194,25 @@ void Append_Site(Report& report, const EXCEPTION_RECORD& record)
     }
 }
 
+void Append_Units(Report& report)
+{
+    constexpr const char* roles[] = {"AI", "target", "attacker", "carrier", "passenger"};
+    static_assert(ARRAYSIZE(roles) == UnitTrace::Count);
+    // Only five thread-local slots, even for a large match. Encode arbitrary
+    // legacy INI bytes without injecting controls or invalid UTF-8.
+    for (unsigned i = 0; i < ARRAYSIZE(roles); ++i) {
+        const auto& entry = UnitTrace::active[i];
+        if (!entry.name[0]) continue;
+        report.Append("Unit: role=%s id=%d INI=", roles[i], entry.id);
+        for (unsigned char c : entry.name) {
+            if (!c) break;
+            if (c >= 32 && c <= 126 && c != '\\') report.Append("%c", c);
+            else report.Append("\\x%02X", unsigned(c));
+        }
+        report.Append("\r\n");
+    }
+}
+
 void Append_Summary(Report& report, const EXCEPTION_RECORD* record, const ExceptionReport::GameContext* game)
 {
     SYSTEMTIME time{};
@@ -211,6 +231,7 @@ void Append_Summary(Report& report, const EXCEPTION_RECORD* record, const Except
         report.Append("低地址访问      0x%llX，可能涉及空指针或其成员，需结合出错指令确认。\r\n",
             record->ExceptionInformation[1]);
     }
+    Append_Units(report);
     const auto& trace = SidebarTrace::current;
     if (trace.phase) {
         report.Append("Sidebar: phase=%s tab=%d slot=%d type=%d id=%d linked=%d stage=%d queued=%d held=%d\r\n",
@@ -596,7 +617,10 @@ DWORD Write_Dump(ExceptionReport::Fatal::Snapshot& work, bool hang)
             MINIDUMP_EXCEPTION_INFORMATION info{work.threadId, &pointers, FALSE};
             // Include thread stacks, not the full heap or a handle inventory.
             const auto flags = static_cast<MINIDUMP_TYPE>(MiniDumpNormal | MiniDumpFilterModulePaths);
-            error = write(GetCurrentProcess(), GetCurrentProcessId(), file, flags, hang ? nullptr : &info, nullptr, nullptr)
+            MINIDUMP_USER_STREAM comment{CommentStreamA, DWORD(std::strlen(work.units) + 1), work.units};
+            MINIDUMP_USER_STREAM_INFORMATION details{1, &comment};
+            error = write(GetCurrentProcess(), GetCurrentProcessId(), file, flags, hang ? nullptr : &info,
+                *work.units ? &details : nullptr, nullptr)
                 ? ERROR_SUCCESS : GetLastError();
         } else error = GetLastError();
         if (library) FreeLibrary(library);
@@ -969,6 +993,8 @@ void ExceptionReport::SaveFatal(char* buffer, std::size_t capacity, const EXCEPT
     if (!saved.archiveError) wcscpy_s(snapshot.report, saved.archive);
     else if (!saved.latestError) wcscpy_s(snapshot.report, saved.latest);
     wcscpy_s(snapshot.log, game.log);
+    Report units{snapshot.units, sizeof(snapshot.units)};
+    Append_Units(units);
     snapshot.chinese = game.chinese;
     snapshot.record = *exception->ExceptionRecord;
     snapshot.record.ExceptionRecord = nullptr;

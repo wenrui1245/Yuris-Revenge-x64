@@ -142,6 +142,7 @@ bool FUN_0053A120(void);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/unit_spawn.h"
 #include "game/ecs/object_turn.h"
+#include "unit_trace.h"
 #include "game/extensions/ordered_layers.h"
 #include "game/extensions/heading.h"
 #include "game/extensions/rule_views.h"
@@ -175,9 +176,12 @@ void LogicClass::Update_Objects()
     if (turn.Interrupted()) return;
     // The hidden roster is global. A nested layer owns only its own actors.
     if (turn.Root()) GameExtensions::Units::TickHiddenDeaths();
+    UnitTrace::Scope current(UnitTrace::AI);
     while (auto* object=turn.Take(*this)) {
+        current.Clear();
         if (object->Is_Techno()) {
             auto& actor=*static_cast<TechnoClass*>(object);
+            current.Set(actor.ID, actor.TClass);
             if (GameExtensions::Units::BeforeAI(actor,turn) || !turn.Live()) continue;
             if (actor.Cargo.Is_Something_Attached() && actor.Cargo.ReloadersPresent) {
                 actor.Cargo.Reload_Passengers(actor);

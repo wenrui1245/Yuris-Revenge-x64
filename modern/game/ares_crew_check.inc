@@ -123,18 +123,36 @@ static void CrewCheck(HouseClass &owner, HouseTypeClass &country)
         TechnoClass *credit = nullptr;
         Cell open = CELL_NONE;
         int placements = 0;
+        int deletes = 0;
+        bool retireOnPlace = false, replaceOnGunner = false, transferOnGunner = false;
+        Vehicle* destination = nullptr;
+        bool named = false;
+        void RemoveGunner(FootClass* who) override {
+            if (replaceOnGunner) {
+                // The same storage is now a different registration.
+                ObjectLinks::Unregister(who);
+                ObjectLinks::Register(who);
+            }
+            if (transferOnGunner && destination) {
+                who->Transporter = destination;
+                destination->Cargo.Attach(who);
+            }
+        }
         MoveType Can_Enter_Cell(CellClass const *cell, FacingType, int, CellClass const *, bool) const override {
             return cell->CellID == open ? MOVE_OK : MOVE_NO;
         }
         bool Unlimbo(Coord const &pos, Dir256) override {
             ++placements;
+            named = !std::strcmp(UnitTrace::active[UnitTrace::Carrier].name, "CRBUS") &&
+                !std::strcmp(UnitTrace::active[UnitTrace::Passenger].name, "CRWEAP");
+            if (retireOnPlace) { IsActive = false; return false; }
             Position = pos;
             return true;
         }
         void Scatter(Coord const &, bool, bool) override {}
         void QueueMission(MissionType, bool) override {}
         void RegisterDestruction(TechnoClass *killer) override { credit = killer; }
-        void Delete_Me() override { IsActive = false; }
+        void Delete_Me() override { ++deletes; IsActive = false; }
         bool Limbo() override { IsInLimbo = true; return true; }
     } bus, passenger, target, controller;
     HouseClass enemy(&country);
@@ -296,6 +314,8 @@ static void CrewCheck(HouseClass &owner, HouseTypeClass &country)
         Check(passenger.placements == 1 && passenger.Position == Coord(cells[4].CellID) && !passenger.Transporter &&
             Scen->RandomNumber.Diagnostic_State_Hash() == stockRandom.Diagnostic_State_Hash(),
             "a vehicle survivor from a moving transport uses the destination cell center");
+        Check(passenger.named && !UnitTrace::active[UnitTrace::Carrier].name[0] &&
+            !UnitTrace::active[UnitTrace::Passenger].name[0], "survivor INI names scoped to carrier and passenger");
         auto expected = Scen->RandomNumber;
         expected(1, 100);
         const int direction = expected(0, 7);
@@ -318,6 +338,67 @@ static void CrewCheck(HouseClass &owner, HouseTypeClass &country)
         eject(100, CELL_NONE);
         Check(!passenger.placements && !passenger.IsActive && passenger.credit == &target && !bus.Cargo.How_Many(),
             "a fully blocked survivor is credited to the killer without a placement attempt");
+        const int deletes = passenger.deletes;
+        passenger.retireOnPlace = true;
+        eject(-1, cells[4].CellID);
+        Check(!passenger.IsActive && !passenger.credit && passenger.deletes == deletes,
+            "failed placement retiring a rider does not destroy it twice");
+        passenger.retireOnPlace = false;
+        transport.Gunner = true;
+        bus.replaceOnGunner = true;
+        const auto beforeReplacement = Scen->RandomNumber.Diagnostic_State_Hash();
+        eject(100, free);
+        Check(!bus.Cargo.How_Many() && !passenger.placements && !passenger.credit && passenger.deletes == deletes &&
+            beforeReplacement == Scen->RandomNumber.Diagnostic_State_Hash(),
+            "gunner callback replacing the same address cannot escape or die for the old registration");
+        bus.replaceOnGunner = false;
+        bus.transferOnGunner = true;
+        bus.destination = &controller;
+        eject(100, free);
+        Check(!bus.Cargo.How_Many() && controller.Cargo.Detach_Object() == &passenger &&
+            passenger.Transporter == &controller && !passenger.placements && !passenger.credit &&
+            passenger.deletes == deletes, "gunner transferred during exit belongs to new carrier");
+        bus.transferOnGunner = false;
+        transport.Gunner = false;
+        passenger.Transporter = &bus;
+        bus.Cargo.Attach(&passenger);
+        bus.Cargo.Attach(&passenger);
+        Check(bus.Cargo.How_Many() == 1 && !passenger.Next, "repeat boarding cannot create a cycle");
+        ObjectLinks::Unregister(&passenger);
+        bus.Spawn_Survivors(&target, false, true, false);
+        Check(!bus.Cargo.How_Many() && !bus.Cargo.Is_Something_Attached() && !passenger.credit &&
+            passenger.deletes == deletes, "retired cargo head is discarded before any virtual call");
+        ObjectLinks::Register(&passenger);
+        passenger.Transporter = nullptr;
+        bus.Cargo.Attach(&passenger);
+        ObjectLinks::Unregister(&passenger);
+        bus.Kill_Cargo(&target);
+        Check(!bus.Cargo.Is_Something_Attached() && !passenger.credit && passenger.deletes == deletes,
+            "forced cargo loss does not issue Fetch_ID on a retired head");
+        ObjectLinks::Register(&passenger);
+        {
+            Vehicle middle;
+            middle.Class = &weapon;
+            bus.Cargo.Attach(&passenger);
+            bus.Cargo.Attach(&middle);
+            bus.Cargo.Attach(&controller);
+            bus.Cargo.Attach(&passenger);
+            Check(ObjectLinks::IsPassenger(&middle) && bus.Cargo.How_Many() == 3 && !passenger.Next,
+                "reboarding an existing tail leaves the roster intact");
+            ObjectLinks::RetiringPassenger(&middle);
+            ObjectLinks::FinishPassengerRemoval(&middle);
+            Check(bus.Cargo.How_Many() == 2 && !middle.Next && bus.Cargo.Detach_Object() == &controller &&
+                bus.Cargo.Detach_Object() == &passenger && !bus.Cargo.Is_Something_Attached(),
+                "final retirement unlinks a missed middle seat and preserves both neighbors");
+        }
+        {
+            Vehicle retiring;
+            retiring.Class = &weapon;
+            retiring.IsActive = true;
+            ObjectLinks::RetiringPassenger(&retiring);
+            bus.Cargo.Attach(&retiring);
+            Check(!bus.Cargo.Is_Something_Attached(), "removal callback cannot reboard a retiring address");
+        }
         Scen->RandomNumber = random;
         for (int i = 0; i < 9; ++i) {
             const auto c = cells[i].CellID;

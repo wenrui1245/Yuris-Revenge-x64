@@ -2,6 +2,7 @@
 #pragma once
 #include "game/common_lifetime.h"
 #include "game/passenger_limbo.h"
+#include "game/passenger_lifetime.h"
 
 // Engine entry points only. Loading restores the tracker directly and must
 // never issue a creation notice for an object awaiting pointer swizzling.
@@ -162,6 +163,7 @@ public:
         // Limbo may request a full detach too. The destructor scope, even
         // without subscribers, distinguishes it from permanent retirement.
         retiring = &object;
+        if (object.Is_Foot()) ObjectLinks::RetiringPassenger(&object);
         if (!Observed(object)) return;
         const auto ref = Reference(object);
         if (!ref.registration) return;
@@ -169,7 +171,10 @@ public:
         inWorld = !object.IsInLimbo;
     }
     Removal(const Removal&) = delete;
-    ~Removal() { retiring = prior; }
+    ~Removal() {
+        if (subject->Is_Foot()) ObjectLinks::FinishPassengerRemoval(subject);
+        retiring = prior;
+    }
     void Unregister(int id) const {
         const auto* node = TargetTracker.Find_Index(id);
         if (!node || node->Data != subject) return;

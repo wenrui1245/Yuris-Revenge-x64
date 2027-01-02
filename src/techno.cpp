@@ -161,6 +161,7 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "factory.h"
 #include "game/engine_lifetime.h"
+#include "unit_trace.h"
 #include "game/engine_scenario.h"
 #include "game/ecs/capture_exit.h"
 #include "game/ecs/target_release.h"
@@ -11851,6 +11852,7 @@ void TechnoClass::Kill_Cargo(TechnoClass * source)
 		BuildingIndex::Remove(As_Building(this));
 	if (!Cargo.Is_Something_Attached()) return;
 	using YR::Common::Combat::Engine::Identity;
+	UnitTrace::Scope carrierTrace(UnitTrace::Carrier, *this, TClass);
 	const Identity holder(this), attacker(source);
 	const auto* credit = source ? source->House : nullptr;
 	auto killer = [&]() -> TechnoClass* {
@@ -11860,19 +11862,23 @@ void TechnoClass::Kill_Cargo(TechnoClass * source)
 	// the carrier or the credited unit. Never follow the old Next pointer.
 	while (holder.Matches(this) && Cargo.Is_Something_Attached()) {
 		auto* foot = Cargo.Attached_Object();
-		const Identity member(foot);
+		const ObjectLinks::PassengerToken member(foot);
+		if (!member.Live()) {
+			Cargo.Detach_Object();
+			continue;
+		}
+		UnitTrace::Scope riderTrace(UnitTrace::Passenger, *foot, foot->TClass);
 		foot->Remove_From_Team();
 		if (!holder.Matches(this)) return;
 		if (Cargo.Attached_Object() != foot) continue;
-		if (!member.Matches(foot)) return;
-		Cargo.Detach_Object();
-		if (!member.Matches(foot)) continue;
+		if (!member.Present()) return;
+		if (Cargo.Detach_Object() != foot || !member.Live() || ObjectLinks::IsPassenger(foot)) continue;
 		if (foot->PassengerOriginalHouse) foot->Restore_Passenger_Owner();
-		if (!member.Matches(foot)) continue;
+		if (!member.Live() || ObjectLinks::IsPassenger(foot)) continue;
 		if (foot->Cargo.Is_Something_Attached()) foot->Kill_Cargo(killer());
-		if (!member.Matches(foot)) continue;
+		if (!member.Live() || ObjectLinks::IsPassenger(foot)) continue;
 		foot->RegisterDestruction(killer());
-		if (member.Matches(foot) && foot->IsActive) foot->Delete_Me();
+		if (member.Present() && foot->IsActive && !ObjectLinks::IsPassenger(foot)) foot->Delete_Me();
 	}
 #else
 	while (Cargo.Is_Something_Attached()) {

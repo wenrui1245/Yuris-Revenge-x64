@@ -42,6 +42,7 @@
 #include "techtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/passenger_limbo.h"
+#include "game/passenger_lifetime.h"
 #include "game/ecs/ammunition.h"
 #include "game/ares_hijack.h"
 #include "game/extensions/reactor_power.h"
@@ -168,13 +169,20 @@ void CargoClass::Attach(FootClass * object)
 	if (object == NULL) return;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const ObjectLinks::PassengerToken incoming(object);
+	if (!incoming.Live() || object == CargoHold || ObjectLinks::IsPassenger(object)) return;
 	YR::Game::PassengerLimbo::Enter(*object);
+	if (!incoming.Live() || object == CargoHold || ObjectLinks::IsPassenger(object)) return;
 	// Only the incoming chain needs a tail and a count. The existing roster
 	// already has an exact size, even when boarding one passenger at a time.
 	unsigned added = 1;
 	auto* tail = object;
-	while (tail->Next && tail->Next->Is_Foot()) {
-		tail = static_cast<FootClass*>(tail->Next);
+	while (tail->Next) {
+		if (tail->Next == CargoHold || tail->Next == object) return;
+		auto* next = static_cast<FootClass*>(tail->Next);
+		if (!ObjectLinks::CanBoard(next)) break;
+		if (ObjectLinks::IsPassenger(next)) return;
+		tail = next;
 		++added;
 	}
 	tail->Next = CargoHold;
@@ -221,13 +229,27 @@ FootClass * CargoClass::Detach_Object(void)
 	FootClass * unit = Attached_Object();
 
 	if (unit != NULL) {
-		CargoHold = (FootClass *)(ObjectClass *)unit->Next;
-		unit->Next = 0;
-		Quantity--;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const ObjectLinks::PassengerToken member(unit);
+		if (!Quantity || !member.stamp) {
+			// A retired head owns no readable Next. Do not follow stale storage.
+			CargoHold = nullptr;
+			Quantity = 0;
+			RosterChanged();
+			return nullptr;
+		}
+		auto* next = static_cast<FootClass*>(unit->Next);
+		CargoHold = Quantity > 1 && next != unit && ObjectLinks::FootStamp(next) ? next : nullptr;
+		Quantity = CargoHold ? Quantity - 1 : 0;
+		unit->Next = nullptr;
 		// Publish both the new head and size before passenger effects run.
 		// A callback may transfer another passenger or release this host.
 		RosterChanged(unit);
+		if (!member.Present()) return nullptr;
+#else
+		CargoHold = (FootClass *)(ObjectClass *)unit->Next;
+		unit->Next = 0;
+		Quantity--;
 #endif
 	}
 	return unit;
@@ -274,7 +296,7 @@ void CargoClass::Detach(FootClass * object)
 	// Only the hold may splice a passenger's Next. Find the predecessor
 	// once in this singly linked roster, including when removing the tail.
 	auto* previous = CargoHold;
-	for (unsigned left = Quantity; left > 1 && previous->Next; --left) {
+	for (unsigned left = Quantity; left > 1 && ObjectLinks::FootStamp(previous) && previous->Next; --left) {
 		if (previous->Next == object) {
 			previous->Next = object->Next;
 			object->Next = nullptr;

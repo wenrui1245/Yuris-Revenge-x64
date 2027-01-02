@@ -9,6 +9,7 @@
 #include "empulse.h"
 #include "builtype.h"
 #include "game/transport_restore.h"
+#include "game/passenger_lifetime.h"
 #include "game/ecs/target_release.h"
 #include "game/ecs/ordered_pass.h"
 #include "cast.h"
@@ -73,6 +74,7 @@ struct Receiver {
     bool loading{};
     bool rebuildLists{};
     bool factoryOwned{};
+    bool retiring{};
 
     Receiver(AbstractClass* p, Order n, std::pmr::memory_resource* pool)
         : object(p), order(n), targets(pool) {}
@@ -279,6 +281,46 @@ static AbstractClass* QueueChanged(const AbstractClass* receiver) {
 AbstractClass* EmbeddedChanged(const void* member, std::size_t offset) {
     // A standalone collection has no registered owner. Only use the address as a key.
     return QueueChanged(reinterpret_cast<const AbstractClass*>(reinterpret_cast<std::uintptr_t>(member) - offset));
+}
+
+unsigned long long FootStamp(const FootClass* object) {
+    const auto stamp = State().Rank(object);
+    return stamp && object->Is_Foot() ? stamp : 0;
+}
+
+bool CanBoard(const FootClass* object, unsigned long long expected) {
+    auto& registry = State();
+    const auto it = registry.receivers.find(object);
+    return it != registry.receivers.end() && !it->second.loading && !it->second.retiring &&
+        (!expected || expected == it->second.order) && object->Is_Foot() && object->IsActive && !object->DestructionSettled;
+}
+
+// A destructor still sends its normal full Detach (including gunner cleanup).
+// Reject attempts to board that address again from nested removal callbacks.
+void RetiringPassenger(const AbstractClass* rider) {
+    auto& registry = State();
+    auto it = registry.receivers.find(rider);
+    if (it != registry.receivers.end()) it->second.retiring = true;
+}
+
+void FinishPassengerRemoval(const AbstractClass* rider) {
+    // Normal dispatch has already flushed links and unseated this object.
+    // Handle a receiver that skipped its base Detach. Only inspect that
+    // rider's indexed incoming edges, while the derived object still exists.
+    auto& registry = State();
+    const auto found = registry.receivers.find(rider);
+    if (found == registry.receivers.end() || !found->second.cargoRefs) return;
+    const auto key = reinterpret_cast<std::uintptr_t>(rider);
+    Order cursor = 0;
+    for (;;) {
+        registry.Flush();
+        const auto it = registry.incoming.upper_bound({key, cursor});
+        if (it == registry.incoming.end() || it->first.first != key) break;
+        cursor = it->first.second;
+        if (it->second.cargo)
+            static_cast<TechnoClass*>(it->second.object)->Cargo.Detach(
+                static_cast<FootClass*>(const_cast<AbstractClass*>(rider)));
+    }
 }
 
 bool IsPassenger(const AbstractClass* object) {
@@ -883,9 +925,9 @@ void TechnoClass::Collect_Object_Links(Collector& links) const
     if (Cargo.Is_Something_Attached()) {
         auto* passenger = Cargo.Attached_Object();
         for (int count = Cargo.How_Many(); passenger && count > 0; --count) {
+            if (!ObjectLinks::FootStamp(passenger)) break;
             links.Link(passenger, true);
-            auto* next = passenger->Next;
-            passenger = next && next->Is_Foot() ? static_cast<FootClass*>(next) : nullptr;
+            passenger = static_cast<FootClass*>(passenger->Next);
         }
     }
     if (CaptureManager) {

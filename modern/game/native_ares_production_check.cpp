@@ -87,6 +87,7 @@ extern DynamicVectorClass<RadBeam *> RadBeamArray;
 #include "game/engine_combat.h"
 #include "game/ecs/ammunition.h"
 #include "game/engine_lifetime.h"
+#include "unit_trace.h"
 #include "game/engine_production.h"
 #include "game/engine_super.h"
 #include "tmission.h"

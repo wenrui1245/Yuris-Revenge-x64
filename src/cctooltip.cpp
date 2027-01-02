@@ -107,7 +107,9 @@ bool CCToolTip::Update(ToolTipText * text)
 				trect = &TacticalRect;
 			} else {
 				trect = &SidebarRect;
+#if !defined(YR_X64_DX11)
 				Map.SidebarClass::IsToRedraw = true;
+#endif
 			}
 		} else {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -116,7 +118,9 @@ bool CCToolTip::Update(ToolTipText * text)
 			if (position.x <= SidebarRect.X + SidebarRect.Width) {
 #endif
 				trect = &SidebarRect;
+#if !defined(YR_X64_DX11)
 				Map.SidebarClass::IsToRedraw = true;
+#endif
 			} else {
 				trect = &TacticalRect;
 			}
@@ -194,6 +198,11 @@ bool CCToolTip::Update(ToolTipText * text)
 // FUNCTION: GAMEMD 0x00478DB0
 void CCToolTip::Reset(const ToolTipText * text)
 {
+#if defined(YR_X64_DX11)
+	// Only direct writes require restoration of the cached panel.
+	const bool redraw = SidebarInk;
+	SidebarInk = false;
+#else
 	bool redraw = false;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (text->OnSidebar && !YR::Display::Sidebar_Scale_Native()) {
@@ -201,11 +210,7 @@ void CCToolTip::Reset(const ToolTipText * text)
 	} else
 #endif
 	if (Options.IsSidebarOnRight == true) {
-#if defined(YR_X64_DX11)
-		if (text->Pos.x >= TacticalRect.X + YR::Display::Battlefield_Screen_Width()) {
-#else
 		if (text->Pos.x >= TacticalRect.X + TacticalRect.Width) {
-#endif
 			redraw = true;
 		}
 	} else {
@@ -218,6 +223,7 @@ void CCToolTip::Reset(const ToolTipText * text)
 		}
 	}
 
+#endif
 	if (redraw) {
 		Map.SidebarClass::IsToRedraw = true;
 		Map.SidebarClass::IsForceCompleteRedraw = true;
@@ -257,7 +263,6 @@ void CCToolTip::Draw(ToolTipText const * text)
 		surface = CompositeSurface;
 	} else if (text->OnSidebar && !YR::Display::Sidebar_Scale_Native()) {
 		surface = SidebarSurface;
-		Map.IsToBlitSidebar = true;
 	} else
 #endif
 	if (Options.IsSidebarOnRight == true) {
@@ -270,7 +275,6 @@ void CCToolTip::Draw(ToolTipText const * text)
 		} else if (UseSidebarSurface == true && point.X >= offset) {
 			surface = SidebarSurface;
 			point.X -= offset;
-			Map.IsToBlitSidebar = true;
 		}
 	} else {
 		int offset = SidebarRect.X + SidebarRect.Width;
@@ -283,7 +287,6 @@ void CCToolTip::Draw(ToolTipText const * text)
 		} else if (UseSidebarSurface == true && point.X + text->TextWidth < offset) {
 #endif
 			surface = SidebarSurface;
-			Map.IsToBlitSidebar = true;
 		}
 	}
 	if (surface) {
@@ -323,6 +326,14 @@ void CCToolTip::Draw(ToolTipText const * text)
 		bounds.Bottom = bounds.Top + height;
 		int color = DSurface::Build_Hicolor_Pixel(DAT_00B0FA1C);
 		drawrect.Set(bounds.Left, bounds.Top, width, height);
+		if (surface == SidebarSurface) {
+#if defined(YR_X64_DX11)
+			if (GameExtensions::Tips::SidebarOverlay() &&
+				GameExtensions::Tips::DrawNative(*surface,drawrect.X,drawrect.Y,width,height,text->Text)) return;
+			SidebarInk = true;
+#endif
+			Map.IsToBlitSidebar = true;
+		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (surface == SidebarSurface) {
 			YR::Display::Set_Sidebar_Tooltip_Bounds(drawrect.X, drawrect.Y, drawrect.Width, drawrect.Height);

@@ -849,16 +849,8 @@ Reason Visible(HouseClass &owner, TechnoTypeClass const &type)
 Reason Sidebar(HouseClass &owner, TechnoTypeClass const &type, bool buildingBusy)
 {
     if (!YR::Common::OnSimulationThread()) return Reason::Restricted;
-    if (type.Fetch_RTTI() == RTTI_BUILDINGTYPE) {
-        if (!GameExtensions::QueueBuildings()) {
-            if (buildingBusy) return Reason::BuildingBusy;
-        } else {
-            const int lane = static_cast<BuildingTypeClass const&>(type).BuildCat;
-            auto* factory = owner.Fetch_Factory(RTTI_BUILDINGTYPE,type.Naval,lane);
-            if (factory && factory->Has_Completed() && !factory->Is_Currently_Producing(&type))
-                return Reason::BuildingBusy;
-        }
-    }
+    if (type.Fetch_RTTI() == RTTI_BUILDINGTYPE && buildingBusy && !GameExtensions::QueueBuildings())
+        return Reason::BuildingBusy;
     const auto producer = FindProducer(owner, type, FactoryUse::Sidebar);
     if (!producer.Site) return producer.Status;
     const auto build = Build(owner, type, false);

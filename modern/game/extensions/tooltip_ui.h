@@ -16,6 +16,7 @@ const wchar_t* CargoText(const TechnoClass&,const wchar_t* name,int* displayed=n
 void Clear();
 bool Draw(bool sidebar, int id);
 bool DrawNative(Surface&, int x, int y, int width, int height, const wchar_t* text);
+bool SidebarOverlay();
 void FinishFrame(bool showing);
 bool Cameo(int slot, const TechnoTypeClass*& type, int& special);
 }

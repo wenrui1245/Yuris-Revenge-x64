@@ -98,6 +98,9 @@ void ToolTipManager::Message_Handler(MSG * msg)
 						break;
 					}
 					Point2D logical(LastMousePos.x, LastMousePos.y);
+					// Immediate hover has no timer reset between hits. Restore
+					// any direct sidebar paint before replacing the old tip.
+					if (CurrentToolTip && CurrentToolTip->OnSidebar) Reset_Current();
 					CurrentToolTip = Find_From_Pos(logical);
 #else
 					GetCursorPos((LPPOINT)&LastMousePos);
@@ -309,8 +312,12 @@ bool ToolTipManager::Process(void)
 			CurrentToolTipInfo.OnSidebar = cur->OnSidebar;
 #endif
 
+#if defined(YR_X64_DX11)
+			if (!Update(&CurrentToolTipInfo)) Reset_Current();
+		} else {
+			Reset_Current();
+#else
 			ToolTipText & txt = CurrentToolTipInfo;
-
 			if (!Update(&CurrentToolTipInfo)) {
 				txt.Pos.x = 0;
 				txt.Pos.y = 0;
@@ -331,6 +338,7 @@ bool ToolTipManager::Process(void)
 			CurrentToolTipInfo.OnSidebar = false;
 #endif
 			CurrentToolTip = NULL;
+#endif
 		}
 	}
 

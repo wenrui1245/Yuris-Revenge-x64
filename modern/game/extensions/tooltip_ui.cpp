@@ -67,9 +67,12 @@ namespace {
 // at 1:1 too, without changing the battlefield layout or input coordinates.
 bool TooltipOverlay(const Surface& dst)
 {
-    if (&dst == SidebarSurface) return false;
+    // Native sidebar pixels map directly into the transient HUD. A scaled
+    // sidebar still needs its own resampling and clipping pass.
+    if (&dst == SidebarSurface && (!YR::Display::Sidebar_Scale_Native() ||
+        YR::Display::Floating_Radar())) return false;
     if (SeparateHud()) return true;
-    return &dst == CompositeSurface && VisibleSurface &&
+    return (&dst == CompositeSurface || &dst == SidebarSurface) && VisibleSurface &&
         YR::Display::battleHud.MatchesNative(VisibleSurface->Get_Width(), VisibleSurface->Get_Height());
 }
 
@@ -123,6 +126,8 @@ struct Appearance {
             // Native composite coordinates start at the battlefield, even
             // when a left-hand sidebar shifts its destination on screen.
             int x = box.X;
+            if (sidebar && Options.IsSidebarOnRight)
+                x += battleHud.Logical().cx - dst.Get_Width();
             if (&dst == CompositeSurface && !Options.IsSidebarOnRight && !Debug_Map)
                 x += std::clamp(Sidebar_Screen_Width(),0,(std::max)(0,VisibleSurface->Get_Width()-dst.Get_Width()));
             Set_Battle_Hud(pixels.data(),pitch*2,{x,box.Y,x+w,box.Y+h},slot,opacity*alpha/1000);
@@ -532,6 +537,7 @@ bool Available() { return ServiceTable() != nullptr; }
 bool DrawNative(Surface& dst,int x,int y,int w,int h,const wchar_t* text) {
     return effect.Paint(dst,Rect(x,y,w,h),text,0,100,0,nullptr);
 }
+bool SidebarOverlay() { return SidebarSurface && TooltipOverlay(*SidebarSurface); }
 void FinishFrame(bool showing) {
     // Suppress both a tooltip submitted earlier this frame and any retained
     // fade. Keep the configured style and the protocol's own footer intact.
@@ -547,7 +553,9 @@ void FinishFrame(bool showing) {
     if (effect.drawn || showing) { effect.drawn=false; return; }
     if (effect.text.empty()) return;
     auto* dst = effect.sidebar ? SidebarSurface : HudSurface();
-    if (!effect.Active() || !dst || !TacticalMap || effect.overlay!=TooltipOverlay(*dst) ||
+    // Reset has restored the direct sidebar fallback. A fade must never
+    // write back into that retained surface after its last invalidation.
+    if ((effect.sidebar && !effect.overlay) || !effect.Active() || !dst || !TacticalMap || effect.overlay!=TooltipOverlay(*dst) ||
         effect.cameraX!=TacticalMap->TacPixelX || effect.cameraY!=TacticalMap->TacPixelY ||
         ++effect.absent>=effect.fadeOut ||
         !effect.Present(*dst,1000*(effect.fadeOut-effect.absent)/effect.fadeOut,nullptr)) {

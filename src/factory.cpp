@@ -413,11 +413,17 @@ bool FactoryClass::Set(TechnoTypeClass const & object, HouseClass & house, bool 
 		}
 		if (!resume && GameExtensions::Preorder::Enabled(house,object) && house.FUN_0050B370(&object)) return false;
 	}
-	if (single && GameExtensions::QueueBuildings()) single = false;
 	// Check actual ownership again on promotion and on AI or independent starts.
 	if (GameExtensions::BuildLimits::Blocked(house,object,false)) return false;
 	if (GameExtensions::Core::Blocked(house,object,GameExtensions::Core::Admission::producer)) return false;
 	if (!GameExtensions::Battle::LineCheck(*this,house,object,resume)) return false;
+	if (single && GameExtensions::QueueBuildings()) {
+		// A completed building still owns the placement cursor and the paid
+		// product slot. Do not fall through to Set's replacement path.
+		if (Has_Completed())
+			return !resume && House == &house && ProductionAPI::Engine::Orders::Enqueue(*this,object);
+		single = false;
+	}
 #endif
 	if (single) {
 		Abandon();
@@ -1098,7 +1104,8 @@ bool Orders::Enqueue(FactoryClass &f, TechnoTypeClass const &type)
 {
     if (type.Fetch_RTTI() == RTTI_BUILDINGTYPE) {
         const auto& building = static_cast<const BuildingTypeClass&>(type);
-        if (!f.House || f.Has_Completed() ||
+        if (!f.House || (f.Has_Completed() && (!f.Object || f.Object->Fetch_RTTI()!=RTTI_BUILDING ||
+                f.Object->TClass==&type)) ||
             (!GameExtensions::QueueBuildings() && (f.Object || !GameExtensions::Preorder::Enabled(*f.House,type))) ||
             f.House->Fetch_Factory(RTTI_BUILDINGTYPE, type.Naval, building.BuildCat) != &f) return false;
     }
@@ -1106,6 +1113,7 @@ bool Orders::Enqueue(FactoryClass &f, TechnoTypeClass const &type)
         f.QueuedObjects.Count() >= Rule->MaximumQueuedObjects ||
         Limit(*f.House, type) != Reason::Allowed || !f.QueuedObjects.Add(&type)) return false;
     ProductionIndex::AdjustQueue(f, type, 1);
+    SidebarState::QueueChanged(f, type);
     return true;
 }
 
@@ -1114,6 +1122,7 @@ Cancellation Orders::Remove(FactoryClass &f, int offset, TechnoTypeClass const &
     if (Queued(f, offset) != &expected) return {};
     if (!f.QueuedObjects.Delete_Index(offset)) return {};
     ProductionIndex::AdjustQueue(f, expected, -1);
+    SidebarState::QueueChanged(f, expected);
     return {1, 0};
 }
 
@@ -1133,6 +1142,7 @@ Cancellation Orders::RemoveMatching(FactoryClass &f, TechnoTypeClass const &type
         if (queue[i] != &type) queue[kept++] = queue[i];
     queue.Set_Active(kept);
     ProductionIndex::AdjustQueue(f, type, kept - count);
+    SidebarState::QueueChanged(f, type);
     return {count - kept, 0};
 }
 

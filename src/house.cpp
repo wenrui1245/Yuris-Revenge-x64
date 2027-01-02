@@ -2688,8 +2688,8 @@ ProdFailType HouseClass::Begin_Production(RTTIType type, int id, bool naval, boo
 
 	if (fptr != NULL) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (tech->Fetch_RTTI() == RTTI_BUILDINGTYPE && (GameExtensions::QueueBuildings()
-				? fptr->Has_Completed() : fptr->Is_Building())) {
+		if (tech->Fetch_RTTI() == RTTI_BUILDINGTYPE && !GameExtensions::QueueBuildings() &&
+			(fptr->Has_Completed() || fptr->Is_Building())) {
 #else
 		if (fptr->Is_Building() && type == RTTI_BUILDINGTYPE) {
 #endif
@@ -2725,12 +2725,14 @@ ProdFailType HouseClass::Begin_Production(RTTIType type, int id, bool naval, boo
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// An unlocked building can start alongside waiting grey orders
 		// even when ordinary building batching is disabled.
-		if (fptr->QueuedObjects.Count()>waitingBefore) {
+		// Orders already marked the waiting card. Only a new active
+		// product needs a clock and factory link.
+		if (fptr->QueuedObjects.Count()<=waitingBefore) {
 #else
 		if (fptr->QueuedObjects.Count() && !resume && !has_suspended) {
-#endif
 			Map.RepaintSidebar(SidebarClass::GetObjectTabIdx(type, id, false));
 		} else {
+#endif
 			bool wassuspended = fptr->IsSuspended;
 			fptr->Start(onhold);
 
@@ -2891,7 +2893,6 @@ ProdFailType HouseClass::Abandon_Production(RTTIType type, int id, bool naval, b
 		}
 #endif
 		if (removed) {
-			Map.RepaintSidebar(SidebarClass::GetObjectTabIdx(type, id, false));
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			// An idle factory may own preorders only. Retire the empty lane
 			// without touching an unrelated placement cursor or active product.
@@ -2902,6 +2903,8 @@ ProdFailType HouseClass::Abandon_Production(RTTIType type, int id, bool naval, b
 				}
 				return PROD_OK;
 			}
+#else
+			Map.RepaintSidebar(SidebarClass::GetObjectTabIdx(type, id, false));
 #endif
 			if (!all) {
 				goto done;
@@ -10319,7 +10322,7 @@ bool HouseClass::FUN_0050B370(TechnoTypeClass const * type)
 	int queued = 0;
 	int lane = 0;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (type->Fetch_RTTI() == RTTI_BUILDINGTYPE && GameExtensions::QueueBuildings())
+	if (type->Fetch_RTTI() == RTTI_BUILDINGTYPE)
 		lane = static_cast<BuildingTypeClass const*>(type)->BuildCat;
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

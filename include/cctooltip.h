@@ -31,6 +31,9 @@ class CCToolTip : public ToolTipManager
 	protected:
 
 		bool UseSidebarSurface;
+#if defined(YR_X64_DX11)
+		bool SidebarInk = false;
+#endif
 
 		TextPrintType Style;
 

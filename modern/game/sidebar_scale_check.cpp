@@ -7,6 +7,7 @@
 #include "observer_inventory.h"
 #include "extensions/cargo_view.h"
 
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
@@ -26,6 +27,11 @@ void Require(bool ok, const char* message)
 int main()
 {
 	SidebarState::Changes dirty;
+	struct Card { int BuildableType, BuildableID; };
+	const std::array<Card, 5> cards{{{2,7},{1,7},{2,3},{2,7},{2,8}}};
+	Require(dirty.FindCard(cards,5,1,3,2,7)==3 && dirty.FindCard(cards,5,1,3,2,8)==-1 &&
+		dirty.FindCard(cards,3,1,3,2,7)==-1 && dirty.FindCard(cards,6,5,3,2,7)==-1,
+		"queue updates match the visible type/id after scroll, including an unlinked preorder");
 	Require(dirty.Mark(2, 6, 4, 10) && dirty.Mark(2, 6, 16, 10) && dirty.tab == -1,
 		"offscreen progress should not dirty a visible slot");
 	Require(dirty.Mark(2, 6, 6, 10) && dirty.Mark(2, 6, 15, 10) &&

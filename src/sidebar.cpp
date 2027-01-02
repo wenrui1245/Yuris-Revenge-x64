@@ -1222,6 +1222,34 @@ static bool Mark(const SidebarClass::StripClass& strip, int index)
 }
 #endif
 
+void QueueChanged(FactoryClass& factory, const TechnoTypeClass& type)
+{
+	if (!PlayerPtr || factory.Get_House() != PlayerPtr || !Map.IsSidebarActive || !Scen) return;
+	const auto kind = type.Fetch_RTTI();
+	const int id = type.Fetch_Heap_ID();
+	if (id < 0) return;
+	const int tab = SidebarClass::GetObjectTabIdx(kind, id, type.Naval);
+	if (unsigned(tab) >= SidebarClass::STRIPS) return;
+#if defined(YR_X64_DX11)
+	if (!YR::Display::buildGrid.columns && tab != Map.ActiveTabIndex) return;
+	const auto& strip = Map.Column[tab];
+	if (Local(strip)) {
+		const int columns = Sidebar_Grid_Columns();
+		const int first = strip.TopIndex * columns;
+		const int visible = Map.Max_Visible() * columns;
+		const int i = Changes::FindCard(strip.Buildables, strip.BuildableCount, first, visible, kind, id);
+		if (i < 0) return;
+		if (pending.Mark(tab, first, i, visible)) {
+			Map.Flag_To_Redraw();
+			return;
+		}
+	}
+#endif
+	// Filtered, sliding and pinned pages do not have a 1:1 slot mapping.
+	Map.IsForceCompleteRedraw = true;
+	Map.Column[tab].Flag_To_Redraw();
+}
+
 // Only on retirement of a linked queue. Native entries move on sort and
 // removal, so storing their addresses or indices would outlive the mapping.
 // The four-bit reverse index excludes unlinked AI and independent queues.
@@ -3463,7 +3491,7 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 											break;
 
 										case 0:
-											if (!complete) {
+											if (!redraw) {
 												continue;
 											}
 											break;
@@ -3644,7 +3672,7 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 					if (obj != NULL) {
 						int lane = 0;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-						if (obj->Fetch_RTTI() == RTTI_BUILDINGTYPE && GameExtensions::QueueBuildings())
+						if (obj->Fetch_RTTI() == RTTI_BUILDINGTYPE)
 							lane = Buildables[index].IsAlt;
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -4023,7 +4051,7 @@ bool SidebarClass::StripClass::Recalc(void)
 			}
 			int lane = 0;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (tech && tech->Fetch_RTTI() == RTTI_BUILDINGTYPE && GameExtensions::QueueBuildings())
+			if (tech && tech->Fetch_RTTI() == RTTI_BUILDINGTYPE)
 				lane = Buildables[index].IsAlt;
 			// Another producer may still have this order even when the
 			// currently selected factory cannot offer it. An unrelated shared
@@ -4488,7 +4516,7 @@ static void ActivateProduct(SidebarClass::StripClass* owner,int index,unsigned& 
 					// Send normal synchronized production events, without the
 					// predicted clock, construction voice or placement cursor.
 					if (!limited && !(kind==RTTI_BUILDINGTYPE && factory &&
-						(factory->Has_Completed() || (!GameExtensions::QueueBuildings() && factory->Get_Object())))) {
+						!GameExtensions::QueueBuildings() && factory->Get_Object())) {
 						VocClass::PlayGlobal(Rule->GUIBuildSound,1.0f,0x2000,nullptr);
 						enqueue(naval);
 					} else VoxClass::Play("EVA_UnableToComply",-1,-1);
@@ -4507,7 +4535,7 @@ static void ActivateProduct(SidebarClass::StripClass* owner,int index,unsigned& 
 #endif
 					busy = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					if (kind == RTTI_BUILDINGTYPE && (!GameExtensions::QueueBuildings() || factory->Has_Completed())) {
+					if (kind == RTTI_BUILDINGTYPE && !GameExtensions::QueueBuildings()) {
 #else
 					if (kind == RTTI_BUILDINGTYPE) {
 #endif

@@ -615,7 +615,7 @@ enum { YR_B_UI_CSF_SPACES=1,YR_B_UI_CHAT,YR_B_UI_TIMER_SECONDS,YR_B_UI_TIMER_BLI
 // -1 preserves native resolution.
 // REPAIR_ON only displays synchronized state (-1 native, 0 off, 1 on).
 // Module input action, parameter 0. Consume only after command submission.
-enum { YR_B_INPUT_REPAIR=0x10001 };
+enum { YR_B_INPUT_REPAIR=0x10001, YR_B_INPUT_STANCE=0x10002, YR_B_INPUT_RELOAD=0x10003 };
 // PLAN_PATHS, CENTER_PAUSE, HIDE_EMPTY are local flags, default off.
 // LOADING_NOTE borrows page for this callback only. position.x/y are
 // panel dimensions. First accepted stage copies a 1..31 byte CSF key,
@@ -1406,7 +1406,10 @@ enum { YR_B_DIRECT=1,YR_B_SPLASH=2,YR_B_SPAWN_SHOT=3,YR_B_SPAWN_POINT=4,
     // CRIT_ANIM damage: 0 impact, 1 affected target, 2 impact damage/25
     // band (full Crit protocol only). CHANCE_ANIM uses impact position.
     // CRIT_CONTEXT must end a BEGIN batch; vx is the captured effective probability.
-    YR_B_CRIT_ANIM=13, YR_B_CHANCE_ANIM=14, YR_B_CRIT_CONTEXT=15 };
+    YR_B_CRIT_ANIM=13, YR_B_CHANCE_ANIM=14, YR_B_CRIT_CONTEXT=15,
+    // Accepted per-target hit only. Resolve parameters from the original
+    // warhead and target, never from extension-supplied pointers.
+    YR_B_FORCE_TRACK=16, YR_B_IVAN_TIMER=17 };
 enum { YR_B_CRIT_SURFACE=0x10000, YR_B_CRIT_WATER=0x20000,
        YR_B_CRIT_STRANGE=0x40000, YR_B_CRIT_INTERCEPTED=0x80000, YR_B_CRIT_SHIELDED=0x100000,
        YR_B_CRIT_BEGIN=0x200000, YR_B_CRIT_FIREPOWER=0x400000,

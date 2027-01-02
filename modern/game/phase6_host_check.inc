@@ -554,6 +554,21 @@ bool OfficialMatrix(HouseClass& owner,CCINIClass& rules,const wchar_t* ph,const 
         view.read(view.context,YR_INI_MAP,"P6_AITEAM","ParaDropAircraft",layer,sizeof(layer)) &&
         !std::strcmp(layer,"P6_MAP"),"A051 distinct AI and map data");
     rules.Put_String("General","DeployPlanning.Anim","P6_GLOBAL");
+    rules.Put_String("General","RallyPointAreaGuard","yes");
+    rules.Put_String("AudioVisual","UseSidebarRadarOffsetFix","yes");
+    rules.Put_String("P6_MATRIX","NoAmmoWeapons","2,1");
+    rules.Put_String("P6_MATRIX","NoAmmoWeapons.IgnoreNeverUse","no");
+    rules.Put_String("P6_MATRIX","CanManualReload","yes");
+    rules.Put_String("P6_MATRIX","SelectedInfo.Button","p6buttons.shp");
+    rules.Put_String("P6_TRACK","ForceTrack","yes");
+    rules.Put_String("P6_TRACK","ForceTrack.Index","7");
+    rules.Put_String("P6_TRACK","ForceTrack.Coord","32,-64,1");
+    rules.Put_String("P6_TRACK","IvanBomb.Detonate","yes");
+    rules.Put_String("P6_TRACK","IvanBomb.Detonate.SameInvokerOnly","no");
+    rules.Put_String("P6_TRACK","IvanBomb.Detonate.PenetratesTransport","yes");
+    rules.Put_String("P6_TRACK","IvanBomb.Detonate.PenetratesGarrison","yes");
+    rules.Put_String("P6_TRACK","IvanBomb.Detonate.AffectsParasite","yes");
+    rules.Put_String("P6_TRACK","IvanBomb.Detonate.AffectTypes","P6_MATRIX,P6_CREW");
     rules.Put_String("P6_MATRIX","DeployPlanning.Anim","P6_BAD");
     rules.Put_String("P6_MATRIX","Squad.LeaderAnim","P6_HEAD");
     rules.Put_String("P6_MATRIX","LaserTargetColor","13");
@@ -1293,6 +1308,21 @@ bool OfficialMatrix(HouseClass& owner,CCINIClass& rules,const wchar_t* ph,const 
                 grinder.Grinding=enabled;
             }
             ConfigureRuleType(view,model);
+            // The provider may be absent, loaded by itself, or loaded in
+            // either order. Check the bound host data in each session.
+            {
+                const auto* config=RuleViews::Type(&model);
+                Verify(RuleViews::AreaRally()==p && RuleViews::RadarOffset(-1,0,16)==(p?13:16) &&
+                    RuleViews::RadarOffset(-1,1,16)==(p?14:16),"D20/D23 rally and native radar defaults are provider scoped");
+                Verify(bool(config && config->manualReload && config->selectedButton=="p6buttons.shp" &&
+                    config->emptySlots.size()==2 && config->emptySlots[0]==2 && config->emptySlots[1]==1 &&
+                    !config->ignoreNeverUse)==p,"D19/D22 list order and unit button survive binding");
+                RuleViews::BindImpact(view,"P6_TRACK");
+                const auto* impact=RuleViews::Impact("P6_TRACK");
+                Verify(bool(impact && impact->forceTrack && impact->track==7 && impact->dx==32 && impact->dy==-64 &&
+                    impact->dz==1 && impact->bomb && !impact->sameInvoker && impact->passengers && impact->garrison &&
+                    impact->parasite && impact->bombTypes.size()==2)==p,"D17/D18 original impact parameters reach host");
+            }
             if (reserveCase && !orphan) {
                 ConfigureRuleType(view,reserveCase->type);
                 reserveCase->run(owner,p);

@@ -2,6 +2,8 @@
 #include "always.h"
 #include "geometry.h"
 #include "extension_ui.h"
+#include "counter_runtime.h"
+#include "mission_display.h"
 #include "heading.h"
 #include "../ui_controls.h"
 #include "tooltip_ui.h"
@@ -81,7 +83,7 @@ const KaleidoscopeHudV1* Companion()
     if (auto* peer = Presentation::Companion(hud)) return peer;
     return Lookup<KaleidoscopeHudV1>("Kaleidoscope.HUD", 1);
 }
-enum class Panel { None, Selected, Special, Lines, Observer, Choices, Upgrade, Widget, Platform, Collection };
+enum class Panel { None, Selected, Special, Lines, Observer, Choices, Upgrade, Widget, Platform, Collection, Loan };
 Panel captured[2]{};
 struct TipAudience {
     YR::Display::BattleCapture::InputStamp input{};
@@ -190,6 +192,7 @@ struct BalanceCanvas {
     YR_BalanceStyleV1 style{};
     DirtyBalance field{},side{};
     BalanceStrip* strip{};
+    bool literal{};
     int origin{};
     void publishSide() const {
         const auto r=side.area;
@@ -230,13 +233,16 @@ struct BalanceCanvas {
             (s.sidebar?YR::Display::Sidebar_To_Screen(dx):dx);
         const int y=box.Y+(s.sidebar?YR::Display::Sidebar_To_Screen(dy):dy);
         Surface& dst=s.sidebar ? static_cast<Surface&>(*canvas.strip->image) : canvas.surface;
-        const Rect area=Intersect(Rect(x,y,168,16),Intersect(box,dst.Get_Rect()));
+        const Rect area=Intersect(Rect(x,y,canvas.literal && !s.sidebar ? 312 : 168,16),Intersect(box,dst.Get_Rect()));
         if (!area.Is_Valid()) return;
         dst.Fill_Rect(area,Choices::Color(0x141814));
         wchar_t text[160]{};
-        _snwprintf_s(text,_countof(text),_TRUNCATE,L"%.120ls %.8g",s.title,amount);
-        const Point2D pt(x-area.X,y-area.Y);
-        Simple_Text_Print_Wide(text,&dst,&area,&pt,Choices::Color(int(s.color&0xffffff)),TBLACK,TPF_8POINT,1);
+        if (canvas.literal) _snwprintf_s(text,_countof(text),_TRUNCATE,L"%.127ls",s.title);
+        else _snwprintf_s(text,_countof(text),_TRUNCATE,L"%.120ls %.8g",s.title,amount);
+        const bool center=canvas.literal && s.sidebar;
+        const Point2D pt(x-area.X+(center?84:0),y-area.Y);
+        Simple_Text_Print_Wide(text,&dst,&area,&pt,Choices::Color(int(s.color&0xffffff)),TBLACK,
+            TextPrintType(TPF_8POINT|(center ? TPF_CENTER : 0)),1);
         if (s.bar && limit>0) {
             const int width=(std::min)(120,box.X+box.Width-x);
             const auto bar=Intersect(area,Rect(x,y+12,width,3));
@@ -250,21 +256,73 @@ struct BalanceCanvas {
         (s.sidebar?canvas.side:canvas.field).include(area);
     }
 };
+struct LoanTabs {
+    Rect area{};
+    int page{},pages{};
+    bool both{},mission{};
+    bool hit(int x,int y,int delta) {
+        if ((!both && pages<2) || x<area.X || y<area.Y || x>=area.X+area.Width || y>=area.Y+area.Height) return false;
+        if (both && y<area.Y+16) {
+            if (delta) mission=x>=area.X+156;
+            return true;
+        }
+        if (mission || pages<2) return false;
+        if (delta) page=(page+pages+delta)%pages;
+        return true;
+    }
+} loanTabs;
 void DrawBalances() {
-    if (!Counters::Active(YR_CT_BALANCE) || PlayerPtr->IsDefeated) return;
+    loanTabs.pages=0;
+    if (PlayerPtr->IsDefeated) return;
+    YR_LoanPageV1 loans{};
+    const bool finance=Counters::LoanPage(loanTabs.page,TacticalRect.Height/16-1,loans);
+    const bool balances=Counters::Active(YR_CT_BALANCE);
+    if (!finance && !balances) return;
     auto* surface=HudSurface();
     if (!surface) return;
     BalanceCanvas canvas{*surface};
     YR_BalanceViewV1 view{{sizeof(view),&canvas,BalanceCanvas::line},&canvas.style};
-    Counters::Run(YR_CT_BALANCE,PlayerPtr,nullptr,nullptr,nullptr,0,nullptr,nullptr,
+    if (balances) Counters::Run(YR_CT_BALANCE,PlayerPtr,nullptr,nullptr,nullptr,0,nullptr,nullptr,
         -1,-1,nullptr,nullptr,nullptr,nullptr,nullptr,1.,&view.base);
+    if (finance) {
+        canvas.literal=true;
+        auto show=[&](const wchar_t* label,int x,int y,int side,unsigned color) {
+            canvas.style={x,y,side,0,color,label};
+            BalanceCanvas::line(&canvas,nullptr,nullptr,0,0);
+        };
+        if (loans.debt && loans.debt!=INT64_MIN) {
+            wchar_t debt[64]{};
+            swprintf_s(debt,loans.debt>0 ? L"欠款: %lld" : L"逾期: %lld",std::abs(loans.debt));
+            show(debt,loans.dx,loans.dy,2,0xffb450);
+        }
+        if (loans.rows) {
+            YR_MissionPageV1 tasks{};
+            loanTabs.both=Counters::MissionPage(tasks) && tasks.rows;
+            loanTabs.mission&=loanTabs.both;
+            const bool mission=loanTabs.mission;
+            const int lines=(mission ? tasks.rows : loans.rows)+int(loanTabs.both);
+            const int x=std::clamp(mission ? tasks.x : loans.x,0,(std::max)(0,HudWidth()-312));
+            const int y=std::clamp(mission ? tasks.y : loans.y,0,(std::max)(0,TacticalRect.Height-lines*16));
+            if (loanTabs.both) show(mission ? L"     财务                        [任务]" : L"    [财务]                        任务",x,y,0,0xffdd80);
+            for (int i=0;i<lines-int(loanTabs.both);++i) {
+                loans.text[i][127]=0;tasks.text[i][95]=0;
+                show(mission ? reinterpret_cast<const wchar_t*>(tasks.text[i]) : loans.text[i],
+                    x,y+(i+int(loanTabs.both))*16,0,mission ? 0xffffff : loans.colors[i]);
+            }
+            loanTabs.area=Rect(TacticalRect.X+x,TacticalRect.Y+y,312,lines*16);
+            loanTabs.pages=loans.pages;
+            loanTabs.page%=loans.pages;
+        }
+    }
     canvas.field.publish(BattleLayer::BalanceSlot);
     canvas.publishSide();
 }
 }
 #include "controls_hud.inc"
+bool SharedMissionPanel() {return loanTabs.both;}
 void DrawUI()
 {
+    loanTabs.both=false;
     tipAudience.painted = false;
     YR::Display::battleHud.mask &= ~(balanceMask | (1u<<BattleLayer::ControlSlot) | (1u<<BattleLayer::UniqueSlot) |
         (1u<<BattleLayer::CollectionSlot));
@@ -278,6 +336,7 @@ void DrawUI()
     SelectedDisplay::UniqueDraw(BattleLayer::UniqueSlot);
     SelectedDisplay::Draw();
     // Local production controls and spectator cards share one HUD slot.
+    loanTabs.pages=0;
     const bool observer = ObserverCards::Draw();
     if (!observer) {
         UpgradeCards::Draw();
@@ -303,6 +362,7 @@ void CancelUIInput()
 }
 void ResetUI()
 {
+    loanTabs={};
     if (auto* s=GameModule().Widgets()) s->Clear();
     UpgradeCards::inputs.Reset();
     Choices::inputs.Reset();
@@ -361,7 +421,7 @@ bool UIWheel(int x, int y, bool up)
     if (!event.Current() || PlatformMenu::inputs.Shown()) return true;
     if (Choices::TreeShown()) return Choices::Wheel(up);
     if (Collections::Hit(x,y)) return true;
-    return Battle::Labels::Pointer(x,y,up ? 1 : -1) || !event.Current() ||
+    return loanTabs.hit(x,y,up ? -1 : 1) || Battle::Labels::Pointer(x,y,up ? 1 : -1) || !event.Current() ||
         WidgetInput(x,y,0) || Choices::Wheel(up) || ObserverCards::Wheel(x,y,up) ||
         LineCards::Wheel(x,y,up) || SelectedDisplay::Input(x,y,up ? 5 : 6,false,false) ||
         !event.Current() || SWBar::Hit(x,y);
@@ -383,7 +443,7 @@ bool UIInput(unsigned key, int x, int y, bool* overSWBar)
         if (Collections::Hit(x,y)) return true;
         Battle::Labels::Pointer(x,y,0);
         if (!event.Current() || WidgetInput(x,y,0) || Choices::InputHit(x,y) ||
-            ObserverCards::InputHit(x,y) || UpgradeCards::InputHit(x,y)) return true;
+            ObserverCards::InputHit(x,y) || UpgradeCards::InputHit(x,y) || loanTabs.hit(x,y,0)) return true;
         const bool selected = SelectedDisplay::Input(x,y,0,false,false);
         if (captured[0] != Panel::None || captured[1] != Panel::None || LineCards::Hit(x,y) ||
             selected || !event.Current()) return true;
@@ -410,6 +470,7 @@ bool UIInput(unsigned key, int x, int y, bool* overSWBar)
     else if (Choices::TreeShown() && Choices::Mouse(x,y,i == 0)) owner=Panel::Choices;
     else if (Collections::Press(x,y,i!=0,Keyboard->Down(KN_LSHIFT) || Keyboard->Down(KN_RSHIFT))) owner=Panel::Collection;
     else if (WidgetInput(x,y,i+1)) owner=Panel::Widget;
+    else if (loanTabs.hit(x,y,i ? -1 : 1)) owner=Panel::Loan;
     else if (Choices::Mouse(x,y,i == 0)) owner=Panel::Choices;
     else if (ObserverCards::Mouse(x,y,i == 0)) owner = Panel::Observer;
     else if (LineCards::Mouse(x,y,i == 0)) owner = Panel::Lines;

@@ -476,6 +476,48 @@ int32_t __cdecl FieldHit(uint64_t token,const YR_BFieldHitV1* in,int32_t* result
 }
 // Commit only against this hit's original recipient. An earlier action in
 // the same batch may have captured, removed or replaced either participant.
+// Mix Detonate.cpp. Do not re-enter damage via Detonate while dispatching a hit.
+int AttachedHit(const YR_BEventV1& e,unsigned action) {
+    if (e.kind!=YR_B_BEFORE_HIT && e.kind!=YR_B_HIT_ORDERS) return YR_SIM_BAD_ARGUMENT;
+    auto* t=Live(&e.target);
+    const auto* r=GameExtensions::RuleViews::Impact(e.data.trigger_plan.warhead_name);
+    if (!t || !r || t->DestructionSettled) return YR_SIM_EXPIRED;
+    if (action==YR_B_FORCE_TRACK) {
+        if (!t->Is_Foot()) return YR_SIM_REJECTED;
+        auto* foot=static_cast<FootClass*>(t);
+        if (!foot->Locomotion || !LegacyOrders::ForceStopped(r->forceTrack,foot->Locomotion->Is_Moving()))
+            return YR_SIM_REJECTED;
+        const Coord destination=foot->As_Coord()+Coord(r->dx,r->dy,r->dz);
+        foot->Locomotion->Force_Track(r->track,destination);
+        return YR_SIM_SAMPLED;
+    }
+    if (!r->bomb) return YR_SIM_REJECTED;
+    auto* actor=Live(&e.actor);
+    auto arm=[&](TechnoClass* unit) {
+        auto* b=unit ? unit->AttachedBomb : nullptr;
+        if (!b) return;
+        const bool allowed=r->bombTypes.empty() || (b->Owner && b->Owner->TClass &&
+            std::any_of(r->bombTypes.begin(),r->bombTypes.end(),[&](const auto& name){
+                return !_stricmp(b->Owner->TClass->Name(),name.c_str());
+            }));
+        if (LegacyOrders::BombAllowed(r->sameInvoker,actor && actor==b->Owner,allowed)) b->DetonationFrame=Frame;
+    };
+    arm(t);
+    if (r->passengers) {
+        auto* p=t->Cargo.Attached_Object();
+        for (int n=t->Cargo.How_Many();p && n>0;--n) {
+            arm(p);
+            p=static_cast<FootClass*>(p->Next);
+        }
+    }
+    if (r->garrison && t->Fetch_RTTI()==RTTI_BUILDING) {
+        auto& seats=static_cast<BuildingClass*>(t)->Occupants;
+        for (int j=0;j<seats.Count();++j) arm(seats[j]);
+    }
+    if (r->parasite && t->Is_Foot()) arm(static_cast<FootClass*>(t)->ParasiteEatingMe);
+    return YR_SIM_SAMPLED;
+}
+
 int HitOrder(const YR_BPayloadV1& in,const YR_BEventV1& event,int32_t* result,
     TechnoClass* source,TechnoClass* victim,HouseClass* house) noexcept {
     *result=0;
@@ -1120,7 +1162,9 @@ static bool CommitBatch(const YR_BEventV1& event,const YR_BReplyV1& choice,Blast
         }
         auto& info=receipt.data.ordnance;
         info.ordinal=int(i);
-        if (pending[i].action&YR_B_CRITICAL) {
+        if (trigger && (pending[i].action==YR_B_FORCE_TRACK || pending[i].action==YR_B_IVAN_TIMER)) {
+            info.status=AttachedHit(event,pending[i].action);
+        } else if (pending[i].action&YR_B_CRITICAL) {
             auto row=pending[i];row.action&=~YR_B_CRITICAL;
             if (!trigger || event.kind!=YR_B_BEFORE_HIT ||
                 (row.action!=YR_B_DIRECT && row.action!=YR_B_SPLASH && row.action!=YR_B_FULL_WARHEAD) ||

@@ -819,7 +819,13 @@ static bool FlushExpiry(TechnoClass& victim) {
 }
 int32_t __cdecl effect(void* raw,uint32_t kind,const char* name,int32_t duration) {
     auto& c=*static_cast<Context*>(raw);
-    if (!valid(name) || (c.readonly && !(c.kind==YR_CT_PANEL && duration<0 &&
+    const bool randomUse=kind==YR_CT_RANDOM_USE;
+    if (randomUse) {
+        if ((c.kind!=YR_CT_SUPER && c.kind!=YR_CT_SUPER_CHECK) || duration>0 || duration< -2) return 0;
+        kind=YR_CT_GRANT;
+    }
+    const bool grantProbe=randomUse && duration<0 && c.kind==YR_CT_SUPER_CHECK;
+    if (!valid(name) || (c.readonly && !grantProbe && !(c.kind==YR_CT_PANEL && duration<0 &&
         (kind==YR_CT_BUILD || kind==YR_CT_GRANT || kind==YR_CT_ACTIVATE ||
             (kind>=YR_CT_PERMIT && kind<=YR_CT_DELIVER_UNIT))))) return 0;
     if (kind==YR_CT_EXPIRE_WEAPON) return QueueExpiry(c,name);
@@ -834,7 +840,7 @@ int32_t __cdecl effect(void* raw,uint32_t kind,const char* name,int32_t duration
     const bool missionReward=(kind==YR_CT_PERMIT || kind==YR_CT_PROHIBIT ||
         kind==YR_CT_GRANT || kind==YR_CT_PERMANENT) && (c.kind==YR_CT_KILL || c.kind==YR_CT_LOSS ||
         c.kind==YR_CT_MONEY || c.kind==YR_CT_PRODUCED || c.kind==YR_CT_SUPER);
-    if (!missionReward && c.kind!=YR_CT_TICK && c.kind!=YR_CT_PICK && c.kind!=YR_CT_PANEL) return 0;
+    if (!grantProbe && !missionReward && c.kind!=YR_CT_TICK && c.kind!=YR_CT_PICK && c.kind!=YR_CT_PANEL) return 0;
     if (kind==YR_CT_PERMIT || kind==YR_CT_PROHIBIT) return permission(*owner,name,kind,duration);
     if (kind==YR_CT_DELIVER_UNIT) {
         const auto it=products.find(name);
@@ -887,13 +893,14 @@ int32_t __cdecl effect(void* raw,uint32_t kind,const char* name,int32_t duration
     auto pos=powers.find(name);
     if (pos==powers.end() || unsigned(pos->second)>=unsigned(owner->SuperWeapon.Count())) return 0;
     auto* sw=owner->SuperWeapon[pos->second];
+    if (randomUse && duration==-2) return sw && sw->Class && !_stricmp(sw->Class->Name(),name);
     if (kind==YR_CT_AVAILABLE) return sw && sw->Class && !_stricmp(sw->Class->Name(),name) && AresSW::Available(*sw);
     if (!sw || !sw->Class || sw->Class->PostClick || _stricmp(sw->Class->Name(),name)) return 0;
     // Two-step and drain weapons must use their ordinary manual targeting
     // path. A missing base or suspension is transient for passive delivery.
     if (kind==YR_CT_ACTIVATE && (sw->Class->PreClick || sw->Class->UseChargeDrain ||
         sw->Class->Type==SUPER_CHRONO_SPHERE || sw->Class->Type==SUPER_CHRONO_WARP)) return 0;
-    if (duration>=0 && ((sw->Firing && kind!=YR_CT_GRANT) || sw->Is_Suspended())) return 0;
+    if (!randomUse && duration>=0 && ((sw->Firing && kind!=YR_CT_GRANT) || sw->Is_Suspended())) return 0;
     const int cap=sw->Class->UseChargeDrain ? -1 : sw->Class->SW.Shots;
     if (cap>=0 && sw->ShotsFired>=cap) return 0;
     if (kind==YR_CT_PERMANENT) {
@@ -911,7 +918,7 @@ int32_t __cdecl effect(void* raw,uint32_t kind,const char* name,int32_t duration
     }
     if (duration>=0 && kind==YR_CT_ACTIVATE && (base==CELL_NONE || !Map.In_Radar(base))) return 0;
     const bool present=sw->Is_Present(), ready=sw->Is_Ready();
-    if (kind==YR_CT_GRANT && present && (ready || sw->Firing ||
+    if (kind==YR_CT_GRANT && present && (ready || sw->Firing || (randomUse && sw->Is_Suspended()) ||
         (sw->Class->UseChargeDrain && sw->ChargeDrainState==SuperClass::FIRESTORM_ON))) {
         // Keep a count behind the already ready shot. Restoration is driven
         // by a successful discharge, not a poll of every house/superweapon.
@@ -925,7 +932,7 @@ int32_t __cdecl effect(void* raw,uint32_t kind,const char* name,int32_t duration
                 if (it!=b->entries.end()) queued=it->second.extra;
                 else if (b->entries.size()>=limit) return 0;
             }
-            if (queued==INT_MAX || (cap>=0 && int64_t(sw->ShotsFired)+1+queued>=cap)) return 0;
+            if ((randomUse && queued>=1000000) || queued==INT_MAX || (cap>=0 && int64_t(sw->ShotsFired)+1+queued>=cap)) return 0;
             if (duration<0) return 1;
             if (!b) owner->CounterData=b=new CounterLedger;
             b->entries[key].extra=queued+1;
@@ -2781,6 +2788,55 @@ void DrawBars(const TechnoClass& unit,void* context,YR_CounterPaintV1 paint) {
     e.get=get;
     e.sample=sample;e.read_source=readSource;e.echo_live=echoLive;
     api->bars(&e,unit.Fetch_RTTI()==RTTI_INFANTRY,context,paint);
+}
+static const YR_MissionHudV1* MissionHud() {
+    if (!PlayerPtr || (!RulesActive() && !SyncedRulesActive())) return nullptr;
+    auto* api=Lookup<YR_MissionDisplayV1>(YR_MISSION_DISPLAY_SERVICE,1);
+    return api && api->struct_size>=sizeof(YR_MissionHudV1) ?
+        reinterpret_cast<const YR_MissionHudV1*>(api) : nullptr;
+}
+static auto DisplayEvent(Context& ctx,HouseClass& owner) {
+    ctx.at[YR_CT_HOUSE]=&owner.CounterData;
+    ctx.readonly=true;
+    YR_CounterEventV1 e{};
+    e.struct_size=sizeof(e);
+    e.context=&ctx;e.get=get;e.frame=Frame;
+    return e;
+}
+bool LoanPage(int page,int space,YR_LoanPageV1& out) {
+    auto* api=MissionHud();
+    if (!api || !api->finance || Session.MultiplayerObserver || PlayerPtr->IsDefeated) return false;
+    Context ctx{};
+    auto e=DisplayEvent(ctx,*PlayerPtr);
+    e.amount=PlayerPtr->Available_Money();
+    return api->finance(&e,page,space,&out) && unsigned(out.rows)<=32 && out.pages>0 && out.pages<=8192;
+}
+void Timers(int space,int native,void (*draw)(int,const HouseClass&,int,int,const wchar_t*)) {
+    auto* api=MissionHud();
+    if (!api || !api->layout || !api->times || space<=native) return;
+    const int capacity=api->layout(Frame,space,native,0);
+    if (capacity<1 || capacity>32 || capacity>space-native) return;
+    // Public timers include every task owner. Only existing task books
+    // contribute rows. No object scan or private goal text is involved.
+    struct Row { HouseClass* house; YR_TaskTimeV1 time; };
+    static thread_local std::vector<Row> rows;
+    rows.clear();
+    for (int i=0;i<Houses.Count();++i) {
+        auto* h=Houses[i];
+        if (!h || !h->CounterData || !h->CounterData->entries.contains("$Tasks")) continue;
+        Context ctx{};
+        auto e=DisplayEvent(ctx,*h);
+        YR_TaskTimesV1 times{};
+        if (!api->times(&e,&times) || unsigned(times.count)>64) continue;
+        for (int j=0;j<times.count;++j) rows.push_back({h,times.items[j]});
+    }
+    if (rows.empty()) return;
+    const auto start=unsigned(api->layout(Frame,space,native,int(rows.size())));
+    if (start>=rows.size()) return;
+    for (unsigned i=start;i<rows.size() && i-start<unsigned(capacity);++i) {
+        const auto& t=rows[i].time;
+        draw(native+int(i-start),*rows[i].house,t.id,t.remaining,t.summary);
+    }
 }
 bool MissionPage(YR_MissionPageV1& out) {
     if (!PlayerPtr || !PlayerPtr->CounterData || Session.MultiplayerObserver || (!RulesActive() && !SyncedRulesActive())) return false;

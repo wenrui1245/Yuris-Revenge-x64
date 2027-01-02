@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+class AbstractClass;
+class TechnoClass;
 #include "phobos_rule_views.h"
 #include "game/ecs/pip_view.h"
 #include <climits>
 #include <vector>
+#include <string>
 
 class CCINIClass;
 class TechnoTypeClass;
@@ -71,6 +74,10 @@ void CheckDeployAmmo(UnitClass&);
 void ApplyDeploymentAmmo(UnitClass&,int before,int delta);
 struct TypeView {
     AmmoDeploy ammoDeploy;
+    std::vector<int> emptySlots;
+    bool ignoreNeverUse{true},ignoreRally{},manualReload{};
+    int emptySlot{-1};
+    std::string selectedButton;
     uint32_t blockedLand{};
     bool customLand{},checkPath{},blockBuildings{};
     PH_CombatRulesV1 combat_rules{};
@@ -164,7 +171,15 @@ struct InterceptGuard {
     bool cylindrical{};
 };
 const InterceptGuard* Interceptor(const TechnoTypeClass*);
+bool CombatEnabled();
+int LowWeapon(const TechnoClass&,AbstractClass*);
+bool AreaRally();
+bool IgnoreAirRally(const TechnoTypeClass*);
+int RadarOffset(int side,int style,int origin);
 struct ImpactView {
+    bool forceTrack{},bomb{},sameInvoker{true},passengers{},garrison{},parasite{};
+    int track{},dx{},dy{},dz{};
+    std::vector<std::string> bombTypes;
     double above{},below=1.;
     int electric=1;
     int reverse{}; // PH_RESEARCH_*

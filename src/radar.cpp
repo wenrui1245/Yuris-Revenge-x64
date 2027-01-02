@@ -72,6 +72,7 @@
 #include "game/gpu_radar_overlays.h"
 #include "game/ares_ui.h"
 #include "game/extensions/battle_orders.h"
+#include "game/extensions/rule_views.h"
 #include "scenario.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -345,6 +346,7 @@ void RadarClass::Init_For_House(void)
 	}
 	OptionsButtonRect.Y = BriefingButtonRect.Y;
 #if defined(YR_X64_DX11)
+	RadHeight=GameExtensions::RuleViews::RadarOffset(Scen->PlayerSideIndex,side,RadHeight);
 	RadHeight=GameExtensions::Battle::RadarOrigin(Scen->PlayerSideIndex,side,RadHeight,SidebarWidth);
 	if (RadarRect.Width>0 && RadarRect.Height>0) {
 		const int origin=RadHeight+(RadarRect.Width<140 ? (140-RadarRect.Width)/2 : 0);

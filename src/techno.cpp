@@ -16,6 +16,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/factory_defense.h"
 #include "game/extensions/rule_views.h"
+#include "game/extensions/legacy_orders.h"
 #include "game/extensions/pip_spacing.h"
 #include "game/extensions/building_presentation.h"
 #include "game/extensions/construction_cover.h"
@@ -808,6 +809,33 @@ static bool Naval_Weapon_Cell(const CellClass& cell)
 }
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+int GameExtensions::RuleViews::LowWeapon(const TechnoClass& unit,AbstractClass* target) {
+    const auto* ammoType=unit.TClass;
+    const int ammo=unit.Ammo;
+    if (!ammoType || ammo<0) return -1;
+	if (ammoType->MaxAmmo>=0 && ammo<=ammoType->NoAmmoAmount) {
+		const auto* view=GameExtensions::RuleViews::Type(ammoType);
+		if (view && (!view->emptySlots.empty() || view->emptySlot>=0)) {
+			const int slot=LegacyOrders::LowSlot(ammoType->MaxAmmo,ammo,ammoType->NoAmmoAmount,view->emptySlots,
+				view->ignoreNeverUse,view->emptySlot,[&](int i) {
+					if (unsigned(i)>=TechnoTypeClass::MAX_WEAPONS || !unit.Is_Valid_Weapon_Index(i)) return false;
+					const auto* w=YR::ECS::WeaponAt(unit,i);
+					if (!w) return false;
+					if (target && target->Is_Techno()) {
+						const auto& t=*static_cast<const TechnoClass*>(target);
+						if (GameExtensions::Sea::Unified(t) && GameExtensions::Sea::Submerged(t))
+							return GameExtensions::Sea::Allows(w,ammoType->NavalTargeting);
+					}
+					return true;
+				});
+			if (slot>=0) return slot;
+		}
+	}
+    return -1;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006F3330
 int TechnoClass::What_Weapon_Should_I_Use(AbstractClass * target) const
 {
@@ -816,6 +844,7 @@ int TechnoClass::What_Weapon_Should_I_Use(AbstractClass * target) const
 		const int slot=GameExtensions::Units::PayloadSlot(*this);
 		if (slot>=0) return slot;
 	}
+    if (const int low=GameExtensions::RuleViews::LowWeapon(*this,target);low>=0) return low;
     if (target && !target->Is_Techno() && GameExtensions::Battle::Enabled(YR_B_WEAPON_POINT)) {
         const int slot=GameExtensions::Battle::PointWeapon(*this,*target);
         if (slot>=0) return slot;
@@ -855,8 +884,8 @@ int TechnoClass::What_Weapon_Should_I_Use(AbstractClass * target) const
 			}
 		}
 	}
-	const int lowAmmo = ammoType->LowAmmoSlot(Ammo);
-	if (lowAmmo >= 0 && YR::ECS::WeaponAt(*this, lowAmmo)) return lowAmmo;
+    const int lowAmmo = ammoType->LowAmmoSlot(Ammo);
+    if (lowAmmo>=0 && !GameExtensions::RuleViews::CombatEnabled() && YR::ECS::WeaponAt(*this,lowAmmo)) return lowAmmo;
 	bool inwater;
 	if (ammoType->HasMultipleTurrets() && !ammoType->IsGattling) {
 #else

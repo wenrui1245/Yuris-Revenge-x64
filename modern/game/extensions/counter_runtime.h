@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 struct YR_MissionPageV1;
+struct YR_LoanPageV1;
+class HouseClass;
+namespace GameExtensions::Counters {
+    bool LoanPage(int page,int space,YR_LoanPageV1&);
+    void Timers(int space,int native,void (*draw)(int,const HouseClass&,int,int,const wchar_t*));
+}
 namespace GameExtensions::Counters { bool MissionPage(YR_MissionPageV1&); }
 #include "counter_policy.h"
 #include "rtti.hh"

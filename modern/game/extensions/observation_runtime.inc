@@ -649,7 +649,8 @@ static bool Attach(TechnoClass& unit,const Def& r,int source,int duration,int ad
 {
     if (UnifiedEffect(r.name))
         return source && PAE::Grant(unit,r,source,duration,adjust,nullptr,nullptr,instigator,publishPassenger);
-    if (!duration) duration=r.duration;
+    if (source==-1 && r.mount && !strncmp(r.name,"$W",2)) duration=-1;
+    else if (!duration) duration=r.duration;
     if (!duration && !adjust) return false;
     // A rejected first grant cannot leave a book or an empty serialized slot.
     // Use the insertion hint to avoid a second search for a new effect.

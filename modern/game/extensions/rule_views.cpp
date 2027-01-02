@@ -62,6 +62,8 @@ extern CCINIClass ArtINI;
 #include <cstddef>
 #include <charconv>
 #include <cstring>
+#include "legacy_display.h"
+#include <cstdio>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -90,6 +92,21 @@ const T* RuleTail(const char* id,uint32_t version,uint32_t need) {
 struct Layers {
     const CCINIClass* map;
     const char* section;
+    std::string text(const char* key) const {
+        char buf[4096]{};
+        for (auto* layer:{map,static_cast<const CCINIClass*>(RuleINI)}) {
+            if (layer && layer->Is_Present(section,key)) {
+                layer->Get_String(section,key,"",buf,sizeof(buf));
+                return buf;
+            }
+        }
+        return {};
+    }
+    template<class F> void list(const char* key,F append) const {
+        auto value=text(key);
+        char* next=nullptr;
+        for (auto* id=strtok_s(value.data(),", \t",&next);id;id=strtok_s(nullptr,", \t",&next)) append(id);
+    }
     bool flag(const char* key,bool fallback) const {
         const bool base=RuleINI ? RuleINI->Get_Bool(section,key,fallback) : fallback;
         return map ? map->Get_Bool(section,key,base) : base;
@@ -175,7 +192,8 @@ struct Session {
     std::unordered_map<std::string,bool> alphaParticles,alphaWarheads;
     bool alphaDefault{},hideAlphaFlash{};
     int alphaDetail{},briefingTheme=-1;
-    std::vector<int> briefingSideThemes;
+    std::vector<int> briefingSideThemes,radarOffset;
+    bool areaRally{},radarFix{};
     std::unordered_map<std::string,AttachmentView> attachments;
     std::unordered_map<std::string,DefenseView> shields;
     TriggerView trigger{};
@@ -404,9 +422,13 @@ void Begin(const YR_SidebarConfigV2& cfg,YR_ListEntriesV1 list) {
     }
     session.briefingTheme=general.map ? int(general.map->Get_ThemeType("Basic","BriefingTheme",THEME_NONE)) : -1;
     // One configuration pass, bounded by side types; no live-frame scan.
+    session.areaRally=session.combat_rules && general.flag("RallyPointAreaGuard",false);
+    session.radarFix=session.combat_rules && art.flag("UseSidebarRadarOffsetFix",true);
+    session.radarOffset.resize(Sides.Count(),INT_MIN);
     session.briefingSideThemes.resize(Sides.Count(),-1);
     for (int i=0;i<Sides.Count();++i) if (Sides[i]) {
         const char* name=Sides[i]->Name();
+        session.radarOffset[i]=Layers{general.map,name}.integer("Sidebar.RadarOffsetFix",INT_MIN);
         auto theme=RuleINI ? RuleINI->Get_ThemeType(name,"BriefingTheme",THEME_NONE) : THEME_NONE;
         if (general.map) theme=general.map->Get_ThemeType(name,"BriefingTheme",theme);
         session.briefingSideThemes[i]=int(theme);
@@ -490,6 +512,19 @@ void BindType(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& type) {
     bool any=false;
     const Layers local{ConfigView::Map(cfg.context),name};
     const auto kind=type.Fetch_RTTI();
+    if (session.combat_rules) {
+        local.list("NoAmmoWeapons",[&](const char* s) {
+            char* end{};
+            long slot=strtol(s,&end,10);
+            if (end!=s && !*end && slot>=0 && slot<TechnoTypeClass::MAX_WEAPONS) out.emptySlots.push_back(int(slot));
+        });
+        out.emptySlot=local.integer("NoAmmoWeapon",-1);
+        out.ignoreNeverUse=local.flag("NoAmmoWeapons.IgnoreNeverUse",true);
+        out.ignoreRally=kind==RTTI_AIRCRAFTTYPE && local.flag("IgnoreRallyPoint",false);
+        out.manualReload=local.flag("CanManualReload",false);
+        out.selectedButton=local.text("SelectedInfo.Button");
+        any=!out.emptySlots.empty() || out.emptySlot>=0 || out.ignoreRally || out.manualReload || !out.selectedButton.empty();
+    }
     BindMemberStyle(local,type);
     // Only interceptor types take a slot. The existing service selects the
     // weapon for actual fire, using the same zero-based index.
@@ -536,7 +571,7 @@ void BindType(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& type) {
         out.voice_exit_aggressive=int(ini->Get_VocType(name,"VoiceExitAggressiveStance",VocType(out.voice_exit_aggressive)));
     };
     bindPresentation(RuleINI);bindPresentation(local.map);
-    any=out.cameo_required_houses!=~0u || out.voice_enter_aggressive>=0 || out.voice_exit_aggressive>=0;
+    any=any || out.cameo_required_houses!=~0u || out.voice_enter_aggressive>=0 || out.voice_exit_aggressive>=0;
     if (session.policy) {
         const auto src=Source(local.map);
         if (kind==RTTI_BUILDINGTYPE) BindFactory(src,static_cast<const BuildingTypeClass&>(type));
@@ -925,6 +960,14 @@ void BindType(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& type) {
 std::uint64_t EnhancerPreviewRevision() {
     return session.enhancerPreview && Active() ? session.enhancerPreview : 0;
 }
+bool CombatEnabled() {return session.combat_rules && Active();}
+bool AreaRally() {return session.areaRally && Active();}
+bool IgnoreAirRally(const TechnoTypeClass* t) {const auto* v=Type(t);return v && v->ignoreRally;}
+int RadarOffset(int side,int style,int origin) {
+    if (!Active() || !session.radarFix) return origin;
+    const int x=unsigned(side)<session.radarOffset.size()?session.radarOffset[side]:INT_MIN;
+    return LegacyDisplay::RadarX(origin,true,style==0,x);
+}
 bool AutoAmmoDeploy() { return session.autoAmmoDeploy && Active(); }
 bool ShareRound(const TypeView& carrier,const TypeView& passenger) {
     if ((carrier.plans|passenger.plans)&PH_PLAN_SHARE)
@@ -1101,7 +1144,23 @@ void BindImpact(const YR_SidebarConfigV2& cfg,const char* name) {
         else if (session.impact_rules && Layers{ConfigView::Map(cfg.context),name}.flag("ReverseEngineer",false))
             out.reverse=PH_RESEARCH_ATTACKER_OR_HOUSE;
     }
-    if (damage || impact || out.reverse || out.electric!=1 || out.above!=0. || out.below!=1.)
+    if (session.impact_rules) {
+        out.forceTrack=local.flag("ForceTrack",false);
+        if (out.forceTrack) {
+            out.track=local.integer("ForceTrack.Index",0);
+            auto coords=local.text("ForceTrack.Coord");
+            if (sscanf_s(coords.c_str(),"%d ,%d ,%d",&out.dx,&out.dy,&out.dz)!=3) out.dx=out.dy=out.dz=0;
+        }
+        out.bomb=local.flag("IvanBomb.Detonate",false);
+        if (out.bomb) {
+            out.sameInvoker=local.flag("IvanBomb.Detonate.SameInvokerOnly",true);
+            out.passengers=local.flag("IvanBomb.Detonate.PenetratesTransport",false);
+            out.garrison=local.flag("IvanBomb.Detonate.PenetratesGarrison",false);
+            out.parasite=local.flag("IvanBomb.Detonate.AffectsParasite",false);
+            local.list("IvanBomb.Detonate.AffectTypes",[&](const char* id){out.bombTypes.emplace_back(id);});
+        }
+    }
+    if (out.forceTrack || out.bomb || damage || impact || out.reverse || out.electric!=1 || out.above!=0. || out.below!=1.)
         session.impacts.insert_or_assign(name,out);
     else session.impacts.erase(name);
 }

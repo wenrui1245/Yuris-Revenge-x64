@@ -6,6 +6,9 @@
 #define INCLUDE_COM
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/counter_runtime.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/achievement_combat.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -255,6 +258,9 @@ bool SuperClass::SetOnHold(bool on)
 			Control.Stop();
 		}
 		IsSuspended = on;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        if (!on && !IsReady && !Firing) GameExtensions::Counters::RestoreQueuedUse(*this);
+#endif
 		return(true);
 	}
 	return(false);

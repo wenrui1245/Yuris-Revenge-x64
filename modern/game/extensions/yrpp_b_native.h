@@ -208,6 +208,7 @@ bool CriticalImpactArt(const Directional::Shot&,YR_BPointV1,const TechnoClass*,c
 void CombatTrigger(int kind,const TechnoClass*,const AbstractClass*,const WeaponTypeClass*,
     const WarheadTypeClass*,int damage,bool forced=false,const HouseClass* owner=nullptr) noexcept;
 bool Provokes(int,const ObjectClass&,const AbstractClass*,const WarheadTypeClass*) noexcept;
+int AggressiveButton(const TechnoClass&) noexcept;
 bool AggressiveStance(const TechnoClass&) noexcept;
 int BriefingMusic() noexcept;
 int AutoStructure(const TechnoClass&,const TechnoClass&,const WeaponTypeClass*) noexcept;

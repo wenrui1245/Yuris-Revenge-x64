@@ -34,6 +34,7 @@
 #include "attach_shp.h"
 #include "economic_visual_api.h"
 #include "rule_views.h"
+#include "legacy_orders.h"
 #include "shield_break.h"
 #include "target_effects.h"
 #include "ordered_layers.h"

@@ -28,6 +28,7 @@
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/rule_views.h"
+#include "game/extensions/legacy_orders.h"
 #include "game/extensions/construction_cover.h"
 #include "game/production_admission.h"
 #endif
@@ -3446,6 +3447,10 @@ void UnitClass::Per_Cell_Process(PCPType why)
 							} else {
 								AbstractClass * target = ArchiveTarget;
 								if (target != NULL && target != NavCom) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                                    if (LegacyOrders::AreaOrder(GameExtensions::RuleViews::AreaRally(),House->Is_Human_Player(),Class->Harvester))
+                                        QueueMission(MISSION_GUARD_AREA,true);
+#endif
 									Assign_Destination(target, true);
 								} else {
 									AbortMotion();

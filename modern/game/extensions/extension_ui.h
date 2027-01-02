@@ -21,6 +21,7 @@ int HudHeight();
 bool SeparateHud();
 void PublishHud(int x, int y, int width, int height, unsigned slot);
 void DrawUI();
+bool SharedMissionPanel();
 bool CheckControlSkin(const YR_ControlSkinV1&);
 bool UIShortcut(unsigned key);
 bool UIInteractive();

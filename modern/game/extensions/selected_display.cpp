@@ -6,6 +6,9 @@
 #include "tooltip_hit.h"
 #include "game/hud_input.h"
 #include "rule_views.h"
+#include "legacy_display.h"
+#include "yrpp_a.h"
+#include "yrpp_b_native.h"
 #include "yrpp_b2_details.inc"
 #include "techno_ref.h"
 #include "infantry.h"
@@ -122,7 +125,17 @@ std::unique_ptr<BSurface> Picture(const char* name, int minWidth, int maxWidth, 
     return owned;
 }
 
+Art ButtonArt(std::string name) {
+    Art button;
+    if (!name.empty()) {
+        if (name.find('.')==std::string::npos) name+=".shp";
+        button.Load(name.c_str(),7,30,30);
+    }
+    return button;
+}
 struct TypeView {
+    Art controls;
+    bool overrideButtons{};
     PhobosSelectedDetails config{};
     Surface* icon{};
 };
@@ -144,7 +157,7 @@ struct GroupEqual {
 };
 
 struct SkinArt {
-    Art bottom, toggle, main, buff;
+    Art bottom, toggle, main, buff, controls;
     std::unique_ptr<BSurface> panel, emblem;
     ConvertClass* palette{};
 };
@@ -155,6 +168,7 @@ struct State : SkinArt {
     int skin = -1, selection = -1, owner = -1;
     bool dirty = true;
     int hovered{}, pressed{}, button{}, offset{};
+    int controlsId{};
     SkinArt previous;
     int previousSkin = -1, edge = -1;
     Art protocol;
@@ -181,7 +195,7 @@ struct InputView {
     PhobosSelectedLayout layout{};
     PhobosSelectedOptions options{};
     uint64_t generation{}, services{}, config{}, selection{};
-    int owner=-1, skin=-1, offset{};
+    int owner=-1, skin=-1, offset{}, controlsId{};
 };
 YR::Display::HudInputs<InputView> inputs;
 uint64_t selectionRevision=1;
@@ -189,14 +203,14 @@ InputView pressedView;
 
 bool SameInput(const InputView& a,const InputView& b) noexcept {
     return a.generation==b.generation && a.services==b.services && a.config==b.config &&
-        a.selection==b.selection && a.owner==b.owner && a.skin==b.skin && a.offset==b.offset &&
+        a.selection==b.selection && a.controlsId==b.controlsId && a.owner==b.owner && a.skin==b.skin && a.offset==b.offset &&
         !std::memcmp(&a.view,&b.view,sizeof(a.view)) &&
         !std::memcmp(&a.layout,&b.layout,sizeof(a.layout)) &&
         !std::memcmp(&a.options,&b.options,sizeof(a.options));
 }
 InputView CurrentInput() noexcept {
     return {ui.view,ui.layout,ui.options,ui.generation,ui.revision,ui.configRevision,
-        selectionRevision,PlayerPtr ? PlayerPtr->ID : -1,ui.skin,ui.offset};
+        selectionRevision,PlayerPtr ? PlayerPtr->ID : -1,ui.skin,ui.offset,ui.controlsId};
 }
 bool AcceptInput(const InputView& shown) noexcept {
     return PlayerPtr && shown.generation==YR::Common::Scenario().generation &&
@@ -229,6 +243,10 @@ const TypeView& Details(const PhobosSelectedV1& api, const TechnoTypeClass& type
     auto& view = it->second;
     if (fresh) {
         const auto cfg = ConfigView(nullptr,"");
+        if (const auto* rules=RuleViews::Type(&type);rules && !rules->selectedButton.empty()) {
+            view.overrideButtons=true;
+            view.controls=ButtonArt(rules->selectedButton);
+        }
         auto& config = view.config;
         if (hasDetails) api.details(&cfg,type.Name(),type.Graphic_Name(),&config);
         else {
@@ -271,6 +289,17 @@ void Load(const PhobosSelectedV1& api, int skin, uint64_t generation)
     ui.main.Load(target.main,1,253,79);
     if (!ui.main.image) ui.main.Load(base.main,1,253,79);
     ui.protocol.Load(base.protocol,3,80,21);
+    auto buttons=[&](const char* side) {
+        std::string file;
+        for (const auto layer:{YR_INI_RULES,YR_INI_MAP}) {
+            char token[128]{};
+            const auto n=cfg.read(cfg.context,layer,side,"SelectedInfo.Button",token,sizeof(token));
+            if (n>0 && n<int(sizeof(token))-1 && !token[n] && !std::memchr(token,0,n)) file=token;
+        }
+        if (!file.empty()) ui.controls=ButtonArt(file);
+    };
+    buttons(Sides[home]->Name());
+    if (skin!=home && skin>=0 && skin<Sides.Count() && Sides[skin]) buttons(Sides[skin]->Name());
     const auto buff=[&](const char* side) {
         char file[128]{};
         for (const auto layer:{YR_INI_RULES,YR_INI_MAP}) {
@@ -986,9 +1015,28 @@ void Draw()
     const bool skinAvailable = ui.options.enabled && ui.panel && ui.panel->Get_Width() == l.extra+253;
     const int top = l.bottom-l.height;
     if (SeparateHud()) dst->Fill_Rect(Rect(0,top,l.width,l.height),0xf81f);
+    ui.controlsId=0;
     if (l.panel) Single(*dst,*api,top,skinAvailable);
     else if (l.multi) Multi(*dst,*api);
     Footer(*dst,skinAvailable,points,progress);
+    if (l.panel && ui.controls.image && ui.palette && ui.items.size()==1 && CurrentObject.Count()==1) {
+        auto* t=At(ui.items.front().index);
+        auto* type=t ? Shown(*t) : nullptr;
+        if (type) {
+            const auto& data=Details(*api,*type);
+            const auto& art=data.overrideButtons ? data.controls : ui.controls;
+            if (art.image) {
+                ui.controlsId=t->Fetch_ID();
+                const auto* r=RuleViews::Type(type);
+                const int x=197+l.extra;
+                art.Paint(*dst,ui.palette,0,x,l.bottom-79);
+                art.Paint(*dst,ui.palette,Battle::AggressiveButton(*t),x,l.bottom-79);
+                art.Paint(*dst,ui.palette,0,x,l.bottom-50);
+                art.Paint(*dst,ui.palette,LegacyDisplay::ButtonFrame(r && r->manualReload,
+                    t->Strength>0 && !t->Berzerk,t->Ammo,type->MaxAmmo),x,l.bottom-50);
+            }
+        }
+    }
     PublishHud(0,top,l.width,l.height,6);
     inputs.Begin() = CurrentInput();
     ui.painted = true;
@@ -1040,6 +1088,22 @@ bool Input(int x, int y, int action, bool shift, bool)
     // the result to the arguments before crossing the extension boundary.
     const Tips::SelectedTip tip(x,y,shown.view,l);
     const auto revision = shown.services;
+    // Both gadgets are 30x30. Preserve the shown target across a press.
+    if (shown.controlsId && x>=197+l.extra && x<227+l.extra && y>=l.bottom-79 && y<l.bottom-20) {
+        if (!AcceptInput(shown) || ui.items.size()!=1 || CurrentObject.Count()!=1) {CancelInput();return true;}
+        auto* t=At(ui.items.front().index);
+        if (action==2 || action==4) CancelInput();
+        if (action!=1 || !t || shown.controlsId!=t->Fetch_ID() || t->House!=PlayerPtr ||
+            t->Strength<=0 || t->Berzerk || Session.MultiplayerObserver) return true;
+        if (y<l.bottom-50) {
+            if (Battle::AggressiveButton(*t)>1) Modules::Input(YR_B_INPUT_STANCE,0);
+        } else {
+            const auto* r=RuleViews::Type(t->TClass);
+            if (r && r->manualReload && t->Ammo>0 && t->Ammo!=t->TClass->MaxAmmo)
+                Modules::Input(YR_B_INPUT_RELOAD,0);
+        }
+        return true;
+    }
     const int hit = api->hit(&tip.view,&tip.layout,x,y);
     const auto* after=inputs.Shown();
     if (revision != ServiceRevision() || !after || !SameInput(shown,*after) ||

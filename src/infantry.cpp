@@ -4876,7 +4876,7 @@ deploy_weapon:
 			return(Class->DeployFireWeapon);
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		const int lowAmmo = Class->LowAmmoSlot(Ammo);
+		const int lowAmmo = GameExtensions::RuleViews::CombatEnabled() ? GameExtensions::RuleViews::LowWeapon(*this,target) : Class->LowAmmoSlot(Ammo);
 		if (lowAmmo >= 0 && Get_Class_Weapon_Data(lowAmmo)->Weapon) return lowAmmo;
 #endif
 		if (InOpenToppedTransport && Techno_Type_Class()->OpenTransportWeapon != -1) {

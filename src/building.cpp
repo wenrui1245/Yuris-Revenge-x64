@@ -50,6 +50,7 @@
 #include "game/extensions/flight_path.h"
 #include "game/extensions/power_enhancer.h"
 #include "game/extensions/rule_views.h"
+#include "game/extensions/legacy_orders.h"
 #include "game/extensions/building_presentation.h"
 #include "game/production_animation.h"
 #include "game/extensions/construction_cover.h"
@@ -5205,6 +5206,16 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 	if (!base) return(0);
 
 	bool vehicleExit = Class->IsWeaponsFactory;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    const bool humanExit=House->Is_Human_Player() && base->House && base->House->Is_Human_Player();
+    const bool miner=base->Fetch_RTTI()==RTTI_UNIT && static_cast<UnitClass*>(base)->Class->Harvester;
+    const bool areaExit=ArchiveTarget && LegacyOrders::AreaOrder(GameExtensions::RuleViews::AreaRally(),humanExit,miner);
+    const int airOrder=base->Fetch_RTTI()==RTTI_AIRCRAFT && base->House
+        ? LegacyOrders::AirOrder(base->House->Is_Human_Player(),GameExtensions::RuleViews::IgnoreAirRally(base->Techno_Type_Class()),
+            GameExtensions::RuleViews::AreaRally()) : 0;
+#else
+    constexpr int airOrder=0;
+#endif
 	bool infantryExit = Class->ToBuild == RTTI_INFANTRYTYPE || Class->IsHospital || Class->IsArmory || Class->Cloning;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Return the existing retry code before changing the product or the AI's
@@ -5291,7 +5302,8 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 
 				ScenarioInit++;
 				if (air->Unlimbo(Coord(cell, 0), DIR_N)) {
-					if (ArchiveTarget != NULL) {
+					if (ArchiveTarget != NULL && airOrder>=0) {
+                    if (airOrder>0) air->Assign_Archive_Target(ArchiveTarget);
 						air->Assign_Destination(ArchiveTarget);
 					} else {
 						Cell nearby = air->Nearby_Location(this);
@@ -5301,7 +5313,7 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 							air->Assign_Destination(NULL);
 						}
 					}
-					air->Set_Mission(MISSION_MOVE);
+					air->Set_Mission(ArchiveTarget && airOrder>0 ? MISSION_GUARD_AREA : MISSION_MOVE);
 					ScenarioInit--;
 					return(2);
 				}
@@ -5325,9 +5337,14 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 						air->Set_Coord(Docking_Coord(air));
 						air->DockNowHeadingTo = this;
 
-						if (ArchiveTarget != NULL && !air->Class->IsAirportBound) {
+						if (ArchiveTarget != NULL && airOrder>=0 && (!air->Class->IsAirportBound
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                    || (GameExtensions::RuleViews::CombatEnabled() && air->House->Is_Human_Player())
+#endif
+                    )) {
 							air->Assign_Destination(ArchiveTarget);
-							air->QueueMission(MISSION_MOVE, false);
+							if (airOrder>0) air->Assign_Archive_Target(ArchiveTarget);
+                    air->QueueMission(airOrder>0 ? MISSION_GUARD_AREA : MISSION_MOVE, airOrder>0);
 						}
 						ScenarioInit--;
 						return(2);
@@ -5410,7 +5427,14 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 
 						if (ArchiveTarget != NULL) {
 							base->Assign_Destination(ArchiveTarget);
-							base->QueueMission(MISSION_MOVE, false);
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                        if (areaExit) {
+                            base->Assign_Archive_Target(ArchiveTarget);
+                            base->QueueMission(MISSION_GUARD_AREA,true);
+                        } else
+#endif
+                        base->QueueMission(MISSION_MOVE, false);
 						}
 						base->Mark(MARK_UP);
 						base->Set_Coord(Map[cell].Cell_Coord());
@@ -5591,7 +5615,11 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 						// rally point for FootClass to resume after reaching the exit.
 						const bool walkOut = (base->Fetch_RTTI() == RTTI_INFANTRY || foot->NavCom != NULL) &&
 							!base->Techno_Type_Class()->JumpJet && !base->Techno_Type_Class()->Teleporter;
-						if (Class->IsArmory || Class->IsHospital || walkOut) {
+						if (areaExit && !jet && !Class->IsArmory && !Class->IsHospital) {
+                        base->Assign_Archive_Target(ArchiveTarget);
+                        base->Assign_Destination(ArchiveTarget,true);
+                        base->QueueMission(MISSION_GUARD_AREA,true);
+                    } else if (Class->IsArmory || Class->IsHospital || walkOut) {
 #else
 						if (foot->NavCom != NULL && !base->Techno_Type_Class()->JumpJet && !base->Techno_Type_Class()->Teleporter) {
 #endif
@@ -5623,14 +5651,14 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 							auto* destination=base->Fetch_Archive_Target();
 							if (!destination) destination=&Map[cell];
 							const bool human=House->Is_Human_Player();
-							if (human) base->Assign_Archive_Target(nullptr);
+							if (human && !areaExit) base->Assign_Archive_Target(nullptr);
 							if (destination->Center_Coord().As_Cell()!=foot->Get_Cell()) {
-								if (human) base->QueueMission(MISSION_MOVE,false);
+								if (human) base->QueueMission(areaExit ? MISSION_GUARD_AREA : MISSION_MOVE,areaExit);
 								base->Assign_Destination(destination,true);
 							} else {
 								// Infantry ignores a destination in its own cell. Start the
 								// normal climb explicitly, including BalloonHover on arrival.
-								if (human) base->QueueMission(MISSION_GUARD,false);
+								if (human) base->QueueMission(areaExit ? MISSION_GUARD_AREA : MISSION_GUARD,areaExit);
 								jet->Take_Off_Here();
 							}
 						} else
@@ -5691,10 +5719,17 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 					if (base->Unlimbo(exitcoord, dir)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						if (Class->ToBuild==RTTI_INFANTRYTYPE) PlayFactoryExit(*this,base,true);
+                    if (ArchiveTarget && humanExit && GameExtensions::RuleViews::CombatEnabled()) {
+                        if (areaExit) base->Assign_Archive_Target(ArchiveTarget);
+                        base->Assign_Destination(ArchiveTarget,true);
+                        base->QueueMission(miner ? MISSION_HARVEST : areaExit ? MISSION_GUARD_AREA : MISSION_MOVE,true);
+                    } else
 #endif
+                    {
 						base->QueueMission(MISSION_MOVE, false);
 
 						base->Assign_Destination(&Map[cell]);
+                    }
 
 						if (!House->Is_Human_Player()) {
 							base->QueueMission(MISSION_GUARD_AREA, false);

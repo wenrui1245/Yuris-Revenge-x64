@@ -65,6 +65,9 @@ int32_t __cdecl ApplyStance(uint64_t token,const YR_TechnoRefV1* ref,int32_t own
     t->Mark(MARK_CHANGE);return YR_SIM_SAMPLED;
 }
 }
+int AggressiveButton(const TechnoClass& t) noexcept {
+    return StanceEligible(t,1) ? ((StanceBits(t)&1) ? 2 : 3) : 1;
+}
 bool AggressiveStance(const TechnoClass& actor) noexcept {
     const TechnoClass* subject=&actor;
     // Only the current ownership chain, never a world scan or cached parent.

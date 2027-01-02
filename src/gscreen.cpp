@@ -1636,9 +1636,10 @@ void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *
 		// primary still holds the previous pixels, whichever source drew them.
 		const bool backdrop = !ScenarioActive && !TacticalActive
 			&& (surface == HiddenSurface || (surface == AlternateSurface && !flip_mouse && rect == &default_rect));
-		// Title_Screen_Restore replaces the last battlefield. Decide before
-		// SpriteCopyScope requests the old destination for an ordinary blit.
-		if (backdrop && !flip_mouse && surface == HiddenSurface && dest_rect == src_rect
+		// Title_Screen_Restore and the exit clear both replace the battlefield.
+		// The latter requests a cursor flip after Hide_Mouse. Only a cursor
+		// actually drawn into the source needs the paired erase below.
+		if (backdrop && !blit_cursor && surface == HiddenSurface && dest_rect == src_rect
 			&& !Session.FUN_0069BBE0()
 			&& YR::Display::Try_Replace_Menu_Backdrop(*VisibleSurface, *surface, dest_rect)) return;
 		FrameCost::Timer setup(FrameCost::BlitSetup, surface == CompositeSurface);

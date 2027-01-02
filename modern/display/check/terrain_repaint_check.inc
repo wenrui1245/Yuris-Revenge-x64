@@ -3,7 +3,7 @@
 // byte and palette banks remain append-only through these small dirty frames.
 const auto checkTerrainRepaint = [&]() -> bool {
     constexpr unsigned Frames = 144; // Two appended draws cross initial + 256.
-    for (const bool gap : {false, true}) {
+    for (const bool pan : {false, true}) for (const bool gap : {false, true}) {
         batch.frameActive = false;
         Clear_Batch();
         published.commands.clear();
@@ -60,7 +60,7 @@ const auto checkTerrainRepaint = [&]() -> bool {
             if (found) break;
         }
         CHECK(found && sample.target.pixels && sample.target.depth && sample.target.alpha);
-        const Rect area = Bounds(sample.command);
+        auto area = Bounds(sample.command);
         const auto baseline = batch.pending.size(), rows = batch.rows.size(), words = batch.bytes.size();
         const auto tables = batch.tables.size();
         const auto originalRows = batch.rows;
@@ -75,6 +75,24 @@ const auto checkTerrainRepaint = [&]() -> bool {
         bool folded{};
         for (unsigned frame = 0; frame != Frames; ++frame) {
             CHECK(!Begin_Terrain_Frame(View, false) && batch.reusingTerrain);
+            if (pan && (frame == 128 || frame == 129)) {
+                // Cross the reclamation threshold during a real exchange of
+                // the two surfaces and both physical Z/A ring origins.
+                const int dx = frame == 128 ? 1 : -1;
+                const Point2D offset(dx, 0);
+                Set_Scene_Pan(dx, 0);
+                const auto src = Intersect(View, View - offset);
+                CHECK(Pan_Terrain_Frame(src + offset, src));
+                DepthBuffer->Pan(-dx, 0, 0xffff);
+                AlphaBuffer->Pan(-dx, 0, 127);
+                auto* previous = CompositeSurface;
+                CompositeSurface = static_cast<DSurface*>(TileSurface);
+                TileSurface = previous;
+                CHECK(batch.terrain.retainedCommands == batch.pending.size() && !batch.pending.empty());
+                sample = batch.pending.back();
+                area += offset;
+                CHECK(Bounds(sample.command) == area && sample.target.surface == TileSurface);
+            } else Set_Scene_Pan(0, 0);
             LogicalSurface = TileSurface;
             // The newest suffix starts with the actual clear capture, followed
             // immediately by an opaque TMP with the original palette/bytes.
@@ -85,6 +103,7 @@ const auto checkTerrainRepaint = [&]() -> bool {
             const auto before = batch.pending.size();
             const auto rowCount = batch.rows.size(), wordCount = batch.bytes.size();
             CHECK(blit());
+            if (pan && frame == 128) CHECK((batch.pending.size() < before) == !gap);
             folded |= batch.pending.size() < before;
             CHECK(batch.rows.size() == rowCount && batch.bytes.size() == wordCount && batch.tables.size() == tables);
             if (gap) CHECK(batch.pending.size() == baseline + 2 * (frame + 1));
@@ -103,6 +122,6 @@ const auto checkTerrainRepaint = [&]() -> bool {
         Pixels replayed;
         CHECK(Read_Composite(replayed) && replayed == expected);
     }
-    std::puts("PASS retained repaint: complete TMP spans reclaim repeated clear/tile commands without repacking; one-pixel gaps retain old commands and color.");
+    std::puts("PASS retained repaint: complete TMP spans reclaim repeated clears at rest and during ring pans; one-pixel gaps retain old commands and color.");
     return true;
 };

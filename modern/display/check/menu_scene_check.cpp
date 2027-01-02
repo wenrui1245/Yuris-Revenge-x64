@@ -246,10 +246,19 @@ bool Check_Exit(ID3D11Device& device, ID3D11DeviceContext& context)
     CHECK(Check_CPU(expected) && published.commands.empty() && published.alpha.empty());
     CHECK(!VisibleSurface->Is_Locked() && !page.Is_Locked());
 
+    // The final page after Hide_Mouse still requests a cursor flip. With no
+    // software cursor to erase, it may discard the old overlay on success.
+    CHECK(Publish_World(device, context, expected));
+    CHECK(page.Fill(0));
+    Update_Visible_Surface(true, HiddenSurface);
+    expected.fill(0);
+    CHECK(Check_CPU(expected) && published.commands.empty() && published.alpha.empty());
+    CHECK(!VisibleSurface->Is_Locked() && !page.Is_Locked());
+
     // A partial overwrite retains the old right edge, including the overlay.
     CHECK(Publish_World(device, context, expected));
     HiddenSurface = &crop;
-    Update_Visible_Surface(false, HiddenSurface);
+    Update_Visible_Surface(true, HiddenSurface);
     for (int y = 0; y < Height; ++y) std::fill_n(expected.data() + y * Width, Width - 1, 0);
     CHECK(Check_CPU(expected) && published.commands.empty());
     HiddenSurface = nullptr;

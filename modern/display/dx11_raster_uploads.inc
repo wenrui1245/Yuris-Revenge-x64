@@ -49,7 +49,7 @@ struct TableInput : TerrainInput {
         static_assert(sizeof(T) == sizeof(unsigned));
         const auto same = snapshot && snapshot == stream.tableSnapshotId && entries == stream.snapshotTables &&
             entries <= values.size();
-        const auto uploaded = TerrainInput::Upload(context, values, stream.id,
+        const auto uploaded = TerrainInput::Upload(context, values, stream.Table_Stream(),
             (std::min)(stream.tables, static_cast<unsigned>(values.size())), same ? entries : 0u);
         Remember(stream);
         return uploaded;
@@ -91,7 +91,7 @@ struct RasterStreams {
                 sizeof(SpriteRasterCommand), stream.commandId)
             && rows.Reserve(device, context, static_cast<UINT>(input.rows.size()), sizeof(SpriteRasterRow), stream.id)
             && bytes.Reserve(device, context, static_cast<UINT>(input.bytes.size()), sizeof(unsigned), stream.id, true)
-            && tables.Reserve(device, context, static_cast<UINT>(input.tables.size()), stream.id);
+            && tables.Reserve(device, context, static_cast<UINT>(input.tables.size()), stream.Table_Stream());
     }
 
     HRESULT Poll(ID3D11DeviceContext& context, [[maybe_unused]] unsigned slot) const noexcept

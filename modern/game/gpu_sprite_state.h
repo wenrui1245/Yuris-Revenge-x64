@@ -22,6 +22,7 @@
 #include "game/gpu_sprite_coverage.h"
 #include "game/gpu_midpoint_ellipse.h"
 #include "game/gpu_terrain_history.h"
+#include "game/gpu_sprite_art.h"
 #include "game/terrain_plan.h"
 #include "game/gpu_scene_layers.h"
 #include "game/ecs/actor_layers.h"
@@ -813,6 +814,7 @@ struct Batch : ProducerCommands {
     VisibleBase visible;
     VisibleBase sidebar;
     TerrainHistory terrain;
+    SpriteArtCache spriteArt;
     TerrainPanEdges<Rect> panEdges;
     std::unique_ptr<TerrainPanRows> panRows;
     TerrainPanCommands panCommands;

@@ -2982,7 +2982,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
             SceneIntersection(area, planes.keepColor).right) return false;
     }
     if (stream.rows > input.rows.size() || stream.words > input.bytes.size() || stream.tables > input.tables.size() ||
-        (stream.id && !planes.color) || stream.commands > input.commands.size() ||
+        (stream.id && !planes.color) || (stream.tableStream && !stream.id) || stream.commands > input.commands.size() ||
         bool(stream.commands) != bool(stream.commandId) || (stream.commandId && !stream.id) ||
         stream.snapshotTables > input.tables.size() || bool(stream.snapshotTables) != bool(stream.tableSnapshotId) ||
         (stream.tableSnapshotId && (!stream.id || stream.snapshotTables <= stream.tables)) ||
@@ -3883,7 +3883,7 @@ struct Dx11SpriteRaster::State {
         const auto capacity = NextCapacity(indexedTables.capacity, entries, UINT_MAX / sizeof(BGRA8));
         if (!fits((std::max)(indexedColor.capacity, pixels), capacity,
                 (std::max)(indexedOriginal.capacity, shadows), (std::max)(indexedWarp.capacity, warpPixels))) discard();
-        if (!indexedTables.Reserve(*device.Get(), context, entries, stream.id) ||
+        if (!indexedTables.Reserve(*device.Get(), context, entries, stream.Table_Stream()) ||
             !EnsurePlane(indexedColor, pixels, sizeof(BGRA8)) ||
             (directional && !EnsurePlane(indexedOriginal, pixels, sizeof(BGRA8))) ||
             (warpPixels && !EnsurePlane(indexedWarp, warpPixels, sizeof(BGRA8)))) {
@@ -3899,7 +3899,7 @@ struct Dx11SpriteRaster::State {
                 [&] { return indexedTables.Upload(context, source, stream); });
             indexedRevision = colors.tables.Revision();
         } else {
-            indexedTables.id = stream.id;
+            indexedTables.id = stream.Table_Stream();
             indexedTables.retained = (std::min)(stream.tables, entries);
             indexedTables.Remember(stream);
         }

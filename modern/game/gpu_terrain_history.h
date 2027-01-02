@@ -21,6 +21,10 @@ struct TerrainHistory {
     std::size_t rows{}, bytes{}, tables{}, lookups{};
     // Limit additional live work independently of the initial viewport size.
     static constexpr std::size_t MaxRows = 1u << 18;
+    // A pan can need clipped descriptors just before Save reclaims the
+    // previous cuts. Bound this editing window separately from retained
+    // storage. Pressure, Pack and Save still require MaxRows to retain it.
+    static constexpr std::size_t MaxPanRows = MaxRows + MaxRows / 16;
     static constexpr std::size_t MaxWords = 1u << 21;
     static constexpr std::size_t MaxTables = 1u << 22;
     static constexpr std::size_t MaxLookups = 512;
@@ -39,7 +43,8 @@ struct TerrainHistory {
     // live suffix. The absolute growth limit is still checked on every save.
     std::size_t nextRepaint{};
     // Exact retained command boundary, including non-TMP draws. Row indices
-    // may be shared across this boundary. Only valid while tile is live.
+    // may be shared across this boundary. While tile is detached, a pan
+    // records the surviving boundary here until a replay or the next save.
     std::size_t retainedCommands{};
     constexpr std::size_t BurstAllowance() const noexcept
     {
@@ -78,12 +83,14 @@ struct TerrainHistory {
         if (recordedTiles > first) recordedTiles = first;
         if (publishedPrefix > first) publishedPrefix = first;
     }
-    std::uint64_t id{};
+    std::uint64_t id{}, tableStream{};
 
     TerrainStreamPrefix Prefix() const
     {
         if (!tile) return {};
-        return {id, unsigned(rows), unsigned(bytes), unsigned(tables)};
+        TerrainStreamPrefix result{id, unsigned(rows), unsigned(bytes), unsigned(tables)};
+        result.tableStream = tableStream;
+        return result;
     }
 
     template<class Pending>
@@ -131,13 +138,24 @@ struct TerrainHistory {
             (stream.lookups.size() > MaxLookups ? Lookups : 0u);
     }
 
-    void New_Stream()
+    void New_Stream(bool keepTables = false)
     {
         // Published snapshots and device buffers may still hold the old offsets.
         static std::uint64_t next = 0;
         if (++next == 0) ++next;
+        if (!keepTables || !id) tableStream = 0;
+        else if (!tableStream) tableStream = id;
         id = next;
         Changed_From(0);
+    }
+
+    void Bind_Rings()
+    {
+        depth = DepthBuffer;
+        alpha = AlphaBuffer;
+        scroll = depth->Get_Scroll();
+        firstZ = DepthBuffer->Get_Buffer_Offset({0, 0});
+        firstA = Shroud_Offset(*AlphaBuffer, {0, 0}, 1, 1, true);
     }
 
     template<class Stream>
@@ -155,11 +173,7 @@ struct TerrainHistory {
             initialCommands = stream.pending.size();
             New_Stream();
         }
-        depth = DepthBuffer;
-        alpha = AlphaBuffer;
-        scroll = depth->Get_Scroll();
-        firstZ = DepthBuffer->Get_Buffer_Offset({0, 0});
-        firstA = Shroud_Offset(*AlphaBuffer, {0, 0}, 1, 1, true);
+        Bind_Rings();
         view = area;
         rows = stream.rows.size();
         bytes = stream.bytes.size();

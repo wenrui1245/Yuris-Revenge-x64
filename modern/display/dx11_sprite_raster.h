@@ -398,6 +398,11 @@ struct TerrainStreamPrefix {
     // HUD boundary. This never extends the append-only terrain itself.
     std::uint64_t tableSnapshotId{};
     unsigned snapshotTables{};
+    // Row/image compaction can leave the entire append-only table bank
+    // untouched. This proof covers only the retained entries, never the
+    // foreground snapshot or the HUD. Zero inherits the main stream id.
+    std::uint64_t tableStream{};
+    std::uint64_t Table_Stream() const noexcept { return id && tableStream ? tableStream : id; }
 };
 
 // A deferred alpha plane can rebuild its view on the actual rendering device.

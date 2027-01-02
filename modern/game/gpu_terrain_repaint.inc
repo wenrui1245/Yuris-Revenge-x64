@@ -5,15 +5,24 @@
 namespace TerrainRepaint {
 using Mode = SceneRasterMode;
 
-bool Local(const Batch& b, const PendingDraw& draw, const Surface* source)
+bool Local(const Batch& b, const TerrainHistory& mapping, const PendingDraw& draw, const Surface* source,
+    std::span<const Rect> areas = {})
 {
     const auto& c = draw.command;
     if (draw.target.surface != source || b.Mirror(draw).surface || draw.afterWorld ||
         draw.actorPass != ECS::ActorPass::None || draw.selection.selected || draw.voxel ||
         c.voxelSlot != SpriteRasterCommand::NoVoxel || c.Ordered_RLE() || c.emission ||
-        c.emissionPaletteOffset != SpriteRasterCommand::NoShade || !b.terrain.Mapped(draw)) return false;
+        c.emissionPaletteOffset != SpriteRasterCommand::NoShade || !mapping.Mapped(draw)) return false;
     if (c.mode == Mode::DepthClear) return true;
-    if (Is_Terrain(c.mode)) return c.mode == Mode::TerrainDepth && !c.Water_Material();
+    if (Is_Terrain(c.mode)) {
+        if (c.mode == Mode::TerrainDepth && !c.Water_Material()) return true;
+        // A pan draws the newly exposed strip before the ordinary dirty
+        // cells. Water and transparent overhangs on that strip may be
+        // crossed only when disjoint. They can never prove coverage.
+        return !areas.empty() && std::ranges::none_of(areas, [&](const auto& area) {
+            return area.Is_Overlapping(Bounds(c));
+        });
+    }
     return (c.mode == Mode::LitSprite || c.mode == Mode::IndexedSprite || c.mode == Mode::ShadowSprite) &&
         !Is_Hud_Art(c) && !(c.tint & 0xc0000000u);
 }
@@ -32,7 +41,7 @@ bool Opaque(const Batch& b, const Rect& area, std::span<const PendingDraw> tiles
     if (pixels % 64) bits[words - 1] = ~std::uint64_t{} << (pixels % 64);
     for (const auto& draw : tiles) {
         const auto& c = draw.command;
-        if (c.Light_Only() || !Contains(area, Bounds(c))) continue;
+        if (c.mode != Mode::TerrainDepth || c.Water_Material() || c.Light_Only() || !Contains(area, Bounds(c))) continue;
         if (std::size_t(c.firstRow) + c.height > b.rows.size()) return false;
         for (unsigned y = 0; y < unsigned(c.height); ++y) {
             const auto& row = b.rows[c.firstRow + y];
@@ -57,30 +66,42 @@ void Fold(Batch& b, const Surface* source, const Surface* dest, const Rect& view
 {
     auto& h = b.terrain;
     const std::size_t first = h.retainedCommands;
-    if (!b.reusingTerrain || !h.id || b.pan.X || b.pan.Y || !first ||
+    if (!b.reusingTerrain || !h.id || !first ||
         b.pending.size() <= (std::max)(h.initialCommands + 256, h.nextRepaint) || first >= b.pending.size() ||
         b.pending.size() - first > 512 || b.pending[first].command.mode != Mode::DepthClear ||
-        b.pending[first].command.firstRow < h.rows || !h.Same_Mapping(dest, view)) return;
+        b.pending[first].command.firstRow < h.rows) return;
+    // The tactical pan exchanges tile/composite and rotates the Z/A rings.
+    // Validate surviving targets at their new screen positions, without
+    // certifying the old mapping or changing any published stream offsets.
+    auto mapping = h;
+    if (b.pan.X || b.pan.Y) {
+        if (h.composite != source || h.view != view || !DepthBuffer || !AlphaBuffer ||
+            h.depth != DepthBuffer || h.alpha != AlphaBuffer) return;
+        mapping.Bind_Rings();
+    } else if (!h.Same_Mapping(dest, view)) return;
     FrameCost::Timer cost(FrameCost::TerrainCompact);
     const auto schedule = [&] {
         h.nextRepaint = (std::min)(h.initialCommands + h.GrowthLimit(), b.pending.size() + 128);
     };
     schedule();
+    Rect covered[8];
+    unsigned candidates = 0;
     auto tiles = first;
     while (tiles < b.pending.size() && b.pending[tiles].command.mode == Mode::DepthClear) {
-        if (tiles - first == 8 || !Local(b, b.pending[tiles], source)) return;
+        const auto& draw = b.pending[tiles];
+        if (tiles - first == 8 || !Local(b, mapping, draw, source)) return;
+        if (!draw.command.tint && Contains(view, Bounds(draw.command))) covered[candidates++] = Bounds(draw.command);
         ++tiles;
     }
+    if (!candidates) return;
     auto end = tiles;
-    while (end < b.pending.size() && b.pending[end].command.mode == Mode::TerrainDepth &&
-        Local(b, b.pending[end], source)) ++end;
+    while (end < b.pending.size() && Is_Terrain(b.pending[end].command.mode) &&
+        Local(b, mapping, b.pending[end], source, {covered, candidates})) ++end;
     if (tiles == end) return;
-    Rect covered[8];
     unsigned count = 0;
-    for (auto i = first; i < tiles; ++i) {
-        if (b.pending[i].command.tint) continue; // A diamond leaves its corners untouched.
-        const auto area = Bounds(b.pending[i].command);
-        if (Contains(view, area) && Opaque(b, area, std::span(b.pending).subspan(tiles, end - tiles)))
+    for (unsigned i = 0; i < candidates; ++i) {
+        const auto area = covered[i];
+        if (Opaque(b, area, std::span(b.pending).subspan(tiles, end - tiles)))
             covered[count++] = area;
     }
     if (!count) return;
@@ -88,7 +109,7 @@ void Fold(Batch& b, const Surface* source, const Surface* dest, const Rect& view
     // a reflection, a foreign ring, or the already forwarded TMP prefix.
     auto start = first;
     while (start > h.detachedTiles && first - start < TerrainHistory::MaxExtraCommands &&
-        Local(b, b.pending[start - 1], source)) --start;
+        Local(b, mapping, b.pending[start - 1], source, {covered, count})) --start;
     const auto oldEnd = b.pending.begin() + first;
     const auto kept = std::remove_if(b.pending.begin() + start, oldEnd, [&](const auto& draw) {
         const auto bounds = Bounds(draw.command);

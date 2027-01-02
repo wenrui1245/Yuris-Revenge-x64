@@ -746,6 +746,19 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
         CHECK(!batch.terrain.recordedTiles && batch.panRows->next == 2 && batch.pending[1].command.x == 122);
     }
     std::puts("PASS independent TMP dense prefix: discarded boxes, late read, transparent middle cut and destination mismatch.");
+    {
+        // Retired rows must not force a partial CPU replay during the pan
+        // immediately before the background commit that reclaims them.
+        CHECK(diamonds({40, 160}));
+        CHECK(!Begin_Terrain_Frame(view, false));
+        batch.rows.reserve(TerrainHistory::MaxPanRows);
+        batch.rows.resize(TerrainHistory::MaxRows);
+        const Rect source(47, view.Y, view.Width - 47, view.Height);
+        Set_Scene_Pan(-47, 0);
+        CHECK(Pan_Terrain_Frame(source - Point2D(47, 0), source));
+        CHECK(batch.pending.size() == 2 && batch.pending[0].command.width == 53);
+        CHECK(batch.rows.size() == TerrainHistory::MaxRows + TerrainDiamondRows);
+    }
     CHECK(start());
     {
         TerrainBatchScope terrain(&tile);
@@ -823,6 +836,7 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
     CHECK(draw(0, 0));
     QueryPerformanceCounter(&after);
     CHECK(batch.terrain.id != wideId && batch.rows.size() == spans * TerrainDiamondRows);
+    CHECK(batch.terrain.Prefix().Table_Stream() == wideId);
     CHECK(batch.bytes.size() == variants * tileWords.size() && batch.pending.back().command.firstRow ==
         (15214 % spans) * TerrainDiamondRows);
     std::printf("Repacked 15215 draws, %zu rows, %zu words with forwarding in %.3f ms.\n",
@@ -931,6 +945,7 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
     }
     CHECK(batch.terrain.Pressure(batch) == TerrainHistory::Lookups);
     CHECK(draw(0, 0) && batch.terrain.id != packedId && batch.lookups.size() == palettes);
+    CHECK(batch.terrain.Prefix().Table_Stream() == batch.terrain.id);
     // The impulse belongs to this publication only, outside the retained
     // terrain prefix. Neither the off-screen hit nor a CPU replay paints it.
     waterCamera = {32, 48, 0, 1, 0, true, 120};
@@ -2400,9 +2415,21 @@ struct Fixture {
         CHECK(submit(shorter, false, Background) && published.commands.size() == 1 && !published.bar->attached);
         CHECK(Compare_GPU(raster, device, context, expected, true));
         CHECK(submit(shorter, false, red) && Compare_GPU(raster, device, context, expected, true));
-        // A legacy read must see both the retained strip and the new world.
-        CHECK(VisibleSurface->Get_Pixel({9, row}) == red && published.commands.empty() && !published.bar);
-        CHECK(VisibleSurface->Get_Pixel({10, Top}) == red);
+        // A legacy access to the retained strip need not flatten the world.
+        CHECK(VisibleSurface->Get_Pixel({9, row}) == red && published.commands.size() == 1 && !published.bar);
+        CHECK(!published.uploaded && !published.Kept_Color().Area());
+        CHECK(Compare_GPU(raster, device, context, expected, true));
+        CHECK(VisibleSurface->Get_Pixel({10, Top}) == red && published.commands.empty());
+        // A single request spanning both layers must still resolve the
+        // original order, including any ink outside the requested area.
+        CHECK(submit(full, true, red) && Compare_GPU(raster, device, context, expected, true));
+        CHECK(submit(shorter, false, blue) && published.bar && !published.bar->attached);
+        {
+            SpriteAccessScope crossing(VisibleSurface, {9, Top, 2, row - Top + 1});
+            CHECK(!published.bar && published.commands.empty());
+        }
+        CHECK(VisibleSurface->Get_Pixel({10, Top}) == blue && VisibleSurface->Get_Pixel({9, row}) == red);
+        CHECK(VisibleSurface->Get_Pixel({4, row}) == red);
         CHECK(submit(full, true, red) && Compare_GPU(raster, device, context, expected, true));
         CHECK(submit(shorter, false, blue) && published.bar && Compare_GPU(raster, device, context, expected, true));
         // A covered window may miss several updates before getting a new device.
@@ -2424,7 +2451,9 @@ struct Fixture {
         CHECK(published.commands.size() == 3 && Compare_GPU(fresh, device, context, expected, true));
         CHECK(submit(shorter, false, red) && !published.bar->attached);
         CHECK(Compare_GPU(fresh, device, context, expected, true));
-        CHECK(VisibleSurface->Put_Pixel({4, row}, blue) && !published.bar && published.commands.empty());
+        CHECK(VisibleSurface->Put_Pixel({4, row}, blue) && !published.bar && published.commands.size() == 1);
+        expected[row * Width + 4] = 0xffff0000u | blue;
+        CHECK(Compare_GPU(fresh, device, context, expected, true));
         CHECK(VisibleSurface->Get_Pixel({4, row}) == blue && VisibleSurface->Get_Pixel({9, row}) == red);
         CHECK(submit(full, true, red) && Compare_GPU(fresh, device, context, expected, true));
         CHECK(submit(shorter, false, blue) && published.bar);
@@ -3102,6 +3131,8 @@ struct Fixture {
         };
 #include "depth_clear_check.inc"
         CHECK(checkDepthClear());
+#include "sprite_art_check.inc"
+#include "terrain_seam_check.inc"
         CHECK(Begin_Terrain_Frame(View, false));
         LogicalSurface = TileSurface;
         tactical.Render_Tiles(RECT_NONE, RECT_NONE, true);

@@ -68,8 +68,9 @@ class TerrainVersions {
         {
             // Repacking changes id. A shrink without a new id cannot extend
             // any proof into what is now the mutable tail.
-            return prefix.id && prefix.id == current.id && mapping.Matches(next)
-                && prefix.rows <= current.rows && prefix.words <= current.words && prefix.tables <= current.tables;
+            return prefix.id && prefix.id == current.id && prefix.Table_Stream() == current.Table_Stream()
+                && mapping.Matches(next) && prefix.rows <= current.rows && prefix.words <= current.words
+                && prefix.tables <= current.tables;
         }
 
         void Set(TerrainMapping map, const TerrainStreamPrefix& stream, SceneStreams& source) noexcept
@@ -78,6 +79,7 @@ class TerrainVersions {
             // Never carry foreground snapshot IDs, HUD or plane damage into
             // a future picture, even on a byte-for-byte identical layout.
             prefix = {stream.id, stream.rows, stream.words, stream.tables, stream.commands, stream.commandId};
+            prefix.tableStream = stream.tableStream;
             std::swap(data, source);
         }
 

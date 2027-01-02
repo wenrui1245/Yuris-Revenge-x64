@@ -661,6 +661,8 @@ unsigned short* Alpha_Row(unsigned short* start, int pitch, int row)
     return reinterpret_cast<unsigned short*>(address);
 }
 
+#include "game/gpu_terrain_seam.inc"
+
 // Alpha can be edited through borrowed pointers. Validate the same live
 // samples, using the high byte of eight words at once on contiguous rows.
 static bool Byte_Alpha_Row(unsigned short* alpha, unsigned width)
@@ -1588,6 +1590,9 @@ std::size_t Select_Predecessors(std::size_t selected, std::size_t& first, std::s
 
 bool Replay_Selected(ReplayRange range, const char* reason, const GpuReplayAccess* access = nullptr)
 {
+    // During a pan, a readback can also remove newly drawn edge pieces.
+    terrainSeam.active = false;
+    if (batch.reusingTerrain && !batch.terrain.tile) batch.terrain.retainedCommands = 0;
     auto selected = range.count;
     FrameCost::Timer cost(FrameCost::ReplaySelected);
     WorldReplay::Scope summary(cost, WorldReplay::Kind::Selected, access ? access->caller : reason,
@@ -1851,6 +1856,38 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
     return true;
 }
 
+static void Replay_Hud_Shapes(const SidebarHudShapes& shapes, const Rect& bounds,
+    unsigned short* pixels, std::size_t pitch)
+{
+    const auto* bytes = reinterpret_cast<const unsigned char*>(shapes.bytes.data());
+    for (const auto& command : shapes.commands) {
+        const auto* palette = Is_Hud_Art(command) && !Is_Blend(command.mode)
+            ? shapes.tables.data() + command.paletteOffset : nullptr;
+        const auto x = command.x - bounds.X;
+        const auto top = command.y - bounds.Y;
+        for (int y = 0; y < command.height; ++y) {
+            auto* dest = pixels + (top + y) * pitch + x;
+            const auto& row = shapes.rows[Row_Index(command, y)];
+            if (Is_Color_Mask(command.mode)) {
+                Replay_Mask_Row(dest, bytes, row, command);
+                continue;
+            }
+            // Unlit sidebar art uses a private palette. Skip lighting,
+            // blending and the destination read for each opaque pixel.
+            // Decode_Row still handles clipping and transparent runs.
+            if (palette) {
+                Decode_Row(command, row, bytes, nullptr, [&](int column, unsigned index, int) {
+                    dest[column] = static_cast<unsigned short>(palette[index] | command.tint);
+                });
+                continue;
+            }
+            Decode_Row(command, row, bytes, nullptr, [&](int column, unsigned index, int) {
+                dest[column] = Resolve_Color(command, shapes.tables, index, 0, dest[column]);
+            });
+        }
+    }
+}
+
 bool Replay_Sidebar_Hud(const SidebarHudPass& pass, const Surface& surface, const Point2D& shift)
 {
     const SpriteLockScope suppress(&surface);
@@ -1861,33 +1898,7 @@ bool Replay_Sidebar_Hud(const SidebarHudPass& pass, const Surface& surface, cons
     batch.sidebar.Damage(&surface, screenBounds);
     const auto pitch = surface.Stride() / sizeof(*pixels);
     const auto replay = [&](const SidebarHudShapes& shapes) {
-        const auto* bytes = reinterpret_cast<const unsigned char*>(shapes.bytes.data());
-        for (const auto& command : shapes.commands) {
-            const auto* palette = Is_Hud_Art(command) && !Is_Blend(command.mode)
-                ? shapes.tables.data() + command.paletteOffset : nullptr;
-            const auto x = command.x - pass.bounds.X;
-            const auto top = command.y - pass.bounds.Y;
-            for (int y = 0; y < command.height; ++y) {
-                auto* dest = pixels + (top + y) * pitch + x;
-                const auto& row = shapes.rows[Row_Index(command, y)];
-                if (Is_Color_Mask(command.mode)) {
-                    Replay_Mask_Row(dest, bytes, row, command);
-                    continue;
-                }
-                // Unlit sidebar art uses a private palette. Skip lighting,
-                // blending and the destination read for each opaque pixel.
-                // Decode_Row still handles clipping and transparent runs.
-                if (palette) {
-                    Decode_Row(command, row, bytes, nullptr, [&](int column, unsigned index, int) {
-                        dest[column] = static_cast<unsigned short>(palette[index] | command.tint);
-                    });
-                    continue;
-                }
-                Decode_Row(command, row, bytes, nullptr, [&](int column, unsigned index, int) {
-                    dest[column] = Resolve_Color(command, shapes.tables, index, 0, dest[column]);
-                });
-            }
-        }
+        Replay_Hud_Shapes(shapes, pass.bounds, pixels, pitch);
     };
     if (pass.panels) for (const auto& run : pass.panels->runs) if (run) replay(*run);
     if (pass.shapes) replay(*pass.shapes);
@@ -2059,6 +2070,37 @@ bool Materialize_Sidebar_Copy()
     return true;
 }
 
+// Retain_Command_Bar proved that the omitted rows have no dependency on
+// world Z, lighting, or the sidebar. A CPU edit wholly inside those rows
+// may resolve the small ordered strip onto its base and keep the world live.
+static bool Materialize_Command_Bar(const Surface& surface, const Rect& edit, const char* caller)
+{
+    const auto& bar = *published.bar;
+    const auto& area = bar.art.bounds;
+    if (bar.attached || published.publication.Detached() || published.chrono ||
+        pauseBase.owner == &surface || published.worldCopy != bar.owner ||
+        area.Is_Overlapping(published.worldCopy) || !Contains(area, edit)) return false;
+    if (published.commands.size() > published.hudStart &&
+        (sidebarCopy.target != &surface || sidebarCopy.pending || !sidebarCopy.pass ||
+            sidebarCopy.Bounds().Is_Overlapping(area))) return false;
+
+    const SpriteLockScope suppress(&surface);
+    auto* pixels = static_cast<unsigned short*>(surface.Lock(area.Top_Left()));
+    if (!pixels) return false;
+    Replay_Hud_Shapes(bar.art, area, pixels, surface.Stride() / sizeof(*pixels));
+    surface.Unlock();
+    // Drop the GPU keep rectangle and upload the entire resolved strip,
+    // including pixels painted by commands beyond the original access.
+    published.colorPatches.Add(published.changes.color, {unsigned(area.X), unsigned(area.Y),
+        unsigned(area.X + area.Width), unsigned(area.Y + area.Height)});
+    published.uploaded = false;
+    const GpuReplayAccess access{caller, edit.X, edit.Y, edit.Width, edit.Height};
+    FrameCost::Add(FrameCost::ReplayCommands, unsigned(bar.art.commands.size()));
+    Trace_Gpu_Path("command_bar", "resolve", bar.art.commands.size(), std::size_t(area.Width) * area.Height, 0, &access);
+    published.bar.reset();
+    return true;
+}
+
 template<class Row>
 bool Materialize_Published(const Surface* surface, const Coverage<Row>* region, const char* caller)
 {
@@ -2087,6 +2129,10 @@ bool Materialize_Published(const Surface* surface, const Coverage<Row>* region, 
         }
     }
     const bool barRead = published.bar && Hits_Hud(region, published.bar->art.bounds);
+    if (barRead && region) {
+        const auto& r = region->bounds;
+        if (Materialize_Command_Bar(*surface, {r.x, r.y, r.width, r.height}, caller)) return true;
+    }
     std::size_t firstCandidate = 0;
     if (region && !barRead && published.worldCopy.Is_Valid() && !Overlaps(*region, Rect_Coverage(published.worldCopy))) {
         // The published HUD is an independent suffix with its own immutable
@@ -3717,6 +3763,15 @@ static bool Keep_Ordered_Edges(PendingDraw& pending, const Rect& kept)
     return true;
 }
 
+// Don't materialize an otherwise valid pan a few rows before the regular
+// pack pass. Borrow at most 448 KiB of already allocated vector capacity.
+static std::size_t Editing_Row_Limit() noexcept
+{
+    if (!batch.reusingTerrain || batch.terrain.tile || !(batch.pan.X || batch.pan.Y))
+        return TerrainHistory::MaxRows;
+    return std::clamp(batch.rows.capacity(), TerrainHistory::MaxRows, TerrainHistory::MaxPanRows);
+}
+
 // A pan discards the uncovered part of the old tile surface. Clip only
 // retained commands here. Ordinary copies must still preserve both sides.
 static bool Clip_Pan_Command(PendingDraw& pending, const Rect& source,
@@ -3733,7 +3788,7 @@ static bool Clip_Pan_Command(PendingDraw& pending, const Rect& source,
             const auto first = draw.firstRow + unsigned(kept.Y - draw.y);
             if (kept.Width == draw.width) draw.firstRow = first;
             else {
-                if (batch.rows.size() + kept.Height > TerrainHistory::MaxRows) return false;
+                if (batch.rows.size() + kept.Height > Editing_Row_Limit()) return false;
                 const unsigned left = kept.X - draw.x;
                 BatchAppend append;
                 try {
@@ -3774,7 +3829,7 @@ static bool Clip_Pan_Command(PendingDraw& pending, const Rect& source,
     if (kept.Width != draw.width && !draw.Ordered_RLE()) {
         // Keep the immutable source. Even a precomputed cut must fit the
         // live budget, including rows appended since the old frame returned.
-        if (batch.rows.size() + kept.Height > TerrainHistory::MaxRows) return false;
+        if (batch.rows.size() + kept.Height > Editing_Row_Limit()) return false;
         BatchAppend append;
         try {
             if (prepared.size() == unsigned(kept.Height) && Is_Terrain(draw.mode)) {
@@ -4056,6 +4111,7 @@ TerrainRedrawBudget Retained_Terrain_Allowance(std::size_t diamondPixels) noexce
 
 bool Begin_Terrain_Frame(const Rect& view, bool full)
 {
+    terrainSeam.active = false;
     if (!batch.frameActive) return full;
     full |= batch.bloomBackgroundLost;
     batch.bloomBackgroundLost = false;
@@ -4077,8 +4133,9 @@ bool Begin_Terrain_Frame(const Rect& view, bool full)
         base.redrawing = base.tile != nullptr;
         return true;
     }
-    // The previous foreground was transient. Remove its suffix even if some
-    // predecessors have already been consumed by a CPU surface read.
+    // Commands are transient. A bounded part of the first foreground's
+    // immutable SHP rows and payloads may stay in the existing arrays.
+    batch.spriteArt.Retain(saved, batch.rows.size(), batch.bytes.size());
     batch.pending.resize(saved.retainedCommands);
     batch.actorSources = {}; // The retained prefix contains terrain only.
     saved.Changed_From(batch.pending.size());
@@ -4106,7 +4163,7 @@ static bool Queue_Depth_Clear(const Rect& area, const TerrainDiamond* diamond)
         !DepthBuffer || history.depth != DepthBuffer || history.alpha != AlphaBuffer ||
         history.tile || history.view != TacticalRect || history.view.X || !area.Is_Valid() ||
         !Contains(history.view, area) ||
-        batch.rows.size() + (diamond ? area.Height : 1) > TerrainHistory::MaxRows) return false;
+        batch.rows.size() + (diamond ? area.Height : 1) > Editing_Row_Limit()) return false;
     const auto& bounds = DepthBuffer->Get_Bounds();
     if (bounds.Y != history.view.Y || !Contains({0, bounds.Y, bounds.Width, bounds.Height}, area) ||
         DepthBuffer->Get_Buffer_Width() != unsigned(bounds.Width)) return false;
@@ -4295,6 +4352,8 @@ bool Pan_Terrain_Frame(const Rect& destRect, const Rect& sourceRect)
     const auto draws = std::span(batch.pending);
     const auto through = batch.terrain.recordedTiles;
     batch.terrain.Changed_From(0);
+    if (destRect == sourceRect + shift) terrainSeam.Start(batch.terrain.view, destRect, shift);
+    else terrainSeam.active = false;
     // The physical Z/A addresses survive the corresponding ring pan. Only
     // color addresses move to the other backing surface. Compact in order.
     const auto compact = [&](std::span<PendingDraw> range) {
@@ -4305,6 +4364,7 @@ bool Pan_Terrain_Frame(const Rect& destRect, const Rect& sourceRect)
             draw.y += shift.Y;
             pending.target.RebindColor(dest, pixels, pitch, draw.x, draw.y);
             batch.Forward(pending, {});
+            if (terrainSeam.active) terrainSeam.Remember(draw, kept);
             if (&pending != &batch.pending[kept]) batch.pending[kept] = std::move(pending);
             ++kept;
         }
@@ -4320,6 +4380,10 @@ bool Pan_Terrain_Frame(const Rect& destRect, const Rect& sourceRect)
         compact(draws.subspan(through));
     } else compact(draws);
     batch.pending.resize(kept);
+    // Dirty rectangles are queued after the ring move. Their first command
+    // follows the surviving draws, not the count before the pan clipped them.
+    batch.terrain.retainedCommands = kept;
+    terrainSeam.next = kept;
     batch.targets = {};
     if (kept) batch.targets.Add(dest);
     return true;
@@ -5232,7 +5296,7 @@ void Save_Terrain(Batch& b, const Surface* source, const Surface* dest, const Re
             const auto storage = pressure & ~TerrainHistory::Growth;
             if ((!(pressure & TerrainHistory::Growth) || scratch.Fold_Materials(b, source)) &&
                 (!storage || scratch.Pack(b, storage))) {
-                if (storage) history.New_Stream();
+                if (storage) history.New_Stream(!(storage & (TerrainHistory::Tables | TerrainHistory::Lookups)));
                 FrameCost::Add(FrameCost::TerrainCompactions);
                 FrameCost::Add(FrameCost::TerrainReclaimedRows, rows - unsigned(b.rows.size()));
                 FrameCost::Add(FrameCost::TerrainReclaimedWords, words - unsigned(b.bytes.size()));
@@ -5247,6 +5311,7 @@ void Save_Terrain(Batch& b, const Surface* source, const Surface* dest, const Re
 
 void SpriteCopyScope::Commit()
 {
+    terrainSeam.active = false;
     if (!tracksCopies) return;
     if (batch.capture.world && batch.capture.world != ECS::WorldLifetime()) {
         Sync_Producer_World();
@@ -6224,6 +6289,7 @@ static bool Queue_Terrain(const TerrainDraw& draw, const Rect& area, const Terra
         batch.Queue({command, {draw.dest, draw.destPixels, draw.zShape ? draw.depth : nullptr,
             draw.alpha, draw.pitch, draw.depthStride, draw.alphaStride}});
         append.committed = true;
+        if (terrainSeam.active) terrainSeam.Append(batch, append.firstRow);
         return true;
     } catch (const std::bad_alloc&) {
         return false;
@@ -6617,13 +6683,19 @@ static bool Queue_Sprite(const SpriteDraw& submission, std::size_t available, bo
         unsigned depthOrigin = 0, copied = 0;
         bool ordered = false;
         const ActorRows::Program* plan = nullptr;
+        SpriteArtCache::Lookup art;
+        unsigned firstRow = append.firstRow;
         if constexpr (!shared) {
             if (collectingActorCommands) plan = Prepared_Actor_Shape(submission);
+            art = SpriteArtCache::Find(submission, batch.terrain);
         }
-        if (plan) {
-            if (!Bind_Actor_Rows(*plan, submission, copied)) return false;
-        } else if (!Record_Sprite_Rows<shared>(submission, available, sharedDepth, capacity, depthOrigin, ordered))
-            return false;
+        const bool reused = art && batch.spriteArt.Bind(art, submission, batch.rows, batch.bytes, firstRow);
+        if (!reused) {
+            if (plan) {
+                if (!Bind_Actor_Rows(*plan, submission, copied)) return false;
+            } else if (!Record_Sprite_Rows<shared>(submission, available, sharedDepth, capacity, depthOrigin, ordered))
+                return false;
+        }
         unsigned shade = 0;
         unsigned palette = 0;
         if (draw.mode != SceneRasterMode::ShadowSprite) {
@@ -6635,7 +6707,7 @@ static bool Queue_Sprite(const SpriteDraw& submission, std::size_t available, bo
             0, 0, 0, 0, 0, draw.mode, unsigned(draw.depthWrite)};
         command.x = draw.x;
         command.y = draw.y;
-        command.firstRow = append.firstRow;
+        command.firstRow = firstRow;
         command.shadeOffset = shade;
         command.paletteOffset = palette;
         command.baseZ = draw.depth.z;
@@ -6674,6 +6746,7 @@ static bool Queue_Sprite(const SpriteDraw& submission, std::size_t available, bo
         }
         batch.Queue(Bind_Pending(command, draw, output));
         append.committed = true;
+        if (art) batch.spriteArt.Commit(art, firstRow, reused, batch.terrain, batch.rows.size(), batch.bytes.size());
         if (plan) {
             if (draw.Shadow()) ++actorCommandTotals.shadows;
             else if (Is_Blend(draw.mode)) ++actorCommandTotals.blends;

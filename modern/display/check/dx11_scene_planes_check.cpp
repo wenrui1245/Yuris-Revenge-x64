@@ -1289,11 +1289,12 @@ int CheckTableSnapshots(Device& owner)
     colors[1] = BGRA8::Pack({254, 1, 2});
     SceneColors888 source, published;
     TerrainStreamPrefix prior{};
-    const auto publish = [&](unsigned hud = 0, bool cache = true) {
+    const auto publish = [&](unsigned hud = 0, bool cache = true, std::uint64_t stream = 1, std::uint64_t bank = 0) {
         source.Reset();
         source.Capture(std::span(packed).first(shades), 0, SceneColors888::Role::Shades);
         source.Capture(packed, shades, SceneColors888::Role::Palette, colors);
-        TerrainStreamPrefix next{1, 1, 1, shades};
+        TerrainStreamPrefix next{stream, 1, 1, shades};
+        next.tableStream = bank;
         PublishSpriteTables(output, published, packed, source, prior, next, cache);
         if (hud) {
             output.resize(packed.size() + hud, unsigned(Lit));
@@ -1348,6 +1349,22 @@ int CheckTableSnapshots(Device& owner)
     prior = {};
     publish();
     if (check(raster, tail, tail, "new CPU publication history")) return 1;
+    // Row/image repacks must not evict either depth of the same terrain
+    // table. Each device owns its proof, including a missed repack.
+    prior = {};
+    publish(0, true, 2, 1);
+    if (check(raster, tail, tail, "repack rows, keep terrain tables")) return 1;
+    prior = {};
+    publish(0, true, 3, 1);
+    if (check(other, tail, tail, "missed repack") ||
+        check(raster, tail, tail, "second repack")) return 1;
+    auto orphan = input;
+    orphan.planes.terrain.id = 0;
+    orphan.planes.terrain.tableSnapshotId = orphan.planes.terrain.snapshotTables = 0;
+    if (Check_Raster_Input(orphan)) return Fail("table stream", "no owning terrain");
+    prior = {};
+    publish(0, true, 4);
+    if (check(raster, full, full, "relocated terrain tables")) return 1;
     std::puts("PASS world palette snapshots: retint, skipped publication, HUD, growth, budget and device loss.");
     return 0;
 }

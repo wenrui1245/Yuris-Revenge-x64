@@ -63,6 +63,23 @@ static int CheckPipView()
     silo.Spawns(key, 2, 1, {12, -3}, draw);
     silo.Ammunition(key, 3, 2, 0, 0, draw);
     CHECK((marks == std::vector<Mark>{{base,1,56,29}, {base,0,68,26}, {alt,13,56,26}, {alt,13,60,28}}));
+    PipAppearance custom{};
+    custom.spawnOffset={2,-2};custom.spawnFull=9;custom.spawnEmpty=6;
+    custom.showSpawns=false;
+    marks.clear();
+    silo.Spawns(key,2,1,{3,1},draw,&custom);
+    CHECK(marks.empty());
+    custom.showSpawns=true;
+    silo.Spawns(key,2,1,{3,1},draw,&custom);
+    CHECK((marks==std::vector<Mark>{{base,9,58,27},{base,6,61,28}}));
+    custom.ammoOffset={-1,2};custom.ammoStep={6,-2};
+    custom.ammoFull=7;custom.ammoEmpty=3;custom.wrapStart=9;
+    marks.clear();
+    silo.Ammunition(key,2,1,1,0,draw,&custom);
+    CHECK((marks==std::vector<Mark>{{alt,7,55,28},{alt,3,61,26}}));
+    marks.clear();
+    silo.Ammunition(key,3,1,1,2,draw,&custom);
+    CHECK((marks==std::vector<Mark>{{alt,10,61,26},{alt,9,67,24}}));
     // Independent native reference. Wrap uses raw ammo, not rounded count.
     // Include negative, partial, overfilled and oversized wrap cases.
     for (int capacity = 0; capacity <= 16; ++capacity) {

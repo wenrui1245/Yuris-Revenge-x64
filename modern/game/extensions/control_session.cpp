@@ -56,11 +56,31 @@
 #include <cstddef>
 
 namespace GameExtensions::LooseAssets {
+static const YR_ResourceMountV1* MountReader(const YR_ResourceFilesV1* files) noexcept
+{
+    if (!files || files->struct_size < sizeof(YR_ResourceMountV1)) return nullptr;
+    const auto* api=static_cast<const YR_ResourceMountV1*>(
+        GameModule().FindService(YR_RESOURCE_FILES_SERVICE,1,sizeof(YR_ResourceMountV1)));
+    return api && &api->base.base == files ? api : nullptr;
+}
 static int ResolveAsset(const char* path,void* dst,int capacity) noexcept
 {
     if (!path || !*path || YR::ArchiveAssets::Classify(path)==YR::ArchiveAssets::Kind::NativeOnly) return 0;
     const auto* files=Lookup<YR_ResourceFilesV1>(YR_RESOURCE_FILES_SERVICE,1);
     if (!files || !files->begin || !files->size || !files->read) return 0;
+    // Match x86 NativeSideName without holding a scenario or DLL pointer.
+    // A scoped lookup includes the package-root fallback in archive order.
+    if (Scen && Scen->PlayerSideIndex>=0 && !strpbrk(path,"/\\")) {
+        const char* ext=strrchr(path,'.');
+        if (ext && (!_stricmp(ext,".shp") || !_stricmp(ext,".pal"))) {
+            const auto* api=MountReader(files);
+            if (api && api->native) {
+                if (dst && (capacity<=0 || capacity>YR_RESOURCE_LIMIT)) return 0;
+                const int n=api->native(Scen->PlayerSideIndex,path,static_cast<uint8_t*>(dst),dst ? capacity : 0);
+                return n>0 && n<=(dst ? capacity : YR_RESOURCE_LIMIT) ? (dst ? n : -n) : 0;
+            }
+        }
+    }
     if (dst) return capacity>0 && capacity<=YR_RESOURCE_LIMIT ?
         files->read(path,static_cast<uint8_t*>(dst),capacity) : 0;
     const auto bytes=files->size(path);
@@ -106,9 +126,31 @@ void MountArchives()
     }
 }
 
+void MountSideArchives(MixFileClass* md,MixFileClass* side,MixFileClass* nc)
+{
+    if (resolve!=ResolveAsset) return;
+    const auto* api=MountReader(Lookup<YR_ResourceFilesV1>(YR_RESOURCE_FILES_SERVICE,1));
+    if (!api || !api->mount_zip) return;
+    // Drop the previous side before the new palette and shape lookups.
+    api->mount_zip(nullptr,0);
+    for (auto* mix:{md,side,nc})
+        if (mix) MixFileClass::Visit_Zip_Members(api->mount_zip,mix);
+}
+
 void Configure(CCINIClass& ini,bool first)
 {
-    if (first) MountArchives();
+    if (first) {
+        MountArchives();
+        // MIX registration follows the early rules lookup. Only inspect its
+        // directories once for a mounted provider, never while drawing.
+        static thread_local uint64_t visited{};
+        const auto revision=GameModule().ServiceRevision();
+        if (resolve==ResolveAsset && visited!=revision) {
+            visited=revision;
+            const auto* api=MountReader(Lookup<YR_ResourceFilesV1>(YR_RESOURCE_FILES_SERVICE,1));
+            if (api && api->mount_zip) MixFileClass::Visit_Zip_Members(api->mount_zip);
+        }
+    }
     const auto* api=Lookup<YR_LooseAssetsV1>(YR_LOOSE_ASSETS_SERVICE,1);
     if (!api || !api->parse) { if (first && active.load()) Publish(); return; }
     constexpr auto section="GlobalControls",key="Files.IgnoreRoot";

@@ -6455,6 +6455,9 @@ bool __fastcall Prep_For_Side(int side)
 		DAT_00884E78 = new MFCD(name, &FastKey);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::LooseAssets::MountSideArchives(DAT_00884E70,DAT_00884E74,DAT_00884E78);
+#endif
 	FUN_0072F350();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	FUN_0072F440(uiSide < 0 ? disk : uiSide);

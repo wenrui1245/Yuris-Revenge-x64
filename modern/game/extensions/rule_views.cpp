@@ -740,15 +740,36 @@ void BindType(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& type) {
         if (out.facility_rules.present) any=true;
     }
     BindGrid(type,local);
-    if (type.SpawnsNumber>0) {
+    const auto pipPoint=[&](const char* section,const char* key,YR::ECS::PipPoint& target) {
         Point2D step(0,0);
-        const bool fromRules=PipSpacing::Read(RuleINI,name,"SpawnsPipSize",step);
-        if (PipSpacing::Read(ConfigView::Map(cfg.context),name,"SpawnsPipSize",step) || fromRules) {
-            out.spawn_step=true;
-            out.spawn_step_x=step.X;
-            out.spawn_step_y=step.Y;
-            any=true;
-        }
+        const bool fromRules=PipSpacing::Read(RuleINI,section,key,step);
+        if (!PipSpacing::Read(local.map,section,key,step) && !fromRules) return false;
+        target={step.X,step.Y};
+        return true;
+    };
+    if (type.SpawnsNumber>0) {
+        YR::ECS::PipPoint step{};
+        out.spawn_step=pipPoint(name,"SpawnsPipSize",step);
+        out.spawn_step_x=step.x;
+        out.spawn_step_y=step.y;
+        auto& p=out.pips;
+        p.showSpawns=local.flag("ShowSpawnsPips",true);
+        p.spawnFull=local.integer("SpawnsPipFrame",1);
+        p.spawnEmpty=local.integer("EmptySpawnsPipFrame",0);
+        pipPoint(name,"SpawnsPipOffset",p.spawnOffset);
+        any=true;
+    }
+    if (type.PipScale==PIPSCALE_AMMO) {
+        auto& p=out.pips;
+        const bool building=kind==RTTI_BUILDINGTYPE;
+        p.ammoStep={4,building ? 2 : 0};
+        pipPoint("AudioVisual",building ? "Pips.Ammo.Buildings.Size" : "Pips.Ammo.Size",p.ammoStep);
+        pipPoint(name,"AmmoPipSize",p.ammoStep);
+        pipPoint(name,"AmmoPipOffset",p.ammoOffset);
+        p.ammoFull=local.integer("AmmoPipFrame",13);
+        p.ammoEmpty=local.integer("EmptyAmmoPipFrame",-1);
+        p.wrapStart=local.integer("AmmoPipWrapStartFrame",14);
+        any=true;
     }
     const auto offset=[](const auto& text,int& x,int& y) {
         const auto* end=static_cast<const char*>(std::memchr(text,0,sizeof(text)));

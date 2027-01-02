@@ -4,11 +4,13 @@
 
 ### x64 素材扩展
 
-引擎从独立扩展查询 [yr.resource.files v1](game/extensions/resource_files.h)。将支持此服务的 ResourceProvider.dll 和 expandmd00.zip 至 expandmd99.zip 放到主程序旁。散件优先，其次是编号从高到低的 ZIP，最后为原生 MIX。sidebar.zip 仅提供侧栏素材。单项解压后上限 512 MiB。支持由 CCFile 读取的 MOD INI 及其相对路径引用。RA2、RA2MD、Keyboard、KeyboardMD、spawn、spawnmap、ddraw、debug 等本地 INI 仍由原生路径处理，不从 ZIP 加载脚本或可执行文件。使用显式扩展清单时需加入 DLL。
+将独立的 `ResourceProvider.dll` 和原有 `sidebar.zip` 放在游戏主程序旁。使用显式扩展清单时也要加入 DLL。宿主通过 [yr.resource.files v1](game/extensions/resource_files.h) 读取。散件优先，再按 `expandmd99.zip` 到 `expandmd00.zip`、普通 ZIP 格式的 `.hpk`（文件名降序）、已加载 MIX 中的 ZIP（先命中优先）、`sidebar.zip`、原生 MIX 查找。后三种包只提供侧栏素材。MIX 内嵌包保留上限共 64 MiB。通用扩展包单项解压上限 512 MiB，允许 CCFile 读取 MOD INI 及相对引用。RA2、RA2MD、Keyboard、KeyboardMD、spawn、spawnmap、ddraw、debug 等本地 INI 仍由原生路径读取，不从包加载脚本或可执行文件。
+
+六分类、建造格、支撑条和折叠按钮沿用数字目录、英文阵营目录、数字平名、英文平名的顺序。例如盟军舰船依次使用 `sidebar/0/categories/ship.shp`、`sidebar/allied/categories/ship.shp`、`sidebar_0_category_ship_button.shp`、`sidebar_allied_category_ship_button.shp`。0、1、2 对应 allied、soviet、yuri，其他阵营只用编号。分类图为 32×28 五帧，缺失时仅该分类显示字母。折叠按钮优先使用 `controls/toggle.shp` 的 48×20 四帧图，缺失时裁剪 `support/left.shp`。用 `-LOG` 启动，查找 `ResourceProvider` 与 `sidebar:` 可区分未挂载、缺件、读包失败和 SHP 规格错误。
 
 支持可选的 `YR_ResourceBatchV1` 尾部时，引擎在地图地形加载及 INI 引用加载时同步提示最多 32 个路径。扩展可忽略提示，返回前必须完成所有后台工作。引擎仍按原顺序读取并应用数据。只有基础 v1 接口的扩展继续按原路径逐项读取。
 
-首次选择规则文件之前用 begin 建立只读索引，服务重新注册后重新建立。热路径从服务表按名查找，CCFile 持有独立副本。扩展缺失、接口不匹配或读取失败时可以继续走原生路径。万花镜的 yr.loose.assets 仅处理 Files.IgnoreRoot。旧式明文 HPK 与 MIX 中嵌套 ZIP 的加载已移除。
+首次选择规则文件之前用 begin 建立只读索引，服务重新注册后重新建立。热路径从服务表按名查找，CCFile 持有独立副本。扩展缺失、接口不匹配或读取失败时可以继续走原生路径。万花镜的 yr.loose.assets 仅处理 Files.IgnoreRoot。可选的 `YR_ResourceMountV1` 在规则加载时接收 MIX 内的 ZIP，并可按玩家侧别查询原生 SHP/PAL。基础 v1 不要求这些回调。
 
 在原生 x64 引擎中，两份扩展可以独立使用。需要共享效果时，同时启用两份扩展。两个扩展使用同一套规则与地图，无需把一个扩展的文件放进另一个扩展的源码目录。
 

@@ -3496,10 +3496,11 @@ void BulletClass::Draw_Voxel(VoxelDataStruct const & voxeldata, Matrix3D const &
 	// exactly once before touching shared voxel scratch, including on a
 	// successful projection and on a rejected projection followed by a blit.
 	const int original = Class->Color;
-	int scheme = original;
+	int scheme = Class->FirersPalette && InheritedColor==-1 && PlayerPtr ?
+        PlayerPtr->Scheme : original;
 	if (ColorSchemes.Count() > 0 && GameExtensions::Battle::Enabled(YR_B_VOXEL_PALETTE)) {
 		scheme = GameExtensions::Battle::Scene(YR_B_VOXEL_PALETTE, YR_B_PROJECTILE, ID, Class->Fetch_ID(),
-			{drawpoint.X,drawpoint.Y,0}, {frame,0,InheritedColor,0,original,brightness}, original,0,ColorSchemes.Count()-1);
+			{drawpoint.X,drawpoint.Y,0}, {frame,0,InheritedColor,0,original,brightness}, scheme,0,ColorSchemes.Count()-1);
 		if (!YR::Display::EffectCurrent(this)) return;
 	}
 	int mode = 0;

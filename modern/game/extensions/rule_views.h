@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "phobos_rule_views.h"
+#include "game/ecs/pip_view.h"
 #include <climits>
 #include <vector>
 
@@ -93,6 +94,7 @@ struct TypeView {
     PH_SpawnRulesV1 spawn_rules{};
     PH_FacilityRulesV1 facility_rules{};
     int capture_x{}, capture_y{};
+    YR::ECS::PipAppearance pips{};
     bool spawn_step{};
     int spawn_step_x{}, spawn_step_y{};
     bool has_exit{},just_has_rally_point{},secondary_rally{};

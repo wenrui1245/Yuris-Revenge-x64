@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/extensions/ai_conditions.h"
+#include "game/extensions/team_decisions_runtime.h"
+#include "taskforc.h"
 #include "game/extensions/team_raid.h"
 #include "aitrig.h"
 #include "infatype.h"
@@ -240,6 +242,55 @@ static void CheckAIConditions(HouseClass& player) {
     RuleINI = &rules;
     UnitTypeClass carrier("P5CARR");
     InfantryTypeClass engineer("P5EN");
+    {
+        namespace Scheduler=GameExtensions::TeamDecisions;
+        const auto oldFrame=Frame;
+        CCINIClass inputs;
+        inputs.Put_String("AI","AI.Scheduler","yes");
+        AITriggerTypeClass left("P17A"),right("P17B"),other("P17C");
+        TeamTypeClass first("P17FIRST"),second("P17SECOND");
+        TaskForceClass demand("P17DEMAND");
+        demand.ClassCount=1;
+        demand.Members[0].Class=&engineer;
+        demand.Members[0].Quantity=1;
+        first.TaskForce=&demand;
+        left.Set_First_TeamType(&first);
+        right.Set_First_TeamType(&second);
+        other.Set_First_TeamType(&second);
+        rules.Put_String(left.Name(),"AI.Group"," Alpha ");
+        rules.Put_String(left.Name(),"AI.PrepareTimeout","5");
+        inputs.Put_String(right.Name(),"AI.Group","alpha");
+        inputs.Put_String(right.Name(),"AI.MaxPreparing","1");
+        Scheduler::Configure(&inputs,false);
+        Verify(Scheduler::ScheduleActive() && left.ScheduleRules.group==right.ScheduleRules.group &&
+               left.ScheduleRules.group!=other.ScheduleRules.group && left.ScheduleRules.timeout==5,
+               "P13 scheduler binds rules, map and implicit groups");
+        Frame=100;
+        Scheduler::Picked(left,player);
+        {
+            TeamClass preparing;
+            preparing.Class=&first;preparing.House=&player;
+            Scheduler::Created(preparing);
+            Verify(!Scheduler::Admit(right,player) && Scheduler::Admit(other,player),
+                "P13 same group consumes shared preparation capacity for distinct teams");
+            Frame=105;
+            Verify(Scheduler::Update(preparing)==1 && preparing.IsHasBeen,
+                "P14 timed out empty team releases capacity");
+            Frame=404;
+            Verify(!Scheduler::Admit(right,player) && Scheduler::Admit(other,player),
+                "P14 +299 still cooling, unrelated group free");
+            Frame=405;
+            Verify(Scheduler::Admit(right,player),"P14 +300 admits peer");
+            Scheduler::Ended(preparing);
+            preparing.House=nullptr;preparing.Class=nullptr;
+        }
+        Frame=oldFrame;
+        Scheduler::Clear();
+        first.TaskForce=nullptr;
+        left.Set_First_TeamType(nullptr);
+        right.Set_First_TeamType(nullptr);
+        other.Set_First_TeamType(nullptr);
+    }
     AITriggerTypeClass raid("P5RAID");
     rules.Put_String("AITriggerTypes", raid.Name(),
                      "Assault,<none>,<all>,5,-1,<none>,00,30,10,60,1,0,1,0,<none>,1,1,1");

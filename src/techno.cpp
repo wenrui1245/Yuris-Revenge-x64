@@ -2256,6 +2256,7 @@ struct PipPainter {
 	void operator()(YR::ECS::PipArt art, int frame, int x, int y, bool darken) const
 	{
 		const auto* shape = art == YR::ECS::PipArt::Primary ? primary : secondary;
+        if (!shape || unsigned(frame)>=unsigned(shape->Get_Count())) return;
 		const auto effect = darken ? SHAPE_DARKEN : SHAPE_NORMAL;
 #if defined(YR_X64_DX11)
 		Draw_Unit_Marker(*NormalDrawer, shape, frame, Point2D(x, y), clip, effect);
@@ -5772,7 +5773,8 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 		!GameExtensions::Battle::Target(YR_B_FIRE_ALLOWED,this,techno,1,0,1,weaponIndex)) return FIRE_ILLEGAL;
 	if (!GameExtensions::Obs::PAE::Allow(*this,target,*weapon)) return FIRE_CANT;
 	if (!GameExtensions::Units::PayloadFireAllowed(*this)) return FIRE_REARM;
-	if (InOpenToppedTransport && GameExtensions::Modules::cabinActive && GameExtensions::Units::UsesCabinRules(*this) && !GameExtensions::Modules::CabinAllows(*this,*weapon)) return FIRE_REARM;
+	if (InOpenToppedTransport && (GameExtensions::Modules::cabinActive || !weapon->FireWhileMoving) &&
+        GameExtensions::Units::UsesCabinRules(*this) && !GameExtensions::Modules::CabinAllows(*this,*weapon)) return FIRE_ILLEGAL;
 	if (RTTI==RTTI_UNIT && static_cast<const UnitClass*>(this)->LiftedUnit>=0 &&
 		!GameExtensions::Units::LiftRules(*static_cast<const UnitClass*>(this)).fire) return FIRE_REARM;
 	if (GameExtensions::Sea::unified && techno && techno!=this &&
@@ -5858,10 +5860,6 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 		bool cabin=true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		cabin=GameExtensions::Units::UsesCabinRules(*this);
-		if (cabin && !weapon->FireWhileMoving && Transporter && Transporter->Is_Foot()) {
-			const auto* carrier = static_cast<const FootClass*>(static_cast<const TechnoClass*>(Transporter));
-			if (carrier->Locomotion && carrier->Locomotion->Is_Really_Moving_Now()) return FIRE_ILLEGAL;
-		}
 #endif
 		if (cabin && !weapon->FireInTransport) {
 			return FIRE_ILLEGAL;
@@ -13061,8 +13059,11 @@ void TechnoClass::Draw_Pips(Point2D const &point, Point2D const &center, Rect co
 	if (type->SpawnsNumber > 0) {
 		const auto* rules = GameExtensions::RuleViews::Type(type);
 		const auto step = rules && rules->spawn_step ? Point2D(rules->spawn_step_x, rules->spawn_step_y) : generic;
-		const int docked = SpawnManager->CountDockedSpawns();
-		view.Spawns(CurrentBattleView(), type->SpawnsNumber, docked, {step.X, step.Y}, paint);
+		if (SpawnManager && (!rules || rules->pips.showSpawns)) {
+            const int docked=SpawnManager->CountDockedSpawns();
+            view.Spawns(CurrentBattleView(),type->SpawnsNumber,docked,{step.X,step.Y},paint,
+                rules ? &rules->pips : nullptr);
+        }
 	}
 	if (structure && structure->Class->ShowOccupantPips && structure->Class->MaxNumberOccupants > 0) {
 		PipSlots seats(structure->Class->MaxNumberOccupants, PipOrder::Garrison);
@@ -13122,7 +13123,9 @@ void TechnoClass::Draw_Pips(Point2D const &point, Point2D const &center, Rect co
 #if defined(YR_X64_DX11)
 			if (!YR::Display::ActorCurrent(this)) return;
 #endif
-			view.Ammunition(CurrentBattleView(), maximum, count, Ammo, type->PipWrap, paint);
+			const auto* rules=GameExtensions::RuleViews::Type(type);
+        view.Ammunition(CurrentBattleView(),maximum,count,Ammo,type->PipWrap,paint,
+            rules ? &rules->pips : nullptr);
 		}
 	}
 

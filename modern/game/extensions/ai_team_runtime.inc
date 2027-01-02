@@ -10,6 +10,7 @@
 #include "script.h"
 #include "taskforc.h"
 #include <map>
+#include <string>
 #include <bit>
 #include <tuple>
 namespace GameExtensions::TeamDecisions {
@@ -32,6 +33,23 @@ AITriggerTypeClass* Origin(const TeamClass& t) {
 bool Preparing(const TeamClass& t) {
     return t.House && t.Class && !t.House->IsDefeated && !t.IsHasBeen && !t.IsMoving &&
         !t.IsFullStrength && !t.IsForcedActive && !t.IsLeaveMap;
+}
+// AITriggerScheduler::Key. Intern once at rules binding. Keep the
+// first trigger slot as group identity across saves and house cooldowns.
+std::string ScheduleKey(const char* text) {
+    std::string value(text ? text : "");
+    const auto first=value.find_first_not_of(" \t\r\n");
+    if (first==std::string::npos) return {};
+    value=value.substr(first,value.find_last_not_of(" \t\r\n")-first+1);
+    for (auto& c:value) if (c>='a' && c<='z') c-='a'-'A';
+    return value;
+}
+int BindGroup(std::map<std::string,int>& keys,const char* text,int slot) {
+    return keys.emplace(ScheduleKey(text),slot).first->second;
+}
+AITriggerTypeClass& CooldownOwner(AITriggerTypeClass& trigger) {
+    const int group=trigger.ScheduleRules.group;
+    return group<0 ? trigger : *AITriggerTypes[group];
 }
 int64_t Group(const AITriggerTypeClass& trigger) {
     return trigger.ScheduleRules.group>=0 ? int64_t(trigger.ScheduleRules.group)*2 : int64_t(TriggerIndex(&trigger))*2+1;
@@ -94,11 +112,23 @@ void Configure(CCINIClass* map,bool restoring) {
     const auto* api=Service();if (!api) return;
     ConfigView view(map,nullptr);
     if (api->settings(&view,&settings)!=1) {settings={};return;}
+    std::map<std::string,int> scheduleKeys;
     // One configuration pass; never read INI sections in candidate updates.
     for (int i=0;i<AITriggerTypes.Count();++i) if (auto* trigger=AITriggerTypes[i]) {
         if (!restoring) {
             trigger->ScheduleRules={-1,0,-1,0};
             api->trigger(&view,trigger->Name(),&trigger->ScheduleRules);
+            if (!settings.scheduler) trigger->ScheduleRules.group=-1;
+            else {
+                char name[1024]{};
+                // Explicit map entries win. Preserve aimd.ini and accept
+                // the original rulesmd.ini trigger sections as well.
+                if (!view.read(view.context,YR_INI_MAP,trigger->Name(),"AI.Group",name,sizeof(name)) &&
+                    !view.read(view.context,YR_INI_AI,trigger->Name(),"AI.Group",name,sizeof(name)))
+                    view.read(view.context,YR_INI_RULES,trigger->Name(),"AI.Group",name,sizeof(name));
+                const auto key=ScheduleKey(name);
+                trigger->ScheduleRules.group=BindGroup(scheduleKeys,key.empty()?trigger->Name():key.c_str(),i);
+            }
             for (auto& cooldown:trigger->ScheduleCooldown) cooldown=0;
         }
     }
@@ -155,7 +185,7 @@ bool ScheduleActive() {return settings.scheduler && Service();}
 bool Admit(AITriggerTypeClass& trigger,HouseClass& house) {
     if (!ScheduleActive()) return true;
     Index();const auto& p=trigger.ScheduleRules;
-    if (unsigned(house.HeapID)>=32 || trigger.ScheduleCooldown[house.HeapID]>Frame) return false;
+    if (unsigned(house.HeapID)>=32 || CooldownOwner(trigger).ScheduleCooldown[house.HeapID]>Frame) return false;
     auto* first=trigger.Get_First_TeamType();auto* second=trigger.Get_Second_TeamType();
     const int needed=int(first!=nullptr)+int(second!=nullptr);
     if (!needed || Busy(house,first) || Busy(house,second)) return false;
@@ -189,8 +219,8 @@ int Update(TeamClass& team) {
     const int result=Service()->timeout(&p);
     if (result!=2) return result==1;
     team.ScheduleCancelling=1;
-    if (unsigned(team.House->HeapID)<32)
-        origin->ScheduleCooldown[team.House->HeapID]=Frame>INT_MAX-300 ? INT_MAX:Frame+300;
+    if (!p.cancelling && unsigned(team.House->HeapID)<32)
+        CooldownOwner(*origin).ScheduleCooldown[team.House->HeapID]=Frame>INT_MAX-300 ? INT_MAX:Frame+300;
     if (auto* first=team.Get_Member()) {
         first->IsAutocreateRecruitable=true;team.Remove(first);++released;
     }

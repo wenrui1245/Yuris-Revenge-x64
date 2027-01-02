@@ -384,6 +384,7 @@ int SquadKey(const TechnoTypeClass& type)
 }
 struct Gift : Plan {
 	YR_UnitGiftV1 rules;
+    const YR_UnitGiftOrderV1* order{};
 	const YR_UnitGiftEffectsV1* effects{};
 	std::set<std::string,NameLess> marks;
 };
@@ -736,8 +737,16 @@ Cell HubLocation(TechnoClass& parent,const Plan& plan,unsigned slot,Cell seed,bo
 }
 // Same native creation, nearby cell and placement gates as delivery SWs.
 // Failures retain the pending slot and never consume a gift round.
+// Match GiftBox::ForcedMission and apply it after target/destination
+// inheritance. Legacy providers still use the flags in the original view.
+MissionType GiftMission(const char* name,MissionType current) {
+    if (!name || !*name || !_stricmp(name,"None")) return current;
+    if (!_stricmp(name,"AreaGuard")) return MISSION_GUARD_AREA;
+    const auto task=MissionClass::Mission_From_Name(name);
+    return task==MISSION_NONE ? current : task;
+}
 bool Place(TechnoClass& parent,const Plan& plan,unsigned slot,const YR_UnitGiftV1* reward=nullptr,
-	TechnoClass** placed=nullptr)
+	TechnoClass** placed=nullptr,const char* mission=nullptr)
 {
 	const bool emptyOnly=reward && reward->empty_only;
 	const auto* type=plan.slots[slot];
@@ -815,7 +824,7 @@ bool Place(TechnoClass& parent,const Plan& plan,unsigned slot,const YR_UnitGiftV
 	}
 	MissionType task=b ? MISSION_GUARD : MISSION_GUARD_AREA;
 	const auto forced=data.flags&(YR_GIFT_GUARD|YR_GIFT_AREA|YR_GIFT_HUNT|YR_GIFT_SLEEP);
-	if (reward) {
+	if (reward && !mission) {
 		if (forced==YR_GIFT_GUARD) task=MISSION_GUARD;
 		else if (forced==YR_GIFT_AREA) task=MISSION_GUARD_AREA;
 		else if (forced==YR_GIFT_HUNT && !b) task=MISSION_HUNT;
@@ -824,7 +833,7 @@ bool Place(TechnoClass& parent,const Plan& plan,unsigned slot,const YR_UnitGiftV
 			parent.CurrentMission==MISSION_GUARD_AREA || parent.CurrentMission==MISSION_HUNT ||
 			parent.CurrentMission==MISSION_SLEEP)) task=parent.CurrentMission;
 	}
-	created->QueueMission(task,false);
+	if (!mission) created->QueueMission(task,false);
 	if (!live()) return false;
 	const bool inserted=created->Unlimbo(position,transform ? parent.PrimaryFacing.Current().As_Dir256() : DIR_N);
 	if (!born.Matches(created)) return false;
@@ -855,7 +864,7 @@ bool Place(TechnoClass& parent,const Plan& plan,unsigned slot,const YR_UnitGiftV
 		if (goal && goal!=&parent && goal!=created) {
 			created->Assign_Destination(goal,true);
 			if (!live()) return false;
-			if (!forced && parent.CurrentMission==MISSION_MOVE) created->QueueMission(MISSION_MOVE,false);
+			if (!mission && !forced && parent.CurrentMission==MISSION_MOVE) created->QueueMission(MISSION_MOVE,false);
 			if (!live()) return false;
 		}
 		AbstractClass* focus=parent.ArchiveTarget;
@@ -878,11 +887,16 @@ bool Place(TechnoClass& parent,const Plan& plan,unsigned slot,const YR_UnitGiftV
 			if (error==FIRE_OK || error==FIRE_REARM) {
 				created->Assign_Target(parent.TarCom);
 				if (!live()) return false;
-				if (!forced && parent.CurrentMission!=MISSION_MOVE) created->QueueMission(MISSION_ATTACK,false);
+				if (!mission && !forced && parent.CurrentMission!=MISSION_MOVE) created->QueueMission(MISSION_ATTACK,false);
 			}
 		}
 	}
 	if (!live()) return false;
+	if (mission) {
+        const auto next=GiftMission(mission,parent.CurrentMission);
+        if (next!=MISSION_NONE) created->QueueMission(next,false);
+        if (!live()) return false;
+    }
 	if (reward && parent.IsSelected && created->House && created->House->Is_Player_Control() &&
 		!created->IsSelected && created->CanBeSelectedNow()) created->Select();
 	return live();
@@ -983,7 +997,7 @@ bool GiftTick(TechnoClass& actor,bool dying=false)
 	if (dying) actor.SpawnRounds=-1; // consume before nested damage
 	bool produced=false;
 	const YR::Common::Combat::Engine::Identity box(&actor);
-	const unsigned count=cfg.draws ? unsigned(cfg.draws) : data.count;
+	const unsigned count=(cfg.draws || (gift.order && gift.order->random)) ? unsigned(cfg.draws) : data.count;
 	// One draw per configured gift at expiry. A precomputed CDF avoids
 	// rebuilding a weight table for every box and every copy.
 	for (unsigned i=0;i<count;++i) {
@@ -999,7 +1013,7 @@ bool GiftTick(TechnoClass& actor,bool dying=false)
 		slot=unsigned(selected);
 		if (cfg.chance[slot]<=0. || (cfg.chance[slot]<1. && Random_Double(0.,1.)>=cfg.chance[slot])) continue;
 		TechnoClass* child{};
-		const bool ok=Place(actor,gift,slot,&cfg,&child);
+		const bool ok=Place(actor,gift,slot,&cfg,&child,gift.order ? gift.order->mission : nullptr);
 		if (!box.Matches(&actor)) return true;
 		if (!ok) continue;
 		const YR::Common::Combat::Engine::Identity placed(child);
@@ -1879,7 +1893,10 @@ static void BindTypePlans(const TechnoTypeClass& type,const YR_SidebarConfigV2& 
 	Deck::Bind(type,config);
 	if (api->gift) {
 		for (int level=0;level<2;++level) {
-			const auto* gate=reinterpret_cast<const YR_UnitGiftGateV1*>(
+			const auto* order=reinterpret_cast<const YR_UnitGiftOrderV1*>(
+                api->gift(type.Name(),level,sizeof(YR_UnitGiftOrderV1)));
+            if (order && (order->random>1 || !memchr(order->mission,0,sizeof(order->mission)))) continue;
+            const auto* gate=order ? &order->gate : reinterpret_cast<const YR_UnitGiftGateV1*>(
 				api->gift(type.Name(),level,sizeof(YR_UnitGiftGateV1)));
 			const auto* extra=gate ? &gate->effects : reinterpret_cast<const YR_UnitGiftEffectsV1*>(
 				api->gift(type.Name(),level,sizeof(YR_UnitGiftEffectsV1)));
@@ -1912,6 +1929,7 @@ static void BindTypePlans(const TechnoTypeClass& type,const YR_SidebarConfigV2& 
 			auto& gift=gifts[level][&type];
 			if (cfg->plan.flags&YR_GIFT_MARKED)
 				for (unsigned j=0;j<gate->mark_count;++j) gift.marks.emplace(gate->marks[j]);
+			gift.order=order;
 			gift.effects=extra;
 			gift.rules=*cfg;
 			gift.data=cfg->plan;

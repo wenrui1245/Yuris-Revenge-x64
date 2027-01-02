@@ -389,6 +389,11 @@ bool Matches(const NativeSave::PolicyBlock& block) {
     }
     for (int i = 0; i < AITriggerTypes.Count(); ++i)
         if (auto* t = AITriggerTypes[i]) {
+            // A saved group is the index of its first member. Validate
+            // both ends before the scheduler can consult shared cooldowns.
+            const auto group=t->ScheduleRules.group;
+            if (group < -1 || group>i || (group>=0 && (!AITriggerTypes[group] ||
+                AITriggerTypes[group]->ScheduleRules.group!=group))) return false;
             const auto& g = t->Condition_Binding();
             if (!Valid(g) || (g.root > 0 && size_t(g.root) > block.nodes.size())) return false;
         }

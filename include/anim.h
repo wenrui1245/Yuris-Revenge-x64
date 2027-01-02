@@ -73,6 +73,8 @@ class AnimClass : public ObjectClass
 		bool BloomFromCombat;
 		unsigned char AnchorMode;
 		bool FiringOwnerResolved;
+        // DestroyAnim outlives the unit. -1 denotes no qualifying source.
+        short DeathBody, DeathTurret;
 		YR_OBJECT_LINK(TechnoClass, AnimationInvoker);
 		// A building animation may sit outside the foundation. This link never anchors its coordinates.
 		YR_OBJECT_LINK(BuildingClass, ParentBuilding);

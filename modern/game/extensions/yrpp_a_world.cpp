@@ -37,6 +37,12 @@
 #include "mouse.h"
 #include "drive.h"
 #include "ship.h"
+#include "fly.h"
+#include "jumpjet.h"
+#include "anim.h"
+#include "animtype.h"
+#include "battle_visuals.h"
+#include <vector>
 #include "scenario.h"
 #include "team.h"
 #include "yrpp_a_claims.h"
@@ -49,6 +55,7 @@
 #include "counter_runtime.h"
 #include "techno_policy.h"
 #include "house.h"
+#include "houstype.h"
 #include "tiberium.h"
 #include "_rules.h"
 #include "rules.h"
@@ -549,9 +556,10 @@ bool LegalSite(const BuildingTypeClass* site,HouseClass* h,Point p,const CellCla
     }
     return wreck || site->Legal_Placement(tile->CellID,h);
 }
-int32_t PlaceChecked(const YR_PlacementV1* request,Ref* out,bool animation=false,bool wreck=false) {
+int32_t PlaceChecked(const YR_PlacementV1* request,Ref* out,bool animation=false,bool wreck=false,
+        const YR_AnimationPlacementV1* create=nullptr,const YR_AnimationOriginV1* source=nullptr) {
     if (!request || request->struct_size<sizeof(*request)) return YR_SIM_BAD_ARGUMENT;
-    const auto [size,facing,type,owner,p,dx,dy,hp]=*request;
+    auto [size,facing,type,owner,p,dx,dy,hp]=*request;
     if (dx< -128 || dx>127 || dy< -128 || dy>127 || (!wreck && hp<0)) return YR_SIM_BAD_ARGUMENT;
     const bool roll=animation && facing==YR_ANIM_RANDOM_FACING;
     if (!out || (!roll && facing>255) || unsigned(owner.slot)>=unsigned(Houses.Count())) return YR_SIM_BAD_ARGUMENT;
@@ -577,7 +585,54 @@ int32_t PlaceChecked(const YR_PlacementV1* request,Ref* out,bool animation=false
     pos.X+=dx;
     pos.Y+=dy;
     if (p.layer) pos.Z+=BRIDGE_CELL_HEIGHT*LEVEL_LEPTON_H;
-    if (!wreck && type.kind==YR_TECHNO_INFANTRY) pos=tile->Closest_Free_Spot(pos,false,p.layer!=0);
+    // TechnoTypeExt::CreateUnit. Only expiry plans can request the extended
+    // placement policy. Neither ordinary spawns nor wrecks get this authority.
+    bool parachute=false,forcePlacement=false;
+    MissionType task=MISSION_GUARD;
+    std::vector<int32_t> effects;
+    YR_WorldHouseV1 invokerHouse{};
+    if (create) {
+        if (type.kind==YR_TECHNO_BUILDING || !source ||
+            (create->options&~31u) || !memchr(create->mission,0,sizeof(create->mission)) ||
+            !memchr(create->ai_mission,0,sizeof(create->ai_mission)) ||
+            (create->animation_count && !create->animations)) return YR_SIM_BAD_ARGUMENT;
+        const auto* name=!h->Is_Human_Player() && *create->ai_mission ? create->ai_mission : create->mission;
+        if (*name) {
+            const auto order=!_stricmp(name,"AreaGuard") ? MISSION_GUARD_AREA : MissionClass::Mission_From_Name(name);
+            if (order!=MISSION_NONE) task=order;
+        }
+        const bool path=create->options&YR_CREATE_PATH;
+        const bool floor=create->options&YR_CREATE_GROUND;
+        const auto speed=type.kind==YR_TECHNO_AIRCRAFT ? SPEED_WHEEL : t->Speed;
+        const bool bridges=Ground[LAND_CLEAR].Cost[speed]>0;
+        bool deck=bridges && tile->IsBridgeTraversable;
+        if (path && !tile->Is_Clear_To_Move(speed,false,false,-1,MZONE_NORMAL,-1,deck)) {
+            const auto nearCell=Map.Nearby_Location(pos.As_Cell(),speed,-1,MZONE_NORMAL,deck,
+                Point2D(1,1),true,false,false,deck,CELL_NONE,false,false);
+            if (nearCell!=CELL_NONE) {
+                tile=Tile({nearCell.X,nearCell.Y,0});
+                if (!tile) return YR_SIM_REJECTED;
+                pos=tile->Center_Coord();
+                deck=bridges && tile->IsBridgeTraversable;
+            }
+        }
+        p.layer=int(deck);
+        const int baseHeight=source->base.z;
+        const int ground=Map.Get_Height_GL(pos)+(deck ? BRIDGE_LEPTON_HEIGHT : 0);
+        if (!floor && create->height>=0 && int64_t(ground)+create->height>INT_MAX) return YR_SIM_BAD_ARGUMENT;
+        pos.Z=floor ? ground : create->height>=0 ? ground+create->height : (std::max)(ground,baseHeight);
+        parachute=!floor && type.kind!=YR_TECHNO_AIRCRAFT &&
+            (create->options&YR_CREATE_PARACHUTE) && baseHeight>=2*LEVEL_LEPTON_H;
+        forcePlacement=!path || !tile->Cell_Building();
+        if (create->animation_count) {
+            // Capture before Create_One_Of/Unlimbo can change the invoker.
+            if (source->flags&YR_ANIM_INVOKER) invokerHouse=source->invoker_house;
+            else if (auto* actor=Actor(&source->base.invoker);actor && actor->House)
+                invokerHouse={owner.generation,int(actor->House->HeapID),actor->House->Fetch_ID()};
+            try {effects.assign(create->animations,create->animations+create->animation_count);}
+            catch (...) {return YR_SIM_REJECTED;}
+        }
+    } else if (!wreck && type.kind==YR_TECHNO_INFANTRY) pos=tile->Closest_Free_Spot(pos,false,p.layer!=0);
     if (pos==COORD_NONE) return YR_SIM_REJECTED;
     auto* obj=static_cast<TechnoClass*>(t->Create_One_Of(h));
     if (!obj) return YR_SIM_REJECTED;
@@ -588,12 +643,12 @@ int32_t PlaceChecked(const YR_PlacementV1* request,Ref* out,bool animation=false
     if (wreck || hp) obj->Strength=obj->EstimatedHealth=hp;
     obj->IsOnBridge=p.layer;
     const auto ref=TechnoRefs::Make(*obj);
-    if (!ref.registration || (!wreck && obj->Is_Foot() &&
+    if (!ref.registration || (!create && !wreck && obj->Is_Foot() &&
         obj->Can_Enter_Cell(tile,FACING_NONE,tile->Height+(p.layer?BRIDGE_CELL_HEIGHT:0))!=MOVE_OK)) {
         obj->Delete_Me();
         return YR_SIM_REJECTED;
     }
-    obj->QueueMission(MISSION_GUARD,false);
+    if (!create) obj->QueueMission(MISSION_GUARD,false);
     // Only the authorized animation path can draw, once, after validation
     // and occupancy checks. Normal place/spawn and wrecks require a facing.
     const auto direction=roll ? Random_Pick(0,255) : int(facing);
@@ -606,7 +661,8 @@ int32_t PlaceChecked(const YR_PlacementV1* request,Ref* out,bool animation=false
     };
     const YR::Common::Combat::Engine::Identity identity(obj);
     bool placed=false;
-    {WreckPlacementScope force(wreck);placed=obj->Unlimbo(pos,static_cast<Dir256>(direction));}
+    if (parachute) placed=obj->Paradrop(pos);
+    else {WreckPlacementScope force(wreck || forcePlacement);placed=obj->Unlimbo(pos,static_cast<Dir256>(direction));}
     // Native walls/upgrades consume their temporary actor. A committed result
     // has no techno reference and must never receive pose/locomotor operations.
     if (wreck && !identity.Matches(obj)) return placed && consumed ? 1 : YR_SIM_REJECTED;
@@ -617,6 +673,47 @@ int32_t PlaceChecked(const YR_PlacementV1* request,Ref* out,bool animation=false
     if (!placed || obj->House!=h || obj->Techno_Type_Class()!=t || bool(obj->IsOnBridge)!=bool(p.layer)) {
         obj->Delete_Me();
         return YR_SIM_REJECTED;
+    }
+    if (create) {
+        auto* foot=static_cast<FootClass*>(obj);
+        if ((create->options&YR_CREATE_TURRET) && (source->flags&YR_ANIM_DEATH_TURRET) &&
+            type.kind==YR_TECHNO_UNIT && t->IsTurretEquipped)
+            obj->SecondaryFacing.Set(DirType(static_cast<Dir256>(source->turret)));
+        if (!effects.empty()) {
+            const auto index=effects[Random_Pick(0,int(effects.size())-1)];
+            if (unsigned(index)<unsigned(AnimTypes.Count()) && AnimTypes[index]) {
+                auto* fx=new AnimClass(AnimTypes[index],pos);
+                if (fx && !fx->IsInLimbo) {
+                    auto* invoker=Actor(&source->base.invoker);
+                    auto* origin=invokerHouse.generation==owner.generation &&
+                        unsigned(invokerHouse.slot)<unsigned(Houses.Count()) ? Houses[invokerHouse.slot] : nullptr;
+                    if (!origin || origin->Fetch_ID()!=invokerHouse.id) origin=invoker ? invoker->House : nullptr;
+                    Battle::BindOwnedAnimation(*fx,invoker,origin);
+                } else if (fx) fx->Release();
+                if (Actor(&ref)!=obj) return YR_SIM_EXPIRED;
+            }
+        }
+        if (!(create->options&YR_CREATE_GROUND)) {
+            if (auto* fly=dynamic_cast<FlyLocomotionClass*>(foot->Locomotion.GetInterfacePtr())) {
+                foot->Set_Coord(pos);
+                if (tile->Cell_Occupier(p.layer!=0) ||
+                    (type.kind==YR_TECHNO_AIRCRAFT && static_cast<AircraftTypeClass*>(t)->IsAirportBound))
+                    foot->Enter_Idle_Mode(false,true);
+                else {
+                    auto goal=tile->Center_Coord();
+                    if (p.layer) goal.Z+=BRIDGE_LEPTON_HEIGHT;
+                    fly->Move_To(goal);
+                }
+            } else if (auto* jet=JumpjetLocomotionClass::From(foot->Locomotion)) {
+                jet->Set_Body_Angle(DirType(static_cast<Dir256>(direction)));
+                if (t->BalloonHover) jet->Take_Off_Here();
+                else if (foot->In_Air()) jet->Move_To(pos);
+            } else if (!parachute && foot->In_Air()) foot->IsFalling=true;
+        }
+        if (Actor(&ref)!=obj) return YR_SIM_EXPIRED;
+        obj->QueueMission(task,false);
+        if (Actor(&ref)!=obj) return YR_SIM_EXPIRED;
+        if (h->Class && !h->Class->IsMultiplayPassive) h->Production_Status_Changed();
     }
     *out=ref;
     return 1;
@@ -1163,10 +1260,12 @@ const YR_SpaceV1* SpaceService() noexcept {
     static constexpr YR_SpaceV1 table{sizeof(table),Range,Check,Reserve,Release,Claimant,Waypoint,ForceTrack,DockRequest,Holder,Pose,AirRange,Bridge,Mobile,OverlapsRect};
     return &table;
 }
-int32_t PlaceFromAnimation(const YR_PlacementV1& request,YR_TechnoRefV1* out) noexcept {
+int32_t PlaceFromAnimation(const YR_AnimationPlacementV1& request,const YR_AnimationOriginV1& source,
+        YR_TechnoRefV1* out) noexcept {
     if (!Available() || !Active() || ReadOnlyScope::Active() ||
         N::Scenario().phase!=N::Phase::Running) return YR_SIM_DENIED;
-    return PlaceChecked(&request,out,true);
+    const bool advanced=request.base.struct_size>=sizeof(request) && (request.options&YR_CREATE_OPTIONS);
+    return PlaceChecked(&request.base,out,true,false,advanced ? &request : nullptr,&source);
 }
 int32_t PlaceWreck(const YR_PlacementV1& request, YR_TechnoRefV1* out) noexcept {
     if (!out) return YR_SIM_BAD_ARGUMENT;

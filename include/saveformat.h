@@ -35,7 +35,8 @@ namespace SaveFormat {
 // The effective player building repair option now survives a save.
 // Counter field ownership, converted slot bindings and pending grants.
 // Shield identity, previous carrier health and six independent clocks.
-inline constexpr int Version = 111;
+// DestroyAnim source directions and canonical AI scheduler group slots.
+inline constexpr int Version = 112;
 // Deconstruction phases 3 and 4 carry a settled invoice through a save.
 // Signed map variables, including the campaign restart checkpoint.
 // Scripted packing phases and timed team orders require the new map service set.
@@ -129,7 +130,7 @@ inline constexpr int Version = 111;
 // House build lanes, garrison dispatch and BulletClass::Flow have new simulation fields.
 // RulesClass::PlayerAutoRepair occupies a former alignment byte.
 // Conditional counter work on TechnoType and versioned counter ledgers.
-inline constexpr unsigned int Layout = 0x6400009F;
+inline constexpr unsigned int Layout = 0x640000A0;
 inline constexpr bool Accepts(int version, unsigned int layout)
 {
 	return version == Version && layout == Layout;

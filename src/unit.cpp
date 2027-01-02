@@ -2188,7 +2188,7 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 			IsActive = true;
 		} else if (
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			GameExtensions::Modules::Movement(*Class, YR_MOVE_SINKABLE, Class->Naval && !Class->Underwater && !Class->Organic && Class->Weight >= Rule->ShipSinkingWeight) &&
+			GameExtensions::Modules::Movement(*Class, YR_MOVE_SINKABLE, Class->Naval && !Class->Underwater && !Class->Organic && Class->Weight > Rule->ShipSinkingWeight) &&
 #else
 			Class->Naval && !Class->Underwater && !Class->Organic && Class->Weight >= Rule->ShipSinkingWeight &&
 #endif

@@ -29,6 +29,7 @@ class MixFileClass : public Node<MixFileClass *>
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// Resolve a named member of this archive only, without changing search priority.
 		int Read_Member(char const* name, void* output, int capacity) const;
+		static void Visit_Zip_Members(int (__cdecl *accept)(const unsigned char*,unsigned), MixFileClass* only=nullptr);
 #endif
 
 		struct SubBlock {

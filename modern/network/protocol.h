@@ -63,7 +63,7 @@ namespace NetworkProtocol {
 // CA: aircraft plans, garrison targeting and immediate passenger transfers.
 // CB: Jumpjet infantry leave barracks for the selected exit or rally point.
 // CC: shield clocks, per-target receipt effects and independent AE armor rolls.
-inline constexpr std::int32_t Version = 0x640700CC;
+inline constexpr std::int32_t Version = 0x640700CD;
 
 inline constexpr bool Matches_Build(std::uint32_t build)
 {

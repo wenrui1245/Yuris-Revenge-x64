@@ -262,7 +262,7 @@ enum {
     YR_CABIN_IGNORE_RANGE=64,
     // The carrier chooses the policy. Restore the first owner on exit unless KEEP is set.
     YR_CABIN_SYNC_OWNER=128, YR_CABIN_KEEP_OWNER=256, YR_CABIN_NO_SYNC_OWNER=512,
-    YR_CABIN_TRANSPORT_RANGE_MODIFIERS=1024
+    YR_CABIN_TRANSPORT_RANGE_MODIFIERS=1024, YR_CABIN_BY_DESTINATION=2048
 };
 typedef struct YR_CabinV1 {
     uint32_t struct_size,flags;
@@ -339,6 +339,20 @@ typedef struct YR_AnimationOriginV1 {
     int32_t body,turret; // 0..255, valid together with DEATH_DIR
     YR_WorldHouseV1 victim,invoker_house,killer,civilian;
 } YR_AnimationOriginV1;
+// Optional output only for animation_placement. Write the tail only if
+// base.struct_size covers it. A host must ignore it unless OPTIONS is set.
+// Animation indices are borrowed until the terminal receipt. The host
+// takes a copy before entering any reentrant creation or placement path.
+enum { YR_ANIM_DEATH_TURRET=128, YR_CREATE_OPTIONS=1, YR_CREATE_GROUND=2,
+       YR_CREATE_PATH=4, YR_CREATE_PARACHUTE=8, YR_CREATE_TURRET=16 };
+typedef struct YR_AnimationPlacementV1 {
+    YR_PlacementV1 base;
+    uint32_t options;
+    int32_t height; // negative preserves original altitude above floor
+    char mission[64],ai_mission[64];
+    uint32_t animation_count;
+    const int32_t* animations;
+} YR_AnimationPlacementV1;
 // Return 1 to claim this expiry. The output starts at the animation's
 // location and owner. The provider supplies a concrete type and facing.
 // The same provider receives one receipt, with an empty reference on failure.

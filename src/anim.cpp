@@ -311,7 +311,7 @@ AnimClass::AnimClass(AnimTypeClass const * type, Coord const & coord, int timede
 	Invisible(false),
 	PowerOff(false)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	, AnchorMode(0), FiringOwnerResolved(false), YR_RAW_LINK(AnimationInvoker)(nullptr), YR_RAW_LINK(ParentBuilding)(nullptr)
+	, AnchorMode(0), FiringOwnerResolved(false), DeathBody(-1), DeathTurret(-1), YR_RAW_LINK(AnimationInvoker)(nullptr), YR_RAW_LINK(ParentBuilding)(nullptr)
 #endif
 {
 	PaletteName[0] = 0;
@@ -492,7 +492,7 @@ AnimClass::AnimClass(void) :
 	Invisible(false),
 	PowerOff(false)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	, AnchorMode(0), FiringOwnerResolved(false), YR_RAW_LINK(AnimationInvoker)(nullptr), YR_RAW_LINK(ParentBuilding)(nullptr)
+	, AnchorMode(0), FiringOwnerResolved(false), DeathBody(-1), DeathTurret(-1), YR_RAW_LINK(AnimationInvoker)(nullptr), YR_RAW_LINK(ParentBuilding)(nullptr)
 #endif
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -2254,7 +2254,7 @@ void AnimClass::Compute_CRC(CRCEngine & crc) const
 		crc(OwnerObject->Fetch_ID());
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	crc(int(AnchorMode));crc(FiringOwnerResolved);
+	crc(int(AnchorMode));crc(FiringOwnerResolved);crc(int(DeathBody));crc(int(DeathTurret));
 	crc(AnimationInvoker ? AnimationInvoker->Fetch_ID() : -1);
 	crc(ParentBuilding ? ParentBuilding->Fetch_ID() : -1);
 #endif

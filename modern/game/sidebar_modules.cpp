@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "game/sidebar_modules.h"
+#include "game/debug_log.h"
+#include "game/extensions/archive_file.h"
 #include "game/sidebar_scale.h"
 #include "game/extensions/yard_ui.h"
 #include "game/extensions/extension_ui.h"
@@ -24,6 +26,7 @@ namespace {
 std::unique_ptr<DSurface> atlas;
 bool customSupports{};
 struct Grip {
+    bool legacy{};
     bool loaded{};
     std::unique_ptr<DSurface> surface;
     std::vector<unsigned char> bytes;
@@ -35,84 +38,132 @@ struct Categories {
 };
 Categories categories;
 
-enum class ButtonArt { Category, Progress, Toggle };
-bool LoadArt(const char* name, std::vector<unsigned char>& bytes, ButtonArt kind)
+enum class ButtonArt { Category, Progress, Toggle, Piece };
+using ArtBytes = std::vector<unsigned char>;
+
+// As in x86 AssetZip::NormalizeShape, a scanline with flag 2 stores raw
+// pixels (including zero). The renderer expects raw or zero-run frames.
+// Only loose/legacy providers need this conversion after package lookup.
+bool PrepareFrames(ArtBytes& bytes)
 {
-    CCFileClass file(name);
-    if (!file.Is_Available() || !file.Open(FileClass::READ)) return false;
-    const int length = file.Size();
-    if (length < 32 || length > 65536) return false;
-    bytes.resize(length);
-    const auto valid = [&]() {
-        if (kind == ButtonArt::Toggle) return ValidSidebarToggle(bytes);
-        if (bytes[3] || bytes[5] || !ValidSidebarArt(bytes)) return false;
-        if (kind == ButtonArt::Progress) return bytes[2] <= 32 && bytes[4] <= 28;
-        return bytes[2] == 32 && bytes[4] == 28 && bytes[6] == 5;
-    };
-    if (file.Read(bytes.data(),length) != length || !valid()) {
-        bytes.clear();
-        return false;
+    auto word = [&](size_t p) { return unsigned(bytes[p]) | (unsigned(bytes[p+1])<<8); };
+    const unsigned count=word(6);
+    const size_t first=8+24*count;
+    // Check ALL offsets against the unchanged input first. An appended row
+    // must not make a later truncated frame appear valid.
+    if (!ValidSidebarArt(bytes,true)) return false;
+    for (size_t p=8;p<first;p+=24) {
+        const unsigned w=word(p+4),h=word(p+6);
+        const unsigned flags=word(p+8);
+        if (w && h && flags!=2) continue;
+        size_t src=word(p+20) | size_t(word(p+22))<<16;
+        const size_t offset=bytes.size();
+        if (!w || !h) {
+            // Empty frames in editor exports draw a single transparent pixel.
+            std::memset(bytes.data()+p,0,8);
+            bytes[p+4]=bytes[p+6]=1;
+            bytes.push_back(0);
+        } else {
+            for (unsigned row=0;row<h;++row) {
+                const size_t dest=bytes.size();
+                bytes.resize(dest+w);
+                std::memcpy(bytes.data()+dest,bytes.data()+src+2,w);
+                src+=2+w;
+            }
+        }
+        bytes[p+8]=0;
+        for (int i=0;i<4;++i) bytes[p+20+i]=static_cast<unsigned char>(offset>>(8*i));
     }
     return true;
+}
+
+bool LoadArt(const char* name, ArtBytes& bytes, ButtonArt kind, const SidebarPiece* piece=nullptr)
+{
+    CCFileClass file(name);
+    if (!file.Is_Available()) return false;
+    const auto reject=[&](const char* reason) {
+        if (DebugLog::enabled) DebugLog::Write("sidebar: %s %s",name,reason);
+        bytes.clear();
+        return false;
+    };
+    if (!file.Open(FileClass::READ)) return reject("open failed");
+    const int length=file.Size();
+    if (length<32 || length>65536) return reject("invalid SHP length");
+    bytes.resize(length);
+    if (file.Read(bytes.data(),length)!=length) return reject("read failed");
+    const int width=bytes[2]+256*bytes[3],height=bytes[4]+256*bytes[5],frames=bytes[6]+256*bytes[7];
+    if (kind==ButtonArt::Progress) {
+        if (width<1 || height<1 || width>32 || height>28) return reject("invalid progress dimensions");
+    } else {
+        const int w=piece ? piece->width : kind==ButtonArt::Toggle ? 48 : 32;
+        const int h=piece ? piece->height : kind==ButtonArt::Toggle ? 20 : 28;
+        if (width!=w || height!=h) return reject("wrong dimensions");
+        if (frames!=(piece ? 1 : kind==ButtonArt::Toggle ? 4 : 5)) return reject("wrong frame count");
+    }
+    if (!PrepareFrames(bytes)) return reject("invalid SHP frame data");
+    if (DebugLog::enabled) DebugLog::Write("sidebar: loaded %s %dx%d/%d",name,width,height,frames);
+    return true;
+}
+
+// SidebarModular::LoadModule and SidebarYardSkin::LoadModuleArt search both
+// directory names before *either* flat filename. No lookup in the paint loop.
+bool LoadModule(int side,const char* folder,const char* leaf,const char* flat,
+    ArtBytes& data,ButtonArt kind,const SidebarPiece* piece=nullptr)
+{
+    data.clear();
+    if (side<0) return false;
+    char number[16],name[112];
+    std::snprintf(number,sizeof number,"%d",side);
+    const char* alias=side==0 ? "allied" : side==1 ? "soviet" : side==2 ? "yuri" : nullptr;
+    if (kind!=ButtonArt::Piece || GameExtensions::Yard::Layout().enabled) {
+        for (const char* faction:{static_cast<const char*>(number),alias}) {
+            if (!faction) continue;
+            std::snprintf(name,sizeof name,"sidebar/%s/%s/%s.shp",faction,folder,leaf);
+            if (LoadArt(name,data,kind,piece)) return true;
+        }
+    }
+    for (const char* faction:{static_cast<const char*>(number),alias}) {
+        if (!faction) continue;
+        std::snprintf(name,sizeof name,"sidebar_%s_%s.shp",faction,flat);
+        if (LoadArt(name,data,kind,piece)) return true;
+    }
+    if (DebugLog::enabled) DebugLog::Write("sidebar: side=%d missing %s/%s.shp; %s",side,folder,leaf,
+        GameExtensions::LooseAssets::resolve ? "no valid loose/package/MIX candidate" : "resource service not mounted");
+    return false;
 }
 
 void LoadCategories()
 {
     static constexpr const char* names[] = {"building","defense","infantry","vehicle","ship","aircraft"};
-    const int side = GameExtensions::YardSkin(Scen->PlayerSideIndex);
-    const char* alias = side == 0 ? "allied" : side == 1 ? "soviet" : side == 2 ? "yuri" : nullptr;
-    // Six fixed optional buttons and clocks, loaded just once per active skin.
-    for (int i=0; i<6; ++i) {
-        char filename[96];
-        std::snprintf(filename,sizeof filename,"sidebar/%d/categories/%s.shp",side,names[i]);
-        if (!LoadArt(filename,categories.icons[i],ButtonArt::Category)) {
-            std::snprintf(filename,sizeof filename,"sidebar_%d_category_%s_button.shp",side,names[i]);
-            if (!LoadArt(filename,categories.icons[i],ButtonArt::Category) && alias) {
-                std::snprintf(filename,sizeof filename,"sidebar_%s_category_%s_button.shp",alias,names[i]);
-                LoadArt(filename,categories.icons[i],ButtonArt::Category);
-            }
-        }
+    const int side=GameExtensions::YardSkin(Scen->PlayerSideIndex);
+    for (int i=0;i<6;++i) {
+        char filename[64];
+        std::snprintf(filename,sizeof filename,"category_%s_button",names[i]);
+        LoadModule(side,"categories",names[i],filename,categories.icons[i],ButtonArt::Category);
         if (GameExtensions::Yard::Layout().progress) {
             std::snprintf(filename,sizeof filename,"tab%02dpp.shp",i);
             LoadArt(filename,categories.progress[i],ButtonArt::Progress);
         }
     }
-    categories.loaded = true;
+    categories.loaded=true;
 }
 
-bool PaintFile(DSurface& surface, const SidebarPiece& piece, const char* path)
+bool PaintFile(DSurface& surface, const SidebarPiece& piece, int side)
 {
-    CCFileClass file(path);
-    if (!file.Is_Available() || !file.Open(FileClass::READ)) return false;
-    const int length = file.Size();
-    if (length < 32 || length > 65536) return false;
-    auto data = std::make_unique<unsigned char[]>(length);
-    if (file.Read(data.get(), length) != length ||
-        !ValidSidebarPiece({data.get(), size_t(length)}, piece)) return false;
-    Draw_Shape(surface, *GameExtensions::Yard::PanelPalette(), reinterpret_cast<const ShapeSet*>(data.get()), 0,
+    const bool grid=std::strncmp(piece.name,"grid_",5)==0;
+    ArtBytes data;
+    if (!LoadModule(side,grid ? "grid" : "support",piece.name+(grid ? 5 : 8),piece.name,
+        data,ButtonArt::Piece,&piece)) return false;
+    Draw_Shape(surface, *GameExtensions::Yard::PanelPalette(), reinterpret_cast<const ShapeSet*>(data.data()), 0,
         Point2D(piece.x, piece.y), surface.Get_Rect(), SHAPE_WIN_REL);
     return true;
 }
 
-bool PaintPiece(DSurface& surface, const SidebarPiece& piece, const char* side)
-{
-    char path[96];
-    if (GameExtensions::Yard::Layout().enabled) {
-        const bool grid = std::strncmp(piece.name,"grid_",5) == 0;
-        std::snprintf(path,sizeof path,"sidebar/%s/%s/%s.shp",side,grid ? "grid" : "support",piece.name+(grid ? 5 : 8));
-        if (PaintFile(surface,piece,path)) return true;
-    }
-    std::snprintf(path,sizeof path,"sidebar_%s_%s.shp",side,piece.name);
-    return PaintFile(surface,piece,path);
-}
-
 template<size_t N>
-bool PaintGroup(DSurface& surface, const SidebarPiece (&pieces)[N], const char* side, const char* alias)
+bool PaintGroup(DSurface& surface, const SidebarPiece (&pieces)[N], int side)
 {
-    // Only on first use per house. Stop at the first missing part, never
-    // search files during a redraw or leave half a custom set on screen.
-    for (const auto& piece : pieces)
-        if (!PaintPiece(surface, piece, side) && !(alias && PaintPiece(surface, piece, alias))) return false;
+    for (const auto& piece:pieces)
+        if (!PaintFile(surface,piece,side)) return false;
     return true;
 }
 
@@ -161,15 +212,10 @@ bool Draw_Sidebar_Grip(DSurface& dst, bool pressed)
     if (!grip.loaded) {
         grip.loaded = true;
         const int side = GameExtensions::YardSkin(Scen->PlayerSideIndex);
-        const char* alias = side == 0 ? "allied" : side == 1 ? "soviet" : side == 2 ? "yuri" : nullptr;
-        char name[96];
-        std::snprintf(name,sizeof name,"sidebar/%d/controls/toggle.shp",side);
-        if (!LoadArt(name,grip.bytes,ButtonArt::Toggle)) {
-            std::snprintf(name,sizeof name,"sidebar_%d_toggle.shp",side);
-            if (!LoadArt(name,grip.bytes,ButtonArt::Toggle) && alias) {
-                std::snprintf(name,sizeof name,"sidebar_%s_toggle.shp",alias);
-                LoadArt(name,grip.bytes,ButtonArt::Toggle);
-            }
+        if (!LoadModule(side,"controls","toggle","toggle",grip.bytes,ButtonArt::Toggle)) {
+            // Original SidebarModular::DrawToggleModule clips SupportLeft.
+            grip.legacy=LoadModule(side,"support","left","support_left",grip.bytes,
+                ButtonArt::Piece,&SupportPieces[0]);
         }
         if (!grip.bytes.empty()) grip.surface.reset(DSurface::Create_Memory_Surface(48,20));
     }
@@ -177,7 +223,8 @@ bool Draw_Sidebar_Grip(DSurface& dst, bool pressed)
     const auto rect = grip.surface->Get_Rect();
     grip.surface->Fill(0x1063);
     Draw_Shape(*grip.surface,*GameExtensions::Yard::PanelPalette(),
-        reinterpret_cast<const ShapeSet*>(grip.bytes.data()),pressed ? 3 : 2,Point2D(0,0),rect,SHAPE_WIN_REL);
+        reinterpret_cast<const ShapeSet*>(grip.bytes.data()),grip.legacy ? 0 : pressed ? 3 : 2,Point2D(0,0),rect,SHAPE_WIN_REL);
+    if (grip.legacy && pressed) grip.surface->Draw_Rect(rect,rect,0x9db9);
     return dst.Blit_From({0,0,Sidebar_To_Screen(48),Sidebar_To_Screen(20)},*grip.surface,rect,false,true);
 }
 
@@ -230,12 +277,9 @@ DSurface* Sidebar_Module_Atlas(int pitch)
     std::unique_ptr<DSurface> next(DSurface::Create_Memory_Surface(228, 74));
     if (!next) return nullptr;
     const int id = GameExtensions::YardSkin(Scen->PlayerSideIndex);
-    const char* alias = id == 0 ? "allied" : id == 1 ? "soviet" : id == 2 ? "yuri" : nullptr;
-    char side[16];
-    std::snprintf(side, sizeof(side), "%d", id);
     const Rect art = next->Get_Rect();
     next->Fill(0);
-    if (!PaintGroup(*next, GridPieces, side, alias)) {
+    if (!PaintGroup(*next, GridPieces, id)) {
         next->Fill_Rect(art, {0, 0, 228, 50}, 0);
         // The second cell has a different outer seam. Move the allowance
         // outside the cells so an interior column never inherits that seam.
@@ -247,7 +291,7 @@ DSurface* Sidebar_Module_Atlas(int pitch)
         slice(22 + pitch, 82, 60);
         slice(142, 142, 26);
     }
-    customSupports = PaintGroup(*next, SupportPieces, side, alias);
+    customSupports = PaintGroup(*next, SupportPieces, id);
     if (!customSupports) {
         next->Fill_Rect(art, {0, 50, 228, 24}, 0);
         if (!NativeSupports(*next)) return nullptr;

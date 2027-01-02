@@ -5,8 +5,10 @@
 #include <memory>
 #include <set>
 class CCINIClass;
+class MixFileClass;
 namespace GameExtensions::LooseAssets {
 void MountArchives();
+void MountSideArchives(MixFileClass*,MixFileClass*,MixFileClass*);
 void Configure(CCINIClass&,bool first);
 struct Less {
     using is_transparent=void;

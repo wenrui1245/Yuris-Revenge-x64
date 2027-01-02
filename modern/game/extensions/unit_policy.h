@@ -62,6 +62,13 @@ typedef struct YR_UnitGiftGateV1 {
     uint32_t mark_count;
     char marks[64][64];
 } YR_UnitGiftGateV1;
+// Optional larger gift view. Borrowed with the gate. A random plan can
+// explicitly draw zero times. Empty/None mission inherits the parent order.
+typedef struct YR_UnitGiftOrderV1 {
+    YR_UnitGiftGateV1 gate;
+    uint32_t random;
+    char mission[64];
+} YR_UnitGiftOrderV1;
 enum {
     YR_GARRISON_ALLIES = 1, YR_GARRISON_CONTEST = 2, YR_GARRISON_ATTACK_FIRST = 4,
     YR_CONTROL_BOARD = 8, YR_CONTROL_SEND = 16, YR_CONTROL_RECEIVE = 32, YR_CONTROL_ALL = 64,

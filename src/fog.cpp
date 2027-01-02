@@ -859,6 +859,11 @@ static void Paint_Fogged_Snapshot(FoggedObjectClass* data, const Rect& rect)
 				if (!cellptr->Drawer) return;
 #endif
 				int brightness = cellptr->TileBrightness;
+#if defined(YR_X64_DX11)
+				// The snapshot owns its frame and anchor. Never query the live stamp or its fade.
+				if (YR::Display::Draw_Captured_Smudge(*LogicalSurface, *cellptr->Drawer, shape,
+					data->SmudgeData, point, rect, brightness)) break;
+#endif
 				Draw_Shape(*LogicalSurface, *cellptr->Drawer, shape, data->SmudgeData, point, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA), NULL, -TacticalMap->Z_Lepton_To_Pixel(((Coord)*position).Z), ZGRAD_90DEG, brightness);
 			}
 			break;

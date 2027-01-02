@@ -29,6 +29,7 @@
 #include "rules.h"
 #include "scenario.h"
 #include "scheme.h"
+#include "smudtype.h"
 #include "tactical.h"
 #include "terrain.h"
 #include "tiberium.h"
@@ -38,6 +39,7 @@
 #include "zbuffer.h"
 #include "_surface.h"
 #include "game/gpu_sprite_test.h"
+#include "game/gpu_shroud.h"
 #include "actor_replay.h"
 #include "game/frozen_turret.h"
 #include "game/extensions/yrpp_b_native.h"
@@ -493,6 +495,95 @@ bool Run(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& co
     return !dirty || ((cpu[8 * Width + 15] & 0xffffu) == Background && (cpu[10 * Width + 12] & 0xffffu) == Background);
 }
 
+// A remembered crater must not flush even the terrain directly below it.
+// Leave a differently colored CPU base so a lost terrain draw fails replay.
+bool Queue_Crater_Base()
+{
+    const Rect area(14, 8, 7, 4);
+    if (!TileSurface->Fill_Rect(area, 0x001f)) return false;
+    TerrainBatchScope terrain(TileSurface);
+    TerrainCaptureGuard capture(*TileSurface, true);
+    if (!capture) return false;
+    auto* pixels = static_cast<unsigned short*>(TileSurface->Lock(area.Top_Left()));
+    if (!pixels) return false;
+    std::array<unsigned char, 7 * 4> indices;
+    indices.fill(1);
+    const unsigned short shades[256]{}, palette[256]{0, Background};
+    const TerrainDraw cmd{TileSurface, pixels, TileSurface->Stride(), indices.data(), nullptr, nullptr, 0,
+        reinterpret_cast<unsigned short*>(Shroud_Offset(*AlphaBuffer, area.Top_Left(), area.Width, area.Height, true)),
+        Width, 0, shades, palette, 256};
+    const bool queued = Try_Queue_Terrain_Extra(cmd, area, area.Width);
+    return TileSurface->Unlock() && queued && batch.pending.size() == 1;
+}
+
+bool Check_Frozen_Smudge(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& context,
+    Tactical& tactical, CellClass& cell, SmudgeTypeClass& crater, bool dirty)
+{
+    FoggedObjectClass snapshot;
+    if (!Register(snapshot, RTTI_SMUDGE)) return false;
+    snapshot.Smudge = crater.HeapID;
+    snapshot.SmudgeData = 1; // shifted frame, independent of the live cell
+    snapshot.BoundingRect = Rect(-30, 15, 60, 30);
+    tactical.TacPixelX = -16;
+    tactical.TacPixelY = 5;
+    Tactical::DirtyAreas.Clear();
+    const Rect pan = dirty ? Rect(16, 9, 5, 2) : RECT_NONE;
+    Pixels cpu{};
+    enum class Pass { Cpu, Replay, Gpu };
+    for (const auto pass : {Pass::Cpu, Pass::Replay, Pass::Gpu}) {
+        Clear_Batch();
+        published.commands.clear();
+        TileSurface->Fill_Rect(SceneRect, Background);
+        DepthBuffer->Fill(0); // even zero must not occlude a ground stamp
+        AlphaBuffer->Fill(127);
+        AlphaBuffer->Set(AlphaBuffer->Get_Buffer_Offset({19, 10}), 1, 255);
+        batch.frameActive = pass != Pass::Cpu;
+        LogicalSurface = TileSurface;
+        if (pass == Pass::Cpu) {
+            ::Draw_Fogged_Objects(dirty ? pan : TacticalRect);
+        } else {
+            const auto draw = [&] { tactical.Render_Fogged_Objects(pan, RECT_NONE, !dirty); };
+            cell.IsFogged = false;
+            draw();
+            cell.IsFogged = true;
+            snapshot.SmudgeData = 2;
+            draw();
+            snapshot.SmudgeData = 1;
+            if (!batch.pending.empty()) return false;
+            const bool terrain = pass == Pass::Replay;
+            if (terrain) {
+                // This lit pixel depends on a pending mask edit. A writable alpha
+                // lookup would resolve the entire mask before sprite submission.
+                AlphaBuffer->Set(AlphaBuffer->Get_Buffer_Offset({18, 10}), 1, 0);
+                const auto mask = Capture_Shroud(AlphaBuffer, SceneRect);
+                if (!mask) return false;
+                Raster::ClearShroudRect(*AlphaBuffer, {18, 10, 1, 1});
+            }
+            if (terrain && (!Queue_Crater_Base() || !Shroud_Deferred())) return false;
+            draw();
+            if (batch.pending.size() != 1u + terrain || batch.pending.back().command.depthWrite ||
+                (terrain && !Shroud_Deferred())) {
+                std::fprintf(stderr, "Fogged smudge: %d terrain + 1 saved stamp, got %zu pending, deferred mask=%d.\n",
+                    terrain, batch.pending.size(), Shroud_Deferred());
+                return false;
+            }
+        }
+        LogicalSurface = CompositeSurface;
+        if (!Copy(LogicalSurface, TileSurface)) return false;
+        if (pass == Pass::Gpu) {
+            if (!Copy(VisibleSurface, LogicalSurface) || published.commands.size() != 1 ||
+                !Compare_GPU(raster, device, context, cpu)) return false;
+        } else {
+            Pixels result{};
+            if (!Read_Composite(result)) return false;
+            if (pass == Pass::Cpu) cpu = result;
+            else if (result != cpu) return false;
+        }
+    }
+    return cell.Smudge == SMUDGE_NONE && (cpu[10 * Width + 18] & 0xf800u) > (Background & 0xf800u) &&
+        cpu[10 * Width + 16] == Background && (cpu[8 * Width + 18] == Background) == dirty;
+}
+
 // A red finished sheet and three differently offset green construction
 // frames make a wrong sheet, a wrong stage or a stray foundation visible.
 struct MakeSheet {
@@ -912,6 +1003,8 @@ int main(int argc, char** argv)
     if (argc != 2 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
     const bool warp = !std::strcmp(argv[1], "warp");
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
+    SetEnvironmentVariableA("YR_X64_GPU_TERRAIN", "1");
+    SetEnvironmentVariableA("YR_X64_GPU_SHROUD", "1");
     // The later live-building comparison requires actor recording even
     // when no helper is running. Frozen culling itself needs no workers.
     SetEnvironmentVariableA("YR_X64_ECS_WORKERS", "0");
@@ -1166,6 +1259,26 @@ int main(int argc, char** argv)
         std::puts("PASS 97 same-key snapshots to 9 viewport and 3 damage candidates, live re-scout, re-fog, same-count reorder and exact replay.");
     }
     if (index.Count() || FoggedObjectClass::FoggyObjects.Count()) return 1;
+    {
+        SmudgeTypeClass crater("CRATER");
+        Shape raw;
+        raw.file.Frames[0].Flags = raw.shadow.Flags = 1;
+        const unsigned char row[]{1, 0, 0, 1, 1, 1};
+        for (unsigned i = 0; i < 4; ++i)
+            std::memcpy(reinterpret_cast<unsigned char*>(raw.rows.data()) + i * sizeof(row), row, sizeof(row));
+        cell.Smudge = SMUDGE_NONE;
+        for (auto* sheet : {&raw, &shape}) {
+            crater.ImageData = &sheet->file;
+            const bool match = Check_Frozen_Smudge(raster, *device.Get(), *context.Get(), tactical, cell, crater, false)
+                && Check_Frozen_Smudge(raster, *device.Get(), *context.Get(), tactical, cell, crater, true);
+            crater.ImageData = nullptr;
+            if (!match) {
+                std::fprintf(stderr, "Failed remembered %s crater.\n", sheet == &raw ? "raw" : "RLE");
+                return 1;
+            }
+        }
+        std::puts("PASS remembered raw/RLE craters retain terrain and deferred shroud, clip, frame, light and zero depth on replay and GPU.");
+    }
     {
         FoggedObjectClass snapshot;
         ok = ok && Register(snapshot, RTTI_TERRAIN)

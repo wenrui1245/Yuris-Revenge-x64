@@ -12,7 +12,7 @@ ExtendedToolTips=yes
 ShowPrerequisites=yes
 ```
 
-`ShowPrerequisites` 默认开启。只有未解锁的生产图标会显示清单。引擎先显示普通 `UIDescription` 和扩展说明，再在提示框底部显示建造前提。`UIDescription.Unbuildable` 的本地化文本用作清单标题，保留原有富文本样式，随后列出绿色的已满足项和红色的缺少项。未设置标题时使用 `TXT_REQ_TITLE`。建议把手写的前提列表改成简短的说明，避免与自动清单重复。关掉 `ShowPrerequisites` 或没有可列出的条件时沿用 Phobos 原有提示。
+`ShowPrerequisites` 默认开启。只有未解锁的生产图标会显示清单。引擎先显示普通 `UIDescription` 和扩展说明，再在提示框底部显示建造前提。`UIDescription.Unbuildable` 的本地化文本用作清单标题，保留原有富文本样式。每种解锁方案先列红色的缺少前提，再列绿色的已满足前提。同一行的名称按规则顺序用逗号分隔，空行省略。未设置标题时使用 `TXT_REQ_TITLE`。建议把手写的前提列表改成简短的说明，避免与自动清单重复。关掉 `ShowPrerequisites` 或没有可列出的条件时沿用 Phobos 原有提示。
 
 `Prerequisite` 和 `Prerequisite.List0` 按规则读取后的结果显示，`Prerequisite.ListN` 与 `PrerequisiteOverride` 用“或”分隔。通用组里同名的多个朝向合并，名称不同的成员以斜线分隔，满足其中之一即可。已拥有的负面前提显示为“冲突”。窃取科技条件按阵营或科技编号显示。清单不推断扩展脚本内部的限制，也不把资金不足、队列繁忙或达到数量上限当成缺科技。
 

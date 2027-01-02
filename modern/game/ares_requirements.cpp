@@ -603,22 +603,32 @@ void DescribeLock(std::wstring& out, HouseClass const& owner, TechnoTypeClass co
     if (!Rule || !YR::Common::OnSimulationThread() || GameExtensions::Counters::Permission(owner,type) > 0) return;
     const auto& cfg = type.Requirements;
     const RequirementText text{chinese};
-    constexpr size_t maxChecklist = 1536; // share the 4096-character buffer with the normal description
-    const auto row = [&](bool met, const std::wstring& name, const wchar_t* label = nullptr) {
+    // Accumulate names in rule order during the existing prerequisite pass.
+    // Flush at each OR boundary so a purchase never appears to require both routes.
+    constexpr size_t maxChecklist = 1536;
+    std::wstring missing, satisfied;
+    const auto room = [&] { return out.size()+missing.size()+satisfied.size() < maxChecklist; };
+    const auto row = [&](bool met, const std::wstring& name) {
+        auto& names = met ? satisfied : missing;
+        if (!names.empty()) names.append(chinese ? L"\uff0c" : L", ");
+        names.append(name);
+    };
+    const auto emit = [&](std::wstring& names, const std::wstring& ink, const wchar_t* label) {
         if (out.empty()) {
             if (!unbuildable.empty()) out = unbuildable;
             else out = text("TXT_REQ_TITLE", L"Prerequisites", L"\u5efa\u9020\u524d\u63d0");
         }
-        out.push_back(L'\n');
-        out.append(met ? colors.met : colors.missing);
-        out.append(label ? label : met ? text("TXT_REQ_MET",L"Met",L"\u5df2\u6ee1\u8db3") :
-            text("TXT_REQ_MISSING",L"Missing",L"\u7f3a\u5c11"));
-        out.append(L"  ").append(name).append(colors.end);
+        out.append(L"\n").append(ink).append(label).append(L"  ").append(names).append(colors.end);
+        names.clear();
+    };
+    const auto flush = [&] {
+        if (!missing.empty()) emit(missing,colors.missing,text("TXT_REQ_MISSING",L"Missing",L"\u7f3a\u5c11\u524d\u63d0"));
+        if (!satisfied.empty()) emit(satisfied,colors.met,text("TXT_REQ_MET",L"Met",L"\u5df2\u6ee1\u8db3\u524d\u63d0"));
     };
     // Negative and stolen-tech gates precede normal overrides in Can_Build.
-    for (int i = 0; i < cfg.Negative.Count() && out.size() < maxChecklist; ++i)
-        if (Owns(owner,cfg.Negative[i])) row(false,RequirementName(cfg.Negative[i],text),
-            text("TXT_REQ_CONFLICT",L"Conflicts with",L"\u51b2\u7a81"));
+    for (int i = 0; i < cfg.Negative.Count() && room(); ++i)
+        if (Owns(owner,cfg.Negative[i])) row(false,RequirementName(cfg.Negative[i],text));
+    if (!missing.empty()) emit(missing,colors.missing,text("TXT_REQ_CONFLICT",L"Conflicts with",L"\u51b2\u7a81"));
     if (Reversed(owner,type)) return;
     const auto& overrides = type.PrerequisiteOverride;
     bool bypass = BuildingIndex::HasBoon(&owner,&type) || GameExtensions::Counters::VirtualBoon(owner,type);
@@ -629,36 +639,47 @@ void DescribeLock(std::wstring& out, HouseClass const& owner, TechnoTypeClass co
         (type.RequiresStolenSovietTech && !owner.Side1TechInfiltrated) ||
         (type.RequiresStolenThirdTech && !owner.Side2TechInfiltrated));
     if (complete && out.empty() && !needsSpy && !(cfg.Stolen & ~owner.StolenTechs)) return;
-    for (unsigned bits = cfg.Stolen, id = 0; bits && out.size() < maxChecklist; bits >>= 1, ++id)
+    for (unsigned bits = cfg.Stolen, id = 0; bits && room(); bits >>= 1, ++id)
         if (bits & 1) row((owner.StolenTechs & (1u << id)) != 0,
             std::wstring(text("TXT_REQ_STOLEN",L"Stolen technology",L"\u7a83\u53d6\u79d1\u6280")) + L" " + std::to_wstring(id));
-    if (bypass) return;
+    if (bypass) {
+        flush();
+        return;
+    }
     if (type.RequiresStolenAlliedTech) row(owner.Side0TechInfiltrated,text("TXT_REQ_SPY0",L"Stolen Allied tech",L"\u7a83\u53d6\u76df\u519b\u79d1\u6280"));
     if (type.RequiresStolenSovietTech) row(owner.Side1TechInfiltrated,text("TXT_REQ_SPY1",L"Stolen Soviet tech",L"\u7a83\u53d6\u82cf\u519b\u79d1\u6280"));
     if (type.RequiresStolenThirdTech) row(owner.Side2TechInfiltrated,text("TXT_REQ_SPY2",L"Stolen Yuri tech",L"\u7a83\u53d6\u5c24\u91cc\u79d1\u6280"));
 
     const auto alternative = [&] {
-        out.append(L"\n").append(text("TXT_REQ_OR",L"Or",L"\u6216"));
+        flush();
+        if (!out.empty()) out.append(L"\n").append(text("TXT_REQ_OR",L"Or",L"\u6216"));
     };
     const auto condition = [&](int value) { row(Owns(owner,value),RequirementName(value,text)); };
     const auto& primary = type.Prerequisite;
     const auto& extra = cfg.Alternatives;
     // If only a global gate fails, show the route actually satisfied.
     if (matchedExtra >= 0) {
-        for (int i = matchedExtra; i < extra.Count() && extra[i] != End && out.size() < maxChecklist; ++i) condition(extra[i]);
+        for (int i = matchedExtra; i < extra.Count() && extra[i] != End && room(); ++i) condition(extra[i]);
+        flush();
         return;
     }
-    for (int i = 0; i < primary.Count() && out.size() < maxChecklist; ++i) condition(primary[i]);
-    if (complete) return;
-    for (int i = 0; i < extra.Count() && out.size() < maxChecklist; ++i) {
+    // Shared spy requirements apply to every alternative, not just List0.
+    if (!complete && (extra.Count() || overrides.Count())) flush();
+    for (int i = 0; i < primary.Count() && room(); ++i) condition(primary[i]);
+    if (complete) {
+        flush();
+        return;
+    }
+    for (int i = 0; i < extra.Count() && room(); ++i) {
         if (extra[i] == End) continue;
         if (!i || extra[i-1] == End) alternative();
         condition(extra[i]);
     }
-    for (int i = 0; i < overrides.Count() && out.size() < maxChecklist; ++i) {
+    for (int i = 0; i < overrides.Count() && room(); ++i) {
         alternative();
         row(false,RequirementName(overrides[i],text));
     }
+    flush();
 }
 
 bool Reverse(BuildingClass const &building, TechnoTypeClass const &victim)

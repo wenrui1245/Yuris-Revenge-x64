@@ -386,6 +386,28 @@ static void RequirementsChecks(RulesClass &rules)
     std::wstring tip;
     const std::wstring header = L"[b]Custom lock message[/b]";
     {
+        UnitTypeClass grouped("RQGROUP");
+        grouped.Prerequisite.Add(first.HeapID);
+        grouped.Prerequisite.Add(second.HeapID);
+        grouped.Prerequisite.Add(plans.HeapID);
+        grouped.Prerequisite.Add(blocker.HeapID);
+        owner.ABQuantity.Increment(plans.HeapID);
+        AresRequirements::DescribeLock(tip,owner,grouped,header,true);
+        Check(tip == header +
+            L"\n[color=#FF7272]\u7f3a\u5c11\u524d\u63d0  RQSECOND\uff0cRQBLOCK[/color]"
+            L"\n[color=#69E694]\u5df2\u6ee1\u8db3\u524d\u63d0  RQFIRST\uff0cRQPLANS[/color]",
+            "interleaved building checks form exactly two Chinese rows with missing first");
+        AresRequirements::DescribeLock(tip,owner,grouped,header);
+        Check(tip == header + L"\n[color=#FF7272]Missing  RQSECOND, RQBLOCK[/color]"
+            L"\n[color=#69E694]Met  RQFIRST, RQPLANS[/color]",
+            "English groups retain rule order and use a comma and space");
+        owner.ABQuantity.Clear();
+        AresRequirements::DescribeLock(tip,owner,grouped,header);
+        Check(tip == header + L"\n[color=#FF7272]Missing  RQFIRST, RQSECOND, RQPLANS, RQBLOCK[/color]",
+            "omit the satisfied row when no prerequisites have been met");
+        owner.ABQuantity.Increment(first.HeapID);
+    }
+    {
         const auto* oldFirst = first.UIName;
         const auto* oldMiner = miner.UIName;
         const auto* oldWorker = worker.UIName;
@@ -396,6 +418,7 @@ static void RequirementsChecks(RulesClass &rules)
             tip.find(L"Shared factory") == tip.rfind(L"Shared factory") &&
             tip.find(L"#69E694") < tip.find(L"Shared factory") &&
             tip.find(L"#FF7272") < tip.find(L"RQSECOND") &&
+            tip.find(L"\nOr\n[color=#FF7272]Missing  RQBLOCK[/color]") != std::wstring::npos &&
             tip.find(L"RQSECOND") < tip.find(L"RQBLOCK") && tip.find(L"RQBLOCK") != std::wstring::npos,
             "locked tooltip keeps styled author text once, collapses equivalent members and shows both routes");
         first.UIName = oldFirst;
@@ -412,8 +435,8 @@ static void RequirementsChecks(RulesClass &rules)
     owner.StolenTechs = 1;
     AresRequirements::DescribeLock(tip,owner,item,{},true);
     Check(tip.starts_with(L"\u5efa\u9020\u524d\u63d0") &&
-        tip.find(L"\u5df2\u6ee1\u8db3  \u7a83\u53d6\u79d1\u6280 0") != std::wstring::npos &&
-        tip.find(L"\u7f3a\u5c11  \u7a83\u53d6\u79d1\u6280 31") != std::wstring::npos &&
+        tip.find(L"\u5df2\u6ee1\u8db3\u524d\u63d0  \u7a83\u53d6\u79d1\u6280 0\uff0cRQBLOCK") != std::wstring::npos &&
+        tip.find(L"\u7f3a\u5c11\u524d\u63d0  \u7a83\u53d6\u79d1\u6280 31") != std::wstring::npos &&
         tip.find(L"RQBLOCK") != std::wstring::npos && tip.find(L"RQSECOND") == std::wstring::npos,
         "translated lock tip lists global gates and the completed option only");
     owner.StolenTechs = 0x80000001u;
@@ -421,7 +444,8 @@ static void RequirementsChecks(RulesClass &rules)
     item.RequiresStolenAlliedTech = true;
     owner.Side0TechInfiltrated = false;
     AresRequirements::DescribeLock(tip,owner,item,header);
-    Check(tip.find(L"Missing  Stolen Allied tech") != std::wstring::npos && tip.find(L"Met  RQBLOCK") != std::wstring::npos,
+    Check(tip.find(L"Missing  Stolen Allied tech") != std::wstring::npos &&
+        tip.find(L"Met  Stolen technology 0, Stolen technology 31, RQBLOCK") != std::wstring::npos,
         "stock spy gate stays distinct from numbered technologies");
     item.RequiresStolenAlliedTech = false;
     owner.Side0TechInfiltrated = savedSpy;

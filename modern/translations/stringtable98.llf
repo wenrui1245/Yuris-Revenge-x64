@@ -2,8 +2,8 @@
 # 可使用任意空闲的 stringtable00.llf 至 stringtable99.llf 文件名。
 # 侧边栏建造前提
 TXT_REQ_TITLE: 建造前提
-TXT_REQ_MET: 已满足
-TXT_REQ_MISSING: 缺少
+TXT_REQ_MET: 已满足前提
+TXT_REQ_MISSING: 缺少前提
 TXT_REQ_CONFLICT: 冲突
 TXT_REQ_OR: 或
 TXT_REQ_UNKNOWN: 未知前提

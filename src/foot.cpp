@@ -1927,8 +1927,7 @@ ResultType FootClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 #else
 	if (ParasiteEatingMe != NULL && damage < 0) {
 #endif
-		ParasiteEatingMe->ParasiteImUsing->SuppressionTimer = 50;
-		ParasiteEatingMe->ParasiteImUsing->ExitUnit();
+		ParasiteEatingMe->ParasiteImUsing->SuppressAndExit();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (source && !attacker.Matches(source)) source=nullptr;
 #endif
@@ -5634,8 +5633,7 @@ int FootClass::IronCurtain(int duration, HouseClass * source, bool force_shield)
 #endif
 	}
 	if (ParasiteEatingMe != NULL) {
-		ParasiteEatingMe->ParasiteImUsing->SuppressionTimer = 50;
-		ParasiteEatingMe->ParasiteImUsing->ExitUnit();
+		ParasiteEatingMe->ParasiteImUsing->SuppressAndExit();
 	}
 	ParalysisTimer = 0;
 	return(BASECLASS::IronCurtain(duration, source, force_shield));

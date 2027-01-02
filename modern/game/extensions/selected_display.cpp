@@ -10,6 +10,8 @@
 #include "tooltip_hit.h"
 #include "game/hud_input.h"
 #include "rule_views.h"
+#include "legacy_display.h"
+#include "yrpp_b_native.h"
 #include "yrpp_b2_details.inc"
 #include "techno_ref.h"
 #include "infantry.h"
@@ -17,7 +19,7 @@
 #include "yrpp_a_guard.h"
 #include <cmath>
 #include "selected_display_api.h"
-#include "shields.h"
+#include "shield_visuals.h"
 #include "attach_runtime.h"
 #include "foot.h"
 #include "extension_ui.h"
@@ -135,23 +137,33 @@ std::unique_ptr<BSurface> Picture(const char* name, int minWidth, int maxWidth, 
     return owned;
 }
 
-// Cache the SHP with the existing type/side artwork. Resolve these two
-// layers only on a cache miss, never in mouse movement or per-frame scans.
-Art StanceArt(const YR_SidebarConfigV2& cfg,const char* section) {
-    Art result;
-    char file[128]{};
+// Artwork is resolved once per skin or visible type. The two controls
+// share a seven-frame sheet and one immutable input snapshot.
+Art ButtonArt(std::string name) {
+    Art button;
+    if (!name.empty()) {
+        if (name.find('.')==std::string::npos) name+=".shp";
+        button.Load(name.c_str(),7,56,58);
+    }
+    return button;
+}
+Art ButtonArt(const YR_SidebarConfigV2& cfg,const char* section) {
+    std::string file;
     for (auto layer:{YR_INI_RULES,YR_INI_MAP}) {
         char token[128]{};
         const auto n=cfg.read(cfg.context,layer,section,"SelectedInfo.Button",token,sizeof(token));
-        if (n>0 && n<int(sizeof(token))-1 && !token[n] && !std::memchr(token,0,n)) strcpy_s(file,token);
+        if (n>0 && n<int(sizeof(token))-1 && !token[n] && !std::memchr(token,0,n)) file=token;
     }
-    if (*file && !std::strchr(file,'.') && std::strlen(file)<sizeof(file)-5) strcat_s(file,".shp");
-    if (*file) result.Load(file,7,56,58);
-    return result;
+    return ButtonArt(std::move(file));
 }
-constexpr int StanceHit=7;
+constexpr int StanceHit=7, ReloadHit=8;
+static_assert(ReloadHit<PH_CAMEO);
+struct Controls {
+    int id{}, stance{}, reload{};
+    bool operator==(const Controls&) const = default;
+};
 struct TypeView {
-    Art stance;
+    Art controls;
     PhobosSelectedDetails config{};
     Surface* icon{};
 };
@@ -173,7 +185,7 @@ struct GroupEqual {
 };
 
 struct SkinArt {
-    Art bottom, toggle, main, buff, stance;
+    Art bottom, toggle, main, buff, controls;
     std::unique_ptr<BSurface> panel, emblem;
     ConvertClass* palette{};
 };
@@ -183,7 +195,8 @@ struct State : SkinArt {
     uint64_t generation{}, revision{}, configRevision{};
     int skin = -1, selection = -1, owner = -1;
     bool dirty = true;
-    int hovered{}, pressed{}, button{}, offset{}, stanceFrame{};
+    int hovered{}, pressed{}, button{}, offset{};
+    Controls buttons;
     SkinArt previous;
     int previousSkin = -1, edge = -1;
     Art protocol;
@@ -210,7 +223,8 @@ struct InputView {
     PhobosSelectedLayout layout{};
     PhobosSelectedOptions options{};
     uint64_t generation{}, services{}, config{}, selection{};
-    int owner=-1, skin=-1, offset{}, stanceFrame{};
+    int owner=-1, skin=-1, offset{};
+    Controls buttons;
 };
 YR::Display::HudInputs<InputView> inputs;
 uint64_t selectionRevision=1;
@@ -218,14 +232,14 @@ InputView pressedView;
 
 bool SameInput(const InputView& a,const InputView& b) noexcept {
     return a.generation==b.generation && a.services==b.services && a.config==b.config &&
-        a.selection==b.selection && a.owner==b.owner && a.skin==b.skin && a.offset==b.offset && a.stanceFrame==b.stanceFrame &&
+        a.selection==b.selection && a.owner==b.owner && a.skin==b.skin && a.offset==b.offset && a.buttons==b.buttons &&
         !std::memcmp(&a.view,&b.view,sizeof(a.view)) &&
         !std::memcmp(&a.layout,&b.layout,sizeof(a.layout)) &&
         !std::memcmp(&a.options,&b.options,sizeof(a.options));
 }
 InputView CurrentInput() noexcept {
     return {ui.view,ui.layout,ui.options,ui.generation,ui.revision,ui.configRevision,
-        selectionRevision,PlayerPtr ? PlayerPtr->ID : -1,ui.skin,ui.offset,ui.stanceFrame};
+        selectionRevision,PlayerPtr ? PlayerPtr->ID : -1,ui.skin,ui.offset,ui.buttons};
 }
 bool AcceptInput(const InputView& shown) noexcept {
     return PlayerPtr && shown.generation==YR::Common::Scenario().generation &&
@@ -258,7 +272,8 @@ const TypeView& Details(const PhobosSelectedV1& api, const TechnoTypeClass& type
     auto& view = it->second;
     if (fresh) {
         const auto cfg = ConfigView(nullptr,"");
-        view.stance=StanceArt(cfg,type.Name());
+        const auto* rules=RuleViews::Type(&type);
+        view.controls=rules && !rules->selectedButton.empty() ? ButtonArt(rules->selectedButton) : ButtonArt(cfg,type.Name());
         auto& config = view.config;
         if (hasDetails) api.details(&cfg,type.Name(),type.Graphic_Name(),&config);
         else {
@@ -301,8 +316,8 @@ void Load(const PhobosSelectedV1& api, int skin, uint64_t generation)
     ui.main.Load(target.main,1,253,79);
     if (!ui.main.image) ui.main.Load(base.main,1,253,79);
     ui.protocol.Load(base.protocol,3,80,21);
-    if (skin>=0 && skin<Sides.Count() && Sides[skin]) ui.stance=StanceArt(cfg,Sides[skin]->Name());
-    if (!ui.stance.image && skin!=home) ui.stance=StanceArt(cfg,Sides[home]->Name());
+    if (skin>=0 && skin<Sides.Count() && Sides[skin]) ui.controls=ButtonArt(cfg,Sides[skin]->Name());
+    if (!ui.controls.image && skin!=home) ui.controls=ButtonArt(cfg,Sides[home]->Name());
     const auto buff=[&](const char* side) {
         char file[128]{};
         for (const auto layer:{YR_INI_RULES,YR_INI_MAP}) {
@@ -646,6 +661,13 @@ const wchar_t* Status(TechnoClass& t)
     return ui.status;
 }
 
+int ReloadFrame(const TechnoClass& t) noexcept {
+    if (!t.TClass || t.House!=PlayerPtr || t.TClass->MaxAmmo<=0 || t.Ammo<0 || t.Ammo>t.TClass->MaxAmmo) return 4;
+    const auto* rule=RuleViews::Type(t.TClass);
+    return LegacyDisplay::ButtonFrame(rule && rule->manualReload,
+        t.Strength>0 && !t.DestructionSettled && !t.Berzerk,t.Ammo,t.TClass->MaxAmmo);
+}
+
 void Single(Surface& dst, const PhobosSelectedV1& api, int y, bool skin)
 {
     if (skin)
@@ -692,13 +714,20 @@ void Single(Surface& dst, const PhobosSelectedV1& api, int y, bool skin)
         if (const int filled = gauge.Width(w)) dst.Fill_Rect(Rect(10,y+73,filled,2),Color(0x7ac5f2));
         Text(dst,Status(*t),10,y+58,w);
     }
-    const auto& button=details.stance.image ? details.stance:ui.stance;
+    const auto& button=details.controls.image ? details.controls:ui.controls;
     if (button.image && ui.palette && ui.items.size()==1 && CurrentObject.Count()==1 &&
         !Session.MultiplayerObserver && t->House && t->House->Is_Player_Control()) {
         const int x=197+ui.layout.extra, top=ui.layout.bottom-79;
-        ui.stanceFrame=Battle::AggressiveButton(*t);
+        ui.buttons={t->Fetch_ID(),Battle::AggressiveButton(*t),0};
         button.Paint(dst,ui.palette,0,x,top);
-        button.Paint(dst,ui.palette,ui.stanceFrame,x,top);
+        button.Paint(dst,ui.palette,ui.buttons.stance,x,top);
+        // Larger legacy stance art still draws alone. It would overlap
+        // the reload target and the footer if painted a second time.
+        if (button.image->Get_Width()<=30 && button.image->Get_Height()<=30) {
+            ui.buttons.reload=ReloadFrame(*t);
+            button.Paint(dst,ui.palette,0,x,top+29);
+            button.Paint(dst,ui.palette,ui.buttons.reload,x,top+29);
+        }
         if (ui.hovered==StanceHit) {
             // Keep the hint inside the published HUD rectangle on separate surfaces.
             const auto* hint=AresCSF::CommandText("TIP:AggressiveStance",L"Attack enemy buildings automatically.",
@@ -759,7 +788,7 @@ void Multi(Surface& dst,const PhobosSelectedV1& api)
             if (shieldTop) curtain();
             if (Shield::enabled && Friendly(*t)) {
                 Shield::Sample shield{};
-                if (Shield::Read(*t,shield) && shield.maximum>0 && shield.points>0) {
+                if (Shield::DrawSample(*t,shield)) {
                     const int width=Gauge{shield.points,shield.maximum}.Width(50);
                     if (width) dst.Fill_Rect(Rect(x+5,y+3,width,3),Color(0x9999ff));
                 }
@@ -1043,7 +1072,7 @@ void Draw()
     const bool skinAvailable = ui.options.enabled && ui.panel && ui.panel->Get_Width() == l.extra+253;
     const int top = l.bottom-l.height;
     if (SeparateHud()) dst->Fill_Rect(Rect(0,top,l.width,l.height),0xf81f);
-    ui.stanceFrame=0;
+    ui.buttons={};
     if (l.panel) Single(*dst,*api,top,skinAvailable);
     else if (l.multi) Multi(*dst,*api);
     Footer(*dst,skinAvailable,points,progress);
@@ -1099,8 +1128,11 @@ bool Input(int x, int y, int action, bool shift, bool)
     const Tips::SelectedTip tip(x,y,shown.view,l);
     const auto revision = shown.services;
     int hit = api->hit(&tip.view,&tip.layout,x,y);
-    if (hit==PH_BACKGROUND && shown.stanceFrame && l.panel &&
-        x>=197+l.extra && x<227+l.extra && y>=l.bottom-79 && y<l.bottom-49) hit=StanceHit;
+    if (hit==PH_BACKGROUND && l.panel && shown.buttons.id && x>=197+l.extra && x<227+l.extra) {
+        // The lower button paints over the last row of the top button.
+        if (shown.buttons.reload && y>=l.bottom-50 && y<l.bottom-20) hit=ReloadHit;
+        else if (shown.buttons.stance && y>=l.bottom-79 && y<l.bottom-49) hit=StanceHit;
+    }
     const auto* after=inputs.Shown();
     if (revision != ServiceRevision() || !after || !SameInput(shown,*after) ||
         !tip.pixel.Covers(x,y)) {
@@ -1138,10 +1170,16 @@ bool Input(int x, int y, int action, bool shift, bool)
         ui.view.selected == int(ui.items.size()) && ui.owner == PlayerPtr->ID) {
         Filter(*api,l.first+hit-PH_CAMEO,action == 1,shift);
         sound = true;
-    } else if (action==1 && hit==StanceHit && shown.stanceFrame>1 && !ui.dirty) {
-        auto* actor=At(0);
-        if (actor && CurrentObject.Count()==1 && Battle::AggressiveButton(*actor)==shown.stanceFrame)
-            sound=Modules::Input(YR_INPUT_AGGRESSIVE_BUTTON,0);
+    } else if (action==1 && (hit==StanceHit || hit==ReloadHit) && !ui.dirty && !Session.MultiplayerObserver &&
+               ui.items.size()==1 && CurrentObject.Count()==1) {
+        // The displayed actor, ownership and enabled frame must still agree.
+        auto* actor=At(ui.items.front().index);
+        if (actor && actor->Fetch_ID()==shown.buttons.id) {
+            if (hit==StanceHit && shown.buttons.stance>1 && Battle::AggressiveButton(*actor)==shown.buttons.stance)
+                sound=Modules::Input(YR_INPUT_AGGRESSIVE_BUTTON,0);
+            if (hit==ReloadHit && shown.buttons.reload==6 && ReloadFrame(*actor)==shown.buttons.reload)
+                sound=Modules::Input(YR_B_INPUT_RELOAD,0);
+        }
     } else if (action == 1) {
         const int previous = ui.offset;
         switch (hit) {
@@ -1183,20 +1221,32 @@ int32_t __cdecl ReadMetric(int32_t kind,int32_t index,int32_t* current,int32_t* 
             *maximum=cap;
             return 1;
         }
-        if (!PlayerPtr || !t.House || !SelectedDisplay::Friendly(t)) return 0;
+        if (!PlayerPtr || !t.House) return 0;
+        if (kind==YR_B_MARKER_SHIELD) {
+            // Marker::Paint has already excluded fog, shroud and hidden
+            // actors. A digital label may opt into visible enemy shields,
+            // but an apparent disguise must not reveal the real shield.
+            if (!scope->measuredShield) {
+                if (!Shield::enabled || (!SelectedDisplay::Friendly(t) &&
+                        (t.IsDisguisedAs(PlayerPtr) || !t.IsClearlyVisibleTo(PlayerPtr)))) return 0;
+                Shield::Sample shield{};
+                if (!Shield::DrawSample(t,shield)) return 0;
+                scope->shieldHP=shield.points;
+                scope->shieldStrength=shield.maximum;
+                scope->shieldOffset=shield.offset;
+                scope->measuredShield=true;
+            }
+            *current=index ? scope->shieldOffset : scope->shieldHP;
+            *maximum=index ? 1 : scope->shieldStrength;
+            return 1;
+        }
+        if (!SelectedDisplay::Friendly(t)) return 0;
         const auto* type=t.Techno_Type_Class();
         if (!type) return 0;
-        SelectedDisplay::Gauge result;
-        if (kind==YR_B_MARKER_SHIELD) {
-            Shield::Sample shield{};
-            if (!Shield::enabled || !Shield::Read(t,shield)) return 0;
-            result={shield.points,shield.maximum};
-        } else {
-            if (kind==PH_VALUE_SPAWN_TIMER && index>0 &&
-                (!t.SpawnManager || index>t.SpawnManager->SpawnedNodes.Count() ||
-                 !t.SpawnManager->SpawnedNodes[index-1])) return 0;
-            result=SelectedDisplay::Measure(t,*type,kind,index);
-        }
+        if (kind==PH_VALUE_SPAWN_TIMER && index>0 &&
+            (!t.SpawnManager || index>t.SpawnManager->SpawnedNodes.Count() ||
+             !t.SpawnManager->SpawnedNodes[index-1])) return 0;
+        const auto result=SelectedDisplay::Measure(t,*type,kind,index);
         if (result.current<0 || result.maximum<=0) return 0;
         *current=result.current;
         *maximum=result.maximum;

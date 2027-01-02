@@ -302,7 +302,7 @@ void Draw_Mission_Page(Surface& hud,const Rect& view)
 	static BriefPanel panel;
 	missionVisible=GameExtensions::Counters::MissionPage(missionView);
 	auto* face=BitFont::Instance;
-	if (!missionVisible || !missionView.rows || !face || !face->InternalPTR || !BitText::Instance) return;
+	if (GameExtensions::SharedMissionPanel() || !missionVisible || !missionView.rows || !face || !face->InternalPTR || !BitText::Instance) return;
 	const int step=(std::max)(12,face->field_1C+2);
 	bool changed=panel.face!=face->InternalPTR || panel.lineHeight!=step || panel.lines.size()!=size_t(missionView.rows);
 	panel.lines.resize(missionView.rows);

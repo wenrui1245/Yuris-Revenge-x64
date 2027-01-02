@@ -107,6 +107,8 @@ void Destroy(Unit& u) {
     auto* anim=new AnimClass(fx,u.PositionCoord);
     if (!anim) return;
     if (anim->IsInLimbo) { anim->Release(); return; }
+    anim->DeathBody=short(u.PrimaryFacing.Current().As_Dir256());
+    if (u.Is_Turret_Equipped()) anim->DeathTurret=short(u.SecondaryFacing.Current().As_Dir256());
     if (slot<0) return;
     if (u.House) anim->FUN_00424CA0(u.House);
     auto e=Context(u,YR_B_DEATH_ART,5,0);

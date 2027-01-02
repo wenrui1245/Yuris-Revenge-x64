@@ -18,7 +18,9 @@ typedef struct YR_StanceV1 {
 // Optional V1 tail. Local prompts use synthetic keys outside the WWKey range.
 // Each order snapshots the exact member and its controlling selection root.
 // No addresses, local registration numbers or translated text on the wire.
-enum { YR_INPUT_AGGRESSIVE=0x10002, YR_INPUT_CEASE_FIRE=0x10003, YR_INPUT_AGGRESSIVE_BUTTON=0x10004 };
+// The two earlier hosts assigned 0x10003 to different actions. Never emit
+// it from the combined host, even with an older extension loaded.
+enum { YR_INPUT_AGGRESSIVE=0x10002, YR_INPUT_AGGRESSIVE_BUTTON=0x10004, YR_INPUT_CEASE_FIRE=0x10005 };
 typedef struct YR_StanceOrderV1 {
     int32_t root,root_owner,member,member_owner,seat,desired;
 } YR_StanceOrderV1;

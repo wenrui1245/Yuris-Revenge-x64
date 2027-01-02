@@ -7,6 +7,11 @@
 
 namespace YR::ECS {
 struct PipPoint { int x, y; };
+struct PipAppearance {
+    PipPoint spawnOffset{},ammoOffset{},ammoStep{4,0};
+    int spawnFull=1,spawnEmpty=0,ammoFull=13,ammoEmpty=-1,wrapStart=14;
+    bool showSpawns=true;
+};
 enum class PipArt : unsigned char { Primary, Secondary };
 enum class PipOrder : unsigned char { Garrison, Absorbed, Cargo };
 
@@ -60,9 +65,9 @@ class PipView {
     PipArt art;
 
     template<class Paint>
-    void Emit(Paint& paint, PipArt slot, int frame, PipPoint stride, std::int64_t i, int dy = 0, bool flash = false) const
+    void Emit(Paint& paint, PipArt slot, int frame, PipPoint stride, std::int64_t i, int dy = 0, bool flash = false, PipPoint offset = {}) const
     {
-        const auto x = x0 + i * stride.x, y = y0 + i * stride.y + dy;
+        const auto x = x0 + offset.x + i * stride.x, y = y0 + offset.y + i * stride.y + dy;
         if (x >= INT_MIN && x <= INT_MAX && y >= INT_MIN && y <= INT_MAX)
             paint(slot, frame, int(x), int(y), flash);
     }
@@ -75,10 +80,13 @@ public:
         if (ammo) step = nativeStep;
     }
     template<class Paint>
-    void Spawns(BattleView current, int size, int docked, PipPoint stride, Paint&& paint) const
+    void Spawns(BattleView current, int size, int docked, PipPoint stride, Paint&& paint, const PipAppearance* style=nullptr) const
     {
-        if (current != view) return;
-        for (int i = 0; i < size; ++i) Emit(paint, art, i < docked, stride, i);
+        if (current != view || (style && !style->showSpawns)) return;
+        const PipAppearance defaults{};
+        const auto& p=style ? *style : defaults;
+        for (int i = 0; i < size; ++i)
+            Emit(paint,art,i<docked ? p.spawnFull : p.spawnEmpty,stride,i,0,false,p.spawnOffset);
     }
     template<class Paint>
     void Seats(BattleView current, const PipSlots& slots, bool gunner, Paint&& paint) const
@@ -111,24 +119,29 @@ public:
         }
     }
     template<class Paint>
-    void Ammunition(BattleView current, int size, int count, int ammo, int wrap, Paint&& paint) const
+    void Ammunition(BattleView current, int size, int count, int ammo, int wrap, Paint&& paint, const PipAppearance* style=nullptr) const
     {
         if (current != view || wrap < 0) return;
+        const PipAppearance defaults{};
+        const auto& p=style ? *style : defaults;
+        const auto stride=style ? p.ammoStep : nativeStep;
         if (!wrap) {
-            for (int i = 0; i < size && i < count; ++i)
-                Emit(paint, PipArt::Secondary, 13, nativeStep, i, -3);
+            for (int i=0;i<size;++i) {
+                if (i>=count && p.ammoEmpty<0) break;
+                Emit(paint,PipArt::Secondary,i>=count ? p.ammoEmpty : p.ammoFull,stride,i,-3,false,p.ammoOffset);
+            }
             return;
         }
-        // The original searches full capacity rows from top to bottom per
-        // column. A partial capacity row never contributes to the frame.
+        // The wrapped Phobos path advances before drawing. The native
+        // path advances afterwards. Reuse the closed-form layer count.
         const int rows = size > 0 ? size / wrap : 0;
         const int available = ammo > 0 ? ammo : 0;
         const int full = available / wrap;
         const int remainder = available % wrap;
         for (int i = 0; i < wrap; ++i) {
             const int layers = full >= rows ? rows : full + (i < remainder);
-            if (layers <= INT_MAX - 14)
-                Emit(paint, PipArt::Secondary, 14 + layers, nativeStep, i, -3);
+            if (p.wrapStart <= INT_MAX-layers)
+                Emit(paint,PipArt::Secondary,p.wrapStart+layers,stride,i+(style ? 1 : 0),-3,false,p.ammoOffset);
         }
     }
     template<class Paint>

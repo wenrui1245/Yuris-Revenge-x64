@@ -62,7 +62,12 @@ namespace NetworkProtocol {
 // changing occupancy. This can affect the outcome of a path search.
 // CA: aircraft plans, garrison targeting and immediate passenger transfers.
 // CB: Jumpjet infantry leave barracks for the selected exit or rally point.
-inline constexpr std::int32_t Version = 0x640700CB;
+// CC: shield clocks, per-target receipt effects and independent AE armor rolls.
+// CD: AI group scheduling and DestroyAnim placement.
+// CE: per-target impact orders, ammo and rally behavior.
+// CF: combine CE with ordered stance commands for carriers and occupants,
+// cargo retirement and the updated submarine engagement rules.
+inline constexpr std::int32_t Version = 0x640700CF;
 
 inline constexpr bool Matches_Build(std::uint32_t build)
 {

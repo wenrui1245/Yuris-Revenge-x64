@@ -20,4 +20,14 @@ typedef struct YR_ResourceBatchV1 {
     YR_ResourceFilesV1 base;
     void (__cdecl *preload)(const char* const* paths,uint32_t count);
 } YR_ResourceBatchV1;
+// Optional ABI 1 tail. mount_zip consumes a borrowed MIX member during
+// rules setup. mount_zip(nullptr,0) replaces the side group only; following
+// members belong to that group until the next replacement or begin().
+// native resolves a flat SHP/PAL for the current home side,
+// using the same size (dst == NULL) and whole-read contract as the prefix.
+typedef struct YR_ResourceMountV1 {
+    YR_ResourceBatchV1 base;
+    int32_t (__cdecl *mount_zip)(const uint8_t* data,uint32_t bytes);
+    int32_t (__cdecl *native)(int32_t side,const char* path,uint8_t* dst,uint32_t capacity);
+} YR_ResourceMountV1;
 #pragma pack(pop)

@@ -21,6 +21,7 @@ int HudHeight();
 bool SeparateHud();
 void PublishHud(int x, int y, int width, int height, unsigned slot);
 void DrawUI();
+bool SharedMissionPanel();
 bool CheckControlSkin(const YR_ControlSkinV1&);
 bool UIShortcut(unsigned key);
 bool UIInteractive();
@@ -32,5 +33,6 @@ void SelectionChanged();
 void SupersChanged();
 void CancelUIInput();
 bool UIWheel(int x, int y, bool up);
-bool UIInput(unsigned key, int x, int y);
+// Only a hover resolved to the super weapon bar can request edge scrolling.
+bool UIInput(unsigned key, int x, int y, bool* overSWBar = nullptr);
 }

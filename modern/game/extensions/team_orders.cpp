@@ -59,8 +59,14 @@ int32_t __cdecl Next(void* context, int32_t rewind, PH_OrderMemberV1* out)
     if (rewind) {
         c.next = c.team.Get_Member();
         c.following = c.leader != nullptr;
-        if (c.following) c.followRadius=B2::Choose(YR_B2_FOLLOW_RADIUS,c.team.Fetch_ID(),
-            c.leader->Fetch_ID(),Rule->CloseEnoughDistance,0,Rule->CloseEnoughDistance,0,INT_MAX);
+        if (c.following) {
+            auto& distance=c.team.Combat.distance;
+            if (c.id==10102 && distance>0) {
+                c.followRadius=distance>INT_MAX/CELL_LEPTON ? INT_MAX : distance*CELL_LEPTON;
+                distance=0;
+            } else c.followRadius=B2::Choose(YR_B2_FOLLOW_RADIUS,c.team.Fetch_ID(),
+                c.leader->Fetch_ID(),Rule->CloseEnoughDistance,0,Rule->CloseEnoughDistance,0,INT_MAX);
+        }
     }
     while (c.next) {
         auto& unit = *c.next;

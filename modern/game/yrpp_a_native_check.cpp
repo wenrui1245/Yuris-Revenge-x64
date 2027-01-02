@@ -3987,13 +3987,21 @@ static __declspec(noinline) int HostChecks(wchar_t** argv,RulesClass& rules,Scen
                 CHECK(api->read(&result) && !result.errors && M::animationPlacementActive);
                 const int initial=result.expiryCalls, prior=deleted;
                 const bool previousPlace=place;
+                Vehicle* birthInvoker=nullptr;
                 auto finish=[&](bool cancel,int loops) {
                     Expiring anim;
                     anim.Type=&effect;
                     anim.Owner=&player;
+                    if (request.extra[0].id==1716) {anim.DeathBody=12;anim.DeathTurret=77;}
                     anim.IsInert=anim.IsInLimbo=anim.SkipProcessOnce=false;
                     anim.IsActive=true;
                     anim.PositionCoord=tile.Center_Coord();
+                    if (birthInvoker) {
+                        anim.AnimationInvoker=birthInvoker;
+                        auto elevated=tile.Center_Coord();
+                        elevated.Z=2*LEVEL_LEPTON_H;
+                        anim.PositionCoord=elevated;
+                    }
                     anim.RemainingIterations=loops;
                     anim.UnableToContinue=cancel;
                     for (int i=0;i<loops && anim.IsActive;++i) {
@@ -4024,6 +4032,126 @@ static __declspec(noinline) int HostChecks(wchar_t** argv,RulesClass& rules,Scen
                 api->set(&request);
                 finish(false,1);
                 CHECK(result.expiryCalls==initial+3 && result.accepted==YR_SIM_EXPIRED && !result.ref.registration && deleted==prior+2);
+                --request.type.generation;
+                request.extra[0].id=1716;
+                const auto hadTurret=product.IsTurretEquipped;
+                product.IsTurretEquipped=true;
+                const auto savedGame=Session.Type;
+                const bool wasHuman=player.IsHuman;
+                Session.Type=GAME_SKIRMISH;
+                for (int human=0;human<2;++human) {
+                    player.IsHuman=human!=0;
+                    api->set(&request);
+                    finish(false,1);
+                    CHECK(result.expiryCalls==initial+4+human && result.accepted==1 && result.ref.registration);
+                    made=TargetTracker.Find_Index(result.ref.id);
+                    CHECK(made && made->Data);
+                    if (made && made->Data) {
+                        auto* actor=static_cast<Vehicle*>(made->Data);
+                        CHECK(placedCoord.Z==Map.Get_Height_GL(placedCoord)+12);
+                        CHECK(actor->SecondaryFacing.Current().As_Dir256()==77);
+                        CHECK(actor->MissionQueue==(human ? MISSION_HUNT : MISSION_MOVE));
+                        actor->Delete_Me();
+                    }
+                }
+                {
+                    // Only the eastern neighbour is clear. Tactical coordinate
+                    // projection scans six cells beyond the candidate.
+                    const auto local=Map.LocalRect;
+                    auto* previous=TacticalMap;
+                    auto tactical=std::make_unique<Tactical>();
+                    Map.LocalRect=Map.PlayRect;
+                    auto* labels=Map.Zones[MZONE_NORMAL];
+                    auto* cells=Map.CellZones;
+                    const auto zoneCount=Map.CellZoneCount;
+                    CellZoneStruct candidate{};
+                    unsigned short region=7;
+                    Map.CellZones=&candidate;
+                    Map.CellZoneCount=1;
+                    Map.Zones[MZONE_NORMAL]=&region;
+                    const auto speed=product.Speed;
+                    const auto zone=product.MZone;
+                    product.Speed=SPEED_TRACK;
+                    product.MZone=MZONE_NORMAL;
+                    const auto cost=Ground[LAND_CLEAR].Cost[SPEED_TRACK];
+                    Ground[LAND_CLEAR].Cost[SPEED_TRACK]=1;
+                    const auto flags=tile.Flag.Composite;
+                    tile.Flag.Composite=1;
+                    const int n=Map.Array.Length(),lastCell=18*MAP_CELL_W+18;
+                    if (n<=lastCell) {
+                        Map.Array.Resize(lastCell+1);
+                        for (int j=n;j<=lastCell;++j) Map.Array[j]=nullptr;
+                    }
+                    auto grid=std::make_unique<CellClass[]>(100);
+                    CellClass* priorGrid[100]{};
+                    for (int j=0;j<100;++j) {
+                        auto& c=grid[j];
+                        c.CellID=Cell(9+j%10,9+j/10);
+                        auto& entry=Map.Array[c.CellID.X+c.CellID.Y*MAP_CELL_W];
+                        priorGrid[j]=entry;
+                        if (j==11) continue;
+                        entry=&c;
+                        c.Land=LAND_CLEAR;
+                        c.Flag.Composite=j==12 ? 0 : 1;
+                    }
+                    AnimTypeClass birth("A_BIRTH");
+                    birth.End=birth.LoopEnd=2;
+                    birth.MakeInfantry=-1;
+                    Vehicle source;
+                    source.Class=&product;
+                    source.House=&enemy;
+                    source.IsActive=true;
+                    source.IsInLimbo=false;
+                    source.Strength=50;
+                    source.PositionCoord=tile.Center_Coord();
+                    const auto sourceKey=Make(source);
+                    const TechnoClass* liveInvoker{};
+                    CHECK(GameExtensions::TechnoRefs::ResolveRef(&sourceKey,-1,liveInvoker)==YR_TECHNO_OK && liveInvoker==&source);
+                    birthInvoker=&source;
+                    const auto count=Anims.Count();
+                    const auto wasActive=GameActive;
+                    GameActive=true; // ObjectClass::Unlimbo must actually place the birth animation.
+                    request.extra[0].id=1717;
+                    request.rider.id=birth.Fetch_Heap_ID();
+                    api->set(&request);
+                    finish(false,1);
+                    CHECK(result.accepted==1 && result.ref.registration);
+                    made=TargetTracker.Find_Index(result.ref.id);
+                    CHECK(made && made->Data);
+                    auto* jumper=static_cast<Vehicle*>(made->Data);
+                    CHECK(placedCoord.As_Cell()==Cell(11,10));
+                    CHECK(jumper->IsParadropping && jumper->IsFalling && placedFacing==128);
+                    CHECK(Anims.Count()==count+1);
+                    auto* spawned=Anims[count];
+                    CHECK(spawned->Type==&birth);
+                    CHECK(!spawned->IsInLimbo);
+                    CHECK(spawned->Owner==&enemy);
+                    CHECK(spawned->AnimationInvoker==&source);
+                    spawned->Delete_Me();
+                    CHECK(ObjectsToDelete.Delete(spawned));
+                    delete spawned;
+                    CHECK(Anims.Count()==count);
+                    jumper->Delete_Me();
+                    std::puts("PASS P16 blocked cell redirected east, Paradrop and live birth owner/invoker");
+                    GameActive=wasActive;
+                    birthInvoker=nullptr;
+                    for (int j=0;j<100;++j) {
+                        const auto id=grid[j].CellID;
+                        Map.Array[id.X+id.Y*MAP_CELL_W]=priorGrid[j];
+                    }
+                    Map.Zones[MZONE_NORMAL]=labels;
+                    Map.CellZones=cells;
+                    Map.CellZoneCount=zoneCount;
+                    product.Speed=speed;
+                    product.MZone=zone;
+                    tile.Flag.Composite=flags;
+                    Ground[LAND_CLEAR].Cost[SPEED_TRACK]=cost;
+                    Map.LocalRect=local;
+                    TacticalMap=previous;
+                }
+                player.IsHuman=wasHuman;
+                Session.Type=savedGame;
+                product.IsTurretEquipped=hadTurret;
                 place=previousPlace;
                 api->set(&input);
             }

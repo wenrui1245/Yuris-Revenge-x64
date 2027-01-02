@@ -8,6 +8,7 @@
 #include "../include/yr_cell_shadow.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/yrpp_b_native.h"
+#include "game/extensions/counter_runtime.h"
 #include "game/extensions/yrpp_b2_ui.inc"
 #include "game/extensions/yrpp_b2_details.inc"
 namespace FPSCounter { extern unsigned CurrentFrameRate; }
@@ -3129,8 +3130,17 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 				line++;
 			}
 		}
-
-		Draw_Screen_Text(ScreenText);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        if (auto* font=Font_From_TPF(TextPrintType(0x4618));font && font->field_1C>0) {
+            GameExtensions::Counters::Timers(TacticalRect.Height/(font->field_1C+2),line,
+                [](int row,const HouseClass& h,int id,int remaining,const wchar_t* summary){
+                    wchar_t label[96]{};
+                    swprintf_s(label,L"%.20ls 任务 #%d  %.47ls",h.UIName,id,summary);
+                    Draw_Timer_Value(row,ColorSchemes[h.Scheme],remaining/15,label,nullptr,nullptr,nullptr);
+                });
+        }
+#endif
+        Draw_Screen_Text(ScreenText);
 
 		IsFirstRender = false;
 		IsToRedraw = false;

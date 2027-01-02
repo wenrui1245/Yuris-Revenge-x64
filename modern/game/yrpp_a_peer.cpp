@@ -41,6 +41,22 @@ int32_t __cdecl PlanExpiry(void*,const YR_AnimationEndV1* e,YR_PlacementV1* requ
     request->type=input.type;
     request->facing=192;
     request->strength=29;
+    if (input.extra[0].id==1716 || input.extra[0].id==1717) {
+        if (request->struct_size<sizeof(YR_AnimationPlacementV1)) {++result.errors;return 0;}
+        auto* plan=reinterpret_cast<YR_AnimationPlacementV1*>(request);
+        plan->options=YR_CREATE_OPTIONS|YR_CREATE_TURRET;
+        plan->height=12;
+        if (input.extra[0].id==1717) {
+            static int32_t birth;
+            birth=input.rider.id;
+            plan->animations=&birth;
+            plan->animation_count=1;
+            plan->options|=YR_CREATE_PATH|YR_CREATE_PARACHUTE;
+            plan->height=-1;
+        }
+        strcpy_s(plan->mission,"Hunt");
+        strcpy_s(plan->ai_mission,"Move");
+    }
     return 1;
 }
 void __cdecl EndExpiry(void*,const YR_AnimationEndV1*,int32_t code,const YR_TechnoRefV1* out) {

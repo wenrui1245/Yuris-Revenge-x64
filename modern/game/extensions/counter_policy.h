@@ -30,7 +30,10 @@ enum { YR_CT_MISSION_ACCESS=7, YR_CT_PERMIT, YR_CT_PROHIBIT, YR_CT_PERMANENT,
        YR_CT_HIDDEN, YR_CT_AVAILABLE, YR_CT_UNUSED, YR_CT_DELIVER_UNIT,
        // CHARGE only. Queue the named weapon at the victim's next update.
        // Uses the event source, never accepts an external pointer or ID.
-       YR_CT_EXPIRE_WEAPON };
+       YR_CT_EXPIRE_WEAPON,
+       // RandomSuperWeapon only. -2 validates the ID, -1 checks room for
+       // a credit, 0 grants or queues one use (including suspended slots).
+       YR_CT_RANDOM_USE };
 enum { YR_CT_DENY=1, YR_CT_NO_ROF=2, YR_CT_NO_AMMO=4, YR_CT_HANDLED=8, YR_CT_ACTOR_LOST=16,
        YR_CT_AMMO_EMPTY=32, YR_CT_AMMO_INCOMPLETE=64 };
 // Aircraft CAN_FIRE with amount=-1 queries only ammunition. An empty id

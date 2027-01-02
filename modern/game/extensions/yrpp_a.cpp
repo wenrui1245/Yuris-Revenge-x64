@@ -3,6 +3,7 @@
 #include "geometry.h"
 #include "type_updates.h"
 #include "game/ecs/type_components.h"
+#include "shields.h"
 #include "choice_route.h"
 #include "counter_replay.h"
 #include "choice_command.h"
@@ -240,6 +241,7 @@ void Activate() noexcept {
     missionActive=false;
     if (hub.enabled) for (auto& [key,slot]:hub.slots) missionActive |= slot.api.mission!=nullptr;
     Battle::EnableSimulation(hub.enabled);
+    if (hub.enabled) Shield::ActivateProfiles();
 }
 bool Sender(int slot,int32_t id) noexcept {
     if (unsigned(slot)>=posted.size() || unsigned(slot)>=unsigned(Houses.Count())) return false;
@@ -464,10 +466,21 @@ void AnimationPlacement(const AnimClass& effect) noexcept {
         event.struct_size=sizeof(facts);
         facts.flags|=YR_ANIM_OWNER_RESOLVED|YR_ANIM_CAN_RANDOM;
     }
+    if (unsigned(effect.DeathBody)<=255) {
+        event.struct_size=sizeof(facts);
+        facts.flags|=YR_ANIM_DEATH_DIR;
+        facts.body=effect.DeathBody;
+        if (unsigned(effect.DeathTurret)<=255) {
+            facts.turret=effect.DeathTurret;
+            facts.flags|=YR_ANIM_DEATH_TURRET;
+        }
+    }
     const auto center=Map[id].Center_Coord();
     const int deck=Map[id].IsBridgeTraversable && pos.Z>=center.Z+BRIDGE_CELL_HEIGHT*LEVEL_LEPTON_H;
     for (const auto& [key,s]:hub.slots) if (s.plan) {
-        YR_PlacementV1 request{sizeof(request),0,{generation,-1,-1},event.owner,
+        YR_AnimationPlacementV1 spawn{};
+        auto& request=spawn.base;
+        request={sizeof(spawn),0,{generation,-1,-1},event.owner,
             {id.X,id.Y,deck},pos.X-center.X,pos.Y-center.Y,0};
         {
             ReadOnlyScope guard;
@@ -478,7 +491,7 @@ void AnimationPlacement(const AnimClass& effect) noexcept {
         // callbacks that invalidate either the animation or its invoker.
         if (effect.AnimationInvoker) Control::PlanSpawn(effect,effect.AnimationInvoker,request.owner.slot);
         const int result=request.facing==YR_ANIM_RANDOM_FACING && !(facts.flags&YR_ANIM_CAN_RANDOM)
-            ? YR_SIM_BAD_ARGUMENT : PlaceFromAnimation(request,&out);
+            ? YR_SIM_BAD_ARGUMENT : PlaceFromAnimation(spawn,facts,&out);
         if (result==1) {
             const TechnoClass* placed{};
             if (TechnoRefs::ResolveRef(&out,YR_TECHNO_ANY_TYPE,placed)==YR_TECHNO_OK && placed)
@@ -1339,7 +1352,7 @@ int CloakAnimation(const TechnoTypeClass& type,bool entering) noexcept {
 int32_t __cdecl BindCabin(const YR_CabinV1* v) noexcept try {
     if (!N::OnSimulationThread() || !P::binding || bindingType<0 || bindingType%4==YR_TECHNO_BUILDING) return 0;
     if (v) {
-        if (v->struct_size<sizeof(*v) || (v->flags&~2047u) ||
+        if (v->struct_size<sizeof(*v) || (v->flags&~4095u) ||
             ((v->flags&YR_CABIN_KEEP_OWNER) && !(v->flags&YR_CABIN_SYNC_OWNER)) ||
             ((v->flags&YR_CABIN_SYNC_OWNER) && (v->flags&YR_CABIN_NO_SYNC_OWNER)) ||
             v->carrier_cells< -65535 || v->carrier_cells>65535 || v->rider_cells< -65535 || v->rider_cells>65535 ||
@@ -1369,14 +1382,17 @@ bool CabinAllows(const TechnoClass& actor,const WeaponTypeClass& weapon) noexcep
     if (!host || !host->Is_Foot()) return true;
     const auto* carrier=CabinFor(*host->Techno_Type_Class());
     const auto* rider=CabinFor(*actor.Techno_Type_Class());
-    if (!carrier && !rider) return true;
     const unsigned flags=carrier ? carrier->flags : 0;
     const auto& foot=static_cast<const FootClass&>(*host);
     if ((flags&YR_CABIN_NO_EMP_FIRE) && (host->Deactivated || host->EMPLockRemaining)) return false;
     if ((flags&YR_CABIN_NO_LOCO_FIRE) && foot.IsAttackedByLocomotor) return false;
     if (!weapon.FireWhileMoving || (flags&YR_CABIN_STOP_CARRIER) || (rider && (rider->flags&YR_CABIN_STOP_RIDER))) {
         ILocomotion* loco=foot.Locomotion;
-        if (loco && loco->Is_Moving_Now()) return false;
+        if (!(flags&YR_CABIN_BY_DESTINATION)) {
+            if (loco && loco->Is_Really_Moving_Now()) return false;
+        } else if (host->Techno_Type_Class()->BalloonHover) {
+            if (loco && loco->Is_Moving_Now()) return false;
+        } else if (foot.NavCom) return false;
     }
     return true;
 }

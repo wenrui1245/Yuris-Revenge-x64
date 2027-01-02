@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/extensions/team_orders.h"
+#include "game/extensions/team_combat.h"
 #include "aircraft.h"
 #include "airctype.h"
 #include "fly.h"
@@ -139,6 +140,12 @@ static void CheckTeamOrders(HouseClass& player)
     Rule->CloseEnoughDistance = 256;
     a.ObjectClass::Set_Coord(Coord(512,512,0));
     b.ObjectClass::Set_Coord(Coord(1024,512,0));
+    a.CurrentMission=MISSION_ATTACK;
+    Verify(GameExtensions::TeamCombat::Step(team,12001,2) && team.Combat.distance==2,
+        "P10 prepare two-cell radius");
+    Verify(O::Step(team,10102,0,true) && !team.Combat.distance && a.NavCom!=&b,
+        "P10 inclusively consumes radius with a valid leader");
+    a.CurrentMission=MISSION_GUARD;
     Verify(!O::Step(team,10102,0,true) && a.NavCom == &b && a.MissionQueue == MISSION_MOVE,
         "10102 follows available higher leadership");
     Verify(!O::Step(team,10102,0,false) && a.issued == 2,"10102 does not repeat move");

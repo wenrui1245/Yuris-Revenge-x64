@@ -1202,10 +1202,13 @@ Point2DStruct STDMETHODCALLTYPE FlyLocomotionClass::Draw_Point(void)
 		landing_altitude = flyctrl->Landing_Altitude();
 	}
 
-	if (!LinkedTo->TClass->IsDropship && !IsLanding && !IsTakingOff && LinkedTo->HeightAGL > landing_altitude) {
+	if (!IsLanding && !IsTakingOff && LinkedTo->HeightAGL > landing_altitude) {
 		y = (fastmath::sin((Frame % 20) * M_PI / 10)) * 1.5 + 0.5;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		y=GameExtensions::Battle::AirArt::Draw(*LinkedTo,1,y);
+		const bool drop=LinkedTo->TClass->IsDropship;
+        y=GameExtensions::Battle::AirArt::Draw(*LinkedTo,1,drop ? 0 : y,drop ? 1 : -1,y);
+#else
+        if (LinkedTo->TClass->IsDropship) y=0;
 #endif
 	}
 

@@ -141,7 +141,7 @@ int32_t __cdecl RegisterScatterParent(uint64_t,YR_ScatterParentV1) noexcept;
 int32_t __cdecl RegisterAnimationPlacement(uint64_t,YR_AnimationPlanV1,YR_AnimationResultV1) noexcept;
 inline bool animationPlacementActive{};
 void AnimationPlacement(const AnimClass&) noexcept;
-int32_t PlaceFromAnimation(const YR_PlacementV1&,YR_TechnoRefV1*) noexcept;
+int32_t PlaceFromAnimation(const YR_AnimationPlacementV1&,const YR_AnimationOriginV1&,YR_TechnoRefV1*) noexcept;
 int CountryCrew(const char*,int owner,int fallback) noexcept;
 int32_t __cdecl RegisterWarp(uint64_t,YR_WarpQueryV1) noexcept;
 YR_WarpEffectV1 WarpEffect(const TechnoClass&,uint32_t,int distance=0) noexcept;

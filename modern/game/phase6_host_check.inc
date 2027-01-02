@@ -2,6 +2,9 @@
 #include "game/extensions/upgrade_batch.h"
 #include "persistence/module_snapshot.h"
 #include "game/extensions/directional.h"
+#include "ccrand.h"
+#include "combat.h"
+#include "scenario.h"
 #include "tiberium.h"
 #include "isotype.h"
 #include "overtype.h"
@@ -13,7 +16,24 @@
 #include "game/extensions/building_presentation.h"
 #include "game/extensions/yrpp_ref_hooks.h"
 #include "game/extensions/shields.h"
+#include "game/extensions/shield_visuals.h"
+#include "shapeset.h"
+#include "tracker.h"
+#include "tunnel.h"
+#include "classfactory.h"
+#include "capmgr.h"
+EXTERN_C const CLSID CLSID_BulletClass;
+#include "tactical.h"
+#include "_tactica.h"
+#include "anim.h"
+#include "game/attached_visual.h"
 #include "game/extensions/shield_break.h"
+#include "shield_weapon_check.inc"
+#include "shield_life13_check.inc"
+#include "parasite.h"
+#include <xmmintrin.h>
+#include "game/building_index.h"
+#include "game/extensions/observation_runtime.h"
 #include "game/extensions/map_rules.h"
 #include "game/extensions/map_events.h"
 #include "game/extensions/yrpp_b2_marker.inc"
@@ -23,7 +43,22 @@
 #include "tagtype.h"
 #include "trigger.h"
 #include "trigtype.h"
-namespace GameExtensions::Shield { void Warhead(const YR_SidebarConfigV2&,const char*); }
+#include "game/extensions/phobos_rule_views.h"
+#include "game/extensions/yrpp_b_native.h"
+namespace GameExtensions::Shield {
+void Warhead(const YR_SidebarConfigV2&,const char*);
+bool CopyFx(PH_ShieldFXV1&);
+}
+static void CheckShieldBinding()
+{
+    PH_ShieldFXV1 valid{},missing{};
+    std::strcpy(valid.respawn_weapon,"P6_RETURN");
+    std::strcpy(missing.respawn_weapon,"P6_BAD_REF");
+    Verify(!GameExtensions::Battle::ReactionWeapon(valid.respawn_weapon) &&
+        GameExtensions::Shield::CopyFx(valid) && !std::strcmp(valid.respawn_weapon,"P6_RETURN") &&
+        GameExtensions::Shield::CopyFx(missing) && !*missing.respawn_weapon,
+        "rule binding keeps registered respawn weapons while live asset queries are closed");
+}
 #include "game/extensions/type_match.h"
 #include "game/extensions/patient_round.h"
 #include "yrpp_b2_page.inc"
@@ -525,6 +560,21 @@ bool OfficialMatrix(HouseClass& owner,CCINIClass& rules,const wchar_t* ph,const 
         view.read(view.context,YR_INI_MAP,"P6_AITEAM","ParaDropAircraft",layer,sizeof(layer)) &&
         !std::strcmp(layer,"P6_MAP"),"A051 distinct AI and map data");
     rules.Put_String("General","DeployPlanning.Anim","P6_GLOBAL");
+    rules.Put_String("General","RallyPointAreaGuard","yes");
+    rules.Put_String("AudioVisual","UseSidebarRadarOffsetFix","yes");
+    rules.Put_String("P6_MATRIX","NoAmmoWeapons","2,1");
+    rules.Put_String("P6_MATRIX","NoAmmoWeapons.IgnoreNeverUse","no");
+    rules.Put_String("P6_MATRIX","CanManualReload","yes");
+    rules.Put_String("P6_MATRIX","SelectedInfo.Button","p6buttons.shp");
+    rules.Put_String("P6_TRACK","ForceTrack","yes");
+    rules.Put_String("P6_TRACK","ForceTrack.Index","7");
+    rules.Put_String("P6_TRACK","ForceTrack.Coord","32,-64,1");
+    rules.Put_String("P6_TRACK","IvanBomb.Detonate","yes");
+    rules.Put_String("P6_TRACK","IvanBomb.Detonate.SameInvokerOnly","no");
+    rules.Put_String("P6_TRACK","IvanBomb.Detonate.PenetratesTransport","yes");
+    rules.Put_String("P6_TRACK","IvanBomb.Detonate.PenetratesGarrison","yes");
+    rules.Put_String("P6_TRACK","IvanBomb.Detonate.AffectsParasite","yes");
+    rules.Put_String("P6_TRACK","IvanBomb.Detonate.AffectTypes","P6_MATRIX,P6_CREW");
     rules.Put_String("P6_MATRIX","DeployPlanning.Anim","P6_BAD");
     rules.Put_String("P6_MATRIX","Squad.LeaderAnim","P6_HEAD");
     rules.Put_String("P6_MATRIX","LaserTargetColor","13");
@@ -570,6 +620,68 @@ bool OfficialMatrix(HouseClass& owner,CCINIClass& rules,const wchar_t* ph,const 
         rules.Put_String("ShieldTypes","1","P6_DEFENSE");
         rules.Put_String("P6_MATRIX","ShieldType","P6_DEFENSE");
         rules.Put_String("P6_DEFENSE","Strength","100");
+#include "shield_visual_config.inc"
+        ShieldLifeRules(rules);
+        rules.Put_String("ShieldTypes","3","P6_A");
+        rules.Put_String("ShieldTypes","4","P6_B");
+        rules.Put_String("ShieldTypes","5","P6_ZERO");
+        rules.Put_String("P6_ZERO","Strength","0");
+        rules.Put_String("ShieldTypes","7","P6_SUPPLY");
+        rules.Put_String("P6_TIMER_D","ShieldType","P6_SUPPLY");
+        rules.Put_String("P6_SUPPLY","Strength","100");
+        rules.Put_String("P6_SUPPLY","InitialStrength","50");
+        rules.Put_String("P6_SUPPLY","SelfHealing","10%");
+        rules.Put_String("P6_SUPPLY","SelfHealing.Rate",".1");
+        rules.Put_String("P6_SUPPLY","SelfHealing.EnabledBy","P6_RECYCLE");
+        rules.Put_String("P6_SUPPLY","SelfHealing.RestartInCombat","yes");
+        rules.Put_String("P6_SUPPLY","SelfHealing.RestartInCombatDelay","25");
+        rules.Put_String("ShieldTypes","6","P6_DELAY");
+        rules.Put_String("P6_TIMER_C","ShieldType","P6_DELAY");
+        rules.Put_String("P6_DELAY","AllowTransfer.Convert","no");
+        rules.Put_String("P6_DELAY","Strength","100");
+        rules.Put_String("P6_DELAY","SelfHealing","10%");
+        rules.Put_String("P6_DELAY","SelfHealing.Rate",".1");
+        rules.Put_String("P6_DELAY","SelfHealing.RestartInCombatDelay","60");
+        rules.Put_String("P6_DELAY","Respawn","50%");
+        rules.Put_String("P6_DELAY","Respawn.Rate",".05");
+        rules.Put_String("P6_ADD_C","Shield.AttachTypes","P6_DELAY");
+        rules.Put_String("P6_KEEP_TIMER","Shield.Respawn.Duration","150");
+        rules.Put_String("P6_REPLACE","Shield.AttachTypes","P6_A");
+        rules.Put_String("P6_REPLACE","Shield.ReplaceNonRespawning","yes");
+        rules.Put_String("P6_ADD_B","Shield.AttachTypes","P6_B");
+        rules.Put_String("P6_PAIRS","Shield.RemoveTypes","P6_A,P6_B");
+        rules.Put_String("P6_PAIRS","Shield.AttachTypes","P6_UNKNOWN,P6_ZERO,P6_A");
+        rules.Put_String("P6_PAIRS","Shield.ReplaceOnly","yes");
+        rules.Put_String("P6_INHERIT","Shield.ReplaceOnly","yes");
+        rules.Put_String("P6_INHERIT","Shield.InheritStateOnReplace","yes");
+        rules.Put_String("P6_INHERIT","Shield.RemoveTypes","P6_B");
+        rules.Put_String("P6_INHERIT","Shield.AttachTypes","P6_A");
+        rules.Put_String("P6_TO_B","Shield.ReplaceOnly","yes");
+        rules.Put_String("P6_TO_B","Shield.InheritStateOnReplace","yes");
+        rules.Put_String("P6_TO_B","Shield.RemoveTypes","P6_A");
+        rules.Put_String("P6_TO_B","Shield.AttachTypes","P6_B");
+        rules.Put_String("P6_TIMER_A","ShieldType","P6_A");
+        rules.Put_String("P6_TIMER_B","ShieldType","P6_B");
+        rules.Put_String("P6_TIMER_A","DirectionalArmor","yes");
+        rules.Put_String("P6_SHRINK","Directional","yes");
+        rules.Put_String("P6_SHRINK","Directional.Multiplier","2");
+        rules.Put_String("P6_A","Strength","100");
+        rules.Put_String("P6_REPAIR","Shield.AbsorbPercent","0%");
+        rules.Put_String("P6_REPAIR","Shield.PassPercent","50%");
+        rules.Put_String("P6_HEALTH","DamageTargetHealthMultiplier","-2");
+        rules.Put_String("P6_RANK","AffectsVeterancy","Elite");
+        rules.Put_String("P6_A","InitialStrength","50");
+        rules.Put_String("P6_A","SelfHealing","10%");
+        rules.Put_String("P6_A","SelfHealing.Rate",".1");
+        rules.Put_String("P6_B","Strength","200");
+        rules.Put_String("P6_B","SelfHealing","25%");
+        rules.Put_String("P6_B","SelfHealing.Rate",".05");
+        rules.Put_String("P6_B","Powered","yes");
+        rules.Put_String("P6_B","AllowTransfer.Convert","no");
+        rules.Put_String("P6_CLOCK","Shield.SelfHealing.Duration","150");
+        rules.Put_String("P6_CLEAR","Shield.RemoveAll","yes");
+        rules.Put_String("P6_RECEIPT","Shield.Break","yes");
+        rules.Put_String("P6_RECEIPT","ApplyPerTargetEffectsOnDetonate","no");
         rules.Put_String("P6_DEFENSE","Respawn","50%");
         rules.Put_String("P6_DEFENSE","Respawn.Rate",".1");
         rules.Put_String("P6_DEFENSE","BreakWeapon","P6_MISSING");
@@ -580,7 +692,17 @@ bool OfficialMatrix(HouseClass& owner,CCINIClass& rules,const wchar_t* ph,const 
         rules.Put_String("P6_DEFENSE","InheritArmorFromTechno","yes");
         rules.Put_String("P6_DEFENSE","InheritArmor.Allowed","P6_OTHER");
     }
-    WarheadTypeClass shrink("P6_SHRINK");
+    // Registered names only. A misspelled sole whitelist entry is empty
+    // in the original type registry and cannot stand in for a real type.
+    UnitTypeClass otherCarrier("P6_OTHER");
+    WarheadTypeClass repairReceipt("P6_REPAIR"),negativeHealth("P6_HEALTH");
+    WarheadTypeClass shrink("P6_SHRINK"),rankGate("P6_RANK");
+#include "shield_blast_config.inc"
+#include "shield_cargo_config.inc"
+#include "shield_order_config.inc"
+#include "shield_bearing_config.inc"
+#include "shield_ammo_config.inc"
+#include "shield_convert_config.inc"
     std::unique_ptr<WarheadTypeClass> expense;
     if (std::getenv("YR_P6_CREDITS")) {
         expense=std::make_unique<WarheadTypeClass>("P6_EXPENSE");
@@ -740,7 +862,12 @@ bool OfficialMatrix(HouseClass& owner,CCINIClass& rules,const wchar_t* ph,const 
             return RESULT_LIGHT;
         }
         ~BreakVictim() override { Tag=nullptr; IsDown=false; Class=nullptr; House=nullptr; IsInLimbo=true; }
-    } shieldVictim;
+    } shieldVictim,shieldVisualVictim,shieldRuntime,consumer;
+    struct Leech final : UnitClass {
+        int exits{};
+        void Delete_Me() override { ++exits; }
+        ~Leech() override { ParasiteImUsing=nullptr; Class=nullptr; House=nullptr; IsInLimbo=true; }
+    } leech;
     modeB.Class=third.Class=&model;
     modeB.House=third.House=&owner;
     model.Gunner=true;
@@ -787,7 +914,7 @@ bool OfficialMatrix(HouseClass& owner,CCINIClass& rules,const wchar_t* ph,const 
         bool online=true;
         bool IsPowerOnline() const override {return online;}
         ~Lamp() override {IsInLimbo=true; Class=nullptr; House=nullptr;}
-    } lamp;
+    } lamp,supply;
     struct QuickCase {
         bool statsMatch=true;
         struct Truck : UnitClass {
@@ -1146,6 +1273,7 @@ bool OfficialMatrix(HouseClass& owner,CCINIClass& rules,const wchar_t* ph,const 
             bool(module.FindService("Kaleidoscope.HUD",1,1))==k,"no silent primary-only recovery");
         Verify(!module.FindService("Phobos.SelectedDisplay",1,UINT32_MAX) &&
             !module.FindService("Kaleidoscope.HUD",99,1),"reject short or incompatible service");
+        if (std::getenv("YR_P6_ARMOR")) CheckShieldWeapons(p);
         const auto digest=ModuleProtocol::Loaded();
         std::printf("Module manifest=%llu B=%llu\n",static_cast<unsigned long long>(digest),
             static_cast<unsigned long long>(Battle::SimulationManifest()));
@@ -1167,6 +1295,7 @@ bool OfficialMatrix(HouseClass& owner,CCINIClass& rules,const wchar_t* ph,const 
             namespace N=YR::Common;
             N::Engine::Transition start(N::Phase::Initializing);
             Verify(start.Begin(GAME_NORMAL),"official offline scenario begins");
+            if (p && std::getenv("YR_P6_ARMOR")) CheckShieldBinding();
             start.Commit();
             Verify(BeginRules(view) && RulesActive(),"official scenario binding");
             CheckHeadingInput(owner,k);
@@ -1251,7 +1380,7 @@ bool OfficialMatrix(HouseClass& owner,CCINIClass& rules,const wchar_t* ph,const 
                 const auto run=[&](uint32_t key,int expected,bool detach=false) {
                     const auto before=Scen->RandomNumber.Diagnostic_State_Hash();
                     bool sent=false;
-                    if (p && key!=YR_INPUT_AGGRESSIVE_BUTTON) {
+                    if (p && (key==YR_INPUT_AGGRESSIVE || key==YR_INPUT_CEASE_FIRE)) {
                         KeyNumType down=KeyNumType(key==YR_INPUT_AGGRESSIVE ? 577:595);
                         KeyNumType up=KeyNumType(down|KN_RLSE_BIT);
                         Keyboard_Process(down);Keyboard_Process(up);
@@ -1281,10 +1410,19 @@ bool OfficialMatrix(HouseClass& owner,CCINIClass& rules,const wchar_t* ph,const 
                     Verify(Battle::AggressiveStance(first) && Battle::AggressiveStance(second),"stance mixed enables only off subjects");
                     first.CurrentMission=MISSION_ATTACK;first.MissionQueue=MISSION_NONE;
                     first.QueuedVoiceIndex=UINT_MAX;
+                    // Exercise both sides of the formerly colliding host input on one actor.
+                    const auto capacity=model.MaxAmmo;
+                    const auto rounds=first.Ammo;
+                    model.MaxAmmo=4;first.Ammo=2;
                     run(YR_INPUT_CEASE_FIRE,2);
                     Verify((first.StanceActive&3)==2 && first.MissionQueue==MISSION_GUARD &&
                         first.QueuedVoiceIndex==0,"stance displaced exit voice and guard");
+                    Verify(first.Ammo==2,"cease fire leaves the partial magazine alone");
                     CurrentObject.Delete(&second);
+                    run(YR_B_INPUT_RELOAD,1);
+                    Verify(first.Ammo==0 && (first.StanceActive&3)==2,
+                        "panel reload empties the magazine without toggling cease fire");
+                    first.Ammo=rounds;model.MaxAmmo=capacity;
                     rider.IsInLimbo=true;rider.Transporter=&first;
                     first.Cargo.Attach(&rider);
                     run(YR_INPUT_AGGRESSIVE_BUTTON,1);
@@ -1327,6 +1465,21 @@ bool OfficialMatrix(HouseClass& owner,CCINIClass& rules,const wchar_t* ph,const 
                 }
                 Keyboard=priorKeyboard;
                 owner.IsHuman=human;owner.IsDefeated=defeated;Frame=frame;Session.Type=prior;
+            }
+            // The provider may be absent, loaded by itself, or loaded in
+            // either order. Check the bound host data in each session.
+            {
+                const auto* config=RuleViews::Type(&model);
+                Verify(RuleViews::AreaRally()==p && RuleViews::RadarOffset(-1,0,16)==(p?13:16) &&
+                    RuleViews::RadarOffset(-1,1,16)==(p?14:16),"D20/D23 rally and native radar defaults are provider scoped");
+                Verify(bool(config && config->manualReload && config->selectedButton=="p6buttons.shp" &&
+                    config->emptySlots.size()==2 && config->emptySlots[0]==2 && config->emptySlots[1]==1 &&
+                    !config->ignoreNeverUse)==p,"D19/D22 list order and unit button survive binding");
+                RuleViews::BindImpact(view,"P6_TRACK");
+                const auto* impact=RuleViews::Impact("P6_TRACK");
+                Verify(bool(impact && impact->forceTrack && impact->track==7 && impact->dx==32 && impact->dy==-64 &&
+                    impact->dz==1 && impact->bomb && !impact->sameInvoker && impact->passengers && impact->garrison &&
+                    impact->parasite && impact->bombTypes.size()==2)==p,"D17/D18 original impact parameters reach host");
             }
             if (reserveCase && !orphan) {
                 ConfigureRuleType(view,reserveCase->type);
@@ -1450,7 +1603,7 @@ bool OfficialMatrix(HouseClass& owner,CCINIClass& rules,const wchar_t* ph,const 
                         !Shield::ProbesBreak(normal),"N005 registered detonation only");
                     auto& victim=shieldVictim;
                     victim.ShieldProfile=-1;
-                    victim.ShieldPoints=victim.ShieldDue=0;
+                    victim.ShieldData.Initialize();
                     const auto priorRng=Scen->RandomNumber.Diagnostic_State_Hash();
                     victim.Class=&model;
                     victim.House=&owner;
@@ -1459,25 +1612,52 @@ bool OfficialMatrix(HouseClass& owner,CCINIClass& rules,const wchar_t* ph,const 
                     victim.Strength=100;
                     TechnoClass* source=&actor;
                     Shield::Tick(victim);
+#include "shield_benchmark.inc"
                     const int before=Frame;
-                    Verify(victim.ShieldPoints==100 && Shield::DetonationBreak(victim,source,active,0,0) &&
-                        !victim.ShieldPoints && victim.Strength==100 && victim.ShieldDue>Frame,
+                    Verify(victim.ShieldData.HP==100 && Shield::DetonationBreak(victim,source,active,0,0) &&
+                        !victim.ShieldData.HP && victim.Strength==100 && victim.ShieldDeadline()>Frame,
                         "N005 zero damage commits HP and recovery despite missing weapon");
-                    const int due=victim.ShieldDue;
-                    Verify(!Shield::DetonationBreak(victim,source,active,0,0) && victim.ShieldDue==due,
+#include "shield_visual_check.inc"
+                    const int due=victim.ShieldDeadline();
+                    Verify(!Shield::DetonationBreak(victim,source,active,0,0) && victim.ShieldDeadline()==due,
                         "N005 no duplicate or reschedule");
                     Frame=due;
                     Shield::Tick(victim);
-                    Verify(victim.ShieldPoints==50,"N005 native recovery");
+                    Verify(victim.ShieldData.HP==50,"N005 native recovery");
+                    verifyShieldPips();
                     char weapon[128]{};
                     int amount=500;
-                    Verify(Shield::Damage(victim,amount,500,0,&normal) && !victim.ShieldPoints,
+                    Verify(Shield::PrepareReceipt(victim) && Shield::Receive(victim,source,normal,amount,0,&owner) && !victim.ShieldData.HP,
                         "N005 ordinary depletion");
                     Shield::BrokenWeapon(victim,&normal,weapon);
-                    Verify(!std::strcmp(weapon,"P6_OVERRIDE") && Shield::FinishBreak(victim,source,&normal),
+                    Verify(!std::strcmp(weapon,"P6_OVERRIDE") && victim.ShieldData.LastBreakFrame==Frame,
                         "N005 ordinary override and missing weapon fallback");
                     Verify(priorRng==Scen->RandomNumber.Diagnostic_State_Hash(),"N005 no random draw");
-                    Frame=before;
+                    verifyIdle();
+#include "shield_runtime_check.inc"
+#include "shield_blast_check.inc"
+                    {
+                        Verify(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),
+                            "cargo detonation COM apartment");
+                        DWORD cookie{};
+                        Verify(SUCCEEDED(CoRegisterClassObject(CLSID_BulletClass,new TClassFactory<BulletClass>,
+                            CLSCTX_INPROC_SERVER,REGCLS_MULTIPLEUSE,&cookie)),"cargo native bullet factory");
+#include "shield_bearing_check.inc"
+#include "shield_ammo_check.inc"
+#include "shield_order_check.inc"
+#include "shield_cargo_check.inc"
+                        Verify(SUCCEEDED(CoRevokeClassObject(cookie)),"revoke cargo native bullet factory");
+                        CoUninitialize();
+                        Verify(cargoBearingOK,"receipt transfers original bearing and recomputes passenger distance");
+#include "shield_convert_check.inc"
+#include "shield_ammo_results.inc"
+                    }
+        Verify(shieldLifeOK,"N005 legacy lifecycle and idle transitions");
+                    // Keep both breaks on a monotone simulation clock. The
+                    // second respawn must not replay the first recovery tick.
+                    Shield::Tick(victim);
+                    Verify(!victim.ShieldData.HP && victim.ShieldDeadline()>Frame,"N005 same-frame tick cannot repeat recovery");
+                    ++Frame;
                     if (std::getenv("YR_P6_TAG")) {
                         CCINIClass ini;
                         FinalizeRules(view);
@@ -1495,16 +1675,26 @@ bool OfficialMatrix(HouseClass& owner,CCINIClass& rules,const wchar_t* ph,const 
                         TagClass tag(&type);
                         victim.IsDown=true;
                         victim.Tag=&tag;
-                        victim.ShieldPoints=100;
-                        victim.ShieldDue=0;
+                        Frame=victim.ShieldDeadline();
+                        Shield::Tick(victim);
+                        Verify(victim.ShieldData.HP==50,"N005 live respawn before tag check");
                         const int prior=victim.forcedHits;
                         const bool committed=Shield::DetonationBreak(victim,source,active,0,0);
+                        Verify(committed && victim.forcedHits==prior && victim.Strength==100 &&
+                            !victim.ShieldData.HP,"N005 active break does not emit receive-only event 600");
+                        Frame=victim.ShieldDeadline();
+                        Shield::Tick(victim);
+                        int lethal=500;
+                        Verify(victim.ShieldData.HP==50 && Shield::PrepareReceipt(victim) &&
+                            !Shield::Receive(victim,source,normal,lethal,0,&owner) && !victim.ShieldData.HP,
+                            "N005 after respawn ordinary damage actually depletes shield");
                         victim.Tag=nullptr;
                         victim.IsDown=false;
                         MapRules::Clear();
                         Verify(committed && victim.forcedHits==prior+1 && !victim.Strength,
                             "N005 Tag invalidates holder after single commit");
                     }
+                    Frame=before;
                 } else Verify(!plans && !Shield::ProbesBreak(active),"N005 short or absent provider");
                 const auto* choices=B2::Choices();
                 Verify(!choices && B2::Decision(choices,YR_B2_LIFT_MEMBER,1,2,3,-1,1)==1 &&
@@ -2192,6 +2382,7 @@ bool OfficialMatrix(HouseClass& owner,CCINIClass& rules,const wchar_t* ph,const 
             if (!orphan && k && p && !changed) {
                 N::Engine::Transition load(N::Phase::Loading);
                 Verify(load.Begin(GAME_NORMAL) && Modules::Restore(savedBoth,true),"restore same module set");
+                if (p && std::getenv("YR_P6_ARMOR")) CheckShieldBinding();
                 load.Commit();
                 N::Engine::Retire();
             }

@@ -24,7 +24,7 @@ inline constexpr SidebarPiece SupportPieces[] = {
 // All frames of an optional button/radar animation must be safe to draw.
 // This runs once on a skin change, never on a frame change. RLE row lengths
 // include the two-byte length prefix and cannot be checked from headers alone.
-inline bool ValidSidebarArt(std::span<const unsigned char> bytes)
+inline bool ValidSidebarArt(std::span<const unsigned char> bytes, bool editorFrames=false)
 {
     if (bytes.size() < 32 || bytes.size() > 1024 * 1024) return false;
     auto word = [&](size_t p) { return bytes[p] | (int(bytes[p + 1]) << 8); };
@@ -34,7 +34,12 @@ inline bool ValidSidebarArt(std::span<const unsigned char> bytes)
         uint64_t(width) * height * count > 8 * 1024 * 1024) return false;
     for (size_t frame = 8; frame < first; frame += 24) {
         const int w = word(frame+4), h = word(frame+6);
-        if (!w || !h || word(frame) + w > width || word(frame+2) + h > height) return false;
+        if (word(frame) + w > width || word(frame+2) + h > height) return false;
+        if (editorFrames && (word(frame+8)>3 || word(frame+10))) return false;
+        if (!w || !h) {
+            if (!editorFrames) return false;
+            continue;
+        }
         size_t p = word(frame+20) | (size_t(word(frame+22)) << 16);
         if (p < first || p >= bytes.size()) return false;
         if (!(bytes[frame+8] & 2)) {
@@ -46,6 +51,11 @@ inline bool ValidSidebarArt(std::span<const unsigned char> bytes)
             const size_t end = p + word(p);
             p += 2;
             if (end <= p || end > bytes.size()) return false;
+            if (editorFrames && bytes[frame+8]==2) {
+                if (end-p!=size_t(w)) return false;
+                p=end;
+                continue;
+            }
             int x = 0;
             while (p < end) {
                 if (bytes[p++]) ++x;

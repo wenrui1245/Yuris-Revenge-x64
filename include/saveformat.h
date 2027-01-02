@@ -34,8 +34,10 @@ namespace SaveFormat {
 // Separate ship and airport production orders, garrison jobs and interceptable projectile health.
 // The effective player building repair option now survives a save.
 // Counter field ownership, converted slot bindings and pending grants.
+// Shield identity, previous carrier health and six independent clocks.
+// DestroyAnim source directions and canonical AI scheduler group slots.
 // Persist the global and per-weapon laser blend.
-inline constexpr int Version = 111;
+inline constexpr int Version = 113;
 // Deconstruction phases 3 and 4 carry a settled invoice through a save.
 // Signed map variables, including the campaign restart checkpoint.
 // Scripted packing phases and timed team orders require the new map service set.
@@ -130,7 +132,7 @@ inline constexpr int Version = 111;
 // RulesClass::PlayerAutoRepair occupies a former alignment byte.
 // Conditional counter work on TechnoType and versioned counter ledgers.
 // RulesClass and WeaponTypeClass::EffectSettings include laser color settings.
-inline constexpr unsigned int Layout = 0x6400009F;
+inline constexpr unsigned int Layout = 0x640000A1;
 inline constexpr bool Accepts(int version, unsigned int layout)
 {
 	return version == Version && layout == Layout;

@@ -98,7 +98,7 @@ void Replay_Depth_Line(const SpriteRasterCommand& c, const SpriteRasterRow& slop
 {
     const bool is565 = Effect_Line_Is565();
     if (c.mode == SceneRasterMode::Laser) {
-        // Same fixed-point coverage, depth and source-over as DrawLaser.
+        // Same fixed-point coverage, depth and additive spill as DrawLaser.
         const int radius = int(c.shadeOffset)*16, rim = 2 + (std::min)(7, int(c.shadeOffset)/3);
         const int extent = radius + (slope.depthOffset ? (rim-1)*16 : 0);
         const int inverse = (16777216 + extent/2)/extent;
@@ -127,12 +127,28 @@ void Replay_Depth_Line(const SpriteRasterCommand& c, const SpriteRasterRow& slop
                 const int k = (core*opacity + 128) >> 8;
                 auto& pixel = pixels[y*pitch+x];
                 const auto back = Expand_Effect_Line_Color(pixel, is565);
-                const auto blend = [&](int old, int shift) {
-                    const int ink = int((c.tint >> shift) & 255)*k + int((slope.depthOffset >> shift) & 255)*(weight-k);
-                    return (old*(256-weight) + ink + 128) >> 8;
+                const auto ink = [&](int shift) {
+                    return int((c.tint >> shift) & 255)*k + int((slope.depthOffset >> shift) & 255)*(weight-k);
                 };
-                pixel = Pack_Effect_Line_Color(
-                    blend(back.Get_Red(),16), blend(back.Get_Green(),8), blend(back.Get_Blue(),0), is565);
+                const int r = ink(16), g = ink(8), b = ink(0);
+                // Weight is already in the ink. Base the dark-ink guard on the
+                // unfaded color, so even a black core with a bright rim survives.
+                int mix = int(c.voxelY);
+                const int peak = (std::max)(r, (std::max)(g,b)), limit = 96*weight;
+                if (peak < limit) mix = (mix*peak + limit/2)/limit;
+                const int ar = back.Get_Red() + ((r+128)>>8);
+                const int ag = back.Get_Green() + ((g+128)>>8);
+                const int ab = back.Get_Blue() + ((b+128)>>8);
+                const int full = (ar>=255) + (ag>=255) + (ab>=255);
+                const int spill = ((std::max)(0,ar-255) + (std::max)(0,ag-255) +
+                    (std::max)(0,ab-255)) >> int(full==1);
+                const auto blend = [&](int old, int color, int added) {
+                    const int normal = (old*(256-weight) + color + 128) >> 8;
+                    const int classic = (std::min)(255, added+spill);
+                    return (normal*(256-mix) + classic*mix + 128) >> 8;
+                };
+                pixel = Pack_Effect_Line_Color(blend(back.Get_Red(),r,ar), blend(back.Get_Green(),g,ag),
+                    blend(back.Get_Blue(),b,ab), is565);
                 if (copy) copy[y*copyPitch+x] = pixel;
             }
         }

@@ -542,9 +542,9 @@ struct Scene {
             bool sawSelectionFrame = false;
             if (pass.battleEffects) {
                 const auto n = batch.pending.size();
-                Require(n >= 6, "missing effect commands");
+                Require(n >= 7, "missing effect commands");
                 const auto tail = [&](std::size_t index, YR::ECS::ActorPass source, SceneRasterMode mode) {
-                    const auto& item = batch.pending[n - 6 + index];
+                    const auto& item = batch.pending[n - 7 + index];
                     Require(item.actorPass == source && item.command.mode == mode &&
                         item.afterWorld && !item.command.depthWrite, "post-object effect order and depth");
                 };
@@ -553,10 +553,13 @@ struct Scene {
                 tail(2, YR::ECS::ActorPass::BattleCanvas, SceneRasterMode::Solid);
                 tail(3, YR::ECS::ActorPass::BattleCanvas, SceneRasterMode::Solid);
                 tail(4, YR::ECS::ActorPass::BattleCanvas, SceneRasterMode::Laser);
-                tail(5, YR::ECS::ActorPass::BattleCanvas, SceneRasterMode::ExtensionArgb);
+                tail(5, YR::ECS::ActorPass::BattleCanvas, SceneRasterMode::Laser);
+                Require(batch.pending[n-3].command.voxelY == 256 && batch.pending[n-2].command.voxelY == 102,
+                    "native trail inherits General and optional blend reaches the queue");
+                tail(6, YR::ECS::ActorPass::BattleCanvas, SceneRasterMode::ExtensionArgb);
             }
             for (const auto& pending : batch.pending) {
-                if (pass.battleEffects && &pending >= &batch.pending[batch.pending.size() - 6]) {
+                if (pass.battleEffects && &pending >= &batch.pending[batch.pending.size() - 7]) {
                     const auto& cmd = pending.command;
                     const Rect bounds(cmd.x, cmd.y, cmd.width, cmd.height);
                     Require(Intersect(Window, bounds) == bounds, "post-object clip");
@@ -1371,7 +1374,7 @@ struct BattleCanvasProvider {
         Require(event->stage == YR_B_RENDER && event->original >= int(sizeof(canvas)) &&
             canvas.camera_x == TacticalMap->TacPixelX && canvas.camera_y == TacticalMap->TacPixelY &&
             canvas.width == Window.Width && canvas.height == Window.Height &&
-            canvas.draw && canvas.lasers && canvas.blend, "global render canvas");
+            canvas.draw && canvas.lasers && canvas.blended_lasers && canvas.blend, "global render canvas");
         self.draw = canvas.draw;
         const YR_BPrimitiveV1 dot{YR_B_PIXEL, 0x001f, 3, 7};
         const YR_BTrailSegmentV1 beam{sizeof(beam), {65, 52, 0}, {80, 54, 0}, 0x53dde8, 2, 200};
@@ -1396,7 +1399,9 @@ struct BattleCanvasProvider {
                 !canvas.draw(&dot, 1) && !canvas.lasers(&beam, 1) && !canvas.blend(&tile),
                 "nested view cannot inherit an identical outer callback canvas");
         }
+        const uint16_t mix = 102, invalid = 258;
         Require(canvas.draw(&dot, 1) == 1 && canvas.draw(more, 3) == 2 && canvas.lasers(&beam, 1) == 1 &&
+            !canvas.blended_lasers(&beam, &invalid, 1) && canvas.blended_lasers(&beam, &mix, 1) == 1 &&
             canvas.blend(&tile) == 1, "global primitives, trail and tile");
         pixel = 0xffffffffu;
         // Probe the host thunks on an unrelated thread, while the real
@@ -1457,7 +1462,7 @@ void Check_Battle_Effects(Scene& scene, HudAircraft& aircraft)
         BattleCanvasProvider canvas(aircraft);
         restored.extensionTiles = false;
         restored.battleEffects = true;
-        scene.Check("native laser and global extension canvas after HUD", aircraft, {49, 48}, 28, restored);
+        scene.Check("native laser and global extension canvas after HUD", aircraft, {49, 48}, 29, restored);
         const YR_BPrimitiveV1 expired{YR_B_PIXEL, 0x001f, 3, 7};
         Require(canvas.calls == 2 && canvas.draw && !canvas.draw(&expired, 1) &&
             !LaserDrawClass::LaserDraws.Count(), "no callback, active laser or view borrowed by replay");

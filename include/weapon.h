@@ -131,6 +131,7 @@ class WeaponTypeClass : public AbstractTypeClass
 		AnimTypeClass *AbductorAnim;
 		struct EffectSettings {
 			int BoltColor[3], BeamColor, BeamDuration, LaserThickness, ProjectileRange;
+			int LaserLegacyBlend; // -1 inherits General
 			double BeamAmplitude;
 			ParticleSystemTypeClass *BoltParticles;
 			bool HasBoltParticles, HouseBeam, DetachedRailgun, WaveLaser, BigWaveLaser, HouseWave;

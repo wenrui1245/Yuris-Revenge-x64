@@ -350,6 +350,7 @@ class RulesClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		bool UnitsUnsellable, RepairStopOnInsufficientFunds, AlliedSolidTransparency;
 		bool PlayerAutoRepair;
+		int LaserLegacyBlend; // Q8, 256 = classic additive color
 #endif
 		int JumpjetTurnRate;
 		int JumpjetSpeed;

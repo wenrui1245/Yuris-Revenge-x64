@@ -721,13 +721,19 @@ bool Check_Laser(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& t
     batch.frameActive = false;
     if (!target.Fill_Rect(Area, Background) || !DepthBuffer->Fill(0xffff) || !AlphaBuffer->Fill(127)) return false;
     Draw_Laser(target, Area, {8,36}, {230,36}, 0, 0, 15, 0, 0x9020ff, 1.f);
-    Draw_Laser(target, Area, {270,130}, {270,4}, 0, 0, 6, 0x400008, 0, 1.f);
+    Draw_Laser(target, Area, {270,130}, {270,4}, 0, 0, 6, 0x400008, 0, 1.f, 0);
     Draw_Laser(target, Area, {8,95}, {230,95}, 0, 0, 1, 0, 0, .5f);
-    Draw_Laser(target, {6,112,72,10}, {-10,5}, {180,5}, 0, 0, INT_MAX, 0x00ff00, 0, 1.f);
+    Draw_Laser(target, {6,112,72,10}, {-10,5}, {180,5}, 0, 0, INT_MAX, 0x00ff00, 0, 1.f, 0);
+    // Background 0x39e7 expands to 56,60,56. Red spills 28 into G and B.
+    Draw_Laser(target, Area, {8,65}, {230,65}, 0, 0, 1, 0xff0000, 0, 1.f);
+    Draw_Laser(target, Area, {8,66}, {230,66}, 0, 0, 1, 0xff0000, 0, 1.f, 128);
+    Draw_Laser(target, Area, {8,67}, {230,67}, 0, 0, 1, 0xff0000, 0, 1.f, 0);
     Pixels p;
     if (!Read(target,p)) return false;
     const auto at = [&](int x, int y) { return p[y*Width+x]; };
     const auto green = [&](int x, int y) { return (at(x,y) >> 5) & 63; };
+    if (!Check(at(112,65)==PackLine565(255,88,84) && at(112,66)==PackLine565(255,44,42) &&
+        at(112,67)==PackLine565(255,0,0), "laser classic spill, half blend and opt-out")) return false;
     if (!Check(at(112,36) == 0 && at(112,35) != 0 && at(112,35) == at(112,37) &&
         at(112,21) != Background && at(112,21) == at(112,51) && at(112,12) == Background,
         "black laser must fade to its rim symmetrically")) return false;
@@ -751,7 +757,7 @@ bool Check_Laser(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& t
     return Compare_Depth_Lines(device, context, target, visible, SceneRasterMode::Laser, [&] {
         Draw_Laser(target, Area, {-150,1}, {370,130}, -45, 82, 6, 0, 0x7720ff, .88f);
         Draw_Laser(target, Area, {260,27}, {5,114}, 22, -17, 1, 0xff0000, 0, 1.f);
-        Draw_Laser(target, {5,3,240,128}, {127,160}, {95,-21}, 11, -29, 32, 0x280010, 0x509933, .63f);
+        Draw_Laser(target, {5,3,240,128}, {127,160}, {95,-21}, 11, -29, 32, 0x280010, 0x509933, .63f, 102);
         Draw_Laser(target, Area, {31,5}, {31,140}, 0, 0, 0, 0, 0, 1.f);
         Draw_Laser(target, Area, {115,92}, {117,89}, -22, -27, 36, 0xc80a0a, 0, .5f);
         return true;

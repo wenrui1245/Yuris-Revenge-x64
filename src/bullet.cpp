@@ -361,6 +361,7 @@ bool GameExtensions::Battle::SecondaryEffects(BulletClass& shot,int kind,int par
                 house ? black : w->LaserOuterColor,house ? black : w->LaserOuterSpread,w->LaserDuration,
                 false,true,1.f,0.f);
             laser->IsHouseColor=house;
+            laser->LegacyBlend=w->Effects.LaserLegacyBlend;
             if (w->Effects.LaserThickness>=0) laser->Thickness=w->Effects.LaserThickness;
         }
     }

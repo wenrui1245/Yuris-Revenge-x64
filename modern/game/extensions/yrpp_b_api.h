@@ -1839,6 +1839,9 @@ typedef struct YR_BRenderV1 {
     // count, zero on legacy hosts. Never inspect this tail on MARKER.
     // One primitive per segment. Returns the number of accepted segments.
     int32_t (__cdecl *lasers)(const YR_BTrailSegmentV1*,uint32_t);
+    // Optional YR_B_RENDER tail. Same limits as lasers. Borrowed parallel
+    // array of count Q8 blends: 0..256, or 257 to inherit [General].
+    int32_t (__cdecl *blended_lasers)(const YR_BTrailSegmentV1*,const uint16_t*,uint32_t count);
 } YR_BRenderV1;
 // MARKER is local and synchronous, only for visible actors. position.x/y
 // are tactical pixels. render is borrowed only within this callback.

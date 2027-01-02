@@ -7,6 +7,17 @@ static const uint TrailLineMode = 0x305u;
 static const uint LaserMode = 0x308u;
 static const uint RgbMultiplyingLineMode = 0x306u;
 
+// Brighten_Hicolor_Pixel, before packing. Preserve low RGB888 bits.
+int3 LaserColor(int3 background, int3 ink, int weight, int mix) {
+    const int3 normal = (background*(256-weight) + ink + 128) >> 8;
+    const int3 added = background + ((ink + 128) >> 8);
+    const int3 full = int3(added >= 255);
+    const int3 excess = max(added - 255, 0);
+    const int spill = (excess.r + excess.g + excess.b) >> int(full.r + full.g + full.b == 1);
+    const int3 classic = min(255, added + spill);
+    return (normal*(256-mix) + classic*mix + 128) >> 8;
+}
+
 // Match Replay_Depth_Line. Measure perpendicular distance in sixteenths of
 // a pixel, so turning the weapon does not change its apparent thickness.
 void DrawLaser(Command c, uint row, uint firstX, uint end, uint scanline) {
@@ -44,12 +55,15 @@ void DrawLaser(Command c, uint row, uint firstX, uint end, uint scanline) {
         if (!weight) continue;
         const int k = (core*opacity + 128) >> 8;
         const int3 ink = inner*k + outer*(weight-k);
-        const int3 rgb = (ExpandLine565(packed)*(256-weight) + ink + 128) >> 8;
+        const int peak = max(ink.r,max(ink.g,ink.b)), limit = 96*weight;
+        int mix = int(c.voxelY);
+        if (peak < limit) mix = (mix*peak + limit/2)/limit;
+        const int3 rgb = LaserColor(ExpandLine565(packed),ink,weight,mix);
         BlockReceiver(offset);
         colorDepth[offset] = (packed & 0xffff0000u) | PackLine565(rgb);
 #ifdef YR_INDEXED_888
         const int3 detailed = int3(UnpackBGRA8(result888[offset]).rgb);
-        result888[offset] = OpaqueBGRA8(uint3(clamp((detailed*(256-weight) + ink + 128) >> 8, 0, 255)));
+        result888[offset] = OpaqueBGRA8(uint3(LaserColor(detailed,ink,weight,mix)));
 #endif
         if (nativePlanes & 16u) waterPlane[offset] = 0;
         if (nativePlanes & 8u) {

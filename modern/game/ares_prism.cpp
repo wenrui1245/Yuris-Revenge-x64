@@ -271,6 +271,7 @@ void Visuals(BuildingClass &b, BuildingClass &parent, WeaponTypeClass *weapon)
             weapon ? weapon->LaserDuration : Rule->PrismSupportDuration, false, true, 1.0f, 0.0f);
         if (laser) {
             laser->IsHouseColor = house;
+            if (weapon) laser->LegacyBlend = weapon->Effects.LaserLegacyBlend;
             StyleLaser(*laser, b, weapon);
         }
     }

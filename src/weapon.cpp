@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/laser_blend.h"
+#endif
 #include "geometry.h"
 #include "weapon.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -138,6 +141,7 @@ WeaponTypeClass::WeaponTypeClass(char const * ininame) :
 	AbductorAnim = nullptr;
 	Effects.BoltColor[0] = Effects.BoltColor[1] = Effects.BoltColor[2] = -1;
 	Effects.BeamColor = Effects.BeamDuration = Effects.LaserThickness = -1;
+	Effects.LaserLegacyBlend = -1;
 	Effects.BeamAmplitude = -1;
 	Effects.ProjectileRange = 100000;
 	for (auto &value : Effects.Reverse) value = -1;
@@ -336,6 +340,7 @@ void WeaponTypeClass::EffectSettings::Read(CCINIClass const &ini, char const *na
 	BeamDuration = ini.Get_Int(name, "Beam.Duration", BeamDuration);
 	BeamAmplitude = ini.Get_Float(name, "Beam.Amplitude", BeamAmplitude);
 	LaserThickness = ini.Get_Int(name, "LaserThickness", LaserThickness);
+	LaserLegacyBlend = YR::Display::ReadLaserBlend(ini, name, LaserLegacyBlend);
 	ProjectileRange = ini.Get_Lepton(name, "ProjectileRange", ProjectileRange);
 	DetachedRailgun = ini.Get_Bool(name, "IsDetachedRailgun", DetachedRailgun);
 	WaveLaser = ini.Get_Bool(name, "Wave.IsLaser", WaveLaser);

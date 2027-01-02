@@ -39,7 +39,7 @@ inline bool Valid_Depth_Line(const SpriteRasterCommand& c, const SpriteRasterRow
         // One descriptor per disjoint strip. Relative origin, rim RGB, Q13 tangent,
         // Q4 length and signed depth delta. Keep both dot products in int32.
         return c.voxelSlot == SpriteRasterCommand::NoVoxel && !c.depthWrite &&
-            c.shadeOffset >= 1 && c.shadeOffset <= MaxLaserRadius && c.paletteOffset <= 256 &&
+            c.shadeOffset >= 1 && c.shadeOffset <= MaxLaserRadius && c.paletteOffset <= 256 && c.voxelY <= 256 &&
             unsigned(c.baseZ) <= 65535 && c.tint <= 0xffffff && row.depthOffset <= 0xffffff &&
             int(row.rleOffset) >= -65535 && int(row.rleOffset) <= 65535 &&
             int(row.rleSize) >= -65535 && int(row.rleSize) <= 65535 &&

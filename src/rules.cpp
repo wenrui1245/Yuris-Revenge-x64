@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/laser_blend.h"
+#endif
 #include "geometry.h"
 #include "rules.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -342,7 +345,7 @@ RulesClass::RulesClass(void) :
 	GateDownSound(VOC_NONE),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	UnitsUnsellable(false), RepairStopOnInsufficientFunds(true), AlliedSolidTransparency(false),
-	PlayerAutoRepair(false),
+	PlayerAutoRepair(false), LaserLegacyBlend(256),
 #endif
 	JumpjetTurnRate(3),
 	JumpjetSpeed(30),
@@ -2214,6 +2217,7 @@ bool RulesClass::General(CCINIClass const & ini)
 #endif
 		RepairStopOnInsufficientFunds = ini.Get_Bool(GENERAL, "RepairStopOnInsufficientFunds", RepairStopOnInsufficientFunds);
 		PlayerAutoRepair = ini.Get_Bool(GENERAL, "PlayerAutoRepair", PlayerAutoRepair);
+		LaserLegacyBlend = YR::Display::ReadLaserBlend(ini, GENERAL, LaserLegacyBlend);
 #endif
 		URepairRate = ini.Get_Float(GENERAL, "URepairRate", URepairRate);
 		IRepairRate = ini.Get_Float(GENERAL, "IRepairRate", IRepairRate);

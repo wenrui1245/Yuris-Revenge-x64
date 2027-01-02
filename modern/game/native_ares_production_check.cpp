@@ -850,6 +850,8 @@ void TeamLimits(RulesClass& rules, ScenarioClass& scenario, HouseTypeClass& coun
     force.Members[0] = EnlistedMemberClass(2, &tank);
 
     CCINIClass config;
+    Check(rules.LaserLegacyBlend == 256, "classic laser blend defaults to full");
+    config.Put_String("General", "Laser.LegacyBlend", "0.5");
     config.Put_String("GlobalControls", "AllowBypassBuildLimit", "yes, no, 0");
     rules.General(config);
     ai.Difficulty = DIFF_HARD;
@@ -867,6 +869,7 @@ void TeamLimits(RulesClass& rules, ScenarioClass& scenario, HouseTypeClass& coun
     CCINIClass overlay;
     overlay.Put_String("GlobalControls", "AllowBypassBuildLimit", "false,,TRUE");
     rules.General(overlay);
+    Check(rules.LaserLegacyBlend == 128, "laser default survives a partial map layer");
     Check(allowed(), "map-only override selects hard");
     CCINIClass partial;
     partial.Put_String("GlobalControls", "AllowBypassBuildLimit", "invalid,1");

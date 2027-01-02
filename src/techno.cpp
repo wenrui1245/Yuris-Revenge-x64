@@ -6396,7 +6396,10 @@ LaserDrawClass * TechnoClass::CreateLaser(AbstractClass * target, int which, Wea
 		laser->IsHouseColor = true;
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (laser && weapon && weapon->Effects.LaserThickness >= 0) laser->Thickness = weapon->Effects.LaserThickness;
+	if (laser && weapon) {
+		laser->LegacyBlend = weapon->Effects.LaserLegacyBlend;
+		if (weapon->Effects.LaserThickness >= 0) laser->Thickness = weapon->Effects.LaserThickness;
+	}
 	GameExtensions::Beams::Track(*this,target,weapon,which,laser,shot,visualOffset);
 #endif
 	return(laser);

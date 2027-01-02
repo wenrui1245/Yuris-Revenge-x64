@@ -105,6 +105,21 @@ inline bool CheckBeams(ID3D11Device& device, ID3D11DeviceContext& ctx)
     laser(10, 1, 102); // Every row has Z >= 100: even the rim must stay untouched.
     BEAM888_REQUIRE(verify("laser RGB core/rim, shroud and blocked depth"));
 
+    // Exact full coverage over alternating 17/41/9 and 16/40/8.
+    // One saturated channel splits the spill; two send it all to blue.
+    const auto sampleLaser = [&](int x, unsigned color, unsigned mix, unsigned result) {
+        const unsigned first = unsigned(rows.size());
+        rows.push_back({0, 0, 0, 8192, 0, 16, 0});
+        commands.push_back({x, 2, 1, 1, first, 1, 256, 25, color, SceneRasterMode::Laser, 0});
+        commands.back().voxelY = mix;
+        expected[pos(x,2)] = result;
+    };
+    sampleLaser(15, 0xff0000, 256, 0xffff3111);
+    sampleLaser(16, 0xff0000, 128, 0xffff1808);
+    sampleLaser(17, 0xffff00, 256, 0xffffff43);
+    sampleLaser(18, 0x000000, 256, 0xff000000);
+    BEAM888_REQUIRE(verify("laser legacy spill, half blend and protected black"));
+
     line(2, 5, SceneRasterMode::DepthGlowLine, 63, 0, 127, 25, true);
     for (unsigned i = 0; i < 4; ++i)
         expected[pos(2 + i, 5)] =

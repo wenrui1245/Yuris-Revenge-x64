@@ -322,7 +322,7 @@ bool Try_Queue_Masked_Line(Surface& dest, const Point2D& start, const Point2D& e
     bool drawOnZeroAlpha, const bool* pattern = nullptr, int phase = 0, int direction = 1);
 // Tactical-local endpoints. Both inks are 0xRRGGBB, including opaque black.
 void Draw_Laser(Surface& dest, const Rect& clip, Point2D start, Point2D end, int startZ, int endZ,
-    int thickness, unsigned inner, unsigned outer, float intensity);
+    int thickness, unsigned inner, unsigned outer, float intensity, unsigned legacyBlend = 256);
 
 bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& end, int clipY,
     int startDepth, int endDepth, bool writeDepth, SceneRasterMode mode, unsigned tint,

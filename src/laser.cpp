@@ -36,6 +36,8 @@ static int BeamDepth(const LaserDrawClass& beam)
 #include <stdio.h>
 #include <string.h>
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "_rules.h"
+#include "rules.h"
 #include "display/bloom_settings.h"
 #include "display/local_lights.h"
 #include "game/gpu_sprite_batch.h"
@@ -47,6 +49,10 @@ static int BeamDepth(const LaserDrawClass& beam)
 #include <cmath>
 
 namespace {
+static unsigned LaserBlend(const LaserDrawClass& beam)
+{
+	return beam.LegacyBlend >= 0 ? beam.LegacyBlend : Rule ? Rule->LaserLegacyBlend : 256;
+}
 #if defined(YR_X64_DX11)
 void LightBeam(const LaserDrawClass& beam, Point2D a, Point2D b, float strength)
 {
@@ -85,7 +91,7 @@ void DrawStraight(const LaserDrawClass& beam)
 		outer = (red << 16) | (green << 8) | blue;
 	}
 	if (inner) LightBeam(beam, a, b, intensity);
-	YR::Display::Draw_Laser(*LogicalSurface, TacticalRect, a, b, za, zb, beam.Thickness, inner, outer, intensity);
+	YR::Display::Draw_Laser(*LogicalSurface, TacticalRect, a, b, za, zb, beam.Thickness, inner, outer, intensity, LaserBlend(beam));
 }
 #endif
 // Use the same continuous 30-degree projection as Tactical before its final
@@ -112,12 +118,12 @@ void DrawArc(const LaserDrawClass& beam,GameExtensions::Beams::Aurora::State& ar
 	const auto fog=[fogged](Point p) {
 		return fogged && Map.Is_Fogged(Coord(p.X,p.Y,p.Z));
 	};
-	const auto submit=[](int x,int y,int ex,int ey,int za,int zb,int width,unsigned rgb,float strength) {
+	const auto submit=[blend=LaserBlend(beam)](int x,int y,int ex,int ey,int za,int zb,int width,unsigned rgb,float strength) {
 		const Point2D a(x,y),b(ex,ey);
 #if defined(YR_X64_DX11)
 		// The source creates single-color lasers with black outer color.
 		// Keep bloom, depth, shroud, RGB888 and CPU replay in one path.
-		YR::Display::Draw_Laser(*LogicalSurface,TacticalRect,a,b,za,zb,width,rgb,0,strength);
+		YR::Display::Draw_Laser(*LogicalSurface,TacticalRect,a,b,za,zb,width,rgb,0,strength,blend);
 #else
 		RGBClass color((rgb>>16)&255,(rgb>>8)&255,rgb&255);
 		const bool horizontal=std::abs(ex-x)>=std::abs(ey-y);

@@ -27,6 +27,9 @@ class LaserDrawClass : public StageClass
 		static void Draw_All(void);
 
 	public:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int LegacyBlend = -1; // Q8 override, otherwise inherit General
+#endif
 		int Thickness;
 		bool IsHouseColor;
 		bool IsSupported;

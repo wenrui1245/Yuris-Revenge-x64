@@ -51,6 +51,7 @@ static void PrismChecks(RulesClass &rules)
     ini.Put_Int(support.Name(), "ROF", 13);
     ini.Put_String(support.Name(), "IsLaser", "yes");
     ini.Put_Int(support.Name(), "LaserThickness", 4);
+    ini.Put_String(support.Name(), "Laser.LegacyBlend", "25%");
     ini.Put_Int(support.Name(), "LaserDuration", 17);
     ini.Put_Int(elite.Name(), "Range", -2);
     ini.Put_Int(elite.Name(), "ROF", 19);
@@ -115,7 +116,7 @@ static void PrismChecks(RulesClass &rules)
         !root.Prism.Root && !root.PrismStage && nearTower.Slot == -1 && farTower.Slot == -1,
         "overpowered master applies both flat bonuses before two additive 150 percent boosts");
     auto *beam = LaserDrawClass::LaserDraws.Count() > lasers ? LaserDrawClass::LaserDraws[lasers] : nullptr;
-    Check(beam && beam->Start.Z == 173 && beam->Duration == 17 && beam->Thickness == 6 &&
+    Check(beam && beam->Start.Z == 173 && beam->Duration == 17 && beam->Thickness == 6 && beam->LegacyBlend == 64 &&
         beam->IsSupported, "relay visual uses its alternate firing origin, duration and per-link intensity");
     delete beam;
     nearTower.Arm = farTower.Arm = 0;

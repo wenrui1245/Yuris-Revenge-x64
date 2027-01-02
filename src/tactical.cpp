@@ -2154,7 +2154,7 @@ int32_t __cdecl BattleStamps(const YR_BStampV1* rows,uint32_t n) noexcept {
 	return BattleArt(rows,n,nullptr);
 }
 #if defined(YR_X64_DX11)
-int32_t __cdecl DrawBattleLasers(const YR_BTrailSegmentV1* rows,uint32_t n) noexcept {
+int32_t __cdecl DrawBlendedLasers(const YR_BTrailSegmentV1* rows,const uint16_t* blends,uint32_t n) noexcept {
 	const auto key=CanvasProvider();
 	if (!key || !TacticalMap || !rows || !n || markerPass) return 0;
 	if (drawingProvider!=key) { drawingProvider=key; remainingPrimitives=4096; }
@@ -2170,15 +2170,20 @@ int32_t __cdecl DrawBattleLasers(const YR_BTrailSegmentV1* rows,uint32_t n) noex
 	int accepted=0;
 	for (uint32_t i=0;i<n;++i) {
 		const auto& p=rows[i];
-		if (p.struct_size<sizeof(p) || p.rgb>0xffffff || !p.thickness || p.thickness>4096 ||
+		const unsigned blend=blends ? blends[i] : 257;
+		if (blend>257 || p.struct_size<sizeof(p) || p.rgb>0xffffff || !p.thickness || p.thickness>4096 ||
 			!p.opacity || p.opacity>256 || !valid(p.a) || !valid(p.b)) continue;
 		const int za=-TacticalMap->Z_Lepton_To_Pixel(p.a.z)-2;
 		const int zb=-TacticalMap->Z_Lepton_To_Pixel(p.b.z)-2;
 		YR::Display::Draw_Laser(*battleSurface,TacticalRect,Point2D(p.a.x,p.a.y),Point2D(p.b.x,p.b.y),
-			za,zb,int(p.thickness),p.rgb,0,p.opacity/256.f);
+			za,zb,int(p.thickness),p.rgb,0,p.opacity/256.f,
+			blend<=256 ? blend : Rule ? Rule->LaserLegacyBlend : 256);
 		++accepted;
 	}
 	return accepted;
+}
+int32_t __cdecl DrawBattleLasers(const YR_BTrailSegmentV1* rows,uint32_t n) noexcept {
+	return DrawBlendedLasers(rows,nullptr,n);
 }
 #endif
 int32_t __cdecl DrawBattleBatch(const YR_BPrimitiveV1* rows,uint32_t n) noexcept {
@@ -2273,6 +2278,7 @@ void YR::Display::Draw_Tactical_Effects(Tactical& camera, Surface& target)
 			DrawBattleBatch, BattleStamps, BattleProject, BattleBlend};
 #if defined(YR_X64_DX11)
 		e.data.render.lasers = DrawBattleLasers;
+		e.data.render.blended_lasers = DrawBlendedLasers;
 		const BattleViewport viewport{frame, &camera, TacticalRect};
 		battleViewport = &viewport;
 		ECS::ActorPassScope canvas(ECS::ActorPass::BattleCanvas);

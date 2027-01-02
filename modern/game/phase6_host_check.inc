@@ -2151,6 +2151,7 @@ bool OfficialMatrix(HouseClass& owner,CCINIClass& rules,const wchar_t* ph,const 
             {
                 BulletClass primary,child;
                 primary.WeaponType=child.WeaponType=&arcShot;
+                arcShot.Effects.LaserLegacyBlend=64;
                 const Coord muzzle(2048,3072,420),destination(3840,2560,0);
                 primary.SourceCoords=child.SourceCoords=muzzle;
                 {
@@ -2169,7 +2170,7 @@ bool OfficialMatrix(HouseClass& owner,CCINIClass& rules,const wchar_t* ph,const 
                     auto* beam=lasers[baseline];
                     auto* arc=Beams::Arc(beam);
                     Verify(arc && arc->segments==96 && arc->settings.ribbons==3 &&
-                        beam->Start==muzzle && beam->End==destination && beam->ZAdjust==-9 &&
+                        beam->LegacyBlend==64 && beam->Start==muzzle && beam->End==destination && beam->ZAdjust==-9 &&
                         beam->Duration==13 && arc->Prepare(),"K8.7 bound weapon and child endpoints");
                     beam->Set_Stage(beam->Duration);
                     beam->AI();

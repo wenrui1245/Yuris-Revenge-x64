@@ -247,7 +247,10 @@ void DiskLaserClass::AI(void)
 		} else {
 			end = Target->As_Coord();
 		}
-		new LaserDrawClass(start, end, 0, true, *inner, *outer, *spread, Weapon->LaserDuration, false, true, 1.0f, 0.0f);
+		auto* beam = new LaserDrawClass(start, end, 0, true, *inner, *outer, *spread, Weapon->LaserDuration, false, true, 1.0f, 0.0f);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (beam) beam->LegacyBlend = Weapon->Effects.LaserLegacyBlend;
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (auto const *warhead = Weapon->WarheadPtr) {
 			if (Rule->DiskLaserAnimEnabled) {
@@ -292,10 +295,16 @@ void DiskLaserClass::AI(void)
 		if (Progress == 0 && Rule->DiskLaserChargeUp != -1) {
 			VocClass::PlayAt(Rule->DiskLaserChargeUp, a);
 		}
-		new LaserDrawClass(a, c, 0, true, *inner, *outer, *spread, duration, false, true, 1.0f, 0.5f);
+		auto* rimBeam = new LaserDrawClass(a, c, 0, true, *inner, *outer, *spread, duration, false, true, 1.0f, 0.5f);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (rimBeam) rimBeam->LegacyBlend = Weapon->Effects.LaserLegacyBlend;
+#endif
 		a = fire + pb;
 		c = fire + pd;
-		new LaserDrawClass(a, c, 0, true, *inner, *outer, *spread, duration, false, true, 1.0f, 0.5f);
+		rimBeam = new LaserDrawClass(a, c, 0, true, *inner, *outer, *spread, duration, false, true, 1.0f, 0.5f);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (rimBeam) rimBeam->LegacyBlend = Weapon->Effects.LaserLegacyBlend;
+#endif
 	}
 	Delay = 1;
 	Progress++;

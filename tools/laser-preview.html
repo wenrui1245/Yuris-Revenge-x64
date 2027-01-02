@@ -67,6 +67,7 @@ input[type=color]{width:44px;height:33px;padding:2px;cursor:pointer}input::-webk
 <p class="hint" id="colorTip"></p>
 </div>
 <div class="group">
+<div class="row"><label for="blend">经典加色 (%) <span class="key">Laser.LegacyBlend</span></label><input id="blend" type="number" min="0" max="100" step="any" value="100"></div>
 <div class="row"><label for="width">光束粗细 <span class="key">LaserThickness</span></label><input id="width" type="number" min="0" max="4096" value="6"></div>
 <div><input type="range" id="wide" min="0" max="64" aria-label="调节粗细"></div>
 <p class="hint" id="sizeTip"></p>
@@ -156,7 +157,10 @@ function inks(){
  return [core,rim];
 }
 // Same Q13 tangent, Q4 distance, coverage and RGB565 quantization as DrawLaser.
+function legacyPercent(){return clamp(+$('blend').value,0,100)}
 function beam(image,a,b,inner,outer,N,opacity){
+ const blend=Math.round(legacyPercent()/100*256);
+ const ink=[0,0,0],added=[0,0,0];
  const {width:w,height:h,data:p}=image,dx=b[0]-a[0],dy=b[1]-a[1],len=Math.hypot(dx,dy);
  if(!len||!opacity)return;
  const round=v=>Math.sign(v)*Math.round(Math.abs(v)),ux=round(dx*8192/len),uy=round(dy*8192/len);
@@ -176,9 +180,21 @@ function beam(image,a,b,inner,outer,N,opacity){
   const core=!hasRim?coverage:radius===16?Math.max(0,(16-d)*16):(coverage*clamp(2*q-128,0,256)+128)>>8;
   if(!coverage)continue;
   const alpha=(opacity*cap+128)>>8,weight=(coverage*alpha+128)>>8,k=(core*alpha+128)>>8;
+  if(!weight)continue;
+  let full=0,excess=0;
+  const offset=4*(y*w+x);
   for(let c=0;c<3;c++){
-   const i=4*(y*w+x)+c,mask=c===1?252:248;
-   p[i]=(((p[i]&mask)*(256-weight)+inner[c]*k+outer[c]*(weight-k)+128)>>8)&mask;
+   ink[c]=inner[c]*k+outer[c]*(weight-k);
+   added[c]=(p[offset+c]&(c===1?252:248))+((ink[c]+128)>>8);
+   if(added[c]>=255){full++;excess+=added[c]-255}
+  }
+  if(full===1)excess>>=1;
+  const limit=96*weight,peak=Math.max(ink[0],ink[1],ink[2]);
+  const mix=peak<limit?Math.floor((blend*peak+limit/2)/limit):blend;
+  for(let c=0;c<3;c++){
+   const i=offset+c,mask=c===1?252:248;
+   const normal=((p[i]&mask)*(256-weight)+ink[c]+128)>>8;
+   p[i]=((normal*(256-mix)+Math.min(255,added[c]+excess)*mix+128)>>8)&mask;
   }
  }
 }
@@ -269,6 +285,7 @@ function ini(){
  if(name)lines.push('['+name+']');
  lines.push('IsLaser=yes','IsHouseColor='+($('house').checked?'yes':'no'));
  if(!$('house').checked)for(const id of ['inner','outer','spread'])lines.push(colors[id][1]+'='+rgb($(id).value).join(','));
+ lines.push('Laser.LegacyBlend='+legacyPercent()+'%');
  lines.push('LaserThickness='+clamp(Math.trunc(+$('width').value),0,4096),'LaserDuration='+duration());
  $('ini').value=lines.join('\n');$('status').textContent='';
 }
@@ -302,6 +319,8 @@ for(const [range,field] of [['wide','width'],['life','duration']]){
  number.oninput=()=>{if(number.value!=='')changed()};
  number.onchange=()=>{number.value=clamp(Math.trunc(+number.value),0,+number.max);changed()};
 }
+$('blend').oninput=()=>{if($('blend').value!=='')changed()};
+$('blend').onchange=()=>{$('blend').value=legacyPercent();changed()};
 $('house').onchange=$('speed').onchange=changed;
 $('name').oninput=()=>{$('name').value=$('name').value.replace(/[\[\];=]/g,'');ini()};
 $('copy').onclick=async()=>{
@@ -331,14 +350,20 @@ function parseINI(text){
   if(!/^\d+$/.test(s)||Number(s)>+$(id).max)throw Error(key+' 需为 0 到 '+$(id).max+' 的整数。');
   out[id]=Number(s);
  }
+ const blend=values.get('laser.legacyblend');
+ if(blend){
+  const percent=blend.endsWith('%'),v=percent?blend.slice(0,-1):blend;
+  out.blend=Number(v)*(percent?1:100);
+  if(!/^\+?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(v)||!(out.blend>=0&&out.blend<=100))throw Error('Laser.LegacyBlend 需为 0～1 或 0%～100%。');
+ }
  function bool(k){const s=values.get(k);if(s===undefined)return;
   if(/^(yes|true|1|on)$/i.test(s))return true;if(/^(no|false|0|off)$/i.test(s))return false;
   throw Error(k+' 需填 yes 或 no。')}
  out.house=bool('ishousecolor');
  if(bool('islaser')===false)throw Error('此段为 IsLaser=no，请改成 yes 后再预览。');
- if(!values.has('islaser')&&!['inner','outer','spread','width','duration','house'].some(k=>out[k]!==undefined))throw Error('没有识别到激光配色、粗细或持续帧数。');
+ if(!values.has('islaser')&&!['inner','outer','spread','width','duration','blend','house'].some(k=>out[k]!==undefined))throw Error('没有识别到激光配色、粗细或持续帧数。');
  if(!$('merge').checked){
-  out.house??=false;out.width??=out.house?2:1;out.duration??=10;out.name??='';
+  out.house??=false;out.width??=out.house?2:1;out.duration??=10;out.blend??=100;out.name??='';
   for(const id of ['inner','outer','spread'])out[id]??='#000000';
  }
  return out;
@@ -347,13 +372,13 @@ $('apply').onclick=()=>{
  try{
   const v=parseINI($('paste').value);
   for(const id of ['inner','outer','spread'])if(v[id])syncColor(id,v[id]);
-  for(const id of ['width','duration','name'])if(v[id]!==undefined)$(id).value=v[id];
+  for(const id of ['width','duration','blend','name'])if(v[id]!==undefined)$(id).value=v[id];
   if(v.house!==undefined)$('house').checked=v.house;
   stop();frame=0;changed();$('dialog').close();$('status').textContent='已导入';
  }catch(e){$('err').textContent=e.message}
 };
 function reset(){
- seed=7;$('merge').checked=false;$('bg').selectedIndex=0;$('zoom').value=1;$('loop').checked=$('handles').checked=true;
+ seed=7;$('blend').value=100;$('merge').checked=false;$('bg').selectedIndex=0;$('zoom').value=1;$('loop').checked=$('handles').checked=true;
  $('grid').checked=false;$('speed').value=10;$('name').value='TestLaser';
  syncColor('owner','#3796ff');background();endpoints=[[.14,.73],[.86,.27]];preset(0);
 }

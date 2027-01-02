@@ -6621,7 +6621,7 @@ bool Try_Queue_Masked_Line(Surface& dest, const Point2D& start, const Point2D& e
 }
 
 void Draw_Laser(Surface& dest, const Rect& clip, Point2D start, Point2D end, int startZ, int endZ,
-    int thickness, unsigned inner, unsigned outer, float intensity)
+    int thickness, unsigned inner, unsigned outer, float intensity, unsigned legacyBlend)
 {
     if (!DepthBuffer || !AlphaBuffer || dest.Bytes_Per_Pixel() != 2 || !(intensity > 0) ||
         std::abs(1LL*endZ - startZ) > 65535) return;
@@ -6669,6 +6669,7 @@ void Draw_Laser(Surface& dest, const Rect& clip, Point2D start, Point2D end, int
             ux, uy, len, unsigned(endZ-startZ)};
         SpriteRasterCommand c{box.X, box.Y, box.Width, box.Height, 0, unsigned(radius), opacity,
             z, inner, SceneRasterMode::Laser, 0};
+        c.voxelY = legacyBlend; // Unused by non-voxel laser commands. Q8, independent of opacity.
         if (!Valid_Depth_Line(c, row)) continue;
         auto* depth = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset({box.X,box.Y-zb.Y}));
         auto* alpha = reinterpret_cast<unsigned short*>(Shroud_Offset(*AlphaBuffer,

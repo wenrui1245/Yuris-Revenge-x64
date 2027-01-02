@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "always.h"
+#include "rule_diagnostics.h"
 #include "geometry.h"
 #include "ares_factories.h"
 #include "extensions/rule_views.h"
@@ -79,7 +80,10 @@ void Mask::Read(CCINIClass const &ini, char const *section, char const *key, boo
     char *ctx = nullptr;
     for (auto *name = strtok_s(line, ", \t", &ctx); name; name = strtok_s(nullptr, ", \t", &ctx)) {
         auto *type = Lookup(name, mixed ? RTTI_NONE : RTTI_BUILDINGTYPE);
-        if (!type) continue;
+        if (!type) {
+            YR::RuleDiagnostics::Missing(ini,section,key,name,mixed ? "unknown techno type" : "unknown building type");
+            continue;
+        }
         const int id = mixed ? Key(*type) : type->Fetch_Heap_ID();
         if (id < 0) continue;
         if (id / 32 >= Words.Length() && !Words.Resize(id / 32 + 1)) return;

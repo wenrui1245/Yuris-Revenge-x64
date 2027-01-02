@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "always.h"
+#include "rule_diagnostics.h"
 #include "extensions/rules_session.h"
 #include "extensions/rule_views.h"
 #include "extensions/unit_runtime.h"
@@ -72,7 +73,11 @@ void Mask(CCINIClass const &ini, char const *section, char const *key, unsigned 
 {
     if (!ini.Is_Present(section, key)) return;
     result = 0;
-    Tokens(ini, section, key, [&](char const *s) { result |= Bit(id(s)); });
+    Tokens(ini, section, key, [&](char const *s) {
+        const auto bit = Bit(id(s));
+        if (!bit) YR::RuleDiagnostics::Warn(ini,section,key,s,"unknown value or index outside 0..31");
+        result |= bit;
+    });
 }
 int Technology(char const *name)
 {
@@ -104,6 +109,7 @@ void List(CCINIClass const &ini, char const *section, char const *key, TypeList<
         if (group >= 0) result.Add(-1 - group);
         else {
             const int id = BuildingTypeClass::From_Name(name);
+            if (id < 0) YR::RuleDiagnostics::Missing(ini,section,key,name,"unknown building or prerequisite group");
             result.Add(id < 0 ? Unknown : id);
         }
     });
@@ -245,6 +251,7 @@ void ReadGroups(RulesClass &rules, CCINIClass const &ini)
             Tokens(ini, section, group.Name, [&](char const *name) {
                 int id = BuildingTypeClass::From_Name(name);
                 if (id >= 0) append(id);
+                else YR::RuleDiagnostics::Missing(ini,section,group.Name,name,"unknown prerequisite building");
             });
         }
         if (alternates) {
@@ -254,6 +261,7 @@ void ReadGroups(RulesClass &rules, CCINIClass const &ini)
                 if (id >= 0) append(Unit | id);
                 else if ((id = InfantryTypeClass::From_Name(name)) >= 0) append(Infantry | id);
                 else if ((id = AircraftTypeClass::From_Name(name)) >= 0) append(Aircraft | id);
+                else YR::RuleDiagnostics::Missing(ini,"General",key,name,"unknown alternate prerequisite");
             });
         }
         group.Start = start;
@@ -284,8 +292,10 @@ void SpyLab::Read(CCINIClass const &ini, char const *key)
     ResetWeapons = ini.Get_Bool(key, "SpyEffect.ResetSuperweapons", ResetWeapons);
     PermanentWeapon = ini.Get_Bool(key, "SpyEffect.SuperWeaponPermanent", PermanentWeapon);
     char name[128];
-    if (ini.Get_String(key, "SpyEffect.SuperWeapon", "", name, sizeof(name)))
+    if (ini.Get_String(key, "SpyEffect.SuperWeapon", "", name, sizeof(name))) {
         Weapon = SuperWeaponTypeClass::From_Name(name);
+        if (Weapon == SUPER_NONE) YR::RuleDiagnostics::Missing(ini,key,"SpyEffect.SuperWeapon",name,"unknown super weapon");
+    }
     Amount = ini.Get_Int(key, "SpyEffect.StolenMoneyAmount", Amount);
     Percentage = ini.Get_Float(key, "SpyEffect.StolenMoneyPercentage", Percentage);
     Outage = ini.Get_Int(key, "SpyEffect.PowerOutageDuration", Outage);
@@ -420,6 +430,7 @@ void Config::Read(CCINIClass const &ini, TechnoTypeClass &type)
         else if ((id = UnitTypeClass::From_Name(name)) >= 0) ReversedAs = UnitTypes[id];
         else if ((id = BuildingTypeClass::From_Name(name)) >= 0) ReversedAs = BuildingTypes[id];
         else if ((id = AircraftTypeClass::From_Name(name)) >= 0) ReversedAs = AircraftTypes[id];
+        else YR::RuleDiagnostics::Missing(ini,key,"ReversedAs",name,"unknown techno type");
     }
     List(ini, key, "Prerequisite.Negative", Negative);
     List(ini, key, "PrerequisiteOverride", type.PrerequisiteOverride);

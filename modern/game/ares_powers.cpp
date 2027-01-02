@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "always.h"
+#include "rule_diagnostics.h"
 #include "ilocos.h"
 #include "rect.h"
 #include "geometry.h"
@@ -92,6 +93,8 @@ void Config::Read(CCINIClass &ini, SuperWeaponTypeClass &type)
         if (!ini.Is_Present(s, key)) return;
         out = ini.Get_String(s, key, "", buffer, sizeof(buffer)) && _stricmp(buffer, "none") &&
             _stricmp(buffer, "<none>") ? int(from(buffer)) : -1;
+        if (out < 0) YR::RuleDiagnostics::Missing(ini,s,key,buffer,!_stricmp(key,"Nuke.Payload")
+            ? "unknown weapon, check [WeaponTypes]" : "unresolved type");
     };
     auto anim = [&](char const *key, int &out) { ref(key, out, AnimTypeClass::From_Name); };
     auto list = [&](char const *key, unsigned bit, TypeList<int> &out) {
@@ -104,6 +107,7 @@ void Config::Read(CCINIClass &ini, SuperWeaponTypeClass &type)
             if (!_stricmp(item, "none") || !_stricmp(item, "<none>")) continue;
             const int id = bit == 1 ? int(VocClass::FindIndex(item)) : int(AnimTypeClass::From_Name(item));
             if (id >= 0) out.Add(id);
+            else YR::RuleDiagnostics::Missing(ini,s,key,item,bit == 1 ? "unknown sound" : "unknown animation");
         }
     };
     mask("Battery.Overpower", Overpower);

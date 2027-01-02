@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "ccini.h"
+#include "rule_diagnostics.h"
 #include <charconv>
 #include <cmath>
 #include <limits>
@@ -15,21 +16,27 @@ bool ReadValue(const CCINIClass& ini,const char* section,const char* key,T& valu
                T minimum={},T maximum={}) {
     char text[64];
     const int n=ini.Get_String(section,key,"",text,sizeof(text));
-    if (n<=0 || n>=int(sizeof(text))-1) return false;
+    if (n<=0) return false;
+    auto reject = [&](const char* reason) {
+        YR::RuleDiagnostics::Warn(ini,section,key,text,reason);
+        return false;
+    };
+    if (n>=int(sizeof(text))-1) return reject("value too long");
     if constexpr (std::is_same_v<T,bool>) {
         if (!_stricmp(text,"yes") || !_stricmp(text,"true") || !_stricmp(text,"on") ||
             !_stricmp(text,"y") || !_stricmp(text,"t") || !strcmp(text,"1")) value=true;
         else if (!_stricmp(text,"no") || !_stricmp(text,"false") || !_stricmp(text,"off") ||
             !_stricmp(text,"n") || !_stricmp(text,"f") || !strcmp(text,"0")) value=false;
-        else return false;
+        else return reject("expected a boolean");
     } else {
         T parsed{};
         const bool percent=std::is_floating_point_v<T> && text[n-1]=='%';
         const auto* end=text+n-int(percent);
         const auto result=std::from_chars(text+(text[0]=='+'),end,parsed);
-        if (result.ec!=std::errc{} || result.ptr!=end || !std::isfinite(parsed)) return false;
+        if (result.ec!=std::errc{} || result.ptr!=end || !std::isfinite(parsed))
+            return reject(std::is_floating_point_v<T> ? "expected a finite number or percentage" : "expected an integer");
         if (percent) parsed/=100;
-        if (parsed<minimum || parsed>maximum) return false;
+        if (parsed<minimum || parsed>maximum) return reject("number outside supported range");
         value=parsed;
     }
     return true;

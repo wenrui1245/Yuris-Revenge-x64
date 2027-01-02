@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "game/common_scenario.h"
+#include "game/rule_diagnostics.h"
 #include "ccini.h"
 #include "typelist.h"
 #include <cerrno>
@@ -27,6 +28,10 @@ struct Key {
     }
 
     static char const *Skip(char const *p) { return p + std::strspn(p, " \t"); }
+    template<class T> T Invalid(T fallback, const char* reason) const {
+        if (YR::RuleDiagnostics::reading == &ini) YR::RuleDiagnostics::Warn(ini,section,name,Text(),reason);
+        return fallback;
+    }
     int Integer(int fallback, int low = INT_MIN, int high = INT_MAX) const {
         auto p = Text();
         if (!p || !*(p = Skip(p))) return fallback;
@@ -38,10 +43,10 @@ struct Key {
         if (!dollar && *end && std::strchr("abcdefABCDEFhH", *end)) {
             errno = 0;
             value = std::strtol(p, &end, 16);
-            if (end == p || (*end != 'h' && *end != 'H')) return fallback;
+            if (end == p || (*end != 'h' && *end != 'H')) return Invalid(fallback,"invalid integer");
             ++end;
         }
-        return end == p || *Skip(end) || errno == ERANGE || value < low || value > high ? fallback : int(value);
+        return end == p || *Skip(end) || errno == ERANGE || value < low || value > high ? Invalid(fallback,"invalid or out-of-range integer") : int(value);
     }
     int Frames(int fallback) const { return Integer(fallback); } // negative disables TogglePower
     double Ratio(double fallback) const {
@@ -50,10 +55,10 @@ struct Key {
         char *end;
         errno = 0;
         float value = std::strtof(p, &end); // CCINI uses single precision before % scaling
-        if (end == p || errno == ERANGE || !std::isfinite(value)) return fallback;
+        if (end == p || errno == ERANGE || !std::isfinite(value)) return Invalid(fallback,"invalid number or percentage");
         auto suffix = Skip(end);
         if (*suffix == '%' && !*Skip(suffix + 1)) return value / 100.0;
-        return *suffix ? fallback : value;
+        return *suffix ? Invalid(fallback,"invalid number or percentage") : value;
     }
     int Distance(int fallback) const {
         const double cells = Ratio(-1);
@@ -66,6 +71,7 @@ struct Key {
         char value[64];
         if (!ini.Get_String(section, name, "", value, sizeof(value))) return fallback;
         const auto result = parse(value);
+        if (result == invalid) YR::RuleDiagnostics::Missing(ini,section,name,value,"unknown enumeration value");
         return result == invalid ? fallback : result;
     }
     template<class T>
@@ -75,6 +81,7 @@ struct Key {
         if (!ini.Get_String(section, name, "", value, sizeof(value))) return false;
         const int id = T::From_Name(value);
         out = id >= 0 && id < types.Count() ? types[id] : nullptr;
+        if (!out) YR::RuleDiagnostics::Missing(ini,section,name,value,"unknown object type");
         return true;
     }
     template<class T>
@@ -100,13 +107,13 @@ struct Key {
                 char *end;
                 errno = 0;
                 const long value = std::strtol(p, &end, 10);
-                if (p == end || errno == ERANGE) return false;
+                if (p == end || errno == ERANGE) return Invalid(false,"invalid difficulty list");
                 slots[count] = int(value);
                 p = Skip(end);
             }
             ++count;
             if (!*p) break;
-            if (*p != ',' || count == 3) return false;
+            if (*p != ',' || count == 3) return Invalid(false,"expected up to three difficulty values");
             p = Skip(p + 1);
             if (!*p) break;
         }

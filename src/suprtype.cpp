@@ -10,6 +10,7 @@
 #include "suprtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "house.h"
+#include "game/rule_diagnostics.h"
 #include "super.h"
 #include <new>
 #endif
@@ -302,6 +303,11 @@ bool SuperWeaponTypeClass::Read_INI(CCINIClass & ini)
 		if (strlen(type_name) != 0) {
 			SuperWeaponType type = Special_From_Name(type_name);
 			if (type != SUPER_NONE) Type = type;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			else if (_stricmp(type_name,"Mission") && _stricmp(type_name,"SaveGame") &&
+				_stricmp(type_name,"RandomSuperWeapon"))
+				YR::RuleDiagnostics::Missing(ini,IniName,"Type",type_name,"unknown native super weapon type, check extension support");
+#endif
 		}
 
 		ini.Get_String(IniName, "PreDependent", "", dependent_name, sizeof(dependent_name));
@@ -330,6 +336,7 @@ bool SuperWeaponTypeClass::Read_INI(CCINIClass & ini)
 		}
 		SW.Read(ini, *this);
 		Powers.Read(ini, *this);
+		YR::RuleDiagnostics::Missile(ini,*this);
 		Delivery.Read(ini, *this);
 		if (Type == SUPER_FIRESTORM || Type == SUPER_BATTERY) {
 			Action = ACTION_NONE;

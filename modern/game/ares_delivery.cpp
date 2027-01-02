@@ -2,6 +2,7 @@
 // Copyright 2026 Yuri's Revenge x64 contributors
 #define INCLUDE_COM
 #include "always.h"
+#include "rule_diagnostics.h"
 #include "geometry.h"
 #include "ares_delivery.h"
 #include "_map.h"
@@ -59,8 +60,9 @@ void ReadUnits(CCINIClass const &ini, char const *section, char const *key, Ares
             else {
                 int b = BuildingTypeClass::From_Name(name);
                 if (b >= 0 && b < BuildingTypes.Count()) units.Add(BuildingTypes[b]);
+                else YR::RuleDiagnostics::Missing(ini,section,key,name,"unknown delivery type");
             }
-        }
+        } else YR::RuleDiagnostics::Missing(ini,section,key,name,"expected an infantry type");
     }
 }
 
@@ -129,6 +131,7 @@ void ReadPlanes(Config &data, CCINIClass &ini, char const *section)
             char name[128];
             ini.Get_String(section, e->Entry, "", name, sizeof(name));
             p.Aircraft = Aircraft(name);
+            if (!p.Aircraft) YR::RuleDiagnostics::Missing(ini,section,e->Entry,name,"unknown aircraft");
         } else if (!_stricmp(field, "Count")) {
             p.Count = ini.Get_Int(section, e->Entry, p.Count);
         } else {
@@ -182,11 +185,13 @@ void Config::Read(CCINIClass &ini, SuperWeaponTypeClass &type)
         if (ini.Is_Present(name, "SpyPlane.Type")) {
             ini.Get_String(name, "SpyPlane.Type", "", text, sizeof(text));
             Spy = Aircraft(text);
+            if (!Spy) YR::RuleDiagnostics::Missing(ini,name,"SpyPlane.Type",text,"unknown aircraft");
             OwnSpy = true;
         } else if (!OwnSpy) Spy = Aircraft("SPYP");
         if (ini.Get_String(name, "SpyPlane.Mission", "", text, sizeof(text))) {
             auto mission = MissionClass::Mission_From_Name(text);
             if (mission != MISSION_NONE) Mission = mission;
+            else YR::RuleDiagnostics::Missing(ini,name,"SpyPlane.Mission",text,"unknown mission");
         }
         break;
     case SUPER_DROP_POD:

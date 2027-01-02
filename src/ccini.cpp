@@ -6,6 +6,8 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/file_names.h"
+#include "game/ares_armor.h"
+#include "game/rule_diagnostics.h"
 #include "game/extensions/archive_file.h"
 #endif
 #include "globals.h"
@@ -365,6 +367,7 @@ PipEnum CCINIClass::Get_PipEnum(char const * section, char const * entry, PipEnu
 	const long value = strtol(buffer, &end, 10);
 	while (*end == ' ' || *end == '\t') ++end;
 	if (end != buffer && *end == '\0' && errno != ERANGE && value >= INT_MIN && value <= INT_MAX) return static_cast<PipEnum>(value);
+	YR::RuleDiagnostics::Missing(*this,section,entry,buffer,"unknown pip name or index");
 	return defvalue;
 #else
 	return(PIP_GREEN);
@@ -403,6 +406,9 @@ PipScaleType CCINIClass::Get_PipScaleType(char const * section, char const * ent
 				return(_pipscales[index].Index);
 			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::RuleDiagnostics::Missing(*this,section,entry,buffer,"unknown pip scale");
+#endif
 		return(PIPSCALE_NONE);
 	}
 	return(defvalue);
@@ -423,7 +429,13 @@ CategoryType CCINIClass::Get_CategoryType(char const * section, char const * ent
 	char buffer[32];
 
 	Get_String(section, entry, Name_From_Category(defvalue), buffer, sizeof(buffer));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto result = Category_From_Name(buffer);
+	if (result == CATEGORY_NONE) YR::RuleDiagnostics::Missing(*this,section,entry,buffer,"unknown category");
+	return result;
+#else
 	return(Category_From_Name(buffer));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00474A20
@@ -557,6 +569,9 @@ MZoneType CCINIClass::Get_MZoneType(char const * section, char const * entry, MZ
 			return(MZoneType)(index);
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::RuleDiagnostics::Missing(*this,section,entry,buffer,"unknown movement zone");
+#endif
 	return(MZONE_NONE);
 }
 
@@ -580,6 +595,9 @@ ActionType CCINIClass::Get_ActionType(char const * section, char const * entry, 
 			return(ActionType)(index);
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (_stricmp(buffer,"Custom")) YR::RuleDiagnostics::Missing(*this,section,entry,buffer,"unknown native action, using type default or none");
+#endif
 	return(ACTION_NONE);
 }
 
@@ -598,7 +616,13 @@ SuperWeaponType CCINIClass::Get_SuperWeaponType(char const * section, char const
 		defname = emptystr;
 	}
 	Get_String(section, entry, defname, buffer, sizeof(buffer));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto result = SuperWeaponTypeClass::From_Name(buffer);
+	if (result == SUPER_NONE) YR::RuleDiagnostics::Missing(*this,section,entry,buffer,"unknown super weapon, check [SuperWeaponTypes]");
+	return result;
+#else
 	return(SuperWeaponTypeClass::From_Name(buffer));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00474FA0
@@ -619,7 +643,13 @@ RTTIType CCINIClass::Get_RTTIType(char const * section, char const * entry, RTTI
 	char buffer[32];
 
 	Get_String(section, entry, Name_From_RTTI(defvalue), buffer, sizeof(buffer));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto result = RTTI_From_Name(buffer);
+	if (result == RTTI_NONE) YR::RuleDiagnostics::Missing(*this,section,entry,buffer,"unknown object type");
+	return result;
+#else
 	return(RTTI_From_Name(buffer));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00475030
@@ -778,7 +808,13 @@ ArmorType CCINIClass::Get_ArmorType(char const * section, char const * entry, Ar
 #else
 	Get_String(section, entry, ArmorName[defvalue], buffer, sizeof(buffer));
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int id = AresArmor::Lookup(buffer);
+	if (id < 0) YR::RuleDiagnostics::Missing(*this,section,entry,buffer,"unknown armor, check [ArmorTypes]");
+	return id < 0 ? ARMOR_NONE : static_cast<ArmorType>(id);
+#else
 	return(Armor_From_Name(buffer));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00475440
@@ -1060,6 +1096,9 @@ TypeList<int> CCINIClass::Get_IntList(const char * section, const char * entry, 
 		TypeList<int> list;
 		char * token = strtok(buffer, ",");
 		while (token != NULL && *token != '\0') {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (YR::RuleDiagnostics::reading == this) YR::RuleDiagnostics::Integer(*this,section,entry,token,true);
+#endif
 			list.Add(atoi(token));
 			token = strtok(NULL, ",");
 		}
@@ -1176,12 +1215,18 @@ TypeList<TechnoTypeClass *> CCINIClass::Get_TechnoType_List(const char * section
 		TypeList<TechnoTypeClass *> list;
 		char * token = strtok(buffer, ",");
 		while (token != NULL && *token != '\0') {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const int before = list.Count();
+#endif
 			for (int index = 0; index < TechnoTypes.Count(); index++) {
 				if (!strcmpi(token, TechnoTypes[index]->Name())) {
 					list.Add(TechnoTypes[index]);
 					break;
 				}
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (before == list.Count()) YR::RuleDiagnostics::Missing(*this,section,entry,token,"unknown techno type");
+#endif
 			token = strtok(NULL, ",");
 		}
 		return(list);
@@ -1228,6 +1273,9 @@ TypeList<int> CCINIClass::Get_House_List(const char * section, const char * entr
 						list.Add(otherside->Houses[index]);
 					}
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				else YR::RuleDiagnostics::Missing(*this,section,entry,token,"unknown country or side");
+#endif
 			}
 			token = strtok(NULL, ",");
 		}
@@ -1357,6 +1405,9 @@ TechnoTypeClass * CCINIClass::Get_TechnoType(char const * section, char const * 
 			target = BuildingTypes[type];
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!target) YR::RuleDiagnostics::Missing(*this,section,entry,buffer,"unknown techno type");
+#endif
 	return(target);
 }
 
@@ -1376,7 +1427,13 @@ SpeedType CCINIClass::Get_SpeedType(char const * section, char const * entry, Sp
 	char buffer[128];
 
 	if (Get_String(section, entry, Name_From_Speed(defvalue), buffer, sizeof(buffer))) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto result = Speed_From_Name(buffer);
+		if (result == SPEED_NONE) YR::RuleDiagnostics::Missing(*this,section,entry,buffer,"unknown speed type");
+		return result;
+#else
 		return(Speed_From_Name(buffer));
+#endif
 	}
 	return(defvalue);
 }
@@ -1393,7 +1450,13 @@ LayerType CCINIClass::Get_LayerType(char const * section, char const * entry, La
 	char buffer[128];
 
 	if (Get_String(section, entry, Name_From_Layer(defvalue), buffer, sizeof(buffer))) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto result = Layer_From_Name(buffer);
+		if (result == LAYER_NONE) YR::RuleDiagnostics::Missing(*this,section,entry,buffer,"unknown layer");
+		return result;
+#else
 		return(Layer_From_Name(buffer));
+#endif
 	}
 	return(defvalue);
 }
@@ -1448,6 +1511,9 @@ TypeList<int> CCINIClass::Get_BuildingType_List(CCINIClass const & ini, char con
 				if (building != STRUCT_NONE) {
 					list.Add(building);
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				else YR::RuleDiagnostics::Missing(ini,section,entry,token,"unknown building or prerequisite group");
+#endif
 			}
 
 			token = strtok(NULL, ",");
@@ -1514,6 +1580,9 @@ AbilityFlagsType CCINIClass::Get_Abilities(char const * section, char const * en
 			if (ability != ABILITY_NONE) {
 				abilities[ability] = true;
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			else YR::RuleDiagnostics::Missing(*this,section,entry,token,"unknown ability");
+#endif
 			token = strtok(NULL, ",");
 		}
 		return(abilities);

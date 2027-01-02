@@ -34,6 +34,7 @@
 #include "game/spawn.h"
 #include "loaddlg.h"
 #include "game/debug_log.h"
+#include "game/rule_diagnostics.h"
 #include "game/spawn_replay.h"
 #include "game/spawn_playback.h"
 #endif
@@ -2640,6 +2641,9 @@ again:
 	Rule->Read_AdvancedCommandBar(UIMDINI, Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH);
 	Session.Update_Progress(31);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::RuleDiagnostics::Report diagnostics(*RuleINI, ini);
+#endif
 	Rule->Initialize(*RuleINI);
 	Session.Update_Progress(35);
 	Call_Back();
@@ -2652,6 +2656,7 @@ again:
 #endif
 	Rule->Addition(ini);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	diagnostics.Finish();
 	// Apply the final layered rules to missions too. A launcher can opt
 	// into fog even when the base rules do not request it.
 	const bool fogEnabled = Rule->FogOfWar || (YR::Spawn::Current() && YR::Spawn::Current()->fogOfWar);

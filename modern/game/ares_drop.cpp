@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "always.h"
+#include "rule_diagnostics.h"
 #include "geometry.h"
 #include "ares_drop.h"
 #include "_rules.h"
@@ -31,6 +32,7 @@ void ReadUnits(CCINIClass const &ini, char const *section, char const *key, Unit
         if (inf >= 0 && inf < InfantryTypes.Count()) units.Add(InfantryTypes[inf]);
         else {
             const int id = UnitTypeClass::From_Name(name);
+            if (id < 0) YR::RuleDiagnostics::Missing(ini,section,key,name,"unknown infantry or vehicle");
             units.Add(id >= 0 && id < UnitTypes.Count() ? UnitTypes[id] : nullptr);
         }
     }
@@ -50,6 +52,7 @@ void Defaults::Read(CCINIClass const &ini, char const *section)
     if (ini.Get_String(section, "ParaDrop.Aircraft", "", name, sizeof(name))) {
         const int id = AircraftTypeClass::From_Name(name);
         Aircraft = id >= 0 && id < AircraftTypes.Count() ? AircraftTypes[id] : nullptr;
+        if (!Aircraft) YR::RuleDiagnostics::Missing(ini,section,"ParaDrop.Aircraft",name,"unknown aircraft");
     }
     Animation = ReadChute(ini, section, Animation);
     if (ini.Is_Present(section, "ParaDrop.Types") && ini.Is_Present(section, "ParaDrop.Num")) {

@@ -2,6 +2,19 @@
 
 原生 Ares 集成已并入 `modern/x64`，后续直接在该主分支更新。目标是让 `gamemd_x64.exe` 默认提供 Ares 3.0p1 的游戏内行为，原有 Ares 模组可继续使用其 INI 标签、地图触发和素材。各项标签沿用 Ares 的默认值和触发条件。引擎直接调用自己的对象、任务、渲染和存档接口。
 
+## 排查规则和文本
+
+使用 `-LOG` 启动 x64 游戏。场景应用规则和地图覆盖后，可在 `Debug\debug.log` 搜索 `[Rule diagnostics]`。每条记录给出来源层、节名、键、读到的值和原因。`rules` 包含合并的规则文件，`map` 表示地图，`override` 表示其他覆盖。读值警告保留各层读取时的结果，默认核弹载荷则按最终配置检查。
+
+```text
+INI warning (rules) [NukeSpecial] Nuke.Payload=NukePayload -- default weapon not registered, add NukePayload to [WeaponTypes]
+INI warning (map) [Example] UIName=Name:Example -- CSF missing label
+```
+
+诊断覆盖原生规则读取器和部分 Ares 标签中的对象引用、数字、布尔值、枚举和列表。它只检查实际读取的值，扩展自行解析的字段及未读取的键可能没有记录。原有的解析与回退逻辑保持不变。文本检查使用已加载的 CSF 和 LLF。显式配置的名称、描述和超武消息在读取时检查，运行时首次缺失的其他文本另记一行。同局同名缺失键忽略大小写去重，跳过 `NOSTR:` 字面量和可选查询。
+
+每轮规则读取分别保留最多 256 条普通警告、载荷警告和文本警告，超过限制会在汇总中注明。诊断只跟踪本次读取的超武类型和字段，不逐帧扫描游戏对象。离线回归使用 `tools/test-native-ares.ps1 -Suite original`。
+
 ## 参考资料与判定优先级
 
 1. 行为规格首先查阅用户指定的本地 **Ares 3.0p1 说明书**：`E:\Ra2开发\说明书\Documentation`，入口 `index.html`。已核对 HTML 标题和 `DOCUMENTATION_OPTIONS.VERSION` 均标记为 `3.0p1`。标签拼写、默认值、单位、适用对象和兼容行为以该版本为首选参考。

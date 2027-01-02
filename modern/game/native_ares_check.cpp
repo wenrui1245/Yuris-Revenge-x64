@@ -51,6 +51,10 @@
 #include "combat.h"
 #include "display/bloom_settings.h"
 #include "hover.h"
+#include "game/debug_log.h"
+#include "game/rule_diagnostics.h"
+#include "stringtable.h"
+#include <string>
 
 #include <cstdio>
 #include <new>
@@ -68,6 +72,7 @@ template<class T> T& Make() { return *new (new unsigned char[sizeof(T)]{}) T(NoI
 // intentionally live until process exit; their normal destructors require a live world.
 int checks=0;
 void Check(bool ok, const char* text) { std::printf("%s %s\n",ok?"PASS":"FAIL",text); if(!ok) ++checks; }
+#include "rule_diagnostics_check.inc"
 class Building : public BuildingClass {
  public: Building(NoInitClass const& n):BuildingClass(n){}
  bool online=true;
@@ -387,6 +392,7 @@ int main() {
  SetUnhandledExceptionFilter(Crash);
  std::setvbuf(stdout,nullptr,_IONBF,0);
  Rule=&Make<RulesClass>(); Scen=&Make<ScenarioClass>();
+ CheckRuleDiagnostics();
  Rule->VeteranRatio=10; Rule->VeteranCap=2;
  auto& house=Make<HouseClass>(); auto& ht=Make<HouseTypeClass>();
  house.Class=&ht; PlayerPtr=&house;Session.Type=GAME_SKIRMISH;

@@ -10,6 +10,7 @@
 #include "display/rle_blend.h"
 #include "game/ares_ore.h"
 #include "game/debug_log.h"
+#include "game/rule_diagnostics.h"
 #include "game/sight_cells.h"
 #include "game/ini_type_value.h"
 #include "game/common_config.h"
@@ -1151,6 +1152,7 @@ static void Register_Listed_Types(CCINIClass const &ini, char const *section, Dy
 bool RulesClass::Addition(CCINIClass & ini)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::RuleDiagnostics::Layer diagnostics(ini);
 	AresNamedCursor::ReadAll(*this, ini);
 	Register_Listed_Types(ini, "WeaponTypes", Weapons);
 	Register_Listed_Types(ini, "Projectiles", BulletTypes);

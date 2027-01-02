@@ -13,6 +13,7 @@
 #include <cstdio>
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include <cstdint>
+#include "game/rule_diagnostics.h"
 #endif
 #include <math.h>
 #include "geometry.h"
@@ -115,6 +116,16 @@ bool AbstractTypeClass::Read_INI(CCINIClass & ini)
 		GivenName = TStringID<48>(buffer);
 		ini.Get_String(IniName, "UIName", UINameLabel, buffer, UINameLabel.Size());
 		UINameLabel = TStringID<31>(buffer);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (YR::RuleDiagnostics::reading == &ini) {
+			if (UINameLabel[0] && ini.Is_Present(IniName,"UIName"))
+				YR::RuleDiagnostics::Label(ini,IniName,"UIName",UINameLabel);
+			for (const char* key : {"UIDescription","UIDescription.Unbuildable"}) {
+				if (auto* ref = ini.Find_Entry(IniName,key))
+					YR::RuleDiagnostics::Label(ini,IniName,key,ref->Value);
+			}
+		}
+#endif
 		if (UINameLabel[0]) {
 #line 215 "D:\\ra2mdpost\\AbsType.cpp"
 			UIName = StringTable::LoadString(UINameLabel, NULL, __FILE__, __LINE__);

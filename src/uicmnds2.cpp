@@ -94,6 +94,8 @@ void __cdecl FUN_004068E0(char const * format, ...);
 #include "game/llf.h"
 #include "game/extensions/yrpp_b2_ui.inc"
 #include "game/debug_log.h"
+#include "game/rule_diagnostics.h"
+#include <unordered_set>
 #include "game/spawn.h"
 #include "rawfile.h"
 const wchar_t *AresReleaseNote = nullptr;
@@ -107,7 +109,41 @@ struct DynamicHash {
 unsigned textRevision{};
 struct LocalizedText {
 	AresCSF::Table Table;
-	std::unordered_map<std::string, std::wstring, DynamicHash, std::equal_to<>> Dynamic;
+	struct Cached { std::wstring value; unsigned logged = ~0u; };
+	std::unordered_map<std::string, Cached, DynamicHash, std::equal_to<>> Dynamic;
+	std::unordered_set<std::string, DynamicHash, std::equal_to<>> reported;
+	unsigned match{};
+
+	// Labels are case insensitive. Keep literal text and cached fallback
+	// pointers intact across match log rotation and reset on table unload.
+	bool FirstMiss(const char* label) {
+		if (!*label || !_stricmp(label,"none") || !_stricmp(label,"<none>")) return false;
+		if (match != YR::DebugLog::matches) {
+			match = YR::DebugLog::matches;
+			reported.clear();
+		}
+		AresCSF::Key scratch;
+		const auto id = scratch.Fold({label,strnlen(label,AresCSF::MaxLabelBytes)});
+		if (reported.contains(id)) return false;
+		if (reported.size() >= 512) {
+			if (reported.size() == 512) {
+				reported.emplace("");
+				YR::DebugLog::Write("CSF warning limit reached, further missing labels omitted");
+			}
+			return false;
+		}
+		reported.emplace(id);
+		return true;
+	}
+	void LogMiss(Cached& cached, const char* label, StringLookupFile file, int line) {
+		if (!YR::DebugLog::enabled || cached.logged == YR::DebugLog::matches) return;
+		cached.logged = YR::DebugLog::matches;
+		if (!FirstMiss(label)) return;
+		char key[AresCSF::MaxLabelBytes+1];
+		strncpy_s(key,label,_TRUNCATE);
+		for (char* p=key; *p; ++p) if (static_cast<unsigned char>(*p)<32) *p=' ';
+		YR::DebugLog::Write("CSF missing label '%s' (%s line %d)",key,file.name,line);
+	}
 };
 LocalizedText &Current_Text()
 {
@@ -161,6 +197,14 @@ void Load_LLF_Tables(AresCSF::Table &table)
 		}
 	}
 }
+}
+
+void YR::RuleDiagnostics::Label(const INIClass& ini, const char* section, const char* key, const char* label)
+{
+	if (reading != &ini || !StringTable::IsLoaded || !label || !*label || !strncmp(label,"NOSTR:",6)) return;
+	auto& text = Current_Text();
+	if (!text.Table.Find(label) && text.FirstMiss(label))
+		MissingLabel(ini,section,key,label);
 }
 
 unsigned AresCSF::TextRevision() { return textRevision; }
@@ -541,17 +585,19 @@ wchar_t const * StringTable::LoadString(char const * label, char ** extra, Strin
 	// NoInit restoration, and log each missing label at most once per load.
 	const std::string_view key(label, strnlen(label, literal ? 31 : 245));
 	auto found = text.Dynamic.find(key);
-	if (found != text.Dynamic.end()) return found->second.c_str();
+	if (found != text.Dynamic.end()) {
+		if (!literal) text.LogMiss(found->second,label,file,line);
+		return found->second.value.c_str();
+	}
 	if (text.Dynamic.size() >= AresCSF::Table::Limit) return L"";
 	const auto bytes = literal ? key.substr(6) : key;
 	wchar_t wide[246]{};
 	const int length = YR::Unicode::Decode(bytes.data(), int(bytes.size()), wide, 245);
 	std::wstring value(wide, length);
-	if (!literal) {
-		value = L"MISSING:'" + value + L"'";
-		FUN_004068E0("***NO_STRING*** '%s' -> file:%s line:%d\n", label, file.name, line);
-	}
-	return text.Dynamic.emplace(std::string(key), std::move(value)).first->second.c_str();
+	if (!literal) value = L"MISSING:'" + value + L"'";
+	auto& cached = text.Dynamic.try_emplace(std::string(key),LocalizedText::Cached{std::move(value)}).first->second;
+	if (!literal) text.LogMiss(cached,label,file,line);
+	return cached.value.c_str();
 #else
 	if (!Labels) {
 		return L"***FATAL*** String Manager failed to initilaized properly";

@@ -7,6 +7,7 @@
 #include "ini.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/rules_session.h"
+#include "game/rule_diagnostics.h"
 #include "geometry.h"
 #include "loco.h"
 #include <string_view>
@@ -817,6 +818,7 @@ int INIClass::Get_Int(char const * section, char const * entry, int defvalue) co
 	INIEntry * entryptr = Find_Entry(section, entry);
 	if (entryptr != NULL && entryptr->Value != NULL) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (YR::RuleDiagnostics::reading == this) YR::RuleDiagnostics::Integer(*this,section,entry,entryptr->Value);
 		if (!*entryptr->Value) return defvalue;
 #endif
 		if (*entryptr->Value == '$') {
@@ -980,6 +982,7 @@ double INIClass::Get_Float(char const * section, char const * entry, double defv
 	if (entryptr != NULL && entryptr->Value != NULL) {
 		float val;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (YR::RuleDiagnostics::reading == this) YR::RuleDiagnostics::Real(*this,section,entry,entryptr->Value);
 		// Some extension keys retain explicit empty values. The same
 		// key in [General] must not replace a default with uninitialized data.
 		if (sscanf(entryptr->Value, "%f", &val) != 1) return defvalue;
@@ -1187,6 +1190,9 @@ int INIClass::ReadStringtableEntry(char const * section, char const * entry, wch
 {
 	char text[1024];
 	Get_String(section, entry, NULL, text, sizeof(text));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::RuleDiagnostics::Label(*this,section,entry,text);
+#endif
 	wcsncpy(buffer, StringTable::LoadString(text, NULL, "D:\\ra2mdpost\\Ini.CPP", 1858), size);
 	buffer[size - 1] = L'\0';
 	return(wcslen(buffer));
@@ -1197,6 +1203,9 @@ int INIClass::ReadStringtableEntry(char const * section, char const * entry, wch
 {
 	char text[1024];
 	Get_String(section, entry, NULL, text, sizeof(text));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::RuleDiagnostics::Label(*this,section,entry,text);
+#endif
 	if (strlen(text) == 0) {
 		wcsncpy(buffer, StringTable::LoadString(deflabel, NULL, "D:\\ra2mdpost\\Ini.CPP", 1872), size);
 	} else {
@@ -1236,6 +1245,9 @@ bool INIClass::Get_Bool(char const * section, char const * entry, bool defvalue)
 
 	INIEntry * entryptr = Find_Entry(section, entry);
 	if (entryptr != NULL && entryptr->Value != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (YR::RuleDiagnostics::reading == this) YR::RuleDiagnostics::Boolean(*this,section,entry,entryptr->Value);
+#endif
 		switch (toupper(*entryptr->Value)) {
 			case 'Y':
 			case 'T':

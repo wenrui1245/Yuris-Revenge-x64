@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "always.h"
+#include "rule_diagnostics.h"
 #include "extensions/achievement_combat.h"
 #include "geometry.h"
 #include "ares_sw.h"
@@ -133,6 +134,7 @@ void ReadList(TypeList<int> &list, CCINIClass const &ini, char const *section, c
     list.Reset_Active();
     Tokens(ini, section, key, [&](char const *p) {
         int id = resolve(p);
+        if (id < 0) YR::RuleDiagnostics::Missing(ini,section,key,p,"unresolved type in list");
         if (id >= 0 && !list.Is_In_List(id)) list.Add(id);
     });
 }
@@ -151,7 +153,8 @@ void Config::Read(CCINIClass &ini, SuperWeaponTypeClass &type)
         if (!ini.Is_Present(s,key)) return;
         out = 0;
         Tokens(ini,s,key,[&](char const *p) {
-            for (auto bit : bits) if (!stricmp(bit.Name,p)) { out |= bit.Value; break; }
+            for (auto bit : bits) if (!stricmp(bit.Name,p)) { out |= bit.Value; return; }
+            YR::RuleDiagnostics::Missing(ini,s,key,p,"unknown flag");
         });
     };
     if (ini.Is_Present(s,"Type") && !SWExplicit) {
@@ -172,8 +175,12 @@ void Config::Read(CCINIClass &ini, SuperWeaponTypeClass &type)
     flags("SW.TimerVisibility",TimerVisibility,houses); flags("SW.AnimationVisibility",AnimationVisibility,houses);
     flags("SW.AITargeting.Constraints",Constraints,conditions);
     if (ini.Get_String(s,"SW.AITargeting","",value,sizeof(value))) {
-        for (int i = 0; i < int(ARRAY_SIZE(modes)); ++i)
+        int i = 0;
+        for (; i < int(ARRAY_SIZE(modes)); ++i)
             if (!stricmp(value,modes[i])) { Targeting = i; break; }
+        // AirCluster is handled by the extension's YR_B_SW_PICK provider.
+        if (i == ARRAY_SIZE(modes) && _stricmp(value,"AirCluster"))
+            YR::RuleDiagnostics::Warn(ini,s,"SW.AITargeting",value,"unknown AI targeting mode");
     }
     if (ini.Get_String(s,"SW.AITargeting.Preference","",value,sizeof(value)))
         Preference = !stricmp(value,"Offensive") ? 1 : !stricmp(value,"Defensive") ? 2 : 0;
@@ -183,7 +190,7 @@ void Config::Read(CCINIClass &ini, SuperWeaponTypeClass &type)
         if (std::sscanf(value,"%f ,%d",&radius,&height) >= 1 && std::isfinite(radius) && radius >= -1) {
             Radius = radius;
             Height = height > 0 ? height : 0;
-        }
+        } else YR::RuleDiagnostics::Warn(ini,s,"SW.Range",value,"expected radius >= -1 or width,height");
     }
     MinRange = ini.Get_Float(s,"SW.RangeMinimum",MinRange);
     MaxRange = ini.Get_Float(s,"SW.RangeMaximum",MaxRange);
@@ -200,10 +207,12 @@ void Config::Read(CCINIClass &ini, SuperWeaponTypeClass &type)
     if (ini.Is_Present(s,"SW.Warhead")) {
         ini.Get_String(s,"SW.Warhead","",value,sizeof(value));
         Warhead = Warheads.ID(WarheadTypeClass::From_Name(value));
+        if (Warhead < 0) YR::RuleDiagnostics::Missing(ini,s,"SW.Warhead",value,"unknown warhead");
     }
     if (ini.Is_Present(s,"SW.Animation")) {
         ini.Get_String(s,"SW.Animation","",value,sizeof(value));
         Animation = AnimTypeClass::From_Name(value);
+        if (Animation < 0) YR::RuleDiagnostics::Missing(ini,s,"SW.Animation",value,"unknown animation");
     }
     if (ini.Is_Present(s,"SW.Sound")) Sound = ini.Get_VocType(s,"SW.Sound",VOC_NONE);
     if (ini.Is_Present(s,"Mutate.Explosion")) Explosion = ini.Get_Bool(s,"Mutate.Explosion",false);
@@ -217,13 +226,19 @@ void Config::Read(CCINIClass &ini, SuperWeaponTypeClass &type)
         "InsufficientFunds","CannotFire","Impatient","SelectTarget"};
     for (int i = 0; i < NoticeCount; ++i) {
         std::snprintf(value,sizeof(value),"Message.%s",names[i]);
-        if (ini.Is_Present(s,value)) ini.Get_String(s,value,"",Messages[i],sizeof(Messages[i]));
+        if (ini.Is_Present(s,value)) {
+            ini.Get_String(s,value,"",Messages[i],sizeof(Messages[i]));
+            YR::RuleDiagnostics::Label(ini,s,value,Messages[i]);
+        }
         std::snprintf(value,sizeof(value),"EVA.%s",i == Launch ? "Activated" : names[i]);
         if (ini.Is_Present(s,value)) Eva[i] = ini.Get_VoxType(s,value,VOX_NONE);
     }
     static constexpr char const *labels[] = {"Text.Hold","Text.Ready","Text.Charging","Text.Active","Text.Preparing"};
     for (int i = 0; i < int(ARRAY_SIZE(labels)); ++i)
-        if (ini.Is_Present(s,labels[i])) ini.Get_String(s,labels[i],"",Overlay[i],sizeof(Overlay[i]));
+        if (ini.Is_Present(s,labels[i])) {
+            ini.Get_String(s,labels[i],"",Overlay[i],sizeof(Overlay[i]));
+            YR::RuleDiagnostics::Label(ini,s,labels[i],Overlay[i]);
+        }
     Color = ini.Get_Scheme_Index(s,"Message.Color",Color);
     if (ini.Get_String(s,"Cursor","",value,sizeof(value))) Cursor.Read(ini,value);
     if (ini.Get_String(s,"NoCursor","",value,sizeof(value))) NoCursor.Read(ini,value);

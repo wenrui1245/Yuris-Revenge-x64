@@ -112,6 +112,7 @@ struct TypeView {
     bool cameo_always{},cameo_count=true,cameo_statistics{};
     uint32_t cameo_required_houses=~0u;
     int voice_enter_aggressive=-1,voice_exit_aggressive=-1;
+    int voice_enter_cease=-1,voice_exit_cease=-1;
     std::vector<const TechnoTypeClass*> cameo_overrides,cameo_alternatives;
     bool low_deploy{},high_deploy{};
     std::vector<uint32_t> forbid;

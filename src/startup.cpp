@@ -749,7 +749,7 @@ static int32_t __cdecl Publish_Game_Services(const YR_ServicesV1* registry)
         registry->publish(registry->context, YR_WORLD_SERVICE, 1,
             GameExtensions::Modules::World(), sizeof(YR_WorldV1)) ||
         registry->publish(registry->context,YR_STANCE_SERVICE,1,
-            GameExtensions::Battle::StanceService(),sizeof(YR_StanceV1)) ||
+            GameExtensions::Battle::StanceService(),sizeof(YR_StanceCommandsV1)) ||
         registry->publish(registry->context, YR_B_EVENTS_SERVICE, 1,
             GameExtensions::Battle::Service(), sizeof(YR_BEventsV1)) ||
         registry->publish(registry->context, YR_B_OPERATIONS_SERVICE, 1,

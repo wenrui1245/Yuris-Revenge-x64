@@ -31,6 +31,8 @@
 #include "_surface.h"
 #include "_convert.h"
 #include "yrpp_b_native.h"
+#include "stance_commands.h"
+#include "game/ares_csf.h"
 #include "attach_shp.h"
 #include "economic_visual_api.h"
 #include "rule_views.h"

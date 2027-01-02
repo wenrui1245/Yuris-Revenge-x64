@@ -533,10 +533,13 @@ void BindType(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& type) {
         if (!ini) return;
         out.cameo_required_houses=uint32_t(ini->Get_Owners(name,"Cameo.RequiredHouses",int(out.cameo_required_houses)));
         out.voice_enter_aggressive=int(ini->Get_VocType(name,"VoiceEnterAggressiveStance",VocType(out.voice_enter_aggressive)));
+        out.voice_enter_cease=int(ini->Get_VocType(name,"VoiceEnterCeaseFireStance",VocType(out.voice_enter_cease)));
+        out.voice_exit_cease=int(ini->Get_VocType(name,"VoiceExitCeaseFireStance",VocType(out.voice_exit_cease)));
         out.voice_exit_aggressive=int(ini->Get_VocType(name,"VoiceExitAggressiveStance",VocType(out.voice_exit_aggressive)));
     };
     bindPresentation(RuleINI);bindPresentation(local.map);
-    any=out.cameo_required_houses!=~0u || out.voice_enter_aggressive>=0 || out.voice_exit_aggressive>=0;
+    any=out.cameo_required_houses!=~0u || out.voice_enter_aggressive>=0 || out.voice_exit_aggressive>=0 ||
+        out.voice_enter_cease>=0 || out.voice_exit_cease>=0;
     if (session.policy) {
         const auto src=Source(local.map);
         if (kind==RTTI_BUILDINGTYPE) BindFactory(src,static_cast<const BuildingTypeClass&>(type));

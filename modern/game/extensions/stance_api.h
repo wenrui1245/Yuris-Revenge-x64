@@ -15,6 +15,19 @@ typedef struct YR_StanceV1 {
     int32_t (__cdecl *apply)(uint64_t,const YR_TechnoRefV1*,int32_t owner,int32_t mode,int32_t desired);
     int32_t (__cdecl *read)(const YR_TechnoRefV1*); // override bits << 2 | active bits, -1 expired
 } YR_StanceV1;
+// Optional V1 tail. Local prompts use synthetic keys outside the WWKey range.
+// Each order snapshots the exact member and its controlling selection root.
+// No addresses, local registration numbers or translated text on the wire.
+enum { YR_INPUT_AGGRESSIVE=0x10002, YR_INPUT_CEASE_FIRE=0x10003, YR_INPUT_AGGRESSIVE_BUTTON=0x10004 };
+typedef struct YR_StanceOrderV1 {
+    int32_t root,root_owner,member,member_owner,seat,desired;
+} YR_StanceOrderV1;
+typedef struct YR_StanceCommandsV1 {
+    YR_StanceV1 base;
+    int32_t (__cdecl *post)(uint32_t event,int32_t mode,int32_t single);
+    int32_t (__cdecl *apply_order)(uint64_t token,int32_t sender,int32_t mode,const YR_StanceOrderV1*);
+    int32_t (__cdecl *inspect)(const YR_TechnoRefV1*); // own stance including defaults, -1 expired
+} YR_StanceCommandsV1;
 #pragma pack(pop)
 #ifdef __cplusplus
 }

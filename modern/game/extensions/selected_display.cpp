@@ -2,6 +2,10 @@
 #include "always.h"
 #include "geometry.h"
 #include "selected_display.h"
+#include "bitfont.h"
+#include "stance_commands.h"
+#include "yrpp_a.h"
+#include "game/ares_csf.h"
 #include "unit_spawn.h"
 #include "tooltip_hit.h"
 #include "game/hud_input.h"
@@ -122,7 +126,23 @@ std::unique_ptr<BSurface> Picture(const char* name, int minWidth, int maxWidth, 
     return owned;
 }
 
+// Cache the SHP with the existing type/side artwork. Resolve these two
+// layers only on a cache miss, never in mouse movement or per-frame scans.
+Art StanceArt(const YR_SidebarConfigV2& cfg,const char* section) {
+    Art result;
+    char file[128]{};
+    for (auto layer:{YR_INI_RULES,YR_INI_MAP}) {
+        char token[128]{};
+        const auto n=cfg.read(cfg.context,layer,section,"SelectedInfo.Button",token,sizeof(token));
+        if (n>0 && n<int(sizeof(token))-1 && !token[n] && !std::memchr(token,0,n)) strcpy_s(file,token);
+    }
+    if (*file && !std::strchr(file,'.') && std::strlen(file)<sizeof(file)-5) strcat_s(file,".shp");
+    if (*file) result.Load(file,7,56,58);
+    return result;
+}
+constexpr int StanceHit=7;
 struct TypeView {
+    Art stance;
     PhobosSelectedDetails config{};
     Surface* icon{};
 };
@@ -144,7 +164,7 @@ struct GroupEqual {
 };
 
 struct SkinArt {
-    Art bottom, toggle, main, buff;
+    Art bottom, toggle, main, buff, stance;
     std::unique_ptr<BSurface> panel, emblem;
     ConvertClass* palette{};
 };
@@ -154,7 +174,7 @@ struct State : SkinArt {
     uint64_t generation{}, revision{}, configRevision{};
     int skin = -1, selection = -1, owner = -1;
     bool dirty = true;
-    int hovered{}, pressed{}, button{}, offset{};
+    int hovered{}, pressed{}, button{}, offset{}, stanceFrame{};
     SkinArt previous;
     int previousSkin = -1, edge = -1;
     Art protocol;
@@ -181,7 +201,7 @@ struct InputView {
     PhobosSelectedLayout layout{};
     PhobosSelectedOptions options{};
     uint64_t generation{}, services{}, config{}, selection{};
-    int owner=-1, skin=-1, offset{};
+    int owner=-1, skin=-1, offset{}, stanceFrame{};
 };
 YR::Display::HudInputs<InputView> inputs;
 uint64_t selectionRevision=1;
@@ -189,14 +209,14 @@ InputView pressedView;
 
 bool SameInput(const InputView& a,const InputView& b) noexcept {
     return a.generation==b.generation && a.services==b.services && a.config==b.config &&
-        a.selection==b.selection && a.owner==b.owner && a.skin==b.skin && a.offset==b.offset &&
+        a.selection==b.selection && a.owner==b.owner && a.skin==b.skin && a.offset==b.offset && a.stanceFrame==b.stanceFrame &&
         !std::memcmp(&a.view,&b.view,sizeof(a.view)) &&
         !std::memcmp(&a.layout,&b.layout,sizeof(a.layout)) &&
         !std::memcmp(&a.options,&b.options,sizeof(a.options));
 }
 InputView CurrentInput() noexcept {
     return {ui.view,ui.layout,ui.options,ui.generation,ui.revision,ui.configRevision,
-        selectionRevision,PlayerPtr ? PlayerPtr->ID : -1,ui.skin,ui.offset};
+        selectionRevision,PlayerPtr ? PlayerPtr->ID : -1,ui.skin,ui.offset,ui.stanceFrame};
 }
 bool AcceptInput(const InputView& shown) noexcept {
     return PlayerPtr && shown.generation==YR::Common::Scenario().generation &&
@@ -229,6 +249,7 @@ const TypeView& Details(const PhobosSelectedV1& api, const TechnoTypeClass& type
     auto& view = it->second;
     if (fresh) {
         const auto cfg = ConfigView(nullptr,"");
+        view.stance=StanceArt(cfg,type.Name());
         auto& config = view.config;
         if (hasDetails) api.details(&cfg,type.Name(),type.Graphic_Name(),&config);
         else {
@@ -271,6 +292,8 @@ void Load(const PhobosSelectedV1& api, int skin, uint64_t generation)
     ui.main.Load(target.main,1,253,79);
     if (!ui.main.image) ui.main.Load(base.main,1,253,79);
     ui.protocol.Load(base.protocol,3,80,21);
+    if (skin>=0 && skin<Sides.Count() && Sides[skin]) ui.stance=StanceArt(cfg,Sides[skin]->Name());
+    if (!ui.stance.image && skin!=home) ui.stance=StanceArt(cfg,Sides[home]->Name());
     const auto buff=[&](const char* side) {
         char file[128]{};
         for (const auto layer:{YR_INI_RULES,YR_INI_MAP}) {
@@ -660,6 +683,31 @@ void Single(Surface& dst, const PhobosSelectedV1& api, int y, bool skin)
         if (const int filled = gauge.Width(w)) dst.Fill_Rect(Rect(10,y+73,filled,2),Color(0x7ac5f2));
         Text(dst,Status(*t),10,y+58,w);
     }
+    const auto& button=details.stance.image ? details.stance:ui.stance;
+    if (button.image && ui.palette && ui.items.size()==1 && CurrentObject.Count()==1 &&
+        !Session.MultiplayerObserver && t->House && t->House->Is_Player_Control()) {
+        const int x=197+ui.layout.extra, top=ui.layout.bottom-79;
+        ui.stanceFrame=Battle::AggressiveButton(*t);
+        button.Paint(dst,ui.palette,0,x,top);
+        button.Paint(dst,ui.palette,ui.stanceFrame,x,top);
+        if (ui.hovered==StanceHit) {
+            // Keep the hint inside the published HUD rectangle on separate surfaces.
+            const auto* hint=AresCSF::CommandText("TIP:AggressiveStance",L"Attack enemy buildings automatically.",
+                L"\u4fb5\u7565\u6a21\u5f0f\uff1a\u81ea\u52a8\u653b\u51fb\u654c\u65b9\u5efa\u7b51");
+            const int width=ui.layout.footer-6;
+            wchar_t line[128]{};
+            const int split=BitFont::Instance ? BitFont::Instance->Chars_In_Width(hint,width-6,127,1):0;
+            const bool wrap=split>0 && split<128 && size_t(split)<wcslen(hint);
+            const Rect box(3,top+31,width,wrap ? 39:21);
+            dst.Fill_Rect(box,Color(0x121c26));
+            dst.Draw_Rect(box,Color(0xc9d6df));
+            if (wrap) {
+                wcsncpy_s(line,hint,split);
+                Text(dst,line,5,top+33,width-4);
+                Text(dst,hint+split,5,top+51,width-4);
+            } else Text(dst,hint,5,top+33,width-4);
+        }
+    }
 }
 
 void Multi(Surface& dst,const PhobosSelectedV1& api)
@@ -986,6 +1034,7 @@ void Draw()
     const bool skinAvailable = ui.options.enabled && ui.panel && ui.panel->Get_Width() == l.extra+253;
     const int top = l.bottom-l.height;
     if (SeparateHud()) dst->Fill_Rect(Rect(0,top,l.width,l.height),0xf81f);
+    ui.stanceFrame=0;
     if (l.panel) Single(*dst,*api,top,skinAvailable);
     else if (l.multi) Multi(*dst,*api);
     Footer(*dst,skinAvailable,points,progress);
@@ -1040,7 +1089,9 @@ bool Input(int x, int y, int action, bool shift, bool)
     // the result to the arguments before crossing the extension boundary.
     const Tips::SelectedTip tip(x,y,shown.view,l);
     const auto revision = shown.services;
-    const int hit = api->hit(&tip.view,&tip.layout,x,y);
+    int hit = api->hit(&tip.view,&tip.layout,x,y);
+    if (hit==PH_BACKGROUND && shown.stanceFrame && l.panel &&
+        x>=197+l.extra && x<227+l.extra && y>=l.bottom-79 && y<l.bottom-49) hit=StanceHit;
     const auto* after=inputs.Shown();
     if (revision != ServiceRevision() || !after || !SameInput(shown,*after) ||
         !tip.pixel.Covers(x,y)) {
@@ -1078,6 +1129,10 @@ bool Input(int x, int y, int action, bool shift, bool)
         ui.view.selected == int(ui.items.size()) && ui.owner == PlayerPtr->ID) {
         Filter(*api,l.first+hit-PH_CAMEO,action == 1,shift);
         sound = true;
+    } else if (action==1 && hit==StanceHit && shown.stanceFrame>1 && !ui.dirty) {
+        auto* actor=At(0);
+        if (actor && CurrentObject.Count()==1 && Battle::AggressiveButton(*actor)==shown.stanceFrame)
+            sound=Modules::Input(YR_INPUT_AGGRESSIVE_BUTTON,0);
     } else if (action == 1) {
         const int previous = ui.offset;
         switch (hit) {

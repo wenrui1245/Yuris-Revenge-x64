@@ -7,6 +7,9 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
 #include "game/extensions/advanced_drive.h"
+#include "game/extensions/yrpp_a.h"
+#include "game/extensions/stance_api.h"
+static constexpr int AggressiveCommandIndex = 14, CeaseFireCommandIndex = 15;
 // Mix reserves #11 for MoveToDeploy and #12..15 for other commands.
 // This is the shape number (Button16.SHP), independent of ButtonList order.
 static constexpr int ReversingCommandIndex = 16;
@@ -117,6 +120,8 @@ int __fastcall FUN_006CFCC0(char const * name)
 		}
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!_stricmp(name, "AggressiveStance")) return AggressiveCommandIndex;
+	if (!_stricmp(name, "CeaseFire") || !_stricmp(name,"CeaseFireStance")) return CeaseFireCommandIndex;
 	if (!_stricmp(name, "Reversing")) return ReversingCommandIndex;
 #endif
 	return DAT_008427CC;
@@ -608,6 +613,8 @@ void TabClass::AI(KeyNumType & input, Point2D const & xy)
 		} else if (command == TypeSelectCommandIndex) {
 			FUN_00732950();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		} else if (command == AggressiveCommandIndex || command == CeaseFireCommandIndex) {
+			GameExtensions::Modules::Input(command == AggressiveCommandIndex ? YR_INPUT_AGGRESSIVE:YR_INPUT_CEASE_FIRE,0);
 		} else if (command == ReversingCommandIndex) {
 			GameExtensions::AdvancedDrive::Selection();
 #endif
@@ -781,6 +788,12 @@ void TabClass::Show_Buttons(void)
 	button = Get_Button(TypeSelectCommandIndex);
 	SetToolTip(button, "Tip:TypeSelect");
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	button = Get_Button(AggressiveCommandIndex);
+	if (button && button->ID == 0xD6 + AggressiveCommandIndex && button->Get_Shape_Data())
+		SetToolTip(button, "TIP:AggressiveStance");
+	button = Get_Button(CeaseFireCommandIndex);
+	if (button && button->ID == 0xD6 + CeaseFireCommandIndex && button->Get_Shape_Data())
+		SetToolTip(button, "Tip:CeaseFire");
 	button = Get_Button(ReversingCommandIndex);
 	if (button && button->ID == 0xD6 + ReversingCommandIndex && button->Get_Shape_Data())
 		SetToolTip(button, "Tip:Reversing");

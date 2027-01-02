@@ -111,6 +111,12 @@ void MeasureLookup(bool provided) {
 #include "game/extensions/aurora_arc.h"
 #include "laser.h"
 #include "game/extensions/yrpp_b_native.h"
+#include "game/extensions/stance_commands.h"
+#include "command.h"
+#include "_command.h"
+#include "mainloop.h"
+void Init_Commands();
+int __fastcall FUN_006CFCC0(const char*);
 #include "game/extensions/counter_policy.h"
 #include "game/extensions/counter_runtime.h"
 #include "game/extensions/counter_threshold.h"
@@ -667,6 +673,14 @@ bool OfficialMatrix(HouseClass& owner,CCINIClass& rules,const wchar_t* ph,const 
         rules.Put_String("P6_WEEDS","UseWeeds.StorageTimer","yes");
         rules.Put_String("P6_WEEDS","UseWeeds.ReadinessAnimationPercentage","0.75");
     }
+    const bool stanceCheck=std::getenv("YR_P6_STANCE")!=nullptr;
+    if (stanceCheck) {
+        rules.Put_String("General","EnableAggressiveStance","yes");
+        rules.Put_String("General","EnableCeaseFireStance","yes");
+        for (const char* mode:{"AggressiveStance.Togglable","CeaseFireStance.Togglable"})
+            rules.Put_String("P6_MATRIX",mode,"yes");
+        rules.Put_String("P6_MATRIX","VoiceExitAggressiveStance","P6_GRIND");
+    }
     UnitTypeClass model("P6_MATRIX");
     struct Subject final : UnitClass {
         ~Subject() override { Class=nullptr; House=nullptr; IsInLimbo=true; }
@@ -1079,6 +1093,22 @@ bool OfficialMatrix(HouseClass& owner,CCINIClass& rules,const wchar_t* ph,const 
     if (quick && std::getenv("YR_P6_ORE_LAYERS")) quick->layers(resources->ore);
     bool voiceCommandsOk=true;
     const bool muteGrinder=std::getenv("YR_P6_GRIND_MUTE")!=nullptr;
+    struct StanceFixture {
+        Subject first,second,rider;
+        Site building;
+        Rider guard;
+    };
+    std::unique_ptr<HouseClass> controlled;
+    std::unique_ptr<StanceFixture> stance;
+    if (stanceCheck) {
+        // Native construction initializes randomized unit timers before the
+        // matrix checks that commands and local feedback consume no sim RNG.
+        controlled=std::make_unique<HouseClass>(owner.Class);
+        controlled->IsHuman=false;controlled->IsDefeated=false;
+        stance=std::make_unique<StanceFixture>();
+        rules.Put_String("P6_CREW","AggressiveStance.Togglable","yes");
+        rules.Put_String("P6_RECYCLE","AggressiveStance.Togglable","no");
+    }
     const auto rng=Scen->RandomNumber.Diagnostic_State_Hash();
     auto cycle=[&](const wchar_t* first,const wchar_t* second,bool changed=false) {
         const bool p=first==ph || second==ph,k=first==ka || second==ka;
@@ -1179,6 +1209,125 @@ bool OfficialMatrix(HouseClass& owner,CCINIClass& rules,const wchar_t* ph,const 
                 grinder.Grinding=enabled;
             }
             ConfigureRuleType(view,model);
+            if (stanceCheck && !orphan) {
+                const bool human=owner.IsHuman, defeated=owner.IsDefeated;
+                const int frame=Frame;
+                const auto prior=Session.Type;
+                owner.IsHuman=true;owner.IsDefeated=false;Session.Type=GAME_NORMAL;
+                auto& [first,second,rider,building,guard]=*stance;
+                ConfigureRuleType(view,alt);
+                ConfigureRuleType(view,grinder);
+                for (auto* t:{&first,&second,&rider}) {
+                    t->House=&owner;t->Class=&model;t->Strength=100;t->IsActive=true;
+                    t->StanceOverride=t->StanceActive=0;t->TechnoClass::Berzerk=false;
+                    t->IsInLimbo=false;t->CurrentMission=MISSION_GUARD;
+                }
+                Verify(!CurrentObject.Count() && !OutList.Count && CurrentObject.Add(&first),"stance initial selection");
+                KeyboardClass keyboard;
+                auto* priorKeyboard=Keyboard;
+                Keyboard=&keyboard;
+                if (p && !AllCommands.Count()) {
+                    namespace fs=std::filesystem;
+                    const auto previous=fs::current_path();
+                    const auto path=fs::temp_directory_path()/(L"YRStance-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
+                    Verify(fs::create_directory(path),"stance private keyboard setup");
+                    fs::current_path(path);
+                    { std::ofstream keys("KeyboardMD.ini");
+                      keys<<"[Hotkey]\nAggressiveStance=577\nCeaseFireStance=595\n"; }
+                    Init_Commands();
+                    fs::current_path(previous);
+                    fs::remove(path/"KeyboardMD.ini");
+                    fs::remove(path);
+                    Verify(HotkeyCommands[577] && !strcmp(HotkeyCommands[577]->Get_Unique_Name(),"AggressiveStance") &&
+                        HotkeyCommands[595] && !strcmp(HotkeyCommands[595]->Get_Unique_Name(),"CeaseFireStance"),
+                        "stance original KeyboardMD.ini command names");
+                    const auto mixed=Battle::StanceText(1,true,17,9);
+                    Verify(mixed.find(L"17")<mixed.find(L"9") && mixed.find(L"9")!=mixed.npos &&
+                        mixed.find(L"%i")==mixed.npos && Battle::StanceText(1,false,2,0)!=Battle::StanceText(1,true,2,0),
+                        "stance on, off and mixed feedback use the right counts");
+                    Verify(FUN_006CFCC0("AggressiveStance")==14 && FUN_006CFCC0("CeaseFire")==15,
+                        "stance command bar art indices");
+                }
+                const auto run=[&](uint32_t key,int expected,bool detach=false) {
+                    const auto before=Scen->RandomNumber.Diagnostic_State_Hash();
+                    bool sent=false;
+                    if (p && key!=YR_INPUT_AGGRESSIVE_BUTTON) {
+                        KeyNumType down=KeyNumType(key==YR_INPUT_AGGRESSIVE ? 577:595);
+                        KeyNumType up=KeyNumType(down|KN_RLSE_BIT);
+                        Keyboard_Process(down);Keyboard_Process(up);
+                        sent=OutList.Count>0;
+                    } else sent=Modules::Input(key,0);
+                    Verify(sent==(expected>0) && OutList.Count==expected,"stance queue membership");
+                    if (detach && first.House==controlled.get()) controlled->IsPlayerControl=false;
+                    else if (detach) {first.Cargo.Detach(&rider);rider.Transporter=nullptr;}
+                    while (OutList.Count) {
+                        EventClass event=OutList.First();
+                        OutList.Next();
+                        Verify(event.Type==EventClass::MODULE_INPUT,"stance uses coordinated input");
+                        event.Execute();
+                    }
+                    ++Frame;
+                    N::Engine::SimulationBatch batch;
+                    Modules::Tick();
+                    Modules::AfterLogic();
+                    Verify(before==Scen->RandomNumber.Diagnostic_State_Hash(),"stance feedback leaves simulation RNG unchanged");
+                };
+                run(YR_INPUT_AGGRESSIVE,p ? 1:0);
+                Verify(Battle::AggressiveStance(first)==p,"stance native toggle or missing extension");
+                if (p) {
+                    Verify(Battle::AggressiveButton(first)==2,"stance button on");
+                    Verify(CurrentObject.Add(&second),"stance mixed selection");
+                    run(YR_INPUT_AGGRESSIVE,1);
+                    Verify(Battle::AggressiveStance(first) && Battle::AggressiveStance(second),"stance mixed enables only off subjects");
+                    first.CurrentMission=MISSION_ATTACK;first.MissionQueue=MISSION_NONE;
+                    first.QueuedVoiceIndex=UINT_MAX;
+                    run(YR_INPUT_CEASE_FIRE,2);
+                    Verify((first.StanceActive&3)==2 && first.MissionQueue==MISSION_GUARD &&
+                        first.QueuedVoiceIndex==0,"stance displaced exit voice and guard");
+                    CurrentObject.Delete(&second);
+                    rider.IsInLimbo=true;rider.Transporter=&first;
+                    first.Cargo.Attach(&rider);
+                    run(YR_INPUT_AGGRESSIVE_BUTTON,1);
+                    Verify((first.StanceActive&3)==1 && !rider.StanceOverride,"stance panel targets single actor");
+                    run(YR_INPUT_AGGRESSIVE,2);
+                    Verify(!(first.StanceActive&1) && !(rider.StanceActive&1),"stance group off with rider");
+                    run(YR_INPUT_AGGRESSIVE,2,true);
+                    Verify((first.StanceActive&1) && !(rider.StanceActive&1),"stance unloaded rider skips stale event");
+                    rider.Transporter=&first;
+                    first.Cargo.Attach(&rider);
+                    run(YR_INPUT_AGGRESSIVE,2);run(YR_INPUT_AGGRESSIVE,2);
+                    first.Cargo.Detach(&rider);rider.Transporter=nullptr;
+                    Verify((rider.StanceActive&1)!=0,"stance rider keeps own state after unloading");
+                    first.TechnoClass::Berzerk=true;
+                    run(YR_INPUT_AGGRESSIVE,0);
+                    Verify(Battle::AggressiveButton(first)==1,"stance disabled while berserk");
+                    first.TechnoClass::Berzerk=false;first.House=controlled.get();
+                    first.StanceActive=first.StanceOverride=0;
+                    controlled->IsPlayerControl=true;
+                    run(YR_INPUT_AGGRESSIVE,1,true);
+                    Verify(!first.StanceOverride,"stance control revoked before dispatch");
+                    run(YR_INPUT_AGGRESSIVE,0);
+                    controlled->IsPlayerControl=true;
+                    run(YR_INPUT_AGGRESSIVE,1);
+                    Verify((first.StanceActive&1)!=0,"stance controlled campaign house");
+                    controlled->IsPlayerControl=false;
+                    first.House=&owner;
+                }
+                CurrentObject.Delete(&first);
+                if (p) {
+                    building.Class=&grinder;building.House=&owner;building.IsActive=true;
+                    building.IsInLimbo=false;building.Strength=100;
+                    guard.Class=&alt;guard.House=&owner;guard.IsActive=true;
+                    guard.IsInLimbo=true;guard.Strength=100;guard.StanceOverride=guard.StanceActive=0;
+                    Verify(building.Occupants.Add(&guard) && CurrentObject.Add(&building),"stance garrison setup");
+                    run(YR_INPUT_AGGRESSIVE,1);
+                    Verify((guard.StanceActive&1) && !building.StanceOverride,"stance garrison independent of unarmed root");
+                    CurrentObject.Delete(&building);
+                    building.Occupants.Delete(&guard);
+                }
+                Keyboard=priorKeyboard;
+                owner.IsHuman=human;owner.IsDefeated=defeated;Frame=frame;Session.Type=prior;
+            }
             if (reserveCase && !orphan) {
                 ConfigureRuleType(view,reserveCase->type);
                 reserveCase->run(owner,p);

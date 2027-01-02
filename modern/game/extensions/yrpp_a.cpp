@@ -8,6 +8,7 @@
 #include "choice_command.h"
 #include "counter_runtime.h"
 #include "yrpp_a_guard.h"
+#include "stance_commands.h"
 #include "unit_parts.h"
 #include "service_lookup.h"
 #include "globals.h"
@@ -252,12 +253,13 @@ bool Receive(const P::Wire& wire,int slot,bool commit,uint32_t pending) noexcept
 int32_t __cdecl Enable(const YR_SyncOptionsV1* o) noexcept {
     return N::OnSimulationThread() && hub.Enable(o);
 }
-int32_t Post(uint32_t type,const uint8_t* bytes,uint32_t n,bool selection) noexcept {
+int32_t Post(uint32_t type,const uint8_t* bytes,uint32_t n,bool selection,
+             const YR_StanceOrderV1* orders=nullptr,int orderCount=0) noexcept {
     if (!N::OnSimulationThread() || !inputOwner || submitted || !PlayerPtr || !N::CommandsAllowed() ||
         !P::ready || !hub.enabled || !Approved() || Session.MultiplayerObserver || YR::Spawn::Replay::Playing())
         return YR_SIM_DENIED;
     if (!inputOwner->Allows(type) || !(inputOwner->sync.wire_mask & (1u<<(type-1))) ||
-        n>YR_MODULE_BYTES || (n && !bytes)) return YR_SIM_BAD_ARGUMENT;
+        n>YR_MODULE_BYTES || (n && !bytes && !orders)) return YR_SIM_BAD_ARGUMENT;
     const int slot=PlayerPtr->HeapID;
     const int id=PlayerPtr->Fetch_ID();
     if (!Sender(slot,id) || Houses[slot]!=PlayerPtr) return YR_SIM_EXPIRED;
@@ -265,12 +267,14 @@ int32_t Post(uint32_t type,const uint8_t* bytes,uint32_t n,bool selection) noexc
     if (previous<hub.received[slot]) previous=hub.received[slot];
     if (previous==UINT32_MAX) return YR_SIM_REJECTED;
     P::Wire wire{inputOwner->api.key,hub.manifest,previous+1,type,n,id};
-    if (n) std::memcpy(wire.bytes,bytes,n);
-    // Only a local unbound key inspects the selection. The existing vector
-    // is the sole source of user order. No world scan or temporary vector.
+    if (n && !orders) std::memcpy(wire.bytes,bytes,n);
+    // Generic selection commands use the existing selection vector. Stance
+    // orders carry their own explicit identities, never a generic actor.
     // Roll back only this synchronous append if FIFO growth fails.
     const int start=OutList.Count;
-    const int count=selection ? CurrentObject.Count() : 1;
+    // Stance input already resolved a bounded selection. Reuse sequence,
+    // FIFO rollback and command authorization for its per-member payloads.
+    const int count=orders ? orderCount : selection ? CurrentObject.Count() : 1;
     try {
         for (int i=0;i<count;++i) {
             if (selection) {
@@ -284,6 +288,7 @@ int32_t Post(uint32_t type,const uint8_t* bytes,uint32_t n,bool selection) noexc
                 wire.actor=ref.id;
                 wire.kind=ref.kind;
             }
+            if (orders) std::memcpy(wire.bytes,orders+i,sizeof(*orders));
             const auto added=uint32_t(OutList.Count-start);
             if (added>=WireLimit || previous>=UINT32_MAX-added) {
                 OutList.Count=start;
@@ -301,7 +306,7 @@ int32_t Post(uint32_t type,const uint8_t* bytes,uint32_t n,bool selection) noexc
     if (!added) return 0;
     previous=wire.sequence;
     submitted=true;
-    return selection ? added : YR_SIM_QUEUED;
+    return (selection || orders) ? added : YR_SIM_QUEUED;
 }
 int32_t __cdecl Submit(uint32_t type,const uint8_t* bytes,uint32_t n) noexcept {
     return Post(type,bytes,n,false);
@@ -728,6 +733,11 @@ static void ChoiceOrder(uint64_t provider,const YR_SimNoticeV1& event) {
     if (!(Counters::Run(YR_CT_PANEL,owner,nullptr,nullptr,nullptr,0,nullptr,nullptr,-1,-1,&view)&YR_CT_HANDLED) ||
         !row.enabled || !selection.matches(row.id,row.level)) return;
     Counters::Run(YR_CT_PICK,owner,row.id,nullptr,nullptr,index);
+}
+int32_t PostStances(uint32_t type,const YR_StanceOrderV1* orders,int count) noexcept {
+    static_assert(sizeof(*orders)<=YR_MODULE_BYTES);
+    if (!orders || count<=0 || count>WireLimit) return YR_SIM_BAD_ARGUMENT;
+    return Post(type,nullptr,sizeof(*orders),false,orders,count);
 }
 bool Input(uint32_t key,uint32_t modifiers) noexcept {
     if (!N::OnSimulationThread() || !P::ready || !N::CommandsAllowed() || ReadOnlyScope::Active() || !Coordinated() ||

@@ -24,6 +24,8 @@
 #include "game/load_probe.h"
 #include "game/battle_assets.h"
 #include "game/extensions/sw_sidebar.h"
+#include "game/extensions/stance_api.h"
+#include "game/extensions/companion_ui.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
@@ -5678,6 +5680,30 @@ void Init_Commands(void)
 	fpsCommand = new YR::PerfHud::Command;
 	AllCommands.Add(fpsCommand);
 	GameExtensions::SWBar::RegisterCommands();
+	if (GameExtensions::Lookup<PhobosHudV1>("Phobos.HUD",1)) {
+		class StanceCommand final : public CommandClass {
+			bool aggressive;
+		public:
+			explicit StanceCommand(bool attack):aggressive(attack) {}
+			const char* Get_Unique_Name() const override { return aggressive ? "AggressiveStance":"CeaseFireStance"; }
+			const wchar_t* Get_Category() const override {
+				return AresCSF::CommandText("TXT_CONTROL",L"Control",L"\u63a7\u5236");
+			}
+			const wchar_t* Get_Display_Name() const override {
+				return aggressive ? AresCSF::CommandText("TXT_AGGRESSIVE_STANCE",L"Aggressive Stance",L"\u4fb5\u7565\u6a21\u5f0f")
+					: AresCSF::CommandText("TXT_CEASEFIRE_STANCE",L"Cease Fire Stance",L"\u505c\u706b\u6a21\u5f0f");
+			}
+			const wchar_t* Get_Description() const override {
+				return aggressive ? AresCSF::CommandText("TXT_AGGRESSIVE_STANCE_DESC",L"Automatically engage enemy buildings.",L"\u81ea\u52a8\u653b\u51fb\u654c\u65b9\u5efa\u7b51")
+					: AresCSF::CommandText("TXT_CEASEFIRE_STANCE_DESC",L"Stop engaging targets automatically.",L"\u505c\u6b62\u4e3b\u52a8\u653b\u51fb");
+			}
+			void Execute(int) const override {
+				GameExtensions::Modules::Input(aggressive ? YR_INPUT_AGGRESSIVE:YR_INPUT_CEASE_FIRE,0);
+			}
+		};
+		AllCommands.Add(new StanceCommand(true));
+		AllCommands.Add(new StanceCommand(false));
+	}
 	if (GameExtensions::Lookup<PhobosPlacingV1>(PH_PLACING_SERVICE,1)) {
 		class AutoPlaceCommand final : public CommandClass {
 			bool combat;

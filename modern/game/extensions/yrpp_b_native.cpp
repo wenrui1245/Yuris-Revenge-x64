@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <optional>
 #include "always.h"
 #include "directional_hit.h"
 #include "game/ecs/shape_view.h"

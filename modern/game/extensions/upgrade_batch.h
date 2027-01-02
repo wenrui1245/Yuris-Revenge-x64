@@ -21,14 +21,25 @@ struct BatchCall {
     int draws=0,limit=0;
     bool invalid=false;
     uint64_t* removable;
+    const double* exact{};
+    double (*sample)(){};
+    int next{};
     static int32_t __cdecl Chance(void* raw,int32_t i) {
         auto& c=*static_cast<BatchCall*>(raw);
         if (unsigned(i)>=unsigned(c.source.count)) { c.invalid=true; return 0; }
+        if (c.exact) {
+            if (c.limit==0 || i!=c.next++ || !c.sample) { c.invalid=true;return 0; }
+            const double chance=c.exact[i];
+            if (chance<=0.) return 0;
+            if (chance>=1.) return 10000;
+            ++c.draws;
+            return c.sample()<chance ? 10000 : 0;
+        }
         return c.weights[i];
     }
     static int32_t __cdecl Draw(void* raw) {
         auto& c=*static_cast<BatchCall*>(raw);
-        if (c.draws>=c.limit) { c.invalid=true; return 0; }
+        if (c.exact || c.draws>=c.limit) { c.invalid=true; return 0; }
         ++c.draws;
         return c.source.draw(c.source.context);
     }
@@ -45,7 +56,8 @@ struct BatchCall {
 // drawing or after a bad response. Scratch is bounded, without retry allocation.
 template<class StartOrder>
 bool RunBatch(Work& w,Batch& state,const YR_UpgradeBatchV1& api,const YR_UpgradeSelectionV1& source,
-              YR_UpgradeFactV1 facts,QuoteState& quote,const int32_t* weights,StartOrder start) {
+              YR_UpgradeFactV1 facts,QuoteState& quote,const int32_t* weights,StartOrder start,
+              const double* exact=nullptr,double (*sample)()=nullptr) {
     auto reject=[&]{ w.batch=-2; return true; };
     const int n=source.count;
     const bool sampled=w.batch>0;
@@ -57,7 +69,7 @@ bool RunBatch(Work& w,Batch& state,const YR_UpgradeBatchV1& api,const YR_Upgrade
     uint64_t staged[YR_UPGRADE_BATCH_LIMIT/64],allowed[YR_UPGRADE_BATCH_LIMIT/64];
     std::copy_n(state.pending.data(),words,staged);
     std::fill_n(allowed,words,0ull);
-    BatchCall call{source,facts,weights,0,sampled?0:n,false,allowed};
+    BatchCall call{source,facts,weights,0,sampled?0:n,false,allowed,exact,sample};
     const YR_UpgradeSelectionV1 input{n,source.explicit_list,source.initial_delay,0,w.cursor,0,&call,
         BatchCall::Chance,BatchCall::Draw,nullptr};
     int delay=-1,selected=-2;

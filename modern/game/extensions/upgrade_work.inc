@@ -6,12 +6,14 @@ namespace {
 struct Candidate {
     const BuildingTypeClass* type;
     int chance;
+    double exact=1.;
 };
 struct Spec {
     int x{},y{},delay{};
     bool manual{},explicitAI{},ignoreLevel{},hide{};
     std::string eva,chances;
     std::vector<int32_t> weights;
+    std::vector<double> exact;
     uint64_t binding{};
     std::vector<Candidate> buttons,autoList;
 };
@@ -25,7 +27,19 @@ const YR_UpgradeDecisionV1* Planner() {
     const auto* p=Policies::Tail<YR_UpgradeDecisionV1>(YR_UPGRADE_POLICY_SERVICE);
     return p && p->decode && p->select && p->page ? p : nullptr;
 }
+const YR_UpgradePrecisionV1* Precision() {
+    const auto* p=Policies::Tail<YR_UpgradePrecisionV1>(YR_UPGRADE_POLICY_SERVICE);
+    return p && p->decode_exact && p->bind_catalog ? p : nullptr;
+}
 void Decode(const char* ids,const char* chances,std::vector<Candidate>& result) {
+    if (const auto* p=Precision()) {
+        p->decode_exact(ids,chances,&result,[](void* ctx,const char* name,double value) {
+            const int id=BuildingTypeClass::From_Name(name);
+            if (unsigned(id)<unsigned(BuildingTypes.Count()) && BuildingTypes[id] && value>=0. && value<=1.)
+                static_cast<std::vector<Candidate>*>(ctx)->push_back({BuildingTypes[id],int(value*10000.+.5),value});
+        });
+        return;
+    }
     if (const auto* p=Planner()) p->decode(ids,chances,&result,[](void* ctx,const char* name,int32_t chance) {
         const int id=BuildingTypeClass::From_Name(name);
         if (unsigned(id)<unsigned(BuildingTypes.Count()) && BuildingTypes[id] && unsigned(chance)<=10000)
@@ -302,7 +316,8 @@ void Tick(BuildingClass& host)
             auto it=activeBatches.find(id);
             if (it==activeBatches.end() || it->second.owner!=host.House->Fetch_ID() ||
                 it->second.binding!=spec->binding) { Cancel(host,false); return; }
-            const bool handled=RunBatch(w,it->second,*api,choice,fact,check.quote,spec->weights.data(),start);
+            const bool handled=RunBatch(w,it->second,*api,choice,fact,check.quote,spec->weights.data(),start,
+                spec->exact.empty() ? nullptr : spec->exact.data(),+[](){return Random_Double(0.,1.);});
             if (w.batch<=0) activeBatches.erase(it);
             if (handled) return;
             w.batch=-1;

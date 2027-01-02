@@ -139,7 +139,9 @@ struct BoltSegment
 void EBolt::Draw_Bolt(Coord start, Coord end, int color)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	BoltSegment stack[12]; // Maximum accepted depth, independent of DLL input.
+	// The old plotIndex is the split stack index. Length halves per push:
+        // even INT_MAX reaches <=64 after at most 25 pushes.
+        BoltSegment stack[25];
 #else
 	BoltSegment stack[8];
 	const int SplitDepth=8;

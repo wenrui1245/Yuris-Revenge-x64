@@ -4,17 +4,19 @@ namespace {
 // critical payload permits another critical decision through read scope.
 // A linked stack avoids allocation; scanning this bounded call chain is
 // necessary to stop A->B->A while allowing A->B. Native damage still occurs.
-struct CriticalApplyScope {
-    inline static thread_local const CriticalApplyScope* current{};
-    const CriticalApplyScope* previous;
+template<class Tag> struct WarheadScope {
+    inline static thread_local const WarheadScope* current{};
+    const WarheadScope* previous;
     int warhead,depth;
-    explicit CriticalApplyScope(int id) : previous(current),warhead(id),depth(previous ? previous->depth+1 : 1) {current=this;}
-    ~CriticalApplyScope() {current=previous;}
+    explicit WarheadScope(int id) : previous(current),warhead(id),depth(previous ? previous->depth+1 : 1) {current=this;}
+    ~WarheadScope() {current=previous;}
     static bool Contains(int id) {
         for (auto* p=current;p;p=p->previous) if (p->warhead==id) return true;
         return false;
     }
 };
+using CriticalApplyScope=WarheadScope<struct CriticalApplyTag>;
+using WorldApplyScope=WarheadScope<struct WorldApplyTag>;
 struct CriticalReadScope {
     inline static thread_local const CriticalReadScope* current{};
     const CriticalReadScope* previous;
@@ -352,7 +354,7 @@ int32_t __cdecl Parent(int child,YR_BParentV1* out) noexcept {
     return 1;
 }
 int DetonateResolved(const YR_BPayloadV1*,TechnoClass*,AbstractClass*,const BulletTypeClass*,
-    const WarheadTypeClass*,WeaponTypeClass*) noexcept;
+    const WarheadTypeClass*,WeaponTypeClass*,bool=false) noexcept;
 int32_t __cdecl DetonateNow(uint64_t token,const YR_BPayloadV1* in,int32_t projectile,int32_t current) noexcept {
     if (!SimulationBridge::Authorized(token)) return YR_SIM_DENIED;
     if (!in || in->struct_size<sizeof(*in) || in->action!=YR_B_SPLASH ||
@@ -399,10 +401,13 @@ struct ShieldBurst {
 // Engine-owned, already resolved payloads use native Bullet_Explodes(true).
 // Keep the capability restrictions on untrusted public SDK calls below.
 int NativeBurst(const YR_BPayloadV1* in,TechnoClass* actor,AbstractClass* target,
-    const BulletTypeClass* type,const WarheadTypeClass* wh,WeaponTypeClass* weapon,bool bright) noexcept {
+    const BulletTypeClass* type,const WarheadTypeClass* wh,WeaponTypeClass* weapon,bool bright,bool worldChild=false) noexcept {
     if (!type || !wh) return YR_SIM_REJECTED;
     const ShieldBurst burst(wh,weapon,actor);
-    ReadOnlyScope guard;
+    // Only a committed native full-WH child of a world detonation may
+    // process its own target effects. Public commands stay read-guarded.
+    std::optional<ReadOnlyScope> guard;
+    if (!worldChild) guard.emplace();
     const Coord point(in->position.x,in->position.y,in->position.z);
     auto* shot=Create_Bullet(type,target,actor,in->damage,wh,100,bright);
     if (!shot) return YR_SIM_REJECTED;
@@ -419,10 +424,10 @@ int NativeBurst(const YR_BPayloadV1* in,TechnoClass* actor,AbstractClass* target
     return YR_SIM_SAMPLED;
 }
 int DetonateResolved(const YR_BPayloadV1* in,TechnoClass* actor,AbstractClass* target,
-    const BulletTypeClass* type,const WarheadTypeClass* wh,WeaponTypeClass* weapon) noexcept {
+    const BulletTypeClass* type,const WarheadTypeClass* wh,WeaponTypeClass* weapon,bool worldChild) noexcept {
     if (!type || !wh || type->Cluster!=1 || type->IsAirburst || type->Splits || type->ShrapnelWeapon)
         return YR_SIM_REJECTED;
-    return NativeBurst(in,actor,target,type,wh,weapon,wh->IsBright);
+    return NativeBurst(in,actor,target,type,wh,weapon,wh->IsBright,worldChild);
 }
 int32_t __cdecl FieldHit(uint64_t token,const YR_BFieldHitV1* in,int32_t* result) noexcept {
     if (!SimulationBridge::Authorized(token)) return YR_SIM_DENIED;
@@ -690,7 +695,9 @@ int ApplyPayload(const YR_BPayloadV1* in,int32_t* result,const YR_BEventV1* even
         }
         if (unsigned(index)>=unsigned(Warheads.Count()) ||
             unsigned(in->distance)>=unsigned(BulletTypes.Count())) return YR_SIM_BAD_ARGUMENT;
-        return DetonateResolved(in,a,t,BulletTypes[in->distance],Warheads[index],nullptr);
+        const bool worldChild=Warheads[index] && WorldApplyScope::current && event->kind==YR_B_AFTER_IMPACT &&
+            !ReadOnlyScope::Active() && !InCallback() && !WorldApplyScope::Contains(Warheads[index]->Fetch_ID());
+        return DetonateResolved(in,a,t,BulletTypes[in->distance],Warheads[index],nullptr,worldChild);
     }
     ReadOnlyScope guard;
     if (spawn) {
@@ -1075,7 +1082,9 @@ static bool CommitBatch(const YR_BEventV1& event,const YR_BReplyV1& choice,Blast
     std::unique_ptr<YR_BPayloadV1[]> extra;
     auto* pending=local;
     if (choice.count>YR_B_MAX_ACTIONS) {
-        if (pulse ? choice.count>YR_B_MAX_PULSE : (!volley || choice.count>YR_B_MAX_VOLLEY))
+        const bool trigger=event.stage==YR_B_TRIGGER_PLAN && choice.vz==YR_B_WIDE;
+        if (trigger ? choice.count>YR_B_TRIGGER_LIMIT :
+            pulse ? choice.count>YR_B_MAX_PULSE : (!volley || choice.count>YR_B_MAX_VOLLEY))
             return false;
         extra.reset(new(std::nothrow) YR_BPayloadV1[choice.count]);
         if (!extra) return false;
@@ -1130,7 +1139,11 @@ static bool CommitBatch(const YR_BEventV1& event,const YR_BReplyV1& choice,Blast
             if (!perTarget) (active ? blast->chanceArt : blast->critArt)=true;
             if (!active && !perTarget && blast->shot) {
                 auto& shot=*blast->shot;
-                if (shot.critCount+size>Directional::Shot::CritCapacity) return false;
+                try {
+                    const unsigned needed=shot.critCount+size;
+                    shot.critAnimations.resize(needed);
+                    shot.critGroups.resize(needed);
+                } catch (...) {return false;}
                 for (unsigned j=0;j<size;++j) {
                     shot.critAnimations[shot.critCount]=pending[first+j].index;
                     shot.critGroups[shot.critCount++]=band ? -pending[first+j].distance : pending[first+j].distance;
@@ -2234,7 +2247,11 @@ bool FieldEmit(const BulletClass& shot,YR_BPointV1 p,int radius,int level) noexc
 }
 static_assert(sizeof(YR_BWorldHitV1)<=sizeof(YR_BFlightV1));
 bool WorldHit(const BulletClass& origin,YR_BPointV1 point) noexcept {
-    if (!origin.Class || !origin.Warhead || ReadOnlyScope::Active() || !Enabled(YR_B_WORLD_HIT) ||
+    // Mix guards the individual WH, not every payload emitted by the shot.
+    // A committed native child enters through the scoped path in ApplyPayload.
+    if (!origin.Class || !origin.Warhead || WorldApplyScope::Contains(origin.Warhead->Fetch_ID()) ||
+        ReadOnlyScope::Active() ||
+        !Enabled(YR_B_WORLD_HIT) ||
         !YR::Common::OnSimulationThread() || YR::Common::Scenario().phase!=YR::Common::Phase::Running)
         return false;
     auto e=Native(YR_B_WORLD_HIT,0,origin.Firing_Owner(),origin.Firing_Unit(),origin.TarCom);
@@ -2278,7 +2295,7 @@ bool WorldHit(const BulletClass& origin,YR_BPointV1 point) noexcept {
     const auto speed=origin.Velocity;
     const auto firer=Live(&e.actor);
     const auto firingHouse=HouseKey(firer ? firer->House : nullptr);
-    ReadOnlyScope guard;
+    WorldApplyScope guard(wh->Fetch_ID());
     for (unsigned i=0;i<choice.count;++i) {
         const auto& row=rows[i];
         if (!row.ref.registration) continue;

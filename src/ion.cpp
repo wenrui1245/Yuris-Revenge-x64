@@ -1029,7 +1029,7 @@ void GameExtensions::Battle::MapLighting(const YR_BMapChangeV1& change)
 	auto& lighting=Scen->NormalLighting;
 	const bool overlay=HasSecondaryLighting();
 	auto apply=[](int& field,int next) {
-		if (next<0 || next>400 || next==field) return false;
+		if (next<0 || next>INT_MAX/10 || next==field) return false;
 		field=next;
 		return true;
 	};

@@ -65,9 +65,10 @@ namespace NetworkProtocol {
 // CC: shield clocks, per-target receipt effects and independent AE armor rolls.
 // CD: AI group scheduling and DestroyAnim placement.
 // CE: per-target impact orders, ammo and rally behavior.
-// CF: combine CE with ordered stance commands for carriers and occupants,
+// CF: nested world hits, long payloads and legacy combat limits.
+// D0: combine CF with ordered stance commands for carriers and occupants,
 // cargo retirement and the updated submarine engagement rules.
-inline constexpr std::int32_t Version = 0x640700CF;
+inline constexpr std::int32_t Version = 0x640700D0;
 
 inline constexpr bool Matches_Build(std::uint32_t build)
 {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "yrpp_b.h"
+#include <memory>
 #include "selection_art.h"
 #include "yrpp_b_commands.h"
 #include "yrpp_a_guard.h"
@@ -416,7 +417,8 @@ YR_BReplyV1 Dispatch(const YR_BEventV1& input,int32_t low,int32_t high,double (*
                     if ((rc!=YR_B_SET && rc!=YR_B_STOP) || reply.struct_size<sizeof(reply)) break;
                 }
                 const auto* p=reply.map_change;
-                auto valid=[](int v) { return v>=-1 && v<=400; };
+                const auto limit=reply.vz==YR_B_WIDE ? INT_MAX/10 : 400;
+                auto valid=[limit](int v) { return v>=-1 && v<=limit; };
                 if (reply.value!=1 || !p || p->struct_size<sizeof(*p) || p->ore< -1 ||
                     p->crate< -1 || p->crate>=input.data.map_impact.crate_count ||
                     !valid(p->ambient) || !valid(p->red) || !valid(p->green) || !valid(p->blue)) {
@@ -531,10 +533,14 @@ YR_BReplyV1 Dispatch(const YR_BEventV1& input,int32_t low,int32_t high,double (*
                     reply.vy<0 || reply.vy>4001 || !std::isfinite(reply.vz) ||
                     reply.vz<0 || reply.vz>65536 || reply.count>65536) continue;
             } else if (input.stage==YR_B_SUCCESSORS || input.stage==YR_B_SW_PLAN) {
-                if (!reply.count || reply.count>32) continue;
+                if (!reply.count || reply.count>(reply.vz==YR_B_WIDE ? YR_B_LIST_LIMIT : 32)) continue;
                 if (sample && rc==YR_B_STOP && reply.value==YR_B_REQUEST_ROLLS && !reply.successors) {
                     const auto n=reply.count;
-                    double rolls[32];
+                    double local[32];
+                    std::unique_ptr<double[]> storage;
+                    if (n>32) storage.reset(new(std::nothrow) double[n]);
+                    auto* rolls=n>32 ? storage.get() : local;
+                    if (!rolls) break;
                     // One draw per requested roll, never one per weight.
                     for (unsigned j=0;j<n;++j) rolls[j]=sample();
                     event.current=YR_B_ROLLS_READY;
@@ -612,11 +618,14 @@ YR_BReplyV1 Dispatch(const YR_BEventV1& input,int32_t low,int32_t high,double (*
                     reply.dx< -1 || reply.dx>1000000) continue;
                 reply.count=1;
             } else if (input.stage==YR_B_WEAPON_TIME) {
-                if (reply.value!=1 || reply.dx<0 || reply.dx>reply.dy || reply.dy>1000000 ||
+                const bool wide=input.kind==YR_B_JITTER && reply.vz==YR_B_WIDE;
+                if (reply.value!=1 || reply.dx>reply.dy || int64_t(reply.dy)-reply.dx>=INT_MAX ||
+                    (!wide && (reply.dx<0 || reply.dy>1000000)) ||
                     (input.kind==YR_B_BURST_WAIT && reply.dx!=reply.dy)) continue;
                 reply.count=1;
             } else if (input.stage==YR_B_ROCK) {
-                if (reply.value!=1 || !(reply.vx>=0. && reply.vx<=4.)) continue;
+                const double limit=reply.vz==YR_B_WIDE ? double(INT_MAX)*1.e6 : 4.;
+                if (reply.value!=1 || !(reply.vx>=0. && reply.vx<=limit)) continue;
                 reply.count=1;
             } else if (input.stage==YR_B_TOOLTIP) {
                 if (reply.value!=1 || !ValidTip(reply.tip_text,reply.count)) continue;
@@ -632,7 +641,7 @@ YR_BReplyV1 Dispatch(const YR_BEventV1& input,int32_t low,int32_t high,double (*
                 if (unsigned(reply.value)>1 || reply.count>6 || reply.dx< -4096 || reply.dx>4096 ||
                     reply.dy< -4096 || reply.dy>4096 || (reply.count && input.actor.kind!=YR_TECHNO_BUILDING)) continue;
             } else if (input.stage==YR_B_BOLT_STYLE) {
-                if (unsigned(reply.value)>12 || reply.count>7 || unsigned(reply.dy)>2) continue;
+                if ((reply.value<0 || (reply.value>12 && reply.vz!=YR_B_WIDE)) || reply.count>7 || unsigned(reply.dy)>2) continue;
             } else if (input.stage==YR_B_RANK_EFFECT) {
                 if (reply.count ? (!reply.animations || reply.count>4096) : reply.value<0) continue;
             } else if (input.stage==YR_B_COLORIZE) {
@@ -703,7 +712,10 @@ YR_BReplyV1 Dispatch(const YR_BEventV1& input,int32_t low,int32_t high,double (*
                 // list validation pass. Zero means all or legacy selection.
                 reply.dy=seat+1;
             } else if (input.stage==YR_B_TRIGGER_PLAN) {
-                if (!reply.count || reply.count>YR_B_MAX_ACTIONS) continue;
+                auto validCount=[](const YR_BReplyV1& r) {
+                    return r.count && r.count<=(r.vz==YR_B_WIDE && r.actions ? YR_B_TRIGGER_LIMIT : YR_B_MAX_ACTIONS);
+                };
+                if (!validCount(reply)) continue;
                 if (rc==YR_B_STOP && reply.value==YR_B_REQUEST_ROLLS && !reply.actions) {
                     if (!sample) break;
                     const unsigned shared=input.kind==YR_B_BEFORE_HIT || input.kind==YR_B_HIT_ORDERS ? unsigned(reply.dx) : 0;
@@ -732,7 +744,7 @@ YR_BReplyV1 Dispatch(const YR_BEventV1& input,int32_t low,int32_t high,double (*
                     try { rc=listener.function(listener.context,&event,&reply); }
                     catch (...) { break; }
                     if ((rc!=YR_B_SET && rc!=YR_B_STOP) || reply.struct_size<sizeof(reply) ||
-                        !reply.count || reply.count>YR_B_MAX_ACTIONS || !reply.actions) break;
+                        !validCount(reply) || !reply.actions) break;
                 }
                 if (!reply.actions) continue;
                 if (blast && (input.data.trigger_plan.flags&YR_B_CRIT_BEGIN)) {

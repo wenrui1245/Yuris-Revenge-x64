@@ -583,6 +583,12 @@ typedef struct YR_ProjectileActionsV1 {
     int32_t (__cdecl *bind_trajectory)(int32_t type,uint32_t flags,int32_t distance);
     int32_t (__cdecl *shot_metrics)(int32_t id,int32_t base,int32_t* distance,int32_t* level_match);
 } YR_ProjectileActionsV1;
+// Optional tail. Sample increasing clone ratios in hundredths, then clamp HP.
+// The original initial_health retains its [0,1] validation.
+typedef struct YR_CloneActionsV1 {
+    YR_ProjectileActionsV1 base;
+    int32_t (__cdecl *clone_range)(int32_t initial,double low,double high);
+} YR_CloneActionsV1;
 
 // Optional DLL-published local input policy. No simulation authority.
 // Return exactly 1 to prefer the native Enter action of eligible members

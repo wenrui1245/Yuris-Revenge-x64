@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "directional_armor.h"
+#include <vector>
 #include "service_lookup.h"
 #include "rules_session.h"
 class WeaponTypeClass;
@@ -34,11 +35,8 @@ struct Shot {
     double firepower=-1.; // shot-time multiplier; negative means no projectile snapshot
     // Synchronous deferred critical impact art. Native slots only, never a
     // provider pointer. This Shot is stack state, not saved object layout.
-    static constexpr unsigned CritCapacity=32;
     mutable unsigned critCount{};
-    // Entries below critCount are initialized on commit; untouched shots do
-    // not clear a 256-byte buffer. Neither buffer enters save data or CRC.
-    mutable int critAnimations[CritCapacity],critGroups[CritCapacity];
+    mutable std::vector<int> critAnimations,critGroups;
     ImpactArt art{};
 };
 int Bearing(double dx,double dy,bool inviso=false);

@@ -385,6 +385,7 @@ int SquadKey(const TechnoTypeClass& type)
 struct Gift : Plan {
 	YR_UnitGiftV1 rules;
     const YR_UnitGiftOrderV1* order{};
+    const int64_t* ends{};
 	const YR_UnitGiftEffectsV1* effects{};
 	std::set<std::string,NameLess> marks;
 };
@@ -1004,14 +1005,22 @@ bool GiftTick(TechnoClass& actor,bool dying=false)
 		unsigned slot=i;
 		double ticket=-1.;
 		if (cfg.draws) {
-			ticket=Random_Double(0.,1.);
-			slot=unsigned(std::upper_bound(cfg.cumulative,cfg.cumulative+data.count-1,ticket)-cfg.cumulative);
+			if (gift.ends) {
+                const auto total=gift.ends[data.count-1];
+                const auto draw=total<=INT_MAX ? int64_t(Random_Pick(0,int(total)-1))
+                    : int64_t(Random_Double(0.,1.)*total);
+                slot=unsigned(std::upper_bound(gift.ends,gift.ends+data.count-1,draw)-gift.ends);
+                ticket=double(draw)/double(total);
+            } else {
+                ticket=Random_Double(0.,1.);
+                slot=unsigned(std::upper_bound(cfg.cumulative,cfg.cumulative+data.count-1,ticket)-cfg.cumulative);
+            }
 		}
 		const int selected=B3::Choice(YR_DECIDE_DRAW,type->Name(),actor.Fetch_ID(),Frame,
 			int(slot),-1,int(data.count)-1,int(i),int(data.count),int(slot),level+1,ticket);
 		if (selected<0) continue;
 		slot=unsigned(selected);
-		if (cfg.chance[slot]<=0. || (cfg.chance[slot]<1. && Random_Double(0.,1.)>=cfg.chance[slot])) continue;
+		if (cfg.chance[slot]<=0. || (cfg.chance[slot]<1. && Random_Double(0.,1.)>cfg.chance[slot])) continue;
 		TechnoClass* child{};
 		const bool ok=Place(actor,gift,slot,&cfg,&child,gift.order ? gift.order->mission : nullptr);
 		if (!box.Matches(&actor)) return true;
@@ -1040,7 +1049,7 @@ bool GiftTick(TechnoClass& actor,bool dying=false)
 			if (!alive()) { produced=true; continue; }
 			for (unsigned j=0;j<effects->add_count;++j) {
 				const auto chance=effects->chance[j];
-				if (chance<=0. || (chance<1. && Random_Double(0.,1.)>=chance)) continue;
+				if (chance<=0. || (chance<1. && Random_Double(0.,1.)>chance)) continue;
 				if (!UnifiedEffect(effects->add[j])) ApplyObservation(*child,effects->add[j]);
 				if (!box.Matches(&actor)) return true;
 				if (!alive()) break;
@@ -1893,7 +1902,9 @@ static void BindTypePlans(const TechnoTypeClass& type,const YR_SidebarConfigV2& 
 	Deck::Bind(type,config);
 	if (api->gift) {
 		for (int level=0;level<2;++level) {
-			const auto* order=reinterpret_cast<const YR_UnitGiftOrderV1*>(
+			const auto* tickets=reinterpret_cast<const YR_UnitGiftTicketsV1*>(
+                api->gift(type.Name(),level,sizeof(YR_UnitGiftTicketsV1)));
+            const auto* order=tickets ? &tickets->order : reinterpret_cast<const YR_UnitGiftOrderV1*>(
                 api->gift(type.Name(),level,sizeof(YR_UnitGiftOrderV1)));
             if (order && (order->random>1 || !memchr(order->mission,0,sizeof(order->mission)))) continue;
             const auto* gate=order ? &order->gate : reinterpret_cast<const YR_UnitGiftGateV1*>(
@@ -1915,7 +1926,11 @@ static void BindTypePlans(const TechnoTypeClass& type,const YR_SidebarConfigV2& 
 						!(extra->chance[j]>=0. && extra->chance[j]<=1.)) valid=false;
 			}
 			for (unsigned j=0;j<cfg->plan.count;++j) {
-				const auto probability=cfg->chance[j],weight=cfg->cumulative[j];
+				if (tickets && tickets->ends[cfg->plan.count-1]) {
+                    const auto prior=j ? tickets->ends[j-1] : 0;
+                    if (tickets->ends[j]<=prior || tickets->ends[j]>prior+INT_MAX) {valid=false;break;}
+                }
+                const auto probability=cfg->chance[j],weight=cfg->cumulative[j];
 				if (!(probability>=0. && probability<=1.) || !(weight>=0. && weight<=1.) ||
 					(j && weight<cfg->cumulative[j-1])) {valid=false;break;}
 			}
@@ -1930,6 +1945,7 @@ static void BindTypePlans(const TechnoTypeClass& type,const YR_SidebarConfigV2& 
 			if (cfg->plan.flags&YR_GIFT_MARKED)
 				for (unsigned j=0;j<gate->mark_count;++j) gift.marks.emplace(gate->marks[j]);
 			gift.order=order;
+            gift.ends=tickets && tickets->ends[cfg->plan.count-1] ? tickets->ends : nullptr;
 			gift.effects=extra;
 			gift.rules=*cfg;
 			gift.data=cfg->plan;

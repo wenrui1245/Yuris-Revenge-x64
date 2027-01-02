@@ -2368,6 +2368,18 @@ typedef struct YR_BExtraPlanV1 {
     const double* roll_chances; // rolls 0..32; empty means one weighted roll
     int32_t projectile; // host dummy projectile for full detonations
 } YR_BExtraPlanV1;
+// Optional array of weight_rows totals (including weights beyond the list).
+// Those outcomes consume any chance draw but never detonate a valid row.
+typedef struct YR_BExtraTotalsV1 {
+    YR_BExtraPlanV1 base;
+    const float* totals;
+} YR_BExtraTotalsV1;
+// Optional wide reply. On SW_PLAN/SUCCESSORS, TRIGGER_PLAN, EXTRA_WARHEADS,
+// MAP_IMPACT, ROCK, BOLT_STYLE and JITTER only, vz=YR_B_WIDE opts into
+// expanded ranges. No layout changes. Other replies retain old validation.
+// Trigger sample requests still use at most 32 rolls (the shared bit mask).
+#define YR_B_WIDE ((double)0x57494445)
+enum { YR_B_LIST_LIMIT=4096, YR_B_TRIGGER_LIMIT=2*YR_B_LIST_LIMIT+32 };
 typedef struct YR_BReplyV1 {
     uint32_t struct_size;
     int32_t value;

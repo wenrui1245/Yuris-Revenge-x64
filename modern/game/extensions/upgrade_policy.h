@@ -96,4 +96,12 @@ typedef struct YR_UpgradeBatchV1 {
     int32_t (__cdecl *select_v3)(const YR_UpgradeSelectionV1* input,YR_UpgradeFactV1 facts,
         uint64_t* pending,uint32_t words,int32_t sampled,int32_t* next_delay);
 } YR_UpgradeBatchV1;
+// Optional same-lifetime tail. decode_exact preserves authored alignment;
+// bind_catalog resolves default candidates with the same duplicate handling.
+// Host samples at the first select_v3 chance query and returns 0 or 10000.
+typedef struct YR_UpgradePrecisionV1 {
+    YR_UpgradeBatchV1 base;
+    void (__cdecl *decode_exact)(const char*,const char*,void*,void (__cdecl *)(void*,const char*,double));
+    int32_t (__cdecl *bind_catalog)(const char*,const char*,const YR_UpgradeCandidateV1*,uint32_t,double*);
+} YR_UpgradePrecisionV1;
 #pragma pack(pop)

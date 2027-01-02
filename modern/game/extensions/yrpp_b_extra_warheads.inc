@@ -7,15 +7,42 @@ bool RunExtraWarheads(const YR_BEventV1& impact,double (*draw)()) noexcept {
     const auto reply=Decide(event);
     if (reply.value!=1 || !reply.extra_warheads) return false;
     const auto plan=*reply.extra_warheads;
-    if (plan.struct_size<sizeof(plan) || !plan.rows || plan.rows>YR_B_MAX_ACTIONS ||
-        plan.weight_rows>YR_B_MAX_ACTIONS || plan.rolls>YR_B_MAX_ACTIONS || !plan.entries ||
+    const unsigned limit=reply.vz==YR_B_WIDE ? YR_B_LIST_LIMIT : YR_B_MAX_ACTIONS;
+    if (plan.struct_size<sizeof(plan) || !plan.rows || plan.rows>limit ||
+        plan.weight_rows>limit || plan.rolls>limit || !plan.entries ||
         (plan.weight_rows && !plan.weights) || (plan.rolls && !plan.roll_chances)) return false;
-    YR_BExtraRowV1 rows[YR_B_MAX_ACTIONS];
-    uint32_t weights[YR_B_MAX_ACTIONS*YR_B_MAX_ACTIONS];
-    double chances[YR_B_MAX_ACTIONS];
+    // The flat matrix is borrowed. Copy only its used prefix before re-entry.
+    YR_BExtraRowV1 localRows[YR_B_MAX_ACTIONS];
+    uint32_t localWeights[YR_B_MAX_ACTIONS*YR_B_MAX_ACTIONS];
+    double localChances[YR_B_MAX_ACTIONS];
+    std::unique_ptr<YR_BExtraRowV1[]> bigRows;
+    std::unique_ptr<uint32_t[]> bigWeights;
+    std::unique_ptr<double[]> bigChances;
+    auto* rows=localRows;
+    auto* weights=localWeights;
+    auto* chances=localChances;
+    const unsigned cells=plan.rows*plan.weight_rows;
+    if (plan.rows>std::size(localRows)) {bigRows.reset(new(std::nothrow) YR_BExtraRowV1[plan.rows]);rows=bigRows.get();}
+    if (cells>std::size(localWeights)) {bigWeights.reset(new(std::nothrow) uint32_t[cells]);weights=bigWeights.get();}
+    if (plan.rolls>std::size(localChances)) {bigChances.reset(new(std::nothrow) double[plan.rolls]);chances=bigChances.get();}
+    if (!rows || !weights || !chances) return false;
     std::copy_n(plan.entries,plan.rows,rows);
     if (plan.weight_rows) std::copy_n(plan.weights,plan.weight_rows*plan.rows,weights);
     if (plan.rolls) std::copy_n(plan.roll_chances,plan.rolls,chances);
+    float localTotals[YR_B_MAX_ACTIONS];
+    auto* totals=localTotals;
+    std::unique_ptr<float[]> bigTotals;
+    const bool extended=reply.vz==YR_B_WIDE && plan.struct_size>=sizeof(YR_BExtraTotalsV1);
+    if (extended && plan.weight_rows) {
+        const auto* src=reinterpret_cast<const YR_BExtraTotalsV1*>(reply.extra_warheads)->totals;
+        if (!src) return false;
+        if (plan.weight_rows>std::size(localTotals)) {
+            bigTotals.reset(new(std::nothrow) float[plan.weight_rows]);
+            if (!bigTotals) return false;
+            totals=bigTotals.get();
+        }
+        std::copy_n(src,plan.weight_rows,totals);
+    }
     bool random=plan.weight_rows!=0;
     for (unsigned i=0;i<plan.rows;++i) {
         if (rows[i].warhead<0 || rows[i].damage==INT_MIN || unsigned(rows[i].full)>1 ||
@@ -51,12 +78,16 @@ bool RunExtraWarheads(const YR_BEventV1& impact,double (*draw)()) noexcept {
             const auto* weight=weights+(std::min)(i,plan.weight_rows-1)*plan.rows;
             // Match the reference's float cumulative fractions and strict <.
             float sum=0,cumulative=0;
-            for (unsigned j=0;j<plan.rows;++j) sum+=float(weight[j]);
+            if (extended) sum=totals[(std::min)(i,plan.weight_rows-1)];
+            else for (unsigned j=0;j<plan.rows;++j) sum+=float(weight[j]);
             unsigned chosen=plan.rows;
             if (sum>0) for (unsigned j=0;j<plan.rows;++j) {
                 cumulative+=float(weight[j]);if (dice<double(cumulative/sum)) {chosen=j;break;}
             }
-            if (chosen==plan.rows) continue;
+            if (chosen==plan.rows) {
+                if (extended && rows[0].chance>=0.) (void)draw();
+                continue;
+            }
             if (rows[chosen].chance>=0 && draw()>rows[chosen].chance) continue;
             fire(chosen);
         }

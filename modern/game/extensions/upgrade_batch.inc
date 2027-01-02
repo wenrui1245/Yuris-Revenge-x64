@@ -20,6 +20,13 @@ void BindBatch(Type host,Spec& spec) {
         std::vector<int32_t> weights(items.size(),-1);
         if (api->bind(host->Name(),spec.explicitAI,spec.chances.c_str(),items.data(),
             uint32_t(items.size()),weights.data())!=1) return;
+        std::vector<double> exact;
+        if (const auto* p=Precision()) {
+            exact.resize(items.size());
+            if (spec.explicitAI) {
+                for (size_t i=0;i<items.size();++i) exact[i]=list[i].exact;
+            } else if (p->bind_catalog(host->Name(),spec.chances.c_str(),items.data(),uint32_t(items.size()),exact.data())!=1) return;
+        }
         uint64_t hash=14695981039346656037ull;
         auto add=[&](uint32_t v){hash=(hash^v)*1099511628211ull;};
         auto name=[&](const char* s){while (*s) add(static_cast<unsigned char>(*s++)); add(0);};
@@ -30,9 +37,18 @@ void BindBatch(Type host,Spec& spec) {
             if (unsigned(weights[i])>10000) return;
             name(items[i].type);
             add(weights[i]);
+            if (!exact.empty()) {
+                const double chance=exact[i];
+                if (!(chance>=0. && chance<=1.)) return;
+                if (chance!=weights[i]/10000.) {
+                    uint64_t bits{};std::memcpy(&bits,&chance,sizeof(bits));
+                    add(uint32_t(bits));add(uint32_t(bits>>32));
+                }
+            }
         }
         spec.binding=hash;
         spec.weights=std::move(weights);
+        spec.exact=std::move(exact);
     } catch (...) { /* An unbound plan remains on the old prefix. */ }
 }
 bool MatchesBatch(const BuildingClass& host,const Batch& state) {

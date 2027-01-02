@@ -292,9 +292,12 @@ bool SuperPlan(const SuperClass& sw,int x,int y,bool direct,bool after,bool deto
     e.data.super_state=State(sw);
     const auto answer=ChooseSuccessors(e,[] { return Random_Double(0.,1.); });
     if (!answer.count) return false;
-    // Copy only this provider's bounded reply before a grant can issue
-    // DELIVERED or another receipt. No world scan, allocation or child fire.
-    YR_BSuccessorV1 rows[32];
+    // A receipt may invalidate the DLL's borrowed list. Copy only this plan.
+    YR_BSuccessorV1 local[32];
+    std::unique_ptr<YR_BSuccessorV1[]> storage;
+    if (answer.count>32) storage.reset(new(std::nothrow) YR_BSuccessorV1[answer.count]);
+    auto* rows=answer.count>32 ? storage.get() : local;
+    if (!rows) return false;
     std::memcpy(rows,answer.successors,sizeof(*rows)*answer.count);
     bool applied=false;
     for (unsigned i=0;i<answer.count;++i) {
@@ -321,7 +324,12 @@ void Successors(const SuperClass& sw,int x,int y,bool direct) noexcept {
     e.data.super_state=State(sw);
     const auto answer=ChooseSuccessors(e,[] { return Random_Double(0.,1.); });
     if (!answer.count) return;
-    YR_BSuccessorV1 batch[32];
+    YR_BSuccessorV1 local[32];
+    std::unique_ptr<YR_BSuccessorV1[]> storage;
+    if (answer.count>32) storage.reset(new(std::nothrow) YR_BSuccessorV1[answer.count]);
+    auto* batch=answer.count>32 ? storage.get() : local;
+    if (!batch) return;
+    if (chain.depth==0 && answer.count>64) chain.remaining=answer.count;
     std::memcpy(batch,answer.successors,sizeof(*batch)*answer.count);
     chain.parents[chain.depth++]=e.type_index;
     // Visit exactly the ordered actions, never the global SW list.

@@ -69,6 +69,12 @@ typedef struct YR_UnitGiftOrderV1 {
     uint32_t random;
     char mission[64];
 } YR_UnitGiftOrderV1;
+// Optional view, same lifetime as the order. Zero total selects legacy CDF.
+// Integer weights use the cumulative exclusive upper ends in authored order.
+typedef struct YR_UnitGiftTicketsV1 {
+    YR_UnitGiftOrderV1 order;
+    int64_t ends[64];
+} YR_UnitGiftTicketsV1;
 enum {
     YR_GARRISON_ALLIES = 1, YR_GARRISON_CONTEST = 2, YR_GARRISON_ATTACK_FIRST = 4,
     YR_CONTROL_BOARD = 8, YR_CONTROL_SEND = 16, YR_CONTROL_RECEIVE = 32, YR_CONTROL_ALL = 64,

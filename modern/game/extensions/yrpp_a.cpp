@@ -967,13 +967,17 @@ int32_t __cdecl BindPorts(const YR_FiringPortV1* data,uint32_t count,uint32_t fl
     return 1;
 } catch (...) { return 0; }
 
-int32_t __cdecl BindInitialHealth(int32_t initial,double low,double high) noexcept try {
+int32_t __cdecl BindInitialHealth(int32_t initial,double low,double high) noexcept {
+    if ((low!=-1. || high!=-1.) && (low<0 || high>1)) return 0;
+    return BindCloneRange(initial,low,high);
+}
+int32_t __cdecl BindCloneRange(int32_t initial,double low,double high) noexcept try {
     // Validate the bit patterns even in a fast-math host build.
     auto finite=[](double n) { return ((std::bit_cast<uint64_t>(n)>>52)&2047)!=2047; };
     if (!N::OnSimulationThread() || !P::binding || bindingType<0 || initial<0 ||
         !finite(low) || !finite(high)) return 0;
     const bool clones=low!=-1.0 || high!=-1.0;
-    if (clones && (bindingType%4!=YR_TECHNO_BUILDING || low<0 || high<low || high>1)) return 0;
+    if (clones && (bindingType%4!=YR_TECHNO_BUILDING || high<low || low*100.<INT_MIN || high*100.>INT_MAX || (high-low)*100.>=INT_MAX)) return 0;
     if (!initial && !clones) healthPlans.erase(bindingType);
     else healthPlans.insert_or_assign(bindingType,HealthPlan{initial,low,high});
     if (P::ready) {
@@ -996,7 +1000,7 @@ int InitialStrength(const TechnoTypeClass& type) noexcept {
 void CloneStrength(const TechnoTypeClass& source,TechnoClass& copy) noexcept {
     if (copy.Fetch_RTTI()!=RTTI_INFANTRY) return;
     const auto* plan=HealthFor(source);
-    if (!plan || plan->low<0) return;
+    if (!plan || (plan->low==-1. && plan->high==-1.)) return;
     const auto* type=copy.Techno_Type_Class();
     if (!type || type->MaxStrength<=0) return;
     double ratio=plan->low;
@@ -1004,8 +1008,8 @@ void CloneStrength(const TechnoTypeClass& source,TechnoClass& copy) noexcept {
         if (!Scen) return;
         ratio=Scen->RandomNumber(int(ratio*100),int(plan->high*100))/100.0;
     }
-    const int hp=int(type->MaxStrength*ratio);
-    copy.EstimatedHealth=copy.Strength=hp>0 ? hp : 1;
+    // Building/Hooks.cpp: the cap applies after the synchronized draw.
+    copy.EstimatedHealth=copy.Strength=int(std::clamp(type->MaxStrength*ratio,1.,double(type->MaxStrength)));
 }
 
 int32_t __cdecl BindTransitions(uint32_t mask,YR_TransitionQueryV1 query,void* user) noexcept try {

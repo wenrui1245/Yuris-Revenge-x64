@@ -116,6 +116,7 @@ inline bool omniActive{};
 int32_t __cdecl BindOmniAim(int32_t,uint32_t) noexcept;
 unsigned OmniAim(const TechnoTypeClass&,const WeaponTypeClass&) noexcept;
 int32_t __cdecl BindInitialHealth(int32_t,double,double) noexcept;
+int32_t __cdecl BindCloneRange(int32_t,double,double) noexcept;
 int InitialStrength(const TechnoTypeClass&) noexcept;
 void CloneStrength(const TechnoTypeClass&,TechnoClass&) noexcept;
 inline bool transitionsActive{};

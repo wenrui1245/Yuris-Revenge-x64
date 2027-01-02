@@ -16,6 +16,10 @@ class LayerMask {
 public:
     static constexpr int Bits = 64, Capacity = 65536;
     void Clear(int count) noexcept { std::memset(words, 0, ((count + Bits - 1) / Bits) * sizeof(Word)); }
+    void CopyPrefix(const LayerMask& from, int count) noexcept
+    {
+        std::memcpy(words, from.words, ((count + Bits - 1) / Bits) * sizeof(Word));
+    }
     void Exclude(int i) noexcept { words[i / Bits] |= Bit(i); }
     void Include(int i) noexcept { words[i / Bits] &= ~Bit(i); }
     // Exclude a consumed interval without visiting the layer's objects.

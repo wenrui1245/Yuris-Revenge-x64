@@ -26,6 +26,9 @@ class GroundRedraw {
 
 public:
     bool Active() const { return !clips.empty(); }
+    bool MultipleClips() const noexcept { return clips.size() > 1; }
+    // Valid for this batch only, after Add and before Replay.
+    const Box& Extent() const noexcept { return extent; }
 
     // Every clip is significant: merging or sorting them changes blending.
     void Add(const Box& box)

@@ -19,6 +19,7 @@ inline void FogRecordsChanged() noexcept { ++fogOrder; }
 // The actual clip, CanDraw, cell fog and art are still evaluated live.
 class FrozenFogView {
     static constexpr int Margin = 128;
+    static constexpr int DamageMargin = 32;
     struct Area {
         std::int64_t left, top, right, bottom;
         bool Covers(Area other) const noexcept
@@ -26,12 +27,16 @@ class FrozenFogView {
             return left <= other.left && top <= other.top &&
                 right >= other.right && bottom >= other.bottom;
         }
+        bool Misses(Area other) const noexcept
+        {
+            return other.left > right || other.top > bottom || other.right < left || other.bottom < top;
+        }
     };
-    LayerMask outside;
-    Area area{};
+    LayerMask outside, outsideDamage;
+    Area area{}, damage{};
     std::uint64_t world{}, order{};
     int size{};
-    bool busy{};
+    bool busy{}, damageValid{};
 
 public:
     class Pass {
@@ -39,7 +44,7 @@ public:
         FrozenFogView* owner{};
         const std::uint64_t start = fogOrder;
         const int total, limit;
-        bool reuse{};
+        bool reuse{}, useDamage{}, buildDamage{};
 
     public:
         Pass(FrozenFogView* view, int count, int x, int y, int width, int height) noexcept
@@ -56,6 +61,7 @@ public:
                 return;
             }
             view->size = 0;
+            view->damageValid = false;
             view->world = world;
             view->order = start;
             view->area = {window.left - Margin, window.top - Margin, window.right + Margin, window.bottom + Margin};
@@ -66,25 +72,49 @@ public:
         ~Pass() { if (owner) owner->busy = false; }
         bool Current() const noexcept { return walk.valid && start == fogOrder; }
         bool Reusing() const noexcept { return reuse; }
+        bool ReusingDamage() const noexcept { return useDamage; }
+
+        // Called once, before the first Next. The hull is computed by the
+        // existing clip collector. It never changes the clips or paint order.
+        void LimitToDamage(std::int64_t x, std::int64_t y, int width, int height) noexcept
+        {
+            if (!owner || width <= 0 || height <= 0) return;
+            const Area requested{x, y, x + width, y + height};
+            if (!owner->area.Covers(requested)) return;
+            if (reuse && owner->damageValid && owner->damage.Covers(requested)) {
+                useDamage = true;
+                return;
+            }
+            owner->damageValid = false;
+            owner->damage = {x - DamageMargin, y - DamageMargin,
+                requested.right + DamageMargin, requested.bottom + DamageMargin};
+            // Warm passes will never observe slots outside the broad view.
+            // Inherit just its initialized words, not the invalid tail.
+            owner->outsideDamage.CopyPrefix(owner->outside, limit);
+            buildDamage = true;
+        }
 
         int Next(int first) const noexcept
         {
             if (!Current()) return total;
             // The uncached tail, if any, follows the original ordered walk.
+            if (useDamage) return owner->outsideDamage.Next(first, limit);
             return reuse ? owner->outside.Next(first, limit) : first;
         }
 
         void Observe(int slot, int x, int y, int width, int height) noexcept
         {
-            if (!owner || reuse || unsigned(slot) >= unsigned(limit) || width <= 0 || height <= 0) return;
-            const auto& area = owner->area;
-            if (x > area.right || y > area.bottom || std::int64_t(x) + width < area.left ||
-                std::int64_t(y) + height < area.top) owner->outside.Exclude(slot);
+            if (!owner || (reuse && !buildDamage) || unsigned(slot) >= unsigned(limit) || width <= 0 || height <= 0) return;
+            const Area bounds{x, y, std::int64_t(x) + width, std::int64_t(y) + height};
+            if (!reuse && owner->area.Misses(bounds)) owner->outside.Exclude(slot);
+            if (buildDamage && owner->damage.Misses(bounds)) owner->outsideDamage.Exclude(slot);
         }
 
         void Complete() noexcept
         {
-            if (owner && !reuse && Current() && owner->world == WorldLifetime()) owner->size = total;
+            if (!owner || !Current() || owner->world != WorldLifetime()) return;
+            if (!reuse) owner->size = total;
+            if (buildDamage) owner->damageValid = true;
         }
     };
 };

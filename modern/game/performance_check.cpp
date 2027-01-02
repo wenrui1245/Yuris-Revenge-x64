@@ -257,6 +257,14 @@ static int LocalCapture() {
             RecordCall(DrawOther, 7, Now());
             Add(IndexedDepthQueued, 5);
             Add(RasterRowBytes, 3900224);
+            Add(FogVisited, 8);
+            Add(FogPaints, 3);
+            Add(FogDamageHits);
+            Add(FogRepeatPaints, 2);
+            RecordFogPhase(FogPaletteUs, Now() - hz.QuadPart / 500);
+            RecordFogPhase(FogArtUs, Now() - hz.QuadPart / 1000);
+            RecordFogPaint(Now() - hz.QuadPart / 300, 6, 42);
+            RecordFogPaint(Now(), 1, -1);
             Record(RasterUploadRows, Now() - hz.QuadPart / 1000);
             { ReplayScope body(BuildingReplay); Record(ReplaySelected, Now() - hz.QuadPart / 500); }
             { ReplayScope other(OtherReplay); Record(ReplaySelected, Now() - hz.QuadPart / 1000); }
@@ -322,7 +330,11 @@ static int LocalCapture() {
     CHECK(line.find(",logic_triggers_us,logic_environment_us,logic_resources_us,logic_effects_us,logic_map_us,logic_factories_us,scene_raster_us,") != std::string::npos);
     CHECK(line.find(",queued_commands,client_launch,game_speed,process_cpus,ddraw_loaded,warp_presents,") != std::string::npos);
     CHECK(line.find(",command_bins_us,split_bins_us,path_search_us,threat_scan_us,unit_base_us,unit_techno_us,unit_mission_us,unit_move_us,unit_fire_us,cell_walk_us,approach_target_us,mouse_wait_us,trace_capture_us,trace_publish_us,hud_interval_us,present_interval_us,capture_close_us,raster_prepare_us,raster_projection_us,raster_planes_us,raster_upload_us,raster_dispatch_us,save_capture_us,save_policy_us,save_objects_us,save_checkpoint_us,effect_disks_us,effect_spotlights_us,effect_lasers_us,effect_nuke_us,effect_dominator_us,effect_chrono_us,effect_storm_us,effect_radiation_us,tint_sources_us,tint_tiles_us,tint_schemes_us,tint_hash_us,tint_cells_us,terrain_compact_us,building_replay_us,other_replay_us,raster_shroud_us,raster_upload_commands_us,raster_upload_rows_us,raster_upload_art_us,raster_upload_bins_us,facade_bake_us,shadow_project_us,facade_warm_us,shadow_warm_us,present_probe_us,present_retry_us,present_overlap_us,shadow_batch_us,dirty_rects,") != std::string::npos);
-    CHECK(line.ends_with(",redraw_reasons,bin_batches,bin_commands,bin_indices,split_batches,split_commands,split_indices,bin_failures,path_calls,path_failures,path_retries,path_nodes,hier_nodes,peak_path_us,threat_calls,threat_cells,threat_candidates,peak_threat_us,peak_unit_type_plus_one,peak_unit_mission_plus_one,walk_calls,walk_failures,peak_walk_us,approach_calls,approach_target_checks,approach_dest_checks,approach_target_repeats,approach_dest_repeats,approach_walk_mismatches,approach_walk_untracked,work_thread_kcycles,cycle_time_valid,mouse_timeouts,borrow_busy,borrow_recovered,borrow_timeout,primary_busy,source_failed,draw_skipped,shake_frames,terrain_pressure,terrain_compactions,terrain_commands,terrain_growth,terrain_rows,terrain_words,terrain_tables,terrain_lookups,terrain_reclaimed_rows,terrain_reclaimed_words,peak_other_rtti,peak_other_us,indexed_depth_queued,raster_row_bytes,foreground_bypassed,shroud_checks,shroud_culls,ground_view_rebuilds,ground_view_skipped,bin_layout_hits,bin_upload_bytes_saved,present_deferred,present_fallback,shadow_jobs,shadow_workers,shadow_ready,shadow_late,peak_ai_anim_name,peak_draw_anim_name"));
+    CHECK(line.ends_with(",redraw_reasons,bin_batches,bin_commands,bin_indices,split_batches,split_commands,split_indices,bin_failures,path_calls,path_failures,path_retries,path_nodes,hier_nodes,peak_path_us,threat_calls,threat_cells,threat_candidates,peak_threat_us,peak_unit_type_plus_one,peak_unit_mission_plus_one,walk_calls,walk_failures,peak_walk_us,approach_calls,approach_target_checks,approach_dest_checks,approach_target_repeats,approach_dest_repeats,approach_walk_mismatches,approach_walk_untracked,work_thread_kcycles,cycle_time_valid,mouse_timeouts,borrow_busy,borrow_recovered,borrow_timeout,primary_busy,source_failed,draw_skipped,shake_frames,terrain_pressure,terrain_compactions,terrain_commands,terrain_growth,terrain_rows,terrain_words,terrain_tables,terrain_lookups,terrain_reclaimed_rows,terrain_reclaimed_words,peak_other_rtti,peak_other_us,indexed_depth_queued,raster_row_bytes,foreground_bypassed,shroud_checks,shroud_culls,ground_view_rebuilds,ground_view_skipped,bin_layout_hits,bin_upload_bytes_saved,present_deferred,present_fallback,shadow_jobs,shadow_workers,shadow_ready,shadow_late,"
+        "terrain_fold_matches,terrain_region_matches,terrain_removed,terrain_receivers,terrain_region_blocked,terrain_short_by,"
+        "fog_visited,fog_paints,fog_buildings,fog_layers,fog_cache_hits,fog_damage_hits,fog_repeat_paints,"
+        "fog_replay_commands,fog_fallbacks,fog_art_us,fog_palette_us,"
+        "fog_peak_us,fog_peak_rtti,fog_peak_type_plus_one,peak_ai_anim_name,peak_draw_anim_name"));
     CHECK(std::count(line.begin(), line.end(), ',') == 3 + Count + MetricCount + 1);
     CHECK(line.find(",work_thread_cpu_us,input_map_us,") != std::string::npos);
     CHECK(csv.find(",3,interval120,work_thread_cpu,2,") != std::string::npos);
@@ -350,6 +362,15 @@ static int LocalCapture() {
         CHECK(rows ? !values[3 + Count + PeakOtherUs] : values[3 + Count + PeakOtherUs] >= 3999);
         CHECK(values[3 + Count + IndexedDepthQueued] == (rows ? 0u : 5u));
         CHECK(values[3 + Count + RasterRowBytes] == (rows ? 0u : 3900224u));
+        CHECK(values[3 + Count + FogVisited] == (rows ? 0u : 8u));
+        CHECK(values[3 + Count + FogPaints] == (rows ? 0u : 3u));
+        CHECK(values[3 + Count + FogDamageHits] == (rows ? 0u : 1u));
+        CHECK(values[3 + Count + FogRepeatPaints] == (rows ? 0u : 2u));
+        CHECK(rows ? !values[3 + Count + FogArtUs] : values[3 + Count + FogArtUs] >= 999);
+        CHECK(rows ? !values[3 + Count + FogPaletteUs] : values[3 + Count + FogPaletteUs] >= 1999);
+        CHECK(values[3 + Count + FogPeakRtti] == (rows ? 0u : 6u));
+        CHECK(values[3 + Count + FogPeakTypePlusOne] == (rows ? 0u : 43u));
+        CHECK(rows ? !values[3 + Count + FogPeakUs] : values[3 + Count + FogPeakUs] >= 3332);
         CHECK(rows ? !values[3 + RasterUploadRows] : values[3 + RasterUploadRows] >= 999);
         CHECK(values[1] == 3 && values[2] == 2400 + rows);
         CHECK(values[3 + FrameSpan] >= 25000 && values[3 + Sync] >= 50000);
@@ -442,6 +463,12 @@ static int LocalCapture() {
     Add(ShadowWorkers, 4);
     Add(ShadowReady, 12);
     Add(ShadowLate, 2);
+    Add(TerrainFoldMatches, 180);
+    Add(TerrainRegionMatches, 120);
+    Add(TerrainRemoved, 300);
+    Add(TerrainReceivers, 650);
+    Add(TerrainRegionBlocked, 21);
+    Add(TerrainShortBy, 14);
     RecordPresent(PresentCall::Probe, base + hz.QuadPart / 100, false, false);
     RecordHud(99999);
     RecordPacing({{due, 1, 2601, 2, PacingMode::Original}, base, due - ms, 6});
@@ -462,18 +489,19 @@ static int LocalCapture() {
     const auto cadence = output.parent_path() / (L"cadence-" + output.filename().wstring().substr(11));
     std::ifstream samples(cadence);
     CHECK(std::getline(samples, line) && line.starts_with("pid,match,frame,hud_interval_us,frame_us,capture_close_us,"));
-    CHECK(std::count(line.begin(), line.end(), ',') == 60 && line.ends_with(",terrain_reclaimed_words,"
+    CHECK(std::count(line.begin(), line.end(), ',') == 66 && line.ends_with(",terrain_reclaimed_words,"
         "present_probe_us,present_deferred,present_overlap_us,present_retry_us,present_fallback,mouse_wait_us,raster_upload_bins_us,"
         "pacing_mode,pacing_budget_us,pacing_restart,pacing_waits,pacing_early_us,pacing_late_us,"
         "pacing_overrun_us,wake_to_input_us,input_to_present_us,"
-        "shadow_project_us,shadow_warm_us,shadow_batch_us,shadow_jobs,shadow_workers,shadow_ready,shadow_late"));
+        "shadow_project_us,shadow_warm_us,shadow_batch_us,shadow_jobs,shadow_workers,shadow_ready,shadow_late,"
+        "terrain_fold_matches,terrain_region_matches,terrain_removed,terrain_receivers,terrain_region_blocked,terrain_short_by"));
     for (unsigned i = 0; i < 4; ++i) {
         CHECK(std::getline(samples, line));
         std::istringstream record(line);
         std::string field;
         std::vector<unsigned> values;
         while (std::getline(record, field, ',')) values.push_back(std::stoul(field));
-        CHECK(values.size() == 61 && values[2] == 2600 + i);
+        CHECK(values.size() == 67 && values[2] == 2600 + i);
         CHECK(values[45] == (i == 3 ? 0u : i == 1 ? 1u : 2u));
         CHECK(values[46] == (i == 3 ? 0u : i == 1 ? 32000u : 16000u));
         CHECK(values[47] == (i == 0) && values[48] == (i == 0 ? 1u : i == 1 ? 6u : 0u));
@@ -486,6 +514,10 @@ static int LocalCapture() {
             !values[54] && !values[55] && !values[56]);
         CHECK(values[57] == (i == 1 ? 22u : 0u) && values[58] == (i == 1 ? 4u : 0u));
         CHECK(values[59] == (i == 1 ? 12u : 0u) && values[60] == (i == 1 ? 2u : 0u));
+        CHECK(values[61] == (i == 1 ? 180u : 0u) && values[62] == (i == 1 ? 120u : 0u));
+        CHECK(values[63] == (i == 1 ? 300u : 0u));
+        CHECK(values[64] == (i == 1 ? 650u : 0u) && values[65] == (i == 1 ? 21u : 0u));
+        CHECK(values[66] == (i == 1 ? 14u : 0u));
         CHECK(i == 1 ? values[43] >= 999 && values[44] >= 1999 : !values[43] && !values[44]);
         CHECK(values[11] == (i == 1 ? 0u : i == 2 ? 2u : 1u));
         CHECK(values[39] == (i == 2) && values[42] == (i == 3));
@@ -824,12 +856,12 @@ int main(int argc, char** argv) {
     CHECK(GetTempPathW(MAX_PATH, dir) && GetTempFileNameW(dir, L"yrc", 0, file));
     CHECK(SetEnvironmentVariableW(L"YR_X64_FRAME_COST", file));
     const std::filesystem::path legacy(std::wstring(file) + L".slow.csv");
-    const std::filesystem::path expanded(std::wstring(file) + L".slow-v18.csv");
+    const std::filesystem::path expanded(std::wstring(file) + L".slow-v19.csv");
     CHECK(!std::filesystem::exists(legacy) && !std::filesystem::exists(expanded));
     std::ofstream(legacy) << "pid,match,frame,work_us,shadow_warm_us,dirty_rects,bin_upload_bytes_saved,peak_ai_anim_name,peak_draw_anim_name\n";
     const auto oldSize = std::filesystem::file_size(legacy);
     const std::filesystem::path oldCadence(std::wstring(file) + L".cadence.csv");
-    const std::filesystem::path newCadence(std::wstring(file) + L".cadence-v6.csv");
+    const std::filesystem::path newCadence(std::wstring(file) + L".cadence-v7.csv");
     std::ofstream(oldCadence) << "pid,match,frame,auto_save_us,terrain_reclaimed_rows,terrain_reclaimed_words,"
         "mouse_wait_us,raster_upload_bins_us\n";
     const auto oldCadenceSize = std::filesystem::file_size(oldCadence);

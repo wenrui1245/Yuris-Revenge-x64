@@ -41,7 +41,7 @@
 #include "game/extensions/yrpp_b_native.h"
 #include "game/terrain_art.h"
 #include "game/ecs/frozen_fog.h"
-#include "game/ecs/parallel.h"
+#include "game/frame_cost.h"
 #include "scenario.h"
 #include "overtype.h"
 #endif
@@ -544,6 +544,9 @@ FoggedObjectClass::~FoggedObjectClass(void)
 
 static void Paint_Fogged_Snapshot(FoggedObjectClass* data, const Rect& rect)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool measure = FrameCost::active && FrameCost::metrics[FrameCost::FullRedraws];
+#endif
 	switch (data->RTTI) {
 
 		case RTTI_OVERLAY: {
@@ -573,6 +576,7 @@ static void Paint_Fogged_Snapshot(FoggedObjectClass* data, const Rect& rect)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			const auto* head = data->Get_Head_Record_Object_Type();
 			if (!head || head->Fetch_RTTI() != RTTI_TERRAINTYPE) return;
+			const auto artStart = measure ? FrameCost::Now() : 0;
 #endif
 			Coord * position = &data->Position;
 			ObjectTypeClass * type = data->Records[0].TypeClass;
@@ -581,6 +585,7 @@ static void Paint_Fogged_Snapshot(FoggedObjectClass* data, const Rect& rect)
 			ShapeSet const * shape = (ShapeSet const *)type->Get_Image_Data();
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (measure) FrameCost::RecordFogPhase(FrameCost::FogArtUs, artStart);
 			if (!shape || unsigned(shapenum) >= unsigned(shape->Get_Count())) return;
 #endif
 			Point2D xy;
@@ -598,6 +603,7 @@ static void Paint_Fogged_Snapshot(FoggedObjectClass* data, const Rect& rect)
 #endif
 #if defined(YR_X64_DX11)
 			const auto& terrain = *static_cast<const TerrainTypeClass*>(type);
+			const auto paletteStart = measure ? FrameCost::Now() : 0;
 			auto art = YR::Display::Terrain_Art(terrain, *cellptr);
 			xy.Y -= art.lift;
 			if (GameExtensions::Battle::Enabled(YR_B_SPRITE)) {
@@ -607,6 +613,7 @@ static void Paint_Fogged_Snapshot(FoggedObjectClass* data, const Rect& rect)
 					terrain.Fetch_Heap_ID(), shapenum, xy.X, xy.Y, art.brightness, data->House);
 				art.drawer = GameExtensions::Battle::SpritePalette(reply, art.drawer);
 			}
+			if (measure) FrameCost::RecordFogPhase(FrameCost::FogPaletteUs, paletteStart);
 			const int shadowZ = zadjust - 3;
 			Draw_Shape(*LogicalSurface, *art.drawer, shape, shapenum, xy, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zadjust - 12, ZGRAD_90DEG, art.brightness);
 #else
@@ -654,6 +661,9 @@ static void Paint_Fogged_Snapshot(FoggedObjectClass* data, const Rect& rect)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				auto* recordType = data->Records[record].TypeClass;
 				if (!recordType || recordType->Fetch_RTTI() != (record ? RTTI_ANIMTYPE : RTTI_BUILDINGTYPE)) continue;
+				// Reject hidden attachments before demand-loading their sheet and
+				// selecting a seasonal variant. The base has no animation detail.
+				if (record && static_cast<const AnimTypeClass*>(recordType)->DetailLevel > Options.DetailLevel) continue;
 #else
 				BuildingTypeClass * type = (BuildingTypeClass *)data->Records[record].TypeClass;
 				auto* recordType = type;
@@ -661,8 +671,11 @@ static void Paint_Fogged_Snapshot(FoggedObjectClass* data, const Rect& rect)
 				int shapenum = data->Records[record].FrameNumber;
 #if defined(YR_X64_DX11)
 				const auto surface = data->Records[record].SurfaceState;
+				// Time the base sheet only, not every animation layer.
+				const auto artStart = measure && !record ? FrameCost::Now() : 0;
 				const auto* shape = static_cast<const ShapeSet*>(record ? recordType->Get_Image_Data() :
 					YR::Display::Frozen_Base_Image(*building, surface));
+				if (artStart) FrameCost::RecordFogPhase(FrameCost::FogArtUs, artStart);
 #else
 				ShapeSet const * shape = (ShapeSet const *)recordType->Get_Image_Data();
 #endif
@@ -797,7 +810,11 @@ static void Paint_Fogged_Snapshot(FoggedObjectClass* data, const Rect& rect)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						if (!anim->ShouldUseCellDrawer && anim->AltPalette && ColorSchemes.Count() &&
 							ColorSchemes[0] && ColorSchemes[0]->Converter) animconvert = ColorSchemes[0]->Converter;
-						if (anim->CustomPalette[0]) animconvert = AresUI::Palette(anim->CustomPalette, animconvert);
+						if (anim->CustomPalette[0]) {
+							const auto paletteStart = measure ? FrameCost::Now() : 0;
+							animconvert = AresUI::Palette(anim->CustomPalette, animconvert);
+							if (measure) FrameCost::RecordFogPhase(FrameCost::FogPaletteUs, paletteStart);
+						}
 						if (!animconvert) continue;
 						const auto draw = YR::Display::CaptureAnimationDraw(rect, local, shapenum,
 							SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA, brightness);
@@ -860,10 +877,28 @@ void YR::Display::Draw_Fogged_Batch(GroundRedraw<Rect>& batch)
 	if (!batch.Active()) return;
 	auto& objects = FoggedObjectClass::FoggedObjectIndex;
 	const int count = objects.Count();
-	auto* view = count >= ECS::LayerMask::Bits && ECS::SimulationConfigured() ? ECS::OpenFrozenFog(count) : nullptr;
+	// Culling reads only the sorted frozen index. It works independently
+	// of worker count, including the normal single-threaded display path.
+	auto* view = ECS::OpenFrozenFog(count);
 	ECS::FrozenFogView::Pass pass(view, count, TacticalMap->TacPixelX, TacticalMap->TacPixelY,
 		TacticalRect.Width, TacticalRect.Height);
+	const auto& damage = batch.Extent();
+	if (view && (damage.Width <= TacticalRect.Width / 2 || damage.Height <= TacticalRect.Height / 2)) {
+		pass.LimitToDamage(std::int64_t(TacticalMap->TacPixelX) + damage.X - TacticalRect.X,
+			std::int64_t(TacticalMap->TacPixelY) + damage.Y - TacticalRect.Y, damage.Width, damage.Height);
+	}
+	const bool profile = FrameCost::active && FrameCost::metrics[FrameCost::FullRedraws];
+	const auto replayBefore = FrameCost::metrics[FrameCost::ReplayCommands];
+	const auto fallbackBefore = FrameCost::metrics[FrameCost::RleFallbacks];
+	// Only a multi-clip batch can repaint a slot. Touch the live words
+	// during capture only, with no per-object allocation or second walk.
+	static thread_local ECS::LayerMask painted;
+	const int track = FrameCost::active && batch.MultipleClips() ?
+		(std::min)(count, ECS::LayerMask::Capacity) : 0;
+	if (track) painted.Clear(track);
+	unsigned visited = 0, paints = 0, buildings = 0, layers = 0, repeats = 0;
 	batch.Replay<false>(count, [&](int slot, Rect& box) {
+		++visited;
 		auto* data = objects.Fetch_By_Position(slot);
 		if (!data || !data->CanDraw) return false;
 		box = Fog_Render_Bounds(*data);
@@ -876,8 +911,38 @@ void YR::Display::Draw_Fogged_Batch(GroundRedraw<Rect>& batch)
 		auto* data = objects.Fetch_By_Position(slot);
 		if (!data || !data->CanDraw) return;
 		const auto cell = data->Get_Cell();
-		if (Map.Is_Valid(cell) && Map[cell].IsFogged) Paint_Fogged_Snapshot(data, clip);
+		if (!Map.Is_Valid(cell) || !Map[cell].IsFogged) return;
+		const auto kind = data->RTTI;
+		++paints;
+		if (slot < track) {
+			repeats += painted.Excluded(slot);
+			painted.Exclude(slot);
+		}
+		if (kind == RTTI_BUILDING) {
+			++buildings;
+			layers += data->Records.Count();
+		}
+		// Only time whole snapshots on full redraws. Keep slow-frame
+		// attribution independent of art lifetimes across draw callbacks.
+		int type = -1;
+		if (profile) {
+			if (kind == RTTI_OVERLAY) type = data->Overlay;
+			else if (kind == RTTI_SMUDGE) type = data->Smudge;
+			else if (auto* head = data->Get_Head_Record_Object_Type()) type = head->Fetch_Heap_ID();
+		}
+		const auto start = profile ? FrameCost::Now() : 0;
+		Paint_Fogged_Snapshot(data, clip);
+		if (profile) FrameCost::RecordFogPaint(start, kind, type);
 	}, [&](int first) { return pass.Next(first); });
+	FrameCost::Add(FrameCost::FogVisited, visited);
+	FrameCost::Add(FrameCost::FogPaints, paints);
+	FrameCost::Add(FrameCost::FogBuildings, buildings);
+	FrameCost::Add(FrameCost::FogLayers, layers);
+	FrameCost::Add(FrameCost::FogCacheHits, pass.Reusing());
+	FrameCost::Add(FrameCost::FogDamageHits, pass.ReusingDamage());
+	FrameCost::Add(FrameCost::FogRepeatPaints, repeats);
+	FrameCost::Add(FrameCost::FogReplayCommands, FrameCost::metrics[FrameCost::ReplayCommands] - replayBefore);
+	FrameCost::Add(FrameCost::FogFallbacks, FrameCost::metrics[FrameCost::RleFallbacks] - fallbackBefore);
 	pass.Complete();
 }
 #endif

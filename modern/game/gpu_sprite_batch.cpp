@@ -4551,8 +4551,9 @@ struct TerrainPacking {
 
     static bool Same_Bytes(const Batch& b, unsigned left, unsigned right, std::size_t n, std::size_t& budget)
     {
+        if ((std::max)(left, right) + n > b.bytes.size() * sizeof(unsigned)) return false;
         if (left == right) return true;
-        if (n > budget || (std::max)(left, right) + n > b.bytes.size() * sizeof(unsigned)) return false;
+        if (n > budget) return false;
         budget -= n;
         const auto* data = reinterpret_cast<const unsigned char*>(b.bytes.data());
         return !std::memcmp(data + left, data + right, n);
@@ -4633,10 +4634,15 @@ struct TerrainPacking {
                 global = stamp;
                 return;
             }
+            Cover(c, stamp, body && (c.tint >> 31));
+        }
+
+        void Cover(const SpriteRasterCommand& c, unsigned stamp, bool reflected = false)
+        {
             for (int x = c.x >> Shift; x <= (c.x + c.width - 1) >> Shift; ++x) {
                 // A facade may write a reflected row outside its own bounds
                 // but never outside its X span. Reserve the entire column.
-                if (body && (c.tint >> 31)) column[x % Side] = std::uint16_t(stamp);
+                if (reflected) column[x % Side] = std::uint16_t(stamp);
                 else for (int y = c.y >> Shift; y <= (c.y + c.height - 1) >> Shift; ++y)
                     cell[x % Side][y % Side] = std::uint16_t(stamp);
             }
@@ -4654,6 +4660,115 @@ struct TerrainPacking {
         }
     };
 
+    static constexpr unsigned TileBits = 13, SpriteBits = 9, Slots = (1u << TileBits) + (1u << SpriteBits);
+    static constexpr unsigned Drop = 1u, Inherit = 2u;
+
+    // Different dirty rectangles can clip the same diamond differently.
+    // Only a later receiver covering EVERY old sample can retire the old one.
+    // An old marker never paints RGB/Z. A matching later marker tests
+    // the same base, or a dry paint accepts that depth and replaces it.
+    static bool Covers_Receiver(const Batch& b, const SpriteRasterCommand& old,
+        const SpriteRasterCommand& next, std::size_t& budget)
+    {
+        if (next.x > old.x || next.y > old.y || next.x + next.width < old.x + old.width ||
+            next.y + next.height < old.y + old.height) return false;
+        auto match = next;
+        match.voxelY = SpriteRasterCommand::MaterializedLight;
+        match.x = old.x;
+        match.y = old.y;
+        match.width = old.width;
+        match.height = old.height;
+        match.firstRow = old.firstRow;
+        if (std::memcmp(&old, &match, sizeof(match))) return false;
+        if (old.firstRow > b.rows.size() || std::size_t(old.height) > b.rows.size() - old.firstRow ||
+            next.firstRow > b.rows.size() || std::size_t(next.height) > b.rows.size() - next.firstRow) return false;
+        const auto cost = std::size_t(old.height) * sizeof(SpriteRasterRow);
+        if (cost > budget) return false;
+        budget -= cost;
+        const auto* src = b.rows.data() + old.firstRow;
+        const auto* dst = b.rows.data() + next.firstRow + (old.y - next.y);
+        for (int y = 0; y < old.height; ++y) {
+            const auto& a = src[y];
+            if (!a.pixelCount) continue;
+            const auto& n = dst[y];
+            if (a.leadSkip || n.leadSkip || a.pixelCount != a.rleSize || n.pixelCount != n.rleSize ||
+                a.firstColumn >= unsigned(old.width) || a.pixelCount > unsigned(old.width) - a.firstColumn ||
+                n.firstColumn >= unsigned(next.width) || n.pixelCount > unsigned(next.width) - n.firstColumn) return false;
+            const auto delta = unsigned(old.x - next.x) + a.firstColumn - n.firstColumn;
+            if (delta >= n.pixelCount || a.pixelCount > n.pixelCount - delta ||
+                a.depthOffset == SpriteRasterRow::FlatDepth || n.depthOffset == SpriteRasterRow::FlatDepth ||
+                n.rleOffset > UINT_MAX - delta || n.depthOffset > UINT_MAX - delta) return false;
+            if (old.Masked_Tile() && (n.Water_Bit() > UINT_MAX - delta ||
+                a.Water_Bit() != n.Water_Bit() + delta)) return false;
+            if (!Same_Bytes(b, a.rleOffset, n.rleOffset + delta, a.pixelCount, budget) ||
+                !Same_Bytes(b, a.depthOffset, n.depthOffset + delta, a.pixelCount, budget)) return false;
+        }
+        return true;
+    }
+
+    // Only when the ordinary fold would discard the whole view, search
+    // backwards for a surviving receiver in the same 32x16 screen region.
+    // Reuse the expired hash slots. Stamps increase in reverse draw order.
+    // Collisions, intervening writes and exhausted comparisons only lose hits.
+    unsigned Fold_Regions(const Batch& b, const Surface* source, std::size_t& budget, unsigned& first)
+    {
+        constexpr unsigned cells = 1u << TileBits;
+        std::fill_n(blocks.begin(), cells, 0u);
+        const auto slot = [](unsigned x, unsigned y, int z) {
+            return (x + y * 127u + unsigned(z) * 2654435769u) & (cells - 1);
+        };
+        unsigned removed = 0, blocked = 0;
+        TerrainBarriers writes;
+        const auto count = unsigned(b.pending.size());
+        for (unsigned stamp = 1; stamp <= count && budget; ++stamp) {
+            const auto i = count - stamp;
+            auto& word = blocks[Slots + i / 16];
+            const unsigned mask = Drop << (2 * (i % 16));
+            if (word & mask) continue;
+            const auto& draw = b.pending[i];
+            const auto& c = draw.command;
+            if (draw.target.surface != source || b.Mirror(draw).surface || draw.selection.selected ||
+                draw.afterWorld || draw.voxel || draw.actorPass != ECS::ActorPass::None) {
+                writes.global = stamp;
+                continue;
+            }
+            if (c.mode != SceneRasterMode::TerrainDepth || !TerrainBarriers::Bounded(c) ||
+                c.width > TerrainDiamondWidth || c.height > TerrainDiamondRows) {
+                writes.Block(c, stamp);
+                continue;
+            }
+            const bool receiver = c.Light_Only();
+            if (!receiver) {
+                writes.Cover(c, stamp);
+                // Retain every live paint. Only an ordinary dry depth write
+                // can also stand in for an earlier baked marker.
+                if (c.Water_Material() || c.voxelSlot != SpriteRasterCommand::NoVoxel ||
+                    c.voxelX || c.voxelY) continue;
+            }
+            const auto later = blocks[slot((c.x + c.width / 2) >> 5, (c.y + c.height / 2) >> 4, c.baseZ)];
+            if (receiver && later) {
+                const auto at = count - later;
+                const auto& next = b.pending[at].command;
+                // Later itself may be the covering paint. Only writes
+                // strictly between it and this marker must block reuse.
+                if (!writes.Clear(c, later + 1)) ++blocked;
+                else if (Covers_Receiver(b, c, next, budget)) {
+                    if (!next.Light_Only()) blocks[Slots + at / 16] |= Inherit << (2 * (at % 16));
+                    word |= mask;
+                    first = (std::min)(first, i);
+                    ++removed;
+                    continue;
+                }
+            }
+            // At most three columns by three rows for a 60x30 diamond.
+            for (int y = c.y >> 4; y <= (c.y + c.height - 1) >> 4; ++y)
+                for (int x = c.x >> 5; x <= (c.x + c.width - 1) >> 5; ++x)
+                    blocks[slot(x, y, c.baseZ)] = stamp;
+        }
+        FrameCost::Add(FrameCost::TerrainRegionBlocked, blocked);
+        return removed;
+    }
+
     // Replay_Selected keeps a resolved TMP's material for untouched edges.
     // Only an accepted dry depth paint can change RGB/Z in this run and it
     // replaces the material too. Resolved dry overhangs and opaque SHPs test
@@ -4669,15 +4784,14 @@ struct TerrainPacking {
     bool Fold_Materials(Batch& b, const Surface* source)
     {
         if (!b.reusingTerrain || b.pending.size() > 32768) return false;
-        constexpr unsigned TileBits = 13, SpriteBits = 9, Slots = (1u << TileBits) + (1u << SpriteBits);
         const auto count = unsigned(b.pending.size());
         // Reuse packing storage for one-based slots and two bits per draw.
         // Collisions only miss opportunities. Never rely on a hash match.
-        constexpr unsigned Drop = 1u, Inherit = 2u, WakeOrHull = 0x40000000u;
+        constexpr unsigned WakeOrHull = 0x40000000u;
         blocks.assign(Slots + (count + 15) / 16, 0u);
         // Even repeated aliases cannot cost more comparisons than one byte arena.
         std::size_t budget = H::MaxWords * sizeof(unsigned);
-        unsigned first = count, removed = 0, barrier = 0, spriteBarrier = 0;
+        unsigned first = count, removed = 0, barrier = 0, spriteBarrier = 0, receivers = 0;
         TerrainBarriers covered;
         for (unsigned i = 0; i < count; ++i) {
             const auto& draw = b.pending[i];
@@ -4696,6 +4810,7 @@ struct TerrainPacking {
                 covered.global = barrier = spriteBarrier = i + 1;
                 continue;
             }
+            receivers += c.mode == SceneRasterMode::TerrainDepth && c.Light_Only();
             if (!sprite && !tile) {
                 barrier = spriteBarrier = i + 1;
                 covered.Block(c, barrier);
@@ -4731,7 +4846,22 @@ struct TerrainPacking {
         // Keep at least 1/8 of the existing growth allowance free. If
         // another clean-up would be imminent, take the usual redraw now.
         const auto limit = b.terrain.GrowthLimit();
-        if (!removed || count - removed > b.terrain.initialCommands + limit - limit / 8) return false;
+        const auto target = b.terrain.initialCommands + limit - limit / 8;
+        FrameCost::Add(FrameCost::TerrainFoldMatches, removed);
+        FrameCost::Add(FrameCost::TerrainReceivers, receivers);
+        // This upper bound includes any diamonds already folded above.
+        // Never pay for a reverse scan that cannot possibly save the view.
+        if (count - removed > target && budget && receivers >= count - removed - target) {
+            const auto recovered = Fold_Regions(b, source, budget, first);
+            FrameCost::Add(FrameCost::TerrainRegionMatches, recovered);
+            removed += recovered;
+        }
+        if (count - removed > target) {
+            FrameCost::Add(FrameCost::TerrainShortBy, unsigned(count - removed - target));
+            return false;
+        }
+        if (!removed) return false;
+        FrameCost::Add(FrameCost::TerrainRemoved, removed);
         b.terrain.Changed_From(first);
         auto kept = first;
         for (auto i = first + 1; i < count; ++i) {

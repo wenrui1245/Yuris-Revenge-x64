@@ -1022,6 +1022,108 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
     }
     CHECK(Compare_GPU(rebuilt, device, context, expected, true));
     CHECK(!Begin_Terrain_Frame(view, false) && batch.pending.size() == 1);
+    // Repeated shore repairs leave a mix of clipped, already materialized
+    // rows. None is eligible for the dry fold. A full receiver can take the
+    // repeated clips, but not a different Z sample or a prior live paint.
+    {
+        const auto original = batch.pending.front();
+        auto shore = original;
+        shore.command.voxelY = SpriteRasterCommand::MaterializedLight;
+        shore.command.tint = 9u << 16;
+        auto crop = shore;
+        crop.command.firstRow += 4;
+        crop.command.y += 4;
+        crop.command.height -= 8;
+        crop.target.pixels += 4 * (tile.Stride() / 2);
+        crop.target.depth += 4 * view.Width;
+        crop.target.alpha += 4 * view.Width;
+        auto unlike = crop;
+        const auto sourceRows = batch.rows;
+        unlike.command.firstRow = unsigned(batch.rows.size());
+        batch.rows.insert(batch.rows.end(), sourceRows.begin() + 4, sourceRows.end() - 4);
+        batch.rows.back().depthOffset = batch.rows.back().rleOffset;
+        batch.pending.insert(batch.pending.end(), {shore, original, unlike});
+        const auto limit = batch.terrain.GrowthLimit();
+        batch.pending.insert(batch.pending.end(), limit, crop);
+        batch.pending.push_back(shore);
+        CHECK(batch.terrain.Pressure(batch) == TerrainHistory::Growth);
+        const auto beforeCount = batch.pending.size();
+        const auto id = batch.terrain.id;
+        QueryPerformanceCounter(&before);
+        CHECK(draw(0, 0));
+        QueryPerformanceCounter(&after);
+        CHECK(batch.terrain.id == id && batch.pending.size() == 5 &&
+            !batch.pending[0].command.Light_Only() && batch.pending[1].command.Water_Material() &&
+            !batch.pending[2].command.Light_Only() && batch.pending[3].command.firstRow == unlike.command.firstRow &&
+            batch.pending[4].command.height == TerrainDiamondRows && batch.terrain.firstResolvedWater == 1);
+        CHECK(publishTerrain() && Compare_GPU(rebuilt, device, context, expected, true));
+        CHECK(Replay_Selected({batch.pending.size()}, "regional terrain"));
+        CHECK(tile.Get_Pixel({68, view.Y}) == 0x1234 && composite.Get_Pixel({68, view.Y}) == 0x1234 &&
+            *reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset({68, 0})) == 107);
+        std::printf("PASS regional TMP receivers: %zu to 5 commands, including forwarding in %.3f ms.\n",
+            beforeCount, 1000.0 * (after.QuadPart - before.QuadPart) / frequency.QuadPart);
+    }
+    // Recreate the 5292 + 2052 pressure boundary, not the original map.
+    // Two byte arenas alternate for the same horizontal clip. The ordinary
+    // row-address fold cannot retire them. Only the final full paint can.
+    CHECK(start());
+    {
+        TerrainBatchScope terrain(&tile);
+        TerrainCaptureGuard capture(tile, true);
+        auto* pixels = static_cast<unsigned short*>(tile.Lock(view.Top_Left()));
+        CHECK(pixels && capture && captureTile(pixels, 40, 100) && tile.Unlock());
+    }
+    {
+        const auto body = batch.pending.front();
+        batch.pending.resize(5292, body);
+        CHECK(draw(0, 0) && batch.terrain.initialCommands == 5292 && !Begin_Terrain_Frame(view, false));
+        const auto id = batch.terrain.id;
+        const auto clip = Prepare_Terrain_Diamond(40, view.Y, {44, view.Y, 52, TerrainDiamondRows});
+        const auto first = batch.rows.front();
+        const auto copy = batch.bytes;
+        batch.bytes.insert(batch.bytes.end(), copy.begin(), copy.end());
+        auto cropped = body;
+        cropped.command.x = clip.bounds.x;
+        cropped.command.width = clip.bounds.width;
+        cropped.command.voxelY = SpriteRasterCommand::MaterializedLight;
+        cropped.target.pixels += 4;
+        cropped.target.depth += 4;
+        cropped.target.alpha += 4;
+        const auto at = unsigned(batch.rows.size());
+        for (const auto base : {0u, unsigned(copy.size() * sizeof(unsigned))}) {
+            for (const auto& row : clip.rows) {
+                batch.rows.push_back({base + first.rleOffset + row.sourceOffset, row.pixelCount,
+                    base + first.depthOffset + row.sourceOffset, 0, 0, row.firstColumn, row.pixelCount});
+            }
+        }
+        for (unsigned i = 0; i < 2051; ++i) {
+            cropped.command.firstRow = at + (i & 1u) * TerrainDiamondRows;
+            batch.pending.push_back(cropped);
+        }
+        batch.pending.push_back(body);
+        CHECK(batch.pending.size() == 7344 && batch.terrain.Pressure(batch) == TerrainHistory::Growth);
+        QueryPerformanceCounter(&before);
+        CHECK(draw(0, 0));
+        QueryPerformanceCounter(&after);
+        CHECK(batch.terrain.id == id && batch.terrain.initialCommands == 5292 && batch.pending.size() == 5293);
+        CHECK(!batch.pending[5291].retainTerrainMaterial && batch.pending.back().retainTerrainMaterial &&
+            !batch.pending.back().command.Light_Only() && !batch.terrain.Pressure(batch));
+        CHECK(publishTerrain() && Compare_GPU(rebuilt, device, context, expected, true));
+        CHECK(Replay_Selected({batch.pending.size()}, "regional dry paint") &&
+            batch.pending.size() == 1 && batch.pending.front().command.Light_Only());
+        CHECK(tile.Get_Pixel({68, view.Y}) == 0x1234 && composite.Get_Pixel({68, view.Y}) == 0x1234 &&
+            *reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset({68, 0})) == 107);
+        std::printf("PASS horizontal TMP clips: 7344 to 5293 commands, live paint retained, %.3f ms with forwarding.\n",
+            1000.0 * (after.QuadPart - before.QuadPart) / frequency.QuadPart);
+    }
+    CHECK(start());
+    {
+        TerrainBatchScope terrain(&tile);
+        TerrainCaptureGuard capture(tile, true);
+        auto* pixels = static_cast<unsigned short*>(tile.Lock(view.Top_Left()));
+        CHECK(pixels && capture && captureTile(pixels, 40, 100) && tile.Unlock());
+    }
+    CHECK(draw(0, 0) && publishTerrain() && !Begin_Terrain_Frame(view, false));
     // Repeated no-Z material samples can exhaust both the command and
     // storage budgets in the same frame. Keep the original real draw.
     {

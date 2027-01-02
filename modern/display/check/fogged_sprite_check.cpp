@@ -318,6 +318,37 @@ bool CheckFrozenCandidates()
         if (shifted.Next(0) != 63) return false;
     }
     {
+        FrozenFogView::Pass patchPass(&view, count, 96, -50, 64, 100);
+        patchPass.LimitToDamage(144, 0, 16, 8);
+        if (!patchPass.Reusing() || patchPass.ReusingDamage() || patchPass.Next(64) != 64) return false;
+        patchPass.Observe(64, -206, -4, 48, 8);
+        patchPass.Observe(prefix - 1, 159, -4, 48, 8);
+        patchPass.Complete();
+    }
+    {
+        FrozenFogView::Pass adjacent(&view, count, 96, -50, 64, 100);
+        adjacent.LimitToDamage(112, -32, 16, 8);
+        // Inherit the broad mask, retain an unobserved slot, skip a
+        // now-distant image and still visit the native uncached tail.
+        if (!adjacent.ReusingDamage() || adjacent.Next(0) != 63 || adjacent.Next(64) != prefix - 1 ||
+            adjacent.Next(prefix) != prefix) return false;
+        adjacent.Complete();
+    }
+    {
+        FrozenFogView::Pass moved(&view, count, 96, -50, 64, 100);
+        moved.LimitToDamage(111, 0, 16, 8);
+        if (moved.ReusingDamage() || moved.Next(64) != 64) return false;
+        moved.Observe(63, 4096, 0, 1, 1);
+        // Abandon the local update. The broad mask must remain usable.
+    }
+    {
+        FrozenFogView::Pass whole(&view, count, 96, -50, 64, 100);
+        if (!whole.Reusing() || whole.ReusingDamage() || whole.Next(64) != 64) return false;
+        whole.LimitToDamage(111, 0, 16, 8);
+        if (whole.ReusingDamage() || whole.Next(0) != 63) return false;
+        whole.Complete();
+    }
+    {
         FrozenFogView::Pass outside(&view, count, -32 + 129, -50, 64, 100);
         if (outside.Reusing() || outside.Next(0) != 0) return false;
         outside.Observe(0, 3000, 0, 8, 8);
@@ -326,25 +357,29 @@ bool CheckFrozenCandidates()
     {
         FrozenFogView::Pass interrupted(&view, count, 97, -50, 64, 100);
         if (interrupted.Reusing()) return false;
+        interrupted.LimitToDamage(100, 0, 4, 8);
+        interrupted.Observe(0, 1400, 0, 1, 1);
         FogRecordsChanged();
         if (interrupted.Current() || interrupted.Next(2) != count) return false;
         interrupted.Complete();
     }
     {
         FrozenFogView::Pass rebuilt(&view, count, 97, -50, 64, 100);
-        if (rebuilt.Reusing()) return false;
+        rebuilt.LimitToDamage(100, 0, 4, 8);
+        if (rebuilt.Reusing() || rebuilt.ReusingDamage() || rebuilt.Next(0) != 0) return false;
         rebuilt.Observe(0, INT_MIN, INT_MAX, INT_MAX, 3);
         rebuilt.Complete();
     }
     {
         FrozenFogView::Pass retired(&view, count, 97, -50, 64, 100);
-        if (!retired.Reusing() || retired.Next(0) != 1) return false;
+        retired.LimitToDamage(100, 0, 4, 8);
+        if (!retired.ReusingDamage() || retired.Next(0) != 1) return false;
         RetireWorldViews();
         if (retired.Current() || retired.Next(1) != count) return false;
     }
     FrozenFogView::Pass fresh(&view, count, 97, -50, 64, 100);
     if (fresh.Reusing() || fresh.Next(0) != 0) return false;
-    std::puts("PASS frozen fog mask, clipped margins, unsampled slot, native tail, nested pass and world retirement.");
+    std::puts("PASS frozen fog view and damage masks, clipped margins, unsampled slot, native tail, nested pass and world retirement.");
     return true;
 }
 
@@ -877,6 +912,8 @@ int main(int argc, char** argv)
     if (argc != 2 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
     const bool warp = !std::strcmp(argv[1], "warp");
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
+    // The later live-building comparison requires actor recording even
+    // when no helper is running. Frozen culling itself needs no workers.
     SetEnvironmentVariableA("YR_X64_ECS_WORKERS", "0");
     if (!CheckFrozenCandidates()) return 1;
     ComPtr<ID3D11Device> device;
@@ -1088,6 +1125,18 @@ int main(int argc, char** argv)
             }
             if (visits != 9) return failed("candidate count");
         }
+        {
+            FrozenFogView::Pass patch(frozenFog.get(), index.Count(), tactical.TacPixelX, tactical.TacPixelY, Width, Height);
+            patch.LimitToDamage(tactical.TacPixelX + 14, tactical.TacPixelY + 9, 6, 2);
+            if (!patch.ReusingDamage()) return failed("warm damage");
+            int visits = 0;
+            for (int i = patch.Next(0); i < index.Count(); i = patch.Next(i + 1)) {
+                const auto n = index.Fetch_By_Position(i) - field.get();
+                if (n < 47 || n > 49) return failed("outside damage");
+                ++visits;
+            }
+            if (visits != 3) return failed("damage candidate count");
+        }
         // The preceding partial pass deliberately left overlapping clips.
         // Isolate this whole-viewport check from that second draw.
         Tactical::DirtyAreas.Clear();
@@ -1114,7 +1163,7 @@ int main(int argc, char** argv)
             if (index.Count() != 97 || invalid.Reusing() || invalid.Next(0) != 0) return failed("removal");
         }
         if (!Run(raster, *device.Get(), *context.Get(), tactical, cell, field[48], true)) return failed("restored draw");
-        std::puts("PASS 97 same-key snapshots to 9 candidates, live re-scout, re-fog, same-count reorder and exact replay.");
+        std::puts("PASS 97 same-key snapshots to 9 viewport and 3 damage candidates, live re-scout, re-fog, same-count reorder and exact replay.");
     }
     if (index.Count() || FoggedObjectClass::FoggyObjects.Count()) return 1;
     {

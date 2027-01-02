@@ -75,7 +75,12 @@ constexpr const char* counters[] = {
     "peak_other_rtti", "peak_other_us", "indexed_depth_queued", "raster_row_bytes",
     "foreground_bypassed", "shroud_checks", "shroud_culls", "ground_view_rebuilds", "ground_view_skipped",
     "bin_layout_hits", "bin_upload_bytes_saved", "present_deferred", "present_fallback",
-    "shadow_jobs", "shadow_workers", "shadow_ready", "shadow_late"
+    "shadow_jobs", "shadow_workers", "shadow_ready", "shadow_late",
+    "terrain_fold_matches", "terrain_region_matches", "terrain_removed",
+    "terrain_receivers", "terrain_region_blocked", "terrain_short_by",
+    "fog_visited", "fog_paints", "fog_buildings", "fog_layers", "fog_cache_hits",
+    "fog_damage_hits", "fog_repeat_paints", "fog_replay_commands", "fog_fallbacks", "fog_art_us", "fog_palette_us",
+    "fog_peak_us", "fog_peak_rtti", "fog_peak_type_plus_one"
 };
 static_assert(std::size(names) == Count && std::size(counters) == MetricCount);
 // The optional extension log shares timestamps with the independent CSV capture.
@@ -217,7 +222,7 @@ struct Report {
     wchar_t cadence[MAX_PATH + 16]{};
     // Keep individual HUD intervals, including those below the slow-frame cutoff.
     // Encode a fixed number of fields at frame close, then issue one block write.
-    static constexpr unsigned RowBytes = 61 * 11;
+    static constexpr unsigned RowBytes = 67 * 11;
     // Only the capture thread owns live. The worker sees a sealed batch
     // with copied names and counters, never pointers into the scenario.
     struct Batch {
@@ -307,7 +312,9 @@ struct Report {
                     "present_overlap_us,present_retry_us,present_fallback,mouse_wait_us,raster_upload_bins_us,"
                     "pacing_mode,pacing_budget_us,pacing_restart,pacing_waits,pacing_early_us,pacing_late_us,"
                     "pacing_overrun_us,wake_to_input_us,input_to_present_us,"
-                    "shadow_project_us,shadow_warm_us,shadow_batch_us,shadow_jobs,shadow_workers,shadow_ready,shadow_late\n", out);
+                    "shadow_project_us,shadow_warm_us,shadow_batch_us,shadow_jobs,shadow_workers,shadow_ready,shadow_late,"
+                    "terrain_fold_matches,terrain_region_matches,terrain_removed,"
+                    "terrain_receivers,terrain_region_blocked,terrain_short_by\n", out);
             const bool wrote = std::fwrite(intervals, 1, intervalBytes, out) == intervalBytes;
             if ((unified ? block.Close() : std::fclose(out) == 0) && wrote) {
                 intervalBytes = 0;
@@ -382,7 +389,13 @@ struct Report {
         append(metrics[ShadowWorkers]);
         append(metrics[ShadowReady]);
         append(metrics[ShadowLate]);
-        static_assert(28 + TerrainReclaimedWords - TerrainPressure + 1 + 7 + 9 + 7 == RowBytes / 11);
+        append(metrics[TerrainFoldMatches]);
+        append(metrics[TerrainRegionMatches]);
+        append(metrics[TerrainRemoved]);
+        append(metrics[TerrainReceivers]);
+        append(metrics[TerrainRegionBlocked]);
+        append(metrics[TerrainShortBy]);
+        static_assert(28 + TerrainReclaimedWords - TerrainPressure + 1 + 7 + 9 + 7 + 6 == RowBytes / 11);
         next[-1] = '\n';
         intervalBytes = size_t(next - intervals);
     }
@@ -452,14 +465,14 @@ struct Report {
             FILE* old = nullptr;
             if (_wfopen_s(&old, details, L"r") == 0) {
                 char header[8192];
-                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",shadow_ready,shadow_late,peak_ai_anim_name,"))
-                    swprintf_s(details, L"%ls.slow-v18.csv", path);
+                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",fog_peak_rtti,fog_peak_type_plus_one,peak_ai_anim_name,"))
+                    swprintf_s(details, L"%ls.slow-v19.csv", path);
                 std::fclose(old);
             }
             if (_wfopen_s(&old, cadence, L"r") == 0) {
                 char header[2048];
-                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",shadow_jobs,shadow_workers,shadow_ready,shadow_late"))
-                    swprintf_s(cadence, L"%ls.cadence-v6.csv", path);
+                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",terrain_receivers,terrain_region_blocked,terrain_short_by"))
+                    swprintf_s(cadence, L"%ls.cadence-v7.csv", path);
                 std::fclose(old);
             }
         }
@@ -838,6 +851,18 @@ void RecordAudioMiss(int id, long long start) {
     if (++metrics[AudioMisses] == 1 || us > metrics[PeakSampleUs]) {
         metrics[PeakSampleUs] = us;
         metrics[PeakSampleIdPlusOne] = id >= 0 ? static_cast<unsigned>(id) + 1 : 0;
+    }
+}
+void RecordFogPhase(Metric metric, long long start) {
+    if (start && active) metrics[metric] += report->DeltaUs(Now(), start);
+}
+void RecordFogPaint(long long start, unsigned rtti, int type) {
+    if (!start || !active) return;
+    const auto us = report->DeltaUs(Now(), start);
+    if (us > metrics[FogPeakUs]) {
+        metrics[FogPeakUs] = us;
+        metrics[FogPeakRtti] = rtti;
+        metrics[FogPeakTypePlusOne] = type < 0 ? 0 : unsigned(type) + 1;
     }
 }
 void RecordSearch(Stage stage, long long start) {

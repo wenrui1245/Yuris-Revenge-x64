@@ -51,7 +51,12 @@ enum Metric {
     PeakOtherRtti, PeakOtherUs, IndexedDepthQueued, RasterRowBytes,
     ForegroundBypassed, ShroudChecks, ShroudCulls, GroundViewRebuilds, GroundViewSkipped,
     BinLayoutHits, BinUploadBytesSaved, PresentDeferred, PresentFallback,
-    ShadowJobs, ShadowWorkers, ShadowReady, ShadowLate, MetricCount
+    ShadowJobs, ShadowWorkers, ShadowReady, ShadowLate,
+    TerrainFoldMatches, TerrainRegionMatches, TerrainRemoved,
+    TerrainReceivers, TerrainRegionBlocked, TerrainShortBy,
+    FogVisited, FogPaints, FogBuildings, FogLayers, FogCacheHits, FogDamageHits, FogRepeatPaints,
+    FogReplayCommands, FogFallbacks, FogArtUs, FogPaletteUs, FogPeakUs, FogPeakRtti, FogPeakTypePlusOne,
+    MetricCount
 };
 constexpr unsigned SlowUs = 20000;
 enum RedrawReason : unsigned { Requested = 1, LargePan = 2, LostTerrain = 4, PreviousPan = 8, CopyFailed = 16 };
@@ -145,6 +150,8 @@ struct SceneSample { unsigned batch, frame, slot; };
 SceneSample CaptureScene();
 void RecordScene(SceneSample sample, unsigned us);
 void RecordAudioMiss(int id, long long start);
+void RecordFogPaint(long long start, unsigned rtti, int type);
+void RecordFogPhase(Metric metric, long long start);
 void RecordHud(long long intervalUs);
 // A refused probe costs CPU time but does not advance the display clock.
 enum class PresentCall { Sync, Probe, Busy, Unsupported, Retry };
